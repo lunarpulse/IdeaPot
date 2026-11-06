@@ -1401,6 +1401,122 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
 }
 
 #[tokio::test]
+async fn result_relays_notify_current_members_only_with_client_relay() {
+    use ideapot_application::{
+        client_relay_stream_id, ClientChannel, ClientRelayEvent as R, RelayedOfficialStanding,
+        ResultReviewRelayed,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let relayed = |topic_id: Uuid, result_relay: u64, standing: RelayedOfficialStanding| {
+        DomainEvent::ClientRelay(R::ResultReviewRelayed(ResultReviewRelayed {
+            result_relay,
+            topic_id,
+            topic_version: 5,
+            official_event_id: Uuid::from_u128(700),
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 4,
+            standing,
+            channel: ClientChannel::Email,
+            relayed_on_micros: 1_762_128_000_000_000,
+            relayer: consultant,
+        }))
+    };
+    let relay = client_relay_stream_id(topic);
+    // A member who is not related relays the current official result, then
+    // relays it again as under reconsideration.
+    let page = vec![
+        sequenced(
+            1,
+            relay,
+            relayed(topic, 1, RelayedOfficialStanding::Current),
+        ),
+        sequenced(
+            2,
+            relay,
+            relayed(
+                topic,
+                2,
+                RelayedOfficialStanding::UnderReconsideration {
+                    reconsideration: 1,
+                    since_topic_version: 5,
+                },
+            ),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 5,
+                },
+                authorization_position: LedgerPosition(2),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let told = vec![Some((N::ClientRelay, topic)); 2];
+    // Related or not, every current member is told only that the client
+    // relay changed; one page reads facts once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 2]
+    );
+    // Another topic's result relay tells nobody here.
+    let elsewhere = vec![sequenced(
+        3,
+        client_relay_stream_id(other_topic),
+        relayed(other_topic, 1, RelayedOfficialStanding::Current),
+    )];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed member gets nothing on
+    // replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&consultant);
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        vec![None; 2]
+    );
+    assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+    assert_eq!(access.notifications(related, &page).await.unwrap(), told);
+}
+
+#[tokio::test]
 async fn client_opinions_and_interpretation_claims_notify_members_with_their_existing_kinds() {
     use ideapot_application::{
         client_relay_stream_id, ClaimRecorded, ClaimReviewed, ClientChannel, ClientRelayEvent as R,

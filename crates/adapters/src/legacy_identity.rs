@@ -213,10 +213,11 @@ pub(crate) fn plan_legacy_identity(rows: Vec<LegacyEventRow>) -> Result<Vec<Plan
 /// objection facts (objection, party and judgment event ids), client relay
 /// facts (question, statement, author and recorder ids, marked context
 /// targets and their client statement cause, statement corrections with
-/// their wording versions and corrector, superseded statement numbers) and
-/// claim interpretation citations (client statement ids and wording
-/// versions) were introduced after durable UUID identities; they have no
-/// historical numeric representation.
+/// their wording versions and corrector, superseded statement numbers,
+/// result relays with their official record event id, versions and
+/// standing) and claim interpretation citations (client statement ids and
+/// wording versions) were introduced after durable UUID identities; they
+/// have no historical numeric representation.
 /// Only used_event_ids require legacy rewriting; embedded cause.event_id
 /// references and sharing policy account identifiers remain unchanged.
 fn rewrite_references(
@@ -751,6 +752,63 @@ mod tests {
             "recorder": Uuid::from_u128(95)
         }});
         for original in [relayed, no_response] {
+            let mut payload = json!({ "ClientRelay": original.clone() });
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, json!({ "ClientRelay": original }));
+        }
+    }
+
+    #[test]
+    fn client_result_relays_do_not_acquire_legacy_rewrites() {
+        // A result relay carries the relayed official record's event id, its
+        // versions, a standing (a bare tag or a map of numbers), a UTC date
+        // and an account id; none of them is a legacy event reference.
+        let current = json!({ "ResultReviewRelayed": {
+            "result_relay": 1,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 9,
+            "official_event_id": Uuid::from_u128(94),
+            "official_version": 1,
+            "wording_version": 1,
+            "official_topic_version": 7,
+            "standing": "Current",
+            "channel": "Email",
+            "relayed_on_micros": 1_762_128_000_000_000_i64,
+            "relayer": Uuid::from_u128(95)
+        }});
+        let under_reconsideration = json!({ "ResultReviewRelayed": {
+            "result_relay": 2,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 10,
+            "official_event_id": Uuid::from_u128(94),
+            "official_version": 1,
+            "wording_version": 1,
+            "official_topic_version": 7,
+            "standing": { "UnderReconsideration": {
+                "reconsideration": 1,
+                "since_topic_version": 8
+            } },
+            "channel": "Call",
+            "relayed_on_micros": 1_762_214_400_000_000_i64,
+            "relayer": Uuid::from_u128(96)
+        }});
+        let not_current = json!({ "ResultReviewRelayed": {
+            "result_relay": 3,
+            "topic_id": Uuid::from_u128(90),
+            "topic_version": 11,
+            "official_event_id": Uuid::from_u128(94),
+            "official_version": 1,
+            "wording_version": 1,
+            "official_topic_version": 7,
+            "standing": { "NotCurrent": { "agreed_topic_version": 7 } },
+            "channel": "Meeting",
+            "relayed_on_micros": 1_762_214_400_000_000_i64,
+            "relayer": Uuid::from_u128(95)
+        }});
+        for original in [current, under_reconsideration, not_current] {
             let mut payload = json!({ "ClientRelay": original.clone() });
             rewrite_references(&mut payload, &mut |legacy| {
                 Err(format!("unexpected legacy reference {legacy}"))

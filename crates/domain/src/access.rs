@@ -1912,7 +1912,8 @@ mod tests {
         use crate::client_relay::{
             client_relay_stream_id, ClientChannel, ClientNoResponseRecorded, ClientQuestionPosed,
             ClientQuestionRelayed, ClientRelayEvent as R, ClientStatementCorrected,
-            ClientStatementKind, ClientStatementRecorded,
+            ClientStatementKind, ClientStatementRecorded, RelayedOfficialStanding,
+            ResultReviewRelayed,
         };
         use crate::topic::ContentRef;
         use crate::DomainEvent;
@@ -1984,6 +1985,22 @@ mod tests {
                 checked_on_micros: 0,
                 reason: text,
                 recorder: related,
+            }),
+            R::ResultReviewRelayed(ResultReviewRelayed {
+                result_relay: 1,
+                topic_id,
+                topic_version: 7,
+                official_event_id: Uuid::from_u128(9),
+                official_version: 1,
+                wording_version: 1,
+                official_topic_version: 6,
+                standing: RelayedOfficialStanding::UnderReconsideration {
+                    reconsideration: 1,
+                    since_topic_version: 7,
+                },
+                channel: ClientChannel::Meeting,
+                relayed_on_micros: 0,
+                relayer: member,
             }),
         ];
         assert_ne!(client_relay_stream_id(topic_id), topic_id);

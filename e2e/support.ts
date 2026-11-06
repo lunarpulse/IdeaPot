@@ -1536,3 +1536,77 @@ export async function recordClientNoResponse<P extends { relay: number }>(page: 
   await expect(result).toBeFocused();
   return command;
 }
+
+// Result review relays (6.7; crates/web/src/{client_relay,official}.rs, crates/domain/src/client_relay.rs,
+// crates/application/src/services/{client_relay,official}.rs).
+export type ResultRelayInput = { channel: ClientAnswerInput["channel"]; date: string };
+export type ResultRelayResult = { result_relay: number; official_version: number; cursor: string };
+
+/** The fixed sentence of the preview, its form description and every client review line. */
+export const resultBoundary = "Internal agreement and client acceptance are separate.";
+export const resultExcluded =
+  "Only the official wording, conditions, uncertainty and version are relayed. Positions, reasons, member handles, private content and execution state are not part of the relay.";
+/** The preview's standing lines of a current official version and of one under reconsideration `r` since Topic v`s`. */
+export const standingCurrent = "This is the current official content.";
+export const standingReconsidered = (n: number, r: number, s: number) =>
+  `Under reconsideration: official version ${n} is being reconsidered (reconsideration ${r}, since Topic v${s}). Tell the client that this result is under reconsideration.`;
+/** The S-11 `#client-result-review-status` and S-02 `#official-client-review` lines (one function); `date` is `YYYY-MM-DD`. */
+const reviewEnd = ` — no client response recorded. ${resultBoundary}`;
+export const reviewNotRelayed = (m: number) => `Client review: official version ${m} has not been relayed to the client${reviewEnd}`;
+export const reviewNotRelayedSince = (m: number, kVersion: number, date: string, k: number) =>
+  `Client review: official version ${m} has not been relayed to the client; the last relay was of official version ${kVersion} on ${date} UTC (relay ${k})${reviewEnd}`;
+export const reviewRelayed = (m: number, date: string, k: number) => `Client review: official version ${m} relayed to the client on ${date} UTC (relay ${k})${reviewEnd}`;
+export const reviewRelayedAs = (m: number, date: string, k: number, r: number) =>
+  `Client review: official version ${m} relayed to the client on ${date} UTC (relay ${k}) as under reconsideration ${r}${reviewEnd}`;
+export const reviewBeforeReconsideration = (m: number, date: string, k: number, r: number) =>
+  `Client review: official version ${m} was relayed to the client on ${date} UTC (relay ${k}), before reconsideration ${r} opened${reviewEnd}`;
+/** The currency line of a relay of official version `n`. */
+export const currencyCurrent = (n: number) => `Official version ${n} is still the current official content.`;
+export const currencyReconsidered = (n: number, s: number, r: number) =>
+  `Official version ${n} has been under reconsideration since Topic v${s} (reconsideration ${r}); this relay was recorded before it opened.`;
+export const currencyReplaced = (n: number, m: number) => `Relayed official version v${n}; current is v${m}.`;
+/** The S-11 line of a topic without official content, and the server's refusal of its relay. */
+export const noOfficialToRelay = "There is no official content to relay yet. A result can be relayed to the client only after the decision is officialized.";
+export const relayedBeforeOfficialization = "The date the result was relayed cannot be earlier than the day this official version was officialized.";
+/** The server's refusal of a relay whose preview is stale (the shared Conflict sentence). */
+export const resultRelayConflict = conflict;
+/** The server's refusal of a relay without a previewed official version or reconsideration number. */
+export const previewFirst = "Preview the current official version before recording a relay.";
+
+/** The S-11 result review section. */
+export const resultReview = (page: Page) => clientRelay(page).locator("section#client-result-review");
+/** Result relay `k` in the open S-11's result relay list (newest first). */
+export const resultRelay = (page: Page, k: number) => resultReview(page).locator(`ol#client-result-relays > li#client-result-relay-${k}`);
+/** The open result relay preview region; absent while it is closed. */
+export const resultPreview = (page: Page) => resultReview(page).getByRole("region", { name: "Result relay preview", exact: true });
+/** The preview's form, by its exact accessible name. */
+export const resultRelayForm = (page: Page) => resultPreview(page).getByRole("form", { name: "Record that this result was relayed to the client", exact: true });
+
+/** Opens the result relay preview of the open S-11 and returns its region once it has focus and shows the fixed sentence. */
+export async function openResultPreview(page: Page): Promise<Locator> {
+  await resultReview(page).getByRole("button", { name: "Preview the result relay", exact: true }).click();
+  const region = resultPreview(page);
+  await expect(region).toBeFocused();
+  await expect(region.locator("#client-result-preview-boundary")).toHaveText(resultBoundary);
+  return region;
+}
+
+/** Fills the open preview's form with `input`, without submitting. */
+export async function fillResultRelay(page: Page, input: ResultRelayInput): Promise<Locator> {
+  const relay = resultRelayForm(page);
+  await relay.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
+  await relay.getByRole("textbox", { name: "Relayed on (UTC date)", exact: true }).fill(input.date);
+  return relay;
+}
+
+/** Records the open preview's result relay through S-11 and waits for its focused result line; the preview closes. */
+export async function recordResultRelay<P>(page: Page, input: ResultRelayInput): Promise<ClientRelayCommand<P, ResultRelayResult>> {
+  const relay = await fillResultRelay(page, input);
+  const command = await clientRelayCommand<P, ResultRelayResult>(page, relay, "Record result relay", "record_result_review_relay");
+  const result = resultReview(page).locator("#client-result-relay-result");
+  await expect(result).toHaveText(`Relay ${command.result.result_relay} of official version ${command.result.official_version} recorded. No client response is recorded yet.`);
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  await expect(resultPreview(page)).toHaveCount(0);
+  return command;
+}

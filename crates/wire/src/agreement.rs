@@ -228,6 +228,24 @@ pub struct OfficialContentWire {
     /// Reconsiderations of any official version, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reconsiderations: Vec<ReconsiderationWire>,
+    /// The latest result relay to the client and its currency against the
+    /// current official record; absent when no result was relayed (the 5.1
+    /// and 5.8 bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_client_relay: Option<OfficialClientRelayWire>,
+}
+/// The client review fact of the S-02 official view, without identifiers:
+/// which official version the latest result relay relayed, on which day,
+/// its agreement state then (`null` for the current agreement), and whether
+/// it is still current. Never a client response or acceptance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficialClientRelayWire {
+    pub result_relay: u64,
+    pub official_version: u64,
+    /// UTC midnight of the day the result was relayed.
+    pub relayed_on_micros: i64,
+    pub agreement: Option<OfficialAgreementStateWire>,
+    pub currency: crate::client_relay::ResultRelayCurrencyWire,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfficialRecordWire {

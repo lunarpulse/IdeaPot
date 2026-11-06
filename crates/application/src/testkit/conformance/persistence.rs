@@ -25,6 +25,7 @@ mod client_relay_context;
 mod client_relay_correction;
 mod client_relay_interpretation;
 mod client_relay_record;
+mod client_relay_result_review;
 mod execution;
 mod officialization;
 mod scope_objection;
@@ -34,6 +35,7 @@ use client_relay_context::client_relay_context;
 use client_relay_correction::client_relay_correction;
 use client_relay_interpretation::client_relay_interpretation;
 use client_relay_record::client_relay_record;
+use client_relay_result_review::client_relay_result_review;
 use execution::{execution_freeze, execution_records};
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
@@ -1135,6 +1137,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     client_relay_interpretation(h, owner, second_principal, &mut transcript).await;
     client_relay_correction(h, owner, second_principal, &mut transcript).await;
     client_relay_record(h, owner, second_principal, &mut transcript).await;
+    client_relay_result_review(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,

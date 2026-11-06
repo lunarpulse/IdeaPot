@@ -2245,12 +2245,13 @@ fn participation_scope_change_kind_is_snake_case_on_the_wire() {
 }
 
 /// Questions, relay/no-response records, the client's verbatim answer, its
-/// correction and what the client said later share topic 100's relay stream.
+/// correction, what the client said later and a relay of the official result
+/// share topic 100's relay stream.
 fn client_relay_page() -> Vec<SequencedEvent> {
     use ideapot_application::{
         client_relay_stream_id, ClientChannel, ClientNoResponseRecorded, ClientQuestionPosed,
         ClientQuestionRelayed, ClientRelayEvent, ClientStatementCorrected, ClientStatementKind,
-        ClientStatementRecorded,
+        ClientStatementRecorded, RelayedOfficialStanding, ResultReviewRelayed,
     };
     let topic = Uuid::from_u128(100);
     let reference = |n: u128| ContentRef {
@@ -2321,6 +2322,22 @@ fn client_relay_page() -> Vec<SequencedEvent> {
             supersedes: Some(1),
             ..answer
         }),
+        ClientRelayEvent::ResultReviewRelayed(ResultReviewRelayed {
+            result_relay: 1,
+            topic_id: topic,
+            topic_version: 2,
+            official_event_id: Uuid::from_u128(981),
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 1,
+            standing: RelayedOfficialStanding::UnderReconsideration {
+                reconsideration: 1,
+                since_topic_version: 2,
+            },
+            channel: ClientChannel::Meeting,
+            relayed_on_micros: 1_762_732_800_000_000,
+            relayer: Uuid::from_u128(3),
+        }),
     ]
     .into_iter()
     .zip(1u64..)
@@ -2340,8 +2357,8 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
     for removed in [false, true] {
         for viewer in [1, 2, 3, 4] {
             let mut page = client_relay_page();
-            page.push(other_topic_sentinel(7));
-            let (state, _, reads) = fixture_as(page, 7, viewer);
+            page.push(other_topic_sentinel(8));
+            let (state, _, reads) = fixture_as(page, 8, viewer);
             {
                 let mut topics = reads.topics.lock();
                 let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
@@ -2375,7 +2392,7 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
                 (ChangeKind::AccessRecheck, None)
             );
             if !matches!((viewer, removed), (4, _) | (3, true)) {
-                for position in 1..=6 {
+                for position in 1..=7 {
                     let change = next_exact_notification(&mut body).await;
                     assert_eq!(
                         (decoded(&change), change.kind, change.topic_id),
@@ -2395,7 +2412,7 @@ async fn client_relay_replays_client_relay_to_current_members_only() {
             assert_eq!(
                 (decoded(&fence), fence.kind, fence.topic_id),
                 (
-                    LedgerPosition(7),
+                    LedgerPosition(8),
                     ChangeKind::Material,
                     Some(Uuid::from_u128(101))
                 ),

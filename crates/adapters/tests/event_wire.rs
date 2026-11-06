@@ -1471,7 +1471,7 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
     use ideapot_application::{
         client_relay_stream_id, ClientChannel, ClientNoResponseRecorded, ClientQuestionPosed,
         ClientQuestionRelayed, ClientRelayEvent, ClientStatementCorrected, ClientStatementKind,
-        ClientStatementRecorded, ContentRef,
+        ClientStatementRecorded, ContentRef, RelayedOfficialStanding, ResultReviewRelayed,
     };
     let id = Uuid::from_u128;
     let reference = |n: u128| ContentRef {
@@ -1508,6 +1508,32 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
     let mut superseding_keys = statement_keys.clone();
     superseding_keys.push("supersedes");
     superseding_keys.sort_unstable();
+    let result_relay_keys = vec![
+        "channel",
+        "official_event_id",
+        "official_topic_version",
+        "official_version",
+        "relayed_on_micros",
+        "relayer",
+        "result_relay",
+        "standing",
+        "topic_id",
+        "topic_version",
+        "wording_version",
+    ];
+    let result_relayed = ResultReviewRelayed {
+        result_relay: 1,
+        topic_id: id(1),
+        topic_version: 9,
+        official_event_id: id(5),
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 7,
+        standing: RelayedOfficialStanding::Current,
+        channel: ClientChannel::Email,
+        relayed_on_micros: 1_762_128_000_000_000,
+        relayer: id(4),
+    };
     let cases = [
         (
             ClientRelayEvent::ClientQuestionPosed(ClientQuestionPosed {
@@ -1613,6 +1639,31 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
                 "../../domain/tests/golden/client_relay_no_response_recorded.canonical.hex"
             ),
         ),
+        (
+            ClientRelayEvent::ResultReviewRelayed(result_relayed.clone()),
+            result_relay_keys.clone(),
+            include_str!(
+                "../../domain/tests/golden/client_relay_result_review_relayed.canonical.hex"
+            ),
+        ),
+        (
+            ClientRelayEvent::ResultReviewRelayed(ResultReviewRelayed {
+                result_relay: 2,
+                topic_version: 10,
+                standing: RelayedOfficialStanding::UnderReconsideration {
+                    reconsideration: 1,
+                    since_topic_version: 8,
+                },
+                channel: ClientChannel::Call,
+                relayed_on_micros: 1_762_214_400_000_000,
+                relayer: id(3),
+                ..result_relayed
+            }),
+            result_relay_keys,
+            include_str!(
+                "../../domain/tests/golden/client_relay_result_review_relayed_under_reconsideration.canonical.hex"
+            ),
+        ),
     ];
     for (event, expected_keys, golden) in cases {
         let variant = match &event {
@@ -1621,6 +1672,7 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
             ClientRelayEvent::ClientStatementCorrected(_) => "ClientStatementCorrected",
             ClientRelayEvent::ClientQuestionRelayed(_) => "ClientQuestionRelayed",
             ClientRelayEvent::ClientNoResponseRecorded(_) => "ClientNoResponseRecorded",
+            ClientRelayEvent::ResultReviewRelayed(_) => "ResultReviewRelayed",
         };
         let domain = DomainEvent::ClientRelay(event);
         let recorded = record_of(&domain, client_relay_stream_id(id(1)));
@@ -1674,6 +1726,37 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
                     fields["checked_on_micros"],
                     serde_json::json!(1_762_732_800_000_000_i64)
                 );
+            }
+            // A result relay carries the official record's id and versions,
+            // its standing as a map or tag, and no content reference.
+            "ResultReviewRelayed" => {
+                assert!(!fields.contains_key("reason"));
+                assert_eq!(fields["official_event_id"], serde_json::json!(id(5)));
+                assert_eq!(
+                    (
+                        &fields["official_version"],
+                        &fields["wording_version"],
+                        &fields["official_topic_version"]
+                    ),
+                    (
+                        &serde_json::json!(1),
+                        &serde_json::json!(1),
+                        &serde_json::json!(7)
+                    )
+                );
+                if fields["result_relay"] == serde_json::json!(1) {
+                    assert_eq!(fields["standing"], serde_json::json!("Current"));
+                    assert_eq!(fields["channel"].as_str(), Some("Email"));
+                } else {
+                    assert_eq!(
+                        fields["standing"],
+                        serde_json::json!({ "UnderReconsideration": {
+                            "reconsideration": 1,
+                            "since_topic_version": 8
+                        } })
+                    );
+                    assert_eq!(fields["channel"].as_str(), Some("Call"));
+                }
             }
             _ => assert!(!fields.contains_key("reason")),
         }

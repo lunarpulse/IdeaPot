@@ -32,9 +32,20 @@
 //! event on the relay stream only, never moves the topic, and the question's
 //! status is judged from the relay records alone, never from a clock, a
 //! deadline, team agreement or officialization.
+//!
+//! Any current member also records that they relayed the current official
+//! result to the client, as previewed: the official version and its standing
+//! (current, under reconsideration, no longer the current agreement), how and
+//! on which day. The system sends nothing and a relay is not the client's
+//! response or acceptance. The relay is judged on the same snapshot as the
+//! 5.1 official read's definition of the current official version, writes
+//! one event on the relay stream only and declares the official stream too,
+//! so a stale preview or a concurrent officialization or reconsideration
+//! conflicts.
 use super::context_reason::excerpt;
 use super::impact::CachedContent;
-use super::reconsideration::{react, ReconsiderationReactionInput};
+use super::official::{agreement_wire, current_official, official_record, CurrentOfficial};
+use super::reconsideration::{react, OfficialAgreementState, ReconsiderationReactionInput};
 use super::topic_command::{
     length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
     TopicCommandPorts,
@@ -48,15 +59,16 @@ use crate::{
     WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::{
-    agreement::decision_stream_id,
+    agreement::{decision_stream_id, official_stream_id},
     cause::{ChangeCause, ChangeCauseKind},
     claim::{ClientStatementCitation, EpistemicState},
     client_relay::{
-        self, check_context_marks, client_relay_stream_id, context_cause, ClientChannel,
-        ClientContextFacts, ClientContextMark, ClientContextTarget, ClientQuestionStatus,
-        ClientRelayError, ClientRelayEvent, ClientRelayState, ClientStatementRecorded,
-        PoseClientQuestion, RecordClientAnswer, RecordClientNoResponse, RecordClientOpinion,
-        RecordClientQuestionRelayed,
+        self, check_context_marks, client_relay_stream_id, context_cause, result_relay_currency,
+        ClientChannel, ClientContextFacts, ClientContextMark, ClientContextTarget,
+        ClientQuestionStatus, ClientRelayError, ClientRelayEvent, ClientRelayState,
+        ClientStatementRecorded, CurrentOfficialFacts, PoseClientQuestion, RecordClientAnswer,
+        RecordClientNoResponse, RecordClientOpinion, RecordClientQuestionRelayed,
+        RecordResultReviewRelay, RelayedOfficialStanding, ResultRelayCurrency,
     },
     topic::{self, AdvanceTopicContext, TopicContextAdvanced, TopicWorkbenchState},
 };
@@ -69,7 +81,8 @@ use ideapot_wire::{
     ClientContextChangeWire, ClientContextTargetKindWire, ClientContextTargetWire,
     ClientDecisionCandidateWire, ClientInterpretationWire, ClientInvariantCandidateWire,
     ClientNoResponseWire, ClientOpinionWire, ClientQuestionRelayWire, ClientQuestionStatusWire,
-    ClientQuestionWire, ClientRelayWire,
+    ClientQuestionWire, ClientRelayOfficialWire, ClientRelayWire, OfficialAgreementStateWire,
+    ResultRelayCurrencyWire, ResultRelayWire,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -82,6 +95,7 @@ const CORRECT: &str = "CorrectClientStatement";
 const SUPERSEDE: &str = "SupersedeClientStatement";
 const RECORD_RELAY: &str = "RecordClientQuestionRelayed";
 const RECORD_NO_RESPONSE: &str = "RecordClientNoResponse";
+const RECORD_RESULT_RELAY: &str = "RecordResultReviewRelay";
 
 const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
 
@@ -93,6 +107,8 @@ const REASON_MAX: usize = 1000;
 const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
 const RELAY_DATE_FORMAT: &str = "Enter the date the question was relayed as YYYY-MM-DD.";
 const CHECKED_DATE_FORMAT: &str = "Enter the date you checked for a response as YYYY-MM-DD.";
+const RESULT_DATE_FORMAT: &str = "Enter the date the result was relayed as YYYY-MM-DD.";
+const PREVIEW_FIRST: &str = "Preview the current official version before recording a relay.";
 
 const QUESTION_MESSAGES: [&str; 3] = [
     "Enter the question for the client.",
@@ -323,6 +339,37 @@ struct StoredNoResponseReceipt {
     no_response: u64,
 }
 
+/// Records that the recording member relayed the current official result to
+/// the client as previewed: `official_version` and `standing` are what the
+/// preview showed, and the commit refuses them as stale (`Conflict`) when they
+/// are no longer the current official version and its standing. Nothing is
+/// sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordResultReviewRelayRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub official_version: u64,
+    pub standing: RelayedOfficialStanding,
+    pub channel: ClientChannel,
+    /// UTC midnight of the day the result was relayed.
+    pub relayed_on_micros: i64,
+}
+
+/// Receipt of a recorded result relay: its number and the relayed official
+/// version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultReviewRelayReceipt {
+    pub result_relay: u64,
+    pub official_version: u64,
+    pub cursor: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredResultRelayReceipt {
+    result_relay: u64,
+    official_version: u64,
+}
+
 /// What an idempotency receipt stored, with the commit's cursor (its last
 /// token).
 fn stored_receipt<S: DeserializeOwned>(
@@ -381,7 +428,12 @@ pub(crate) fn relay_error(error: ClientRelayError) -> WorkbenchError {
         | ClientRelayError::NotRelayed
         | ClientRelayError::NoSuchRelay
         | ClientRelayError::NoResponseAlreadyRecorded
-        | ClientRelayError::CheckedBeforeRelay => WorkbenchError::Invalid(error.to_string()),
+        | ClientRelayError::CheckedBeforeRelay
+        | ClientRelayError::NoOfficialContent
+        | ClientRelayError::ResultRelayedAfterRecording
+        | ClientRelayError::RelayedBeforeOfficialization => {
+            WorkbenchError::Invalid(error.to_string())
+        }
         ClientRelayError::Conflict => WorkbenchError::Conflict,
         ClientRelayError::InvalidContentReference | ClientRelayError::OutOfOrder => {
             WorkbenchError::Unavailable
@@ -418,6 +470,86 @@ fn status_wire(status: ClientQuestionStatus) -> ClientQuestionStatusWire {
         ClientQuestionStatus::NoResponseRecorded => ClientQuestionStatusWire::NoResponseRecorded,
         ClientQuestionStatus::AnswerRecorded => ClientQuestionStatusWire::AnswerRecorded,
     }
+}
+
+/// The standing a result relay records: the official read's agreement state
+/// as it is.
+fn standing_of(agreement: &OfficialAgreementState) -> RelayedOfficialStanding {
+    match *agreement {
+        OfficialAgreementState::Current => RelayedOfficialStanding::Current,
+        OfficialAgreementState::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        } => RelayedOfficialStanding::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        },
+        OfficialAgreementState::NotCurrent {
+            agreed_topic_version,
+        } => RelayedOfficialStanding::NotCurrent {
+            agreed_topic_version,
+        },
+    }
+}
+
+/// The wire form of a relayed standing, the official read's agreement
+/// state: `None` while current.
+pub(crate) fn standing_wire(
+    standing: RelayedOfficialStanding,
+) -> Option<OfficialAgreementStateWire> {
+    match standing {
+        RelayedOfficialStanding::Current => None,
+        RelayedOfficialStanding::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        } => Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        }),
+        RelayedOfficialStanding::NotCurrent {
+            agreed_topic_version,
+        } => Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version,
+        }),
+    }
+}
+
+pub(crate) fn currency_wire(currency: ResultRelayCurrency) -> ResultRelayCurrencyWire {
+    match currency {
+        ResultRelayCurrency::Current => ResultRelayCurrencyWire::Current,
+        ResultRelayCurrency::ReconsideredSince {
+            reconsideration,
+            since_topic_version,
+        } => ResultRelayCurrencyWire::ReconsideredSince {
+            reconsideration,
+            since_topic_version,
+        },
+        ResultRelayCurrency::Replaced {
+            current_official_version,
+        } => ResultRelayCurrencyWire::Replaced {
+            current_official_version,
+        },
+    }
+}
+
+/// The facts a result relay is judged and its currency computed against:
+/// the current official record's header event id and versions, the UTC
+/// midnight of the day it was officialized, and its standing.
+pub(crate) fn current_official_facts(
+    current: &CurrentOfficial,
+) -> Result<CurrentOfficialFacts, WorkbenchError> {
+    Ok(CurrentOfficialFacts {
+        official_event_id: current.event_id,
+        official_version: current.record.official_version,
+        wording_version: current.record.wording_version,
+        official_topic_version: current.record.topic_version,
+        officialized_on_micros: current
+            .officialized_at_micros
+            .div_euclid(UTC_DAY_MICROS)
+            .checked_mul(UTC_DAY_MICROS)
+            .ok_or(WorkbenchError::Unavailable)?,
+        standing: standing_of(&current.agreement),
+    })
 }
 
 fn pose_digest(topic_id: Uuid, question: &str) -> [u8; 32] {
@@ -559,6 +691,37 @@ fn no_response_digest(request: &RecordClientNoResponseRequest, reason: &str) -> 
     hasher.update(request.relay.to_be_bytes());
     hasher.update(request.checked_on_micros.to_be_bytes());
     length_prefixed(&mut hasher, reason);
+    hasher.finalize().into()
+}
+
+/// `client-result-relay-v1`: the topic, the previewed official version, the
+/// previewed standing (0 current; 1, the reconsideration and the topic
+/// version it opened at; 2 and the agreed topic version), the channel code
+/// and the relayed date.
+fn result_relay_digest(request: &RecordResultReviewRelayRequest) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"client-result-relay-v1");
+    hasher.update(request.topic_id.as_bytes());
+    hasher.update(request.official_version.to_be_bytes());
+    match request.standing {
+        RelayedOfficialStanding::Current => hasher.update([0u8]),
+        RelayedOfficialStanding::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        } => {
+            hasher.update([1u8]);
+            hasher.update(reconsideration.to_be_bytes());
+            hasher.update(since_topic_version.to_be_bytes());
+        }
+        RelayedOfficialStanding::NotCurrent {
+            agreed_topic_version,
+        } => {
+            hasher.update([2u8]);
+            hasher.update(agreed_topic_version.to_be_bytes());
+        }
+    }
+    hasher.update([channel_code(request.channel)]);
+    hasher.update(request.relayed_on_micros.to_be_bytes());
     hasher.finalize().into()
 }
 
@@ -2026,10 +2189,150 @@ async fn no_response_inner(
     ))
 }
 
+/// Records that the recording member relayed the current official result to
+/// the client, as previewed, how and on which day. Any current member may
+/// (D4); the same official version may be relayed more than once; nothing is
+/// sent to the client and nothing but the relay stream is written.
+///
+/// Order: person check, input validation (the date is a UTC midnight, a
+/// previewed official version and reconsideration number are not 0; no port
+/// call), command guard, one snapshot, membership (`not found` otherwise; the
+/// permission), the relay state and the current official version folded from
+/// that snapshot, and only then an idempotent replay, so a retry of a relay
+/// that succeeded gets its receipt even after the official version moved on;
+/// one clock read (the header time and the recording time the date is
+/// judged against), the event id; then official content exists, the preview
+/// is still the current official version and standing (`Conflict`
+/// otherwise), and the date lies between the officialization day and the
+/// recording. The batch declares the topic, relay and official streams at
+/// their judged versions, no topic-wide guard, writes one event on the relay
+/// stream and no body.
+pub async fn record_result_review_relay(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordResultReviewRelayRequest,
+) -> Result<ResultReviewRelayReceipt, WorkbenchError> {
+    super::observe::command(
+        SERVICE,
+        RECORD_RESULT_RELAY,
+        request.topic_id,
+        result_relay_inner(ports, principal, request),
+    )
+    .await
+}
+
+fn result_relay_receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<ResultReviewRelayReceipt, WorkbenchError> {
+    let (stored, cursor): (StoredResultRelayReceipt, _) = stored_receipt(bytes, cursor_tokens)?;
+    Ok(ResultReviewRelayReceipt {
+        result_relay: stored.result_relay,
+        official_version: stored.official_version,
+        cursor,
+    })
+}
+
+async fn result_relay_inner(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordResultReviewRelayRequest,
+) -> Result<(ResultReviewRelayReceipt, bool), WorkbenchError> {
+    let principal_id = person(principal, NOT_HUMAN)?;
+    if request.relayed_on_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
+        return Err(WorkbenchError::Invalid(RESULT_DATE_FORMAT.into()));
+    }
+    let unpreviewed_reconsideration = matches!(
+        request.standing,
+        RelayedOfficialStanding::UnderReconsideration {
+            reconsideration: 0,
+            ..
+        }
+    );
+    if request.official_version == 0 || unpreviewed_reconsideration {
+        return Err(WorkbenchError::Invalid(PREVIEW_FIRST.into()));
+    }
+    let topic_id = request.topic_id;
+    let key = topic_command_key(
+        principal_id,
+        RECORD_RESULT_RELAY,
+        topic_id,
+        request.command_id,
+    );
+    let digest = result_relay_digest(&request);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    let facts = &snapshot.access.facts;
+    let state = fold_client_relay(&snapshot)?;
+    let current = current_official(&snapshot)?;
+    let official = current.as_ref().map(current_official_facts).transpose()?;
+    // Membership is the permission (D4); the current official version is
+    // judged after the replay, so a relay that committed keeps its receipt
+    // whatever was officialized or reconsidered since.
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((
+            result_relay_receipt(&stored.result_bytes, stored.cursor_tokens)?,
+            true,
+        ));
+    }
+    let recorded_at = ports.clock.now_micros();
+    let event_id = ports.ids.next_event_id();
+    let relayed = client_relay::decide_record_result_relay(
+        facts,
+        &state,
+        official.as_ref(),
+        RecordResultReviewRelay {
+            topic_id,
+            relayer: principal_id,
+            official_version: request.official_version,
+            standing: request.standing,
+            channel: request.channel,
+            relayed_on_micros: request.relayed_on_micros,
+            recorded_at_micros: recorded_at,
+        },
+    )
+    .map_err(relay_error)?;
+    // The decision refuses a topic without official content, so the official
+    // stream read here always exists.
+    let official_stream_version = current
+        .map(|current| current.official_stream_version)
+        .ok_or(WorkbenchError::Unavailable)?;
+    let judged = Judged {
+        recorded_at,
+        stored: StoredResultRelayReceipt {
+            result_relay: relayed.result_relay,
+            official_version: relayed.official_version,
+        },
+        events: vec![Pending {
+            event_id,
+            stream_id: client_relay_stream_id(topic_id),
+            causation_id: key.key,
+            event: DomainEvent::ClientRelay(ClientRelayEvent::ResultReviewRelayed(relayed)),
+        }],
+        // The official stream at `OfficialState.version`: the official
+        // record, its reconsideration standing and its officialization day.
+        expected_versions: vec![
+            topic_expected(facts),
+            relay_expected(topic_id, &state),
+            ExpectedStreamVersion {
+                stream_id: official_stream_id(topic_id),
+                version: official_stream_version,
+            },
+        ],
+        content_writes: Vec::new(),
+    };
+    let committed = commit_judged(ports, principal, key, digest, judged).await?;
+    Ok((
+        result_relay_receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
+}
+
 /// The S-11 read: every question of the topic newest first, each with its
 /// answers in statement order, its relays and no responses in number order
-/// and its status from the relay records alone, and what an answer may mark,
-/// the same for every current member.
+/// and its status from the relay records alone, what an answer may mark, the
+/// current official version a result relay would relay and every result
+/// relay newest first, the same for every current member.
 pub struct ClientRelayService {
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
@@ -2060,9 +2363,13 @@ impl ClientRelayService {
     /// the snapshot's topic version. A question's status comes from its
     /// answers, relays and no responses only; the clock is read once, for
     /// `read_at_micros` alone, so no status, field or order depends on time.
-    /// Carries no member, account, event, statement or content id; the only
-    /// ids are the candidates' claim and invariant ids every member already
-    /// reads on S-02.
+    /// The current official version (the 5.1 definition, with its standing)
+    /// and each result relay with the body of the official record it names
+    /// come from the same snapshot; a relay whose official record is missing
+    /// or differs in its versions is a storage fault. No execution fact is
+    /// read. Carries no member, account, event, statement or content id; the
+    /// only ids are the candidates' claim and invariant ids every member
+    /// already reads on S-02.
     pub async fn read_reflected(
         &self,
         viewer: Uuid,
@@ -2181,6 +2488,8 @@ impl ClientRelayService {
             });
         }
         let context_targets = records.candidates_wire(content).await?;
+        let (official, result_relays) =
+            result_review_wire(content, &snapshot, &state, &recorded_at).await?;
         let topic_version = snapshot.access.facts.version;
         recheck_topic_access(&self.access, viewer, topic_id, topic_version).await?;
         Ok((
@@ -2191,10 +2500,82 @@ impl ClientRelayService {
                 questions,
                 opinions,
                 context_targets,
+                official,
+                result_relays,
             },
             snapshot.access.authorization_position,
         ))
     }
+}
+
+/// The S-11 result review: the current official version a relay would
+/// relay, with its bodies and standing, and every result relay newest first
+/// with the bodies of the official record it names, the standing it was
+/// relayed with and its currency against the current official version.
+async fn result_review_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    state: &ClientRelayState,
+    recorded_at: &BTreeMap<Uuid, i64>,
+) -> Result<(Option<ClientRelayOfficialWire>, Vec<ResultRelayWire>), WorkbenchError> {
+    let current = current_official(snapshot)?;
+    let official = match &current {
+        Some(current) => {
+            let record = &current.record;
+            Some(ClientRelayOfficialWire {
+                official_version: record.official_version,
+                wording_version: record.wording_version,
+                topic_version: record.topic_version,
+                wording: body(content, &record.wording).await?,
+                conditions: optional_body(content, record.conditions.as_ref()).await?,
+                uncertainty: optional_body(content, record.uncertainty.as_ref()).await?,
+                agreement: agreement_wire(&current.agreement),
+                officialized_at_micros: current.officialized_at_micros,
+            })
+        }
+        None => None,
+    };
+    if state.result_relays.is_empty() {
+        return Ok((official, Vec::new()));
+    }
+    // A result relay is only ever recorded against an official record, and
+    // official records are never removed.
+    let current = current
+        .as_ref()
+        .map(current_official_facts)
+        .transpose()?
+        .ok_or(WorkbenchError::Unavailable)?;
+    let mut result_relays = Vec::with_capacity(state.result_relays.len());
+    for record in state.result_relays.iter().rev() {
+        let relayed = &record.relayed;
+        let source = official_record(snapshot, relayed.official_event_id)
+            .filter(|source| {
+                source.official_version == relayed.official_version
+                    && source.wording_version == relayed.wording_version
+                    && source.topic_version == relayed.official_topic_version
+            })
+            .ok_or(WorkbenchError::Unavailable)?;
+        result_relays.push(ResultRelayWire {
+            result_relay: relayed.result_relay,
+            official_version: relayed.official_version,
+            wording_version: relayed.wording_version,
+            official_topic_version: relayed.official_topic_version,
+            agreement: standing_wire(relayed.standing),
+            currency: currency_wire(result_relay_currency(relayed, &current)),
+            wording: body(content, &source.wording).await?,
+            conditions: optional_body(content, source.conditions.as_ref()).await?,
+            uncertainty: optional_body(content, source.uncertainty.as_ref()).await?,
+            channel: channel_wire(relayed.channel),
+            relayed_on_micros: relayed.relayed_on_micros,
+            relayer: member_name(snapshot, relayed.relayer),
+            topic_version: relayed.topic_version,
+            recorded_at_micros: recorded_at
+                .get(&record.event_id)
+                .copied()
+                .ok_or(WorkbenchError::Unavailable)?,
+        });
+    }
+    Ok((official, result_relays))
 }
 
 async fn statement_wire(
@@ -2335,4 +2716,14 @@ async fn body(
         .get(reference)
         .await?
         .ok_or(WorkbenchError::Unavailable)
+}
+
+async fn optional_body(
+    content: &dyn ContentStorePort,
+    reference: Option<&ContentRef>,
+) -> Result<Option<String>, WorkbenchError> {
+    match reference {
+        Some(reference) => Ok(Some(body(content, reference).await?)),
+        None => Ok(None),
+    }
 }

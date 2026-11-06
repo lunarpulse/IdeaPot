@@ -149,6 +149,14 @@ pub fn open_points(data: &TopicWorkbenchWire) -> Vec<OpenPoint> {
     points
 }
 
+/// `Topic` and `Agreement` change the official content and where it stands;
+/// `ClientRelay` changes the client review line.
+const OFFICIAL_KINDS: &[ideapot_wire::ChangeKind] = &[
+    ideapot_wire::ChangeKind::Topic,
+    ideapot_wire::ChangeKind::Agreement,
+    ideapot_wire::ChangeKind::ClientRelay,
+];
+
 #[component]
 pub fn OfficialContent(
     topic_id: String,
@@ -156,20 +164,33 @@ pub fn OfficialContent(
     detail_request: Signal<Option<String>>,
 ) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
-    let minimum = crate::live_updates::use_minimum(
-        Some(topic_id.clone()),
-        &[
-            ideapot_wire::ChangeKind::Topic,
-            ideapot_wire::ChangeKind::Agreement,
-        ],
-    );
+    let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), OFFICIAL_KINDS);
     let mut reload = use_signal(|| 0_u64);
     let mut hydrated = use_signal(|| false);
     use_effect(move || hydrated.set(true));
+    // The minimum of the previous read, to tell a new client relay change
+    // from a reload at the same minimum. Kept outside the render: the
+    // resource runs the latest render's closure.
+    let previous_minimum = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<String>)));
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let _ = reload();
         let minimum = minimum();
+        // Only a read a client relay woke waits briefly, so a burst of relay
+        // records reaches the server once; `Topic` and `Agreement` changes
+        // and reloads read at once, as before.
+        let debounce = crate::workbench::relay_woke(
+            previous_minimum.borrow().as_deref(),
+            minimum.as_deref(),
+            live.notification.peek().as_ref(),
+        );
+        *previous_minimum.borrow_mut() = minimum.clone();
         async move {
+            #[cfg(feature = "web")]
+            if debounce {
+                gloo_timers::future::TimeoutFuture::new(300).await;
+            }
+            #[cfg(not(feature = "web"))]
+            let _ = debounce;
             let result = crate::live_updates::read_reflected(|| {
                 read_official_content_reflected(topic_id.clone(), minimum.clone())
             })
@@ -206,6 +227,10 @@ fn OfficialRecords(
         return rsx! { h2 { id: "official-content-heading", "No official content yet" } p { "Officialization requires decision consent in S-08. Switching views does not publish or commit content." } };
     };
     let standing = Standing::of(&data, current);
+    let (review, review_line) = crate::client_relay::client_review_line(
+        current.official_version,
+        data.latest_client_relay.as_ref(),
+    );
     rsx! {
         h2 { id: "official-content-heading", "Official content" }
         p { "Official content records what every related member explicitly agreed to. Switching views does not publish or commit content." }
@@ -230,6 +255,7 @@ fn OfficialRecords(
         }
         if let Some(wording) = data.current_wording_version { if wording != current.wording_version { p { id: "official-wording-fact", "Decision wording v{wording} is being discussed in S-08. The official content is still decision wording v{current.wording_version}." } } }
         a { href: "#decision", "Open decision and consensus (S-08)" }
+        p { id: "official-client-review", "data-client-review": review, "{review_line}" }
         section { "aria-labelledby": "official-open-points-heading",
             h3 { id: "official-open-points-heading", "Unresolved points in this topic" }
             p { "These stay open after officialization; officializing does not resolve or verify them." }
@@ -357,6 +383,7 @@ fn reconsidered_line(replacer: &OfficialRecordWire) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ideapot_wire::client_relay::ResultRelayCurrencyWire;
     use ideapot_wire::workbench::{ClaimRelationWire, ClaimWire, ObjectionWire};
 
     fn claim(id: u128, state: &str) -> ClaimWire {
@@ -464,6 +491,7 @@ mod tests {
             past,
             agreement: None,
             reconsiderations: Vec::new(),
+            latest_client_relay: None,
         }
     }
 
@@ -798,11 +826,116 @@ mod tests {
             ids.contains(&"official-reconsideration-2".to_owned()),
             "{html}"
         );
+        assert!(ids.contains(&"official-client-review".to_owned()), "{html}");
         let mut unique = ids.clone();
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), ids.len(), "duplicate ids in {ids:?}");
         assert!(!html.contains("<article"), "{html}");
+    }
+
+    #[test]
+    fn the_client_review_line_follows_the_s08_link_apart_from_the_official_standing() {
+        let line = |review: &str, text: &str| {
+            format!("<a href=\"#decision\">Open decision and consensus (S-08)</a><p id=\"official-client-review\" data-client-review=\"{review}\">{text} — no client response recorded. Internal agreement and client acceptance are separate.</p><section aria-labelledby=\"official-open-points-heading\">")
+        };
+        let html = render(true);
+        assert!(
+            html.contains(&line(
+                "not_relayed",
+                "Client review: official version 2 has not been relayed to the client"
+            )),
+            "{html}"
+        );
+        // No official content, no review line.
+        assert!(!render(false).contains("official-client-review"));
+        let relayed = |result_relay, official_version, currency| OfficialClientRelayWire {
+            result_relay,
+            official_version,
+            relayed_on_micros: 86_400_000_000,
+            agreement: None,
+            currency,
+        };
+        let mut data = content(Some(record(1)), vec![]);
+        data.latest_client_relay = Some(relayed(1, 1, ResultRelayCurrencyWire::Current));
+        let html = render_data(data);
+        assert_in_order(
+            &html,
+            &[
+                "<h3 id=\"official-current-heading\">Official version 1 (current)</h3>",
+                "Decision wording v1 · Topic v6",
+                &line(
+                    "relayed",
+                    "Client review: official version 1 relayed to the client on 1970-01-02 UTC (relay 1)",
+                ),
+            ],
+        );
+        // Reconsidered after the relay: the standing lines stay the team's,
+        // the review line says the relay came first.
+        let mut data = content(Some(record(1)), vec![]);
+        data.agreement = Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 1,
+            since_topic_version: 7,
+        });
+        data.reconsiderations = vec![reconsideration(1, 1, ReconsiderationStatusWire::Open)];
+        data.latest_client_relay = Some(relayed(
+            1,
+            1,
+            ResultRelayCurrencyWire::ReconsideredSince {
+                reconsideration: 1,
+                since_topic_version: 7,
+            },
+        ));
+        let html = render_data(data);
+        assert_in_order(
+            &html,
+            &[
+                "<h3 id=\"official-current-heading\">Official version 1 (under reconsideration)</h3>",
+                "<p id=\"official-reconsideration\">",
+                &line(
+                    "relayed_before_reconsideration",
+                    "Client review: official version 1 was relayed to the client on 1970-01-02 UTC (relay 1), before reconsideration 1 opened",
+                ),
+            ],
+        );
+        // A new official version: what the client heard was replaced.
+        let mut data = content(Some(record(2)), vec![record(1)]);
+        data.latest_client_relay = Some(relayed(
+            2,
+            1,
+            ResultRelayCurrencyWire::Replaced {
+                current_official_version: 2,
+            },
+        ));
+        let html = render_data(data);
+        assert!(
+            html.contains(&line(
+                "not_relayed",
+                "Client review: official version 2 has not been relayed to the client; the last relay was of official version 1 on 1970-01-02 UTC (relay 2)"
+            )),
+            "{html}"
+        );
+        for absent in [
+            "Accepted",
+            "Client confirmed",
+            "Reviewed by the client",
+            "role=\"status\"",
+            "role=\"alert\"",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn the_official_view_also_wakes_on_client_relay_changes() {
+        assert_eq!(
+            OFFICIAL_KINDS,
+            &[
+                ideapot_wire::ChangeKind::Topic,
+                ideapot_wire::ChangeKind::Agreement,
+                ideapot_wire::ChangeKind::ClientRelay,
+            ]
+        );
     }
 
     #[test]

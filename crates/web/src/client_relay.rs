@@ -32,21 +32,34 @@
 //! never drops a request whose outcome is unknown, and only sending that
 //! exact request again confirms it, including the records it marked as
 //! changed by the client's words.
+//!
+//! The result review section previews the current official content a member
+//! relays to the client (wording, conditions, uncertainty, version and where
+//! that version stands) and records only that it was relayed, how and on
+//! which day; nothing is sent from here and no relay is the client's
+//! response or acceptance. Its command and its preview belong to the records
+//! component too: a preview captures the official version and its standing
+//! when it opens, turns invalid once a read shows either changed, and the
+//! request carries what it captured.
 use crate::command::{
     check, failure, use_retry, Command, Failure, Outcome, RecoveryWording, Retry, Wording,
 };
 use crate::impact::read_minimum;
 use crate::workbench::{
-    date_micros, field_error_id, utc, utc_date, Choice, FieldError, Fields, TextField,
+    date_micros, field_error_id, restore_focus, utc, utc_date, Choice, FieldError, Fields,
+    TextField,
 };
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
+use ideapot_wire::agreement::{OfficialAgreementStateWire, OfficialClientRelayWire};
 use ideapot_wire::client_relay::*;
 use ideapot_wire::ChangeKind;
 
 /// `Topic` renames a removed member and changes the topic version line and
 /// the invariant candidates; `ClientRelay` changes the records; `Claim` and
-/// `Agreement` change the claim and decision candidates a recorder can mark.
+/// `Agreement` change the claim and decision candidates a recorder can mark,
+/// and `Agreement` also changes the official content a result relay
+/// previews and where it stands (officialization, reconsideration).
 const CLIENT_RELAY_KINDS: &[ChangeKind] = &[
     ChangeKind::Topic,
     ChangeKind::ClientRelay,
@@ -165,6 +178,29 @@ fn client_channel(channel: ClientChannelWire) -> ideapot_application::ClientChan
         ClientChannelWire::Email => ideapot_application::ClientChannel::Email,
         ClientChannelWire::Message => ideapot_application::ClientChannel::Message,
         ClientChannelWire::Other => ideapot_application::ClientChannel::Other,
+    }
+}
+
+/// Where the previewed official version stood; `null` is the current
+/// agreement.
+#[cfg(feature = "server")]
+fn relayed_standing(
+    agreement: Option<OfficialAgreementStateWire>,
+) -> ideapot_application::RelayedOfficialStanding {
+    match agreement {
+        None => ideapot_application::RelayedOfficialStanding::Current,
+        Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        }) => ideapot_application::RelayedOfficialStanding::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        },
+        Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version,
+        }) => ideapot_application::RelayedOfficialStanding::NotCurrent {
+            agreed_topic_version,
+        },
     }
 }
 
@@ -365,6 +401,34 @@ pub async fn record_client_no_response(
     Ok(no_response_result_wire(receipt))
 }
 
+/// A missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn record_result_review_relay(
+    request: RecordResultReviewRelayWire,
+) -> Result<ResultReviewRelayResultWire, ServerFnError> {
+    let principal = principal().await?;
+    let receipt = ideapot_application::record_result_review_relay(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RecordResultReviewRelayRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            official_version: request.official_version,
+            standing: relayed_standing(request.agreement),
+            channel: client_channel(request.channel),
+            relayed_on_micros: request.relayed_on_micros,
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(ResultReviewRelayResultWire {
+        result_relay: receipt.result_relay,
+        official_version: receipt.official_version,
+        cursor: receipt.cursor,
+    })
+}
+
 /// Unreflected read for server tests.
 #[cfg(feature = "server")]
 pub async fn read_client_relay(topic_id: String) -> Result<ClientRelayWire, ServerFnError> {
@@ -549,6 +613,34 @@ const NO_RESPONSE_RECOVERY: RecoveryWording = RecoveryWording {
     label: "Record no response again to confirm",
     busy: "Confirming no response…",
 };
+
+const RESULT_SCOPE: &str = "client-result-relay";
+const RESULT_HEADING: &str = "Client review of the official result";
+const RESULT_HELP: &str = "Relay only the current official content to the client: its wording, conditions, uncertainty and version. Nothing is sent from here. Record only that you relayed it, how and on which day. A relay is not the client's response or acceptance.";
+const NO_OFFICIAL: &str = "There is no official content to relay yet. A result can be relayed to the client only after the decision is officialized.";
+const RESULT_OPENER_ID: &str = "client-result-preview-opener";
+const RESULT_OPENER: &str = "Preview the result relay";
+const RESULT_PREVIEW: &str = "Result relay preview";
+/// Team agreement is not the client's acceptance: the preview's fixed
+/// sentence and the end of every client review line.
+const RESULT_BOUNDARY: &str = "Internal agreement and client acceptance are separate.";
+const RESULT_EXCLUDED: &str = "Only the official wording, conditions, uncertainty and version are relayed. Positions, reasons, member handles, private content and execution state are not part of the relay.";
+const RESULT_FORM: &str = "Record that this result was relayed to the client";
+const RESULT_INVALID: &str = "This preview is no longer valid: the official version or its reconsideration state changed. Close it and preview the current official version again.";
+const PREVIEW_CURRENT: &str = "This is the current official content.";
+const NONE_STATED: &str = "None stated";
+const RESULT_DATE_FORMAT: &str = "Enter the date the result was relayed as YYYY-MM-DD.";
+const RELAYED_BEFORE_OFFICIALIZATION: &str = "The date the result was relayed cannot be earlier than the day this official version was officialized.";
+const RESULT_CONFLICT_TEXT: &str = "Not recorded: the official content, the topic or the client relay changed. Reload the client relay and preview the current official version again.";
+const RESULT_RECOVERY: RecoveryWording = RecoveryWording {
+    reason: "Record result relay again to confirm sends your earlier request unchanged; it cannot record a second relay.",
+    label: "Record result relay again to confirm",
+    busy: "Confirming result relay…",
+};
+const RESULT_RELAYED_KIND: &str = "Official result relayed to the client (recorded by the team)";
+const NO_RESULT_RELAYS: &str = "No result relays recorded yet.";
+const NO_CLIENT_RESPONSE: &str = "No client response recorded";
+const DAY_MICROS: i64 = 86_400_000_000;
 
 /// What a no response is and which relay it is for: the latest one on screen.
 fn no_response_help(relay: u64) -> String {
@@ -778,12 +870,147 @@ fn no_response_text(result: &ClientNoResponseResultWire, relay: u64) -> String {
     )
 }
 
-/// The failure line: a conflict in this screen's wording, anything else in
+fn result_relayed_text(result: &ResultReviewRelayResultWire) -> String {
+    format!(
+        "Relay {} of official version {} recorded. No client response is recorded yet.",
+        result.result_relay, result.official_version
+    )
+}
+
+/// The client review line of the current official version `official_version`
+/// from its latest result relay, with its `data-client-review` value; the
+/// same line on S-11 and in the S-02 official view. Every line says that no
+/// client response is recorded and that team agreement is not the client's
+/// acceptance.
+pub(crate) fn client_review_line(
+    official_version: u64,
+    latest: Option<&OfficialClientRelayWire>,
+) -> (&'static str, String) {
+    let m = official_version;
+    let (review, line) = match latest {
+        None => (
+            "not_relayed",
+            format!("Client review: official version {m} has not been relayed to the client"),
+        ),
+        Some(relay) => {
+            let (date, k) = (utc_date(relay.relayed_on_micros), relay.result_relay);
+            match relay.currency {
+                ResultRelayCurrencyWire::Replaced { .. } => (
+                    "not_relayed",
+                    format!(
+                        "Client review: official version {m} has not been relayed to the client; the last relay was of official version {} on {date} (relay {k})",
+                        relay.official_version
+                    ),
+                ),
+                ResultRelayCurrencyWire::ReconsideredSince {
+                    reconsideration, ..
+                } => (
+                    "relayed_before_reconsideration",
+                    format!("Client review: official version {m} was relayed to the client on {date} (relay {k}), before reconsideration {reconsideration} opened"),
+                ),
+                ResultRelayCurrencyWire::Current => match relay.agreement {
+                    Some(OfficialAgreementStateWire::UnderReconsideration {
+                        reconsideration,
+                        ..
+                    }) => (
+                        "relayed",
+                        format!("Client review: official version {m} relayed to the client on {date} (relay {k}) as under reconsideration {reconsideration}"),
+                    ),
+                    None | Some(OfficialAgreementStateWire::NotCurrent { .. }) => (
+                        "relayed",
+                        format!("Client review: official version {m} relayed to the client on {date} (relay {k})"),
+                    ),
+                },
+            }
+        }
+    };
+    (
+        review,
+        format!("{line} — no client response recorded. {RESULT_BOUNDARY}"),
+    )
+}
+
+/// A listed result relay as the latest one the review line reads.
+fn latest_relay(relayed: &ResultRelayWire) -> OfficialClientRelayWire {
+    OfficialClientRelayWire {
+        result_relay: relayed.result_relay,
+        official_version: relayed.official_version,
+        relayed_on_micros: relayed.relayed_on_micros,
+        agreement: relayed.agreement,
+        currency: relayed.currency,
+    }
+}
+
+/// `data-official-standing` of the previewed version.
+fn standing_attr(agreement: Option<OfficialAgreementStateWire>) -> &'static str {
+    match agreement {
+        None => "current",
+        Some(OfficialAgreementStateWire::UnderReconsideration { .. }) => "under_reconsideration",
+        Some(OfficialAgreementStateWire::NotCurrent { .. }) => "not_current",
+    }
+}
+
+/// Where the previewed official version `n` stands, which the member tells
+/// the client.
+fn preview_standing_text(n: u64, agreement: Option<OfficialAgreementStateWire>) -> String {
+    match agreement {
+        None => PREVIEW_CURRENT.into(),
+        Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        }) => format!("Under reconsideration: official version {n} is being reconsidered (reconsideration {reconsideration}, since Topic v{since_topic_version}). Tell the client that this result is under reconsideration."),
+        Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version,
+        }) => format!("Official version {n} is no longer the current agreement: the topic changed after Topic v{agreed_topic_version}. It stays the official content; tell the client so."),
+    }
+}
+
+/// Where the relayed official version stood when the relay was recorded.
+fn relayed_standing_text(agreement: Option<OfficialAgreementStateWire>) -> String {
+    match agreement {
+        None => "Relayed as the current official content.".into(),
+        Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration,
+            since_topic_version,
+        }) => format!("Relayed as under reconsideration (reconsideration {reconsideration}, since Topic v{since_topic_version})."),
+        Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version,
+        }) => format!("Relayed as official content that was no longer the current agreement (the topic changed after Topic v{agreed_topic_version})."),
+    }
+}
+
+/// `data-relay-currency` of a result relay.
+fn currency_attr(currency: ResultRelayCurrencyWire) -> &'static str {
+    match currency {
+        ResultRelayCurrencyWire::Current => "current",
+        ResultRelayCurrencyWire::ReconsideredSince { .. } => "reconsidered_since",
+        ResultRelayCurrencyWire::Replaced { .. } => "replaced",
+    }
+}
+
+/// Whether what the client heard of official version `n` is still the
+/// official content.
+fn currency_text(n: u64, currency: ResultRelayCurrencyWire) -> String {
+    match currency {
+        ResultRelayCurrencyWire::Current => {
+            format!("Official version {n} is still the current official content.")
+        }
+        ResultRelayCurrencyWire::ReconsideredSince {
+            reconsideration,
+            since_topic_version,
+        } => format!("Official version {n} has been under reconsideration since Topic v{since_topic_version} (reconsideration {reconsideration}); this relay was recorded before it opened."),
+        ResultRelayCurrencyWire::Replaced {
+            current_official_version,
+        } => format!("Relayed official version v{n}; current is v{current_official_version}."),
+    }
+}
+
+/// The failure line: a conflict in the command's wording, anything else in
 /// the server's (an unavailable topic says so). An unknown outcome has no
 /// line of its own: its recovery says so.
-fn failure_text(failure: &Failure) -> Option<String> {
+fn failure_text(failure: &Failure, conflict: &str) -> Option<String> {
     match failure {
-        Failure::Conflict => Some(CONFLICT_TEXT.into()),
+        Failure::Conflict => Some(conflict.into()),
         Failure::Unknown => None,
         Failure::Rejected(text) => Some(text.clone()),
     }
@@ -1055,6 +1282,39 @@ fn validate_no_response(fields: &Fields) -> Result<NoResponseInput, Fields> {
     }
 }
 
+/// Checks a result relay's channel and day; the day may not be before the
+/// day the official version was officialized, in the server's wording.
+fn validate_result_relay(
+    fields: &Fields,
+    officialized_at_micros: i64,
+) -> Result<RelayInput, Fields> {
+    let mut errors = Fields::new();
+    let channel = channel_of(&text(fields, CHANNEL));
+    if channel.is_none() {
+        errors.insert(CHANNEL.into(), CHOOSE_CHANNEL.into());
+    }
+    let officialized_on =
+        officialized_at_micros.saturating_sub(officialized_at_micros.rem_euclid(DAY_MICROS));
+    let relayed_on_micros = match said_on(&text(fields, RELAYED_ON)) {
+        None => {
+            errors.insert(RELAYED_ON.into(), RESULT_DATE_FORMAT.into());
+            None
+        }
+        Some(day) if day < officialized_on => {
+            errors.insert(RELAYED_ON.into(), RELAYED_BEFORE_OFFICIALIZATION.into());
+            None
+        }
+        Some(day) => Some(day),
+    };
+    match (channel, relayed_on_micros) {
+        (Some(channel), Some(relayed_on_micros)) => Ok(RelayInput {
+            channel,
+            relayed_on_micros,
+        }),
+        _ => Err(errors),
+    }
+}
+
 impl Command for PoseClientQuestionWire {
     fn command_id(&self) -> Uuid {
         self.command_id
@@ -1118,9 +1378,20 @@ impl Command for RecordClientNoResponseWire {
     }
 }
 
-/// A client relay request and the result its server function returns.
+impl Command for RecordResultReviewRelayWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self { command_id, ..self }
+    }
+}
+
+/// A client relay request, the result its server function returns and the
+/// line a conflict reports.
 trait RelayCommand: Command {
     type Result;
+    const CONFLICT: &'static str = CONFLICT_TEXT;
 }
 
 impl RelayCommand for PoseClientQuestionWire {
@@ -1149,6 +1420,11 @@ impl RelayCommand for RecordClientQuestionRelayedWire {
 
 impl RelayCommand for RecordClientNoResponseWire {
     type Result = ClientNoResponseResultWire;
+}
+
+impl RelayCommand for RecordResultReviewRelayWire {
+    type Result = ResultReviewRelayResultWire;
+    const CONFLICT: &'static str = RESULT_CONFLICT_TEXT;
 }
 
 // ── Controllers ────────────────────────────────────────────────────────────
@@ -1234,7 +1510,7 @@ impl<T: RelayCommand + 'static> Controller<T> {
             Err(error) => {
                 let failure = failure(&error);
                 self.retry.write().failed(&failure);
-                if let Some(text) = failure_text(&failure) {
+                if let Some(text) = failure_text(&failure, T::CONFLICT) {
                     self.report(false, text);
                 }
                 None
@@ -1357,10 +1633,11 @@ pub fn ClientRelay(topic_id: String) -> Element {
     }
 }
 
-/// The records of one reflected read. It owns the question and opinion
-/// commands, so their retained requests outlive the forms and every live
-/// re-read; `reload_generation` counts explicit reloads and `oncommitted`
-/// receives the commit cursor of a confirmed command.
+/// The records of one reflected read. It owns the question, opinion and
+/// result relay commands and the result preview, so their retained requests
+/// and what the preview captured outlive the forms and every live re-read;
+/// `reload_generation` counts explicit reloads and `oncommitted` receives
+/// the commit cursor of a confirmed command.
 #[component]
 fn ClientRelayRecords(
     topic_id: Uuid,
@@ -1370,6 +1647,8 @@ fn ClientRelayRecords(
 ) -> Element {
     let pose = use_controller::<PoseClientQuestionWire>(reload_generation);
     let opinion = use_controller::<RecordClientOpinionWire>(reload_generation);
+    let result = use_controller::<RecordResultReviewRelayWire>(reload_generation);
+    let preview = use_signal(|| None::<PreviewState>);
     // Each form and its recovery share one path, spawned from this stable
     // scope; the recovery supplies the exact retained request.
     let send = move |request: PoseClientQuestionWire| {
@@ -1390,9 +1669,21 @@ fn ClientRelayRecords(
             }
         });
     };
+    // A confirmed relay closes the preview; its result line takes focus.
+    let send_result = move |request: RecordResultReviewRelayWire| {
+        result.sending();
+        spawn(async move {
+            if let Some(receipt) = result.settle(record_result_review_relay(request).await) {
+                close_preview(preview, false);
+                result.report(true, result_relayed_text(&receipt));
+                oncommitted.call(receipt.cursor);
+            }
+        });
+    };
     rsx! {
         RecordsBody { topic_id, data, reload_generation, pose, onpose: send, onrecover: move |_| { if let Some(request) = pose.recover() { send(request); } },
             opinion, onopinion: send_opinion, onrecoveropinion: move |_| { if let Some(request) = opinion.recover() { send_opinion(request); } },
+            result, preview, onresult: send_result, onrecoverresult: move |_| { if let Some(request) = result.recover() { send_result(request); } },
             oncommitted
         }
     }
@@ -1409,6 +1700,10 @@ fn RecordsBody(
     opinion: Controller<RecordClientOpinionWire>,
     onopinion: EventHandler<RecordClientOpinionWire>,
     onrecoveropinion: EventHandler<()>,
+    result: Controller<RecordResultReviewRelayWire>,
+    preview: Signal<Option<PreviewState>>,
+    onresult: EventHandler<RecordResultReviewRelayWire>,
+    onrecoverresult: EventHandler<()>,
     oncommitted: EventHandler<String>,
 ) -> Element {
     rsx! {
@@ -1441,6 +1736,225 @@ fn RecordsBody(
                     }
                 }
             }
+        }
+        ResultReviewSection { topic_id, official: data.official.clone(), relays: data.result_relays.clone(),
+            controller: result, preview, onrelay: onresult, onrecover: onrecoverresult
+        }
+    }
+}
+
+/// What a result preview captured when it opened: the official version and
+/// where it stood. The request carries exactly these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PreviewKey {
+    official_version: u64,
+    agreement: Option<OfficialAgreementStateWire>,
+}
+
+impl PreviewKey {
+    fn of(official: &ClientRelayOfficialWire) -> Self {
+        Self {
+            official_version: official.official_version,
+            agreement: official.agreement,
+        }
+    }
+}
+
+/// An open result preview, or one a later read made invalid: it stays
+/// invalid until the member closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreviewState {
+    Open(PreviewKey),
+    Invalidated,
+}
+
+/// Closes the result preview; `refocus` returns focus to its opener.
+fn close_preview(mut preview: Signal<Option<PreviewState>>, refocus: bool) {
+    preview.set(None);
+    if refocus {
+        restore_focus(RESULT_OPENER_ID);
+    }
+}
+
+/// The result review: the client review line of the current official
+/// version, the preview and its relay form, and the recorded result relays,
+/// newest first. While the relay's outcome is unknown, neither the opener
+/// nor the preview is offered, only the recovery that sends the exact
+/// retained request again, whatever official version a later read shows.
+#[component]
+fn ResultReviewSection(
+    topic_id: Uuid,
+    official: Option<ClientRelayOfficialWire>,
+    relays: Vec<ResultRelayWire>,
+    controller: Controller<RecordResultReviewRelayWire>,
+    mut preview: Signal<Option<PreviewState>>,
+    onrelay: EventHandler<RecordResultReviewRelayWire>,
+    onrecover: EventHandler<()>,
+) -> Element {
+    let current = official.as_ref().map(PreviewKey::of);
+    // A read that shows another official version or standing invalidates an
+    // open preview for good.
+    use_effect(use_reactive!(|current| {
+        let opened = *preview.peek();
+        if let Some(PreviewState::Open(opened)) = opened {
+            if Some(opened) != current {
+                preview.set(Some(PreviewState::Invalidated));
+            }
+        }
+    }));
+    // The same rule before the effect has run, so this render never offers
+    // a form for values the read no longer shows.
+    let shown = match preview() {
+        Some(PreviewState::Open(opened)) if Some(opened) == current => {
+            Some(PreviewState::Open(opened))
+        }
+        Some(_) => Some(PreviewState::Invalidated),
+        None => None,
+    };
+    let (pending, unknown) = progress(controller);
+    let latest = relays.first().map(latest_relay);
+    let review = official
+        .as_ref()
+        .map(|official| client_review_line(official.official_version, latest.as_ref()));
+    rsx! {
+        section { id: "client-result-review", "aria-labelledby": "client-result-review-heading", class: "mt-5 rounded border border-rule p-5",
+            h2 { id: "client-result-review-heading", class: "text-doc-h3", "{RESULT_HEADING}" }
+            p { id: "client-result-review-help", "{RESULT_HELP}" }
+            if let (Some(official), Some((review, line))) = (official, review) {
+                p { id: "client-result-review-status", "data-client-review": review, "{line}" }
+                if !unknown {
+                    button { id: RESULT_OPENER_ID, r#type: "button", class: "mt-3 rounded border border-rule px-4 py-3",
+                        "aria-disabled": "{shown == Some(PreviewState::Invalidated)}",
+                        onclick: move |_| {
+                            if shown != Some(PreviewState::Invalidated) {
+                                preview.set(current.map(PreviewState::Open));
+                            }
+                        },
+                        "{RESULT_OPENER}"
+                    }
+                    if let Some(state) = shown {
+                        ResultPreview { topic_id, official: official.clone(), state, controller, preview, onrelay }
+                    }
+                }
+            } else {
+                p { id: "client-result-review-none", "{NO_OFFICIAL}" }
+            }
+            if unknown {
+                Recovery { id: RESULT_SCOPE.to_owned(), wording: RESULT_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
+            }
+            OutcomeLine { id: RESULT_SCOPE.to_owned(), slot: controller.outcome }
+            if relays.is_empty() {
+                p { id: "client-result-relays-none", "{NO_RESULT_RELAYS}" }
+            } else {
+                ol { id: "client-result-relays", class: "mt-4 flex flex-col gap-4",
+                    for relayed in relays.iter() {
+                        ResultRelayItem { key: "{relayed.result_relay}", relayed: relayed.clone() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The preview region: exactly the official content relayed and where its
+/// version stands, the fixed boundary sentence and the relay form; or, once
+/// a read changed the official version or its standing, only why it is no
+/// longer valid. The form sends what the preview captured when it opened.
+#[component]
+fn ResultPreview(
+    topic_id: Uuid,
+    official: ClientRelayOfficialWire,
+    state: PreviewState,
+    controller: Controller<RecordResultReviewRelayWire>,
+    preview: Signal<Option<PreviewState>>,
+    onrelay: EventHandler<RecordResultReviewRelayWire>,
+) -> Element {
+    let PreviewState::Open(key) = state else {
+        return rsx! {
+            section { id: "client-result-preview", "aria-label": RESULT_PREVIEW, tabindex: "-1",
+                onmounted: move |event| { if crate::workbench::focus_was_lost() { spawn(async move { let _ = event.set_focus(true).await; }); } },
+                onkeydown: move |event| { if event.key() == Key::Escape { close_preview(preview, true); } },
+                p { id: "client-result-preview-invalid", "{RESULT_INVALID}" }
+                button { r#type: "button", class: "mt-2 rounded border border-rule px-4 py-3", onclick: move |_| close_preview(preview, true), "Close" }
+            }
+        };
+    };
+    let Controller {
+        mut retry,
+        fields,
+        mut errors,
+        ..
+    } = controller;
+    let pending = retry.read().pending;
+    let n = key.official_version;
+    let officialized_at = official.officialized_at_micros;
+    rsx! {
+        section { id: "client-result-preview", "aria-label": RESULT_PREVIEW, tabindex: "-1", class: "mt-4 rounded border border-rule p-4",
+            onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
+            onkeydown: move |event| { if event.key() == Key::Escape { close_preview(preview, true); } },
+            h3 { class: "font-semibold", "Relay preview: official version {n}" }
+            p { id: "client-result-preview-version", "Official version {n} · Decision wording v{official.wording_version} · Topic v{official.topic_version} · officialized {utc(officialized_at)}" }
+            p { id: "client-result-preview-standing", "data-official-standing": standing_attr(key.agreement), "{preview_standing_text(n, key.agreement)}" }
+            h4 { "Wording" }
+            p { id: "client-result-preview-wording", class: "whitespace-pre-wrap", "{official.wording}" }
+            h4 { "Conditions" }
+            p { id: "client-result-preview-conditions", class: "whitespace-pre-wrap", "{official.conditions.as_deref().unwrap_or(NONE_STATED)}" }
+            h4 { "Uncertainty" }
+            p { id: "client-result-preview-uncertainty", class: "whitespace-pre-wrap", "{official.uncertainty.as_deref().unwrap_or(NONE_STATED)}" }
+            p { id: "client-result-preview-boundary", "{RESULT_BOUNDARY}" }
+            p { id: "client-result-preview-excluded", "{RESULT_EXCLUDED}" }
+            form { "aria-label": RESULT_FORM, "aria-describedby": "client-result-preview-boundary",
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    let input = match validate_result_relay(&fields.read(), officialized_at) {
+                        Ok(input) => input,
+                        Err(found) => { errors.set(found); return; }
+                    };
+                    errors.write().clear();
+                    // The request carries the official version and standing
+                    // the preview captured, never later ones.
+                    let request = retry.write().submit(key.official_version, |_| RecordResultReviewRelayWire {
+                        command_id: Uuid::nil(),
+                        topic_id,
+                        official_version: key.official_version,
+                        agreement: key.agreement,
+                        channel: input.channel,
+                        relayed_on_micros: input.relayed_on_micros,
+                    });
+                    if let Some(request) = request { onrelay.call(request); }
+                },
+                fieldset { disabled: pending,
+                    Choice { name: CHANNEL, options: channel_options(), fields, errors, scope: RESULT_SCOPE.to_owned() }
+                    TextField { name: RELAYED_ON, fields, errors, scope: RESULT_SCOPE.to_owned() }
+                    button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
+                        if pending { "Recording…" } else { "Record result relay" }
+                    }
+                }
+            }
+            button { r#type: "button", class: "mt-2 rounded border border-rule px-4 py-3", onclick: move |_| close_preview(preview, true), "Close preview" }
+        }
+    }
+}
+
+/// One recorded result relay: what was relayed, where that official version
+/// stood then and whether it is still the official content; never a client
+/// response.
+#[component]
+fn ResultRelayItem(relayed: ResultRelayWire) -> Element {
+    let (k, n) = (relayed.result_relay, relayed.official_version);
+    let item = format!("client-result-relay-{k}");
+    rsx! {
+        li { id: "{item}", "data-record-kind": "result_relayed", "data-relay-currency": currency_attr(relayed.currency), class: "rounded border border-rule p-3",
+            p { id: "{item}-kind", "{RESULT_RELAYED_KIND}" }
+            p { id: "{item}-version", "Official version {n} · Decision wording v{relayed.wording_version} · Topic v{relayed.official_topic_version}" }
+            p { id: "{item}-standing", "{relayed_standing_text(relayed.agreement)}" }
+            p { id: "{item}-currency", "{currency_text(n, relayed.currency)}" }
+            blockquote { id: "{item}-wording", class: "whitespace-pre-wrap", "{relayed.wording}" }
+            p { id: "{item}-conditions", "Conditions: {relayed.conditions.as_deref().unwrap_or(NONE_STATED)}" }
+            p { id: "{item}-uncertainty", "Uncertainty: {relayed.uncertainty.as_deref().unwrap_or(NONE_STATED)}" }
+            p { id: "{item}-source", "Relay {k}: relayed by {relayed.relayer} · {channel_text(&relayed.channel)} · relayed on {utc_date(relayed.relayed_on_micros)}" }
+            p { id: "{item}-recorded", "Recorded at Topic v{relayed.topic_version} · {utc(relayed.recorded_at_micros)}" }
+            p { id: "{item}-response", "data-record-kind": "no_client_response", "{NO_CLIENT_RESPONSE}" }
         }
     }
 }
@@ -2688,6 +3202,8 @@ mod tests {
             questions,
             context_targets: ClientContextCandidatesWire::default(),
             opinions: vec![],
+            official: None,
+            result_relays: vec![],
         }
     }
 
@@ -2838,23 +3354,30 @@ mod tests {
         baseline: Signal<Option<Signal<Option<ClientWordingWire>>>>,
         relay: Signal<Option<Controller<RecordClientQuestionRelayedWire>>>,
         no_response: Signal<Option<Controller<RecordClientNoResponseWire>>>,
+        result: Signal<Option<Controller<RecordResultReviewRelayWire>>>,
+        preview: Signal<Option<Signal<Option<PreviewState>>>>,
     }
 
-    /// The records with question and opinion controllers the test can
-    /// reach, which outlive the forms and the live re-reads, as in
-    /// `ClientRelayRecords`.
+    /// The records with question, opinion and result relay controllers and
+    /// the result preview the test can reach, which outlive the forms and
+    /// the live re-reads, as in `ClientRelayRecords`.
     #[component]
     fn RecordsHarness(data: ClientRelayWire) -> Element {
         let mut probe = use_context::<Probe>();
         let reload_generation = (probe.reload)();
         let pose = use_controller::<PoseClientQuestionWire>(reload_generation);
         let opinion = use_controller::<RecordClientOpinionWire>(reload_generation);
+        let result = use_controller::<RecordResultReviewRelayWire>(reload_generation);
+        let preview = use_signal(|| None::<PreviewState>);
         use_effect(move || probe.pose.set(Some(pose)));
         use_effect(move || probe.opinion.set(Some(opinion)));
+        use_effect(move || probe.result.set(Some(result)));
+        use_effect(move || probe.preview.set(Some(preview)));
         let data = (probe.live_relay)().unwrap_or(data);
         rsx! {
             RecordsBody { topic_id: topic(), data, reload_generation, pose, onpose: move |_| {}, onrecover: move |_| {},
-                opinion, onopinion: move |_| {}, onrecoveropinion: move |_| {}, oncommitted: move |_| {}
+                opinion, onopinion: move |_| {}, onrecoveropinion: move |_| {},
+                result, preview, onresult: move |_| {}, onrecoverresult: move |_| {}, oncommitted: move |_| {}
             }
         }
     }
@@ -2929,6 +3452,8 @@ mod tests {
             baseline: Signal::new(None),
             relay: Signal::new(None),
             no_response: Signal::new(None),
+            result: Signal::new(None),
+            preview: Signal::new(None),
         });
         dom.provide_root_context(probe);
         dom.rebuild_in_place();
@@ -3222,7 +3747,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                failure_text(&failure(&ServerFnError::new(message))).as_deref(),
+                failure_text(&failure(&ServerFnError::new(message)), CONFLICT_TEXT).as_deref(),
                 expected,
                 "{message}"
             );
@@ -5567,7 +6092,7 @@ mod tests {
             "The date you checked for a response cannot be later than today.",
         ] {
             assert_eq!(
-                failure_text(&failure(&ServerFnError::new(message))).as_deref(),
+                failure_text(&failure(&ServerFnError::new(message)), CONFLICT_TEXT).as_deref(),
                 Some(message),
                 "{message}"
             );
@@ -6283,5 +6808,803 @@ mod tests {
             assert_eq!(fresh.relay, 2, "a new draft for the latest relay");
             assert_ne!(fresh.command_id, sent.command_id);
         });
+    }
+
+    // ── Result review ───────────────────────────────────────────────────────
+
+    const UNDER_RECONSIDERATION: OfficialAgreementStateWire =
+        OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 1,
+            since_topic_version: 7,
+        };
+    const NOT_CURRENT: OfficialAgreementStateWire = OfficialAgreementStateWire::NotCurrent {
+        agreed_topic_version: 6,
+    };
+
+    fn official_wording(version: u64) -> String {
+        format!("Archive every folder monthly (v{version}).\nOnly the pilot team.")
+    }
+
+    /// Official version `version` at decision wording `version + 1`, agreed at
+    /// Topic v6 and officialized on 1970-01-11 at 01:00 UTC.
+    fn official(
+        version: u64,
+        agreement: Option<OfficialAgreementStateWire>,
+    ) -> ClientRelayOfficialWire {
+        ClientRelayOfficialWire {
+            official_version: version,
+            wording_version: version + 1,
+            topic_version: 6,
+            wording: official_wording(version),
+            conditions: Some("Only reversible operations".into()),
+            uncertainty: None,
+            agreement,
+            officialized_at_micros: 10 * DAY + 3_600_000_000,
+        }
+    }
+
+    fn result_relay(
+        k: u64,
+        version: u64,
+        agreement: Option<OfficialAgreementStateWire>,
+        currency: ResultRelayCurrencyWire,
+        relayed_on_micros: i64,
+    ) -> ResultRelayWire {
+        ResultRelayWire {
+            result_relay: k,
+            official_version: version,
+            wording_version: version + 1,
+            official_topic_version: 6,
+            agreement,
+            currency,
+            wording: official_wording(version),
+            conditions: Some("Only reversible operations".into()),
+            uncertainty: None,
+            channel: ClientChannelWire::Email,
+            relayed_on_micros,
+            relayer: "consultant".into(),
+            topic_version: 7,
+            recorded_at_micros: 13 * DAY + 5_000_000,
+        }
+    }
+
+    fn reviewed(
+        official: Option<ClientRelayOfficialWire>,
+        relays: Vec<ResultRelayWire>,
+    ) -> ClientRelayWire {
+        let mut data = relay(vec![]);
+        data.official = official;
+        data.result_relays = relays;
+        data
+    }
+
+    fn result_request(
+        official_version: u64,
+        agreement: Option<OfficialAgreementStateWire>,
+    ) -> RecordResultReviewRelayWire {
+        RecordResultReviewRelayWire {
+            command_id: Uuid::nil(),
+            topic_id: topic(),
+            official_version,
+            agreement,
+            channel: ClientChannelWire::Email,
+            relayed_on_micros: 12 * DAY,
+        }
+    }
+
+    fn result_receipt(k: u64, version: u64) -> ResultReviewRelayResultWire {
+        ResultReviewRelayResultWire {
+            result_relay: k,
+            official_version: version,
+            cursor: "c".into(),
+        }
+    }
+
+    /// The result review section, the last one of a rendered read.
+    fn review_section(html: &str) -> &str {
+        let start = html
+            .find("<section id=\"client-result-review\"")
+            .expect("the result review section");
+        &html[start..]
+    }
+
+    /// The preview region of a rendered read.
+    fn preview_region(html: &str) -> &str {
+        let start = html
+            .find("<section id=\"client-result-preview\"")
+            .expect("the preview is open");
+        let end = start + html[start..].find("</section>").expect("the preview ends");
+        &html[start..end]
+    }
+
+    /// Opens the preview as its opener does, at the official content shown.
+    fn open_preview(
+        dom: &mut VirtualDom,
+        probe: Probe,
+        official: &ClientRelayOfficialWire,
+    ) -> Signal<Option<PreviewState>> {
+        let preview = dom.in_runtime(|| *probe.preview.peek()).expect("mounted");
+        let key = PreviewKey::of(official);
+        dom.in_runtime(|| {
+            let mut preview = preview;
+            preview.set(Some(PreviewState::Open(key)));
+        });
+        settle_dom(dom);
+        preview
+    }
+
+    fn live_read(dom: &VirtualDom, probe: Probe, data: ClientRelayWire) {
+        dom.in_runtime(|| {
+            let mut live = probe.live_relay;
+            live.set(Some(data));
+        });
+    }
+
+    #[test]
+    fn every_client_review_line_says_no_client_response_is_recorded_and_the_boundary() {
+        let latest =
+            |k: u64,
+             version: u64,
+             agreement: Option<OfficialAgreementStateWire>,
+             currency: ResultRelayCurrencyWire| OfficialClientRelayWire {
+                result_relay: k,
+                official_version: version,
+                relayed_on_micros: 12 * DAY,
+                agreement,
+                currency,
+            };
+        let cases = [
+            (
+                2,
+                None,
+                "not_relayed",
+                "Client review: official version 2 has not been relayed to the client — no client response recorded. Internal agreement and client acceptance are separate.",
+            ),
+            (
+                2,
+                Some(latest(
+                    3,
+                    1,
+                    None,
+                    ResultRelayCurrencyWire::Replaced {
+                        current_official_version: 2,
+                    },
+                )),
+                "not_relayed",
+                "Client review: official version 2 has not been relayed to the client; the last relay was of official version 1 on 1970-01-13 UTC (relay 3) — no client response recorded. Internal agreement and client acceptance are separate.",
+            ),
+            (
+                1,
+                Some(latest(1, 1, None, ResultRelayCurrencyWire::Current)),
+                "relayed",
+                "Client review: official version 1 relayed to the client on 1970-01-13 UTC (relay 1) — no client response recorded. Internal agreement and client acceptance are separate.",
+            ),
+            (
+                1,
+                Some(latest(
+                    2,
+                    1,
+                    Some(UNDER_RECONSIDERATION),
+                    ResultRelayCurrencyWire::Current,
+                )),
+                "relayed",
+                "Client review: official version 1 relayed to the client on 1970-01-13 UTC (relay 2) as under reconsideration 1 — no client response recorded. Internal agreement and client acceptance are separate.",
+            ),
+            (
+                1,
+                Some(latest(
+                    2,
+                    1,
+                    Some(NOT_CURRENT),
+                    ResultRelayCurrencyWire::Current,
+                )),
+                "relayed",
+                "Client review: official version 1 relayed to the client on 1970-01-13 UTC (relay 2) — no client response recorded. Internal agreement and client acceptance are separate.",
+            ),
+            (
+                1,
+                Some(latest(
+                    1,
+                    1,
+                    None,
+                    ResultRelayCurrencyWire::ReconsideredSince {
+                        reconsideration: 1,
+                        since_topic_version: 7,
+                    },
+                )),
+                "relayed_before_reconsideration",
+                "Client review: official version 1 was relayed to the client on 1970-01-13 UTC (relay 1), before reconsideration 1 opened — no client response recorded. Internal agreement and client acceptance are separate.",
+            ),
+        ];
+        for (current, latest, review, line) in cases {
+            let (attr, text) = client_review_line(current, latest.as_ref());
+            assert_eq!((attr, text.as_str()), (review, line));
+            for absent in [
+                "Accepted",
+                "accepted",
+                "Client confirmed",
+                "Reviewed by the client",
+                "Reconsider",
+            ] {
+                assert!(!text.contains(absent), "{absent}: {text}");
+            }
+        }
+        assert_eq!(
+            RESULT_BOUNDARY,
+            "Internal agreement and client acceptance are separate."
+        );
+    }
+
+    #[test]
+    fn without_official_content_the_result_review_says_so_and_offers_no_preview() {
+        let html = render_records(reviewed(None, vec![]));
+        assert_in_order(
+            &html,
+            &[
+                "<section id=\"client-opinions\"",
+                "<section id=\"client-result-review\" aria-labelledby=\"client-result-review-heading\"",
+                "<h2 id=\"client-result-review-heading\" class=\"text-doc-h3\">Client review of the official result</h2>",
+                &format!("<p id=\"client-result-review-help\">{}</p>", esc(RESULT_HELP)),
+                "<p id=\"client-result-review-none\">There is no official content to relay yet. A result can be relayed to the client only after the decision is officialized.</p>",
+                "<p id=\"client-result-relays-none\">No result relays recorded yet.</p></section>",
+            ],
+        );
+        for absent in [
+            "client-result-review-status",
+            "data-client-review",
+            RESULT_OPENER_ID,
+            "client-result-preview",
+            "client-result-relays\"",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_quiet(&html);
+        assert_eq!(RESULT_HELP, "Relay only the current official content to the client: its wording, conditions, uncertainty and version. Nothing is sent from here. Record only that you relayed it, how and on which day. A relay is not the client's response or acceptance.");
+    }
+
+    #[test]
+    fn the_status_line_reads_the_newest_result_relay_with_the_shared_review_line() {
+        let replaced = ResultRelayCurrencyWire::Replaced {
+            current_official_version: 2,
+        };
+        let reconsidered = ResultRelayCurrencyWire::ReconsideredSince {
+            reconsideration: 1,
+            since_topic_version: 7,
+        };
+        let current = ResultRelayCurrencyWire::Current;
+        let cases = [
+            (official(1, None), vec![], "not_relayed", "Client review: official version 1 has not been relayed to the client — no client response recorded."),
+            (
+                official(1, None),
+                vec![result_relay(1, 1, None, current, 12 * DAY)],
+                "relayed",
+                "Client review: official version 1 relayed to the client on 1970-01-13 UTC (relay 1) — no client response recorded.",
+            ),
+            (
+                official(1, Some(UNDER_RECONSIDERATION)),
+                vec![result_relay(1, 1, None, reconsidered, 12 * DAY)],
+                "relayed_before_reconsideration",
+                "Client review: official version 1 was relayed to the client on 1970-01-13 UTC (relay 1), before reconsideration 1 opened — no client response recorded.",
+            ),
+            (
+                official(1, Some(UNDER_RECONSIDERATION)),
+                vec![
+                    result_relay(2, 1, Some(UNDER_RECONSIDERATION), current, 13 * DAY),
+                    result_relay(1, 1, None, reconsidered, 12 * DAY),
+                ],
+                "relayed",
+                "Client review: official version 1 relayed to the client on 1970-01-14 UTC (relay 2) as under reconsideration 1 — no client response recorded.",
+            ),
+            (
+                official(2, None),
+                vec![
+                    result_relay(2, 1, Some(UNDER_RECONSIDERATION), replaced, 13 * DAY),
+                    result_relay(1, 1, None, replaced, 12 * DAY),
+                ],
+                "not_relayed",
+                "Client review: official version 2 has not been relayed to the client; the last relay was of official version 1 on 1970-01-14 UTC (relay 2) — no client response recorded.",
+            ),
+        ];
+        for (current, relays, review, line) in cases {
+            let html = render_records(reviewed(Some(current), relays));
+            assert_in_order(
+                review_section(&html),
+                &[
+                    &format!("<p id=\"client-result-review-help\">{}</p>", esc(RESULT_HELP)),
+                    &format!("<p id=\"client-result-review-status\" data-client-review=\"{review}\">{line} {RESULT_BOUNDARY}</p>"),
+                    "<button id=\"client-result-preview-opener\" type=\"button\"",
+                    "Preview the result relay</button>",
+                ],
+            );
+            assert!(!html.contains("client-result-review-none"), "{html}");
+            assert!(!html.contains("client-result-preview\""), "{html}");
+            assert_quiet(&html);
+        }
+    }
+
+    #[test]
+    fn the_preview_shows_only_the_official_content_where_it_stands_and_the_boundary() {
+        for (agreement, standing, text) in [
+            (None, "current", PREVIEW_CURRENT),
+            (
+                Some(UNDER_RECONSIDERATION),
+                "under_reconsideration",
+                "Under reconsideration: official version 1 is being reconsidered (reconsideration 1, since Topic v7). Tell the client that this result is under reconsideration.",
+            ),
+            (
+                Some(NOT_CURRENT),
+                "not_current",
+                "Official version 1 is no longer the current agreement: the topic changed after Topic v6. It stays the official content; tell the client so.",
+            ),
+        ] {
+            let current = official(1, agreement);
+            let mut dom = records_dom(reviewed(
+                Some(current.clone()),
+                vec![result_relay(
+                    1,
+                    1,
+                    agreement,
+                    ResultRelayCurrencyWire::Current,
+                    12 * DAY,
+                )],
+            ));
+            let probe = probe(&mut dom);
+            assert!(!dioxus_ssr::render(&dom).contains("client-result-preview\""));
+            open_preview(&mut dom, probe, &current);
+            let html = dioxus_ssr::render(&dom);
+            assert_in_order(
+                review_section(&html),
+                &[
+                    "<p id=\"client-result-review-status\"",
+                    "Preview the result relay</button>",
+                    "<section id=\"client-result-preview\"",
+                    "<ol id=\"client-result-relays\"",
+                ],
+            );
+            let region = preview_region(&html);
+            assert_in_order(
+                region,
+                &[
+                    "<section id=\"client-result-preview\" aria-label=\"Result relay preview\" tabindex=\"-1\"",
+                    "<h3 class=\"font-semibold\">Relay preview: official version 1</h3>",
+                    "<p id=\"client-result-preview-version\">Official version 1 · Decision wording v2 · Topic v6 · officialized 1970-01-11 01:00:00 UTC</p>",
+                    &format!("<p id=\"client-result-preview-standing\" data-official-standing=\"{standing}\">{text}</p>"),
+                    &format!("<h4>Wording</h4><p id=\"client-result-preview-wording\" class=\"whitespace-pre-wrap\">{}</p>", official_wording(1)),
+                    "<h4>Conditions</h4><p id=\"client-result-preview-conditions\" class=\"whitespace-pre-wrap\">Only reversible operations</p>",
+                    "<h4>Uncertainty</h4><p id=\"client-result-preview-uncertainty\" class=\"whitespace-pre-wrap\">None stated</p>",
+                    "<p id=\"client-result-preview-boundary\">Internal agreement and client acceptance are separate.</p>",
+                    "<p id=\"client-result-preview-excluded\">Only the official wording, conditions, uncertainty and version are relayed. Positions, reasons, member handles, private content and execution state are not part of the relay.</p>",
+                    "<form aria-label=\"Record that this result was relayed to the client\" aria-describedby=\"client-result-preview-boundary\"",
+                    "Channel<select",
+                    "Choose explicitly</option>",
+                    "Relayed on (UTC date)<input",
+                    "Record result relay</button>",
+                    "</form>",
+                    "Close preview</button>",
+                ],
+            );
+            // Only the official content: no handle, agreement, premise or
+            // execution fact, and nothing the member has not done yet.
+            for absent in [
+                "consultant",
+                "owner",
+                "Agreed by",
+                "Officialized by",
+                "Premises",
+                "Execution",
+                "halted",
+                "Halted",
+                "client-result-preview-invalid",
+                "<article",
+                "role=\"status\"",
+                "role=\"alert\"",
+                "00000000-",
+            ] {
+                assert!(!region.contains(absent), "{absent}: {region}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_that_changes_the_official_version_or_its_standing_invalidates_an_open_preview_for_good(
+    ) {
+        let current = official(1, None);
+        let data = reviewed(Some(current.clone()), vec![]);
+        for changed in [
+            official(1, Some(UNDER_RECONSIDERATION)),
+            official(1, Some(NOT_CURRENT)),
+            official(2, None),
+        ] {
+            let mut dom = records_dom(data.clone());
+            let probe = probe(&mut dom);
+            let preview = open_preview(&mut dom, probe, &current);
+            assert!(dioxus_ssr::render(&dom).contains(RESULT_FORM));
+            live_read(&dom, probe, reviewed(Some(changed), vec![]));
+            settle_dom(&mut dom);
+            let html = dioxus_ssr::render(&dom);
+            assert!(
+                html.contains("id=\"client-result-preview-opener\" type=\"button\" class=\"mt-3 rounded border border-rule px-4 py-3\" aria-disabled=\"true\""),
+                "{html}"
+            );
+            let region = preview_region(&html);
+            assert_eq!(
+                region,
+                format!("<section id=\"client-result-preview\" aria-label=\"Result relay preview\" tabindex=\"-1\"><p id=\"client-result-preview-invalid\">{RESULT_INVALID}</p><button type=\"button\" class=\"mt-2 rounded border border-rule px-4 py-3\">Close</button>"),
+            );
+            for absent in [
+                "<form",
+                "Record result relay</button>",
+                "client-result-preview-wording",
+                "client-result-preview-boundary",
+            ] {
+                assert!(!region.contains(absent), "{absent}: {region}");
+            }
+            dom.in_runtime(|| assert_eq!(*preview.peek(), Some(PreviewState::Invalidated)));
+            // A later read showing what it captured does not revive it.
+            live_read(&dom, probe, data.clone());
+            settle_dom(&mut dom);
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.contains("client-result-preview-invalid"), "{html}");
+            assert!(!html.contains("<form aria-label=\"Record that"), "{html}");
+            // Closed, the opener previews the official content now shown.
+            dom.in_runtime(|| close_preview(preview, true));
+            settle_dom(&mut dom);
+            let html = dioxus_ssr::render(&dom);
+            assert!(!html.contains("client-result-preview\""), "{html}");
+            assert!(html.contains("Preview the result relay</button>"), "{html}");
+        }
+        assert_eq!(RESULT_INVALID, "This preview is no longer valid: the official version or its reconsideration state changed. Close it and preview the current official version again.");
+    }
+
+    #[test]
+    fn result_relays_show_what_was_relayed_where_it_stood_whether_it_is_still_current_and_no_client_response(
+    ) {
+        let html = render_records(reviewed(
+            Some(official(2, None)),
+            vec![
+                result_relay(
+                    3,
+                    1,
+                    Some(NOT_CURRENT),
+                    ResultRelayCurrencyWire::Replaced {
+                        current_official_version: 2,
+                    },
+                    13 * DAY,
+                ),
+                result_relay(
+                    2,
+                    1,
+                    Some(UNDER_RECONSIDERATION),
+                    ResultRelayCurrencyWire::ReconsideredSince {
+                        reconsideration: 2,
+                        since_topic_version: 9,
+                    },
+                    12 * DAY,
+                ),
+                result_relay(1, 1, None, ResultRelayCurrencyWire::Current, 11 * DAY),
+            ],
+        ));
+        let item = |k: u64, currency: &str, standing: &str, line: &str, day: &str| {
+            vec![
+                format!("<li id=\"client-result-relay-{k}\" data-record-kind=\"result_relayed\" data-relay-currency=\"{currency}\""),
+                format!("<p id=\"client-result-relay-{k}-kind\">Official result relayed to the client (recorded by the team)</p>"),
+                format!("<p id=\"client-result-relay-{k}-version\">Official version 1 · Decision wording v2 · Topic v6</p>"),
+                format!("<p id=\"client-result-relay-{k}-standing\">{standing}</p>"),
+                format!("<p id=\"client-result-relay-{k}-currency\">{line}</p>"),
+                format!("<blockquote id=\"client-result-relay-{k}-wording\" class=\"whitespace-pre-wrap\">{}</blockquote>", official_wording(1)),
+                format!("<p id=\"client-result-relay-{k}-conditions\">Conditions: Only reversible operations</p>"),
+                format!("<p id=\"client-result-relay-{k}-uncertainty\">Uncertainty: None stated</p>"),
+                format!("<p id=\"client-result-relay-{k}-source\">Relay {k}: relayed by consultant · Email · relayed on {day} UTC</p>"),
+                format!("<p id=\"client-result-relay-{k}-recorded\">Recorded at Topic v7 · 1970-01-14 00:00:05 UTC</p>"),
+                format!("<p id=\"client-result-relay-{k}-response\" data-record-kind=\"no_client_response\">No client response recorded</p></li>"),
+            ]
+        };
+        let mut expected =
+            vec!["<ol id=\"client-result-relays\" class=\"mt-4 flex flex-col gap-4\">".to_owned()];
+        expected.extend(item(
+            3,
+            "replaced",
+            "Relayed as official content that was no longer the current agreement (the topic changed after Topic v6).",
+            "Relayed official version v1; current is v2.",
+            "1970-01-14",
+        ));
+        expected.extend(item(
+            2,
+            "reconsidered_since",
+            "Relayed as under reconsideration (reconsideration 1, since Topic v7).",
+            "Official version 1 has been under reconsideration since Topic v9 (reconsideration 2); this relay was recorded before it opened.",
+            "1970-01-13",
+        ));
+        expected.extend(item(
+            1,
+            "current",
+            "Relayed as the current official content.",
+            "Official version 1 is still the current official content.",
+            "1970-01-12",
+        ));
+        expected.push("</ol></section>".to_owned());
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        assert_in_order(review_section(&html), &expected);
+        assert_eq!(
+            html.matches("No client response recorded</p>").count(),
+            3,
+            "{html}"
+        );
+        for absent in [
+            "client-result-relays-none",
+            "Accepted",
+            "accepted",
+            "Client confirmed",
+            "Reviewed by the client",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn a_result_relay_needs_a_channel_and_a_day_from_the_officialization_day_in_the_servers_wording(
+    ) {
+        let officialized_at = 10 * DAY + 3_600_000_000;
+        let fields = |channel: &str, day: &str| {
+            Fields::from([
+                (CHANNEL.to_owned(), channel.to_owned()),
+                (RELAYED_ON.to_owned(), day.to_owned()),
+            ])
+        };
+        let only = |field: &str, text: &str| Fields::from([(field.to_owned(), text.to_owned())]);
+        assert_eq!(
+            validate_result_relay(&fields("", "1970-01-12"), officialized_at),
+            Err(only(CHANNEL, "Choose the channel."))
+        );
+        for bad in ["", "1970-1-12", "1970-01-32", "12/01/1970", "1970-01-1"] {
+            assert_eq!(
+                validate_result_relay(&fields("email", bad), officialized_at),
+                Err(only(
+                    RELAYED_ON,
+                    "Enter the date the result was relayed as YYYY-MM-DD."
+                )),
+                "{bad}"
+            );
+        }
+        // The day before the officialization day, whatever the hour.
+        assert_eq!(
+            validate_result_relay(&fields("email", "1970-01-10"), officialized_at),
+            Err(only(
+                RELAYED_ON,
+                "The date the result was relayed cannot be earlier than the day this official version was officialized."
+            ))
+        );
+        // The officialization day itself and later days pass; the server
+        // bounds the future.
+        assert_eq!(
+            validate_result_relay(&fields("email", "1970-01-11"), officialized_at),
+            Ok(RelayInput {
+                channel: ClientChannelWire::Email,
+                relayed_on_micros: 10 * DAY,
+            })
+        );
+        assert_eq!(
+            validate_result_relay(&fields("call", "1970-01-12"), officialized_at),
+            Ok(RelayInput {
+                channel: ClientChannelWire::Call,
+                relayed_on_micros: 11 * DAY,
+            })
+        );
+        // Both fields are reported at once.
+        assert_eq!(
+            validate_result_relay(&fields("", ""), officialized_at)
+                .expect_err("refused")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn an_unknown_result_relay_keeps_only_its_recovery_and_the_exact_request_through_a_new_official_version_and_a_reload(
+    ) {
+        let current = official(1, None);
+        let mut dom = records_dom(reviewed(Some(current.clone()), vec![]));
+        let probe = probe(&mut dom);
+        let result = dom.in_runtime(|| *probe.result.peek()).expect("mounted");
+        let preview = open_preview(&mut dom, probe, &current);
+        let sent = dom.in_runtime(|| {
+            let mut retry = result.retry;
+            let sent = retry
+                .write()
+                .submit(1, |_| result_request(1, None))
+                .expect("sent");
+            result.sending();
+            assert_eq!(result.settle(Err(offline())), None);
+            sent
+        });
+        settle_dom(&mut dom);
+        let check = |dom: &VirtualDom| {
+            let html = dioxus_ssr::render(dom);
+            let section = review_section(&html);
+            assert_in_order(
+                section,
+                &[
+                    "<p id=\"client-result-review-status\"",
+                    &format!("<p id=\"client-result-relay-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
+                    &format!("<p id=\"client-result-relay-recovery-reason\">{}</p>", RESULT_RECOVERY.reason),
+                    "<button id=\"client-result-relay-recovery\" type=\"button\"",
+                    "aria-describedby=\"client-result-relay-recovery-reason\"",
+                    "Record result relay again to confirm</button>",
+                ],
+            );
+            for absent in [
+                RESULT_OPENER_ID,
+                "client-result-preview",
+                "<form",
+                RESULT_FORM,
+            ] {
+                assert!(!section.contains(absent), "{absent}: {section}");
+            }
+        };
+        check(&dom);
+        // A live read shows the relay committed after all, and then a new
+        // official version.
+        live_read(
+            &dom,
+            probe,
+            reviewed(
+                Some(current.clone()),
+                vec![result_relay(
+                    1,
+                    1,
+                    None,
+                    ResultRelayCurrencyWire::Current,
+                    12 * DAY,
+                )],
+            ),
+        );
+        settle_dom(&mut dom);
+        check(&dom);
+        live_read(
+            &dom,
+            probe,
+            reviewed(
+                Some(official(2, None)),
+                vec![result_relay(
+                    1,
+                    1,
+                    None,
+                    ResultRelayCurrencyWire::Replaced {
+                        current_official_version: 2,
+                    },
+                    12 * DAY,
+                )],
+            ),
+        );
+        settle_dom(&mut dom);
+        check(&dom);
+        assert!(dioxus_ssr::render(&dom).contains("<li id=\"client-result-relay-1\""));
+        // And an explicit reload.
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        check(&dom);
+        dom.in_runtime(|| {
+            assert_eq!(
+                result.retry.read().request.as_ref(),
+                Some(&sent),
+                "the exact request"
+            );
+            assert_eq!(
+                (sent.official_version, sent.agreement),
+                (1, None),
+                "what the preview captured"
+            );
+            assert_eq!(
+                result.recover(),
+                Some(sent.clone()),
+                "the recovery sends the exact retained request"
+            );
+        });
+        settle_dom(&mut dom);
+        assert!(dioxus_ssr::render(&dom).contains("Confirming result relay…</button>"));
+        // Confirmed as `ClientRelayRecords` settles it.
+        dom.in_runtime(|| {
+            let receipt = result.settle(Ok(result_receipt(1, 1))).expect("confirmed");
+            close_preview(preview, false);
+            result.report(true, result_relayed_text(&receipt));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        let section = review_section(&html);
+        assert_in_order(
+            section,
+            &[
+                "Preview the result relay</button>",
+                "<p id=\"client-result-relay-result\" role=\"status\" tabindex=\"-1\">Relay 1 of official version 1 recorded. No client response is recorded yet.</p>",
+                "<li id=\"client-result-relay-1\"",
+            ],
+        );
+        for absent in [
+            "-recovery",
+            "client-result-relay-error",
+            "client-result-preview\"",
+        ] {
+            assert!(!section.contains(absent), "{absent}: {section}");
+        }
+        dom.in_runtime(|| assert_eq!(result.retry.read().request, None));
+    }
+
+    #[test]
+    fn a_result_relay_conflict_says_to_preview_again_and_only_a_reload_after_it_starts_a_new_command(
+    ) {
+        let current = official(1, None);
+        let mut dom = records_dom(reviewed(Some(current.clone()), vec![]));
+        let probe = probe(&mut dom);
+        let result = dom.in_runtime(|| *probe.result.peek()).expect("mounted");
+        open_preview(&mut dom, probe, &current);
+        let first = dom.in_runtime(|| {
+            let mut retry = result.retry;
+            let first = retry
+                .write()
+                .submit(1, |_| result_request(1, None))
+                .expect("sent");
+            result.sending();
+            assert_eq!(
+                result.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            // Without a reload the same input keeps its command id.
+            let again = retry
+                .write()
+                .submit(1, |_| result_request(1, None))
+                .expect("sent");
+            assert_eq!(again, first);
+            assert_eq!(
+                result.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            first
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(&format!(
+                "<p id=\"client-result-relay-error\" role=\"alert\">{RESULT_CONFLICT_TEXT}</p>"
+            )),
+            "{html}"
+        );
+        assert!(!html.contains("client-result-relay-recovery"), "{html}");
+        assert!(!html.contains("role=\"status\""), "{html}");
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            let mut retry = result.retry;
+            assert_eq!(
+                retry.read().request,
+                None,
+                "the reload forgot the conflicted command"
+            );
+            let fresh = retry
+                .write()
+                .submit(1, |_| result_request(1, None))
+                .expect("sent");
+            assert_ne!(fresh.command_id, first.command_id);
+        });
+        assert_eq!(RESULT_CONFLICT_TEXT, "Not recorded: the official content, the topic or the client relay changed. Reload the client relay and preview the current official version again.");
+        // The other client relay commands keep their own conflict line.
+        assert_eq!(
+            <RecordClientQuestionRelayedWire as RelayCommand>::CONFLICT,
+            CONFLICT_TEXT
+        );
+        assert_eq!(
+            failure_text(
+                &failure(&ServerFnError::new("not found")),
+                RESULT_CONFLICT_TEXT
+            )
+            .as_deref(),
+            Some("Topic unavailable")
+        );
     }
 }

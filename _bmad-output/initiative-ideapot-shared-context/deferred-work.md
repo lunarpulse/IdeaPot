@@ -230,3 +230,7 @@
 ## Deferred from: epic-client-relay 6.5 review (2026-11-06)
 
 - 진술 정정·대체와 새 인용 사이의 phantom 경합: 인용이 없던 무표시 진술의 정정이 snapshot을 잡은 뒤 같은 진술을 처음 인용하는 claim 기록·검토가 먼저 commit되면, 정정은 충돌 없이 commit되어 맥락 전진·재논의·실행 정지가 일어나지 않는다. 인용 주장은 읽기 계산 재검토 사유(`CitedClientStatementChanged`)로 여전히 표시된다. 해결에는 진술 범위 commit guard(새 guard 종류)와 승인된 `topic_guard: None` 계약 변경이 필요하다. 에픽 6 sweep(6.10)이나 별도 스토리에서 다룬다. source_plan: `epic-client-relay/story-statement-correction-plan.md`
+
+## Deferred from: epic-client-relay 6.6/6.7 gates (2026-11-07)
+
+- `topic-workbench.spec.ts`의 응답 유실 구간(`submit_workbench` abort 뒤 `role=alert` 표시: 약 :367, :387)이 전체 e2e 실행에서만 반복적으로 흔들린다(5.2 Turso, 6.6 PG·Turso 90초 타임아웃, 6.7 PG·Turso). 단독·`--repeat-each=6`에서는 통과하고 재실행에서도 통과한다. 알림 `<p role=alert>`는 존재하지만 비어 있다(폼 상태가 리셋된 것으로 보인다). 호스트 부하 외에 SSE live refresh와 폼 상태 리셋 사이의 경합이 있는지 6.10 sweep에서 원인을 조사한다. 같은 시기에 `partial-perspective`(Turso, "Committed." 상태)와 `facilitation-mode`·`objection`(Turso)이 각 1회 흔들렸다.

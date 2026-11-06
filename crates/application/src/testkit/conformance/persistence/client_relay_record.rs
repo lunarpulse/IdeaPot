@@ -1238,6 +1238,8 @@ pub(super) async fn client_relay_record(
             },
         ],
         opinions: vec![],
+        official: None,
+        result_relays: vec![],
     };
     let service = commands.service();
     let mut reads = Vec::new();

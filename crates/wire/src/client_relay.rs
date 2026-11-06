@@ -16,9 +16,12 @@
 //! `context_targets`), the opinion and interpretation additions (`opinions`,
 //! `interpretations`), the correction and supersession additions
 //! (`corrections`, `superseded_by`, `supersedes`, `cited_version`) and the
-//! relay and no-response additions (`relays`, `no_responses`) are omitted
-//! when absent or empty, so a relay without them keeps its earlier bytes. No
-//! field reads elapsed time, a deadline or whether anything was read.
+//! relay and no-response additions (`relays`, `no_responses`) and the result
+//! review additions (`official`, `result_relays`) are omitted when absent or
+//! empty, so a relay without them keeps its earlier bytes. No field reads
+//! elapsed time, a deadline or whether anything was read; no result relay
+//! carries the relayed official record's event id.
+use crate::agreement::OfficialAgreementStateWire;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
@@ -178,6 +181,21 @@ pub struct RecordClientNoResponseWire {
     pub reason: String,
 }
 
+/// Request to record that the signed-in member relayed the current official
+/// result to the client, against the official version and its agreement
+/// state (`null` while it is the current agreement) the relay preview
+/// showed. `relayed_on_micros` is UTC midnight of the day it was relayed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordResultReviewRelayWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub official_version: u64,
+    pub agreement: Option<OfficialAgreementStateWire>,
+    pub channel: ClientChannelWire,
+    pub relayed_on_micros: i64,
+}
+
 /// Result of a client relay command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientRelayResultWire {
@@ -249,6 +267,32 @@ pub struct ClientNoResponseResultWire {
     pub cursor: String,
 }
 
+/// Result of recording a result relay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultReviewRelayResultWire {
+    /// The recorded result relay's number.
+    pub result_relay: u64,
+    /// The relayed official version.
+    pub official_version: u64,
+    pub cursor: String,
+}
+
+/// Whether what a result relay told the client is still the current
+/// official content: `current`, under a reconsideration opened since the
+/// relay, or replaced by a later official version. Never a client response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultRelayCurrencyWire {
+    Current,
+    ReconsideredSince {
+        reconsideration: u64,
+        since_topic_version: u64,
+    },
+    Replaced {
+        current_official_version: u64,
+    },
+}
+
 /// The S-11 client relay screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientRelayWire {
@@ -264,6 +308,57 @@ pub struct ClientRelayWire {
     /// none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opinions: Vec<ClientOpinionWire>,
+    /// What a result relay would relay now; omitted when the topic has no
+    /// official content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official: Option<ClientRelayOfficialWire>,
+    /// Newest first (descending result relay number); omitted when there are
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result_relays: Vec<ResultRelayWire>,
+}
+
+/// The current official version as a result relay preview shows it: its
+/// wording, conditions, uncertainty, versions and agreement state (`null`
+/// while it is the current agreement). No handle, position, premise or
+/// execution fact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientRelayOfficialWire {
+    pub official_version: u64,
+    pub wording_version: u64,
+    /// The topic version the official record was agreed at.
+    pub topic_version: u64,
+    pub wording: String,
+    pub conditions: Option<String>,
+    pub uncertainty: Option<String>,
+    pub agreement: Option<OfficialAgreementStateWire>,
+    pub officialized_at_micros: i64,
+}
+
+/// One recorded result relay: the relayed official version's content and
+/// versions, its agreement state when relayed (`null` for the current
+/// agreement), its currency now, how and on which day. Not a client response
+/// or acceptance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultRelayWire {
+    pub result_relay: u64,
+    pub official_version: u64,
+    pub wording_version: u64,
+    /// The topic version the relayed official record was agreed at.
+    pub official_topic_version: u64,
+    pub agreement: Option<OfficialAgreementStateWire>,
+    pub currency: ResultRelayCurrencyWire,
+    pub wording: String,
+    pub conditions: Option<String>,
+    pub uncertainty: Option<String>,
+    pub channel: ClientChannelWire,
+    /// UTC midnight of the day the result was relayed.
+    pub relayed_on_micros: i64,
+    /// The relaying member's handle.
+    pub relayer: String,
+    /// The topic version the relay was recorded at.
+    pub topic_version: u64,
+    pub recorded_at_micros: i64,
 }
 
 /// The records of this topic an answer may mark as changed, the same for

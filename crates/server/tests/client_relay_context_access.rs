@@ -580,6 +580,7 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
             keys_of(&value),
             [
                 "context_targets",
+                "official",
                 "questions",
                 "read_at_micros",
                 "schema_version",

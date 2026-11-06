@@ -2,7 +2,13 @@
 //! Officialization: a related member records the wording every related member
 //! explicitly agreed to as the decision's official content, and current topic
 //! members read the official record history. Officializing never changes a
-//! claim's review state, an alignment or the topic context.
+//! claim's review state, an alignment or the topic context. The current
+//! official version is defined once here (`current_official`) and shared with
+//! the client relay's result review, whose latest relay the official view
+//! shows from the same snapshot.
+use super::client_relay::{
+    currency_wire, current_official_facts, fold_client_relay, standing_wire,
+};
 use super::reconsideration::{
     fold_reconsiderations, official_agreement_state, reconsideration_views, OfficialAgreementState,
     ReconsiderationStatus, ReconsiderationView,
@@ -13,16 +19,18 @@ use super::{member_name, recheck_topic_access};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, ContentRef, ContentStorePort,
     DomainEvent, ExpectedStreamVersion, IdempotencyRecord, LedgerPosition, Principal,
-    RecordedDomainEvent, TopicSnapshotGuard, Uuid, WorkbenchReadPort,
+    RecordedDomainEvent, TopicSnapshotGuard, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
-use ideapot_domain::agreement::{self, reconsideration::Closure};
+use ideapot_domain::agreement::{self, reconsideration::Closure, DecisionOfficialized};
+use ideapot_domain::client_relay::result_relay_currency;
 use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
 use ideapot_wire::agreement::{
-    NoChangeConfirmationWire, OfficialAgreementStateWire, OfficialContentWire, OfficialRecordWire,
-    ReconsiderationCauseWire, ReconsiderationStatusWire, ReconsiderationWire,
+    NoChangeConfirmationWire, OfficialAgreementStateWire, OfficialClientRelayWire,
+    OfficialContentWire, OfficialRecordWire, ReconsiderationCauseWire, ReconsiderationStatusWire,
+    ReconsiderationWire,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -286,6 +294,99 @@ pub struct OfficialContent {
     pub agreement: OfficialAgreementState,
     /// Every reconsideration of the topic's official versions, newest first.
     pub reconsiderations: Vec<ReconsiderationView>,
+}
+
+/// The topic's current official version and where it stands, judged on one
+/// snapshot by the 5.1 definition: the newest official record (the official
+/// read's `records[0]`) with its own header, and the 5.8 agreement state the
+/// official read shows. The result relay command and the S-11 and S-02 reads
+/// share it with the snapshot they already took, so no second snapshot is
+/// read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CurrentOfficial {
+    pub record: DecisionOfficialized,
+    /// The record's header event id.
+    pub event_id: Uuid,
+    /// The record's header `recorded_at`.
+    pub officialized_at_micros: i64,
+    pub agreement: OfficialAgreementState,
+    /// The official stream's event count (`OfficialState.version`), the
+    /// version a command that read the official stream declares.
+    pub official_stream_version: u64,
+}
+
+/// The current official version of the snapshot's topic; `None` while the
+/// decision has no official record.
+pub(crate) fn current_official(
+    snapshot: &WorkbenchSnapshot,
+) -> Result<Option<CurrentOfficial>, WorkbenchError> {
+    let (official, reconsideration) = fold_reconsiderations(snapshot)?;
+    let Some(record) = official.records.last() else {
+        return Ok(None);
+    };
+    // Every `DecisionOfficialized` of the snapshot is an official record in
+    // ledger order, so the newest one carries the newest record's header.
+    let header = snapshot
+        .events
+        .iter()
+        .rev()
+        .find(|recorded| matches!(recorded.event, DomainEvent::DecisionOfficialized(_)))
+        .map(|recorded| &recorded.header)
+        .ok_or(WorkbenchError::Unavailable)?;
+    Ok(Some(CurrentOfficial {
+        record: record.clone(),
+        event_id: header.event_id,
+        officialized_at_micros: header.recorded_at,
+        agreement: official_agreement_state(&snapshot.access.facts, &reconsideration),
+        official_stream_version: official.version,
+    }))
+}
+
+/// The official record whose header event id is `event_id` on the snapshot
+/// topic's official stream; `None` when no such record exists.
+pub(crate) fn official_record(
+    snapshot: &WorkbenchSnapshot,
+    event_id: Uuid,
+) -> Option<&DecisionOfficialized> {
+    let stream_id = agreement::official_stream_id(snapshot.access.facts.topic_id);
+    snapshot
+        .events
+        .iter()
+        .find(|recorded| {
+            recorded.header.event_id == event_id && recorded.header.stream_id == stream_id
+        })
+        .and_then(|recorded| match &recorded.event {
+            DomainEvent::DecisionOfficialized(record) => Some(record),
+            _ => None,
+        })
+}
+
+/// The topic's latest result relay as the S-02 official view shows it: the
+/// relayed official version, the day, the standing it was relayed with and
+/// its currency against the current official version. `None` without any
+/// result relay, so the official read keeps its earlier bytes. Folded from
+/// the read's own snapshot; no body is read.
+fn latest_client_relay(
+    snapshot: &WorkbenchSnapshot,
+) -> Result<Option<OfficialClientRelayWire>, WorkbenchError> {
+    let state = fold_client_relay(snapshot)?;
+    let Some(latest) = state.latest_result_relay() else {
+        return Ok(None);
+    };
+    // A result relay is only ever recorded against an official record, and
+    // official records are never removed.
+    let current = current_official(snapshot)?.ok_or(WorkbenchError::Unavailable)?;
+    let relayed = &latest.relayed;
+    Ok(Some(OfficialClientRelayWire {
+        result_relay: relayed.result_relay,
+        official_version: relayed.official_version,
+        relayed_on_micros: relayed.relayed_on_micros,
+        agreement: standing_wire(relayed.standing),
+        currency: currency_wire(result_relay_currency(
+            relayed,
+            &current_official_facts(&current)?,
+        )),
+    }))
 }
 
 /// The wire form of an official record's agreement state; `Current` is
@@ -568,7 +669,8 @@ impl OfficialContentService {
     }
 
     /// The S-02 official view: current and past official versions by handle,
-    /// with no member, statement, decision, event or content ids.
+    /// with no member, statement, decision, event or content ids, and the
+    /// latest result relay to the client folded from the same snapshot.
     pub async fn read_reflected(
         &self,
         viewer: Uuid,
@@ -579,6 +681,7 @@ impl OfficialContentService {
         for record in content.records {
             records.push(record_wire(record, &snapshot, self.content.as_ref()).await?);
         }
+        let latest_client_relay = latest_client_relay(&snapshot)?;
         recheck_topic_access(
             &self.access,
             viewer,
@@ -602,6 +705,7 @@ impl OfficialContentService {
                     .iter()
                     .map(reconsideration_wire)
                     .collect(),
+                latest_client_relay,
             },
             snapshot.access.authorization_position,
         ))

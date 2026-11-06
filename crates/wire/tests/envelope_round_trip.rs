@@ -1656,6 +1656,7 @@ fn official_content_always_carries_current_and_past_with_exact_keys() {
         past: Vec::new(),
         agreement: None,
         reconsiderations: Vec::new(),
+        latest_client_relay: None,
     };
     assert_eq!(keys(&empty), content_keys);
     let text = serde_json::to_string(&empty).unwrap();
@@ -1677,6 +1678,7 @@ fn official_content_always_carries_current_and_past_with_exact_keys() {
         past: vec![official_record(1)],
         agreement: None,
         reconsiderations: Vec::new(),
+        latest_client_relay: None,
     };
     assert_eq!(keys(&full), content_keys);
     assert_eq!(
@@ -3215,6 +3217,7 @@ fn reconsideration_fields_are_absent_when_current_and_present_otherwise() {
             since_topic_version: 9,
         }),
         reconsiderations: vec![open_reconsideration()],
+        latest_client_relay: None,
     };
     assert_eq!(
         keys(&content),
@@ -3987,6 +3990,8 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
         questions: vec![],
         context_targets: ClientContextCandidatesWire::default(),
         opinions: vec![],
+        official: None,
+        result_relays: vec![],
     };
     assert_eq!(keys(&empty), CLIENT_RELAY_KEYS);
     assert_eq!(
@@ -4111,6 +4116,8 @@ fn context_candidates_and_a_marked_answer_add_only_their_keys() {
         questions: vec![],
         context_targets: candidates,
         opinions: vec![],
+        official: None,
+        result_relays: vec![],
     };
     let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
     expected.push("context_targets".into());
@@ -4443,6 +4450,8 @@ fn opinions_and_interpretations_add_only_their_keys() {
         }],
         context_targets: ClientContextCandidatesWire::default(),
         opinions: vec![interpreted, opinion],
+        official: None,
+        result_relays: vec![],
     };
     let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
     expected.push("opinions".into());
@@ -5259,6 +5268,8 @@ fn relays_and_no_responses_add_only_their_keys_to_a_question() {
         questions: vec![kept, relayed, unanswered],
         context_targets: Default::default(),
         opinions: vec![],
+        official: None,
+        result_relays: vec![],
     };
     assert_eq!(keys(&relay), CLIENT_RELAY_KEYS);
     let text = serde_json::to_string(&relay).unwrap();
@@ -5275,4 +5286,348 @@ fn relays_and_no_responses_add_only_their_keys_to_a_question() {
     ] {
         assert!(!text.contains(&format!(r#""{word}"#)), "{word}: {text}");
     }
+}
+
+#[test]
+fn result_relay_request_result_and_currency_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        ClientChannelWire, OfficialAgreementStateWire, RecordResultReviewRelayWire,
+        ResultRelayCurrencyWire, ResultReviewRelayResultWire,
+    };
+    let request = RecordResultReviewRelayWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        official_version: 1,
+        agreement: None,
+        channel: ClientChannelWire::Email,
+        relayed_on_micros: 1_762_128_000_000_000,
+    };
+    assert_eq!(
+        keys(&request),
+        [
+            "agreement",
+            "channel",
+            "command_id",
+            "official_version",
+            "relayed_on_micros",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&request).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","official_version":1,"agreement":null,"channel":"email","relayed_on_micros":1762128000000000}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordResultReviewRelayWire>(&text).unwrap(),
+        request
+    );
+    let under = RecordResultReviewRelayWire {
+        agreement: Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 1,
+            since_topic_version: 8,
+        }),
+        channel: ClientChannelWire::Call,
+        ..request.clone()
+    };
+    let text = serde_json::to_string(&under).unwrap();
+    assert!(
+        text.contains(
+            r#""agreement":{"under_reconsideration":{"reconsideration":1,"since_topic_version":8}},"channel":"call""#
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordResultReviewRelayWire>(&text).unwrap(),
+        under
+    );
+    // Unknown request fields are refused, an official record id included.
+    for extra in [r#""relayer":"x""#, r#""official_event_id":"x""#] {
+        let text = format!(
+            r#"{{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","official_version":1,"agreement":null,"channel":"email","relayed_on_micros":0,{extra}}}"#
+        );
+        assert!(serde_json::from_str::<RecordResultReviewRelayWire>(&text).is_err());
+    }
+
+    let result = ResultReviewRelayResultWire {
+        result_relay: 1,
+        official_version: 1,
+        cursor: "c".into(),
+    };
+    assert_eq!(
+        keys(&result),
+        ["cursor", "official_version", "result_relay"]
+    );
+    let text = serde_json::to_string(&result).unwrap();
+    assert_eq!(
+        text,
+        r#"{"result_relay":1,"official_version":1,"cursor":"c"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ResultReviewRelayResultWire>(&text).unwrap(),
+        result
+    );
+
+    for (currency, text) in [
+        (ResultRelayCurrencyWire::Current, r#""current""#),
+        (
+            ResultRelayCurrencyWire::ReconsideredSince {
+                reconsideration: 1,
+                since_topic_version: 8,
+            },
+            r#"{"reconsidered_since":{"reconsideration":1,"since_topic_version":8}}"#,
+        ),
+        (
+            ResultRelayCurrencyWire::Replaced {
+                current_official_version: 2,
+            },
+            r#"{"replaced":{"current_official_version":2}}"#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&currency).unwrap(), text);
+        assert_eq!(
+            serde_json::from_str::<ResultRelayCurrencyWire>(text).unwrap(),
+            currency
+        );
+    }
+}
+
+#[test]
+fn the_result_review_adds_only_its_keys_to_the_client_relay_read() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientRelayOfficialWire, ClientRelayWire, OfficialAgreementStateWire,
+        ResultRelayCurrencyWire, ResultRelayWire,
+    };
+    let empty = ClientRelayWire {
+        schema_version: 1,
+        topic_version: 3,
+        read_at_micros: 5,
+        questions: vec![],
+        context_targets: Default::default(),
+        opinions: vec![],
+        official: None,
+        result_relays: vec![],
+    };
+    // Without official content or result relays the entry 1 key set and
+    // bytes stay.
+    assert_eq!(keys(&empty), CLIENT_RELAY_KEYS);
+    assert_eq!(
+        serde_json::to_string(&empty).unwrap(),
+        r#"{"schema_version":1,"topic_version":3,"read_at_micros":5,"questions":[]}"#
+    );
+
+    let official = ClientRelayOfficialWire {
+        official_version: 2,
+        wording_version: 2,
+        topic_version: 8,
+        wording: "Pilot ships in March.".into(),
+        conditions: None,
+        uncertainty: Some("Vendor lead time.".into()),
+        agreement: None,
+        officialized_at_micros: 1_762_100_000_000_000,
+    };
+    assert_eq!(
+        keys(&official),
+        [
+            "agreement",
+            "conditions",
+            "official_version",
+            "officialized_at_micros",
+            "topic_version",
+            "uncertainty",
+            "wording",
+            "wording_version"
+        ]
+    );
+    let text = serde_json::to_string(&official).unwrap();
+    assert!(text.contains(r#""conditions":null"#), "{text}");
+    assert!(text.contains(r#""agreement":null"#), "{text}");
+
+    let replaced = ResultRelayWire {
+        result_relay: 1,
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 7,
+        agreement: None,
+        currency: ResultRelayCurrencyWire::Replaced {
+            current_official_version: 2,
+        },
+        wording: "Pilot ships in February.".into(),
+        conditions: None,
+        uncertainty: None,
+        channel: ClientChannelWire::Email,
+        relayed_on_micros: 1_762_128_000_000_000,
+        relayer: "a former member".into(),
+        topic_version: 7,
+        recorded_at_micros: 1_762_200_000_000_000,
+    };
+    assert_eq!(
+        keys(&replaced),
+        [
+            "agreement",
+            "channel",
+            "conditions",
+            "currency",
+            "official_topic_version",
+            "official_version",
+            "recorded_at_micros",
+            "relayed_on_micros",
+            "relayer",
+            "result_relay",
+            "topic_version",
+            "uncertainty",
+            "wording",
+            "wording_version"
+        ]
+    );
+    let under = ResultRelayWire {
+        result_relay: 2,
+        agreement: Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 1,
+            since_topic_version: 8,
+        }),
+        relayer: "tracer_observer".into(),
+        channel: ClientChannelWire::Call,
+        ..replaced.clone()
+    };
+    assert_eq!(keys(&under), keys(&replaced));
+
+    let relay = ClientRelayWire {
+        official: Some(official.clone()),
+        result_relays: vec![under, replaced],
+        ..empty.clone()
+    };
+    let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
+    expected.push("official".into());
+    expected.push("result_relays".into());
+    expected.sort();
+    assert_eq!(keys(&relay), expected);
+    let text = serde_json::to_string(&relay).unwrap();
+    assert!(
+        text.contains(r#""currency":{"replaced":{"current_official_version":2}}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientRelayWire>(&text).unwrap(),
+        relay
+    );
+    // Official content alone adds only `official`.
+    let previewable = ClientRelayWire {
+        official: Some(official),
+        ..empty.clone()
+    };
+    let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
+    expected.push("official".into());
+    expected.sort();
+    assert_eq!(keys(&previewable), expected);
+    // An entry 1 read (no new keys) still reads.
+    assert_eq!(
+        serde_json::from_str::<ClientRelayWire>(
+            r#"{"schema_version":1,"topic_version":3,"read_at_micros":5,"questions":[]}"#
+        )
+        .unwrap(),
+        empty
+    );
+    // No member, account, event or content id, and no response, acceptance
+    // or execution field.
+    assert!(!text.contains("00000000-"), "{text}");
+    assert!(!text.contains("_id"), "{text}");
+    for word in [
+        "accepted",
+        "response",
+        "execution",
+        "halted",
+        "agreed_by",
+        "officialized_by",
+        "premises",
+    ] {
+        assert!(!text.contains(&format!(r#""{word}"#)), "{word}: {text}");
+    }
+}
+
+#[test]
+fn the_latest_client_relay_adds_only_its_key_to_the_official_content() {
+    use ideapot_wire::{
+        OfficialAgreementStateWire, OfficialClientRelayWire, OfficialContentWire,
+        ResultRelayCurrencyWire,
+    };
+    let content = OfficialContentWire {
+        schema_version: 1,
+        topic_version: 8,
+        read_at_micros: 9,
+        current_wording_version: Some(1),
+        current: Some(official_record(1)),
+        past: Vec::new(),
+        agreement: None,
+        reconsiderations: Vec::new(),
+        latest_client_relay: None,
+    };
+    // Without a result relay the 5.1 key set and bytes stay.
+    let before = keys(&content);
+    assert_eq!(
+        before,
+        [
+            "current",
+            "current_wording_version",
+            "past",
+            "read_at_micros",
+            "schema_version",
+            "topic_version"
+        ]
+    );
+    let legacy = serde_json::to_string(&content).unwrap();
+    assert!(!legacy.contains("latest_client_relay"), "{legacy}");
+    assert_eq!(
+        serde_json::from_str::<OfficialContentWire>(&legacy).unwrap(),
+        content
+    );
+
+    let latest = OfficialClientRelayWire {
+        result_relay: 2,
+        official_version: 1,
+        relayed_on_micros: 1_762_214_400_000_000,
+        agreement: None,
+        currency: ResultRelayCurrencyWire::ReconsideredSince {
+            reconsideration: 1,
+            since_topic_version: 8,
+        },
+    };
+    assert_eq!(
+        keys(&latest),
+        [
+            "agreement",
+            "currency",
+            "official_version",
+            "relayed_on_micros",
+            "result_relay"
+        ]
+    );
+    let text = serde_json::to_string(&latest).unwrap();
+    assert_eq!(
+        text,
+        r#"{"result_relay":2,"official_version":1,"relayed_on_micros":1762214400000000,"agreement":null,"currency":{"reconsidered_since":{"reconsideration":1,"since_topic_version":8}}}"#
+    );
+    let relayed = OfficialContentWire {
+        latest_client_relay: Some(OfficialClientRelayWire {
+            agreement: Some(OfficialAgreementStateWire::NotCurrent {
+                agreed_topic_version: 7,
+            }),
+            currency: ResultRelayCurrencyWire::Current,
+            ..latest
+        }),
+        ..content
+    };
+    let mut expected = before;
+    expected.push("latest_client_relay".into());
+    expected.sort();
+    assert_eq!(keys(&relayed), expected);
+    let text = serde_json::to_string(&relayed).unwrap();
+    assert!(
+        text.ends_with(r#""latest_client_relay":{"result_relay":2,"official_version":1,"relayed_on_micros":1762214400000000,"agreement":{"not_current":{"agreed_topic_version":7}},"currency":"current"}}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<OfficialContentWire>(&text).unwrap(),
+        relayed
+    );
 }

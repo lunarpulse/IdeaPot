@@ -219,8 +219,8 @@ const WORKBENCH_KINDS: &[ideapot_wire::ChangeKind] = &[
 /// notification is a client relay one and its cursor is the read's new
 /// minimum. Only that read waits briefly, so a burst of relay records
 /// reaches the server once; reloads, commits and the other kinds read at
-/// once.
-fn relay_woke(
+/// once. The S-02 topic workbench and official view share this rule.
+pub(crate) fn relay_woke(
     previous: Option<&str>,
     minimum: Option<&str>,
     notification: Option<&ideapot_wire::ChangeNotificationWire>,

@@ -43,6 +43,15 @@
 //! records alone: no clock, deadline, elapsed time, reading, team agreement
 //! or officialization ever changes it, and only a recorded client answer
 //! ends "unconfirmed by client".
+//!
+//! A member also records that they relayed the current official result to
+//! the client (`ResultReviewRelayed`): which official version (its record's
+//! event id and versions), its official standing at that moment, how and on
+//! which UTC date. Nothing is sent from the system, and a relay is never the
+//! client's response or acceptance. Result relay numbers count from 1 in
+//! relay-stream order, apart from every other number, and the relayed
+//! official version never decreases. Whether a relay is still current
+//! follows from `result_relay_currency` alone.
 use crate::access::TopicAccessFacts;
 use crate::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 use crate::claim::ClientStatementCitation;
@@ -373,6 +382,92 @@ impl CanonicalEncode for ClientNoResponseRecorded {
     }
 }
 
+/// The official standing of the relayed official version when the relay was
+/// recorded, mapped one to one from the official agreement state: current,
+/// under reconsideration since a topic version, or no longer the current
+/// agreement after a topic version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelayedOfficialStanding {
+    Current,
+    UnderReconsideration {
+        reconsideration: u64,
+        since_topic_version: u64,
+    },
+    NotCurrent {
+        agreed_topic_version: u64,
+    },
+}
+
+impl CanonicalEncode for RelayedOfficialStanding {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        match self {
+            Self::Current => enc.field("kind", "Current"),
+            Self::UnderReconsideration {
+                reconsideration,
+                since_topic_version,
+            } => {
+                enc.field("kind", "UnderReconsideration");
+                enc.field("reconsideration", reconsideration);
+                enc.field("since_topic_version", since_topic_version);
+            }
+            Self::NotCurrent {
+                agreed_topic_version,
+            } => {
+                enc.field("agreed_topic_version", agreed_topic_version);
+                enc.field("kind", "NotCurrent");
+            }
+        }
+        enc.finish_map();
+    }
+}
+
+/// A topic member records that they relayed the current official result to
+/// the client: the official record (its header event id and versions), its
+/// standing at that moment, how and on which UTC date. Nothing is sent from
+/// the system; the official wording, conditions and uncertainty are read
+/// from the official record, never copied here. The relayer is always the
+/// recording member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultReviewRelayed {
+    /// The topic's result relay number, from 1, in relay-stream order.
+    pub result_relay: u64,
+    pub topic_id: Uuid,
+    /// The topic version of the snapshot the relay was recorded at.
+    pub topic_version: u64,
+    /// The header event id of the relayed `DecisionOfficialized`.
+    pub official_event_id: Uuid,
+    pub official_version: u64,
+    /// The decision wording version of the relayed official record.
+    pub wording_version: u64,
+    /// The topic version the relayed official record was agreed at.
+    pub official_topic_version: u64,
+    pub standing: RelayedOfficialStanding,
+    pub channel: ClientChannel,
+    /// UTC midnight of the day the result was relayed.
+    pub relayed_on_micros: i64,
+    pub relayer: Uuid,
+}
+
+impl CanonicalEncode for ResultReviewRelayed {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("channel", &self.channel);
+        enc.field("event_type", "ResultReviewRelayed");
+        enc.field("official_event_id", &self.official_event_id);
+        enc.field("official_topic_version", &self.official_topic_version);
+        enc.field("official_version", &self.official_version);
+        enc.field("relayed_on_micros", &self.relayed_on_micros);
+        enc.field("relayer", &self.relayer);
+        enc.field("result_relay", &self.result_relay);
+        enc.field("standing", &self.standing);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.field("wording_version", &self.wording_version);
+        enc.finish_map();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientRelayEvent {
     ClientQuestionPosed(ClientQuestionPosed),
@@ -380,6 +475,7 @@ pub enum ClientRelayEvent {
     ClientStatementCorrected(ClientStatementCorrected),
     ClientQuestionRelayed(ClientQuestionRelayed),
     ClientNoResponseRecorded(ClientNoResponseRecorded),
+    ResultReviewRelayed(ResultReviewRelayed),
 }
 
 impl ClientRelayEvent {
@@ -390,6 +486,7 @@ impl ClientRelayEvent {
             Self::ClientStatementCorrected(e) => e.topic_id,
             Self::ClientQuestionRelayed(e) => e.topic_id,
             Self::ClientNoResponseRecorded(e) => e.topic_id,
+            Self::ResultReviewRelayed(e) => e.topic_id,
         }
     }
 }
@@ -402,6 +499,7 @@ impl CanonicalEncode for ClientRelayEvent {
             Self::ClientStatementCorrected(e) => e.encode(enc),
             Self::ClientQuestionRelayed(e) => e.encode(enc),
             Self::ClientNoResponseRecorded(e) => e.encode(enc),
+            Self::ResultReviewRelayed(e) => e.encode(enc),
         }
     }
 }
@@ -462,6 +560,13 @@ pub struct NoResponseRecord {
     pub recorded: ClientNoResponseRecorded,
 }
 
+/// One recorded result relay with its header event id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultRelayRecord {
+    pub event_id: Uuid,
+    pub relayed: ResultReviewRelayed,
+}
+
 /// Where a kept question stands, from the relay records alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientQuestionStatus {
@@ -497,6 +602,8 @@ pub struct ClientRelayState {
     pub relays: Vec<RelayRecord>,
     /// In no-response-number order.
     pub no_responses: Vec<NoResponseRecord>,
+    /// In result-relay-number order.
+    pub result_relays: Vec<ResultRelayRecord>,
 }
 
 impl ClientRelayState {
@@ -582,6 +689,29 @@ impl ClientRelayState {
         })
     }
 
+    /// The result relay with this number.
+    pub fn result_relay(&self, result_relay: u64) -> Option<&ResultRelayRecord> {
+        let index = usize::try_from(result_relay.checked_sub(1)?).ok()?;
+        self.result_relays.get(index)
+    }
+
+    /// The result relay with the highest number. Relayed official versions
+    /// never decrease, so it is also a relay of the highest relayed version.
+    pub fn latest_result_relay(&self) -> Option<&ResultRelayRecord> {
+        self.result_relays.last()
+    }
+
+    /// The result relays of one official version, in result-relay-number
+    /// order.
+    pub fn result_relays_of(
+        &self,
+        official_version: u64,
+    ) -> impl Iterator<Item = &ResultRelayRecord> {
+        self.result_relays
+            .iter()
+            .filter(move |record| record.relayed.official_version == official_version)
+    }
+
     fn relay(&self, relay: u64) -> Option<&RelayRecord> {
         let index = usize::try_from(relay.checked_sub(1)?).ok()?;
         self.relays.get(index)
@@ -595,6 +725,11 @@ impl ClientRelayState {
                 self.statements
                     .first()
                     .map(|record| record.recorded.topic_id)
+            })
+            .or_else(|| {
+                self.result_relays
+                    .first()
+                    .map(|record| record.relayed.topic_id)
             })
     }
 
@@ -618,6 +753,12 @@ impl ClientRelayState {
 
     fn next_no_response(&self) -> Option<u64> {
         u64::try_from(self.no_responses.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+    }
+
+    fn next_result_relay(&self) -> Option<u64> {
+        u64::try_from(self.result_relays.len())
             .ok()
             .and_then(|count| count.checked_add(1))
     }
@@ -740,6 +881,57 @@ pub struct RecordClientNoResponse {
     pub recorded_at_micros: i64,
 }
 
+/// The current official version as one snapshot shows it, for a result
+/// relay decision and its currency: the latest official record's header
+/// event id and versions, the UTC midnight of the day it was officialized
+/// (its header `recorded_at`), and its official standing now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurrentOfficialFacts {
+    pub official_event_id: Uuid,
+    pub official_version: u64,
+    pub wording_version: u64,
+    pub official_topic_version: u64,
+    pub officialized_on_micros: i64,
+    pub standing: RelayedOfficialStanding,
+}
+
+/// Records that the recording member relayed the current official result to
+/// the client, how and on which UTC date, against the official version and
+/// standing the relay preview showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordResultReviewRelay {
+    pub topic_id: Uuid,
+    /// The recording member, who relayed the result.
+    pub relayer: Uuid,
+    /// The official version the preview showed.
+    pub official_version: u64,
+    /// The official standing the preview showed.
+    pub standing: RelayedOfficialStanding,
+    pub channel: ClientChannel,
+    /// UTC midnight of the day the result was relayed.
+    pub relayed_on_micros: i64,
+    /// The command's recording time; the header `recorded_at` of the event.
+    pub recorded_at_micros: i64,
+}
+
+/// Whether what the client heard in a result relay is still the current
+/// official content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultRelayCurrency {
+    /// The relayed official version is current, with no reconsideration
+    /// opened since the relay.
+    Current,
+    /// The relayed official version is current, and reconsideration
+    /// `reconsideration` (open since `since_topic_version`) opened after the
+    /// relay.
+    ReconsideredSince {
+        reconsideration: u64,
+        since_topic_version: u64,
+    },
+    /// A later official version is current.
+    Replaced { current_official_version: u64 },
+}
+
 /// How many client statements one claim may cite as the statements it
 /// interprets.
 pub const MAX_CITED_STATEMENTS: usize = 8;
@@ -789,6 +981,13 @@ pub enum ClientRelayError {
     NoResponseAlreadyRecorded,
     /// The checked date lies before the latest relay's date.
     CheckedBeforeRelay,
+    /// A result relay needs official content.
+    NoOfficialContent,
+    /// The result relay date lies past the recording time plus the leeway.
+    ResultRelayedAfterRecording,
+    /// The result relay date lies before the day the official version was
+    /// officialized.
+    RelayedBeforeOfficialization,
 }
 
 impl core::fmt::Display for ClientRelayError {
@@ -842,6 +1041,15 @@ impl core::fmt::Display for ClientRelayError {
             Self::CheckedBeforeRelay => {
                 "The date you checked for a response cannot be earlier than the date of the latest relay."
             }
+            Self::NoOfficialContent => {
+                "There is no official content to relay yet. A result can be relayed to the client only after the decision is officialized."
+            }
+            Self::ResultRelayedAfterRecording => {
+                "The date the result was relayed cannot be later than today."
+            }
+            Self::RelayedBeforeOfficialization => {
+                "The date the result was relayed cannot be earlier than the day this official version was officialized."
+            }
         })
     }
 }
@@ -856,6 +1064,9 @@ impl std::error::Error for ClientRelayError {}
 /// supersession chains never branch. A relay must name an existing question;
 /// a no response must name an existing question and its latest relay, which
 /// has no no response yet. Relay and no-response numbers follow the stream.
+/// A result relay names a positive official and wording version (and a
+/// positive reconsideration when relayed under reconsideration) not lower
+/// than the previous result relay's official version.
 pub fn evolve(
     state: &mut ClientRelayState,
     event_id: Uuid,
@@ -969,6 +1180,31 @@ pub fn evolve(
             state.no_responses.push(NoResponseRecord {
                 event_id,
                 recorded: recorded.clone(),
+            });
+        }
+        ClientRelayEvent::ResultReviewRelayed(relayed) => {
+            let reconsideration_known = match relayed.standing {
+                RelayedOfficialStanding::UnderReconsideration {
+                    reconsideration, ..
+                } => reconsideration != 0,
+                RelayedOfficialStanding::Current | RelayedOfficialStanding::NotCurrent { .. } => {
+                    true
+                }
+            };
+            let monotonic = state.latest_result_relay().is_none_or(|previous| {
+                previous.relayed.official_version <= relayed.official_version
+            });
+            if state.next_result_relay() != Some(relayed.result_relay)
+                || relayed.official_version == 0
+                || relayed.wording_version == 0
+                || !reconsideration_known
+                || !monotonic
+            {
+                return Err(ClientRelayError::OutOfOrder);
+            }
+            state.result_relays.push(ResultRelayRecord {
+                event_id,
+                relayed: relayed.clone(),
             });
         }
     }
@@ -1472,6 +1708,88 @@ pub fn decide_record_no_response(
         reason: command.reason,
         recorder: command.recorder,
     })
+}
+
+/// Records that a member relayed the current official result to the client:
+/// any current topic member may (D4), the same official version as often as
+/// needed. In order: membership, official content, the previewed official
+/// version against the current one, the previewed standing against the
+/// current one (a stale preview is a conflict), the relay date against the
+/// recording time plus `SOURCE_TIME_LEEWAY_MICROS`, the relay date against
+/// the day the official version was officialized, then the next result relay
+/// number. Everything else comes from `official`.
+pub fn decide_record_result_relay(
+    facts: &TopicAccessFacts,
+    state: &ClientRelayState,
+    official: Option<&CurrentOfficialFacts>,
+    command: RecordResultReviewRelay,
+) -> Result<ResultReviewRelayed, ClientRelayError> {
+    if !is_member(facts, command.topic_id, command.relayer) {
+        return Err(ClientRelayError::NotMember);
+    }
+    let official = official.ok_or(ClientRelayError::NoOfficialContent)?;
+    if command.official_version != official.official_version
+        || command.standing != official.standing
+    {
+        return Err(ClientRelayError::Conflict);
+    }
+    if said_after_recording(command.relayed_on_micros, command.recorded_at_micros) {
+        return Err(ClientRelayError::ResultRelayedAfterRecording);
+    }
+    if command.relayed_on_micros < official.officialized_on_micros {
+        return Err(ClientRelayError::RelayedBeforeOfficialization);
+    }
+    let result_relay = state
+        .next_result_relay()
+        .ok_or(ClientRelayError::Conflict)?;
+    Ok(ResultReviewRelayed {
+        result_relay,
+        topic_id: command.topic_id,
+        topic_version: facts.version,
+        official_event_id: official.official_event_id,
+        official_version: official.official_version,
+        wording_version: official.wording_version,
+        official_topic_version: official.official_topic_version,
+        standing: official.standing,
+        channel: command.channel,
+        relayed_on_micros: command.relayed_on_micros,
+        relayer: command.relayer,
+    })
+}
+
+/// Whether what a result relay told the client is still the current
+/// official content, from the relay and the current official facts alone
+/// (no clock, date, response or execution state): another official version
+/// replaced it; else a reconsideration opened since it (one the relay was
+/// not already recorded under); else it is current, also when a
+/// reconsideration closed with no change needed or the official version is
+/// no longer the current agreement.
+pub fn result_relay_currency(
+    relayed: &ResultReviewRelayed,
+    current: &CurrentOfficialFacts,
+) -> ResultRelayCurrency {
+    if relayed.official_version != current.official_version {
+        return ResultRelayCurrency::Replaced {
+            current_official_version: current.official_version,
+        };
+    }
+    if let RelayedOfficialStanding::UnderReconsideration {
+        reconsideration,
+        since_topic_version,
+    } = current.standing
+    {
+        let relayed_under_it = matches!(
+            relayed.standing,
+            RelayedOfficialStanding::UnderReconsideration { reconsideration: r, .. } if r == reconsideration
+        );
+        if !relayed_under_it {
+            return ResultRelayCurrency::ReconsideredSince {
+                reconsideration,
+                since_topic_version,
+            };
+        }
+    }
+    ResultRelayCurrency::Current
 }
 
 /// Resolves the statement numbers a claim cites into this topic's statements,

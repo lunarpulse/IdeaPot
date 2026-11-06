@@ -3,13 +3,13 @@ title: '결과 검토 중계: 공식 버전 중계 미리보기와 중계 기록
 type: 'feature'
 ticket: '7'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '9bc57e31edf96fe3d44452584e40e93ebc570b48'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -396,9 +396,33 @@ deferred: []
 
 ## Implementation Notes
 
+- 도메인: `ClientRelayEvent::ResultReviewRelayed`만 추가해 기존 relay stream에 결과 중계를 저장한다. 결과 번호는 사안 전체에서 별도로 증가하며 공식 출처 event id·버전 셋·기록 시 standing·채널·UTC 날짜·중계자를 보존한다. 순수 판정과 `result_relay_currency`는 시계·실행 상태에 의존하지 않는다.
+- 명령·읽기: 기존 `TopicCommandPorts`와 `CachedContent`를 재사용한다. 사람 → 순수 검증 → 현재 구성원 확인 → replay → decide 순서이며 expected stream은 사안·중계·공식(`OfficialState.version`) 세 개이고 topic guard·본문 쓰기는 없다. `current_official(snapshot)`를 명령·S-11·S-02가 공유하고 S-11은 중계 출처의 버전 일치를 검사한다.
+- UI·프라이버시: 미리보기는 공식 문구·조건·불확실성·버전·standing만 보이고 고정 경계 문장을 갖는다. live 값이 바뀌면 닫기 전까지 무효 상태를 유지한다. 항상 mount된 `ClientRelayRecords`가 controller·미리보기를 소유하고 unknown 요청은 live/Reload/공식 버전 변경 뒤에도 같은 본문으로 복구한다. 공식 뷰에 별도의 고객 검토 줄을 추가하고 `ClientRelay`가 깨운 공식 읽기만 300 ms debounce한다.
+- exhaustive-match 확인: 기존 outer `ClientRelay(_)`가 ledger decode·PG/Turso projection no-op·workbench 귀속·memory 귀속·알림/SSE를 계속 처리한다. AI assembler와 attention은 결과 중계를 읽지 않으며 새 migration·port·`DomainEvent`·알림 종류·`ChangeKind`는 없다.
+- 브라우저 등록 수: 실제 `playwright --list` 결과는 46개 파일·119개 테스트이며 README는 기존 45개/44개 baseline/116개에서 46개/45개 baseline/119개로 갱신했다. 새 spec은 승인된 세 시나리오이고 재논의는 엔트리 3의 결정 변경 표시 고객 답으로 연다.
+- Rust 검증: workspace all-targets check, fmt/check, workspace clippy `-D warnings`, wasm web clippy `-D warnings`가 통과했다. domain·wire·application 전체 패키지 테스트, adapters event wire 20개·legacy identity 17개, web 317개+presence 5개, 서버 접근 5개 target·SSE 31개가 통과했다. 새 결과 중계 domain 16개·application 25개, 두 새 golden, 접근/렌더/unknown 복구 검증이 실제 실행되었다.
+- persistence 검증: application memory conformance, PG conformance(`172.695s`), Turso conformance(`99.776s`)가 통과했으며 공용 `client_relay_result_review` 시나리오가 같은 run에 등록되어 있다. 전체 명령·종료 코드·시간·원본 로그 위치는 `/tmp/ideapot-entry67-result-review-20261105/results.jsonl`에 기록했다. 서버 접근 빌드는 약 16분, 실제 접근 테스트는 각 0.00–0.01초로 빌드 시간과 구분한다.
+- 통합 중 발견한 테스트 준비 문제는 실제 규칙에 맞게 고쳤다. 맥락 변경으로 핵심 질문이 추가된 뒤의 정렬 준비는 이전 질문 하나가 아니라 현재 질문 전부를 답하고, 무효 미리보기의 폼 부재 단정은 독립 질문/의견 폼이 있는 전체 화면 대신 미리보기 region에 한정한다. 구현의 권한·합의 규칙을 우회하지 않는다.
+- PG compose 검증: 전용 project `ideapot-entry67-result-review`의 이미지 빌드가 `444.290s`, stack 시작이 `7.506s`에 성공했다. 새 spec 3개 시나리오를 포함해 19개 spec을 각각 별도 invocation으로 실행하여 51개 테스트가 모두 통과했다: `client-relay-result-review`, `client-relay`, `client-relay-context`, `client-relay-interpretation`, `client-relay-correction`, `client-relay-record`, `officialization`, `reconsideration`, `execution-freeze`, `impact-review`, `wording-refinement`, `premise-links`, `attention-list`, `topic-workbench`, `live-updates`, `consensus`, `ai-stale`, `private-revision`, `invariant-impact`. 새 spec의 실제 브라우저 시간은 `21.3s`, 최종 19개 invocation 총 시간은 `484.06s`다. 완료 뒤 같은 project에 `down -v`가 성공해 전용 컨테이너·볼륨을 정리했다.
+- 첫 브라우저 실행에서 새 테스트가 기존 `Call` 채널의 실제 표시 `Phone or video call`을 `Call`로 기대한 오류를 고쳤다. 화면 구현이나 기존 spec의 기대값을 바꾸지 않았고 새 spec 전체를 다시 실행해 재논의·재공식화 경로까지 통과했다. 기존 golden의 tracked diff는 없고 추가 golden은 승인된 두 파일뿐이다.
+- 최종 범위: full PG/Turso compose 전체 119개 suite, 라이선스/NOTICE 등 repo-wide gate는 오케스트레이터 소유로 실행하지 않았다. 커밋·stage는 하지 않았고 계획 status와 동결 계약은 그대로 두었다. 저장소 루트 `target/`를 만들지 않았으며 모든 native cargo는 지정된 외부 target/cache 환경에서 한 번에 하나씩 실행했다.
+- 독립 리뷰의 multiline SSE 누출 단정을 보강했다. 실제 `AgreementForm`의 `Decision wording`은 `multiline: true`이고 기존 `agreeOnWording`의 `wording` 옵션을 사용해 첫 시나리오에 줄바꿈이 있는 공식 문구를 제안·공식화한다. 미리보기/읽기의 원문 동등 단정은 유지하고, 알림은 JSON 문자열 직렬화가 아닌 `containsJsonString`으로 검사하며 같은 허용된 S-11 읽기에서 완전한 multiline 문구를 찾는 양성 대조를 추가했다. 공유 fixture/제품 코드는 변경하지 않았다.
+- 리뷰 수정 검증: 격리된 TypeScript 5.9.3의 strict no-emit type-check가 종료 0(`0.627s`), 요청된 compose 이미지 1회 rebuild가 종료 0(`398.055s`), PG `client-relay-result-review.spec.ts --repeat-each=2`가 6개 모두 통과했다(브라우저 `41.1s`, invocation `48.350s`). 같은 전용 project `ideapot-entry67-result-review-fix`에 `down -v`도 종료 0(`10.865s`)이다. 공유 fixture를 수정하지 않아 조건부 추가 대상 `officialization`·`wording-refinement`는 재실행하지 않았다. 명령·종료 코드·시간·원본 로그는 `/tmp/ideapot-entry67-result-review-20261105/reviewfix-results.jsonl`에 남겼다.
+
 ## Plan Change Log
 
+- 2026-11-05: 엔트리 2–6은 기준 커밋 `9bc57e31edf96fe3d44452584e40e93ebc570b48`에 모두 구현되어 있다. `TopicCommandPorts`, `crate::command::topic_command_ports()`, `CachedContent`, `fold_client_relay`, 질문 중계·무응답 타입과 helper는 실제 코드 이름을 사용하며, 동결 계약의 당시 `plan-only` 설명은 수정하지 않는다.
+- 2026-11-05: 공식화된 사안의 S-11 키를 고정한 기존 Rust 서버 테스트(`crates/server/tests/client_relay_context_access.rs`)를 발견해 요구된 STOP을 보고했다. 오케스트레이터가 중단 조건은 예기치 않게 깨지는 e2e spec에 관한 것임을 명확히 하고, 해당 Rust 테스트 및 같은 조건의 키 단정에 의도된 `official` 키(비어 있지 않을 때만 `result_relays`)를 추가하도록 명시 승인했다. 다른 기존 단정은 유지한다.
+- 2026-11-05: 승인된 기본값 14와 구현 지시에 따라 중계가 없는 두 고객 검토 줄에도 `— no client response recorded`를 명시한다. Design Notes의 두 생략형 예문보다 승인된 “다섯 변형 모두” 규칙을 우선하며 고정 경계 문장을 유지한다.
+- 2026-11-05: wire의 기존 `OfficialContentWire` literal은 계획에 적힌 2개가 아니라 3개이므로 세 곳 모두 `latest_client_relay: None`을 추가한다. 기존 직렬화 바이트는 변경하지 않는다. `decide_record_result_relay`의 버전·standing 불일치는 같은 `Conflict` 결과이므로 하나의 조건으로 검사하고, relay stream의 첫 이벤트가 결과 중계인 경우에도 기존 다른-사안 검사를 유지하도록 `topic()`의 출처 탐색에 결과 중계를 포함한다.
+- 2026-11-05: 실행 정지 비중계 테스트의 준비는 raw 이벤트 대신 실제 비가역 실행 등록과 결정 변경을 표시한 고객 의견 명령을 사용해 재논의·정지를 만든다. 동일한 도메인 사실을 실제 명령 경로로 검증한다. 미리보기 무효화 뒤 opener는 5.1처럼 `aria-disabled`와 click guard로 막고 Close 뒤에만 새 미리보기를 열도록 한다.
+- 2026-11-05: 독립 리뷰 [low][patch]에 따라 새 e2e의 SSE 비누출 단정을 multiline 문자열에 안전한 기존 `containsJsonString` helper로 바꿨다. 첫 시나리오에만 기존 옵션으로 multiline 공식 문구를 주고 실제 줄바꿈·허용된 읽기의 양성 대조를 단정한다. 접근성 이름의 공백 정규화에 맞춰 결정 변경 표시 helper의 label만 정규화하며 원문/read equality는 그대로 유지한다.
+
 ## Review Triage Log
+
+- 2026-11-05 [low][patch] — **수정:** 직렬화된 JSON에 원문 multiline 문자열을 `not.toContain`으로 찾으면 `\\n` escaping 때문에 누출을 놓칠 수 있다는 지적을 수용했다. multiline 공식 문구를 실제 UI로 기록하고 decoded JSON 문자열 탐색 helper와 양성 대조를 사용한다. 기존 프리뷰/읽기 동등 단정과 알림 kind/키 단정은 약화하지 않았다.
+- 2026-11-05 [low][patch] — **검증 완료:** strict TypeScript type-check, compose rebuild 1회, PG 새 spec 2회 반복(6/6), `down -v` 모두 종료 0. 기존 동등/가시성/알림 단정은 유지했고 새 multiline fixture·decoded JSON 양성 대조가 실제 실행되었다.
 
 ## Design Notes
 
@@ -721,3 +745,11 @@ deferred: []
 17. 알림·attention — 기본값: 기존 `client_relay` SSE만 쓴다. attention 항목·독촉은 없다(엔트리 9). 대안: 관련 구성원에게 "결과가 고객에게 중계됨" attention 항목.
 18. 화면 문구 — 기본값: Design Notes의 영어 문구 전부(도움말·미리보기·상태 표지·li·Recovery·결과 줄·오류). 대안: 사용자가 고친 문구(실제 고객 자료 반영 전 재확인 — envelope Decision).
 19. e2e 범위 — 기본값: 3개 시나리오(내용·기록·재논의·재공식화 / 거부 / 응답 유실), 3개 계정 + 바깥 사안 1개 + 공식 없는 사안 1개. 엔트리 6 반영 뒤 수 +1 spec·`existing` +1·stack당 +3 test(예상 46·45·119). 재논의는 `[E3]` 결정 표시 고객 답으로 연다. 대안: 재논의를 5.8 spec처럼 CLI 자료 개정으로 연다(엔트리 3 helper 의존 제거, 자료 seed 추가) / 2개 시나리오로 줄임(+2 test).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-07.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 2089 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 119 passed, e2e_turso 119 passed.
+- e2e 전체 실행에서 `topic-workbench`(S-02 응답 유실 구간의 알림 문구가 사라짐)가 PG 1회·Turso 1회 실패했고 `partial-perspective`가 Turso 1회 실패했다. 두 spec은 PG에서 `--repeat-each=6`로 18/18 통과했고, 전체 e2e stage를 다시 돌려 각각 전부 통과했다. `topic-workbench`는 5.2·6.6·6.7에서 전체 실행 때만 반복적으로 흔들리므로 6.10 sweep에서 원인을 조사한다(`deferred-work.md` 참조).
+- 리뷰: gpt-6.1-sol 리뷰어 1회, low 1건(여러 줄 공식 문구 누출 검사가 JSON 이스케이프 때문에 무의미)을 패치했다.
+- 새 golden 2개(기존 golden 변경 없음), 새 이벤트 1종(`ResultReviewRelayed`, 중첩 arm), 마이그레이션·의존성 없음. 기존 Rust 서버 key-set 테스트 1곳에 `official` 키를 의도적으로 추가했다.
