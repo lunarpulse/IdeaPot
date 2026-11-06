@@ -227,9 +227,10 @@ fn OfficialRecords(
         return rsx! { h2 { id: "official-content-heading", "No official content yet" } p { "Officialization requires decision consent in S-08. Switching views does not publish or commit content." } };
     };
     let standing = Standing::of(&data, current);
-    let (review, review_line) = crate::client_relay::client_review_line(
+    let (review, past_review, review_line) = crate::client_relay::client_review_status(
         current.official_version,
         data.latest_client_relay.as_ref(),
+        data.latest_client_review.as_ref(),
     );
     rsx! {
         h2 { id: "official-content-heading", "Official content" }
@@ -255,7 +256,7 @@ fn OfficialRecords(
         }
         if let Some(wording) = data.current_wording_version { if wording != current.wording_version { p { id: "official-wording-fact", "Decision wording v{wording} is being discussed in S-08. The official content is still decision wording v{current.wording_version}." } } }
         a { href: "#decision", "Open decision and consensus (S-08)" }
-        p { id: "official-client-review", "data-client-review": review, "{review_line}" }
+        p { id: "official-client-review", "data-client-review": review, "data-past-client-review": past_review, "{review_line}" }
         section { "aria-labelledby": "official-open-points-heading",
             h3 { id: "official-open-points-heading", "Unresolved points in this topic" }
             p { "These stay open after officialization; officializing does not resolve or verify them." }
@@ -492,6 +493,7 @@ mod tests {
             agreement: None,
             reconsiderations: Vec::new(),
             latest_client_relay: None,
+            latest_client_review: None,
         }
     }
 

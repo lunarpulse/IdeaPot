@@ -55,6 +55,7 @@ pub struct ImpactChange {
     pub material_id: Option<Uuid>,
     pub scope_objection: Option<u64>,
     pub client_statement: Option<ImpactClientStatementWire>,
+    pub client_review: Option<ImpactClientReviewWire>,
     pub claims: Vec<ImpactClaimWire>,
     pub objections: Vec<ImpactObjectionWire>,
     pub my_understanding: Option<ImpactUnderstandingWire>,
@@ -78,6 +79,7 @@ impl From<ImpactChange> for ImpactChangeWire {
             material_id: change.material_id,
             scope_objection: change.scope_objection,
             client_statement: change.client_statement,
+            client_review: change.client_review,
             claims: change.claims,
             objections: change.objections,
             my_understanding: change.my_understanding,
@@ -469,6 +471,24 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                             }
                             if interpreted.is_some() {
                                 group.interpreted = interpreted;
+                            }
+                        }
+                    }
+                    ChangeCauseKind::ClientReviewRecorded => {
+                        // The claims the recorder marked; the response
+                        // changes no claim, invariant or decision itself.
+                        if let Some((recorded, _)) =
+                            context_reason::client_review_source(viewer, snapshot, cause.cause())
+                        {
+                            for target in recorded.changes.iter().flatten() {
+                                if let ClientContextTarget::Claim { id, .. } = target {
+                                    if claims.contains_key(id) {
+                                        group.claims.entry(*id).or_insert((
+                                            ImpactClaimRoleWire::ChangedByClientReview,
+                                            None,
+                                        ));
+                                    }
+                                }
                             }
                         }
                     }
@@ -885,6 +905,48 @@ impl std::fmt::Display for StatementAbout {
     }
 }
 
+/// The S-09 cause sentence and client review block of a verified marked
+/// client review response: its words, source, recorder and marked targets.
+async fn client_review_row(
+    snapshot: &WorkbenchSnapshot,
+    content: &dyn ContentStorePort,
+    recorded: &ideapot_domain::client_relay::ClientReviewRecorded,
+    record: &crate::RecordedDomainEvent,
+) -> Result<(String, ImpactClientReviewWire), WorkbenchError> {
+    let what = match recorded.outcome {
+        ideapot_domain::client_relay::ClientReviewOutcome::ChangeRequested => {
+            "the client requested changes to"
+        }
+        // Only a response that did not accept or requested changes marks.
+        _ => "the client did not accept",
+    };
+    Ok((
+        format!(
+            "Client review response {} ({what} official version {}, relay {}) changes the existing context.",
+            recorded.review, recorded.official_version, recorded.result_relay
+        ),
+        ImpactClientReviewWire {
+            review: recorded.review,
+            result_relay: recorded.result_relay,
+            official_version: recorded.official_version,
+            outcome: super::client_relay::outcome_wire(&recorded.outcome),
+            quote: body(content, &recorded.quote).await?,
+            speaker: body(content, &recorded.speaker).await?,
+            channel: super::client_relay::channel_wire(recorded.channel),
+            source_time_micros: recorded.source_time_micros,
+            recorder: member_name(snapshot, recorded.recorder),
+            topic_version: recorded.topic_version,
+            recorded_at_micros: record.header.recorded_at,
+            targets: super::client_relay::context_targets_wire(
+                content,
+                snapshot,
+                recorded.changes.as_deref().unwrap_or_default(),
+            )
+            .await?,
+        },
+    ))
+}
+
 async fn resolve(
     viewer: Uuid,
     snapshot: &WorkbenchSnapshot,
@@ -980,6 +1042,7 @@ async fn resolve(
             material_id: None,
             scope_objection: None,
             client_statement: None,
+            client_review: None,
             claims: Vec::new(),
             objections: Vec::new(),
             my_understanding: None,
@@ -1104,6 +1167,19 @@ async fn resolve(
                                 // and reason are in its `revision`.
                                 change.client_statement = Some(statement);
                             }
+                        }
+                    }
+                    ChangeCauseKind::ClientReviewRecorded => {
+                        if let Some((recorded, record)) =
+                            context_reason::client_review_source(viewer, snapshot, cause.cause())
+                        {
+                            let (sentence, review) =
+                                client_review_row(snapshot, content, recorded, record).await?;
+                            description = Some(sentence);
+                            kind = ImpactCauseKindWire::ClientReviewRecorded;
+                            // No changer and no reason: the words are the
+                            // client's, quoted in `client_review`.
+                            change.client_review = Some(review);
                         }
                     }
                     ChangeCauseKind::PremiseChanged => {

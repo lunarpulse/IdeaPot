@@ -1657,6 +1657,7 @@ fn official_content_always_carries_current_and_past_with_exact_keys() {
         agreement: None,
         reconsiderations: Vec::new(),
         latest_client_relay: None,
+        latest_client_review: None,
     };
     assert_eq!(keys(&empty), content_keys);
     let text = serde_json::to_string(&empty).unwrap();
@@ -1679,6 +1680,7 @@ fn official_content_always_carries_current_and_past_with_exact_keys() {
         agreement: None,
         reconsiderations: Vec::new(),
         latest_client_relay: None,
+        latest_client_review: None,
     };
     assert_eq!(keys(&full), content_keys);
     assert_eq!(
@@ -2490,6 +2492,7 @@ fn sparse_impact_change() -> ideapot_wire::ImpactChangeWire {
         people: vec![],
         scope_objection: None,
         client_statement: None,
+        client_review: None,
     }
 }
 
@@ -2588,6 +2591,7 @@ fn full_impact_change() -> ideapot_wire::ImpactChangeWire {
         }],
         scope_objection: None,
         client_statement: None,
+        client_review: None,
     }
 }
 
@@ -3218,6 +3222,7 @@ fn reconsideration_fields_are_absent_when_current_and_present_otherwise() {
         }),
         reconsiderations: vec![open_reconsideration()],
         latest_client_relay: None,
+        latest_client_review: None,
     };
     assert_eq!(
         keys(&content),
@@ -3992,6 +3997,8 @@ fn client_relay_read_keeps_fixed_key_sets_without_identifiers() {
         opinions: vec![],
         official: None,
         result_relays: vec![],
+        latest_client_review: None,
+        review_evidence_candidates: vec![],
     };
     assert_eq!(keys(&empty), CLIENT_RELAY_KEYS);
     assert_eq!(
@@ -4118,6 +4125,8 @@ fn context_candidates_and_a_marked_answer_add_only_their_keys() {
         opinions: vec![],
         official: None,
         result_relays: vec![],
+        latest_client_review: None,
+        review_evidence_candidates: vec![],
     };
     let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
     expected.push("context_targets".into());
@@ -4452,6 +4461,8 @@ fn opinions_and_interpretations_add_only_their_keys() {
         opinions: vec![interpreted, opinion],
         official: None,
         result_relays: vec![],
+        latest_client_review: None,
+        review_evidence_candidates: vec![],
     };
     let mut expected = CLIENT_RELAY_KEYS.map(String::from).to_vec();
     expected.push("opinions".into());
@@ -5270,6 +5281,8 @@ fn relays_and_no_responses_add_only_their_keys_to_a_question() {
         opinions: vec![],
         official: None,
         result_relays: vec![],
+        latest_client_review: None,
+        review_evidence_candidates: vec![],
     };
     assert_eq!(keys(&relay), CLIENT_RELAY_KEYS);
     let text = serde_json::to_string(&relay).unwrap();
@@ -5407,6 +5420,8 @@ fn the_result_review_adds_only_its_keys_to_the_client_relay_read() {
         opinions: vec![],
         official: None,
         result_relays: vec![],
+        latest_client_review: None,
+        review_evidence_candidates: vec![],
     };
     // Without official content or result relays the entry 1 key set and
     // bytes stay.
@@ -5460,6 +5475,7 @@ fn the_result_review_adds_only_its_keys_to_the_client_relay_read() {
         relayer: "a former member".into(),
         topic_version: 7,
         recorded_at_micros: 1_762_200_000_000_000,
+        reviews: vec![],
     };
     assert_eq!(
         keys(&replaced),
@@ -5561,6 +5577,7 @@ fn the_latest_client_relay_adds_only_its_key_to_the_official_content() {
         agreement: None,
         reconsiderations: Vec::new(),
         latest_client_relay: None,
+        latest_client_review: None,
     };
     // Without a result relay the 5.1 key set and bytes stay.
     let before = keys(&content);
@@ -5629,5 +5646,474 @@ fn the_latest_client_relay_adds_only_its_key_to_the_official_content() {
     assert_eq!(
         serde_json::from_str::<OfficialContentWire>(&text).unwrap(),
         relayed
+    );
+}
+
+#[test]
+fn client_review_request_result_and_enums_round_trip_with_exact_keys() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientContextMarkWire, ClientReviewOutcomeWire,
+        ClientReviewReplacementKindWire, ClientReviewReplacesRequestWire, ClientReviewResultWire,
+        MaterialCitationWire, RecordClientReviewWire,
+    };
+    let request = RecordClientReviewWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        result_relay: 1,
+        outcome: ClientReviewOutcomeWire::Accepted,
+        conditions: None,
+        quote: "We accept v1.".into(),
+        speaker: "Ms. Han".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        evidence: Some(MaterialCitationWire {
+            material_id: Uuid::from_u128(3),
+            version: 1,
+        }),
+        replaces: None,
+        changes: vec![],
+    };
+    // Every option always; the marks only when marked.
+    assert_eq!(
+        keys(&request),
+        [
+            "channel",
+            "command_id",
+            "conditions",
+            "evidence",
+            "outcome",
+            "quote",
+            "replaces",
+            "result_relay",
+            "source_time_micros",
+            "speaker",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&request).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","result_relay":1,"outcome":"accepted","conditions":null,"quote":"We accept v1.","speaker":"Ms. Han","channel":"meeting","source_time_micros":1762128000000000,"evidence":{"material_id":"00000000-0000-0000-0000-000000000003","version":1},"replaces":null}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientReviewWire>(&text).unwrap(),
+        request
+    );
+    let marked = RecordClientReviewWire {
+        outcome: ClientReviewOutcomeWire::ChangeRequested,
+        evidence: None,
+        replaces: Some(ClientReviewReplacesRequestWire::LaterResponse { review: 1 }),
+        changes: vec![ClientContextMarkWire::Decision { wording_version: 1 }],
+        ..request.clone()
+    };
+    let mut expected = keys(&request);
+    expected.push("changes".into());
+    expected.sort();
+    assert_eq!(keys(&marked), expected);
+    let text = serde_json::to_string(&marked).unwrap();
+    assert!(
+        text.contains(r#""replaces":{"later_response":{"review":1}},"changes":[{"decision":{"wording_version":1}}]"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientReviewWire>(&text).unwrap(),
+        marked
+    );
+    let corrected = RecordClientReviewWire {
+        outcome: ClientReviewOutcomeWire::ConditionallyAccepted,
+        conditions: Some("After the audit.".into()),
+        replaces: Some(ClientReviewReplacesRequestWire::Correction {
+            review: 1,
+            reason: "Misheard the date.".into(),
+        }),
+        ..request.clone()
+    };
+    let text = serde_json::to_string(&corrected).unwrap();
+    assert!(
+        text.contains(r#""outcome":"conditionally_accepted","conditions":"After the audit.""#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""replaces":{"correction":{"review":1,"reason":"Misheard the date."}}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<RecordClientReviewWire>(&text).unwrap(),
+        corrected
+    );
+    // Unknown request fields are refused, a recorder or a review id
+    // included; so is a request without an outcome (there is no default).
+    let base = r#""command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","result_relay":1,"conditions":null,"quote":"q","speaker":"s","channel":"email","source_time_micros":0,"evidence":null,"replaces":null"#;
+    for extra in [r#""recorder":"x""#, r#""review_id":"x""#] {
+        let text = format!(r#"{{{base},"outcome":"accepted",{extra}}}"#);
+        assert!(serde_json::from_str::<RecordClientReviewWire>(&text).is_err());
+    }
+    assert!(serde_json::from_str::<RecordClientReviewWire>(&format!("{{{base}}}")).is_err());
+    let unknown_replacement = format!(
+        r#"{{{},"outcome":"accepted","replaces":{{"later_response":{{"review":1,"reason":"x"}}}}}}"#,
+        base.replace(r#","replaces":null"#, "")
+    );
+    assert!(serde_json::from_str::<RecordClientReviewWire>(&unknown_replacement).is_err());
+
+    for (outcome, text) in [
+        (ClientReviewOutcomeWire::Accepted, r#""accepted""#),
+        (
+            ClientReviewOutcomeWire::ConditionallyAccepted,
+            r#""conditionally_accepted""#,
+        ),
+        (ClientReviewOutcomeWire::NotAccepted, r#""not_accepted""#),
+        (
+            ClientReviewOutcomeWire::ChangeRequested,
+            r#""change_requested""#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&outcome).unwrap(), text);
+        assert_eq!(
+            serde_json::from_str::<ClientReviewOutcomeWire>(text).unwrap(),
+            outcome
+        );
+    }
+    for (kind, text) in [
+        (
+            ClientReviewReplacementKindWire::LaterResponse,
+            r#""later_response""#,
+        ),
+        (
+            ClientReviewReplacementKindWire::Correction,
+            r#""correction""#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&kind).unwrap(), text);
+    }
+
+    let result = ClientReviewResultWire {
+        review: 1,
+        result_relay: 1,
+        official_version: 1,
+        context_topic_version: None,
+        cursor: "c".into(),
+    };
+    assert_eq!(
+        keys(&result),
+        ["cursor", "official_version", "result_relay", "review"]
+    );
+    let marked_result = ClientReviewResultWire {
+        context_topic_version: Some(8),
+        ..result.clone()
+    };
+    assert_eq!(
+        keys(&marked_result),
+        [
+            "context_topic_version",
+            "cursor",
+            "official_version",
+            "result_relay",
+            "review"
+        ]
+    );
+    for value in [result, marked_result] {
+        let text = serde_json::to_string(&value).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ClientReviewResultWire>(&text).unwrap(),
+            value
+        );
+    }
+}
+
+#[test]
+fn client_reviews_add_only_their_keys_to_the_client_relay_and_official_reads() {
+    use ideapot_wire::{
+        ClientChannelWire, ClientContextChangeWire, ClientContextTargetKindWire,
+        ClientContextTargetWire, ClientRelayWire, ClientReviewEvidenceCandidateWire,
+        ClientReviewEvidenceWire, ClientReviewOutcomeWire, ClientReviewReplacedByWire,
+        ClientReviewReplacementKindWire, ClientReviewReplacesWire, ClientReviewWire,
+        LatestClientReviewWire, OfficialContentWire, ResultRelayCurrencyWire, ResultRelayWire,
+    };
+    let accepted = ClientReviewWire {
+        review: 1,
+        outcome: ClientReviewOutcomeWire::Accepted,
+        conditions: None,
+        quote: "We accept v1.".into(),
+        speaker: "Ms. Han".into(),
+        channel: ClientChannelWire::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "tracer_consultant".into(),
+        topic_version: 7,
+        recorded_at_micros: 1_762_200_000_000_000,
+        evidence: None,
+        replaces: None,
+        replaced_by: Some(ClientReviewReplacedByWire {
+            review: 2,
+            kind: ClientReviewReplacementKindWire::Correction,
+        }),
+        context_change: None,
+    };
+    // Every option always serializes, `null` included.
+    assert_eq!(
+        keys(&accepted),
+        [
+            "channel",
+            "conditions",
+            "context_change",
+            "evidence",
+            "outcome",
+            "quote",
+            "recorded_at_micros",
+            "recorder",
+            "replaced_by",
+            "replaces",
+            "review",
+            "source_time_micros",
+            "speaker",
+            "topic_version"
+        ]
+    );
+    let corrected = ClientReviewWire {
+        review: 2,
+        outcome: ClientReviewOutcomeWire::ChangeRequested,
+        evidence: Some(ClientReviewEvidenceWire {
+            title: "Client mail".into(),
+            version: 1,
+            current_version: 2,
+            available: true,
+        }),
+        replaces: Some(ClientReviewReplacesWire {
+            review: 1,
+            kind: ClientReviewReplacementKindWire::Correction,
+            reason: Some("Misheard.".into()),
+        }),
+        replaced_by: None,
+        context_change: Some(ClientContextChangeWire {
+            topic_version: 8,
+            targets: vec![ClientContextTargetWire {
+                kind: ClientContextTargetKindWire::Decision,
+                version: 1,
+                text: "Pilot ships in March.".into(),
+            }],
+        }),
+        ..accepted.clone()
+    };
+    assert_eq!(keys(&corrected), keys(&accepted));
+    let evidence = corrected.evidence.clone().unwrap();
+    assert_eq!(
+        keys(&evidence),
+        ["available", "current_version", "title", "version"]
+    );
+    assert_eq!(
+        keys(&corrected.replaces.clone().unwrap()),
+        ["kind", "reason", "review"]
+    );
+    assert_eq!(keys(&accepted.replaced_by.unwrap()), ["kind", "review"]);
+    let text = serde_json::to_string(&corrected).unwrap();
+    assert!(
+        text.contains(r#""replaces":{"review":1,"kind":"correction","reason":"Misheard."}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientReviewWire>(&text).unwrap(),
+        corrected
+    );
+
+    let relay = ResultRelayWire {
+        result_relay: 1,
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 7,
+        agreement: None,
+        currency: ResultRelayCurrencyWire::Current,
+        wording: "Pilot ships in March.".into(),
+        conditions: None,
+        uncertainty: None,
+        channel: ClientChannelWire::Email,
+        relayed_on_micros: 1_762_128_000_000_000,
+        relayer: "tracer_consultant".into(),
+        topic_version: 7,
+        recorded_at_micros: 1_762_200_000_000_000,
+        reviews: vec![],
+    };
+    let without = keys(&relay);
+    assert!(!without.contains(&"reviews".to_string()));
+    let reviewed = ResultRelayWire {
+        reviews: vec![accepted.clone(), corrected],
+        ..relay.clone()
+    };
+    let mut expected = without.clone();
+    expected.push("reviews".into());
+    expected.sort();
+    assert_eq!(keys(&reviewed), expected);
+
+    let latest = LatestClientReviewWire {
+        review: 1,
+        result_relay: 1,
+        official_version: 1,
+        outcome: ClientReviewOutcomeWire::Accepted,
+        source_time_micros: 1_762_128_000_000_000,
+        currency: ResultRelayCurrencyWire::Current,
+    };
+    assert_eq!(
+        keys(&latest),
+        [
+            "currency",
+            "official_version",
+            "outcome",
+            "result_relay",
+            "review",
+            "source_time_micros"
+        ]
+    );
+    let candidate = ClientReviewEvidenceCandidateWire {
+        material_id: Uuid::from_u128(3),
+        version: 2,
+        title: "Client mail".into(),
+    };
+    assert_eq!(keys(&candidate), ["material_id", "title", "version"]);
+
+    let empty = ClientRelayWire {
+        schema_version: 1,
+        topic_version: 3,
+        read_at_micros: 5,
+        questions: vec![],
+        context_targets: Default::default(),
+        opinions: vec![],
+        official: None,
+        result_relays: vec![relay],
+        latest_client_review: None,
+        review_evidence_candidates: vec![],
+    };
+    // Without a response or a citable material the entry 7 key set stays.
+    let mut entry7 = CLIENT_RELAY_KEYS.map(String::from).to_vec();
+    entry7.push("result_relays".into());
+    entry7.sort();
+    assert_eq!(keys(&empty), entry7);
+    let full = ClientRelayWire {
+        result_relays: vec![reviewed],
+        latest_client_review: Some(latest),
+        review_evidence_candidates: vec![candidate],
+        ..empty.clone()
+    };
+    let mut expected = entry7.clone();
+    expected.push("latest_client_review".into());
+    expected.push("review_evidence_candidates".into());
+    expected.sort();
+    assert_eq!(keys(&full), expected);
+    let text = serde_json::to_string(&full).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ClientRelayWire>(&text).unwrap(),
+        full
+    );
+    // The only id is the evidence candidate's material id; no response,
+    // member, account, event or content id.
+    assert_eq!(text.matches("00000000-").count(), 1, "{text}");
+    for word in ["review_id", "recorder_id", "event_id", "content_id"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+
+    let content = OfficialContentWire {
+        schema_version: 1,
+        topic_version: 8,
+        read_at_micros: 9,
+        current_wording_version: Some(1),
+        current: Some(official_record(1)),
+        past: Vec::new(),
+        agreement: None,
+        reconsiderations: Vec::new(),
+        latest_client_relay: None,
+        latest_client_review: None,
+    };
+    let before = keys(&content);
+    let legacy = serde_json::to_string(&content).unwrap();
+    assert!(!legacy.contains("latest_client_review"), "{legacy}");
+    let reviewed = OfficialContentWire {
+        latest_client_review: Some(latest),
+        ..content
+    };
+    let mut expected = before;
+    expected.push("latest_client_review".into());
+    expected.sort();
+    assert_eq!(keys(&reviewed), expected);
+    let text = serde_json::to_string(&reviewed).unwrap();
+    assert!(
+        text.ends_with(r#""latest_client_review":{"review":1,"result_relay":1,"official_version":1,"outcome":"accepted","source_time_micros":1762128000000000,"currency":"current"}}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<OfficialContentWire>(&text).unwrap(),
+        reviewed
+    );
+}
+
+#[test]
+fn a_client_review_row_adds_only_its_key_to_an_impact_change() {
+    use ideapot_wire::{
+        workbench::ChangeTargetWire, ClientChannelWire, ClientReviewOutcomeWire,
+        ImpactCauseKindWire, ImpactClaimRoleWire, ImpactClientReviewWire,
+    };
+    let sparse = sparse_impact_change();
+    let before = keys(&sparse);
+    assert!(!before.contains(&"client_review".to_string()));
+    let review = ImpactClientReviewWire {
+        review: 2,
+        result_relay: 1,
+        official_version: 1,
+        outcome: ClientReviewOutcomeWire::ChangeRequested,
+        quote: "Change the date.".into(),
+        speaker: "Ms. Han".into(),
+        channel: ClientChannelWire::Email,
+        source_time_micros: 1_762_128_000_000_000,
+        recorder: "tracer_consultant".into(),
+        topic_version: 7,
+        recorded_at_micros: 1_762_200_000_000_000,
+        targets: vec![],
+    };
+    assert_eq!(
+        keys(&review),
+        [
+            "channel",
+            "official_version",
+            "outcome",
+            "quote",
+            "recorded_at_micros",
+            "recorder",
+            "result_relay",
+            "review",
+            "source_time_micros",
+            "speaker",
+            "targets",
+            "topic_version"
+        ]
+    );
+    let row = ideapot_wire::ImpactChangeWire {
+        kinds: vec![ImpactCauseKindWire::ClientReviewRecorded],
+        client_review: Some(review),
+        ..sparse
+    };
+    let mut expected = before;
+    expected.push("client_review".into());
+    expected.sort();
+    assert_eq!(keys(&row), expected);
+    let text = serde_json::to_string(&row).unwrap();
+    assert!(
+        text.contains(r#""kinds":["client_review_recorded"]"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ideapot_wire::ImpactChangeWire>(&text).unwrap(),
+        row
+    );
+    assert_eq!(
+        serde_json::to_string(&ImpactClaimRoleWire::ChangedByClientReview).unwrap(),
+        r#""changed_by_client_review""#
+    );
+    let target = ChangeTargetWire::ClientReview {
+        id: Uuid::from_u128(4),
+    };
+    let text = serde_json::to_string(&target).unwrap();
+    assert_eq!(
+        text,
+        r#"{"ClientReview":{"id":"00000000-0000-0000-0000-000000000004"}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ChangeTargetWire>(&text).unwrap(),
+        target
     );
 }

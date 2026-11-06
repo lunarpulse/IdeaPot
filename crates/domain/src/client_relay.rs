@@ -52,9 +52,24 @@
 //! relay-stream order, apart from every other number, and the relayed
 //! official version never decreases. Whether a relay is still current
 //! follows from `result_relay_currency` alone.
+//!
+//! Against one result relay, a member records the client's explicit review
+//! response (`ClientReviewRecorded`): accepted, accepted with conditions,
+//! not accepted or changes requested, in the client's words, with who said
+//! it, how and on which UTC date, and optionally one topic-members material
+//! at its current version as evidence. A response binds to the relay's
+//! official version only. Review numbers count from 1 in relay-stream order,
+//! apart from every other number. A relay has at most one current response:
+//! a later response must name the current one it replaces, as the client's
+//! later response or as its recorder's correction (with a reason), so the
+//! last response of a relay is its current one and nothing is deleted. Only
+//! a recorded response is ever the client's review: no silence, time,
+//! relay, team agreement or officialization is (`client_review_for`). A
+//! response that did not accept or requested changes may mark what it
+//! changes (`review_context_cause`), like a client statement.
 use crate::access::TopicAccessFacts;
 use crate::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
-use crate::claim::ClientStatementCitation;
+use crate::claim::{ClientStatementCitation, MaterialCitation};
 use crate::topic::ContentRef;
 use ideapot_kernel::canonical::{CanonicalEncode, CanonicalEncoder};
 use ideapot_kernel::Uuid;
@@ -468,6 +483,140 @@ impl CanonicalEncode for ResultReviewRelayed {
     }
 }
 
+/// What the client said about a relayed official version. Only a recorded
+/// response is ever an acceptance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientReviewOutcome {
+    Accepted,
+    /// Accepted with the conditions the client stated.
+    ConditionallyAccepted {
+        conditions: ContentRef,
+    },
+    NotAccepted,
+    ChangeRequested,
+}
+
+impl ClientReviewOutcome {
+    /// Accepted, with or without conditions.
+    pub fn is_acceptance(&self) -> bool {
+        matches!(self, Self::Accepted | Self::ConditionallyAccepted { .. })
+    }
+
+    /// Not accepted or changes requested: the only outcomes that may mark
+    /// what they change in the existing context.
+    pub fn allows_context_marks(&self) -> bool {
+        matches!(self, Self::NotAccepted | Self::ChangeRequested)
+    }
+}
+
+impl CanonicalEncode for ClientReviewOutcome {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        match self {
+            Self::Accepted => enc.field("kind", "Accepted"),
+            Self::ConditionallyAccepted { conditions } => {
+                enc.field("conditions", conditions);
+                enc.field("kind", "ConditionallyAccepted");
+            }
+            Self::NotAccepted => enc.field("kind", "NotAccepted"),
+            Self::ChangeRequested => enc.field("kind", "ChangeRequested"),
+        }
+        enc.finish_map();
+    }
+}
+
+/// How a response replaces the current response of the same relay: what the
+/// client said later (any member may record it), or its recorder's
+/// correction of a transcription error, with a reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientReviewReplaces {
+    LaterResponse { review: u64 },
+    Correction { review: u64, reason: ContentRef },
+}
+
+impl ClientReviewReplaces {
+    /// The number of the replaced response.
+    pub fn review(&self) -> u64 {
+        match self {
+            Self::LaterResponse { review } | Self::Correction { review, .. } => *review,
+        }
+    }
+}
+
+impl CanonicalEncode for ClientReviewReplaces {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        match self {
+            Self::LaterResponse { review } => {
+                enc.field("kind", "LaterResponse");
+                enc.field("review", review);
+            }
+            Self::Correction { review, reason } => {
+                enc.field("kind", "Correction");
+                enc.field("reason", reason);
+                enc.field("review", review);
+            }
+        }
+        enc.finish_map();
+    }
+}
+
+/// A topic member records the client's explicit review response to one
+/// result relay, verbatim, with who said it (display text, not an account),
+/// how and on which UTC date, bound to the relay's official version only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientReviewRecorded {
+    /// The topic's review number, from 1, in relay-stream order.
+    pub review: u64,
+    /// The response's entity id; only a cause target, never shown.
+    pub review_id: Uuid,
+    pub topic_id: Uuid,
+    /// The topic version of the snapshot the response was recorded at.
+    pub topic_version: u64,
+    /// The result relay the response is about.
+    pub result_relay: u64,
+    /// That relay's official version.
+    pub official_version: u64,
+    pub outcome: ClientReviewOutcome,
+    pub quote: ContentRef,
+    pub speaker: ContentRef,
+    pub channel: ClientChannel,
+    /// UTC midnight of the day the client responded.
+    pub source_time_micros: i64,
+    /// One topic-members material at its current version when recorded.
+    pub evidence: Option<MaterialCitation>,
+    /// The relay's previous current response this one replaces.
+    pub replaces: Option<ClientReviewReplaces>,
+    /// `None` = not marked as changing the existing context; `Some` = 1..=8
+    /// marked targets (only for a response that did not accept or requested
+    /// changes), normalized like a client statement's.
+    pub changes: Option<Vec<ClientContextTarget>>,
+    pub recorder: Uuid,
+}
+
+impl CanonicalEncode for ClientReviewRecorded {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("changes", &self.changes);
+        enc.field("channel", &self.channel);
+        enc.field("event_type", "ClientReviewRecorded");
+        enc.field("evidence", &self.evidence);
+        enc.field("official_version", &self.official_version);
+        enc.field("outcome", &self.outcome);
+        enc.field("quote", &self.quote);
+        enc.field("recorder", &self.recorder);
+        enc.field("replaces", &self.replaces);
+        enc.field("result_relay", &self.result_relay);
+        enc.field("review", &self.review);
+        enc.field("review_id", &self.review_id);
+        enc.field("source_time_micros", &self.source_time_micros);
+        enc.field("speaker", &self.speaker);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.finish_map();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientRelayEvent {
     ClientQuestionPosed(ClientQuestionPosed),
@@ -476,6 +625,7 @@ pub enum ClientRelayEvent {
     ClientQuestionRelayed(ClientQuestionRelayed),
     ClientNoResponseRecorded(ClientNoResponseRecorded),
     ResultReviewRelayed(ResultReviewRelayed),
+    ClientReviewRecorded(ClientReviewRecorded),
 }
 
 impl ClientRelayEvent {
@@ -487,6 +637,7 @@ impl ClientRelayEvent {
             Self::ClientQuestionRelayed(e) => e.topic_id,
             Self::ClientNoResponseRecorded(e) => e.topic_id,
             Self::ResultReviewRelayed(e) => e.topic_id,
+            Self::ClientReviewRecorded(e) => e.topic_id,
         }
     }
 }
@@ -500,6 +651,7 @@ impl CanonicalEncode for ClientRelayEvent {
             Self::ClientQuestionRelayed(e) => e.encode(enc),
             Self::ClientNoResponseRecorded(e) => e.encode(enc),
             Self::ResultReviewRelayed(e) => e.encode(enc),
+            Self::ClientReviewRecorded(e) => e.encode(enc),
         }
     }
 }
@@ -567,6 +719,13 @@ pub struct ResultRelayRecord {
     pub relayed: ResultReviewRelayed,
 }
 
+/// One recorded client review response with its header event id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewRecord {
+    pub event_id: Uuid,
+    pub recorded: ClientReviewRecorded,
+}
+
 /// Where a kept question stands, from the relay records alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientQuestionStatus {
@@ -604,6 +763,8 @@ pub struct ClientRelayState {
     pub no_responses: Vec<NoResponseRecord>,
     /// In result-relay-number order.
     pub result_relays: Vec<ResultRelayRecord>,
+    /// In review-number order.
+    pub reviews: Vec<ReviewRecord>,
 }
 
 impl ClientRelayState {
@@ -712,6 +873,69 @@ impl ClientRelayState {
             .filter(move |record| record.relayed.official_version == official_version)
     }
 
+    /// The client review response with this number.
+    pub fn review(&self, review: u64) -> Option<&ReviewRecord> {
+        let index = usize::try_from(review.checked_sub(1)?).ok()?;
+        self.reviews.get(index)
+    }
+
+    /// The responses to one result relay, in review-number order.
+    pub fn reviews_of(&self, result_relay: u64) -> impl Iterator<Item = &ReviewRecord> {
+        self.reviews
+            .iter()
+            .filter(move |record| record.recorded.result_relay == result_relay)
+    }
+
+    /// The relay's current response: its last one, since every later
+    /// response replaces the current one.
+    pub fn current_review_of(&self, result_relay: u64) -> Option<&ReviewRecord> {
+        self.reviews
+            .iter()
+            .rev()
+            .find(|record| record.recorded.result_relay == result_relay)
+    }
+
+    /// The response that replaced this one, if any.
+    pub fn replacement_of(&self, review: u64) -> Option<&ReviewRecord> {
+        self.reviews.iter().find(|record| {
+            record
+                .recorded
+                .replaces
+                .as_ref()
+                .is_some_and(|replaces| replaces.review() == review)
+        })
+    }
+
+    /// The client's review of one official version: among the current
+    /// responses to its relays, the one said last (the higher review number
+    /// on the same day).
+    pub fn version_review(&self, official_version: u64) -> Option<&ReviewRecord> {
+        self.result_relays_of(official_version)
+            .filter_map(|relay| self.current_review_of(relay.relayed.result_relay))
+            .max_by_key(|record| (record.recorded.source_time_micros, record.recorded.review))
+    }
+
+    /// The client review status of the current official version, from the
+    /// relay records alone: its own `version_review`, else that of the
+    /// highest earlier official version with a current response, else
+    /// `None`. No clock, elapsed time, decision, statement, alignment or
+    /// official state is an input; without a recorded response it is always
+    /// `None` (silence is never an acceptance).
+    pub fn client_review_for(&self, current_official_version: u64) -> Option<&ReviewRecord> {
+        self.version_review(current_official_version).or_else(|| {
+            let past = self
+                .result_relays
+                .iter()
+                .filter(|relay| {
+                    relay.relayed.official_version < current_official_version
+                        && self.current_review_of(relay.relayed.result_relay).is_some()
+                })
+                .map(|relay| relay.relayed.official_version)
+                .max()?;
+            self.version_review(past)
+        })
+    }
+
     fn relay(&self, relay: u64) -> Option<&RelayRecord> {
         let index = usize::try_from(relay.checked_sub(1)?).ok()?;
         self.relays.get(index)
@@ -759,6 +983,12 @@ impl ClientRelayState {
 
     fn next_result_relay(&self) -> Option<u64> {
         u64::try_from(self.result_relays.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+    }
+
+    fn next_review(&self) -> Option<u64> {
+        u64::try_from(self.reviews.len())
             .ok()
             .and_then(|count| count.checked_add(1))
     }
@@ -914,6 +1144,39 @@ pub struct RecordResultReviewRelay {
     pub recorded_at_micros: i64,
 }
 
+/// From one snapshot, the materials a review response may cite as evidence:
+/// this topic's materials every member can see (topic-members audience),
+/// neither withdrawn nor otherwise unavailable, each at its current version.
+/// The same for every current member.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReviewEvidenceFacts {
+    /// `(material_id, current version)`.
+    pub citable: Vec<(Uuid, u64)>,
+}
+
+/// Records the client's explicit review response to one result relay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordClientReview {
+    pub topic_id: Uuid,
+    pub review_id: Uuid,
+    pub recorder: Uuid,
+    pub result_relay: u64,
+    pub outcome: ClientReviewOutcome,
+    pub quote: ContentRef,
+    pub speaker: ContentRef,
+    pub channel: ClientChannel,
+    /// UTC midnight of the day the client responded.
+    pub source_time_micros: i64,
+    pub evidence: Option<MaterialCitation>,
+    /// The relay's current response on screen, when there is one.
+    pub replaces: Option<ClientReviewReplaces>,
+    /// What the recorder marks as changed, in request order; empty when the
+    /// response changes nothing.
+    pub changes: Vec<ClientContextMark>,
+    /// The command's recording time; the header `recorded_at` of the event.
+    pub recorded_at_micros: i64,
+}
+
 /// Whether what the client heard in a result relay is still the current
 /// official content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -988,6 +1251,18 @@ pub enum ClientRelayError {
     /// The result relay date lies before the day the official version was
     /// officialized.
     RelayedBeforeOfficialization,
+    /// Not a result relay of this topic (or relay 0).
+    NoSuchResultRelay,
+    /// Not a response to this relay (or response 0).
+    NoSuchReview,
+    /// Only a response's recorder may correct it.
+    NotTheReviewRecorder,
+    /// The response date lies before the day the result was relayed.
+    ReviewSaidBeforeRelay,
+    /// Only a response that did not accept or requested changes may mark.
+    ContextMarksNotAllowed,
+    /// Not a material every topic member can see, at a positive version.
+    NoSuchEvidence,
 }
 
 impl core::fmt::Display for ClientRelayError {
@@ -1049,6 +1324,20 @@ impl core::fmt::Display for ClientRelayError {
             }
             Self::RelayedBeforeOfficialization => {
                 "The date the result was relayed cannot be earlier than the day this official version was officialized."
+            }
+            Self::NoSuchResultRelay => "There is no such result relay in this topic.",
+            Self::NoSuchReview => "There is no such client response to this relay.",
+            Self::NotTheReviewRecorder => {
+                "Only the member who recorded a client response can correct it. If the client said something new, record it as the client's later response."
+            }
+            Self::ReviewSaidBeforeRelay => {
+                "The date the client responded cannot be earlier than the day the result was relayed."
+            }
+            Self::ContextMarksNotAllowed => {
+                "Mark what the client's response changes only when the client did not accept or requested changes."
+            }
+            Self::NoSuchEvidence => {
+                "Choose evidence from this topic's materials that every topic member can see."
             }
         })
     }
@@ -1205,6 +1494,42 @@ pub fn evolve(
             state.result_relays.push(ResultRelayRecord {
                 event_id,
                 relayed: relayed.clone(),
+            });
+        }
+        ClientRelayEvent::ClientReviewRecorded(recorded) => {
+            let relay_matches = state
+                .result_relay(recorded.result_relay)
+                .is_some_and(|relay| relay.relayed.official_version == recorded.official_version);
+            let current = state
+                .current_review_of(recorded.result_relay)
+                .map(|current| (current.recorded.review, current.recorded.recorder));
+            let chain_holds = match (&recorded.replaces, current) {
+                (None, None) => true,
+                (Some(replaces), Some((review, recorder))) => {
+                    replaces.review() == review
+                        && match replaces {
+                            ClientReviewReplaces::LaterResponse { .. } => true,
+                            ClientReviewReplaces::Correction { .. } => {
+                                recorder == recorded.recorder
+                            }
+                        }
+                }
+                (None, Some(_)) | (Some(_), None) => false,
+            };
+            let marks_hold = recorded
+                .changes
+                .as_ref()
+                .is_none_or(|changes| !changes.is_empty() && !recorded.outcome.is_acceptance());
+            if state.next_review() != Some(recorded.review)
+                || !relay_matches
+                || !chain_holds
+                || !marks_hold
+            {
+                return Err(ClientRelayError::OutOfOrder);
+            }
+            state.reviews.push(ReviewRecord {
+                event_id,
+                recorded: recorded.clone(),
             });
         }
     }
@@ -1790,6 +2115,129 @@ pub fn result_relay_currency(
         }
     }
     ResultRelayCurrency::Current
+}
+
+/// The change cause a marked review response carries: `None` for an
+/// unmarked one. The record-review command, the cause readers and later
+/// entries all build the cause here.
+pub fn review_context_cause(
+    event_id: Uuid,
+    recorded: &ClientReviewRecorded,
+) -> Option<ChangeCause> {
+    recorded.changes.as_ref()?;
+    Some(ChangeCause {
+        kind: ChangeCauseKind::ClientReviewRecorded,
+        target: ChangeTarget::ClientReview {
+            id: recorded.review_id,
+        },
+        event_id,
+    })
+}
+
+/// Records the client's explicit review response to one result relay: any
+/// current topic member may (D4), also for a relay of a past official
+/// version (the current official state is not an input). In order:
+/// membership; the result relay; the replaced response (one of this relay's,
+/// else `NoSuchReview`; the relay's current one, else a stale screen
+/// `Conflict`; without one while the relay has a current response, also
+/// `Conflict`); a correction by the replaced response's recorder only; the
+/// response date against the recording time plus
+/// `SOURCE_TIME_LEEWAY_MICROS` and against the relay date; marks only for a
+/// response that did not accept or requested changes; the marks (count,
+/// repeats, unknown targets, stale versions); the evidence among `evidence`
+/// (unknown is `NoSuchEvidence`, another version a `Conflict`); the content
+/// references; then the next review number.
+pub fn decide_record_review(
+    facts: &TopicAccessFacts,
+    state: &ClientRelayState,
+    context: &ClientContextFacts,
+    evidence: &ReviewEvidenceFacts,
+    command: RecordClientReview,
+) -> Result<ClientReviewRecorded, ClientRelayError> {
+    if !is_member(facts, command.topic_id, command.recorder) {
+        return Err(ClientRelayError::NotMember);
+    }
+    let relay = state
+        .result_relay(command.result_relay)
+        .filter(|relay| relay.relayed.topic_id == command.topic_id)
+        .ok_or(ClientRelayError::NoSuchResultRelay)?;
+    let current = state
+        .current_review_of(command.result_relay)
+        .map(|current| current.recorded.review);
+    match &command.replaces {
+        Some(replaces) => {
+            let replaced = state
+                .review(replaces.review())
+                .filter(|replaced| replaced.recorded.result_relay == command.result_relay)
+                .ok_or(ClientRelayError::NoSuchReview)?;
+            if current != Some(replaced.recorded.review) {
+                return Err(ClientRelayError::Conflict);
+            }
+            if matches!(replaces, ClientReviewReplaces::Correction { .. })
+                && replaced.recorded.recorder != command.recorder
+            {
+                return Err(ClientRelayError::NotTheReviewRecorder);
+            }
+        }
+        None if current.is_some() => return Err(ClientRelayError::Conflict),
+        None => {}
+    }
+    if said_after_recording(command.source_time_micros, command.recorded_at_micros) {
+        return Err(ClientRelayError::SaidAfterRecording);
+    }
+    if command.source_time_micros < relay.relayed.relayed_on_micros {
+        return Err(ClientRelayError::ReviewSaidBeforeRelay);
+    }
+    if !command.changes.is_empty() && command.outcome.is_acceptance() {
+        return Err(ClientRelayError::ContextMarksNotAllowed);
+    }
+    let changes = context_targets(context, &command.changes)?;
+    if let Some(cited) = &command.evidence {
+        let current_version = evidence
+            .citable
+            .iter()
+            .find(|(material_id, _)| *material_id == cited.material_id)
+            .map(|(_, version)| *version)
+            .ok_or(ClientRelayError::NoSuchEvidence)?;
+        if cited.version != current_version {
+            return Err(ClientRelayError::Conflict);
+        }
+    }
+    let conditions_valid = match &command.outcome {
+        ClientReviewOutcome::ConditionallyAccepted { conditions } => conditions.version != 0,
+        ClientReviewOutcome::Accepted
+        | ClientReviewOutcome::NotAccepted
+        | ClientReviewOutcome::ChangeRequested => true,
+    };
+    let reason_valid = match &command.replaces {
+        Some(ClientReviewReplaces::Correction { reason, .. }) => reason.version != 0,
+        Some(ClientReviewReplaces::LaterResponse { .. }) | None => true,
+    };
+    if command.quote.version == 0
+        || command.speaker.version == 0
+        || !conditions_valid
+        || !reason_valid
+    {
+        return Err(ClientRelayError::InvalidContentReference);
+    }
+    let review = state.next_review().ok_or(ClientRelayError::Conflict)?;
+    Ok(ClientReviewRecorded {
+        review,
+        review_id: command.review_id,
+        topic_id: command.topic_id,
+        topic_version: facts.version,
+        result_relay: command.result_relay,
+        official_version: relay.relayed.official_version,
+        outcome: command.outcome,
+        quote: command.quote,
+        speaker: command.speaker,
+        channel: command.channel,
+        source_time_micros: command.source_time_micros,
+        evidence: command.evidence,
+        replaces: command.replaces,
+        changes,
+        recorder: command.recorder,
+    })
 }
 
 /// Resolves the statement numbers a claim cites into this topic's statements,

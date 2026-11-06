@@ -53,6 +53,7 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::{OfficialAgreementStateWire, OfficialClientRelayWire};
 use ideapot_wire::client_relay::*;
+use ideapot_wire::workbench::MaterialCitationWire;
 use ideapot_wire::ChangeKind;
 
 /// `Topic` renames a removed member and changes the topic version line and
@@ -65,6 +66,8 @@ const CLIENT_RELAY_KINDS: &[ChangeKind] = &[
     ChangeKind::ClientRelay,
     ChangeKind::Claim,
     ChangeKind::Agreement,
+    // The materials a client review response may cite as evidence.
+    ChangeKind::Material,
 ];
 
 #[cfg(feature = "server")]
@@ -425,6 +428,64 @@ pub async fn record_result_review_relay(
     Ok(ResultReviewRelayResultWire {
         result_relay: receipt.result_relay,
         official_version: receipt.official_version,
+        cursor: receipt.cursor,
+    })
+}
+
+/// A missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn record_client_review(
+    request: RecordClientReviewWire,
+) -> Result<ClientReviewResultWire, ServerFnError> {
+    use ideapot_application::{ClientReviewOutcomeKind, ClientReviewReplacesRequest};
+    let principal = principal().await?;
+    let receipt = ideapot_application::record_client_review(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RecordClientReviewRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            result_relay: request.result_relay,
+            outcome: match request.outcome {
+                ClientReviewOutcomeWire::Accepted => ClientReviewOutcomeKind::Accepted,
+                ClientReviewOutcomeWire::ConditionallyAccepted => {
+                    ClientReviewOutcomeKind::ConditionallyAccepted
+                }
+                ClientReviewOutcomeWire::NotAccepted => ClientReviewOutcomeKind::NotAccepted,
+                ClientReviewOutcomeWire::ChangeRequested => {
+                    ClientReviewOutcomeKind::ChangeRequested
+                }
+            },
+            conditions: request.conditions,
+            quote: request.quote,
+            speaker: request.speaker,
+            channel: client_channel(request.channel),
+            source_time_micros: request.source_time_micros,
+            evidence: request
+                .evidence
+                .map(|evidence| ideapot_application::MaterialCitation {
+                    material_id: evidence.material_id,
+                    version: evidence.version,
+                }),
+            replaces: request.replaces.map(|replaces| match replaces {
+                ClientReviewReplacesRequestWire::LaterResponse { review } => {
+                    ClientReviewReplacesRequest::LaterResponse { review }
+                }
+                ClientReviewReplacesRequestWire::Correction { review, reason } => {
+                    ClientReviewReplacesRequest::Correction { review, reason }
+                }
+            }),
+            changes: request.changes.into_iter().map(context_mark).collect(),
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(ClientReviewResultWire {
+        review: receipt.review,
+        result_relay: receipt.result_relay,
+        official_version: receipt.official_version,
+        context_topic_version: receipt.context_topic_version,
         cursor: receipt.cursor,
     })
 }
@@ -930,6 +991,82 @@ pub(crate) fn client_review_line(
     )
 }
 
+/// `data-review-outcome` of a client review response.
+fn outcome_attr(outcome: ClientReviewOutcomeWire) -> &'static str {
+    match outcome {
+        ClientReviewOutcomeWire::Accepted => "accepted",
+        ClientReviewOutcomeWire::ConditionallyAccepted => "conditionally_accepted",
+        ClientReviewOutcomeWire::NotAccepted => "not_accepted",
+        ClientReviewOutcomeWire::ChangeRequested => "change_requested",
+    }
+}
+
+/// The client review line of the current official version `official_version`
+/// (S-11 `#client-result-review-status`, S-02 `#official-client-review`) with
+/// its `data-client-review` and `data-past-client-review` values. Without a
+/// recorded response it is `client_review_line` unchanged. A response to the
+/// current version says what the client said about it; a response to a past
+/// version keeps the current version's relay line and adds that the current
+/// version has not been reviewed by the client. Agreement, officialization,
+/// relays and silence never make a response.
+pub(crate) fn client_review_status(
+    official_version: u64,
+    latest: Option<&OfficialClientRelayWire>,
+    review: Option<&LatestClientReviewWire>,
+) -> (&'static str, Option<&'static str>, String) {
+    let m = official_version;
+    let Some(review) = review else {
+        let (value, line) = client_review_line(m, latest);
+        return (value, None, line);
+    };
+    let (n, k, date) = (
+        review.review,
+        review.result_relay,
+        utc_date(review.source_time_micros),
+    );
+    if review.official_version == m {
+        let said = match review.outcome {
+            ClientReviewOutcomeWire::Accepted => format!("the client accepted official version {m} (response {n} to relay {k}, said on {date})."),
+            ClientReviewOutcomeWire::ConditionallyAccepted => format!("the client accepted official version {m} with conditions (response {n} to relay {k}, said on {date}). The conditions are in the client relay (S-11)."),
+            ClientReviewOutcomeWire::NotAccepted => format!("the client did not accept official version {m} (response {n} to relay {k}, said on {date})."),
+            ClientReviewOutcomeWire::ChangeRequested => format!("the client requested changes to official version {m} (response {n} to relay {k}, said on {date})."),
+        };
+        let since = match review.currency {
+            ResultRelayCurrencyWire::ReconsideredSince {
+                reconsideration,
+                since_topic_version,
+            } => format!(" Official version {m} has been under reconsideration since Topic v{since_topic_version} (reconsideration {reconsideration})."),
+            ResultRelayCurrencyWire::Current | ResultRelayCurrencyWire::Replaced { .. } => {
+                String::new()
+            }
+        };
+        return (
+            outcome_attr(review.outcome),
+            None,
+            format!("Client review: {said}{since} {RESULT_BOUNDARY}"),
+        );
+    }
+    let v = review.official_version;
+    let past = match review.outcome {
+        ClientReviewOutcomeWire::Accepted => format!("Client accepted past official version {v}"),
+        ClientReviewOutcomeWire::ConditionallyAccepted => {
+            format!("Client accepted past official version {v} with conditions")
+        }
+        ClientReviewOutcomeWire::NotAccepted => {
+            format!("Client did not accept past official version {v}")
+        }
+        ClientReviewOutcomeWire::ChangeRequested => {
+            format!("Client requested changes to past official version {v}")
+        }
+    };
+    let (value, line) = client_review_line(m, latest);
+    (
+        value,
+        Some(outcome_attr(review.outcome)),
+        format!("{line} {past} (response {n}, said on {date}) — the current official version {m} has not been reviewed by the client."),
+    )
+}
+
 /// A listed result relay as the latest one the review line reads.
 fn latest_relay(relayed: &ResultRelayWire) -> OfficialClientRelayWire {
     OfficialClientRelayWire {
@@ -1387,6 +1524,15 @@ impl Command for RecordResultReviewRelayWire {
     }
 }
 
+impl Command for RecordClientReviewWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self { command_id, ..self }
+    }
+}
+
 /// A client relay request, the result its server function returns and the
 /// line a conflict reports.
 trait RelayCommand: Command {
@@ -1593,7 +1739,7 @@ pub fn ClientRelay(topic_id: String) -> Element {
             else {
                 return;
             };
-            if !target.starts_with("client-statement-") {
+            if !target.starts_with("client-statement-") && !target.starts_with("client-review-") {
                 return;
             }
             if let Some(element) = document.get_element_by_id(&target) {
@@ -1738,6 +1884,9 @@ fn RecordsBody(
             }
         }
         ResultReviewSection { topic_id, official: data.official.clone(), relays: data.result_relays.clone(),
+            latest_review: data.latest_client_review,
+            targets: data.context_targets.clone(), candidates: data.review_evidence_candidates.clone(),
+            reload_generation, oncommitted,
             controller: result, preview, onrelay: onresult, onrecover: onrecoverresult
         }
     }
@@ -1786,10 +1935,15 @@ fn ResultReviewSection(
     topic_id: Uuid,
     official: Option<ClientRelayOfficialWire>,
     relays: Vec<ResultRelayWire>,
+    latest_review: Option<LatestClientReviewWire>,
     controller: Controller<RecordResultReviewRelayWire>,
     mut preview: Signal<Option<PreviewState>>,
     onrelay: EventHandler<RecordResultReviewRelayWire>,
     onrecover: EventHandler<()>,
+    targets: ClientContextCandidatesWire,
+    candidates: Vec<ClientReviewEvidenceCandidateWire>,
+    reload_generation: u64,
+    oncommitted: EventHandler<String>,
 ) -> Element {
     let current = official.as_ref().map(PreviewKey::of);
     // A read that shows another official version or standing invalidates an
@@ -1813,15 +1967,19 @@ fn ResultReviewSection(
     };
     let (pending, unknown) = progress(controller);
     let latest = relays.first().map(latest_relay);
-    let review = official
-        .as_ref()
-        .map(|official| client_review_line(official.official_version, latest.as_ref()));
+    let review = official.as_ref().map(|official| {
+        client_review_status(
+            official.official_version,
+            latest.as_ref(),
+            latest_review.as_ref(),
+        )
+    });
     rsx! {
         section { id: "client-result-review", "aria-labelledby": "client-result-review-heading", class: "mt-5 rounded border border-rule p-5",
             h2 { id: "client-result-review-heading", class: "text-doc-h3", "{RESULT_HEADING}" }
             p { id: "client-result-review-help", "{RESULT_HELP}" }
-            if let (Some(official), Some((review, line))) = (official, review) {
-                p { id: "client-result-review-status", "data-client-review": review, "{line}" }
+            if let (Some(official), Some((review, past, line))) = (official, review) {
+                p { id: "client-result-review-status", "data-client-review": review, "data-past-client-review": past, "{line}" }
                 if !unknown {
                     button { id: RESULT_OPENER_ID, r#type: "button", class: "mt-3 rounded border border-rule px-4 py-3",
                         "aria-disabled": "{shown == Some(PreviewState::Invalidated)}",
@@ -1848,7 +2006,12 @@ fn ResultReviewSection(
             } else {
                 ol { id: "client-result-relays", class: "mt-4 flex flex-col gap-4",
                     for relayed in relays.iter() {
-                        ResultRelayItem { key: "{relayed.result_relay}", relayed: relayed.clone() }
+                        // While a result relay's outcome is unknown the
+                        // section keeps only its recovery: no response form
+                        // either.
+                        ResultRelayItem { key: "{relayed.result_relay}", topic_id, relayed: relayed.clone(),
+                            targets: targets.clone(), candidates: candidates.clone(), reload_generation, hide_forms: unknown, oncommitted
+                        }
                     }
                 }
             }
@@ -1936,11 +2099,60 @@ fn ResultPreview(
     }
 }
 
-/// One recorded result relay: what was relayed, where that official version
-/// stood then and whether it is still the official content; never a client
-/// response.
+/// One recorded result relay. It owns the relay's response command, keyed
+/// by the relay number (relays are never removed), so a request in flight
+/// still reports its result and an unknown outcome keeps its exact request
+/// and its recovery through live updates, reloads and the response form
+/// going away.
 #[component]
-fn ResultRelayItem(relayed: ResultRelayWire) -> Element {
+fn ResultRelayItem(
+    topic_id: Uuid,
+    relayed: ResultRelayWire,
+    targets: ClientContextCandidatesWire,
+    candidates: Vec<ClientReviewEvidenceCandidateWire>,
+    reload_generation: u64,
+    hide_forms: bool,
+    oncommitted: EventHandler<String>,
+) -> Element {
+    let review = use_controller::<RecordClientReviewWire>(reload_generation);
+    let send = move |request: RecordClientReviewWire| {
+        review.sending();
+        // The result names the relay the request was for.
+        let k = request.result_relay;
+        spawn(async move {
+            if let Some(result) = review.settle(record_client_review(request).await) {
+                review.report(true, review_result_text(&result, k));
+                oncommitted.call(result.cursor);
+            }
+        });
+    };
+    rsx! {
+        ResultRelayRecord { topic_id, relayed, targets, candidates, review, hide_forms, onreview: send,
+            onrecover: move |_| { if let Some(request) = review.recover() { send(request); } }
+        }
+    }
+}
+
+/// What was relayed, where that official version stood then and whether it
+/// is still the official content; the client's responses to it, never
+/// inferred; and, unless a response's outcome is unknown, the response
+/// form, otherwise in its place, outside any form, the action that sends
+/// the exact retained request again. `hide_forms` withholds the form while
+/// the section's result relay command has an unknown outcome.
+#[component]
+fn ResultRelayRecord(
+    topic_id: Uuid,
+    relayed: ResultRelayWire,
+    targets: ClientContextCandidatesWire,
+    candidates: Vec<ClientReviewEvidenceCandidateWire>,
+    review: Controller<RecordClientReviewWire>,
+    hide_forms: bool,
+    onreview: EventHandler<RecordClientReviewWire>,
+    onrecover: EventHandler<()>,
+) -> Element {
+    let (review_pending, review_unknown) = progress(review);
+    let review_id = review_scope(relayed.result_relay);
+    let review_outcome = review.outcome;
     let (k, n) = (relayed.result_relay, relayed.official_version);
     let item = format!("client-result-relay-{k}");
     rsx! {
@@ -1954,8 +2166,561 @@ fn ResultRelayItem(relayed: ResultRelayWire) -> Element {
             p { id: "{item}-uncertainty", "Uncertainty: {relayed.uncertainty.as_deref().unwrap_or(NONE_STATED)}" }
             p { id: "{item}-source", "Relay {k}: relayed by {relayed.relayer} · {channel_text(&relayed.channel)} · relayed on {utc_date(relayed.relayed_on_micros)}" }
             p { id: "{item}-recorded", "Recorded at Topic v{relayed.topic_version} · {utc(relayed.recorded_at_micros)}" }
-            p { id: "{item}-response", "data-record-kind": "no_client_response", "{NO_CLIENT_RESPONSE}" }
+            if let Some(current) = relayed.reviews.last() {
+                p { id: "{item}-response", "data-record-kind": "client_review_response", "data-review-outcome": outcome_attr(current.outcome),
+                    "Current client response: {outcome_label(current.outcome, n)} (response {current.review}, said on {utc_date(current.source_time_micros)})."
+                }
+                ol { id: "{item}-reviews", class: "mt-3 flex flex-col gap-3",
+                    for said in relayed.reviews.iter() {
+                        ReviewRecord { key: "{said.review}", topic_id, official_version: n, currency: relayed.currency, review: said.clone() }
+                    }
+                }
+            } else {
+                p { id: "{item}-response", "data-record-kind": "no_client_response", "{NO_CLIENT_RESPONSE}" }
+            }
+            if !review_unknown && !hide_forms {
+                ReviewForm { topic_id, relayed: relayed.clone(), targets, candidates, controller: review, onreview }
+            }
+            if review_unknown {
+                Recovery { id: review_id.clone(), wording: REVIEW_RECOVERY, pending: review_pending, onretry: move |_| onrecover.call(()) }
+            }
+            OutcomeLine { id: review_id, slot: review_outcome }
         }
+    }
+}
+
+/// The fixed label of a response's outcome about official version `n`, on
+/// S-11 and S-09.
+pub(crate) fn outcome_label(outcome: ClientReviewOutcomeWire, n: u64) -> String {
+    match outcome {
+        ClientReviewOutcomeWire::Accepted => format!("Client accepted official version {n}"),
+        ClientReviewOutcomeWire::ConditionallyAccepted => {
+            format!("Client accepted official version {n} with conditions")
+        }
+        ClientReviewOutcomeWire::NotAccepted => {
+            format!("Client did not accept official version {n}")
+        }
+        ClientReviewOutcomeWire::ChangeRequested => {
+            format!("Client requested changes to official version {n}")
+        }
+    }
+}
+
+/// One recorded client review response: the client's words and where they
+/// came from, its evidence, which official version it is about and whether
+/// that is still current, how it replaced or was replaced, and for a
+/// non-acceptance what it marked as changed.
+#[component]
+fn ReviewRecord(
+    topic_id: Uuid,
+    official_version: u64,
+    currency: ResultRelayCurrencyWire,
+    review: ClientReviewWire,
+) -> Element {
+    let (n, r) = (official_version, review.review);
+    let id = format!("client-review-{r}");
+    let evidence = match &review.evidence {
+        None => "No evidence material cited.".to_owned(),
+        Some(evidence) if !evidence.available => format!(
+            "Evidence: “{}” v{} — the material has since been withdrawn or become unavailable.",
+            evidence.title, evidence.version
+        ),
+        Some(evidence) if evidence.current_version != evidence.version => format!(
+            "Evidence: “{}” v{} — the material is now v{}.",
+            evidence.title, evidence.version, evidence.current_version
+        ),
+        Some(evidence) => format!("Evidence: “{}” v{}", evidence.title, evidence.version),
+    };
+    let binding = match currency {
+        ResultRelayCurrencyWire::Current => {
+            format!("About official version {n}, still the current official content.")
+        }
+        ResultRelayCurrencyWire::ReconsideredSince {
+            reconsideration,
+            since_topic_version,
+        } => format!("About official version {n}, under reconsideration since Topic v{since_topic_version} (reconsideration {reconsideration})."),
+        ResultRelayCurrencyWire::Replaced {
+            current_official_version,
+        } => format!("Past official version v{n}; current is v{current_official_version}. This response does not review the current official version."),
+    };
+    let replaces = review
+        .replaces
+        .as_ref()
+        .map(|replaces| match replaces.kind {
+            ClientReviewReplacementKindWire::LaterResponse => format!(
+                "The client's later response; it replaces response {}.",
+                replaces.review
+            ),
+            ClientReviewReplacementKindWire::Correction => format!(
+                "Corrects the record of response {}. Reason: {}",
+                replaces.review,
+                replaces.reason.as_deref().unwrap_or_default()
+            ),
+        });
+    let replaced = review.replaced_by.map(|later| match later.kind {
+        ClientReviewReplacementKindWire::LaterResponse => format!(
+            "Replaced by response {}: the client responded again.",
+            later.review
+        ),
+        ClientReviewReplacementKindWire::Correction => format!(
+            "Corrected in response {} by the member who recorded it.",
+            later.review
+        ),
+    });
+    let acceptance = matches!(
+        review.outcome,
+        ClientReviewOutcomeWire::Accepted | ClientReviewOutcomeWire::ConditionallyAccepted
+    );
+    rsx! {
+        li { id: "{id}", "data-record-kind": "client_review_response", "data-review-outcome": outcome_attr(review.outcome),
+            "data-review-current": "{review.replaced_by.is_none()}", class: "rounded border border-rule p-3",
+            p { id: "{id}-kind", "Client review response {r} (the client's words, recorded by the team)" }
+            p { id: "{id}-outcome", "{outcome_label(review.outcome, n)}" }
+            if let Some(conditions) = &review.conditions {
+                p { id: "{id}-conditions", class: "whitespace-pre-wrap", "Conditions the client stated: {conditions}" }
+            }
+            blockquote { id: "{id}-quote", class: "whitespace-pre-wrap", "{review.quote}" }
+            p { id: "{id}-source", "{source_text(&review.speaker, &review.channel, review.source_time_micros)}" }
+            p { id: "{id}-recorder", "Recorded by {review.recorder} at Topic v{review.topic_version} · {utc(review.recorded_at_micros)}" }
+            p { id: "{id}-evidence", "{evidence}" }
+            p { id: "{id}-binding", "{binding}" }
+            if let Some(replaces) = replaces {
+                p { id: "{id}-replaces", "{replaces}" }
+            }
+            if let Some(replaced) = replaced {
+                p { id: "{id}-replaced", "{replaced}" }
+            }
+            if acceptance {
+                p { id: "{id}-boundary", "The client's acceptance is recorded only for official version {n}. It does not change the team's agreement or the official content." }
+            } else if let Some(change) = &review.context_change {
+                p { id: "{id}-context", "Changed the existing context at Topic v{change.topic_version}. Marked as changed:" }
+                ul { id: "{id}-targets",
+                    for (index, target) in change.targets.iter().enumerate() {
+                        li { key: "{index}", "{target_text(target)}" }
+                    }
+                }
+                a { id: "{id}-impact", href: "/topics/{topic_id}/impact#impact-change-v{change.topic_version}", "Review the impact (S-09)" }
+            } else {
+                p { id: "{id}-context", "{NOT_MARKED}" }
+            }
+        }
+    }
+}
+
+// ── Client review responses ───────────────────────────────────────────────
+
+const OUTCOME: &str = "Client's response";
+const CHOOSE_OUTCOME: &str = "Choose the client's response.";
+const CONDITIONS_FIELD: &str = "Conditions the client stated";
+const CONDITIONS_ONLY: &str = "Conditions apply only to an acceptance with conditions.";
+const CONDITIONS_WORDING: Wording = [
+    "Enter the conditions the client stated.",
+    "Remove control characters from the conditions.",
+    "Keep the conditions to 2000 characters or fewer.",
+];
+/// The server's limit, in characters.
+const CONDITIONS_MAX: usize = 2000;
+const EVIDENCE: &str = "Evidence material (optional)";
+const NO_EVIDENCE: &str = "No evidence material";
+const NO_EVIDENCE_CANDIDATES: &str = "This topic has no material every member can see to cite.";
+const NO_SUCH_EVIDENCE: &str =
+    "Choose evidence from this topic's materials that every topic member can see.";
+/// The replacement field is named after the response the draft was started
+/// against, even if a live read now shows a later current response.
+fn relates_name(p: u64) -> String {
+    format!("How this response relates to response {p}")
+}
+const REVIEW_CHANGES_LEGEND: &str = "What the client's response changes (optional)";
+const REVIEW_CHANGES_HELP: &str = "Only for a response that does not accept or requests changes. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review (S-09) lists the change, and the official decision goes under reconsideration. Leave everything unmarked if the response changes nothing yet.";
+const REVIEW_REASON: &str = "Why the record is corrected";
+const REVIEW_REASON_WORDING: Wording = [
+    "Enter why the record is corrected.",
+    "Remove control characters from the reason.",
+    "Keep the reason to 1000 characters or fewer.",
+];
+const REVIEW_DATE_FORMAT: &str = "Enter the date the client responded as YYYY-MM-DD.";
+const SAID_BEFORE_RELAY: &str =
+    "The date the client responded cannot be earlier than the day the result was relayed.";
+const MARKS_NOT_ALLOWED: &str = "Mark what the client's response changes only when the client did not accept or requested changes.";
+const REVIEW_HELP: &str = "Record only what the client explicitly said about this relayed official version, in their own words. Silence, the team's agreement and officialization are never the client's acceptance. Recording a response changes nothing in the topic, its agreement or its official content unless you mark what a non-acceptance or change request changes.";
+const REVIEW_CONFLICT_TEXT: &str = "Not recorded: the client relay, the topic or the cited material changed. Reload the client relay and record the response again.";
+const REVIEW_RECOVERY: RecoveryWording = RecoveryWording {
+    reason: "Record client response again to confirm sends your earlier request unchanged; it cannot record a second response.",
+    label: "Record client response again to confirm",
+    busy: "Confirming client response…",
+};
+
+impl RelayCommand for RecordClientReviewWire {
+    type Result = ClientReviewResultWire;
+    const CONFLICT: &'static str = REVIEW_CONFLICT_TEXT;
+}
+
+/// The field-error scope of relay `k`'s response command, apart from the
+/// response ids `client-review-{n}-…`.
+fn review_scope(k: u64) -> String {
+    format!("client-result-relay-{k}-review")
+}
+
+fn review_result_text(result: &ClientReviewResultWire, k: u64) -> String {
+    let recorded = format!(
+        "Client response recorded for relay {k} as response {}.",
+        result.review
+    );
+    match result.context_topic_version {
+        Some(t) => format!("{recorded} It changed the existing context at Topic v{t}."),
+        None => recorded,
+    }
+}
+
+/// The outcome choices by their wire value; there is no default.
+fn outcome_options() -> Vec<(String, String)> {
+    [
+        ("accepted", "Accepted"),
+        ("conditionally_accepted", "Accepted with conditions"),
+        ("not_accepted", "Not accepted"),
+        ("change_requested", "Requested changes"),
+    ]
+    .into_iter()
+    .map(|(value, label)| (value.to_owned(), label.to_owned()))
+    .collect()
+}
+
+fn outcome_of(value: &str) -> Option<ClientReviewOutcomeWire> {
+    match value {
+        "accepted" => Some(ClientReviewOutcomeWire::Accepted),
+        "conditionally_accepted" => Some(ClientReviewOutcomeWire::ConditionallyAccepted),
+        "not_accepted" => Some(ClientReviewOutcomeWire::NotAccepted),
+        "change_requested" => Some(ClientReviewOutcomeWire::ChangeRequested),
+        _ => None,
+    }
+}
+
+/// The evidence choice value of a candidate.
+fn evidence_value(candidate: &ClientReviewEvidenceCandidateWire) -> String {
+    format!("{}:{}", candidate.material_id, candidate.version)
+}
+
+/// A response's checked input, the request's fields.
+#[derive(Debug, Clone, PartialEq)]
+struct ReviewInput {
+    outcome: ClientReviewOutcomeWire,
+    conditions: Option<String>,
+    quote: String,
+    speaker: String,
+    channel: ClientChannelWire,
+    source_time_micros: i64,
+    evidence: Option<MaterialCitationWire>,
+    replaces: Option<ClientReviewReplacesRequestWire>,
+    changes: Vec<ClientContextMarkWire>,
+}
+
+/// What the form of a relay sees: the relay's current response, its date,
+/// the records a response may mark and the citable materials, as read.
+struct ReviewContext<'a> {
+    current: Option<u64>,
+    relayed_on_micros: i64,
+    targets: &'a ClientContextCandidatesWire,
+    candidates: &'a [ClientReviewEvidenceCandidateWire],
+}
+
+/// Checks a response's input in the server's wording: an explicit outcome,
+/// the conditions only and always for an acceptance with conditions, the
+/// client's words, who said it, the channel, the date (not before the relay
+/// day), the evidence among the candidates, how it relates to the relay's
+/// current response, and marks only for a non-acceptance or change request.
+fn validate_review(fields: &Fields, context: &ReviewContext<'_>) -> Result<ReviewInput, Fields> {
+    let mut errors = Fields::new();
+    let outcome = outcome_of(&text(fields, OUTCOME));
+    if outcome.is_none() {
+        errors.insert(OUTCOME.into(), CHOOSE_OUTCOME.into());
+    }
+    let raw_conditions = text(fields, CONDITIONS_FIELD);
+    let conditions = if outcome == Some(ClientReviewOutcomeWire::ConditionallyAccepted) {
+        check_original(
+            &mut errors,
+            CONDITIONS_FIELD,
+            &raw_conditions,
+            CONDITIONS_MAX,
+            true,
+            CONDITIONS_WORDING,
+        )
+    } else {
+        if !raw_conditions.trim().is_empty() {
+            errors.insert(CONDITIONS_FIELD.into(), CONDITIONS_ONLY.into());
+        }
+        None
+    };
+    let quote = check_original(
+        &mut errors,
+        QUOTE,
+        &text(fields, QUOTE),
+        QUOTE_MAX,
+        true,
+        QUOTE_WORDING,
+    );
+    let speaker = check_original(
+        &mut errors,
+        SPEAKER,
+        &text(fields, SPEAKER),
+        SPEAKER_MAX,
+        false,
+        SPEAKER_WORDING,
+    );
+    let channel = channel_of(&text(fields, CHANNEL));
+    if channel.is_none() {
+        errors.insert(CHANNEL.into(), CHOOSE_CHANNEL.into());
+    }
+    let date = said_on(&text(fields, SAID_ON));
+    match date {
+        None => {
+            errors.insert(SAID_ON.into(), REVIEW_DATE_FORMAT.into());
+        }
+        Some(date) if date < context.relayed_on_micros => {
+            errors.insert(SAID_ON.into(), SAID_BEFORE_RELAY.into());
+        }
+        Some(_) => {}
+    }
+    let evidence_value_chosen = text(fields, EVIDENCE);
+    let evidence = match evidence_value_chosen.as_str() {
+        "" => None,
+        chosen => match context
+            .candidates
+            .iter()
+            .find(|candidate| evidence_value(candidate) == chosen)
+        {
+            Some(candidate) => Some(MaterialCitationWire {
+                material_id: candidate.material_id,
+                version: candidate.version,
+            }),
+            None => {
+                errors.insert(EVIDENCE.into(), NO_SUCH_EVIDENCE.into());
+                None
+            }
+        },
+    };
+    let replaces = match context.current {
+        None => None,
+        Some(p) => {
+            let relates = relates_name(p);
+            match text(fields, &relates).as_str() {
+                "later_response" => {
+                    Some(ClientReviewReplacesRequestWire::LaterResponse { review: p })
+                }
+                "correction" => check_original(
+                    &mut errors,
+                    REVIEW_REASON,
+                    &text(fields, REVIEW_REASON),
+                    REASON_MAX,
+                    true,
+                    REVIEW_REASON_WORDING,
+                )
+                .map(|reason| ClientReviewReplacesRequestWire::Correction { review: p, reason }),
+                _ => {
+                    errors.insert(
+                        relates,
+                        format!("Choose how this response relates to response {p}."),
+                    );
+                    None
+                }
+            }
+        }
+    };
+    let changes = marked(fields, context.targets);
+    let acceptance = matches!(
+        outcome,
+        Some(ClientReviewOutcomeWire::Accepted | ClientReviewOutcomeWire::ConditionallyAccepted)
+    );
+    if !changes.is_empty() && acceptance {
+        errors.insert(CHANGES.into(), MARKS_NOT_ALLOWED.into());
+    } else if changes.len() > MAX_MARKS {
+        errors.insert(CHANGES.into(), TOO_MANY_MARKS.into());
+    }
+    match (outcome, quote, speaker, channel, date) {
+        (Some(outcome), Some(quote), Some(speaker), Some(channel), Some(source_time_micros))
+            if errors.is_empty() =>
+        {
+            Ok(ReviewInput {
+                outcome,
+                conditions,
+                quote,
+                speaker,
+                channel,
+                source_time_micros,
+                evidence,
+                replaces,
+                changes,
+            })
+        }
+        _ => Err(errors),
+    }
+}
+
+/// A review draft uses zero to pin the absence of a current response. Retry
+/// belongs to the stable relay item, so neither a live read nor Reload can
+/// retarget an edited draft; only success or Conflict followed by Reload
+/// clears the baseline.
+fn pin_review_current(mut retry: Signal<Retry<RecordClientReviewWire>>, current: u64) {
+    if retry.peek().draft.is_none() {
+        retry.write().drafting(current);
+    }
+}
+
+/// The response form of one relay, a closed `details`: the outcome with no
+/// default, the conditions, the client's words and source, the optional
+/// evidence, how a new response relates to the relay's current one and the
+/// optional marks. Offered only while no response outcome is unknown.
+#[component]
+fn ReviewForm(
+    topic_id: Uuid,
+    relayed: ResultRelayWire,
+    targets: ClientContextCandidatesWire,
+    candidates: Vec<ClientReviewEvidenceCandidateWire>,
+    controller: Controller<RecordClientReviewWire>,
+    onreview: EventHandler<RecordClientReviewWire>,
+) -> Element {
+    let Controller {
+        mut retry,
+        fields,
+        mut errors,
+        ..
+    } = controller;
+    let pending = retry.read().pending;
+    let (k, n) = (relayed.result_relay, relayed.official_version);
+    let scope = review_scope(k);
+    let help = format!("{scope}-help");
+    let form_name = format!("Record the client's response to relay {k}");
+    let latest = relayed.reviews.last().map_or(0, |review| review.review);
+    let baseline = retry.read().draft.unwrap_or(latest);
+    let current = (baseline != 0).then_some(baseline);
+    let binding = match relayed.currency {
+        ResultRelayCurrencyWire::Replaced {
+            current_official_version,
+        } => format!("A response recorded here binds only to official version {n} as relayed in relay {k}. Official version {n} is a past version; current is v{current_official_version}."),
+        ResultRelayCurrencyWire::Current | ResultRelayCurrencyWire::ReconsideredSince { .. } => {
+            format!("A response recorded here binds only to official version {n} as relayed in relay {k}.")
+        }
+    };
+    let evidence_options: Vec<(String, String)> = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                evidence_value(candidate),
+                format!("“{}” v{}", candidate.title, candidate.version),
+            )
+        })
+        .collect();
+    let relates_options = current.map(|p| {
+        (
+            relates_name(p),
+            vec![
+                (
+                    "later_response".to_owned(),
+                    "The client responded again".to_owned(),
+                ),
+                (
+                    "correction".to_owned(),
+                    format!("Correct the record of response {p}"),
+                ),
+            ],
+        )
+    });
+    // The submit handler judges against the candidates of this render, the
+    // ones on screen.
+    let submitted = (targets.clone(), candidates.clone());
+    let relayed_on_micros = relayed.relayed_on_micros;
+    rsx! {
+        details { class: "mt-4 rounded border border-rule p-4",
+            summary { "{form_name}" }
+            p { id: "{help}", "{REVIEW_HELP}" }
+            p { id: "{scope}-binding", "{binding}" }
+            form { "aria-label": "{form_name}", "aria-describedby": "{help} {scope}-binding",
+                oninput: move |_| pin_review_current(retry, latest),
+                onchange: move |_| pin_review_current(retry, latest),
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    let baseline = retry.peek().draft.unwrap_or(latest);
+                    let current = (baseline != 0).then_some(baseline);
+                    let context = ReviewContext { current, relayed_on_micros, targets: &submitted.0, candidates: &submitted.1 };
+                    let input = match validate_review(&fields.read(), &context) {
+                        Ok(input) => input,
+                        Err(found) => { errors.set(found); return; }
+                    };
+                    errors.write().clear();
+                    let request = retry.write().submit(latest, |baseline| RecordClientReviewWire {
+                        command_id: Uuid::nil(),
+                        topic_id,
+                        result_relay: k,
+                        outcome: input.outcome,
+                        conditions: input.conditions,
+                        quote: input.quote,
+                        speaker: input.speaker,
+                        channel: input.channel,
+                        source_time_micros: input.source_time_micros,
+                        evidence: input.evidence,
+                        replaces: input.replaces.map(|replacement| match replacement {
+                            ClientReviewReplacesRequestWire::LaterResponse { .. } => ClientReviewReplacesRequestWire::LaterResponse { review: baseline },
+                            ClientReviewReplacesRequestWire::Correction { reason, .. } => ClientReviewReplacesRequestWire::Correction { review: baseline, reason },
+                        }),
+                        changes: input.changes,
+                    });
+                    if let Some(request) = request { onreview.call(request); }
+                },
+                fieldset { disabled: pending,
+                    Choice { name: OUTCOME, options: outcome_options(), fields, errors, scope: scope.clone() }
+                    p { id: "{scope}-conditions-help", "Only for an acceptance with conditions." }
+                    TextField { name: CONDITIONS_FIELD, fields, errors, scope: scope.clone(), multiline: true }
+                    TextField { name: QUOTE, fields, errors, scope: scope.clone(), multiline: true }
+                    TextField { name: SPEAKER, fields, errors, scope: scope.clone() }
+                    Choice { name: CHANNEL, options: channel_options(), fields, errors, scope: scope.clone() }
+                    TextField { name: SAID_ON, fields, errors, scope: scope.clone() }
+                    if candidates.is_empty() {
+                        p { id: "{scope}-evidence-none", "{NO_EVIDENCE_CANDIDATES}" }
+                    } else {
+                        ReviewSelect { name: EVIDENCE.to_owned(), empty: NO_EVIDENCE, options: evidence_options, fields, errors, scope: scope.clone() }
+                    }
+                    if let Some((relates, options)) = relates_options {
+                        ReviewSelect { name: relates, empty: "Choose explicitly", options, fields, errors, scope: scope.clone() }
+                        TextField { name: REVIEW_REASON, fields, errors, scope: scope.clone(), multiline: true }
+                    }
+                    ChangesField { scope: scope.clone(), targets, fields, errors, legend_text: REVIEW_CHANGES_LEGEND, help_text: REVIEW_CHANGES_HELP }
+                    button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3",
+                        if pending { "Recording…" } else { "Record client response" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A select of the response form that the shared `Choice` cannot render:
+/// the replacement choice is named after the current response, and the
+/// optional evidence starts at "No evidence material" (value `""`) rather
+/// than at an explicit choice. The field key is the name.
+#[component]
+fn ReviewSelect(
+    name: String,
+    empty: &'static str,
+    options: Vec<(String, String)>,
+    fields: Signal<Fields>,
+    errors: Signal<Fields>,
+    scope: String,
+) -> Element {
+    let current = text(&fields.read(), &name);
+    let error = errors.read().get(&name).cloned();
+    let error_id = field_error_id(&scope, &name);
+    let key = name.clone();
+    rsx! {
+        label { class: "mt-3 flex flex-col gap-1", "{name}"
+            select {
+                class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
+                "aria-invalid": error.as_ref().map(|_| "true"),
+                "aria-describedby": error.as_ref().map(|_| error_id.clone()),
+                onchange: move |event| { fields.write().insert(key.clone(), event.value()); errors.write().remove(&key); },
+                option { value: "", "{empty}" }
+                for (value, label) in options { option { value: "{value}", "{label}" } }
+            }
+        }
+        if let Some(error) = &error { p { id: "{error_id}", "{error}" } }
     }
 }
 
@@ -2850,13 +3615,17 @@ fn LaterForm(
 }
 
 /// The optional marks: what the client's words change, from this topic's
-/// claims, invariants and decision, sent at the versions on screen.
+/// claims, invariants and decision, sent at the versions on screen. A
+/// client review response names its own legend and help; statements keep
+/// the defaults.
 #[component]
 fn ChangesField(
     scope: String,
     targets: ClientContextCandidatesWire,
     fields: Signal<Fields>,
     errors: Signal<Fields>,
+    #[props(default = CHANGES_LEGEND)] legend_text: &'static str,
+    #[props(default = CHANGES_HELP)] help_text: &'static str,
 ) -> Element {
     let id = format!("{scope}-changes");
     let help = format!("{id}-help");
@@ -2868,8 +3637,8 @@ fn ChangesField(
     let listed = candidates(&targets);
     rsx! {
         fieldset { id: "{id}", class: "mt-3 rounded border border-rule p-3", "aria-describedby": "{described}",
-            legend { "{CHANGES_LEGEND}" }
-            p { id: "{help}", "{CHANGES_HELP}" }
+            legend { "{legend_text}" }
+            p { id: "{help}", "{help_text}" }
             if listed.is_empty() {
                 p { id: "{id}-none", "{NO_CANDIDATES}" }
             } else {
@@ -3204,6 +3973,8 @@ mod tests {
             opinions: vec![],
             official: None,
             result_relays: vec![],
+            latest_client_review: None,
+            review_evidence_candidates: vec![],
         }
     }
 
@@ -3530,7 +4301,8 @@ mod tests {
                 ChangeKind::Topic,
                 ChangeKind::ClientRelay,
                 ChangeKind::Claim,
-                ChangeKind::Agreement
+                ChangeKind::Agreement,
+                ChangeKind::Material
             ]
         );
     }
@@ -6865,6 +7637,7 @@ mod tests {
             relayer: "consultant".into(),
             topic_version: 7,
             recorded_at_micros: 13 * DAY + 5_000_000,
+            reviews: vec![],
         }
     }
 
@@ -6898,6 +7671,33 @@ mod tests {
             official_version: version,
             cursor: "c".into(),
         }
+    }
+
+    /// The opening of a relay's closed response form, up to the relay's
+    /// number.
+    const REVIEW_FORM_START: &str = "<details class=\"mt-4 rounded border border-rule p-4\"><summary>Record the client&#39;s response to relay ";
+
+    /// The static outcome choices of a response form: the only nodes of a
+    /// read without any client response that may name an acceptance.
+    const OUTCOME_OPTIONS: [&str; 4] = [
+        "<option value=\"accepted\">Accepted</option>",
+        "<option value=\"conditionally_accepted\">Accepted with conditions</option>",
+        "<option value=\"not_accepted\">Not accepted</option>",
+        "<option value=\"change_requested\">Requested changes</option>",
+    ];
+
+    /// A rendered read with every closed response form kept whole except
+    /// its four static outcome option nodes, and how many forms it had.
+    /// Each form offers each option exactly once and nothing else is
+    /// removed, so wording anywhere else inside a form is still scanned.
+    fn without_outcome_options(html: &str) -> (String, usize) {
+        let forms = html.matches(REVIEW_FORM_START).count();
+        let mut scanned = html.to_owned();
+        for option in OUTCOME_OPTIONS {
+            assert_eq!(scanned.matches(option).count(), forms, "{option}: {html}");
+            scanned = scanned.replace(option, "");
+        }
+        (scanned, forms)
     }
 
     /// The result review section, the last one of a rendered read.
@@ -7296,7 +8096,8 @@ mod tests {
                 format!("<p id=\"client-result-relay-{k}-uncertainty\">Uncertainty: None stated</p>"),
                 format!("<p id=\"client-result-relay-{k}-source\">Relay {k}: relayed by consultant · Email · relayed on {day} UTC</p>"),
                 format!("<p id=\"client-result-relay-{k}-recorded\">Recorded at Topic v7 · 1970-01-14 00:00:05 UTC</p>"),
-                format!("<p id=\"client-result-relay-{k}-response\" data-record-kind=\"no_client_response\">No client response recorded</p></li>"),
+                format!("<p id=\"client-result-relay-{k}-response\" data-record-kind=\"no_client_response\">No client response recorded</p>{REVIEW_FORM_START}{k}</summary>"),
+                "</details></li>".to_owned(),
             ]
         };
         let mut expected =
@@ -7324,7 +8125,12 @@ mod tests {
         ));
         expected.push("</ol></section>".to_owned());
         let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-        assert_in_order(review_section(&html), &expected);
+        // Every relay now offers its closed response form (entry 8) right
+        // after its record, which reads as entry 7 shows it. The scan keeps
+        // every form whole but for its static outcome choices.
+        let (scanned, forms) = without_outcome_options(&html);
+        assert_eq!(forms, 3, "{html}");
+        assert_in_order(review_section(&scanned), &expected);
         assert_eq!(
             html.matches("No client response recorded</p>").count(),
             3,
@@ -7337,8 +8143,104 @@ mod tests {
             "Client confirmed",
             "Reviewed by the client",
         ] {
-            assert!(!html.contains(absent), "{absent}: {html}");
+            assert!(!scanned.contains(absent), "{absent}: {scanned}");
         }
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn the_inferred_acceptance_scan_still_reads_wording_inside_a_closed_response_form() {
+        let html = render_records(reviewed(
+            Some(official(2, None)),
+            vec![result_relay(
+                1,
+                1,
+                None,
+                ResultRelayCurrencyWire::Current,
+                11 * DAY,
+            )],
+        ));
+        let (scanned, forms) = without_outcome_options(&html);
+        assert_eq!(forms, 1, "{html}");
+        for absent in [
+            "Accepted",
+            "accepted",
+            "Client confirmed",
+            "Reviewed by the client",
+        ] {
+            assert!(!scanned.contains(absent), "{absent}: {scanned}");
+        }
+        // Wording placed inside the closed form, outside its outcome
+        // choices, is still scanned and caught.
+        let summary = format!("{REVIEW_FORM_START}1</summary>");
+        for (wording, caught) in [
+            ("Client accepted official version 1", "accepted"),
+            ("Client confirmed official version 1", "Client confirmed"),
+            ("Reviewed by the client", "Reviewed by the client"),
+        ] {
+            let injected = html.replacen(&summary, &format!("{summary}<p>{wording}</p>"), 1);
+            assert_ne!(injected, html, "{html}");
+            let (scanned, forms) = without_outcome_options(&injected);
+            assert_eq!(forms, 1, "{injected}");
+            assert!(scanned.contains(&format!("<p>{wording}</p>")), "{scanned}");
+            assert!(scanned.contains(caught), "{caught}: {scanned}");
+        }
+    }
+
+    #[test]
+    fn a_recorded_response_is_its_relays_current_response_and_a_past_version_sentence_of_the_status_line(
+    ) {
+        let replaced = ResultRelayCurrencyWire::Replaced {
+            current_official_version: 2,
+        };
+        let mut relayed = result_relay(1, 1, None, replaced, 12 * DAY);
+        relayed.reviews = vec![ClientReviewWire {
+            review: 1,
+            outcome: ClientReviewOutcomeWire::Accepted,
+            conditions: None,
+            quote: "We accept version 1.".into(),
+            speaker: "Ms. Han".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: 12 * DAY,
+            recorder: "observer".into(),
+            topic_version: 7,
+            recorded_at_micros: 13 * DAY,
+            evidence: None,
+            replaces: None,
+            replaced_by: None,
+            context_change: None,
+        }];
+        let mut data = reviewed(Some(official(2, None)), vec![relayed]);
+        data.latest_client_review = Some(LatestClientReviewWire {
+            review: 1,
+            result_relay: 1,
+            official_version: 1,
+            outcome: ClientReviewOutcomeWire::Accepted,
+            source_time_micros: 12 * DAY,
+            currency: replaced,
+        });
+        let html = render_records(data);
+        assert_in_order(
+            review_section(&html),
+            &[
+                "<p id=\"client-result-review-status\" data-client-review=\"not_relayed\" data-past-client-review=\"accepted\">Client review: official version 2 has not been relayed to the client; the last relay was of official version 1 on 1970-01-13 UTC (relay 1) — no client response recorded. Internal agreement and client acceptance are separate. Client accepted past official version 1 (response 1, said on 1970-01-13 UTC) — the current official version 2 has not been reviewed by the client.</p>",
+                "<li id=\"client-result-relay-1\" data-record-kind=\"result_relayed\" data-relay-currency=\"replaced\"",
+                "<p id=\"client-result-relay-1-response\" data-record-kind=\"client_review_response\" data-review-outcome=\"accepted\">Current client response: Client accepted official version 1 (response 1, said on 1970-01-13 UTC).</p>",
+                "<ol id=\"client-result-relay-1-reviews\"",
+                "<li id=\"client-review-1\" data-record-kind=\"client_review_response\" data-review-outcome=\"accepted\" data-review-current=\"true\"",
+                "<p id=\"client-review-1-binding\">Past official version v1; current is v2. This response does not review the current official version.</p>",
+                "<summary>Record the client&#39;s response to relay 1</summary>",
+                "Official version 1 is a past version; current is v2.",
+                "How this response relates to response 1<select",
+            ],
+        );
+        // The relay no longer says no response is recorded, and the current
+        // official version is never shown as accepted.
+        assert!(
+            !html.contains("data-record-kind=\"no_client_response\""),
+            "{html}"
+        );
+        assert!(!html.contains("accepted official version 2"), "{html}");
         assert_quiet(&html);
     }
 
@@ -7606,5 +8508,1099 @@ mod tests {
             .as_deref(),
             Some("Topic unavailable")
         );
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    const DAY: i64 = 86_400_000_000;
+    /// 1970-01-13 00:00 UTC.
+    const RELAYED: i64 = 12 * DAY;
+
+    fn topic() -> Uuid {
+        Uuid::from_u128(7)
+    }
+
+    fn render<P: Clone + 'static>(component: fn(P) -> Element, props: P) -> String {
+        let mut dom = VirtualDom::new_with_props(component, props);
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    fn response(review: u64, outcome: ClientReviewOutcomeWire) -> ClientReviewWire {
+        ClientReviewWire {
+            review,
+            outcome,
+            conditions: (outcome == ClientReviewOutcomeWire::ConditionallyAccepted)
+                .then(|| "After the audit.".into()),
+            quote: "We accept it.".into(),
+            speaker: "Ms. Han".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: RELAYED,
+            recorder: "consultant".into(),
+            topic_version: 7,
+            recorded_at_micros: RELAYED + 5_000_000,
+            evidence: None,
+            replaces: None,
+            replaced_by: None,
+            context_change: None,
+        }
+    }
+
+    fn latest(
+        review: u64,
+        official_version: u64,
+        outcome: ClientReviewOutcomeWire,
+        currency: ResultRelayCurrencyWire,
+    ) -> LatestClientReviewWire {
+        LatestClientReviewWire {
+            review,
+            result_relay: 1,
+            official_version,
+            outcome,
+            source_time_micros: RELAYED,
+            currency,
+        }
+    }
+
+    fn record(review: ClientReviewWire, currency: ResultRelayCurrencyWire) -> String {
+        render(
+            ReviewRecord,
+            ReviewRecordProps {
+                topic_id: topic(),
+                official_version: 1,
+                currency,
+                review,
+            },
+        )
+    }
+
+    const OUTCOMES: [(ClientReviewOutcomeWire, &str, &str); 4] = [
+        (
+            ClientReviewOutcomeWire::Accepted,
+            "accepted",
+            "Client accepted official version 1",
+        ),
+        (
+            ClientReviewOutcomeWire::ConditionallyAccepted,
+            "conditionally_accepted",
+            "Client accepted official version 1 with conditions",
+        ),
+        (
+            ClientReviewOutcomeWire::NotAccepted,
+            "not_accepted",
+            "Client did not accept official version 1",
+        ),
+        (
+            ClientReviewOutcomeWire::ChangeRequested,
+            "change_requested",
+            "Client requested changes to official version 1",
+        ),
+    ];
+
+    #[test]
+    fn each_outcome_renders_its_fixed_label_and_its_boundary_or_context_line() {
+        for (outcome, value, label) in OUTCOMES {
+            let html = record(response(1, outcome), ResultRelayCurrencyWire::Current);
+            assert!(
+                html.contains(&format!("data-review-outcome=\"{value}\"")),
+                "{html}"
+            );
+            assert!(
+                html.contains(&format!("<p id=\"client-review-1-outcome\">{label}</p>")),
+                "{html}"
+            );
+            assert!(html.contains("<p id=\"client-review-1-kind\">Client review response 1 (the client&#39;s words, recorded by the team)</p>"), "{html}");
+            assert!(html.contains("<p id=\"client-review-1-source\">Said by Ms. Han · Meeting · said on 1970-01-13 UTC</p>"), "{html}");
+            assert!(
+                html.contains("<p id=\"client-review-1-evidence\">No evidence material cited.</p>"),
+                "{html}"
+            );
+            let acceptance = matches!(
+                outcome,
+                ClientReviewOutcomeWire::Accepted | ClientReviewOutcomeWire::ConditionallyAccepted
+            );
+            assert_eq!(
+                html.contains("client-review-1-boundary"),
+                acceptance,
+                "{html}"
+            );
+            assert_eq!(
+                html.contains(&format!(
+                    "<p id=\"client-review-1-context\">{NOT_MARKED}</p>"
+                )),
+                !acceptance,
+                "{html}"
+            );
+            assert_eq!(
+                html.contains("Conditions the client stated: After the audit."),
+                outcome == ClientReviewOutcomeWire::ConditionallyAccepted
+            );
+            for absent in ["<article", "role=\"status\"", "role=\"alert\"", "00000000-"] {
+                assert!(!html.contains(absent), "{absent}: {html}");
+            }
+        }
+    }
+
+    #[test]
+    fn replacements_evidence_bindings_and_marks_read_as_worded() {
+        let mut later = response(2, ClientReviewOutcomeWire::ChangeRequested);
+        later.replaces = Some(ClientReviewReplacesWire {
+            review: 1,
+            kind: ClientReviewReplacementKindWire::LaterResponse,
+            reason: None,
+        });
+        later.replaced_by = Some(ClientReviewReplacedByWire {
+            review: 3,
+            kind: ClientReviewReplacementKindWire::Correction,
+        });
+        later.evidence = Some(ClientReviewEvidenceWire {
+            title: "Client mail".into(),
+            version: 1,
+            current_version: 2,
+            available: true,
+        });
+        later.context_change = Some(ClientContextChangeWire {
+            topic_version: 9,
+            targets: vec![ClientContextTargetWire {
+                kind: ClientContextTargetKindWire::Decision,
+                version: 1,
+                text: "Ship the pilot".into(),
+            }],
+        });
+        let html = record(
+            later.clone(),
+            ResultRelayCurrencyWire::Replaced {
+                current_official_version: 2,
+            },
+        );
+        for present in [
+            "<p id=\"client-review-2-replaces\">The client&#39;s later response; it replaces response 1.</p>",
+            "<p id=\"client-review-2-replaced\">Corrected in response 3 by the member who recorded it.</p>",
+            "<p id=\"client-review-2-evidence\">Evidence: “Client mail” v1 — the material is now v2.</p>",
+            "<p id=\"client-review-2-binding\">Past official version v1; current is v2. This response does not review the current official version.</p>",
+            "<p id=\"client-review-2-context\">Changed the existing context at Topic v9. Marked as changed:</p>",
+            "id=\"client-review-2-targets\"",
+            "href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v9\"",
+            "data-review-current=\"false\"",
+        ] {
+            assert!(html.contains(present), "{present}: {html}");
+        }
+        later.replaces = Some(ClientReviewReplacesWire {
+            review: 1,
+            kind: ClientReviewReplacementKindWire::Correction,
+            reason: Some("Misheard.".into()),
+        });
+        later.replaced_by = Some(ClientReviewReplacedByWire {
+            review: 3,
+            kind: ClientReviewReplacementKindWire::LaterResponse,
+        });
+        later.evidence.as_mut().unwrap().available = false;
+        let html = record(
+            later,
+            ResultRelayCurrencyWire::ReconsideredSince {
+                reconsideration: 1,
+                since_topic_version: 9,
+            },
+        );
+        for present in [
+            "Corrects the record of response 1. Reason: Misheard.",
+            "Replaced by response 3: the client responded again.",
+            "— the material has since been withdrawn or become unavailable.",
+            "About official version 1, under reconsideration since Topic v9 (reconsideration 1).",
+        ] {
+            assert!(html.contains(present), "{present}: {html}");
+        }
+        let html = record(
+            response(1, ClientReviewOutcomeWire::Accepted),
+            ResultRelayCurrencyWire::Current,
+        );
+        assert!(
+            html.contains("About official version 1, still the current official content."),
+            "{html}"
+        );
+        assert!(html.contains("data-review-current=\"true\""), "{html}");
+    }
+
+    #[test]
+    fn the_client_review_line_keeps_entry_7_without_a_response_and_never_merges_agreement() {
+        let relay = OfficialClientRelayWire {
+            result_relay: 1,
+            official_version: 1,
+            relayed_on_micros: RELAYED,
+            agreement: None,
+            currency: ResultRelayCurrencyWire::Current,
+        };
+        // Without a response: the entry 7 line, unchanged.
+        let (value, line) = client_review_line(1, Some(&relay));
+        assert_eq!(
+            client_review_status(1, Some(&relay), None),
+            (value, None, line)
+        );
+        // A response of the current version, in every outcome and currency.
+        let words = [
+            "the client accepted official version 1 (response 1 to relay 1, said on 1970-01-13 UTC).",
+            "the client accepted official version 1 with conditions (response 1 to relay 1, said on 1970-01-13 UTC). The conditions are in the client relay (S-11).",
+            "the client did not accept official version 1 (response 1 to relay 1, said on 1970-01-13 UTC).",
+            "the client requested changes to official version 1 (response 1 to relay 1, said on 1970-01-13 UTC).",
+        ];
+        for ((outcome, value, _), said) in OUTCOMES.into_iter().zip(words) {
+            let current = latest(1, 1, outcome, ResultRelayCurrencyWire::Current);
+            assert_eq!(
+                client_review_status(1, Some(&relay), Some(&current)),
+                (
+                    value,
+                    None,
+                    format!("Client review: {said} {RESULT_BOUNDARY}")
+                )
+            );
+            let since = latest(
+                1,
+                1,
+                outcome,
+                ResultRelayCurrencyWire::ReconsideredSince {
+                    reconsideration: 1,
+                    since_topic_version: 9,
+                },
+            );
+            assert_eq!(
+                client_review_status(1, Some(&relay), Some(&since)).2,
+                format!("Client review: {said} Official version 1 has been under reconsideration since Topic v9 (reconsideration 1). {RESULT_BOUNDARY}")
+            );
+        }
+        // A response of a past version: the entry 7 line of the current
+        // version, then the past sentence; never an acceptance of version 2.
+        let replaced = OfficialClientRelayWire {
+            currency: ResultRelayCurrencyWire::Replaced {
+                current_official_version: 2,
+            },
+            ..relay
+        };
+        let (entry7_value, entry7) = client_review_line(2, Some(&replaced));
+        let pasts = [
+            "Client accepted past official version 1",
+            "Client accepted past official version 1 with conditions",
+            "Client did not accept past official version 1",
+            "Client requested changes to past official version 1",
+        ];
+        for ((outcome, value, _), past) in OUTCOMES.into_iter().zip(pasts) {
+            let review = latest(
+                1,
+                1,
+                outcome,
+                ResultRelayCurrencyWire::Replaced {
+                    current_official_version: 2,
+                },
+            );
+            let (attr, past_attr, line) = client_review_status(2, Some(&replaced), Some(&review));
+            assert_eq!((attr, past_attr), (entry7_value, Some(value)));
+            assert_eq!(
+                line,
+                format!("{entry7} {past} (response 1, said on 1970-01-13 UTC) — the current official version 2 has not been reviewed by the client.")
+            );
+            assert!(!line.contains("accepted official version 2"), "{line}");
+            assert_eq!(line.matches(RESULT_BOUNDARY).count(), 1, "{line}");
+        }
+    }
+
+    fn fields(entries: &[(&str, &str)]) -> Fields {
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn client_validation_uses_the_server_wording_and_sends_nothing_invalid() {
+        let targets = ClientContextCandidatesWire {
+            claims: Vec::new(),
+            invariants: Vec::new(),
+            decision: Some(ClientDecisionCandidateWire {
+                wording_version: 1,
+                text: "Ship the pilot".into(),
+            }),
+        };
+        let citable = vec![ClientReviewEvidenceCandidateWire {
+            material_id: Uuid::from_u128(30),
+            version: 2,
+            title: "Client mail".into(),
+        }];
+        let context = |current| ReviewContext {
+            current,
+            relayed_on_micros: RELAYED,
+            targets: &targets,
+            candidates: &citable,
+        };
+        let valid = [
+            (OUTCOME, "accepted"),
+            (QUOTE, "We accept it."),
+            (SPEAKER, "Ms. Han"),
+            (CHANNEL, "meeting"),
+            (SAID_ON, "1970-01-13"),
+        ];
+        let base = fields(&valid);
+        let input = validate_review(&base, &context(None)).expect("valid");
+        assert_eq!(
+            (
+                input.outcome,
+                input.evidence,
+                input.replaces,
+                input.changes.len()
+            ),
+            (ClientReviewOutcomeWire::Accepted, None, None, 0)
+        );
+        let with = |extra: &[(&str, &str)]| {
+            let mut entries = base.clone();
+            for (key, value) in extra {
+                entries.insert((*key).to_owned(), (*value).to_owned());
+            }
+            entries
+        };
+        let error_of = |entries: Fields, current: Option<u64>, field: &str| {
+            validate_review(&entries, &context(current))
+                .expect_err("refused")
+                .get(field)
+                .cloned()
+        };
+        assert_eq!(
+            error_of(with(&[(OUTCOME, "")]), None, OUTCOME).as_deref(),
+            Some("Choose the client's response.")
+        );
+        assert_eq!(
+            error_of(
+                with(&[(OUTCOME, "conditionally_accepted")]),
+                None,
+                CONDITIONS_FIELD
+            )
+            .as_deref(),
+            Some("Enter the conditions the client stated.")
+        );
+        assert_eq!(
+            error_of(with(&[(CONDITIONS_FIELD, "x")]), None, CONDITIONS_FIELD).as_deref(),
+            Some(CONDITIONS_ONLY)
+        );
+        assert_eq!(
+            error_of(with(&[(SAID_ON, "1970-01-12")]), None, SAID_ON).as_deref(),
+            Some(SAID_BEFORE_RELAY)
+        );
+        assert_eq!(
+            error_of(with(&[(SAID_ON, "13 Jan")]), None, SAID_ON).as_deref(),
+            Some(REVIEW_DATE_FORMAT)
+        );
+        let relates = relates_name(1);
+        assert_eq!(relates, "How this response relates to response 1");
+        assert_eq!(
+            error_of(base.clone(), Some(1), &relates).as_deref(),
+            Some("Choose how this response relates to response 1.")
+        );
+        assert_eq!(
+            error_of(
+                with(&[(relates.as_str(), "correction")]),
+                Some(1),
+                REVIEW_REASON
+            )
+            .as_deref(),
+            Some("Enter why the record is corrected.")
+        );
+        // A choice made while response 1 was current is not sent once
+        // response 2 is: the viewer chooses again.
+        assert_eq!(
+            error_of(
+                with(&[(relates.as_str(), "later_response")]),
+                Some(2),
+                &relates_name(2)
+            )
+            .as_deref(),
+            Some("Choose how this response relates to response 2.")
+        );
+        let corrected = validate_review(
+            &with(&[
+                (relates.as_str(), "correction"),
+                (REVIEW_REASON, " Misheard. "),
+            ]),
+            &context(Some(1)),
+        )
+        .expect("a correction");
+        assert_eq!(
+            corrected.replaces,
+            Some(ClientReviewReplacesRequestWire::Correction {
+                review: 1,
+                reason: "Misheard.".into(),
+            })
+        );
+        assert_eq!(
+            error_of(
+                with(&[(EVIDENCE, "00000000-0000-0000-0000-000000000031:1")]),
+                None,
+                EVIDENCE
+            )
+            .as_deref(),
+            Some(NO_SUCH_EVIDENCE)
+        );
+        // Nine marks of a change request: the server's limit and wording.
+        let many = ClientContextCandidatesWire {
+            claims: (1..=9)
+                .map(|n| ClientClaimCandidateWire {
+                    claim_id: Uuid::from_u128(100 + n),
+                    version: 1,
+                    text: format!("Claim {n}"),
+                    state: "Uncertainty".into(),
+                })
+                .collect(),
+            invariants: Vec::new(),
+            decision: None,
+        };
+        let mut nine = with(&[(OUTCOME, "change_requested")]);
+        for candidate in candidates(&many) {
+            nine.insert(candidate.key, "marked".into());
+        }
+        let refused = validate_review(
+            &nine,
+            &ReviewContext {
+                current: None,
+                relayed_on_micros: RELAYED,
+                targets: &many,
+                candidates: &[],
+            },
+        )
+        .expect_err("nine marks");
+        assert_eq!(
+            refused.get(CHANGES).map(String::as_str),
+            Some(TOO_MANY_MARKS)
+        );
+        let decision_key = candidates(&targets)
+            .into_iter()
+            .next()
+            .expect("the decision candidate")
+            .key;
+        assert_eq!(
+            error_of(with(&[(decision_key.as_str(), "marked")]), None, CHANGES).as_deref(),
+            Some(MARKS_NOT_ALLOWED)
+        );
+        let evidence = evidence_value(&citable[0]);
+        let marked = validate_review(
+            &with(&[
+                (OUTCOME, "change_requested"),
+                (decision_key.as_str(), "marked"),
+                (EVIDENCE, evidence.as_str()),
+            ]),
+            &context(None),
+        )
+        .expect("a marked change request");
+        assert_eq!(
+            marked.changes,
+            [ClientContextMarkWire::Decision { wording_version: 1 }]
+        );
+        assert_eq!(
+            marked.evidence,
+            Some(MaterialCitationWire {
+                material_id: Uuid::from_u128(30),
+                version: 2,
+            })
+        );
+        let later = validate_review(
+            &with(&[(relates.as_str(), "later_response")]),
+            &context(Some(1)),
+        )
+        .expect("the client's later response");
+        assert_eq!(
+            later.replaces,
+            Some(ClientReviewReplacesRequestWire::LaterResponse { review: 1 })
+        );
+    }
+
+    #[test]
+    fn the_form_has_no_default_outcome_and_offers_replacement_and_evidence_choices() {
+        #[component]
+        fn FormHarness(
+            relayed: ResultRelayWire,
+            candidates: Vec<ClientReviewEvidenceCandidateWire>,
+        ) -> Element {
+            let controller = use_controller::<RecordClientReviewWire>(0);
+            rsx! {
+                ReviewForm { topic_id: topic(), relayed, targets: ClientContextCandidatesWire::default(), candidates, controller, onreview: move |_| {} }
+            }
+        }
+        let relayed = ResultRelayWire {
+            result_relay: 1,
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 6,
+            agreement: None,
+            currency: ResultRelayCurrencyWire::Current,
+            wording: "Ship the pilot".into(),
+            conditions: None,
+            uncertainty: None,
+            channel: ClientChannelWire::Email,
+            relayed_on_micros: RELAYED,
+            relayer: "consultant".into(),
+            topic_version: 7,
+            recorded_at_micros: RELAYED,
+            reviews: vec![],
+        };
+        let html = render(
+            FormHarness,
+            FormHarnessProps {
+                relayed: relayed.clone(),
+                candidates: vec![],
+            },
+        );
+        let marks = "<fieldset id=\"client-result-relay-1-review-changes\" class=\"mt-3 rounded border border-rule p-3\" aria-describedby=\"client-result-relay-1-review-changes-help\">";
+        let legend = "<legend>What the client&#39;s response changes (optional)</legend>";
+        let marks_help = format!(
+            "<p id=\"client-result-relay-1-review-changes-help\">{REVIEW_CHANGES_HELP}</p>"
+        );
+        for present in [
+            "<summary>Record the client&#39;s response to relay 1</summary>",
+            "Client&#39;s response<select",
+            "Choose explicitly</option>",
+            "id=\"client-result-relay-1-review-help\"",
+            "A response recorded here binds only to official version 1 as relayed in relay 1.",
+            NO_EVIDENCE_CANDIDATES,
+            marks,
+            legend,
+            marks_help.as_str(),
+            "Record client response</button>",
+        ] {
+            assert!(html.contains(present), "{present}: {html}");
+        }
+        assert_eq!(
+            REVIEW_CHANGES_HELP,
+            "Only for a response that does not accept or requests changes. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review (S-09) lists the change, and the official decision goes under reconsideration. Leave everything unmarked if the response changes nothing yet."
+        );
+        // The response's marks are not worded as the statements' marks.
+        assert!(
+            !html.contains("Leave everything unmarked if the answer changes nothing."),
+            "{html}"
+        );
+        assert!(!html.contains("words change (optional)"), "{html}");
+        assert!(!html.contains("How this response relates"), "{html}");
+        assert!(!html.contains("Why the record is corrected"), "{html}");
+        let mut answered = relayed;
+        answered.reviews = vec![response(1, ClientReviewOutcomeWire::Accepted)];
+        answered.currency = ResultRelayCurrencyWire::Replaced {
+            current_official_version: 2,
+        };
+        let html = render(
+            FormHarness,
+            FormHarnessProps {
+                relayed: answered,
+                candidates: vec![ClientReviewEvidenceCandidateWire {
+                    material_id: Uuid::from_u128(30),
+                    version: 2,
+                    title: "Client mail".into(),
+                }],
+            },
+        );
+        for present in [
+            "How this response relates to response 1<select",
+            "Correct the record of response 1</option>",
+            "The client responded again</option>",
+            "Why the record is corrected",
+            "Official version 1 is a past version; current is v2.",
+            marks,
+            legend,
+        ] {
+            assert!(html.contains(present), "{present}: {html}");
+        }
+        // The optional evidence starts at no evidence, not at an explicit
+        // choice, and offers the material every member can see.
+        let evidence = html
+            .split_once("Evidence material (optional)<select")
+            .and_then(|(_, rest)| rest.split_once("</select>"))
+            .map(|(select, _)| select)
+            .unwrap_or_else(|| panic!("the evidence choice: {html}"));
+        assert!(
+            evidence.contains("<option value=\"\">No evidence material</option>"),
+            "{evidence}"
+        );
+        assert!(evidence.contains("“Client mail” v2</option>"), "{evidence}");
+        assert!(!evidence.contains("Choose explicitly"), "{evidence}");
+        let relates = html
+            .split_once("How this response relates to response 1<select")
+            .and_then(|(_, rest)| rest.split_once("</select>"))
+            .map(|(select, _)| select)
+            .unwrap_or_else(|| panic!("the replacement choice: {html}"));
+        assert!(
+            relates.contains("<option value=\"\">Choose explicitly</option>"),
+            "{relates}"
+        );
+        // A candidate's material id is the only identifier the form carries.
+        for absent in ["<article", "role=\"status\"", "role=\"alert\""] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    // ── The response command's ownership, as in `ResultRelayItem` ─────────
+
+    #[derive(Clone, Copy)]
+    struct ReviewProbe {
+        reload: Signal<u64>,
+        /// A live re-read of the harness relay.
+        live: Signal<Option<ResultRelayWire>>,
+        review: Signal<Option<Controller<RecordClientReviewWire>>>,
+        form: Signal<Option<dioxus::dioxus_core::ElementId>>,
+        sent: Signal<Option<RecordClientReviewWire>>,
+    }
+
+    fn decision_targets() -> ClientContextCandidatesWire {
+        ClientContextCandidatesWire {
+            claims: Vec::new(),
+            invariants: Vec::new(),
+            decision: Some(ClientDecisionCandidateWire {
+                wording_version: 1,
+                text: "Ship the pilot".into(),
+            }),
+        }
+    }
+
+    /// One result relay whose response controller outlives its form and
+    /// its live re-reads, as in `ResultRelayItem`.
+    #[component]
+    fn RelayHarness(relayed: ResultRelayWire) -> Element {
+        let mut probe = use_context::<ReviewProbe>();
+        let reload_generation = (probe.reload)();
+        let review = use_controller::<RecordClientReviewWire>(reload_generation);
+        use_effect(move || probe.review.set(Some(review)));
+        let relayed = (probe.live)().unwrap_or(relayed);
+        rsx! {
+            ol { ResultRelayRecord { topic_id: topic(), relayed, targets: decision_targets(), candidates: Vec::new(), review, hide_forms: false,
+                onreview: move |request| probe.sent.set(Some(request)), onrecover: move |_| {}
+            } }
+        }
+    }
+
+    fn settle_dom(dom: &mut VirtualDom) {
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    }
+
+    fn relay_dom(relayed: ResultRelayWire) -> (VirtualDom, ReviewProbe) {
+        let mut dom = VirtualDom::new_with_props(RelayHarness, RelayHarnessProps { relayed });
+        let probe = dom.in_scope(ScopeId::ROOT, || ReviewProbe {
+            reload: Signal::new(0),
+            live: Signal::new(None),
+            review: Signal::new(None),
+            form: Signal::new(None),
+            sent: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        let mutations = dom.rebuild_to_vec();
+        let form = mutations
+            .edits
+            .into_iter()
+            .find_map(|edit| match edit {
+                dioxus::dioxus_core::Mutation::NewEventListener { name, id }
+                    if name == "submit" =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            })
+            .expect("the mounted review form");
+        dom.in_runtime(|| {
+            let mut slot = probe.form;
+            slot.set(Some(form));
+        });
+        settle_dom(&mut dom);
+        (dom, probe)
+    }
+
+    fn relayed(reviews: Vec<ClientReviewWire>) -> ResultRelayWire {
+        ResultRelayWire {
+            result_relay: 1,
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 6,
+            agreement: None,
+            currency: ResultRelayCurrencyWire::Current,
+            wording: "Ship the pilot".into(),
+            conditions: None,
+            uncertainty: None,
+            channel: ClientChannelWire::Email,
+            relayed_on_micros: RELAYED,
+            relayer: "consultant".into(),
+            topic_version: 7,
+            recorded_at_micros: RELAYED,
+            reviews,
+        }
+    }
+
+    /// The client's later response to response 1, marking the decision and
+    /// citing evidence: every part a retry must keep.
+    fn change_request(quote: &str) -> RecordClientReviewWire {
+        RecordClientReviewWire {
+            command_id: Uuid::nil(),
+            topic_id: topic(),
+            result_relay: 1,
+            outcome: ClientReviewOutcomeWire::ChangeRequested,
+            conditions: None,
+            quote: quote.into(),
+            speaker: "Ms. Han".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: RELAYED,
+            evidence: Some(MaterialCitationWire {
+                material_id: Uuid::from_u128(30),
+                version: 2,
+            }),
+            replaces: Some(ClientReviewReplacesRequestWire::LaterResponse { review: 1 }),
+            changes: vec![ClientContextMarkWire::Decision { wording_version: 1 }],
+        }
+    }
+
+    fn offline() -> ServerFnError {
+        ServerFnError::Request(dioxus::fullstack::RequestError::Request("offline".into()))
+    }
+
+    /// Dispatches the actual form's registered DOM listener, rather than
+    /// bypassing the form by calling Retry::submit or its pin helper.
+    fn review_form_event(dom: &VirtualDom, probe: ReviewProbe, name: &str) {
+        use dioxus::html::{PlatformEventData, SerializedFormData, SerializedHtmlEventConverter};
+        use std::rc::Rc;
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let id = dom
+            .in_runtime(|| *probe.form.peek())
+            .expect("the review form");
+        let data =
+            PlatformEventData::new(Box::new(SerializedFormData::new(String::new(), Vec::new())));
+        dom.runtime()
+            .handle_event(name, Event::new(Rc::new(data), true).into_any(), id);
+    }
+
+    #[test]
+    fn the_form_pins_its_first_edit_including_no_response_through_live_reads_and_reload() {
+        for original in [0, 1] {
+            let reviews = if original == 0 {
+                Vec::new()
+            } else {
+                vec![response(original, ClientReviewOutcomeWire::Accepted)]
+            };
+            let (mut dom, probe) = relay_dom(relayed(reviews.clone()));
+            let review = dom.in_runtime(|| *probe.review.peek()).expect("mounted");
+            dom.in_runtime(|| {
+                let mut draft = review.fields;
+                draft.set(fields(&[
+                    (OUTCOME, "accepted"),
+                    (QUOTE, "We accept the original scope."),
+                    (SPEAKER, "Ms. Han"),
+                    (CHANNEL, "meeting"),
+                    (SAID_ON, "1970-01-13"),
+                ]));
+                if original != 0 {
+                    draft
+                        .write()
+                        .insert(relates_name(original), "later_response".into());
+                }
+            });
+            review_form_event(&dom, probe, "input");
+            settle_dom(&mut dom);
+            dom.in_runtime(|| {
+                assert_eq!(
+                    review.retry.read().draft,
+                    Some(original),
+                    "the first edit pins even none"
+                );
+                assert_eq!(review.retry.read().request, None, "not submitted yet");
+                let mut live_reviews = reviews;
+                live_reviews.push(response(original + 1, ClientReviewOutcomeWire::NotAccepted));
+                let mut live = probe.live;
+                live.set(Some(relayed(live_reviews)));
+                let mut reload = probe.reload;
+                reload += 1;
+            });
+            settle_dom(&mut dom);
+            let html = dioxus_ssr::render(&dom);
+            assert!(
+                html.contains(&format!("<li id=\"client-review-{}\"", original + 1)),
+                "{html}"
+            );
+            assert!(
+                !html.contains(&format!("{}<select", relates_name(original + 1))),
+                "{html}"
+            );
+            if original != 0 {
+                assert!(
+                    html.contains(&format!("{}<select", relates_name(original))),
+                    "{html}"
+                );
+            }
+            // A later change event and submission use the edited draft, not
+            // the response that just arrived on the live read.
+            review_form_event(&dom, probe, "change");
+            review_form_event(&dom, probe, "submit");
+            let sent = dom
+                .in_runtime(|| probe.sent.read().clone())
+                .expect("submitted by the form");
+            let expected = (original != 0)
+                .then_some(ClientReviewReplacesRequestWire::LaterResponse { review: original });
+            assert_eq!(sent.replaces, expected);
+            dom.in_runtime(|| {
+                assert_eq!(review.retry.read().draft, Some(original));
+                assert_eq!(
+                    review.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                    None
+                );
+            });
+            settle_dom(&mut dom);
+            assert!(dioxus_ssr::render(&dom).contains(REVIEW_CONFLICT_TEXT));
+            dom.in_runtime(|| {
+                assert_eq!(
+                    review.retry.read().draft,
+                    Some(original),
+                    "Conflict alone keeps it"
+                );
+                let mut reload = probe.reload;
+                reload += 1;
+            });
+            settle_dom(&mut dom);
+            assert!(dioxus_ssr::render(&dom)
+                .contains(&format!("{}<select", relates_name(original + 1))));
+            dom.in_runtime(|| {
+                assert_eq!(
+                    review.retry.read().draft,
+                    None,
+                    "only Conflict plus Reload clears it"
+                );
+                let mut draft = review.fields;
+                draft
+                    .write()
+                    .insert(relates_name(original + 1), "later_response".into());
+            });
+            review_form_event(&dom, probe, "change");
+            review_form_event(&dom, probe, "submit");
+            let fresh = dom
+                .in_runtime(|| probe.sent.read().clone())
+                .expect("fresh form request");
+            assert_ne!(fresh.command_id, sent.command_id);
+            assert_eq!(
+                fresh.replaces,
+                Some(ClientReviewReplacesRequestWire::LaterResponse {
+                    review: original + 1
+                })
+            );
+            let bytes = serde_json::to_string(&fresh).expect("request bytes");
+            dom.in_runtime(|| {
+                assert_eq!(review.settle(Err(offline())), None);
+                let mut live = probe.live;
+                live.set(Some(relayed(vec![response(
+                    original + 2,
+                    ClientReviewOutcomeWire::Accepted,
+                )])));
+                let mut reload = probe.reload;
+                reload += 1;
+            });
+            settle_dom(&mut dom);
+            dom.in_runtime(|| {
+                let retried = review.recover().expect("unknown form request retained");
+                assert_eq!(serde_json::to_string(&retried).expect("retry bytes"), bytes);
+            });
+        }
+    }
+
+    #[test]
+    fn an_unknown_response_survives_a_live_update_and_a_reload_and_resends_the_exact_request() {
+        let (mut dom, probe) = relay_dom(relayed(vec![response(
+            1,
+            ClientReviewOutcomeWire::Accepted,
+        )]));
+        let review = dom.in_runtime(|| *probe.review.peek()).expect("mounted");
+        let sent = dom.in_runtime(|| {
+            let mut retry = review.retry;
+            let sent = retry
+                .write()
+                .submit(1, |_| change_request("Change the scope."));
+            review.sending();
+            assert_eq!(review.settle(Err(offline())), None);
+            // The lost request was committed: a live re-read shows its
+            // response, now the relay's current one, then the viewer
+            // reloads.
+            let mut later = response(2, ClientReviewOutcomeWire::ChangeRequested);
+            later.replaces = Some(ClientReviewReplacesWire {
+                review: 1,
+                kind: ClientReviewReplacementKindWire::LaterResponse,
+                reason: None,
+            });
+            let mut earlier = response(1, ClientReviewOutcomeWire::Accepted);
+            earlier.replaced_by = Some(ClientReviewReplacedByWire {
+                review: 2,
+                kind: ClientReviewReplacementKindWire::LaterResponse,
+            });
+            let mut live = probe.live;
+            live.set(Some(relayed(vec![earlier, later])));
+            let mut reload = probe.reload;
+            reload += 1;
+            sent
+        });
+        let sent = sent.expect("sent");
+        assert_eq!(
+            (sent.replaces.clone(), sent.changes.clone()),
+            (
+                Some(ClientReviewReplacesRequestWire::LaterResponse { review: 1 }),
+                vec![ClientContextMarkWire::Decision { wording_version: 1 }]
+            )
+        );
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert_in_order(
+            &html,
+            &[
+                "<li id=\"client-result-relay-1\" data-record-kind=\"result_relayed\"",
+                "<ol id=\"client-result-relay-1-reviews\"",
+                "<li id=\"client-review-1\"",
+                "<li id=\"client-review-2\"",
+                "</ol>",
+                &format!("<p id=\"client-result-relay-1-review-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
+                &format!(
+                    "<p id=\"client-result-relay-1-review-recovery-reason\">{}</p>",
+                    REVIEW_RECOVERY.reason
+                ),
+                "<button id=\"client-result-relay-1-review-recovery\" type=\"button\"",
+                "aria-describedby=\"client-result-relay-1-review-recovery-reason\"",
+                "Record client response again to confirm</button>",
+                "</li></ol>",
+            ],
+        );
+        // No response form meanwhile: not its fields, its marks or its
+        // replacement choice of the live current response.
+        for absent in [
+            "<summary>Record the client",
+            "<form",
+            "client-result-relay-1-review-help",
+            "client-result-relay-1-review-changes",
+            "How this response relates",
+        ] {
+            assert!(
+                !html.contains(absent),
+                "the form is hidden meanwhile: {absent}: {html}"
+            );
+        }
+        dom.in_runtime(|| {
+            assert_eq!(
+                review.retry.read().request.as_ref(),
+                Some(&sent),
+                "a live update and a reload keep the exact request"
+            );
+            assert_eq!(
+                review.recover(),
+                Some(sent.clone()),
+                "the exact retained request"
+            );
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("Confirming client response…</button>"),
+            "{html}"
+        );
+        assert!(!html.contains("<form"), "{html}");
+        dom.in_runtime(|| {
+            let confirmed = review
+                .settle(Ok(ClientReviewResultWire {
+                    review: 2,
+                    result_relay: 1,
+                    official_version: 1,
+                    context_topic_version: Some(9),
+                    cursor: "c".into(),
+                }))
+                .expect("confirmed");
+            review.report(true, review_result_text(&confirmed, 1));
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("-recovery"), "{html}");
+        assert!(
+            !html.contains("client-result-relay-1-review-error"),
+            "{html}"
+        );
+        assert!(html.contains("<p id=\"client-result-relay-1-review-result\" role=\"status\" tabindex=\"-1\">Client response recorded for relay 1 as response 2. It changed the existing context at Topic v9.</p></li>"), "{html}");
+        // The form is offered again, against the live current response.
+        assert!(
+            html.contains("<summary>Record the client&#39;s response to relay 1</summary>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("How this response relates to response 2<select"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn only_a_reload_after_a_conflict_starts_a_new_response_command() {
+        let (mut dom, probe) = relay_dom(relayed(vec![response(
+            1,
+            ClientReviewOutcomeWire::Accepted,
+        )]));
+        let review = dom.in_runtime(|| *probe.review.peek()).expect("mounted");
+        let first = dom.in_runtime(|| {
+            let mut retry = review.retry;
+            let first = retry
+                .write()
+                .submit(1, |_| change_request("Change the scope."))
+                .expect("sent");
+            assert_eq!(review.settle(Err(offline())), None);
+            // While the outcome is unknown no other request can be sent.
+            assert_eq!(retry.write().submit(1, |_| change_request("Other.")), None);
+            let mut reload = probe.reload;
+            reload += 1;
+            first
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            assert_eq!(review.retry.read().request, Some(first.clone()));
+            assert_eq!(review.recover(), Some(first.clone()));
+            assert_eq!(
+                review.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+        });
+        settle_dom(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(&format!("<p id=\"client-result-relay-1-review-error\" role=\"alert\">{REVIEW_CONFLICT_TEXT}</p>")),
+            "{html}"
+        );
+        assert!(!html.contains("-recovery"), "{html}");
+        dom.in_runtime(|| {
+            let mut retry = review.retry;
+            // Without a reload the same input keeps its command id.
+            let again = retry
+                .write()
+                .submit(1, |_| change_request("Change the scope."))
+                .expect("sent");
+            assert_eq!(again.command_id, first.command_id);
+            assert_eq!(
+                review.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                None
+            );
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        settle_dom(&mut dom);
+        dom.in_runtime(|| {
+            let mut retry = review.retry;
+            assert_eq!(
+                retry.read().request,
+                None,
+                "the reload forgot the conflicted command"
+            );
+            let fresh = retry
+                .write()
+                .submit(1, |_| change_request("Change the scope."))
+                .expect("sent");
+            assert_ne!(fresh.command_id, first.command_id);
+        });
+    }
+
+    fn assert_in_order(html: &str, texts: &[&str]) {
+        let mut from = 0;
+        for text in texts {
+            let at = html[from..]
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} missing after {from}: {html}"));
+            from += at + text.len();
+        }
     }
 }

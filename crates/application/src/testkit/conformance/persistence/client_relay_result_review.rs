@@ -872,6 +872,7 @@ pub(super) async fn client_relay_result_review(
             relayer: OWNER_HANDLE.into(),
             topic_version: 4,
             recorded_at_micros: relay_events[1].header.recorded_at,
+            reviews: vec![],
         },
         ResultRelayWire {
             result_relay: 1,
@@ -891,6 +892,7 @@ pub(super) async fn client_relay_result_review(
             relayer: MEMBER_HANDLE.into(),
             topic_version: 4,
             recorded_at_micros: relay_events[0].header.recorded_at,
+            reviews: vec![],
         },
     ];
     let expected_latest = OfficialClientRelayWire {

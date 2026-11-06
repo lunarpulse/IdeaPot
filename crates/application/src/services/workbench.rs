@@ -3186,6 +3186,7 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             K::PremiseChanged => "PremiseChanged",
             K::ParticipationScopeAccepted => "ParticipationScopeAccepted",
             K::ClientStatementRecorded => "ClientStatementRecorded",
+            K::ClientReviewRecorded => "ClientReviewRecorded",
         }
         .into(),
         target: match cause.target {
@@ -3198,6 +3199,8 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             // A client-statement carrier has no material either: it never
             // reaches a context-change, invalidation or private-revision DTO.
             T::ClientStatement { id } => ChangeTargetWire::ClientStatement { id },
+            // So does a client-review carrier.
+            T::ClientReview { id } => ChangeTargetWire::ClientReview { id },
         },
         event_id: cause.event_id,
     }

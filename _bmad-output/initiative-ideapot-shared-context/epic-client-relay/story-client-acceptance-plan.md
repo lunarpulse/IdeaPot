@@ -3,13 +3,13 @@ title: '고객 검토 응답과 고객 수용 기록'
 type: 'feature'
 ticket: '8'
 created: '2026-11-04'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '5bfd552b1cbf1215f62a6dfd984404b47a5d1942'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -451,10 +451,35 @@ deferred: []
 - Given PG·Turso compose, when 등록된 e2e 전체를 돌리면, then 엔트리 7 반영 뒤 수에 spec +1(`existing` +1)·stack당 test +3을 더한 수가 모두 통과한다(Verification의 수 규칙).
 
 ## Implementation Notes
+- domain: `ClientReviewRecorded`·`ClientReviewOutcome`·`ClientReviewReplaces`(+canonical), `ClientRelayEvent::ClientReviewRecorded` arm, `ClientRelayState.reviews`·`ReviewRecord`·조회 메서드(`review`·`reviews_of`·`current_review_of`·`replacement_of`·`version_review`·`client_review_for`), `evolve` arm, `ReviewEvidenceFacts`·`RecordClientReview`·`decide_record_review`(11단계)·`review_context_cause`, 오류 6종 + Display, `ChangeCauseKind::ClientReviewRecorded`·`ChangeTarget::ClientReview`·`valid_context_change` arm을 구현했다. 알림 표 테스트(`access.rs`)에 새 이벤트 행 2개를 더했다.
+- golden 새 4개(`client_relay_review_recorded_accepted`·`..._conditional_correction`·`..._change_request`·`topic_context_advanced_client_review`)는 cargo를 돌리지 않는 조건이라 커널 canonical 인코더를 Python으로 그대로 옮겨 생성했다. 같은 인코더로 기존 golden 3개(`client_relay_result_review_relayed`·`client_relay_statement_recorded_context`·`topic_context_advanced_client_statement`)를 바이트 단위로 재현해 일치를 확인한 뒤 새 값을 썼다. 기존 hex는 건드리지 않았다.
+- application: `record_client_review`(사람 판정 → 순수 검증 → guard·snapshot·구성원 → `fold_client_relay`·`ContextRecords`·`Fold` 1회 → replay → clock 1회 → id 순서 review_id·원문·진술자·조건·이유·event → decide → `[E3]` 공용 `caused_reaction` → commit), digest `client-review-v1`, 저장 receipt, `relay_error` arm, `ContextRecords.advances`에 `ClientReviewRecorded` 원인 포함, S-11 읽기(`reviews`·`latest_client_review`·`review_evidence_candidates`, 결과 중계가 있을 때만 `Fold` 1회), S-02 `client_relay_lines`(같은 fold에서 `latest_client_review`), `context_reason::client_review_source`·`valid_cause`·`resolve`, `workbench::cause_wire` arm 2개, `ai_impact` arm, `impact.rs` `collect`·`resolve` arm과 `client_review_row`, re-export를 구현했다.
+- 근거 후보·판정 집합은 `Fold.materials` 중 이 사안·`TopicMembers`·`!excluded()`이고, 근거 `available`은 `!unavailable()`(철회·접근 상실)로 정했다(보수적 선택: 미확인 추출은 인용 시점에만 거부).
+- adapters·server·tests: `event_wire.rs` 표 arm·새 golden 3개 + 원인 전진 golden 테스트, `legacy_identity` 새 테스트, 공용 conformance `client_relay_review`(memory·PG·Turso 공통), `crates/application/tests/client_relay_review.rs`, `notifications.rs` 새 테스트, `crates/server/tests/client_relay_review_access.rs`, wire envelope 테스트 3개를 더했다.
+- web: 서버 함수 `record_client_review`·`impl Command`, `client_review_status`(엔트리 7 `client_review_line` 확장, S-11 `#client-result-review-status`·S-02 `#official-client-review`에 `data-past-client-review`), S-11 결과 중계 li의 현재 응답 줄·응답 목록(`ReviewRecord`), `impact.rs` `kind_attr`·역할 arm, live 종류 `Material`, `client-review-` hash 스크롤을 구현했다.
+- web: `ResultRelayItem`이 중계 번호 key로 안정된 응답 controller를 소유하고 `ResultRelayRecord`가 목록·폼·Recovery를 그린다. unknown → live 반영 → Reload 뒤에도 `replaces`·`changes`를 포함한 요청을 그대로 보존하는 hook 테스트와 확정 Conflict 뒤 Reload에서만 identity를 바꾸는 테스트를 더했다. `ReviewSelect`로 대체 선택 이름 `How this response relates to response {p}`를 그대로 구현하고, `ChangesField`의 기본 문구는 유지하면서 응답 폼에만 승인된 legend·도움말을 주입했다.
+- e2e: 새 spec 3개 시나리오는 근거 인용·정확한 요청/읽기 키·멤버 간 동일 읽기·UUID 비누출·재논의·재공식화의 과거 버전 표시·과거 중계 대체·거부 행렬·Only-me/다른 사안/없는 근거의 같은 거부·제거 뒤 replay 거부·응답 유실 복구를 포함한다. `support.ts` helper·config 등록과 README S-11·S-02·S-09를 갱신했다. `playwright --list`는 47 files·122 tests(기존 project 46 spec)를 확인했다.
+- 검증 로그는 `/tmp/ideapot-entry8-acceptance-20261106/`에 보존했다. 최종 workspace check·fmt·workspace clippy(`-D warnings`)·wasm web clippy가 통과했다. domain/wire/application 전체 1,539개, web 331개, server access 6개, SSE 31개, event_wire 21개, legacy_identity 18개가 통과했다. memory 공용 conformance는 application 테스트에 포함되며 PG conformance 1개·Turso 7개가 모두 통과했다. 재논의 경합 추가 단독 테스트도 통과했다.
+- compose 이미지 빌드 후 PG 새 spec 3개와 `client-relay*` 20개를 실행했고, `officialization`·`reconsideration`·`impact-review`·`attention-list`·`live-updates`·`consensus`·자료 `attachments`·`execution-freeze`·`topic-workbench`·`ai-stale`·`private-revision`·`invariant-impact`를 각각 별도 invocation으로 모두 통과했다. 실행 전용 project `ideapot-entry68-acceptance-20261106`는 마지막 `down -v`로 제거했다. 전체 PG/Turso suite는 orchestrator 범위로 실행하지 않았다.
+- CI에 고정된 cargo-deny 0.19.9가 없어 동일 버전을 설치한 뒤 초기 구현의 `cargo deny check licenses`를 통과했다. NOTICE·루트 Cargo.toml·kernel은 baseline과 같고, 기존 golden 수정은 없으며 새 golden만 네 개다. 리뷰에서 `crates/web/Cargo.toml`과 Cargo.lock에는 기존 `dioxus-html`을 web 테스트의 직접 dev-dependency로 잇는 edge만 추가했다(새 crate·버전 없음). 저장소 루트 `target/`는 생성하지 않았다.
+- 리뷰 보완: 응답 폼의 첫 `input`/`change`에서 안정된 controller의 `Retry.draft`에 현재 응답 번호를 고정한다(응답 없음은 0). 표시하는 대체 선택·검증·요청의 `replaces`가 같은 기준을 쓰며 live/Reload로 바뀌지 않는다. 성공 또는 확정 Conflict 뒤 Reload만 기준을 비운다. 실제 DOM 폼 이벤트를 dispatch하는 회귀 테스트와 브라우저의 무응답/응답 1 초안 → 경쟁 응답 → live/Reload → stale Conflict 및 대체 응답 유실의 byte-identical 복구를 더했다.
+- SSR 비추론 검사는 닫힌 응답 폼 전체를 유지하고 결과 선택의 정확한 정적 `<option>` 네 개만 제외한다. 폼 안에 수용·고객 확인 문장을 주입해도 검사 대상에서 사라지지 않는 음성 회귀 테스트를 더했다. 실제 폼 이벤트 테스트를 위해 이미 사용 중인 `dioxus-html`의 `serialize` 기능을 dev-dependency로만 활성화했다.
+- 리뷰 보완 검증(`/tmp/ideapot-entry8-review-patches-20261106/`): fmt·web clippy(`--all-targets --features server -- -D warnings`)·wasm web clippy가 통과했고 web 전체 333개(기존 331개 + 폼 baseline 1개 + SSR 음성 회귀 1개)가 통과했다. compose는 한 번 재빌드하고 PG `client-relay-acceptance --repeat-each=2` 6개, `client-relay` 2개, `client-relay-result-review` 3개를 별도 실행하여 모두 통과했다. 전용 project `ideapot-entry68-review-patches-20261106`는 `down -v`로 제거했다.
 
 ## Plan Change Log
+- bad_spec: I/O 표의 "표시 없는 응답과 재논의 열림 모두 commit"은 선언된 사안 stream 버전 계약과 충돌한다. 재논의 열림은 `TopicContextAdvanced`를 동반하므로 응답의 낡은 snapshot은 `Conflict`여야 한다. 공식화·no-change 확인과의 동시 성공뿐 아니라 재논의 열림과의 충돌도 `unrelated_writes_commit_alongside_and_shared_inputs_conflict`에서 고정했다.
+- bad_spec: 계획은 `ClientReviewRecorded`의 Option 필드를 "canonical·serde 모두 언제나 쓴다(null)"고 했지만, 저장소 규약(커널 canonical 인코더의 `is_absent`)은 `None` 필드를 canonical에서 생략한다. parent 결정으로 커널은 바꾸지 않고 생략 규약을 따른다. 새 golden 4개는 생략 출력이 맞다. serde는 `null`을 쓰므로 `event_wire` 표의 "payload 키 = canonical 키" 단정은 값이 `null`인 키를 "canonical에 없음"으로 단정한다(기존 이벤트에는 `null` 키가 없어 기존 단정은 그대로).
+- 고객 검토 줄의 과거 버전 문장은 e2e 정의(`reviewNotRelayedSince(...) + " " + pastReview(...)`)를 따라 엔트리 7 줄(경계 문장 포함) 뒤에 붙였다. 경계 문장은 한 번만 나온다.
+- 기존 web live 종류 집합 단정에 계획된 `Material`만 추가했다. 결과 중계 SSR의 "수용 추론 없음" 검사는 새 폼의 정확한 정적 결과 option 네 개만 제외하고 도움말·바인딩·폼 본문을 모두 검사한다. 폼 세 개의 존재와 폼 내부에 주입한 잘못된 수용 문장의 검출도 고정했다. 결과 중계 명령 자체가 unknown인 동안 새 응답 폼을 숨겨 엔트리 7의 복구 전용 상태를 보존했다.
+- 공식 읽기의 `agreement`는 기존 `skip_serializing_if` 계약에 따라 현재 합의이면 키가 생략된다. e2e 1.9의 `agreement === null` 요구 대신 키 부재를 단정하여 기존 wire 바이트를 유지했다.
+- 리뷰 보완: live 응답을 기준으로 대체 선택을 다시 계산하던 구현을 첫 편집의 `Retry.draft` 기준으로 고쳤다. 응답 번호의 없음까지 고정하여 stale 초안이 다른 응답을 조용히 대체하지 않고 서버의 `Conflict`로 끝나게 한다. 시나리오는 기존 세 개 안에서 확장했고 240초 timeout과 byte-identical 재시도 단정을 유지했다.
+- 실제 DOM 폼 이벤트 회귀 테스트를 위해 기존 전이 의존성 `dioxus-html`의 serialized event converter를 dev-dependency로 사용한다. production feature·의존성 버전은 바꾸지 않고, Cargo.lock 변경은 web package의 의존성 목록 한 줄뿐이다.
 
 ## Review Triage Log
+- bad_spec (parent 결정): Option 필드의 canonical `null` 요구는 커널 canonical 규약(`None` 생략)과 충돌한다. 커널 무변경, 생략 출력 유지, golden 4개 그대로. 계획 문구의 오류로 분류한다.
+- bad_spec: 재논의 열림과 표시 없는 응답의 동시 성공 요구는 사안 stream의 expected version과 모순된다. 사안 선언을 유지하고 재논의 열림 경합은 `Conflict`로 고정했다. 공식 stream만 바꾸는 공식화·no-change 확인과의 동시 성공은 유지한다.
+- [patch][medium][검증 완료] 대체 응답 baseline 유실: 첫 편집 시 응답 번호/없음을 controller에 고정하고 실제 DOM 폼 경로·PG 브라우저 경합 회귀로 보완했다. live/Reload 유지, Conflict 뒤 Reload reset, unknown 원문 재전송이 web 테스트와 반복 브라우저 실행에서 통과했다.
+- [patch][low][검증 완료] SSR 비추론 helper의 과도한 제외: 전체 details 제거를 폐기하고 정적 결과 option 네 개만 제거한다. 닫힌 폼 안의 잘못된 수용/고객 확인 문장이 여전히 검출되는 음성 회귀를 포함해 web 전체 테스트가 통과했다.
 
 ## Design Notes
 
@@ -849,3 +874,11 @@ deferred: []
 20. 화면 문구 — 기본값: Design Notes의 영어 문구 전부(도움말·표지·줄·대체·근거·S-09·Recovery·결과·오류). 대안: 사용자가 고친 문구(실제 고객 자료 반영 전 재확인 — envelope Decision).
 21. golden — 기본값: 새 4개(수용, 조건부+근거+정정, 변경 요청+이후 응답+표시, 새 원인 전진). 대안: 3개(전진을 기존 e2e·round-trip로만 고정).
 22. e2e 범위 — 기본값: 3개 시나리오(수용 바인딩·비추론·과거 버전 / 미수용·변경 요청·정정·거부 / 응답 유실), 3개 계정 + 바깥 사안 1개. 엔트리 7 반영 뒤 수 +1 spec·`existing` +1·stack당 +3 test(예상 47·46·122). 재논의는 `[E3]` 결정 표시 고객 답(시나리오 1)과 표시한 변경 요청 응답(시나리오 2)으로 연다. 대안: 2개 시나리오(+2 test).
+
+## Auto Run Result
+
+- 결과: built. 2026-11-07.
+- 게이트(전부 통과, 첫 실행): fmt, clippy(+s3/extract), workspace_test 2143 passed, local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 122 passed, e2e_turso 122 passed.
+- 리뷰: gpt-6.1-sol 리뷰어 1회, medium 1건(대체 대상 응답 번호를 첫 입력부터 고정하지 않음)과 low 1건(SSR 비추론 단정이 닫힌 폼 전체를 제외)을 패치하고 회귀를 추가했다.
+- 새 golden 4개(기존 golden 변경 없음, 커널 변경 없음), 새 이벤트 1종(`ClientReviewRecorded`, 중첩 arm), 새 원인 쌍 `ClientReviewRecorded`/`ClientReview`, 마이그레이션 없음. 웹 dev-dependency에 기존 전이 crate `dioxus-html`(serialize)을 추가했다(실제 폼 이벤트 테스트용, 운영 의존성 변화 없음).
+- 계획 정정(승인): canonical은 None을 생략하고 serde는 null을 쓴다(커널 불변). 재논의 열림과 표시 없는 응답의 경합은 충돌한다.

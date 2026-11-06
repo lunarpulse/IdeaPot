@@ -1909,9 +1909,11 @@ mod tests {
 
     #[test]
     fn client_relay_notifications_reach_current_members_of_that_topic_only() {
+        use crate::claim::MaterialCitation;
         use crate::client_relay::{
-            client_relay_stream_id, ClientChannel, ClientNoResponseRecorded, ClientQuestionPosed,
-            ClientQuestionRelayed, ClientRelayEvent as R, ClientStatementCorrected,
+            client_relay_stream_id, ClientChannel, ClientContextTarget, ClientNoResponseRecorded,
+            ClientQuestionPosed, ClientQuestionRelayed, ClientRelayEvent as R, ClientReviewOutcome,
+            ClientReviewRecorded, ClientReviewReplaces, ClientStatementCorrected,
             ClientStatementKind, ClientStatementRecorded, RelayedOfficialStanding,
             ResultReviewRelayed,
         };
@@ -1983,7 +1985,7 @@ mod tests {
                 topic_id,
                 topic_version: 7,
                 checked_on_micros: 0,
-                reason: text,
+                reason: text.clone(),
                 recorder: related,
             }),
             R::ResultReviewRelayed(ResultReviewRelayed {
@@ -2001,6 +2003,49 @@ mod tests {
                 channel: ClientChannel::Meeting,
                 relayed_on_micros: 0,
                 relayer: member,
+            }),
+            R::ClientReviewRecorded(ClientReviewRecorded {
+                review: 1,
+                review_id: Uuid::from_u128(10),
+                topic_id,
+                topic_version: 7,
+                result_relay: 1,
+                official_version: 1,
+                outcome: ClientReviewOutcome::Accepted,
+                quote: text.clone(),
+                speaker: text.clone(),
+                channel: ClientChannel::Email,
+                source_time_micros: 0,
+                evidence: Some(MaterialCitation {
+                    material_id: Uuid::from_u128(11),
+                    version: 1,
+                }),
+                replaces: None,
+                changes: None,
+                recorder: member,
+            }),
+            R::ClientReviewRecorded(ClientReviewRecorded {
+                review: 2,
+                review_id: Uuid::from_u128(12),
+                topic_id,
+                topic_version: 7,
+                result_relay: 1,
+                official_version: 1,
+                outcome: ClientReviewOutcome::ChangeRequested,
+                quote: text.clone(),
+                speaker: text.clone(),
+                channel: ClientChannel::Call,
+                source_time_micros: 0,
+                evidence: None,
+                replaces: Some(ClientReviewReplaces::Correction {
+                    review: 1,
+                    reason: text,
+                }),
+                changes: Some(vec![ClientContextTarget::Decision {
+                    id: Uuid::from_u128(13),
+                    version: 1,
+                }]),
+                recorder: member,
             }),
         ];
         assert_ne!(client_relay_stream_id(topic_id), topic_id);

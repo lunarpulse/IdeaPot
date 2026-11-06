@@ -1176,6 +1176,7 @@ async fn a_member_who_is_not_related_records_the_current_official_result_on_the_
                 relayer: handle_of(C).into(),
                 topic_version: version,
                 recorded_at_micros: (NOW_MS + 5_000) * 1_000,
+                reviews: Vec::new(),
             }]
         );
         assert_eq!(

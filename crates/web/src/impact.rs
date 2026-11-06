@@ -118,6 +118,7 @@ fn kind_attr(kind: ImpactCauseKindWire) -> &'static str {
         ImpactCauseKindWire::PremiseChanged => "premise_changed",
         ImpactCauseKindWire::ParticipationScopeAccepted => "participation_scope_accepted",
         ImpactCauseKindWire::ClientStatementRecorded => "client_statement_recorded",
+        ImpactCauseKindWire::ClientReviewRecorded => "client_review_recorded",
         ImpactCauseKindWire::Unverified => "unverified",
     }
 }
@@ -221,6 +222,10 @@ fn claim_text(claim: &ImpactClaimWire) -> String {
             "“{}” — {}. Interprets the changed client statement.",
             claim.claim, claim.state
         ),
+        ImpactClaimRoleWire::ChangedByClientReview => format!(
+            "“{}” — {}. Marked as changed by the client's review response.",
+            claim.claim, claim.state
+        ),
     };
     match claim.review {
         ImpactClaimReviewWire::ReviewNeeded => format!("{role} Review needed."),
@@ -238,6 +243,7 @@ fn role_attr(role: ImpactClaimRoleWire) -> &'static str {
         ImpactClaimRoleWire::PremiseChain => "premise_chain",
         ImpactClaimRoleWire::ChangedByClientStatement => "changed_by_client_statement",
         ImpactClaimRoleWire::InterpretsClientStatement => "interprets_client_statement",
+        ImpactClaimRoleWire::ChangedByClientReview => "changed_by_client_review",
     }
 }
 
@@ -600,6 +606,20 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                     a { class: "block underline", href: "{crate::client_relay::client_statement_href(topic_id, statement.statement)}", "Open the client statement (S-11)" }
                 }
             }
+            if let Some(review) = &change.client_review {
+                div { id: "{id}-client-review",
+                    p { "Client review response (the client's words, verbatim)" }
+                    p { id: "{id}-client-review-outcome", "{crate::client_relay::outcome_label(review.outcome, review.official_version)}" }
+                    blockquote { id: "{id}-client-review-quote", class: "whitespace-pre-wrap", "{review.quote}" }
+                    p { id: "{id}-client-review-source", "Said by {review.speaker} · {crate::client_relay::channel_text(&review.channel)} · said on {utc_date(review.source_time_micros)}" }
+                    p { id: "{id}-client-review-recorder", "Recorded by {review.recorder} at Topic v{review.topic_version} · {utc(review.recorded_at_micros)}" }
+                    h3 { class: "mt-3 font-semibold", "Marked as changed" }
+                    ul { id: "{id}-client-review-targets",
+                        for (index, target) in review.targets.iter().enumerate() { li { key: "{index}", "{crate::client_relay::target_text(target)}" } }
+                    }
+                    a { class: "block underline", href: "{crate::client_relay::client_relay_href(topic_id)}#client-review-{review.review}", "Open the client response (S-11)" }
+                }
+            }
             if !change.claims.is_empty() {
                 h3 { class: "mt-3 font-semibold", "Affected claims" }
                 ul { id: "{id}-claims",
@@ -741,6 +761,7 @@ mod tests {
             people: vec![],
             scope_objection: None,
             client_statement: None,
+            client_review: None,
         }
     }
 
@@ -1295,6 +1316,10 @@ mod tests {
                 ImpactCauseKindWire::ClientStatementRecorded,
                 "client_statement_recorded",
             ),
+            (
+                ImpactCauseKindWire::ClientReviewRecorded,
+                "client_review_recorded",
+            ),
             (ImpactCauseKindWire::Unverified, "unverified"),
         ];
         let causes = [
@@ -1306,20 +1331,21 @@ mod tests {
             "Premise changed — review needed: “Q”, on which decision premise “P” depends, changed from Conditional assumption to Uncertainty at Topic v3.",
             "consultant became a related member after participation objection 1 was accepted by every required party.",
             "Client statement 1 (an answer to question 1) changes the existing context.",
+            "Client review response 2 (the client requested changes to official version 1, relay 1) changes the existing context.",
             "The topic context changed at Topic v1.",
         ];
         let changes = kinds
             .iter()
             .zip(causes)
             .enumerate()
-            .map(|(index, ((kind, _), cause))| bare(9 - index as u64, *kind, cause))
+            .map(|(index, ((kind, _), cause))| bare(10 - index as u64, *kind, cause))
             .collect();
         let html = render(review(Some(current(false)), changes));
         let mut expected = Vec::new();
         for (index, ((_, attr), cause)) in kinds.iter().zip(causes).enumerate() {
             expected.push(format!(
                 "<li id=\"impact-change-v{}\" data-change-kinds=\"{attr}\"",
-                9 - index
+                10 - index
             ));
             expected.push(format!("<li>{cause}</li>"));
         }
@@ -1797,6 +1823,133 @@ mod tests {
             role_attr(ImpactClaimRoleWire::InterpretsClientStatement),
             "interprets_client_statement"
         );
+    }
+
+    /// A change request recorded as client review response 2 to relay 1
+    /// about official version 1, marked as changing claim 10 and the
+    /// decision; it opened reconsideration 1.
+    fn client_review_row(topic_version: u64) -> ImpactChangeWire {
+        use ideapot_wire::client_relay::{
+            ClientChannelWire, ClientContextTargetKindWire, ClientContextTargetWire,
+            ClientReviewOutcomeWire,
+        };
+        let mut change = client_statement_row(topic_version);
+        change.kinds = vec![ImpactCauseKindWire::ClientReviewRecorded];
+        change.causes = vec!["Client review response 2 (the client requested changes to official version 1, relay 1) changes the existing context.".into()];
+        change.client_statement = None;
+        change.client_review = Some(ImpactClientReviewWire {
+            review: 2,
+            result_relay: 1,
+            official_version: 1,
+            outcome: ClientReviewOutcomeWire::ChangeRequested,
+            quote: "Keep the second team.\nWe need both.".into(),
+            speaker: "Ms. Han, client PM".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: 86_400_000_000,
+            recorder: "consultant".into(),
+            topic_version: topic_version - 1,
+            recorded_at_micros: 3_000_000,
+            targets: vec![
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Claim,
+                    version: 1,
+                    text: "Claim 10".into(),
+                },
+                ClientContextTargetWire {
+                    kind: ClientContextTargetKindWire::Decision,
+                    version: 1,
+                    text: "Archive every folder".into(),
+                },
+            ],
+        });
+        change.claims = vec![
+            claim(
+                10,
+                ImpactClaimRoleWire::ChangedByClientReview,
+                ImpactClaimReviewWire::ReviewNeeded,
+            ),
+            claim(
+                12,
+                ImpactClaimRoleWire::ChangedByClientReview,
+                ImpactClaimReviewWire::ReviewedSince,
+            ),
+        ];
+        change
+    }
+
+    #[test]
+    fn a_client_review_row_shows_the_response_and_its_marks_and_links_to_s11() {
+        let html = render(review(Some(current(true)), vec![client_review_row(6)]));
+        let row = "impact-change-v6";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{row}\" data-change-kinds=\"client_review_recorded\""),
+                "<h2 class=\"text-doc-h3\">Change at Topic v6</h2>",
+                &format!("<ul id=\"{row}-causes\"><li>Client review response 2 (the client requested changes to official version 1, relay 1) changes the existing context.</li></ul>"),
+                &format!("<div id=\"{row}-client-review\"><p>Client review response (the client&#39;s words, verbatim)</p>"),
+                &format!("<p id=\"{row}-client-review-outcome\">Client requested changes to official version 1</p>"),
+                &format!("<blockquote id=\"{row}-client-review-quote\" class=\"whitespace-pre-wrap\">Keep the second team.\nWe need both.</blockquote>"),
+                &format!("<p id=\"{row}-client-review-source\">Said by Ms. Han, client PM · Meeting · said on 1970-01-02 UTC</p>"),
+                &format!("<p id=\"{row}-client-review-recorder\">Recorded by consultant at Topic v5 · 1970-01-01 00:00:03 UTC</p>"),
+                "<h3 class=\"mt-3 font-semibold\">Marked as changed</h3>",
+                &format!("<ul id=\"{row}-client-review-targets\"><li>Claim: “Claim 10” (v1)</li><li>Decision wording v1: “Archive every folder”</li></ul>"),
+                "<a class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/client-relay#client-review-2\">Open the client response (S-11)</a></div>",
+                "Affected claims",
+                "data-claim-role=\"changed_by_client_review\"",
+                "“Claim 10” — Verified fact. Marked as changed by the client&#39;s review response. Review needed. ",
+                "data-claim-role=\"changed_by_client_review\"",
+                "“Claim 12” — Verified fact. Marked as changed by the client&#39;s review response. Reviewed since this change. ",
+                &format!("<p id=\"{row}-decision-impact\">Undetermined: no premise of decision wording v1 is linked to this change."),
+                "Official content",
+                &format!("<p id=\"{row}-official-1-reconsideration\">This change opened reconsideration 1.</p>"),
+            ],
+        );
+        // The recorder changed nothing themselves, and the row is not a
+        // client statement's.
+        for absent in [
+            format!("{row}-reason"),
+            format!("{row}-by\""),
+            "Changed by".into(),
+            format!("{row}-client-statement"),
+            "Open the client statement".into(),
+        ] {
+            assert!(!html.contains(&absent), "{absent}: {html}");
+        }
+        assert_eq!(html.matches("Open the client response (S-11)").count(), 1);
+        // The only identifiers are the topic's and the marked claims'.
+        let allowed: Vec<String> = [TOPIC, 10, 12]
+            .into_iter()
+            .map(|id| Uuid::from_u128(id).to_string())
+            .collect();
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find("00000000-0000-0000-0000-") {
+            let id = &rest[at..at + 36];
+            assert!(allowed.iter().any(|allowed| allowed == id), "{id}: {html}");
+            rest = &rest[at + 36..];
+        }
+        assert_eq!(
+            claim_text(&claim(
+                10,
+                ImpactClaimRoleWire::ChangedByClientReview,
+                ImpactClaimReviewWire::NotApplicable
+            )),
+            "“Claim 10” — Verified fact. Marked as changed by the client's review response."
+        );
+        assert_eq!(
+            role_attr(ImpactClaimRoleWire::ChangedByClientReview),
+            "changed_by_client_review"
+        );
+        // A non-acceptance reads as such; other rows have no response block.
+        let mut not_accepted = client_review_row(7);
+        if let Some(review) = &mut not_accepted.client_review {
+            review.outcome = ideapot_wire::client_relay::ClientReviewOutcomeWire::NotAccepted;
+        }
+        let html = render(review(Some(current(true)), vec![not_accepted]));
+        assert!(html.contains("<p id=\"impact-change-v7-client-review-outcome\">Client did not accept official version 1</p>"), "{html}");
+        let html = render(review(Some(current(true)), vec![full(5)]));
+        assert!(!html.contains("-client-review"), "{html}");
+        assert!(!html.contains("Open the client response"), "{html}");
     }
 
     #[test]

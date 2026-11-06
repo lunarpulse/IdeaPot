@@ -940,6 +940,8 @@ pub(super) async fn client_relay(
         opinions: vec![],
         official: None,
         result_relays: vec![],
+        latest_client_review: None,
+        review_evidence_candidates: vec![],
     };
     let service = commands.relay();
     let mut reads = Vec::new();

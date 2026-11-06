@@ -348,10 +348,12 @@ impl AiImpact {
                     ChangeTarget::Claim { id } => deps.corrected_claims.contains(id),
                     ChangeTarget::Invariant { id } => deps.revised_invariants.contains(id),
                     // AI derivatives never depend on a decision or scope objection (AD-5),
-                    // nor on a client statement, which stays out of AI context (D2).
+                    // nor on a client statement or a client review response, which stay
+                    // out of AI context (D2).
                     ChangeTarget::Decision { .. }
                     | ChangeTarget::ScopeObjection { .. }
-                    | ChangeTarget::ClientStatement { .. } => false,
+                    | ChangeTarget::ClientStatement { .. }
+                    | ChangeTarget::ClientReview { .. } => false,
                 };
                 direct.then_some(*id)
             })
@@ -463,6 +465,9 @@ mod tests {
         );
         assert!(impact
             .impacted_derivatives(&ChangeTarget::ClientStatement { id: id(3) })
+            .is_empty());
+        assert!(impact
+            .impacted_derivatives(&ChangeTarget::ClientReview { id: id(3) })
             .is_empty());
     }
 }

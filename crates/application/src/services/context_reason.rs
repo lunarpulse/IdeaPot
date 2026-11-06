@@ -9,7 +9,8 @@ use crate::{
 };
 use ideapot_domain::client_relay::{
     self, client_relay_stream_id, context_cause, revision_cause, ClientRelayEvent,
-    ClientRelayState, ClientStatementCorrected, ClientStatementRecorded, StatementRecord,
+    ClientRelayState, ClientReviewRecorded, ClientStatementCorrected, ClientStatementRecorded,
+    StatementRecord,
 };
 
 pub(crate) const GENERIC_REASON: &str = "Topic context changed — review your understanding again.";
@@ -417,6 +418,42 @@ pub(crate) fn client_statement_source<'a>(
     }
 }
 
+/// A client-review cause names, on this topic's relay stream, the client
+/// review response that marked existing records as changed: the event with
+/// the cause's event id, a `ClientReviewRecorded` of this topic whose
+/// `review_id` is the target and whose marks are present. Only current
+/// members get its reason; anyone else, and any forged carrier, gets the
+/// generic sentence.
+pub(crate) fn client_review_source<'a>(
+    viewer: Uuid,
+    snapshot: &'a WorkbenchSnapshot,
+    cause: &ChangeCause,
+) -> Option<(&'a ClientReviewRecorded, &'a crate::RecordedDomainEvent)> {
+    if cause.kind != ChangeCauseKind::ClientReviewRecorded
+        || !snapshot.access.facts.members.contains(&viewer)
+    {
+        return None;
+    }
+    let ChangeTarget::ClientReview { id } = cause.target else {
+        return None;
+    };
+    let topic_id = snapshot.access.facts.topic_id;
+    let stream_id = client_relay_stream_id(topic_id);
+    let record = snapshot.events.iter().find(|record| {
+        record.header.event_id == cause.event_id && record.header.stream_id == stream_id
+    })?;
+    match &record.event {
+        DomainEvent::ClientRelay(ClientRelayEvent::ClientReviewRecorded(recorded))
+            if recorded.review_id == id
+                && recorded.topic_id == topic_id
+                && recorded.changes.is_some() =>
+        {
+            Some((recorded, record))
+        }
+        _ => None,
+    }
+}
+
 /// `premise_changes` are this snapshot's [`super::premise::recorded_changes`],
 /// folded once per read by the caller.
 pub(crate) fn valid_cause(
@@ -474,6 +511,11 @@ pub(crate) fn valid_cause(
             material_id.is_none()
                 && material_version.is_none()
                 && client_statement_source(viewer, snapshot, cause).is_some()
+        }
+        ChangeCauseKind::ClientReviewRecorded => {
+            material_id.is_none()
+                && material_version.is_none()
+                && client_review_source(viewer, snapshot, cause).is_some()
         }
         ChangeCauseKind::PremiseChanged => premise_change(
             viewer,
@@ -708,6 +750,19 @@ async fn resolve(
                     context.topic_version
                 ),
             }))
+        }
+        ChangeCauseKind::ClientReviewRecorded => {
+            let Some((recorded, _)) = client_review_source(viewer, snapshot, cause) else {
+                return Ok(None);
+            };
+            // The client's words stay on S-11/S-09; a reason sentence never
+            // carries them.
+            Ok(Some(format!(
+                "Client review response {} recorded by {} changed the existing context at Topic v{}.",
+                recorded.review,
+                super::member_name(snapshot, recorded.recorder),
+                context.topic_version
+            )))
         }
         ChangeCauseKind::PremiseChanged => match &context.premise {
             Some(change) => super::premise::change_text(viewer, snapshot, content, change).await,

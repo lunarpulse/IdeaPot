@@ -276,6 +276,7 @@ fn row(t: u64, recorded_at_micros: i64) -> ImpactChangeWire {
         executions: Vec::new(),
         artifacts: Vec::new(),
         people: related_people(),
+        client_review: None,
     }
 }
 

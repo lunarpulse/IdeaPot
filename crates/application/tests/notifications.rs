@@ -1517,6 +1517,171 @@ async fn result_relays_notify_current_members_only_with_client_relay() {
 }
 
 #[tokio::test]
+async fn client_reviews_notify_current_members_and_a_marked_batch_every_changed_section() {
+    use ideapot_application::{
+        client_relay_stream_id, review_context_cause, ClientChannel, ClientContextTarget,
+        ClientRelayEvent as R, ClientReviewOutcome, ClientReviewRecorded, ClientReviewReplaces,
+        MaterialCitation,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let content = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let accepted = |topic_id: Uuid| ClientReviewRecorded {
+        review: 1,
+        review_id: Uuid::from_u128(800),
+        topic_id,
+        topic_version: 4,
+        result_relay: 1,
+        official_version: 1,
+        outcome: ClientReviewOutcome::Accepted,
+        quote: content(901),
+        speaker: content(902),
+        channel: ClientChannel::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        evidence: Some(MaterialCitation {
+            material_id: Uuid::from_u128(903),
+            version: 1,
+        }),
+        replaces: None,
+        changes: None,
+        recorder: consultant,
+    };
+    let marked = ClientReviewRecorded {
+        review: 2,
+        review_id: Uuid::from_u128(801),
+        outcome: ClientReviewOutcome::ChangeRequested,
+        evidence: None,
+        replaces: Some(ClientReviewReplaces::LaterResponse { review: 1 }),
+        changes: Some(vec![ClientContextTarget::Decision {
+            id: decision_stream_id(topic),
+            version: 1,
+        }]),
+        ..accepted(topic)
+    };
+    // The marked response is the page's second event, so its header event
+    // id is `Uuid::from_u128(2)`.
+    let cause = review_context_cause(Uuid::from_u128(2), &marked).expect("a marked response");
+    let relay = client_relay_stream_id(topic);
+    let page = vec![
+        sequenced(
+            1,
+            relay,
+            DomainEvent::ClientRelay(R::ClientReviewRecorded(accepted(topic))),
+        ),
+        sequenced(
+            2,
+            relay,
+            DomainEvent::ClientRelay(R::ClientReviewRecorded(marked)),
+        ),
+        sequenced(
+            3,
+            topic,
+            DomainEvent::TopicContextAdvanced(ideapot_domain::topic::TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: topic,
+                material_id: None,
+                material_version: None,
+                cause: Some(cause.clone()),
+                advanced_by: consultant,
+            }),
+        ),
+        sequenced(
+            4,
+            official_stream_id(topic),
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: topic,
+                    decision_id: decision_stream_id(topic),
+                    official_version: 1,
+                    official_event_id: Uuid::from_u128(700),
+                    agreed_topic_version: 4,
+                    topic_version: 5,
+                    causes: vec![cause],
+                },
+            )),
+        ),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 5,
+                },
+                authorization_position: LedgerPosition(4),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let told = vec![
+        Some((N::ClientRelay, topic)),
+        Some((N::ClientRelay, topic)),
+        Some((N::Topic, topic)),
+        Some((N::Agreement, topic)),
+    ];
+    // Related, recorder or neither, every current member is told only which
+    // sections changed (no outcome, words or evidence); one page of one topic
+    // reads its facts once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 4]
+    );
+    // Another topic's response tells nobody here.
+    let elsewhere = vec![sequenced(
+        5,
+        client_relay_stream_id(other_topic),
+        DomainEvent::ClientRelay(R::ClientReviewRecorded(accepted(other_topic))),
+    )];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed member gets nothing on
+    // replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&consultant);
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        vec![None; 4]
+    );
+    assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+}
+
+#[tokio::test]
 async fn client_opinions_and_interpretation_claims_notify_members_with_their_existing_kinds() {
     use ideapot_application::{
         client_relay_stream_id, ClaimRecorded, ClaimReviewed, ClientChannel, ClientRelayEvent as R,

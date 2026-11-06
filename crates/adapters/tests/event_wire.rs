@@ -1469,9 +1469,11 @@ fn participation_scope_carrier_roundtrips_the_ledger_codec() {
 fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{
-        client_relay_stream_id, ClientChannel, ClientNoResponseRecorded, ClientQuestionPosed,
-        ClientQuestionRelayed, ClientRelayEvent, ClientStatementCorrected, ClientStatementKind,
-        ClientStatementRecorded, ContentRef, RelayedOfficialStanding, ResultReviewRelayed,
+        agreement::decision_stream_id, client_relay_stream_id, ClientChannel, ClientContextTarget,
+        ClientNoResponseRecorded, ClientQuestionPosed, ClientQuestionRelayed, ClientRelayEvent,
+        ClientReviewOutcome, ClientReviewRecorded, ClientReviewReplaces, ClientStatementCorrected,
+        ClientStatementKind, ClientStatementRecorded, ContentRef, MaterialCitation,
+        RelayedOfficialStanding, ResultReviewRelayed,
     };
     let id = Uuid::from_u128;
     let reference = |n: u128| ContentRef {
@@ -1533,6 +1535,42 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
         channel: ClientChannel::Email,
         relayed_on_micros: 1_762_128_000_000_000,
         relayer: id(4),
+    };
+    // Every key always, `null` for an absent option; the canonical map omits
+    // the absent ones.
+    let review_keys = vec![
+        "changes",
+        "channel",
+        "evidence",
+        "official_version",
+        "outcome",
+        "quote",
+        "recorder",
+        "replaces",
+        "result_relay",
+        "review",
+        "review_id",
+        "source_time_micros",
+        "speaker",
+        "topic_id",
+        "topic_version",
+    ];
+    let accepted = ClientReviewRecorded {
+        review: 1,
+        review_id: id(20),
+        topic_id: id(1),
+        topic_version: 9,
+        result_relay: 1,
+        official_version: 1,
+        outcome: ClientReviewOutcome::Accepted,
+        quote: reference(6),
+        speaker: reference(7),
+        channel: ClientChannel::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        evidence: None,
+        replaces: None,
+        changes: None,
+        recorder: id(4),
     };
     let cases = [
         (
@@ -1664,6 +1702,53 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
                 "../../domain/tests/golden/client_relay_result_review_relayed_under_reconsideration.canonical.hex"
             ),
         ),
+        (
+            ClientRelayEvent::ClientReviewRecorded(accepted.clone()),
+            review_keys.clone(),
+            include_str!(
+                "../../domain/tests/golden/client_relay_review_recorded_accepted.canonical.hex"
+            ),
+        ),
+        (
+            ClientRelayEvent::ClientReviewRecorded(ClientReviewRecorded {
+                review: 2,
+                review_id: id(21),
+                outcome: ClientReviewOutcome::ConditionallyAccepted {
+                    conditions: reference(8),
+                },
+                evidence: Some(MaterialCitation {
+                    material_id: id(30),
+                    version: 2,
+                }),
+                replaces: Some(ClientReviewReplaces::Correction {
+                    review: 1,
+                    reason: reference(9),
+                }),
+                ..accepted.clone()
+            }),
+            review_keys.clone(),
+            include_str!(
+                "../../domain/tests/golden/client_relay_review_recorded_conditional_correction.canonical.hex"
+            ),
+        ),
+        (
+            ClientRelayEvent::ClientReviewRecorded(ClientReviewRecorded {
+                review: 3,
+                review_id: id(22),
+                outcome: ClientReviewOutcome::ChangeRequested,
+                replaces: Some(ClientReviewReplaces::LaterResponse { review: 2 }),
+                changes: Some(vec![ClientContextTarget::Decision {
+                    id: decision_stream_id(id(1)),
+                    version: 1,
+                }]),
+                recorder: id(3),
+                ..accepted
+            }),
+            review_keys,
+            include_str!(
+                "../../domain/tests/golden/client_relay_review_recorded_change_request.canonical.hex"
+            ),
+        ),
     ];
     for (event, expected_keys, golden) in cases {
         let variant = match &event {
@@ -1673,6 +1758,7 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
             ClientRelayEvent::ClientQuestionRelayed(_) => "ClientQuestionRelayed",
             ClientRelayEvent::ClientNoResponseRecorded(_) => "ClientNoResponseRecorded",
             ClientRelayEvent::ResultReviewRelayed(_) => "ResultReviewRelayed",
+            ClientRelayEvent::ClientReviewRecorded(_) => "ClientReviewRecorded",
         };
         let domain = DomainEvent::ClientRelay(event);
         let recorded = record_of(&domain, client_relay_stream_id(id(1)));
@@ -1685,10 +1771,19 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
         let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, expected_keys);
-        // Every payload key is a canonical key; the canonical map adds only
-        // `event_type`.
+        // Every payload key with a value is a canonical key; the canonical
+        // map adds only `event_type` and omits an absent option, which the
+        // payload of a client review response writes as `null`.
         let stored = recorded.header.payload.as_bytes();
         for key in &keys {
+            if fields[*key].is_null() {
+                assert_eq!(variant, "ClientReviewRecorded", "null payload key {key}");
+                assert!(
+                    !contains(stored, key.as_bytes()),
+                    "absent canonical key {key}"
+                );
+                continue;
+            }
             assert!(contains(stored, key.as_bytes()), "canonical key {key}");
         }
         assert!(contains(stored, variant.as_bytes()), "canonical event type");
@@ -1756,6 +1851,58 @@ fn client_relay_variants_roundtrip_with_exact_payload_keys_and_golden_bytes() {
                         } })
                     );
                     assert_eq!(fields["channel"].as_str(), Some("Call"));
+                }
+            }
+            // A client review response carries numbers, its outcome, the
+            // client's words by reference and, only when present, its
+            // evidence, replacement and marks.
+            "ClientReviewRecorded" => {
+                assert_eq!(
+                    (&fields["result_relay"], &fields["official_version"]),
+                    (&serde_json::json!(1), &serde_json::json!(1))
+                );
+                match fields["review"].as_u64() {
+                    Some(1) => {
+                        assert_eq!(fields["outcome"], serde_json::json!("Accepted"));
+                        for absent in ["evidence", "replaces", "changes"] {
+                            assert!(fields[absent].is_null(), "{absent}");
+                        }
+                    }
+                    Some(2) => {
+                        assert_eq!(
+                            fields["outcome"],
+                            serde_json::json!({ "ConditionallyAccepted": {
+                                "conditions": { "content_id": id(8), "version": 1 }
+                            } })
+                        );
+                        assert_eq!(
+                            fields["evidence"],
+                            serde_json::json!({ "material_id": id(30), "version": 2 })
+                        );
+                        assert_eq!(
+                            fields["replaces"],
+                            serde_json::json!({ "Correction": {
+                                "review": 1,
+                                "reason": { "content_id": id(9), "version": 1 }
+                            } })
+                        );
+                        assert!(contains(stored, b"ConditionallyAccepted"));
+                        assert!(contains(stored, b"Correction"));
+                    }
+                    _ => {
+                        assert_eq!(fields["outcome"], serde_json::json!("ChangeRequested"));
+                        assert_eq!(
+                            fields["replaces"],
+                            serde_json::json!({ "LaterResponse": { "review": 2 } })
+                        );
+                        assert_eq!(
+                            fields["changes"],
+                            serde_json::json!([
+                                { "Decision": { "id": decision_stream_id(id(1)), "version": 1 } },
+                            ])
+                        );
+                        assert!(contains(stored, b"LaterResponse"));
+                    }
                 }
             }
             _ => assert!(!fields.contains_key("reason")),
@@ -1949,6 +2096,95 @@ fn client_statement_context_change_roundtrips_with_canonical_payload_keys() {
         assert!(contains(stored, key.as_bytes()), "canonical key {key}");
     }
     assert!(contains(stored, b"ClientStatementRecorded"));
+    assert!(!contains(stored, b"material_id"));
+    assert!(!contains(stored, b"material_version"));
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+        .expect("canonical payload preserved");
+}
+
+#[test]
+fn client_review_context_change_carrier_roundtrips_with_canonical_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        agreement::decision_stream_id, review_context_cause, ChangeCause, ChangeCauseKind,
+        ChangeTarget, ClientChannel, ClientContextTarget, ClientReviewOutcome,
+        ClientReviewRecorded, ClientReviewReplaces, ContentRef, TopicContextAdvanced,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    // The domain change-request golden: its cause is the carrier's.
+    let marked = ClientReviewRecorded {
+        review: 3,
+        review_id: id(22),
+        topic_id: id(1),
+        topic_version: 9,
+        result_relay: 1,
+        official_version: 1,
+        outcome: ClientReviewOutcome::ChangeRequested,
+        quote: reference(6),
+        speaker: reference(7),
+        channel: ClientChannel::Meeting,
+        source_time_micros: 1_762_128_000_000_000,
+        evidence: None,
+        replaces: Some(ClientReviewReplaces::LaterResponse { review: 2 }),
+        changes: Some(vec![ClientContextTarget::Decision {
+            id: decision_stream_id(id(1)),
+            version: 1,
+        }]),
+        recorder: id(3),
+    };
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::ClientReviewRecorded,
+        target: ChangeTarget::ClientReview { id: id(22) },
+        event_id: id(40),
+    };
+    assert_eq!(review_context_cause(id(40), &marked), Some(cause.clone()));
+    let unmarked = ClientReviewRecorded {
+        changes: None,
+        ..marked
+    };
+    assert_eq!(review_context_cause(id(40), &unmarked), None);
+    let domain = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: None,
+        material_version: None,
+        cause: Some(cause),
+        advanced_by: id(3),
+    });
+    let recorded = record_of(&domain, id(1));
+    assert_eq!(
+        recorded.header.payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/topic_context_advanced_client_review.canonical.hex"
+        ))
+    );
+    let wire = recorded_event_to_wire(&recorded).expect("client review carrier wire");
+    assert_eq!(wire.kind, "TopicContextAdvanced");
+    let fields = wire.payload.as_object().expect("payload fields");
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["advanced_by", "cause", "schema_version", "topic_id"]);
+    assert_eq!(
+        fields["cause"],
+        serde_json::json!({
+            "kind": "ClientReviewRecorded",
+            "target": { "ClientReview": { "id": id(22) } },
+            "event_id": id(40),
+        })
+    );
+    let stored = recorded.header.payload.as_bytes();
+    for key in keys.iter().chain(&["event_id", "kind", "target"]) {
+        assert!(contains(stored, key.as_bytes()), "canonical key {key}");
+    }
+    assert!(contains(stored, b"ClientReviewRecorded"));
+    assert!(contains(stored, b"ClientReview"));
     assert!(!contains(stored, b"material_id"));
     assert!(!contains(stored, b"material_version"));
     let metadata = serde_json::json!({ "event": wire.payload });

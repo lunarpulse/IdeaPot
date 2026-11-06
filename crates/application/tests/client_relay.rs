@@ -1755,6 +1755,8 @@ async fn the_read_lists_questions_newest_first_with_answers_in_statement_order()
             opinions: Vec::new(),
             official: None,
             result_relays: Vec::new(),
+            latest_client_review: None,
+            review_evidence_candidates: Vec::new(),
         }
     );
 }

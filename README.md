@@ -854,7 +854,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 46 spec files and 119 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 47 spec files and 122 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -889,6 +889,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `client-relay-correction.spec.ts` (the recorder correcting, with a reason, a client answer that two related members' claims interpret on a topic with official version 1 and an irreversible execution, with the exact request and result keys, after the owner's correction was refused with **Only the member who recorded this client statement can correct it.** and nothing written; the same commit advancing the topic once, opening reconsideration 1 and halting the execution, every S-11 showing live wording v2 as current with **Corrected record**, the correction (earlier wording, reason, corrector, its topic version and S-09 link) and each interpretation's cited wording, the same handle-only read for all three with only the two claim ids, content-free notifications without any wording or reason, the S-09 row with the current and earlier wording, the reason and both claims **Interprets the changed client statement. Review needed.**, the S-07 and S-08 cause **Client statement 1 corrected by … to wording v2 changed the existing context at Topic v…**, the S-02 **Not current** line with its S-11 link and an attention item for each claim's author only; the owner's claim review citing the current wording whose lost response is confirmed after a live update and Reload with the identical request, clearing only that claim's line, item and stale note; an unrelated correction with the receipt keys `cursor, statement, version`, no topic change, no new S-09 row and `client_relay` notifications only; a member who did not record it recording what the client said later than a marked answer, shown on every S-11 under the same question with **Superseded** and **Supersedes** markers linking both ways, the later-statement form gone from the superseded statement, the topic advanced once with the S-09 row **Client statement 3 (an answer to question 1) supersedes client statement 1.** and the S-07 cause naming the later statement, and S-02 offering the superseded statement with `superseded_by`; a second later statement refused as already superseded, an earlier wording version conflicting, an unknown number, 0 and another topic's number refused with one identical answer, control characters refused, a nonmember answered like an unknown topic and a removed recorder's original correction answered `not found` while the correction stays; and a correction refused in the browser when nothing changed, then a correction and a later statement whose lost responses are confirmed by **Correct record again to confirm** and **Record later statement again to confirm** after Reload, resending their exact requests — the later-statement recovery staying after its form is gone — recording each once with the topic unchanged),
 `client-relay-record.spec.ts` (three S-11 scenarios: kept, relayed and explicitly recorded no-response questions remain **Unconfirmed by client**, including a relay dated 400 days ago with no time-driven notification; team agreement and officialization leave their histories unchanged, while a later client answer changes only the question's answer status; invalid dates, raw control characters, duplicate or stale relay numbers, nonmembers and removed-member replays write nothing; lost relay and no-response responses recover byte-identical requests even after live updates and Reload hide the original form),
 `client-relay-result-review.spec.ts` (three S-11 scenarios: a member who is not related previewing only official version 1's wording, conditions, uncertainty, versions and standing with **Internal agreement and client acceptance are separate.** and recording its relay with the exact request and result keys, shown live on S-11 and the S-02 official view as relayed with **No client response recorded** while the topic version and the team agreement lines stay; a client answer marking the decision invalidating the open preview, marking the relay as recorded before reconsideration 1 and conflicting its stale request, a second relay recorded as under reconsideration, and after official version 2 both relays reading **Relayed official version v1; current is v2.**; a topic without official content offering no preview, browser and server refusals of channel, dates, stale or forged previews and changed retries writing nothing, nonmembers answered like an unknown topic and a removed member's replay `not found`; a lost relay response recovered with its byte-identical request after a live update and Reload),
+`client-relay-acceptance.spec.ts` (three S-11 scenarios: every related member agreeing, officialization and a relay of official version 1 leaving **No client response recorded** with no `latest_client_review` and no acceptance anywhere; a member who is not related recording the client's explicit acceptance with topic-members evidence and the exact request, read and result keys, shown live in `li#client-review-1` and as **Client review: the client accepted official version 1 …** on S-11 and the S-02 official view, a line apart from the official heading, the S-08 status line and the topic version, which stay, with the same read for every member, content-free `client_relay` notifications and no identifier but the evidence candidate's; a marked client answer's reconsideration that the acceptance does not close, official version 2 turning it into **Client accepted past official version 1 … — the current official version 2 has not been reviewed by the client.**, the client's later conditional response to the past relay replacing it and a relay of version 2 keeping that past sentence; an unmarked non-acceptance changing nothing, a change request marking the decision opening reconsideration in the same commit and linking its S-09 row both ways, someone else's correction refused and the recorder's correction keeping the earlier response as replaced; replacement, relay, mark, condition, date and control-character refusals, an Only-me, another topic's and an unknown evidence material refused alike, a nonmember answered like an unknown topic and a removed member's original request answered `not found`, all writing nothing; and a lost response confirmed after a reload by sending the exact retained request again),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -897,7 +898,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 45 baseline specifications first;
+The `existing` Playwright project runs the 46 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1350,6 +1351,25 @@ reconsideration …** when relayed so), or **was relayed to the client on …
 response recorded. Internal agreement and client acceptance are separate.** A
 relay is never the client's acceptance, and the official view refreshes on
 `client_relay` notifications (batched for 300 ms) while it is open.
+When the client's explicit response to a result relay is recorded on S-11, the
+same line says what the client said about the current official version: **Client
+review: the client accepted official version … (response … to relay …, said on
+… UTC).** (or **accepted … with conditions …** with **The conditions are in the
+client relay (S-11).**, **did not accept …**, **requested changes to …**), with
+**Official version … has been under reconsideration since Topic v… (reconsideration
+…).** while it is, still ending with **Internal agreement and client acceptance
+are separate.** (`data-client-review` is the outcome). The line is a paragraph of
+its own: the official heading, the S-08 status line and the topic version stay
+as they were, and a recorded acceptance neither closes a reconsideration nor
+changes the team's agreement or the official content. After the decision is
+officialized again, a response to a past official version never moves to the new
+one: the line keeps the current version's relay sentence and adds **Client
+accepted past official version … (response …, said on … UTC) — the current
+official version … has not been reviewed by the client.**
+(`data-past-client-review` is that response's outcome). The read
+(`latest_client_review`: response, result relay, official version, outcome, day
+and the relay's currency) is absent until a response is recorded; silence,
+agreement, officialization and relays never produce one.
 Agreeing members and the officializing member appear by handle, or as **a former
 member** once removed. Every current topic member sees the same official
 content; a nonmember gets the same `not found` as an unknown topic. Switching
@@ -1819,8 +1839,9 @@ newest first, every topic change with a recorded cause: a **Topic members**
 material revised, withdrawn or reported without its original location, a claim
 corrected after an accepted objection, an invariant revision, a decision
 premise change, a client answer marked on S-11 as changing the existing
-context, and a correction or later statement of a client statement that had
-changed the context or that a claim interprets. One row is one source event, keyed by its first topic version
+context, a correction or later statement of a client statement that had
+changed the context or that a claim interprets, and a client review response
+marked on S-11 as changing the existing context. One row is one source event, keyed by its first topic version
 (`#impact-change-v…`); a source that records both its own cause and a premise
 change advances the topic twice and is one row spanning both versions. Topic
 changes without a recorded cause (purpose, key questions, members and
@@ -1870,6 +1891,18 @@ records are those of the corrected statement or of the later statement (none:
 no **Marked as changed** list), and the claims listed are the ones currently
 interpreting the corrected or superseded statement (**Interprets the changed
 client statement.**, with **Review needed** or **Reviewed since this change**).
+
+A marked client review response's row (`client_review_recorded`) says **Client
+review response … (the client did not accept official version …, relay …)
+changes the existing context.** or **… (the client requested changes to official
+version …, relay …) …** and shows a **Client review response (the client's words,
+verbatim)** block (`#impact-change-v…-client-review`): the outcome line (**Client
+requested changes to official version …**), the client's words, who said it,
+the channel and the date, the recorder with the topic version and time it was
+recorded at, **Marked as changed** with the marked records, and **Open the client
+response (S-11)**, which opens `li#client-review-…` on S-11; the response links
+back to the row with **Review the impact (S-09)**. Claims the response marked are
+listed with **Marked as changed by the client's review response.**
 
 Every member reads the same rows by handle (removed people are **a former
 member**); the only difference is their own understanding-check line, and other
@@ -2193,6 +2226,40 @@ changes no topic version, agreement, official content, reconsideration or
 execution, is never a client response or acceptance, and has no deadline or
 reminder.
 
+Each result relay lists the client's recorded responses to it oldest first
+(`ol#client-result-relay-{k}-reviews`, `li#client-review-{n}`) and its current one
+in `#client-result-relay-{k}-response` (**Current client response: Client accepted
+official version … (response …, said on … UTC).**). Any current member records
+what the client explicitly said with **Record the client's response to relay
+{k}**: the client's response (**accepted**, **accepted with conditions**, **did not
+accept**, **requested changes**; no default), the conditions the client stated
+(only for an acceptance with conditions), the client's words verbatim, who said
+it, the channel, the date (from the relay's day to today), an optional
+**Topic members** material of this topic as evidence at its current version, and
+for a non-acceptance or change request optional marks of what it changes (as
+for client answers: the same commit advances the topic, opens reconsideration
+and adds the S-09 row). A relay that already has a response asks **How this
+response relates to response {p}**: **The client responded again** (a later
+response) or **Correct the record of response {p}** with **Why the record is
+corrected**; only the member who recorded response {p} can correct it (anyone
+else gets **Only the member who recorded a client response can correct it. If
+the client said something new, record it as the client's later response.**). A
+response is about the relay's official version only: it says **About official
+version …, still the current official content.**, **… under reconsideration
+since Topic v… (reconsideration …).** or **Past official version v…; current is
+v…. This response does not review the current official version.**, an acceptance
+adds **The client's acceptance is recorded only for official version …. It does
+not change the team's agreement or the official content.**, and a replaced one
+says **Replaced by response …: the client responded again.** or **Corrected in
+response … by the member who recorded it.** while the new one says **The client's
+later response; it replaces response ….** or **Corrects the record of response ….
+Reason: …**. The read carries `reviews` per relay, `latest_client_review` and the
+evidence candidates (`review_evidence_candidates`, the only material ids it
+carries) only when they exist. An Only-me material, another topic's material and
+an unknown id get the same **Choose evidence from this topic's materials that
+every topic member can see.**; a stale replacement or evidence version is a
+conflict.
+
 Every current member reads the same records (`read_client_relay_reflected`: one
 workbench snapshot and one access check, each interpreting claim's text read
 once; the only identifiers are the candidate claims' and invariants' ids and the
@@ -2201,7 +2268,7 @@ unknown topic and an unparsable id get the same `not found`. The commands
 (`pose_client_question`, `record_client_answer`, `record_client_opinion`,
 `correct_client_statement`, `supersede_client_statement`,
 `record_client_question_relayed`, `record_client_no_response`,
-`record_result_review_relay`) authorize before
+`record_result_review_relay`, `record_client_review`) authorize before
 replaying (a correction also checks the recorder first; wording-version and
 already-superseded checks come after the replay, so a retry of a success gets its
 receipt), carry no identifiers but the topic's, the command's and the marked
@@ -2211,8 +2278,9 @@ confirm**, **Record opinion again to confirm**, **Correct record again to
 confirm** or **Record later statement again to confirm** resends it after live
 updates and Reload, even once a later statement hid its form. **Record relay
 again to confirm** and **Record no response again to confirm** likewise resend
-their exact retained requests, and **Record result relay again to confirm** its
-exact retained request even after the official version changed. While any question command's outcome is unknown,
+their exact retained requests, **Record result relay again to confirm** its
+exact retained request even after the official version changed, and **Record
+client response again to confirm** its exact retained request. While any question command's outcome is unknown,
 all its forms are hidden and its recovery remains on the stable question item,
 even when the new state removes the no-response form. Content-free `client_relay` notifications go to current
 members only and, with topic, claim and agreement notifications, refresh an open
@@ -2301,6 +2369,27 @@ three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/client-relay-result-review.spec.ts --repeat-each=3
+```
+
+`client-relay-acceptance.spec.ts` is a configured Playwright specification.
+Each of its three scenarios seeds its own topic with `tracer_owner` (the topic
+owner) and `tracer_observer` as related members and `tracer_consultant` as a
+member who is not related, takes it to official version 1 through S-07 and S-08
+and records result relay 1. The first registers a **Topic members** material
+through the CLI, checks that agreement, officialization and the relay are never
+the client's acceptance, records an acceptance citing that material, opens
+reconsideration with a client answer marking the decision, officializes version
+2, records the client's later conditional response to the past relay and relays
+version 2; the second also registers the observer's **Only me** material and
+seeds a topic of the owner alone with its own material, records a non-acceptance,
+a decision-marking change request and a correction, replays refused, foreign and
+revoked requests and removes the consultant through the CLI; the third loses a
+response's reply and confirms it with the retained request. Set all three tracer
+passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/client-relay-acceptance.spec.ts --repeat-each=3
 ```
 
 ## Live updates

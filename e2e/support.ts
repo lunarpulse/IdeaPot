@@ -1610,3 +1610,112 @@ export async function recordResultRelay<P>(page: Page, input: ResultRelayInput):
   await expect(resultPreview(page)).toHaveCount(0);
   return command;
 }
+// Client review responses and acceptance (6.8; crates/web/src/{client_relay,official,impact}.rs,
+// crates/domain/src/client_relay.rs, crates/application/src/services/client_relay.rs).
+export type ClientReviewOutcome = "accepted" | "conditionally_accepted" | "not_accepted" | "change_requested";
+export type ClientReviewInput = {
+  outcome: ClientReviewOutcome;
+  conditions?: string;
+  quote: string;
+  speaker: string;
+  channel: ClientAnswerInput["channel"];
+  date: string;
+  evidence?: { material: string; version: number };
+  replaces?: { review: number; kind: "later_response" | "correction"; reason?: string };
+  marks?: string[];
+};
+export type ClientReviewResult = { review: number; result_relay: number; official_version: number; context_topic_version?: number; cursor: string };
+
+/** Response `n` in the open S-11, and the client review status line. */
+export const clientReview = (page: Page, n: number) => clientRelay(page).locator(`li#client-review-${n}`);
+export const reviewStatus = (page: Page) => clientRelay(page).locator("#client-result-review-status");
+/** The response form name of result relay `k`. */
+export const clientReviewForm = (k: number) => `Record the client's response to relay ${k}`;
+
+/** The fixed outcome label of a response about official version `n` (S-11 and S-09). */
+export const outcomeLabel = (outcome: ClientReviewOutcome, n: number) =>
+  ({
+    accepted: `Client accepted official version ${n}`,
+    conditionally_accepted: `Client accepted official version ${n} with conditions`,
+    not_accepted: `Client did not accept official version ${n}`,
+    change_requested: `Client requested changes to official version ${n}`,
+  })[outcome];
+/** The client review line of current official version `m` with response `n` to relay `k`; `date` is `YYYY-MM-DD`. */
+export const reviewLine = (outcome: ClientReviewOutcome, m: number, n: number, k: number, date: string, reconsidered?: { r: number; s: number }) => {
+  const at = `(response ${n} to relay ${k}, said on ${date} UTC).`;
+  const said = {
+    accepted: `the client accepted official version ${m} ${at}`,
+    conditionally_accepted: `the client accepted official version ${m} with conditions ${at} The conditions are in the client relay (S-11).`,
+    not_accepted: `the client did not accept official version ${m} ${at}`,
+    change_requested: `the client requested changes to official version ${m} ${at}`,
+  }[outcome];
+  const since = reconsidered ? ` Official version ${m} has been under reconsideration since Topic v${reconsidered.s} (reconsideration ${reconsidered.r}).` : "";
+  return `Client review: ${said}${since} ${resultBoundary}`;
+};
+/** The past-version sentence appended to the entry 7 line of current official version `m`. */
+export const pastReview = (outcome: ClientReviewOutcome, v: number, n: number, date: string, m: number) =>
+  `${({
+    accepted: `Client accepted past official version ${v}`,
+    conditionally_accepted: `Client accepted past official version ${v} with conditions`,
+    not_accepted: `Client did not accept past official version ${v}`,
+    change_requested: `Client requested changes to past official version ${v}`,
+  })[outcome]} (response ${n}, said on ${date} UTC) — the current official version ${m} has not been reviewed by the client.`;
+/** The binding line of a response about official version `n`. */
+export const reviewBinding = (currency: "current" | "reconsidered_since" | "replaced", n: number, m?: number, r?: number, s?: number) =>
+  currency === "current"
+    ? `About official version ${n}, still the current official content.`
+    : currency === "reconsidered_since"
+      ? `About official version ${n}, under reconsideration since Topic v${s} (reconsideration ${r}).`
+      : `Past official version v${n}; current is v${m}. This response does not review the current official version.`;
+export const reviewBoundary = (n: number) => `The client's acceptance is recorded only for official version ${n}. It does not change the team's agreement or the official content.`;
+/** The cause sentence of a marked response (S-07, S-08, 5.8). */
+export const reviewCause = (n: number, recorder: string, t: number) => `Client review response ${n} recorded by ${recorder} changed the existing context at Topic v${t}.`;
+/** The S-09 cause sentence of a marked response. */
+export const impactReviewCause = (outcome: "not_accepted" | "change_requested", n: number, v: number, k: number) =>
+  outcome === "not_accepted"
+    ? `Client review response ${n} (the client did not accept official version ${v}, relay ${k}) changes the existing context.`
+    : `Client review response ${n} (the client requested changes to official version ${v}, relay ${k}) changes the existing context.`;
+/** The server's refusals of a response. */
+export const noSuchEvidence = "Choose evidence from this topic's materials that every topic member can see.";
+export const noSuchResultRelay = "There is no such result relay in this topic.";
+export const noSuchReview = "There is no such client response to this relay.";
+export const notTheRecorder = "Only the member who recorded a client response can correct it. If the client said something new, record it as the client's later response.";
+export const marksNotAllowed = "Mark what the client's response changes only when the client did not accept or requested changes.";
+export const conditionsRequired = "Enter the conditions the client stated.";
+export const conditionsOnlyForConditional = "Conditions apply only to an acceptance with conditions.";
+export const saidBeforeRelay = "The date the client responded cannot be earlier than the day the result was relayed.";
+export const reviewDateFormat = "Enter the date the client responded as YYYY-MM-DD.";
+export const reviewRecoveryReason = "Record client response again to confirm sends your earlier request unchanged; it cannot record a second response.";
+/** The S-11 result line of response `n` to relay `k`. */
+export const reviewResult = (k: number, n: number, t?: number) =>
+  `Client response recorded for relay ${k} as response ${n}.${t === undefined ? "" : ` It changed the existing context at Topic v${t}.`}`;
+
+/** Opens the response form of result relay `k` and fills it with `input`, without submitting. */
+export async function fillClientReview(page: Page, k: number, input: ClientReviewInput): Promise<Locator> {
+  const review = await form(resultRelay(page, k), clientReviewForm(k));
+  await review.getByRole("combobox", { name: "Client's response", exact: true }).selectOption(input.outcome);
+  if (input.conditions !== undefined) await review.getByRole("textbox", { name: "Conditions the client stated", exact: true }).fill(input.conditions);
+  await review.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
+  await review.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
+  await review.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
+  await review.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
+  if (input.evidence) await review.getByRole("combobox", { name: "Evidence material (optional)", exact: true }).selectOption(`${input.evidence.material}:${input.evidence.version}`);
+  if (input.replaces) {
+    await review.getByRole("combobox", { name: `How this response relates to response ${input.replaces.review}`, exact: true }).selectOption(input.replaces.kind);
+    if (input.replaces.reason !== undefined) await review.getByRole("textbox", { name: "Why the record is corrected", exact: true }).fill(input.replaces.reason);
+  }
+  const changes = review.locator(`fieldset#client-result-relay-${k}-review-changes`);
+  for (const mark of input.marks ?? []) await clientContextBox(changes, mark).check();
+  return review;
+}
+
+/** Records a client review response to result relay `k` through S-11 and waits for its focused result line. */
+export async function recordClientReview<P>(page: Page, k: number, input: ClientReviewInput): Promise<ClientRelayCommand<P, ClientReviewResult>> {
+  const review = await fillClientReview(page, k, input);
+  const command = await clientRelayCommand<P, ClientReviewResult>(page, review, "Record client response", "record_client_review");
+  const result = resultRelay(page, k).locator(`#client-result-relay-${k}-review-result`);
+  await expect(result).toHaveText(reviewResult(k, command.result.review, command.result.context_topic_version));
+  await expect(result).toHaveAttribute("role", "status");
+  await expect(result).toBeFocused();
+  return command;
+}

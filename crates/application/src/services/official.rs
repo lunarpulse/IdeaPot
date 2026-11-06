@@ -4,10 +4,11 @@
 //! members read the official record history. Officializing never changes a
 //! claim's review state, an alignment or the topic context. The current
 //! official version is defined once here (`current_official`) and shared with
-//! the client relay's result review, whose latest relay the official view
-//! shows from the same snapshot.
+//! the client relay's result review, whose latest relay and the client review
+//! status of the current official version the official view shows from the
+//! same snapshot.
 use super::client_relay::{
-    currency_wire, current_official_facts, fold_client_relay, standing_wire,
+    currency_wire, current_official_facts, fold_client_relay, latest_client_review, standing_wire,
 };
 use super::reconsideration::{
     fold_reconsiderations, official_agreement_state, reconsideration_views, OfficialAgreementState,
@@ -32,6 +33,7 @@ use ideapot_wire::agreement::{
     OfficialContentWire, OfficialRecordWire, ReconsiderationCauseWire, ReconsiderationStatusWire,
     ReconsiderationWire,
 };
+use ideapot_wire::client_relay::LatestClientReviewWire;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -361,32 +363,42 @@ pub(crate) fn official_record(
         })
 }
 
-/// The topic's latest result relay as the S-02 official view shows it: the
+/// The topic's latest result relay and the client review status of the
+/// current official version as the S-02 official view shows them: the
 /// relayed official version, the day, the standing it was relayed with and
-/// its currency against the current official version. `None` without any
-/// result relay, so the official read keeps its earlier bytes. Folded from
-/// the read's own snapshot; no body is read.
-fn latest_client_relay(
+/// its currency against the current official version; and the response
+/// `client_review_for` the current official version names, with the
+/// currency of its relay. Both `None` without any result relay, and the
+/// review `None` without a recorded response, so the official read keeps its
+/// earlier bytes. Folded from the read's own snapshot; no body is read.
+fn client_relay_lines(
     snapshot: &WorkbenchSnapshot,
-) -> Result<Option<OfficialClientRelayWire>, WorkbenchError> {
+) -> Result<
+    (
+        Option<OfficialClientRelayWire>,
+        Option<LatestClientReviewWire>,
+    ),
+    WorkbenchError,
+> {
     let state = fold_client_relay(snapshot)?;
     let Some(latest) = state.latest_result_relay() else {
-        return Ok(None);
+        return Ok((None, None));
     };
     // A result relay is only ever recorded against an official record, and
     // official records are never removed.
     let current = current_official(snapshot)?.ok_or(WorkbenchError::Unavailable)?;
+    let current = current_official_facts(&current)?;
     let relayed = &latest.relayed;
-    Ok(Some(OfficialClientRelayWire {
-        result_relay: relayed.result_relay,
-        official_version: relayed.official_version,
-        relayed_on_micros: relayed.relayed_on_micros,
-        agreement: standing_wire(relayed.standing),
-        currency: currency_wire(result_relay_currency(
-            relayed,
-            &current_official_facts(&current)?,
-        )),
-    }))
+    Ok((
+        Some(OfficialClientRelayWire {
+            result_relay: relayed.result_relay,
+            official_version: relayed.official_version,
+            relayed_on_micros: relayed.relayed_on_micros,
+            agreement: standing_wire(relayed.standing),
+            currency: currency_wire(result_relay_currency(relayed, &current)),
+        }),
+        latest_client_review(&state, &current)?,
+    ))
 }
 
 /// The wire form of an official record's agreement state; `Current` is
@@ -670,7 +682,8 @@ impl OfficialContentService {
 
     /// The S-02 official view: current and past official versions by handle,
     /// with no member, statement, decision, event or content ids, and the
-    /// latest result relay to the client folded from the same snapshot.
+    /// latest result relay to the client and the client review status of
+    /// the current official version folded from the same snapshot.
     pub async fn read_reflected(
         &self,
         viewer: Uuid,
@@ -681,7 +694,7 @@ impl OfficialContentService {
         for record in content.records {
             records.push(record_wire(record, &snapshot, self.content.as_ref()).await?);
         }
-        let latest_client_relay = latest_client_relay(&snapshot)?;
+        let (latest_client_relay, latest_client_review) = client_relay_lines(&snapshot)?;
         recheck_topic_access(
             &self.access,
             viewer,
@@ -706,6 +719,7 @@ impl OfficialContentService {
                     .map(reconsideration_wire)
                     .collect(),
                 latest_client_relay,
+                latest_client_review,
             },
             snapshot.access.authorization_position,
         ))

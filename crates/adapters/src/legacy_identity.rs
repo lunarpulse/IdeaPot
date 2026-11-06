@@ -819,6 +819,101 @@ mod tests {
     }
 
     #[test]
+    fn client_reviews_do_not_acquire_legacy_rewrites() {
+        let topic = Uuid::from_u128(90);
+        let review_id = Uuid::from_u128(96);
+        let review_event = Uuid::from_u128(93);
+        // A response carries review, relay and official version numbers,
+        // content references, an optional evidence material at a small
+        // version, an optional replacement by number, account ids and, when
+        // marked, entity ids with small versions; none of them is a legacy
+        // event reference.
+        let accepted = json!({ "ClientReviewRecorded": {
+            "review": 1,
+            "review_id": Uuid::from_u128(89),
+            "topic_id": topic,
+            "topic_version": 9,
+            "result_relay": 1,
+            "official_version": 1,
+            "outcome": "Accepted",
+            "quote": { "content_id": Uuid::from_u128(91), "version": 1 },
+            "speaker": { "content_id": Uuid::from_u128(92), "version": 1 },
+            "channel": "Meeting",
+            "source_time_micros": 1_762_128_000_000_000_i64,
+            "evidence": { "material_id": Uuid::from_u128(98), "version": 2 },
+            "replaces": null,
+            "changes": null,
+            "recorder": Uuid::from_u128(94)
+        }});
+        let corrected = json!({ "ClientReviewRecorded": {
+            "review": 2,
+            "review_id": Uuid::from_u128(88),
+            "topic_id": topic,
+            "topic_version": 9,
+            "result_relay": 1,
+            "official_version": 1,
+            "outcome": { "ConditionallyAccepted": {
+                "conditions": { "content_id": Uuid::from_u128(87), "version": 1 }
+            } },
+            "quote": { "content_id": Uuid::from_u128(86), "version": 1 },
+            "speaker": { "content_id": Uuid::from_u128(85), "version": 1 },
+            "channel": "Email",
+            "source_time_micros": 1_762_128_000_000_000_i64,
+            "evidence": null,
+            "replaces": { "Correction": {
+                "review": 1,
+                "reason": { "content_id": Uuid::from_u128(84), "version": 1 }
+            } },
+            "changes": null,
+            "recorder": Uuid::from_u128(94)
+        }});
+        let marked = json!({ "ClientReviewRecorded": {
+            "review": 3,
+            "review_id": review_id,
+            "topic_id": topic,
+            "topic_version": 9,
+            "result_relay": 1,
+            "official_version": 1,
+            "outcome": "ChangeRequested",
+            "quote": { "content_id": Uuid::from_u128(83), "version": 1 },
+            "speaker": { "content_id": Uuid::from_u128(82), "version": 1 },
+            "channel": "Call",
+            "source_time_micros": 1_762_214_400_000_000_i64,
+            "evidence": null,
+            "replaces": { "LaterResponse": { "review": 2 } },
+            "changes": [
+                { "Claim": { "id": Uuid::from_u128(81), "version": 1 } },
+                { "Decision": { "id": Uuid::from_u128(97), "version": 1 } }
+            ],
+            "recorder": Uuid::from_u128(95)
+        }});
+        let advanced = json!({
+            "schema_version": 1,
+            "topic_id": topic,
+            "cause": {
+                "kind": "ClientReviewRecorded",
+                "target": { "ClientReview": { "id": review_id } },
+                "event_id": review_event
+            },
+            "advanced_by": Uuid::from_u128(95)
+        });
+        let payloads = [
+            json!({ "ClientRelay": accepted }),
+            json!({ "ClientRelay": corrected }),
+            json!({ "ClientRelay": marked }),
+            advanced,
+        ];
+        for original in &payloads {
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(&payload, original);
+        }
+    }
+
+    #[test]
     fn client_statement_context_references_do_not_acquire_legacy_rewrites() {
         let topic = Uuid::from_u128(90);
         let statement_id = Uuid::from_u128(96);

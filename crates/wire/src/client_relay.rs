@@ -17,11 +17,18 @@
 //! `interpretations`), the correction and supersession additions
 //! (`corrections`, `superseded_by`, `supersedes`, `cited_version`) and the
 //! relay and no-response additions (`relays`, `no_responses`) and the result
-//! review additions (`official`, `result_relays`) are omitted when absent or
-//! empty, so a relay without them keeps its earlier bytes. No field reads
-//! elapsed time, a deadline or whether anything was read; no result relay
-//! carries the relayed official record's event id.
+//! review additions (`official`, `result_relays`) and the client review
+//! additions (`reviews`, `latest_client_review`,
+//! `review_evidence_candidates`, a review request's `changes`, a review
+//! result's `context_topic_version`) are omitted when absent or empty, so a
+//! relay without them keeps its earlier bytes. No field reads elapsed time,
+//! a deadline or whether anything was read; no result relay carries the
+//! relayed official record's event id. A client review response carries no
+//! entity id: only an evidence candidate names its material by the
+//! `material_id` every member already reads on S-02, and only for a
+//! material every topic member can see.
 use crate::agreement::OfficialAgreementStateWire;
+use crate::workbench::MaterialCitationWire;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
@@ -196,6 +203,51 @@ pub struct RecordResultReviewRelayWire {
     pub relayed_on_micros: i64,
 }
 
+/// What the client said about a relayed official version. There is no
+/// default: a response is recorded only when the client said it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientReviewOutcomeWire {
+    Accepted,
+    ConditionallyAccepted,
+    NotAccepted,
+    ChangeRequested,
+}
+
+/// How a new response replaces the relay's current response on screen: the
+/// client's later response, or the recorder's correction with why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClientReviewReplacesRequestWire {
+    LaterResponse { review: u64 },
+    Correction { review: u64, reason: String },
+}
+
+/// Request to record the client's explicit review response to one result
+/// relay. `conditions` only for an acceptance with conditions; `evidence`
+/// one material every topic member can see, at its current version;
+/// `replaces` the relay's current response when there is one.
+/// `source_time_micros` is UTC midnight of the day the client responded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordClientReviewWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub result_relay: u64,
+    pub outcome: ClientReviewOutcomeWire,
+    pub conditions: Option<String>,
+    pub quote: String,
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    pub source_time_micros: i64,
+    pub evidence: Option<MaterialCitationWire>,
+    pub replaces: Option<ClientReviewReplacesRequestWire>,
+    /// What a non-acceptance or change request changes, in the order
+    /// marked; omitted when nothing is marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ClientContextMarkWire>,
+}
+
 /// Result of a client relay command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientRelayResultWire {
@@ -293,6 +345,21 @@ pub enum ResultRelayCurrencyWire {
     },
 }
 
+/// Result of recording a client review response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientReviewResultWire {
+    /// The recorded response's number.
+    pub review: u64,
+    pub result_relay: u64,
+    /// The relay's official version, the only one the response is about.
+    pub official_version: u64,
+    /// The topic version a marked response advanced the context to; omitted
+    /// for an unmarked response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+    pub cursor: String,
+}
+
 /// The S-11 client relay screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientRelayWire {
@@ -316,6 +383,15 @@ pub struct ClientRelayWire {
     /// none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub result_relays: Vec<ResultRelayWire>,
+    /// The client review status of the current official version; omitted
+    /// when no client response is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_client_review: Option<LatestClientReviewWire>,
+    /// The materials a response may cite as evidence: every topic-members
+    /// material of this topic at its current version, in material id order;
+    /// omitted without a result relay or such a material.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_evidence_candidates: Vec<ClientReviewEvidenceCandidateWire>,
 }
 
 /// The current official version as a result relay preview shows it: its
@@ -359,6 +435,97 @@ pub struct ResultRelayWire {
     /// The topic version the relay was recorded at.
     pub topic_version: u64,
     pub recorded_at_micros: i64,
+    /// The client's recorded responses to this relay, ascending review
+    /// number; omitted when none is recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<ClientReviewWire>,
+}
+
+/// One recorded client review response to a result relay, in the client's
+/// words: about the relay's official version only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientReviewWire {
+    pub review: u64,
+    pub outcome: ClientReviewOutcomeWire,
+    /// The conditions the client stated; only for an acceptance with
+    /// conditions.
+    pub conditions: Option<String>,
+    /// The client's words, verbatim.
+    pub quote: String,
+    /// Who said it on the client side (display text).
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    /// UTC midnight of the day the client responded.
+    pub source_time_micros: i64,
+    /// The recorder's handle.
+    pub recorder: String,
+    /// The topic version the response was recorded at.
+    pub topic_version: u64,
+    pub recorded_at_micros: i64,
+    pub evidence: Option<ClientReviewEvidenceWire>,
+    /// The earlier response this one replaces.
+    pub replaces: Option<ClientReviewReplacesWire>,
+    /// The later response that replaced this one; `null` while current.
+    pub replaced_by: Option<ClientReviewReplacedByWire>,
+    /// What a marked non-acceptance or change request changed.
+    pub context_change: Option<ClientContextChangeWire>,
+}
+
+/// A response's cited material: its title and cited version, its current
+/// version and whether it is still available (not withdrawn or lost). No id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientReviewEvidenceWire {
+    pub title: String,
+    pub version: u64,
+    pub current_version: u64,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientReviewReplacementKindWire {
+    /// The client responded again.
+    LaterResponse,
+    /// The recorder corrected the record.
+    Correction,
+}
+
+/// The response a response replaces, how, and for a correction why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientReviewReplacesWire {
+    pub review: u64,
+    pub kind: ClientReviewReplacementKindWire,
+    pub reason: Option<String>,
+}
+
+/// The response that replaced a response, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientReviewReplacedByWire {
+    pub review: u64,
+    pub kind: ClientReviewReplacementKindWire,
+}
+
+/// The client review status of the current official version: the response,
+/// the relay and official version it binds to, its outcome and day, and the
+/// relay's currency. Never inferred from silence, agreement or
+/// officialization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LatestClientReviewWire {
+    pub review: u64,
+    pub result_relay: u64,
+    pub official_version: u64,
+    pub outcome: ClientReviewOutcomeWire,
+    pub source_time_micros: i64,
+    pub currency: ResultRelayCurrencyWire,
+}
+
+/// A material a review response may cite: every topic member can see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientReviewEvidenceCandidateWire {
+    pub material_id: Uuid,
+    /// Its current version.
+    pub version: u64,
+    pub title: String,
 }
 
 /// The records of this topic an answer may mark as changed, the same for

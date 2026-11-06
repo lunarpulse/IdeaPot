@@ -233,6 +233,12 @@ pub struct OfficialContentWire {
     /// and 5.8 bytes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_client_relay: Option<OfficialClientRelayWire>,
+    /// The client review status of the current official version: its own
+    /// latest recorded client response, else the latest one of the highest
+    /// past official version with one; absent when no response is recorded
+    /// (the entry 7 bytes). Never inferred from silence or agreement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_client_review: Option<crate::client_relay::LatestClientReviewWire>,
 }
 /// The client review fact of the S-02 official view, without identifiers:
 /// which official version the latest result relay relayed, on which day,

@@ -20,6 +20,10 @@ pub enum ChangeCauseKind {
     /// A topic member recorded a client statement and marked the existing
     /// claims, invariants or decision it changes.
     ClientStatementRecorded,
+    /// A topic member recorded a client review response that did not accept
+    /// or requested changes and marked the existing claims, invariants or
+    /// decision it changes.
+    ClientReviewRecorded,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeTarget {
@@ -44,6 +48,11 @@ pub enum ChangeTarget {
     ClientStatement {
         id: Uuid,
     },
+    /// The client review response that changed the existing context (its
+    /// `review_id`).
+    ClientReview {
+        id: Uuid,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCause {
@@ -62,6 +71,7 @@ impl CanonicalEncode for ChangeCauseKind {
             Self::PremiseChanged => "PremiseChanged",
             Self::ParticipationScopeAccepted => "ParticipationScopeAccepted",
             Self::ClientStatementRecorded => "ClientStatementRecorded",
+            Self::ClientReviewRecorded => "ClientReviewRecorded",
         });
     }
 }
@@ -75,6 +85,7 @@ impl CanonicalEncode for ChangeTarget {
             Self::Decision { id } => ("Decision", id),
             Self::ScopeObjection { id } => ("ScopeObjection", id),
             Self::ClientStatement { id } => ("ClientStatement", id),
+            Self::ClientReview { id } => ("ClientReview", id),
         };
         enc.field("id", id);
         enc.field("kind", kind);
@@ -132,6 +143,11 @@ pub fn valid_context_change(
             }
             ChangeTarget::ClientStatement { .. }
                 if cause.kind == ChangeCauseKind::ClientStatementRecorded =>
+            {
+                id.is_none() && version.is_none()
+            }
+            ChangeTarget::ClientReview { .. }
+                if cause.kind == ChangeCauseKind::ClientReviewRecorded =>
             {
                 id.is_none() && version.is_none()
             }

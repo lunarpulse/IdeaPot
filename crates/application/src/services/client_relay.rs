@@ -42,6 +42,18 @@
 //! one event on the relay stream only and declares the official stream too,
 //! so a stale preview or a concurrent officialization or reconsideration
 //! conflicts.
+//!
+//! Any current member also records the client's explicit review response to
+//! one result relay (accepted, accepted with conditions, not accepted,
+//! changes requested), in the client's words, with one topic-members
+//! material as optional evidence. A response binds to the relay's official
+//! version; a later response replaces the relay's current one as the
+//! client's later response or as its recorder's correction. The command
+//! declares the topic and relay streams and the cited material's stream,
+//! never the official stream, so a response neither races nor follows
+//! officialization and reconsideration. Only a non-acceptance or change
+//! request whose recorder marks what it changes advances the topic context
+//! and adds the reconsideration reaction, like a marked statement.
 use super::context_reason::excerpt;
 use super::impact::CachedContent;
 use super::official::{agreement_wire, current_official, official_record, CurrentOfficial};
@@ -50,25 +62,27 @@ use super::topic_command::{
     length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
     TopicCommandPorts,
 };
-use super::workbench::{state_label, WorkbenchError};
+use super::workbench::{state_label, Fold, MaterialRefs, WorkbenchError};
 use super::{member_name, one_line, recheck_topic_access, text_block, LineProblem};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
     ContentStorePort, ContentWrite, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicAccessFacts, Uuid,
-    WorkbenchReadPort, WorkbenchSnapshot,
+    IdempotencyRecord, LedgerPosition, MaterialAudience, Principal, RecordedDomainEvent,
+    TopicAccessFacts, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::{
     agreement::{decision_stream_id, official_stream_id},
     cause::{ChangeCause, ChangeCauseKind},
-    claim::{ClientStatementCitation, EpistemicState},
+    claim::{ClientStatementCitation, EpistemicState, MaterialCitation},
     client_relay::{
         self, check_context_marks, client_relay_stream_id, context_cause, result_relay_currency,
-        ClientChannel, ClientContextFacts, ClientContextMark, ClientContextTarget,
-        ClientQuestionStatus, ClientRelayError, ClientRelayEvent, ClientRelayState,
-        ClientStatementRecorded, CurrentOfficialFacts, PoseClientQuestion, RecordClientAnswer,
-        RecordClientNoResponse, RecordClientOpinion, RecordClientQuestionRelayed,
-        RecordResultReviewRelay, RelayedOfficialStanding, ResultRelayCurrency,
+        review_context_cause, ClientChannel, ClientContextFacts, ClientContextMark,
+        ClientContextTarget, ClientQuestionStatus, ClientRelayError, ClientRelayEvent,
+        ClientRelayState, ClientReviewOutcome, ClientReviewReplaces, ClientStatementRecorded,
+        CurrentOfficialFacts, PoseClientQuestion, RecordClientAnswer, RecordClientNoResponse,
+        RecordClientOpinion, RecordClientQuestionRelayed, RecordClientReview,
+        RecordResultReviewRelay, RelayedOfficialStanding, ResultRelayCurrency, ReviewEvidenceFacts,
+        ReviewRecord,
     },
     topic::{self, AdvanceTopicContext, TopicContextAdvanced, TopicWorkbenchState},
 };
@@ -81,8 +95,11 @@ use ideapot_wire::{
     ClientContextChangeWire, ClientContextTargetKindWire, ClientContextTargetWire,
     ClientDecisionCandidateWire, ClientInterpretationWire, ClientInvariantCandidateWire,
     ClientNoResponseWire, ClientOpinionWire, ClientQuestionRelayWire, ClientQuestionStatusWire,
-    ClientQuestionWire, ClientRelayOfficialWire, ClientRelayWire, OfficialAgreementStateWire,
-    ResultRelayCurrencyWire, ResultRelayWire,
+    ClientQuestionWire, ClientRelayOfficialWire, ClientRelayWire,
+    ClientReviewEvidenceCandidateWire, ClientReviewEvidenceWire, ClientReviewOutcomeWire,
+    ClientReviewReplacedByWire, ClientReviewReplacementKindWire, ClientReviewReplacesWire,
+    ClientReviewWire, LatestClientReviewWire, OfficialAgreementStateWire, ResultRelayCurrencyWire,
+    ResultRelayWire,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -96,6 +113,7 @@ const SUPERSEDE: &str = "SupersedeClientStatement";
 const RECORD_RELAY: &str = "RecordClientQuestionRelayed";
 const RECORD_NO_RESPONSE: &str = "RecordClientNoResponse";
 const RECORD_RESULT_RELAY: &str = "RecordResultReviewRelay";
+const RECORD_REVIEW: &str = "RecordClientReview";
 
 const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
 
@@ -132,6 +150,19 @@ const REASON_MESSAGES: [&str; 3] = [
 ];
 const NO_RESPONSE_REASON_MESSAGES: [&str; 3] = [
     "Enter why you are recording no response.",
+    "Remove control characters from the reason.",
+    "Keep the reason to 1000 characters or fewer.",
+];
+const CONDITIONS_MAX: usize = 2000;
+const REVIEW_DATE_FORMAT: &str = "Enter the date the client responded as YYYY-MM-DD.";
+const CONDITIONS_ONLY: &str = "Conditions apply only to an acceptance with conditions.";
+const CONDITIONS_MESSAGES: [&str; 3] = [
+    "Enter the conditions the client stated.",
+    "Remove control characters from the conditions.",
+    "Keep the conditions to 2000 characters or fewer.",
+];
+const CORRECTION_REASON_MESSAGES: [&str; 3] = [
+    "Enter why the record is corrected.",
     "Remove control characters from the reason.",
     "Keep the reason to 1000 characters or fewer.",
 ];
@@ -370,6 +401,151 @@ struct StoredResultRelayReceipt {
     official_version: u64,
 }
 
+/// What the client said about a relayed official version, as a request
+/// names it; an acceptance with conditions carries them in
+/// `RecordClientReviewRequest::conditions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientReviewOutcomeKind {
+    Accepted,
+    ConditionallyAccepted,
+    NotAccepted,
+    ChangeRequested,
+}
+
+/// How a new response replaces the relay's current response on screen: the
+/// client's later response, or the recorder's correction with why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientReviewReplacesRequest {
+    LaterResponse { review: u64 },
+    Correction { review: u64, reason: String },
+}
+
+impl ClientReviewReplacesRequest {
+    fn review(&self) -> u64 {
+        match self {
+            Self::LaterResponse { review } | Self::Correction { review, .. } => *review,
+        }
+    }
+}
+
+/// Records the client's explicit review response to result relay
+/// `result_relay`: the outcome (with the conditions the client stated for an
+/// acceptance with conditions), the client's words, who said it, the channel
+/// and the UTC midnight of the day the client responded, optionally one
+/// topic-members material at its current version as evidence, the relay's
+/// current response it replaces when there is one, and for a non-acceptance
+/// or change request what it changes at the versions the recorder saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordClientReviewRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub result_relay: u64,
+    pub outcome: ClientReviewOutcomeKind,
+    pub conditions: Option<String>,
+    pub quote: String,
+    pub speaker: String,
+    pub channel: ClientChannel,
+    pub source_time_micros: i64,
+    pub evidence: Option<MaterialCitation>,
+    pub replaces: Option<ClientReviewReplacesRequest>,
+    /// In request order; empty when the response changes nothing.
+    pub changes: Vec<ClientContextMark>,
+}
+
+/// Receipt of a recorded client review response: its number, the relay and
+/// the official version it binds to and, when marked, the topic version the
+/// same batch advanced the context to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientReviewReceipt {
+    pub review: u64,
+    pub result_relay: u64,
+    pub official_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_topic_version: Option<u64>,
+    pub cursor: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredReviewReceipt {
+    review: u64,
+    result_relay: u64,
+    official_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_topic_version: Option<u64>,
+}
+
+/// A review request's outcome with its checked conditions.
+#[derive(Clone, Copy)]
+enum CheckedOutcome<'t> {
+    Accepted,
+    ConditionallyAccepted(&'t str),
+    NotAccepted,
+    ChangeRequested,
+}
+
+impl CheckedOutcome<'_> {
+    fn is_acceptance(self) -> bool {
+        matches!(self, Self::Accepted | Self::ConditionallyAccepted(_))
+    }
+
+    /// The digest's outcome byte.
+    fn code(self) -> u8 {
+        match self {
+            Self::Accepted => 0,
+            Self::ConditionallyAccepted(_) => 1,
+            Self::NotAccepted => 2,
+            Self::ChangeRequested => 3,
+        }
+    }
+}
+
+/// A review request's replacement with its checked reason.
+#[derive(Clone, Copy)]
+enum CheckedReplaces<'t> {
+    LaterResponse(u64),
+    Correction(u64, &'t str),
+}
+
+/// The conditions apply to an acceptance with conditions only, where they
+/// are required, with raw control characters refused before trimming.
+fn checked_outcome(
+    outcome: ClientReviewOutcomeKind,
+    conditions: Option<&str>,
+) -> Result<CheckedOutcome<'_>, WorkbenchError> {
+    match (outcome, conditions) {
+        (ClientReviewOutcomeKind::ConditionallyAccepted, conditions) => {
+            Ok(CheckedOutcome::ConditionallyAccepted(block(
+                conditions.unwrap_or_default(),
+                CONDITIONS_MAX,
+                CONDITIONS_MESSAGES,
+            )?))
+        }
+        (_, Some(_)) => Err(WorkbenchError::Invalid(CONDITIONS_ONLY.into())),
+        (ClientReviewOutcomeKind::Accepted, None) => Ok(CheckedOutcome::Accepted),
+        (ClientReviewOutcomeKind::NotAccepted, None) => Ok(CheckedOutcome::NotAccepted),
+        (ClientReviewOutcomeKind::ChangeRequested, None) => Ok(CheckedOutcome::ChangeRequested),
+    }
+}
+
+/// A correction needs its reason, with raw control characters refused
+/// before trimming.
+fn checked_replaces(
+    replaces: Option<&ClientReviewReplacesRequest>,
+) -> Result<Option<CheckedReplaces<'_>>, WorkbenchError> {
+    Ok(match replaces {
+        None => None,
+        Some(ClientReviewReplacesRequest::LaterResponse { review }) => {
+            Some(CheckedReplaces::LaterResponse(*review))
+        }
+        Some(ClientReviewReplacesRequest::Correction { review, reason }) => {
+            Some(CheckedReplaces::Correction(
+                *review,
+                block(reason, REASON_MAX, CORRECTION_REASON_MESSAGES)?,
+            ))
+        }
+    })
+}
+
 /// What an idempotency receipt stored, with the commit's cursor (its last
 /// token).
 fn stored_receipt<S: DeserializeOwned>(
@@ -431,9 +607,13 @@ pub(crate) fn relay_error(error: ClientRelayError) -> WorkbenchError {
         | ClientRelayError::CheckedBeforeRelay
         | ClientRelayError::NoOfficialContent
         | ClientRelayError::ResultRelayedAfterRecording
-        | ClientRelayError::RelayedBeforeOfficialization => {
-            WorkbenchError::Invalid(error.to_string())
-        }
+        | ClientRelayError::RelayedBeforeOfficialization
+        | ClientRelayError::NoSuchResultRelay
+        | ClientRelayError::NoSuchReview
+        | ClientRelayError::NotTheReviewRecorder
+        | ClientRelayError::ReviewSaidBeforeRelay
+        | ClientRelayError::ContextMarksNotAllowed
+        | ClientRelayError::NoSuchEvidence => WorkbenchError::Invalid(error.to_string()),
         ClientRelayError::Conflict => WorkbenchError::Conflict,
         ClientRelayError::InvalidContentReference | ClientRelayError::OutOfOrder => {
             WorkbenchError::Unavailable
@@ -550,6 +730,78 @@ pub(crate) fn current_official_facts(
             .ok_or(WorkbenchError::Unavailable)?,
         standing: standing_of(&current.agreement),
     })
+}
+
+pub(crate) fn outcome_wire(outcome: &ClientReviewOutcome) -> ClientReviewOutcomeWire {
+    match outcome {
+        ClientReviewOutcome::Accepted => ClientReviewOutcomeWire::Accepted,
+        ClientReviewOutcome::ConditionallyAccepted { .. } => {
+            ClientReviewOutcomeWire::ConditionallyAccepted
+        }
+        ClientReviewOutcome::NotAccepted => ClientReviewOutcomeWire::NotAccepted,
+        ClientReviewOutcome::ChangeRequested => ClientReviewOutcomeWire::ChangeRequested,
+    }
+}
+
+fn replacement_kind(replaces: &ClientReviewReplaces) -> ClientReviewReplacementKindWire {
+    match replaces {
+        ClientReviewReplaces::LaterResponse { .. } => {
+            ClientReviewReplacementKindWire::LaterResponse
+        }
+        ClientReviewReplaces::Correction { .. } => ClientReviewReplacementKindWire::Correction,
+    }
+}
+
+/// The client review status of the current official version as S-11 and
+/// the S-02 official view show it: `client_review_for` of the current
+/// official version, with the currency of the relay the response binds to.
+/// `None` without a recorded response, whatever was relayed, agreed or
+/// officialized.
+pub(crate) fn latest_client_review(
+    state: &ClientRelayState,
+    current: &CurrentOfficialFacts,
+) -> Result<Option<LatestClientReviewWire>, WorkbenchError> {
+    let Some(record) = state.client_review_for(current.official_version) else {
+        return Ok(None);
+    };
+    let recorded = &record.recorded;
+    let relay = state
+        .result_relay(recorded.result_relay)
+        .ok_or(WorkbenchError::Unavailable)?;
+    Ok(Some(LatestClientReviewWire {
+        review: recorded.review,
+        result_relay: recorded.result_relay,
+        official_version: recorded.official_version,
+        outcome: outcome_wire(&recorded.outcome),
+        source_time_micros: recorded.source_time_micros,
+        currency: currency_wire(result_relay_currency(&relay.relayed, current)),
+    }))
+}
+
+/// The materials a review response may cite, from one snapshot's fold:
+/// this topic's materials every topic member can see, neither withdrawn,
+/// lost nor an unconfirmed extraction, in material id order. The same for
+/// every current member.
+fn citable_materials(
+    fold: &Fold,
+    topic_id: Uuid,
+) -> impl Iterator<Item = (Uuid, &MaterialRefs)> + '_ {
+    fold.materials
+        .iter()
+        .filter(move |(_, material)| {
+            material.registration.topic_id == topic_id
+                && material.registration.audience == MaterialAudience::TopicMembers
+                && !material.excluded()
+        })
+        .map(|(id, material)| (*id, material))
+}
+
+fn review_evidence_facts(fold: &Fold, topic_id: Uuid) -> ReviewEvidenceFacts {
+    ReviewEvidenceFacts {
+        citable: citable_materials(fold, topic_id)
+            .map(|(id, material)| (id, material.version))
+            .collect(),
+    }
 }
 
 fn pose_digest(topic_id: Uuid, question: &str) -> [u8; 32] {
@@ -722,6 +974,63 @@ fn result_relay_digest(request: &RecordResultReviewRelayRequest) -> [u8; 32] {
     }
     hasher.update([channel_code(request.channel)]);
     hasher.update(request.relayed_on_micros.to_be_bytes());
+    hasher.finalize().into()
+}
+
+/// `client-review-v1`: the topic, the result relay, the outcome code, the
+/// checked conditions (0, or 1 and the text), the checked words and
+/// speaker, the channel code, the said date, the evidence (0, or 1, the
+/// material id and version), the replacement (0; 1 and the later response's
+/// replaced number; 2, the corrected number and the checked reason), then the
+/// marks with their count always present.
+fn review_digest(
+    request: &RecordClientReviewRequest,
+    outcome: CheckedOutcome<'_>,
+    quote: &str,
+    speaker: &str,
+    replaces: Option<CheckedReplaces<'_>>,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"client-review-v1");
+    hasher.update(request.topic_id.as_bytes());
+    hasher.update(request.result_relay.to_be_bytes());
+    hasher.update([outcome.code()]);
+    match outcome {
+        CheckedOutcome::ConditionallyAccepted(conditions) => {
+            hasher.update([1u8]);
+            length_prefixed(&mut hasher, conditions);
+        }
+        CheckedOutcome::Accepted
+        | CheckedOutcome::NotAccepted
+        | CheckedOutcome::ChangeRequested => {
+            hasher.update([0u8]);
+        }
+    }
+    length_prefixed(&mut hasher, quote);
+    length_prefixed(&mut hasher, speaker);
+    hasher.update([channel_code(request.channel)]);
+    hasher.update(request.source_time_micros.to_be_bytes());
+    match &request.evidence {
+        Some(evidence) => {
+            hasher.update([1u8]);
+            hasher.update(evidence.material_id.as_bytes());
+            hasher.update(evidence.version.to_be_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+    match replaces {
+        None => hasher.update([0u8]),
+        Some(CheckedReplaces::LaterResponse(review)) => {
+            hasher.update([1u8]);
+            hasher.update(review.to_be_bytes());
+        }
+        Some(CheckedReplaces::Correction(review, reason)) => {
+            hasher.update([2u8]);
+            hasher.update(review.to_be_bytes());
+            length_prefixed(&mut hasher, reason);
+        }
+    }
+    digest_mark_list(&mut hasher, &request.changes);
     hasher.finalize().into()
 }
 
@@ -905,8 +1214,8 @@ struct ContextRecords<'s> {
     wordings: Vec<(u64, &'s ContentRef)>,
     /// The decision stream's version.
     decision_stream_version: u64,
-    /// Every client statement advance on the topic stream with the topic
-    /// version it moved the topic to.
+    /// Every client statement and client review response advance on the
+    /// topic stream with the topic version it moved the topic to.
     advances: Vec<(&'s ChangeCause, u64)>,
 }
 
@@ -996,7 +1305,11 @@ impl<'s> ContextRecords<'s> {
                     ..
                 }) if stream_id == topic_id
                     && *advanced_topic == topic_id
-                    && cause.kind == ChangeCauseKind::ClientStatementRecorded =>
+                    && matches!(
+                        cause.kind,
+                        ChangeCauseKind::ClientStatementRecorded
+                            | ChangeCauseKind::ClientReviewRecorded
+                    ) =>
                 {
                     records.advances.push((cause, topic_version));
                 }
@@ -2328,6 +2641,225 @@ async fn result_relay_inner(
     ))
 }
 
+/// Records the client's explicit review response to one result relay. Any
+/// current member may (D4), also for a relay of a past official version;
+/// only the recorder of the replaced response may correct it.
+///
+/// Order: person check, input validation (raw control characters in the
+/// words, the speaker, the conditions and a correction's reason refused
+/// before trimming; the conditions only and always for an acceptance with
+/// conditions; the date is a UTC midnight; relay, replaced response and
+/// evidence version 0; marks only for a non-acceptance or change request,
+/// their count, duplicates and version 0; no port call), command guard, one
+/// snapshot, membership (`not found` otherwise; the permission to record),
+/// the relay state, the markable records and the citable materials folded
+/// from that snapshot, and only then an idempotent replay; one clock read,
+/// the review id, the words, speaker, conditions and reason references, the
+/// event id; then `decide_record_review` (the relay, the replacement chain,
+/// the correction's recorder, the dates, the marks, the evidence). The batch
+/// declares the topic and relay streams and the cited material's stream at
+/// their judged versions, never the official stream, no topic-wide guard,
+/// and writes one event on the relay stream; a marked response also writes
+/// its context reaction in the same batch, like a marked statement.
+pub async fn record_client_review(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordClientReviewRequest,
+) -> Result<ClientReviewReceipt, WorkbenchError> {
+    super::observe::command(
+        SERVICE,
+        RECORD_REVIEW,
+        request.topic_id,
+        review_inner(ports, principal, request),
+    )
+    .await
+}
+
+fn review_receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<ClientReviewReceipt, WorkbenchError> {
+    let (stored, cursor): (StoredReviewReceipt, _) = stored_receipt(bytes, cursor_tokens)?;
+    Ok(ClientReviewReceipt {
+        review: stored.review,
+        result_relay: stored.result_relay,
+        official_version: stored.official_version,
+        context_topic_version: stored.context_topic_version,
+        cursor,
+    })
+}
+
+async fn review_inner(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    request: RecordClientReviewRequest,
+) -> Result<(ClientReviewReceipt, bool), WorkbenchError> {
+    let principal_id = person(principal, NOT_HUMAN)?;
+    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let outcome = checked_outcome(request.outcome, request.conditions.as_deref())?;
+    let replaces = checked_replaces(request.replaces.as_ref())?;
+    if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
+        return Err(WorkbenchError::Invalid(REVIEW_DATE_FORMAT.into()));
+    }
+    if request.result_relay == 0 {
+        return Err(relay_error(ClientRelayError::NoSuchResultRelay));
+    }
+    if request
+        .replaces
+        .as_ref()
+        .is_some_and(|replaces| replaces.review() == 0)
+    {
+        return Err(relay_error(ClientRelayError::NoSuchReview));
+    }
+    if request
+        .evidence
+        .as_ref()
+        .is_some_and(|evidence| evidence.version == 0)
+    {
+        return Err(relay_error(ClientRelayError::NoSuchEvidence));
+    }
+    if !request.changes.is_empty() && outcome.is_acceptance() {
+        return Err(relay_error(ClientRelayError::ContextMarksNotAllowed));
+    }
+    check_context_marks(&request.changes).map_err(relay_error)?;
+    let topic_id = request.topic_id;
+    let key = topic_command_key(principal_id, RECORD_REVIEW, topic_id, request.command_id);
+    let digest = review_digest(&request, outcome, quote, speaker, replaces);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    let facts = &snapshot.access.facts;
+    let state = fold_client_relay(&snapshot)?;
+    let records = ContextRecords::of(&snapshot);
+    let context = records.facts();
+    let fold = Fold::from_snapshot(&snapshot);
+    let evidence = review_evidence_facts(&fold, topic_id);
+    // Membership is the permission to record (D4). The correction's
+    // permission (the replaced response's recorder) is judged after the
+    // replay: the key holds the principal and a recorder never changes, so a
+    // stored receipt replays only a correction its recorder committed.
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((
+            review_receipt(&stored.result_bytes, stored.cursor_tokens)?,
+            true,
+        ));
+    }
+    let recorded_at = ports.clock.now_micros();
+    let mut content_writes = Vec::with_capacity(4);
+    let review_id = ports.ids.next_uuid();
+    let quote = new_content(ports.ids, quote, &mut content_writes);
+    let speaker = new_content(ports.ids, speaker, &mut content_writes);
+    let outcome = match outcome {
+        CheckedOutcome::Accepted => ClientReviewOutcome::Accepted,
+        CheckedOutcome::ConditionallyAccepted(conditions) => {
+            ClientReviewOutcome::ConditionallyAccepted {
+                conditions: new_content(ports.ids, conditions, &mut content_writes),
+            }
+        }
+        CheckedOutcome::NotAccepted => ClientReviewOutcome::NotAccepted,
+        CheckedOutcome::ChangeRequested => ClientReviewOutcome::ChangeRequested,
+    };
+    let replaces = match replaces {
+        None => None,
+        Some(CheckedReplaces::LaterResponse(review)) => {
+            Some(ClientReviewReplaces::LaterResponse { review })
+        }
+        Some(CheckedReplaces::Correction(review, reason)) => {
+            Some(ClientReviewReplaces::Correction {
+                review,
+                reason: new_content(ports.ids, reason, &mut content_writes),
+            })
+        }
+    };
+    let event_id = ports.ids.next_event_id();
+    let recorded = client_relay::decide_record_review(
+        facts,
+        &state,
+        &context,
+        &evidence,
+        RecordClientReview {
+            topic_id,
+            review_id,
+            recorder: principal_id,
+            result_relay: request.result_relay,
+            outcome,
+            quote,
+            speaker,
+            channel: request.channel,
+            source_time_micros: request.source_time_micros,
+            evidence: request.evidence,
+            replaces,
+            changes: request.changes,
+            recorded_at_micros: recorded_at,
+        },
+    )
+    .map_err(relay_error)?;
+    // The cited material's stream at its judged version: its current
+    // version, withdrawal and access.
+    let evidence_expected = match &recorded.evidence {
+        Some(cited) => Some(ExpectedStreamVersion {
+            stream_id: cited.material_id,
+            version: fold
+                .versions
+                .get(&cited.material_id)
+                .copied()
+                .ok_or(WorkbenchError::Unavailable)?,
+        }),
+        None => None,
+    };
+    let reaction = match review_context_cause(event_id, &recorded) {
+        Some(cause) => {
+            let declared = records.declared(recorded.changes.as_deref().unwrap_or_default())?;
+            Some(caused_reaction(
+                ports,
+                &snapshot,
+                cause,
+                event_id,
+                declared,
+                principal_id,
+            )?)
+        }
+        None => None,
+    };
+    let mut expected_versions = vec![topic_expected(facts), relay_expected(topic_id, &state)];
+    expected_versions.extend(evidence_expected);
+    let mut stored = StoredReviewReceipt {
+        review: recorded.review,
+        result_relay: recorded.result_relay,
+        official_version: recorded.official_version,
+        context_topic_version: None,
+    };
+    let mut events = vec![Pending {
+        event_id,
+        stream_id: client_relay_stream_id(topic_id),
+        causation_id: key.key,
+        event: DomainEvent::ClientRelay(ClientRelayEvent::ClientReviewRecorded(recorded)),
+    }];
+    if let Some(reaction) = reaction {
+        expected_versions.extend(reaction.expected);
+        events.extend(reaction.events);
+        stored.context_topic_version = Some(reaction.topic_version);
+    }
+    let committed = commit_judged(
+        ports,
+        principal,
+        key,
+        digest,
+        Judged {
+            recorded_at,
+            stored,
+            events,
+            expected_versions,
+            content_writes,
+        },
+    )
+    .await?;
+    Ok((
+        review_receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
+}
+
 /// The S-11 read: every question of the topic newest first, each with its
 /// answers in statement order, its relays and no responses in number order
 /// and its status from the relay records alone, what an answer may mark, the
@@ -2367,8 +2899,12 @@ impl ClientRelayService {
     /// and each result relay with the body of the official record it names
     /// come from the same snapshot; a relay whose official record is missing
     /// or differs in its versions is a storage fault. No execution fact is
-    /// read. Carries no member, account, event, statement or content id; the
-    /// only ids are the candidates' claim and invariant ids every member
+    /// read. Each result relay carries its client review responses with
+    /// their evidence's current state, and the client review status of the
+    /// current official version comes from the relay records alone. Carries
+    /// no member, account, event, statement, review or content id; the only
+    /// ids are the candidates' claim and invariant ids and the evidence
+    /// candidates' material ids (topic-members materials only) every member
     /// already reads on S-02.
     pub async fn read_reflected(
         &self,
@@ -2488,8 +3024,7 @@ impl ClientRelayService {
             });
         }
         let context_targets = records.candidates_wire(content).await?;
-        let (official, result_relays) =
-            result_review_wire(content, &snapshot, &state, &recorded_at).await?;
+        let review = result_review_wire(content, &snapshot, &state, &records, &recorded_at).await?;
         let topic_version = snapshot.access.facts.version;
         recheck_topic_access(&self.access, viewer, topic_id, topic_version).await?;
         Ok((
@@ -2500,24 +3035,38 @@ impl ClientRelayService {
                 questions,
                 opinions,
                 context_targets,
-                official,
-                result_relays,
+                official: review.official,
+                result_relays: review.result_relays,
+                latest_client_review: review.latest_client_review,
+                review_evidence_candidates: review.review_evidence_candidates,
             },
             snapshot.access.authorization_position,
         ))
     }
 }
 
+/// The S-11 result review, from the read's one snapshot.
+struct ResultReview {
+    official: Option<ClientRelayOfficialWire>,
+    result_relays: Vec<ResultRelayWire>,
+    latest_client_review: Option<LatestClientReviewWire>,
+    review_evidence_candidates: Vec<ClientReviewEvidenceCandidateWire>,
+}
+
 /// The S-11 result review: the current official version a relay would
 /// relay, with its bodies and standing, and every result relay newest first
 /// with the bodies of the official record it names, the standing it was
-/// relayed with and its currency against the current official version.
+/// relayed with, its currency against the current official version and its
+/// client review responses; with a result relay, also the client review
+/// status of the current official version and the materials a response may
+/// cite.
 async fn result_review_wire(
     content: &dyn ContentStorePort,
     snapshot: &WorkbenchSnapshot,
     state: &ClientRelayState,
+    records: &ContextRecords<'_>,
     recorded_at: &BTreeMap<Uuid, i64>,
-) -> Result<(Option<ClientRelayOfficialWire>, Vec<ResultRelayWire>), WorkbenchError> {
+) -> Result<ResultReview, WorkbenchError> {
     let current = current_official(snapshot)?;
     let official = match &current {
         Some(current) => {
@@ -2536,7 +3085,12 @@ async fn result_review_wire(
         None => None,
     };
     if state.result_relays.is_empty() {
-        return Ok((official, Vec::new()));
+        return Ok(ResultReview {
+            official,
+            result_relays: Vec::new(),
+            latest_client_review: None,
+            review_evidence_candidates: Vec::new(),
+        });
     }
     // A result relay is only ever recorded against an official record, and
     // official records are never removed.
@@ -2545,6 +3099,7 @@ async fn result_review_wire(
         .map(current_official_facts)
         .transpose()?
         .ok_or(WorkbenchError::Unavailable)?;
+    let fold = Fold::from_snapshot(snapshot);
     let mut result_relays = Vec::with_capacity(state.result_relays.len());
     for record in state.result_relays.iter().rev() {
         let relayed = &record.relayed;
@@ -2555,6 +3110,23 @@ async fn result_review_wire(
                     && source.topic_version == relayed.official_topic_version
             })
             .ok_or(WorkbenchError::Unavailable)?;
+        let mut reviews = Vec::new();
+        for review in state.reviews_of(relayed.result_relay) {
+            reviews.push(
+                review_wire(
+                    content,
+                    ReviewSources {
+                        snapshot,
+                        records,
+                        state,
+                        fold: &fold,
+                        recorded_at,
+                    },
+                    review,
+                )
+                .await?,
+            );
+        }
         result_relays.push(ResultRelayWire {
             result_relay: relayed.result_relay,
             official_version: relayed.official_version,
@@ -2573,9 +3145,132 @@ async fn result_review_wire(
                 .get(&record.event_id)
                 .copied()
                 .ok_or(WorkbenchError::Unavailable)?,
+            reviews,
         });
     }
-    Ok((official, result_relays))
+    let mut review_evidence_candidates = Vec::new();
+    for (material_id, material) in citable_materials(&fold, snapshot.access.facts.topic_id) {
+        review_evidence_candidates.push(ClientReviewEvidenceCandidateWire {
+            material_id,
+            version: material.version,
+            title: body(content, &material.registration.title).await?,
+        });
+    }
+    Ok(ResultReview {
+        official,
+        result_relays,
+        latest_client_review: latest_client_review(state, &current)?,
+        review_evidence_candidates,
+    })
+}
+
+/// What a client review response's wire form is read from, all of the
+/// read's one snapshot.
+#[derive(Clone, Copy)]
+struct ReviewSources<'r, 's> {
+    snapshot: &'r WorkbenchSnapshot,
+    records: &'r ContextRecords<'s>,
+    state: &'r ClientRelayState,
+    fold: &'r Fold,
+    recorded_at: &'r BTreeMap<Uuid, i64>,
+}
+
+/// One client review response as S-11 shows it: its bodies, the recorder's
+/// handle, its evidence with the material's current version and
+/// availability, what it replaces and what replaced it, and for a marked
+/// response the topic version its caused advance moved the topic to with
+/// its targets at the marked versions.
+async fn review_wire(
+    content: &dyn ContentStorePort,
+    sources: ReviewSources<'_, '_>,
+    review: &ReviewRecord,
+) -> Result<ClientReviewWire, WorkbenchError> {
+    let recorded = &review.recorded;
+    let conditions = match &recorded.outcome {
+        ClientReviewOutcome::ConditionallyAccepted { conditions } => {
+            Some(body(content, conditions).await?)
+        }
+        ClientReviewOutcome::Accepted
+        | ClientReviewOutcome::NotAccepted
+        | ClientReviewOutcome::ChangeRequested => None,
+    };
+    let evidence = match &recorded.evidence {
+        Some(cited) => {
+            let material = sources
+                .fold
+                .materials
+                .get(&cited.material_id)
+                .ok_or(WorkbenchError::Unavailable)?;
+            Some(ClientReviewEvidenceWire {
+                title: body(content, &material.registration.title).await?,
+                version: cited.version,
+                current_version: material.version,
+                available: !material.unavailable(),
+            })
+        }
+        None => None,
+    };
+    let replaces = match &recorded.replaces {
+        Some(ClientReviewReplaces::LaterResponse { review }) => Some(ClientReviewReplacesWire {
+            review: *review,
+            kind: ClientReviewReplacementKindWire::LaterResponse,
+            reason: None,
+        }),
+        Some(ClientReviewReplaces::Correction { review, reason }) => {
+            Some(ClientReviewReplacesWire {
+                review: *review,
+                kind: ClientReviewReplacementKindWire::Correction,
+                reason: Some(body(content, reason).await?),
+            })
+        }
+        None => None,
+    };
+    let replaced_by = sources
+        .state
+        .replacement_of(recorded.review)
+        .and_then(|later| {
+            later
+                .recorded
+                .replaces
+                .as_ref()
+                .map(|replaces| ClientReviewReplacedByWire {
+                    review: later.recorded.review,
+                    kind: replacement_kind(replaces),
+                })
+        });
+    let context_change = match (
+        review_context_cause(review.event_id, recorded),
+        recorded.changes.as_deref(),
+    ) {
+        (Some(cause), Some(targets)) => Some(ClientContextChangeWire {
+            topic_version: sources
+                .records
+                .advanced_to(&cause)
+                .ok_or(WorkbenchError::Unavailable)?,
+            targets: sources.records.targets_wire(content, targets).await?,
+        }),
+        _ => None,
+    };
+    Ok(ClientReviewWire {
+        review: recorded.review,
+        outcome: outcome_wire(&recorded.outcome),
+        conditions,
+        quote: body(content, &recorded.quote).await?,
+        speaker: body(content, &recorded.speaker).await?,
+        channel: channel_wire(recorded.channel),
+        source_time_micros: recorded.source_time_micros,
+        recorder: member_name(sources.snapshot, recorded.recorder),
+        topic_version: recorded.topic_version,
+        recorded_at_micros: sources
+            .recorded_at
+            .get(&review.event_id)
+            .copied()
+            .ok_or(WorkbenchError::Unavailable)?,
+        evidence,
+        replaces,
+        replaced_by,
+        context_change,
+    })
 }
 
 async fn statement_wire(

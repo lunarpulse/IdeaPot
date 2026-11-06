@@ -7,16 +7,16 @@
 //! of a cause the viewer may see. Members appear as handles, former members as
 //! `a former member`. Optional fields always serialize (as `null`) so the key
 //! set of every type is fixed; only the reconsideration additions, an
-//! execution's judgment request, a row's participation objection number and
-//! a row's client statement are omitted when absent, so a topic without them
-//! keeps its earlier bytes. The participation scope (`scope`) is always
-//! present.
+//! execution's judgment request, a row's participation objection number, a
+//! row's client statement and a row's client review response are omitted
+//! when absent, so a topic without them keeps its earlier bytes. The
+//! participation scope (`scope`) is always present.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ClientChannelWire, ClientContextTargetWire, ClientStatementKindWire, ClientWordingWire,
-    ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire,
+    ClientChannelWire, ClientContextTargetWire, ClientReviewOutcomeWire, ClientStatementKindWire,
+    ClientWordingWire, ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire,
     ParticipationScopeWire, ReconsiderationWire, ReversibilityWire, RoundStatusWire,
 };
 
@@ -101,6 +101,35 @@ pub struct ImpactChangeWire {
     /// other rows keep their earlier bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_statement: Option<ImpactClientStatementWire>,
+    /// The client review response that is this row's cause; omitted
+    /// otherwise so other rows keep their earlier bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_review: Option<ImpactClientReviewWire>,
+}
+
+/// The client review response that is a row's cause: what the client said
+/// about one relayed official version, verbatim, where it came from and
+/// what was marked, each target at its marked version. Addressed by review,
+/// relay and official version number only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactClientReviewWire {
+    pub review: u64,
+    pub result_relay: u64,
+    pub official_version: u64,
+    pub outcome: ClientReviewOutcomeWire,
+    pub quote: String,
+    /// Who said it on the client side (display text).
+    pub speaker: String,
+    pub channel: ClientChannelWire,
+    /// UTC midnight of the day the client responded.
+    pub source_time_micros: i64,
+    /// The recorder's handle.
+    pub recorder: String,
+    /// The topic version the response was recorded at.
+    pub topic_version: u64,
+    pub recorded_at_micros: i64,
+    /// Claims in record order, then invariants, then the decision.
+    pub targets: Vec<ClientContextTargetWire>,
 }
 
 /// The client statement that is a row's cause: the client's words verbatim
@@ -165,6 +194,7 @@ pub enum ImpactCauseKindWire {
     PremiseChanged,
     ParticipationScopeAccepted,
     ClientStatementRecorded,
+    ClientReviewRecorded,
     /// A cause the viewer cannot verify; it carries no detail.
     Unverified,
 }
@@ -192,6 +222,9 @@ pub enum ImpactClaimRoleWire {
     /// A claim interpreting the client statement the row corrected or
     /// superseded.
     InterpretsClientStatement,
+    /// A claim the client review response of the row was marked as
+    /// changing.
+    ChangedByClientReview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
