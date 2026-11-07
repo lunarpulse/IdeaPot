@@ -1,0 +1,522 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! Request-scoped S-10 artifacts: who may generate and read PRD drafts, that
+//! every member reads the same identifier-free drafts, that outsiders and
+//! missing topics get the same `not found`, and how the service's refusals
+//! map onto server function errors.
+#![cfg(feature = "server")]
+
+use ideapot_application::{
+    handle_membership, handle_open_topic,
+    ports::identity::{with_request_principal, RequestIdentity},
+    testkit::{
+        acquisition_stub::AcquisitionStub,
+        commit_memory::MemoryCommitPort,
+        determinism_fakes::{FakeClock, FakeId},
+        fakes::make_in_memory_ledger,
+        inspection::{contains_uuid, json_keys as keys},
+        render_stub::StubContentRenderPort,
+    },
+    MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
+};
+use ideapot_kernel::{
+    hashchain::{Actor, ActorKind},
+    Uuid,
+};
+use ideapot_web::{
+    agreement::{read_topic_agreement, submit_agreement},
+    app_state::{init_app_state, AppState},
+    artifacts::{generate_artifact, read_artifacts, read_artifacts_reflected},
+    official::officialize_decision,
+    understanding::submit_understanding,
+    workbench::submit_workbench,
+};
+use ideapot_wire::{
+    agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
+    understanding::{
+        KeyQuestionAnswerInputWire, UnderstandingActionWire, UnderstandingCommandWire,
+    },
+    workbench::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire},
+    ArtifactsWire, GenerateArtifactResultWire, GenerateArtifactWire,
+};
+use std::sync::Arc;
+
+const PRIVATE_TITLE: &str = "SECRET_ONLY_ME_TITLE";
+const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+
+fn actor(id: Uuid) -> Principal {
+    Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: id.to_string(),
+        },
+    }
+}
+
+fn refusal(message: &str) -> String {
+    dioxus::prelude::ServerFnError::new(message).to_string()
+}
+
+fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
+    keys(&serde_json::to_string(value).expect("DTO"))
+}
+
+fn shared(mut read: ArtifactsWire) -> String {
+    read.read_at_micros = 0;
+    serde_json::to_string(&read).expect("artifacts DTO")
+}
+
+async fn read(who: Option<Uuid>, topic: String) -> Result<ArtifactsWire, String> {
+    with_request_principal(who.map(actor), read_artifacts(topic))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn generate(
+    who: Option<Uuid>,
+    request: GenerateArtifactWire,
+) -> Result<GenerateArtifactResultWire, String> {
+    with_request_principal(who.map(actor), generate_artifact(request))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn request(topic: Uuid, kind: &str, read: &ArtifactsWire) -> GenerateArtifactWire {
+    GenerateArtifactWire {
+        command_id: Uuid::now_v7(),
+        topic_id: topic,
+        kind: kind.into(),
+        topic_version: read.topic_version,
+        official_version: read.official_stream_version,
+        generated_version: read.generated_version,
+    }
+}
+
+async fn workbench(who: Uuid, topic: Uuid, action: WorkbenchActionWire) -> Uuid {
+    with_request_principal(
+        Some(actor(who)),
+        submit_workbench(WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action,
+        }),
+    )
+    .await
+    .expect("workbench command")
+    .target_id
+}
+
+fn material(title: &str, audience: &str) -> WorkbenchActionWire {
+    WorkbenchActionWire::RegisterMaterial {
+        filename: "log.md".into(),
+        title: title.into(),
+        body: "Day one notes".into(),
+        audience: audience.into(),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        attachment: None,
+        interpretation: None,
+        position: None,
+        offline: None,
+    }
+}
+
+fn claim(body: &str, state: &str, evidence: Vec<MaterialCitationWire>) -> WorkbenchActionWire {
+    WorkbenchActionWire::RecordClaim {
+        body: body.into(),
+        form: "Claim".into(),
+        state: state.into(),
+        evidence,
+        condition: None,
+        scope: None,
+        review_result: (state == "Verified fact").then(|| "The cited source was checked.".into()),
+        interprets: Vec::new(),
+    }
+}
+
+async fn understanding(who: Uuid, topic: Uuid, action: UnderstandingActionWire) -> Uuid {
+    with_request_principal(
+        Some(actor(who)),
+        submit_understanding(UnderstandingCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action,
+        }),
+    )
+    .await
+    .expect("understanding command")
+    .target_id
+}
+
+async fn agreement(who: Uuid, topic: Uuid, action: AgreementActionWire) {
+    with_request_principal(
+        Some(actor(who)),
+        submit_agreement(AgreementCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            action,
+        }),
+    )
+    .await
+    .expect("agreement command");
+}
+
+async fn version(who: Uuid, topic: Uuid) -> u64 {
+    with_request_principal(Some(actor(who)), read_topic_agreement(topic.to_string()))
+        .await
+        .expect("agreement view")
+        .topic_version
+}
+
+struct Membership<'a> {
+    store: &'a Arc<MemoryCommitPort>,
+    ids: &'a FakeId,
+    clock: &'a FakeClock,
+    owner: Uuid,
+}
+
+impl Membership<'_> {
+    async fn apply(&self, topic: Uuid, member: Uuid, action: MembershipAction) {
+        handle_membership(
+            self.store.as_ref(),
+            self.store.clone(),
+            self.ids,
+            self.clock,
+            &actor(self.owner),
+            MembershipRequest {
+                command_id: Uuid::now_v7(),
+                topic_id: topic,
+                member_id: member,
+                action,
+            },
+        )
+        .await
+        .expect("membership change");
+    }
+}
+
+#[tokio::test]
+async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_outsiders() {
+    let owner = Uuid::from_u128(90);
+    let related = Uuid::from_u128(91);
+    let observer = Uuid::from_u128(92);
+    let outsider = Uuid::from_u128(93);
+    let store = Arc::new(MemoryCommitPort::default());
+    for (id, handle) in [
+        (owner, "junho"),
+        (related, "jimin"),
+        (observer, "observer"),
+        (outsider, "outsider"),
+    ] {
+        store.set_handle(id, handle);
+    }
+    let ids = FakeId::new(100, 1000);
+    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let open = |title: &str| OpenTopicRequest {
+        command_id: Uuid::now_v7(),
+        title: title.into(),
+        purpose: "Decide the pilot".into(),
+    };
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        open("Artifact topic"),
+    )
+    .await
+    .expect("open topic")
+    .topic_id;
+    let other = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        clock.as_ref(),
+        &actor(owner),
+        open("Other topic"),
+    )
+    .await
+    .expect("open other topic")
+    .topic_id;
+    let membership = Membership {
+        store: &store,
+        ids: &ids,
+        clock: clock.as_ref(),
+        owner,
+    };
+    for member in [related, observer] {
+        membership
+            .apply(topic, member, MembershipAction::Admit)
+            .await;
+    }
+    membership
+        .apply(other, outsider, MembershipAction::Admit)
+        .await;
+    for member in [owner, related] {
+        membership
+            .apply(
+                topic,
+                member,
+                MembershipAction::Relate {
+                    reason: "Runs the pilot".into(),
+                },
+            )
+            .await;
+    }
+    let (writer, reader) = make_in_memory_ledger();
+    init_app_state(AppState {
+        ledger_writer: Box::new(writer),
+        ledger_reader: Box::new(reader),
+        renderer: Box::new(StubContentRenderPort::new()),
+        acquisition: Box::new(AcquisitionStub::with_error(
+            ideapot_application::ports::acquisition::AcquisitionError::InvalidFormat(
+                "unused".into(),
+            ),
+        )),
+        id_port: Box::new(FakeId::new(500, 5000)),
+        clock_port: clock.clone(),
+        identity: Box::new(RequestIdentity),
+        cursor: Arc::new(ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32])),
+        topic_commit: Some(store.clone()),
+        topic_content: Some(store.clone()),
+        blob_store: Some(Arc::new(
+            ideapot_application::testkit::blob_memory::MemoryBlobStore::new(),
+        )),
+        topic_access: Some(store.clone()),
+        topic_list: None,
+        workbench_read: Some(store.clone()),
+        ai_session_read: None,
+        ai_model: None,
+        ai_model_id: None,
+        ai_question_limit: None,
+        ai_context_input_budget: None,
+        durable_doorbell: Arc::new(|_| {}),
+        extraction: Some(Arc::new(
+            ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
+        )),
+    });
+    let not_found = refusal("not found");
+
+    // A non-member, a missing topic, no principal and a malformed id are all
+    // the same `not found`, and refusing changes nothing.
+    let before = store.event_count();
+    let start = read(Some(owner), topic.to_string()).await.unwrap();
+    let probe = request(topic, "prd", &start);
+    assert_eq!(read(None, topic.to_string()).await, Err(not_found.clone()));
+    assert_eq!(
+        with_request_principal(None, read_artifacts_reflected(topic.to_string(), None))
+            .await
+            .map_err(|error| error.to_string()),
+        Err(not_found.clone())
+    );
+    for target in [topic, Uuid::now_v7()] {
+        assert_eq!(
+            read(Some(outsider), target.to_string()).await,
+            Err(not_found.clone())
+        );
+        let mut forged = probe.clone();
+        forged.topic_id = target;
+        assert_eq!(
+            generate(Some(outsider), forged).await,
+            Err(not_found.clone())
+        );
+    }
+    assert_eq!(generate(None, probe.clone()).await, Err(not_found.clone()));
+    for invalid in ["not-an-id", ""] {
+        assert_eq!(
+            read(Some(owner), invalid.into()).await,
+            Err(not_found.clone())
+        );
+        assert_eq!(
+            with_request_principal(
+                Some(actor(owner)),
+                read_artifacts_reflected(invalid.into(), None),
+            )
+            .await
+            .map_err(|error| error.to_string()),
+            Err(not_found.clone())
+        );
+    }
+    assert_eq!(store.event_count(), before, "all refusals are read-only");
+
+    // Without official content every member reads the same empty S-10, and a
+    // generation is a definite refusal that writes nothing.
+    assert!(start.official.is_none() && start.drafts.is_empty());
+    assert_eq!(
+        (start.official_stream_version, start.generated_version),
+        (0, 0)
+    );
+    for who in [related, observer] {
+        assert_eq!(
+            shared(read(Some(who), topic.to_string()).await.unwrap()),
+            shared(start.clone())
+        );
+    }
+    assert_eq!(
+        generate(Some(observer), probe.clone()).await,
+        Err(refusal(
+            "Official content is required before generating a PRD draft."
+        ))
+    );
+    for (kind, message) in [
+        ("", "Choose the kind of artifact to generate."),
+        (
+            "prd\u{7}",
+            "Remove control characters from the artifact kind.",
+        ),
+        ("ux", "Only a PRD draft can be generated."),
+    ] {
+        assert_eq!(
+            generate(Some(observer), request(topic, kind, &start)).await,
+            Err(refusal(message))
+        );
+    }
+    assert_eq!(store.event_count(), before);
+
+    // A topic members material, a claim citing it, an Only-me material and
+    // an official version 1 (all related members agree; B officializes).
+    let pilot_log = workbench(owner, topic, material("Pilot log", "Topic members")).await;
+    workbench(
+        owner,
+        topic,
+        claim(
+            "Pilot covers two teams",
+            "Verified fact",
+            vec![MaterialCitationWire {
+                material_id: pilot_log,
+                version: 1,
+            }],
+        ),
+    )
+    .await;
+    workbench(related, topic, material(PRIVATE_TITLE, "Only me")).await;
+    let question = understanding(
+        owner,
+        topic,
+        UnderstandingActionWire::PoseKeyQuestion {
+            question: "Which teams join the pilot?".into(),
+        },
+    )
+    .await;
+    let t0 = version(owner, topic).await;
+    for who in [owner, related] {
+        understanding(
+            who,
+            topic,
+            UnderstandingActionWire::RecordAlignment {
+                topic_version: t0,
+                answers: vec![KeyQuestionAnswerInputWire {
+                    question_id: question,
+                    answer: "SECRET_ALIGNMENT_ANSWER".into(),
+                    meaning_unclear: false,
+                }],
+                reason: "SECRET_ALIGNMENT_REASON".into(),
+                personal: None,
+            },
+        )
+        .await;
+    }
+    agreement(
+        owner,
+        topic,
+        AgreementActionWire::ProposeDecision {
+            topic_version: t0,
+            wording: "Run a bounded pilot".into(),
+            conditions: String::new(),
+            uncertainty: String::new(),
+            premises: Vec::new(),
+        },
+    )
+    .await;
+    for (who, audience) in [(owner, "Holder"), (related, "RelatedMembers")] {
+        agreement(
+            who,
+            topic,
+            AgreementActionWire::RecordDecisionStatement {
+                topic_version: t0,
+                wording_version: 1,
+                position: "Agree".into(),
+                reason: "SECRET_STATEMENT_REASON".into(),
+                audience: audience.into(),
+            },
+        )
+        .await;
+    }
+    with_request_principal(
+        Some(actor(related)),
+        officialize_decision(OfficializeDecisionWire {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            topic_version: t0,
+            wording_version: 1,
+        }),
+    )
+    .await
+    .expect("officialize");
+
+    // A member who is not related generates; the result carries a number and
+    // a cursor only, and a replay returns the same receipt.
+    let official = read(Some(observer), topic.to_string()).await.unwrap();
+    assert_eq!(official.official_stream_version, 1);
+    assert_eq!(official.drafts.len(), 0);
+    let ask = request(topic, "prd", &official);
+    let made = generate(Some(observer), ask.clone())
+        .await
+        .expect("a member who is not related generates");
+    assert_eq!(keys_of(&made), ["cursor", "version"]);
+    assert_eq!(made.version, 1);
+    assert!(!contains_uuid(&serde_json::to_string(&made).unwrap()));
+    assert_eq!(
+        generate(Some(observer), ask.clone()).await,
+        Ok(made.clone())
+    );
+    // The same command id with another request, and a stale expected version,
+    // are the conflict wording the web recognises.
+    let mut changed = ask.clone();
+    changed.kind = "prd ".into();
+    changed.generated_version += 1;
+    assert_eq!(
+        generate(Some(observer), changed).await,
+        Err(refusal(CONFLICT))
+    );
+    assert_eq!(
+        generate(Some(owner), request(topic, "prd", &official)).await,
+        Err(refusal(CONFLICT))
+    );
+
+    // Every member reads the same one draft; no identifier and no private
+    // text appears; outsiders and other topics still learn nothing.
+    let reference = read(Some(owner), topic.to_string()).await.unwrap();
+    assert_eq!(reference.drafts.len(), 1);
+    assert_eq!(reference.generated_version, 1);
+    assert_eq!(reference.drafts[0].generated_by, "observer");
+    for who in [owner, related, observer] {
+        let value = read(Some(who), topic.to_string()).await.unwrap();
+        assert_eq!(shared(value.clone()), shared(reference.clone()));
+        let text = serde_json::to_string(&value).unwrap();
+        assert!(!contains_uuid(&text), "no identifier in S-10");
+        for secret in [
+            PRIVATE_TITLE,
+            "SECRET_ALIGNMENT_ANSWER",
+            "SECRET_ALIGNMENT_REASON",
+            "SECRET_STATEMENT_REASON",
+        ] {
+            assert!(!text.contains(secret), "{secret}");
+        }
+    }
+    assert_eq!(
+        read(Some(outsider), topic.to_string()).await,
+        Err(not_found.clone())
+    );
+    let elsewhere = read(Some(owner), other.to_string()).await.unwrap();
+    assert!(elsewhere.drafts.is_empty() && elsewhere.official.is_none());
+
+    // A removed member is refused like a stranger, replay included.
+    membership
+        .apply(topic, observer, MembershipAction::Remove)
+        .await;
+    assert_eq!(
+        read(Some(observer), topic.to_string()).await,
+        Err(not_found.clone())
+    );
+    assert_eq!(generate(Some(observer), ask).await, Err(not_found));
+}

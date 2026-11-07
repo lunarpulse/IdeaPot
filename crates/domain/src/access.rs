@@ -297,6 +297,7 @@ pub enum NotificationDecision {
     Execution,
     ParticipationScope,
     ClientRelay,
+    Artifact,
 }
 
 /// Topic metadata carried by the closed event vocabulary; private sessions are
@@ -339,6 +340,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         Reconsideration(e) => Some(e.topic_id()),
         ScopeObjection(e) => Some(e.topic_id()),
         ClientRelay(e) => Some(e.topic_id()),
+        GeneratedArtifact(e) => Some(e.topic_id()),
         SharingDefaultSet(e) => match e.scope {
             crate::sharing_policy::SharingScope::Workspace => None,
             crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
@@ -458,6 +460,13 @@ pub fn notification_decision(
         ClientRelay(_) => {
             if member && notification_topic(event) == Some(topic.topic_id) {
                 N::ClientRelay
+            } else {
+                N::None
+            }
+        }
+        GeneratedArtifact(_) => {
+            if member && notification_topic(event) == Some(topic.topic_id) {
+                N::Artifact
             } else {
                 N::None
             }
@@ -2080,5 +2089,85 @@ mod tests {
                 NotificationDecision::None
             );
         }
+    }
+    #[test]
+    fn generated_artifact_notifications_reach_current_members_of_that_topic_only() {
+        use crate::artifact::generated::{
+            generated_artifact_stream_id, DraftGenerated, DraftSection, GeneratedArtifactEvent,
+            GeneratedArtifactKind, LineageEntry, LineageSource,
+        };
+        use crate::topic::ContentRef;
+        use crate::DomainEvent;
+        let owner = Uuid::from_u128(1);
+        let related = Uuid::from_u128(2);
+        let member = Uuid::from_u128(3);
+        let outsider = Uuid::from_u128(4);
+        let topic_id = Uuid::from_u128(5);
+        let mut facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, related, member].into(),
+            related: [owner, related].into(),
+            version: 7,
+        };
+        let reference = ContentRef {
+            content_id: Uuid::from_u128(8),
+            version: 1,
+        };
+        let event = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(
+            DraftGenerated {
+                topic_id,
+                version: 1,
+                kind: GeneratedArtifactKind::Prd,
+                generated_by: member,
+                generated_topic_version: 7,
+                official_event_id: Uuid::from_u128(9),
+                official_version: 1,
+                wording_version: 1,
+                official_topic_version: 6,
+                body: reference.clone(),
+                lineage: vec![LineageEntry {
+                    section: DraftSection::OfficialDecision,
+                    source: LineageSource::OfficialWording,
+                    event_id: Uuid::from_u128(9),
+                    content: Some(reference),
+                    source_id: None,
+                    related_id: None,
+                    version: None,
+                    state: None,
+                    member: None,
+                    statement: None,
+                }],
+            },
+        ));
+        assert_ne!(generated_artifact_stream_id(topic_id), topic_id);
+        assert_eq!(notification_topic(&event), Some(topic_id));
+        // Related or not, every current member gets the content-free kind.
+        for principal in [owner, related, member] {
+            assert_eq!(
+                notification_decision(principal, &event, &facts, &[], &[], None),
+                NotificationDecision::Artifact
+            );
+        }
+        assert_eq!(
+            notification_decision(outsider, &event, &facts, &[], &[], None),
+            NotificationDecision::None
+        );
+        let mut other_topic = facts.clone();
+        other_topic.topic_id = Uuid::from_u128(99);
+        assert_eq!(
+            notification_decision(owner, &event, &other_topic, &[], &[], None),
+            NotificationDecision::None
+        );
+        // A removed member is no longer told.
+        let mut removed = facts.clone();
+        removed.members.remove(&member);
+        assert_eq!(
+            notification_decision(member, &event, &removed, &[], &[], None),
+            NotificationDecision::None
+        );
+        // Generating never moves the topic version or the related set.
+        evolve_topic_access(&mut facts, &event, 100);
+        assert_eq!(facts.version, 7);
+        assert_eq!(facts.related, [owner, related].into());
     }
 }

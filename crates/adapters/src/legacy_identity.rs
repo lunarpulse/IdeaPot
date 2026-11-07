@@ -1083,4 +1083,37 @@ mod tests {
             assert_eq!(&planned.metadata["event"], original);
         }
     }
+    #[test]
+    fn a_generated_artifact_draft_carries_no_legacy_event_reference() {
+        let draft = json!({ "GeneratedArtifact": { "DraftGenerated": {
+            "topic_id": Uuid::from_u128(90),
+            "version": 1,
+            "kind": "Prd",
+            "generated_by": Uuid::from_u128(91),
+            "generated_topic_version": 9,
+            "official_event_id": Uuid::from_u128(92),
+            "official_version": 1,
+            "wording_version": 1,
+            "official_topic_version": 7,
+            "body": { "content_id": Uuid::from_u128(93), "version": 1 },
+            "lineage": [{
+                "section": "PremisesAndEvidence",
+                "source": "Evidence",
+                "event_id": Uuid::from_u128(94),
+                "content": { "content_id": Uuid::from_u128(95), "version": 1 },
+                "source_id": Uuid::from_u128(96),
+                "related_id": null,
+                "version": 2,
+                "state": { "Epistemic": "IfPremise" },
+                "member": null,
+                "statement": null
+            }]
+        }}});
+        let mut payload = draft.clone();
+        rewrite_references(&mut payload, &mut |legacy| {
+            Err(format!("unexpected legacy reference {legacy}"))
+        })
+        .unwrap();
+        assert_eq!(payload, draft);
+    }
 }

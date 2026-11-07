@@ -24,6 +24,7 @@
 
 use dioxus::prelude::*;
 
+use crate::artifacts::Artifacts;
 use crate::client_relay::ClientRelay;
 use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
@@ -1555,6 +1556,8 @@ pub enum Route {
     ImpactReview { topic_id: String },
     #[route("/topics/:topic_id/client-relay")]
     ClientRelay { topic_id: String },
+    #[route("/topics/:topic_id/artifacts")]
+    Artifacts { topic_id: String },
     #[route("/session/:id")]
     Session { id: String },
 }
@@ -2034,6 +2037,12 @@ fn Topic(id: String) -> Element {
                             id: "impact-review-link",
                             class: "ml-4 text-ui text-ink-soft underline",
                             "Impact review (S-09)"
+                        }
+                        Link {
+                            to: Route::Artifacts { topic_id: id.clone() },
+                            id: "artifacts-link",
+                            class: "ml-4 text-ui text-ink-soft underline",
+                            "Artifacts (S-10)"
                         }
                         if refresh_failed {
                             p { role: "alert", class: "mt-3 text-doc-body text-danger",

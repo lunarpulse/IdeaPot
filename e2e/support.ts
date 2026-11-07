@@ -146,7 +146,7 @@ export async function ask<S extends { remaining: number }>(page: Page, question:
   const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
   await askButton(page).click();
   const response = await pending;
-  expect(response.ok()).toBe(true);
+  expect(response.ok(), await response.text()).toBe(true);
   const session = await response.json() as S;
   await expect(questionInput(page)).toHaveValue("");
   await expect(privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) })).toBeVisible();
@@ -1771,4 +1771,29 @@ export async function recordClientReview<P>(page: Page, k: number, input: Client
   await expect(result).toHaveAttribute("role", "status");
   await expect(result).toBeFocused();
   return command;
+}
+
+// Artifacts (S-10).
+export const artifactPanel = (page: Page) => page.locator('section[data-component="artifacts"]');
+/** One listed PRD draft of S-10, by its number. */
+export const artifactDraft = (page: Page, number: number) => artifactPanel(page).locator(`ol#artifact-drafts > li#artifact-draft-${number}`);
+/** The accessible name of the S-10 generation form and its disclosure. */
+export const artifactForm = "Generate a PRD draft";
+
+/**
+ * Runs `navigate` (by default a visit to the topic's S-10) and returns the artifacts read the screen applied, picked by its
+ * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
+ */
+export async function openArtifacts<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/artifacts`)): Promise<AppliedRead<T>> {
+  return openAppliedRead<T>(page, artifactPanel(page), "read_artifacts_reflected", topic, navigate);
+}
+
+/** Waits for the open S-10's next settled read whose value satisfies `accept`; start it before the action that causes the read. */
+export async function artifactsRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<AppliedRead<T>> {
+  return settledRead<T>(page, "read_artifacts_reflected", accept, timeout);
+}
+
+/** Reloads the open S-10 through its button and returns the read it applied. */
+export async function reloadArtifacts<T>(page: Page): Promise<T> {
+  return reloadReflected<T>(page, artifactPanel(page), "Reload artifacts", "read_artifacts_reflected");
 }

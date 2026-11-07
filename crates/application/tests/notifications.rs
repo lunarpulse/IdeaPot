@@ -1410,6 +1410,116 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
 }
 
 #[tokio::test]
+async fn generated_artifact_drafts_notify_current_members_only_with_artifact() {
+    use ideapot_application::{
+        generated_artifact_stream_id, DraftGenerated, DraftSection, GeneratedArtifactEvent,
+        GeneratedArtifactKind, LineageEntry, LineageSource,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let content = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let draft = |topic_id: Uuid| {
+        DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(DraftGenerated {
+            topic_id,
+            version: 1,
+            kind: GeneratedArtifactKind::Prd,
+            generated_by: consultant,
+            generated_topic_version: 4,
+            official_event_id: Uuid::from_u128(700),
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 3,
+            body: content(900),
+            lineage: vec![LineageEntry {
+                section: DraftSection::OfficialDecision,
+                source: LineageSource::OfficialWording,
+                event_id: Uuid::from_u128(700),
+                content: Some(content(901)),
+                source_id: None,
+                related_id: None,
+                version: None,
+                state: None,
+                member: None,
+                statement: None,
+            }],
+        }))
+    };
+    let stream = generated_artifact_stream_id(topic);
+    let page = vec![sequenced(1, stream, draft(topic))];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner, related].into(),
+                    version: 4,
+                },
+                authorization_position: LedgerPosition(1),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let told = vec![Some((N::Artifact, topic))];
+    // Related or not, every current member is told only that the artifacts
+    // changed (no draft, lineage or author); one page reads facts once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None]
+    );
+    // Another topic's draft tells nobody here.
+    let elsewhere = vec![sequenced(
+        2,
+        generated_artifact_stream_id(other_topic),
+        draft(other_topic),
+    )];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed member gets nothing on
+    // replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&consultant);
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        vec![None]
+    );
+    assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+}
+
+#[tokio::test]
 async fn result_relays_notify_current_members_only_with_client_relay() {
     use ideapot_application::{
         client_relay_stream_id, ClientChannel, ClientRelayEvent as R, RelayedOfficialStanding,

@@ -866,7 +866,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 49 spec files and 127 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 50 spec files and 130 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -904,6 +904,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `client-relay-acceptance.spec.ts` (three S-11 scenarios: every related member agreeing, officialization and a relay of official version 1 leaving **No client response recorded** with no `latest_client_review` and no acceptance anywhere; a member who is not related recording the client's explicit acceptance with topic-members evidence and the exact request, read and result keys, shown live in `li#client-review-1` and as **Client review: the client accepted official version 1 …** on S-11 and the S-02 official view, a line apart from the official heading, the S-08 status line and the topic version, which stay, with the same read for every member, content-free `client_relay` notifications and no identifier but the evidence candidate's; a marked client answer's reconsideration that the acceptance does not close, official version 2 turning it into **Client accepted past official version 1 … — the current official version 2 has not been reviewed by the client.**, the client's later conditional response to the past relay replacing it and a relay of version 2 keeping that past sentence; an unmarked non-acceptance changing nothing, a change request marking the decision opening reconsideration in the same commit and linking its S-09 row both ways, someone else's correction refused and the recorder's correction keeping the earlier response as replaced; replacement, relay, mark, condition, date and control-character refusals, an Only-me, another topic's and an unknown evidence material refused alike, a nonmember answered like an unknown topic and a removed member's original request answered `not found`, all writing nothing; and a lost response confirmed after a reload by sending the exact retained request again),
 `client-relay-attention.spec.ts` (three scenarios: live related-member context-change items and the question author's answer item with read marks and recheck clearing; the current official version's client-review response and reofficialization clearing; silence without reminders, identical private-safe summary counts for all members, nonmember and removed-member access denial, and the unchanged S-11 link moved inside the S-02 summary),
 `epic-client-relay.spec.ts` (the KF-1 relay-stage integration across five accounts in two scenarios: a kept, relayed, answered, corrected and later replaced client question with its viewer-scoped attention, team interpretation, reopened decision, halted execution and an acceptance bound to official version 2 while version 3 stays unreviewed; and silence, a stale relay, a recorded no response, agreement, officialization and a result relay that never become an answer, acceptance or reminder),
+`artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage live, PRD the only choice, and the S-08 panel, official content and topic version unchanged; refusals without official content, for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response recovered by **Retry PRD generation to confirm** with the byte-identical request through live updates and Reload, one draft and the same receipt),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -912,7 +913,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 48 baseline specifications first;
+The `existing` Playwright project runs the 49 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1123,7 +1124,8 @@ The existing private AI panel remains below the workbench and uses the current
 purpose after a revision.
 The purpose and each revised invariant show the latest change reason, author,
 and UTC timestamp; newly proposed invariants have no revision reason yet.
-The topic header links to **Sharing settings** and **Impact review (S-09)**.
+The topic header links to **Sharing settings**, **Impact review (S-09)** and
+**Artifacts (S-10)**.
 Below it, **Client relay summary** links to **Client relay (S-11)** and shows
 the kept questions, questions unconfirmed by the client, explicit no-response
 records and current client statements. When official content exists, a separate
@@ -2437,6 +2439,77 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/epic-client-relay.spec.ts --repeat-each=2
 ```
 
+### S-10 artifacts
+
+**Artifacts** is a screen at `/topics/<topic-uuid>/artifacts`, linked as
+**Artifacts (S-10)** from the topic header after **Impact review (S-09)**; S-02
+gets only that link and no extra read. A current topic member, related or not,
+generates a **PRD draft** from the topic's current official content by choosing
+**PRD** (the only choice) in the closed **Generate a PRD draft** form; every
+member reads the same drafts, newest first, and anyone can generate the next one.
+The draft is composed by a fixed template with no AI from the official wording,
+conditions and uncertainty, the explicit premises of that wording and their
+dependency chain with each claim's current state and condition and its cited
+evidence versions, and the public unresolved objections and disputes of the
+topic. A missing value is **Unconfirmed**, never invented, and a premise chain
+cut by the existing limits is stated as **Partial perspectives omitted** with its
+kind and count. Only inputs every current member may see are used: **Topic
+members** materials and public topic claims. Only-me and private-session
+material, material shared with some members only and withdrawn or inaccessible
+material appear in neither the text, the lineage nor any count.
+
+Every draft is labelled **Draft — not official content** with **Based on
+official decision content** (official, wording and agreed topic versions and the
+topic version it was judged on) and **Generation is not agreement or fact
+verification.** The official wording, conditions and uncertainty are shown under
+their own labels, apart from the draft text, with a link to the official content
+on S-02. The draft is never the agreed decision and no artifact is officialized
+here. **Lineage** lists, per template section, each input by kind, its status at
+generation, its version and, for people, the handle (or **a former member**);
+source, content, claim, material, member and statement ids stay on the server.
+Without official content the screen says **No official content yet** and the
+generate button is disabled with **Official content is required before
+generating a PRD draft.**; a topic with no draft says **No PRD drafts yet**.
+Reading re-judges every draft on the current facts: a changed source keeps the
+earlier draft and adds **Review needed — sources changed since generation.**,
+and a withdrawn input, lost access or an unreadable stored text hides the text
+and lineage and shows only **Source unavailable; draft cannot be displayed.**
+A removed member or a non-member gets the same `not found` as a missing topic,
+also for an earlier request's receipt.
+
+The request carries the topic, official stream and generated stream versions the
+member read and a fixed `kind` of exactly `prd`; an empty, unsupported or
+control-character kind is refused before anything is read or written, and a
+request without official content writes nothing. Success reads **PRD draft v…
+generated.** The command's retained request lives in a stable component outside
+the form, so live updates and **Reload artifacts** never drop it: while a lost
+response leaves the outcome unknown the form is hidden and **Retry PRD
+generation to confirm** resends the byte-identical request and returns the
+first receipt, with one draft; only a definite conflict lets a reload start a
+new command. Content-free `artifact` notifications (the existing four fields)
+go to current members only, and with topic, agreement, claim, material and share
+notifications refresh an open S-10 after a 300 ms debounce; losing access removes
+the drafts at once.
+
+`artifact-prd.spec.ts` is a configured Playwright specification with three
+tests. Each seeds its own topic with `tracer_owner` and `tracer_observer` as
+related members and `tracer_consultant` as a member who is not related, a
+conditional premise chain with public versioned evidence, an **If premise**
+claim, an unresolved objection and Only-me material, and takes it to official
+version 1 through S-07 and S-08. The first generates the PRD, read alike by an
+unrelated member with the same lineage and labels live and with the S-08 panel,
+the official content and the topic version unchanged; the second proves
+refusals without official content, for unsupported and control-character kinds
+and for non-members, no Only-me or private-session input behind a public
+fence, and a withdrawn input hiding the text; the third recovers a lost response
+with the byte-identical request through live updates and Reload. Set all three
+tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/artifact-prd.spec.ts --repeat-each=2
+```
+
 ## Live updates
 
 Authenticated screens share one `EventSource` at `/api/events` per browser tab.
@@ -2472,7 +2545,7 @@ commits from other processes and missed notifications. An SSE keepalive is sent
 every 15 seconds. Neither the old frame protocol nor `/api/presence` is served;
 the presence library remains available pending a separate architecture decision.
 
-S-01 through S-04, S-07, S-08, S-09, and S-11 requery authorized server reads without navigation. Reads
+S-01 through S-04, S-07, S-08, S-09, S-10 and S-11 requery authorized server reads without navigation. Reads
 accept the triggering cursor as a minimum reflected position and return either
 `{ "status": "ready", "value": ..., "cursor": "..." }` or content-free
 `{ "status": "pending" }`. Pending reads retry while retaining the current view.

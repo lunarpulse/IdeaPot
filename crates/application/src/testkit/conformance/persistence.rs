@@ -20,6 +20,7 @@ use std::{
     sync::Arc,
 };
 
+mod artifact_generated;
 mod client_relay;
 mod client_relay_attention;
 mod client_relay_context;
@@ -33,6 +34,7 @@ mod execution;
 mod officialization;
 mod scope_objection;
 
+use artifact_generated::artifact_generated;
 use client_relay::client_relay;
 use client_relay_attention::client_relay_attention;
 use client_relay_context::client_relay_context;
@@ -1145,6 +1147,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     client_relay_result_review(h, owner, second_principal, &mut transcript).await;
     client_relay_review(h, owner, second_principal, &mut transcript).await;
     client_relay_attention(h, owner, second_principal, &mut transcript).await;
+    artifact_generated(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,

@@ -1,0 +1,268 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use super::super::official::{current_official, official_content_of};
+use super::super::topic_command::{line_problem_error, member_snapshot, person, topic_command_key};
+use super::super::workbench::WorkbenchError;
+use super::super::{observe, one_line, LineProblem};
+use super::context::collect;
+use super::digest::generate_digest;
+use super::render::{render_prd, Bodies};
+use super::{
+    fold_generated, ArtifactPorts, GenerateArtifactReceipt, GenerateArtifactRequest, StoredReceipt,
+    COMMAND_TYPE, KIND_MESSAGES, NOT_HUMAN, SERVICE,
+};
+use crate::{
+    CommitBatch, CommitReceipt, ContentRef, ContentStorePort, ContentWrite, DomainEvent,
+    ExpectedStreamVersion, GenerateDraft, GeneratedArtifactError, GeneratedArtifactEvent,
+    GeneratedArtifactKind, IdempotencyRecord, OfficialBasis, Principal, RecordedDomainEvent,
+    TopicSnapshotGuard,
+};
+use ideapot_domain::agreement::official_stream_id;
+use ideapot_kernel::hashchain::EventHeader;
+use std::collections::BTreeMap;
+
+/// The kind a request names: control characters are refused on the raw text
+/// before trimming, then exactly `prd`.
+fn checked_kind(kind: &str) -> Result<GeneratedArtifactKind, WorkbenchError> {
+    if ideapot_wire::client_text_has_controls(kind, false) {
+        return Err(line_problem_error(LineProblem::Control, KIND_MESSAGES));
+    }
+    match one_line(kind, 16).map_err(|found| line_problem_error(found, KIND_MESSAGES))? {
+        "prd" => Ok(GeneratedArtifactKind::Prd),
+        _ => Err(WorkbenchError::Invalid(KIND_MESSAGES[2].into())),
+    }
+}
+
+fn generated_error(error: GeneratedArtifactError) -> WorkbenchError {
+    match error {
+        GeneratedArtifactError::NotMember => WorkbenchError::NotFound,
+        GeneratedArtifactError::NoOfficial => WorkbenchError::Invalid(error.to_string()),
+        // The same input always fails the same way: a definite refusal, not an
+        // unknown outcome a retry could confirm.
+        GeneratedArtifactError::OutOfOrder
+        | GeneratedArtifactError::InvalidReference
+        | GeneratedArtifactError::InvalidLineage => cannot_compose(),
+    }
+}
+
+/// The one safe sentence for a draft the current topic input cannot produce.
+fn cannot_compose() -> WorkbenchError {
+    WorkbenchError::Invalid("A PRD draft cannot be composed from the current topic input.".into())
+}
+
+fn receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<GenerateArtifactReceipt, WorkbenchError> {
+    let stored: StoredReceipt =
+        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    Ok(GenerateArtifactReceipt {
+        version: stored.version,
+        cursor: cursor_tokens
+            .into_iter()
+            .last()
+            .ok_or(WorkbenchError::Unavailable)?,
+    })
+}
+
+/// Reads every body the draft renders that the official read did not already
+/// supply.
+async fn load_bodies(
+    content: &dyn ContentStorePort,
+    references: &[&ContentRef],
+    mut bodies: Bodies,
+) -> Result<Bodies, WorkbenchError> {
+    for reference in references {
+        if !bodies.contains(reference) {
+            let text = content
+                .get(reference)
+                .await?
+                .ok_or(WorkbenchError::Unavailable)?;
+            bodies.insert(reference, text);
+        }
+    }
+    Ok(bodies)
+}
+
+/// Generates one PRD draft from the topic's current official content.
+///
+/// Order: person check, pure validation of the raw kind (control characters
+/// before trimming, exactly `prd`; no port call), `topic_command_key` and the
+/// request digest, command guard with one member snapshot (`not found` for a
+/// non-member or missing topic), and only then an idempotent replay, so a
+/// retry by a removed member is refused and a current member gets the
+/// original receipt whatever changed since. Then, on the same snapshot, the
+/// official record (none is an `Invalid` with no write), the stale checks of
+/// the topic, official-stream and generated-stream versions, the
+/// common-visible context, the deterministic render and one atomic batch: the
+/// body, one `DraftGenerated` event on the generated stream and the receipt.
+/// The batch declares the topic, official, generated and every used source
+/// stream, and the topic-wide snapshot guard.
+pub async fn generate_artifact(
+    ports: &ArtifactPorts<'_>,
+    principal: &Principal,
+    request: GenerateArtifactRequest,
+) -> Result<GenerateArtifactReceipt, WorkbenchError> {
+    let topic_id = request.topic_id;
+    observe::command(
+        SERVICE,
+        COMMAND_TYPE,
+        topic_id,
+        generate_inner(ports, principal, request),
+    )
+    .await
+}
+
+async fn generate_inner(
+    ports: &ArtifactPorts<'_>,
+    principal: &Principal,
+    request: GenerateArtifactRequest,
+) -> Result<(GenerateArtifactReceipt, bool), WorkbenchError> {
+    let principal_id = person(principal, NOT_HUMAN)?;
+    let kind = checked_kind(&request.kind)?;
+    let topic_id = request.topic_id;
+    let key = topic_command_key(principal_id, COMMAND_TYPE, topic_id, request.command_id);
+    let digest = generate_digest(&request, kind);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    // Authorized above, so a replay is served only to a current member.
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((receipt(&stored.result_bytes, stored.cursor_tokens)?, true));
+    }
+    let facts = &snapshot.access.facts;
+    let generated = fold_generated(&snapshot)?;
+    let current = current_official(&snapshot)?
+        .ok_or_else(|| generated_error(GeneratedArtifactError::NoOfficial))?;
+    if request.topic_version != facts.version
+        || request.official_version != current.official_stream_version
+        || request.generated_version != generated.version
+    {
+        return Err(WorkbenchError::Conflict);
+    }
+    let collected = collect(&snapshot, principal_id, &current)?;
+    let official = official_content_of(&snapshot, principal_id, ports.content).await?;
+    let record = official
+        .records
+        .first()
+        .filter(|record| record.event_id == current.event_id)
+        .ok_or_else(cannot_compose)?;
+    let mut known = Bodies::default();
+    known.insert(&record.wording_ref, record.wording.clone());
+    if let (Some(reference), Some(text)) = (&record.conditions_ref, &record.conditions) {
+        known.insert(reference, text.clone());
+    }
+    if let (Some(reference), Some(text)) = (&record.uncertainty_ref, &record.uncertainty) {
+        known.insert(reference, text.clone());
+    }
+    let bodies = load_bodies(ports.content, &collected.content_refs(), known).await?;
+    let text = render_prd(&collected, &bodies).map_err(|_| cannot_compose())?;
+
+    let body = ContentRef {
+        content_id: ports.ids.next_uuid(),
+        version: 1,
+    };
+    let draft = crate::decide_generate(
+        &generated,
+        facts,
+        GenerateDraft {
+            topic_id,
+            generated_by: principal_id,
+            kind,
+            generated_topic_version: facts.version,
+            official: Some(OfficialBasis {
+                event_id: current.event_id,
+                official_version: current.record.official_version,
+                wording_version: current.record.wording_version,
+                topic_version: current.record.topic_version,
+            }),
+            body: body.clone(),
+            lineage: collected.lineage(),
+        },
+    )
+    .map_err(generated_error)?;
+    let version = draft.version;
+
+    let generated_stream = crate::generated_artifact_stream_id(topic_id);
+    let official_stream = official_stream_id(topic_id);
+    let mut expected = BTreeMap::new();
+    expected.insert(topic_id, facts.version);
+    expected.insert(official_stream, current.official_stream_version);
+    expected.insert(generated_stream, generated.version);
+    for (stream, stream_version) in &collected.streams {
+        expected.entry(*stream).or_insert(*stream_version);
+    }
+    let event = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft));
+    let recorded = RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: ports.ids.next_event_id(),
+            causation_id: key.key,
+            correlation_id: key.key,
+            actor: principal.actor.clone(),
+            recorded_at: ports.clock.now_micros(),
+            stream_id: generated_stream,
+            payload: crate::canonicalize(&event),
+        },
+        event,
+    };
+    let result_bytes =
+        serde_json::to_vec(&StoredReceipt { version }).map_err(|_| WorkbenchError::Unavailable)?;
+    let committed: CommitReceipt = ports
+        .commit
+        .commit(CommitBatch {
+            topic_guard: Some(TopicSnapshotGuard::for_topic(
+                topic_id,
+                snapshot.access.authorization_position,
+            )),
+            expected_versions: expected
+                .into_iter()
+                .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+                .collect(),
+            events: vec![recorded],
+            content_writes: vec![ContentWrite {
+                reference: body,
+                body: text,
+            }],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key,
+                request_digest: digest,
+                result_bytes,
+            },
+        })
+        .await?;
+    Ok((
+        receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_failures_are_definite_and_carry_no_detail() {
+        for error in [
+            GeneratedArtifactError::OutOfOrder,
+            GeneratedArtifactError::InvalidReference,
+            GeneratedArtifactError::InvalidLineage,
+        ] {
+            assert_eq!(generated_error(error), cannot_compose());
+        }
+        assert_eq!(
+            generated_error(GeneratedArtifactError::NotMember),
+            WorkbenchError::NotFound
+        );
+        assert_eq!(
+            generated_error(GeneratedArtifactError::NoOfficial),
+            WorkbenchError::Invalid(
+                "Official content is required before generating a PRD draft.".into()
+            )
+        );
+        assert_eq!(
+            cannot_compose().to_string(),
+            "A PRD draft cannot be composed from the current topic input."
+        );
+    }
+}

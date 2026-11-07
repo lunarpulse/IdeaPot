@@ -1313,6 +1313,7 @@ async fn apply_topic_projection(
         | DomainEvent::Reconsideration(_)
         | DomainEvent::ScopeObjection(_)
         | DomainEvent::ClientRelay(_)
+        | DomainEvent::GeneratedArtifact(_)
         | DomainEvent::RoundOpened(_) => {}
     }
     if matches!(

@@ -2430,6 +2430,203 @@ fn client_relay_change_kind_is_snake_case_on_the_wire() {
     );
 }
 
+/// Topic 100's two generated PRD drafts on its one generated-artifact
+/// stream, then the topic 101 fence at position 3.
+fn artifact_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        generated_artifact_stream_id, DraftGenerated, DraftSection, GeneratedArtifactEvent,
+        GeneratedArtifactKind, LineageEntry, LineageSource,
+    };
+    let topic = Uuid::from_u128(100);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let mut page: Vec<SequencedEvent> = (1u64..=2)
+        .map(|version| {
+            let event = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(
+                DraftGenerated {
+                    topic_id: topic,
+                    version,
+                    kind: GeneratedArtifactKind::Prd,
+                    generated_by: Uuid::from_u128(1),
+                    generated_topic_version: 2,
+                    official_event_id: Uuid::from_u128(1_000),
+                    official_version: 1,
+                    wording_version: 1,
+                    official_topic_version: 1,
+                    body: reference(1_001 + u128::from(version)),
+                    lineage: vec![LineageEntry {
+                        section: DraftSection::OfficialDecision,
+                        source: LineageSource::OfficialWording,
+                        event_id: Uuid::from_u128(1_000),
+                        content: Some(reference(1_010)),
+                        source_id: None,
+                        related_id: None,
+                        version: Some(1),
+                        state: None,
+                        member: None,
+                        statement: None,
+                    }],
+                },
+            ));
+            let mut sequenced = material(version, false);
+            sequenced.stream_version = version;
+            sequenced.recorded.header.stream_id = generated_artifact_stream_id(topic);
+            sequenced.recorded.event = event;
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect();
+    page.push(other_topic_sentinel(3));
+    page
+}
+
+/// Topic 100: members 1, 2 and 3; topic 101: members 1, 2, 3 and 4. Member 3
+/// leaves topic 100 when `removed`, which is judged on the current facts.
+fn artifact_fixture(
+    viewer: u128,
+    removed: bool,
+    head: u64,
+) -> (
+    Arc<SseState>,
+    Arc<ScriptedRealtimeEventReader>,
+    Arc<NotificationReads>,
+) {
+    let (state, reader, reads) = fixture_as(artifact_page(), head, viewer);
+    reads
+        .topics
+        .lock()
+        .get_mut(&Uuid::from_u128(100))
+        .unwrap()
+        .access
+        .facts
+        .members
+        .insert(Uuid::from_u128(3));
+    set_artifact_membership(&reads, removed);
+    (state, reader, reads)
+}
+
+fn set_artifact_membership(reads: &NotificationReads, removed: bool) {
+    let mut topics = reads.topics.lock();
+    let mut other = topics[&Uuid::from_u128(100)].clone();
+    other.access.facts.topic_id = Uuid::from_u128(101);
+    other.access.facts.members.insert(Uuid::from_u128(4));
+    topics.insert(Uuid::from_u128(101), other);
+    if removed {
+        topics
+            .get_mut(&Uuid::from_u128(100))
+            .unwrap()
+            .access
+            .facts
+            .members
+            .remove(&Uuid::from_u128(3));
+    }
+}
+
+#[tokio::test]
+async fn artifact_replays_a_content_free_artifact_to_current_members_only() {
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let (state, _, _) = artifact_fixture(viewer, removed, 3);
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None)
+            );
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=2 {
+                    // Exactly the four existing envelope fields are accepted.
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Artifact,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // A positive fence proves outsiders and removed members heard no
+            // artifact notification, not just that a timeout happened.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(3),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn artifact_live_delivery_is_judged_on_the_membership_at_delivery() {
+    for removed in [false, true] {
+        for viewer in [1, 3, 4] {
+            let (state, reader, reads) = artifact_fixture(viewer, false, 0);
+            let mut body = subscribe(Extension(state), HeaderMap::new())
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            assert_eq!(
+                next_exact_notification(&mut body).await.kind,
+                ChangeKind::Resync
+            );
+            // Membership changes after the subscription and before the commit
+            // is delivered: the live decision reads the current facts.
+            set_artifact_membership(&reads, removed);
+            reader.set_watermark(3);
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=2 {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Artifact,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                }
+            }
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(3),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn artifact_change_kind_is_snake_case_on_the_wire() {
+    assert_eq!(
+        serde_json::to_string(&ChangeKind::Artifact).unwrap(),
+        r#""artifact""#
+    );
+}
+
 /// One marked client answer's batch in topic 100: non-related member 3
 /// records statement 1 marking claim 990 and the decision on the relay
 /// stream, the topic advances with the client statement cause, official

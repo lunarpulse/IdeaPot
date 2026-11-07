@@ -296,6 +296,12 @@ pub fn reconstruct_event(
                     .map_err(|e| format!("ClientRelay deserialize: {e}"))?;
             Ok(DomainEvent::ClientRelay(event))
         }
+        "GeneratedArtifact" => {
+            let event: ideapot_application::GeneratedArtifactEvent =
+                serde_json::from_value(event_json.clone())
+                    .map_err(|e| format!("GeneratedArtifact deserialize: {e}"))?;
+            Ok(DomainEvent::GeneratedArtifact(event))
+        }
         "AnchorReceiptRecorded" => Ok(DomainEvent::AnchorReceiptRecorded(
             anchor_receipt_recorded_from_json(event_json)?,
         )),

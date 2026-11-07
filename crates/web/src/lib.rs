@@ -1,6 +1,7 @@
 pub mod agreement;
 pub mod app;
 pub mod app_state;
+pub mod artifacts;
 pub mod attention;
 pub mod breadth_depth;
 pub mod client_relay;

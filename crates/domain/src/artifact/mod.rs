@@ -19,6 +19,8 @@
 //! stream) using `pulldown-cmark` parser only. It performs no I/O and is
 //! deterministic, so it is Pattern-0 safe.
 
+pub mod generated;
+
 use std::collections::BTreeMap;
 
 use ideapot_kernel::canonical::{CanonicalEncode, CanonicalEncoder, Hash};
@@ -697,6 +699,7 @@ pub fn evolve(state: &mut ArtifactState, event: &DomainEvent) {
         | DomainEvent::Reconsideration(_)
         | DomainEvent::ScopeObjection(_)
         | DomainEvent::ClientRelay(_)
+        | DomainEvent::GeneratedArtifact(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
         | DomainEvent::AnchorReceiptRecorded(_)

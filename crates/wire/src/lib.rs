@@ -24,6 +24,8 @@
 pub use ideapot_kernel;
 pub mod agreement;
 pub use agreement::*;
+pub mod artifact;
+pub use artifact::*;
 pub mod attention;
 pub use attention::*;
 pub mod client_relay;
@@ -465,6 +467,8 @@ pub enum ChangeKind {
     /// summary, the S-02 official view (its client review line), the S-02
     /// workbench (its citable client statements) and attention.
     ClientRelay,
+    /// Generated artifact drafts of one topic; wakes S-10 only.
+    Artifact,
     #[serde(other)]
     Unknown,
 }

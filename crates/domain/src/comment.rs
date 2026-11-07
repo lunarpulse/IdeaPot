@@ -163,6 +163,7 @@ pub fn evolve(state: &mut CommentState, event: &DomainEvent) {
         | DomainEvent::Reconsideration(_)
         | DomainEvent::ScopeObjection(_)
         | DomainEvent::ClientRelay(_)
+        | DomainEvent::GeneratedArtifact(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
         | DomainEvent::AnchorReceiptRecorded(_)

@@ -516,23 +516,6 @@ impl OfficialContentService {
         }
     }
 
-    async fn body(&self, reference: &ContentRef) -> Result<String, WorkbenchError> {
-        self.content
-            .get(reference)
-            .await?
-            .ok_or(WorkbenchError::Unavailable)
-    }
-
-    async fn optional_body(
-        &self,
-        reference: Option<&ContentRef>,
-    ) -> Result<Option<String>, WorkbenchError> {
-        match reference {
-            Some(reference) => Ok(Some(self.body(reference).await?)),
-            None => Ok(None),
-        }
-    }
-
     /// The official records of one topic for `viewer`, newest first, with the
     /// position the read reflects. Non-members, missing topics and topics the
     /// viewer was removed from during the read are all `NotFound`; a topic
@@ -566,101 +549,7 @@ impl OfficialContentService {
         if !AccessService::<dyn AccessReadPort>::topic_decision(viewer, &snapshot.access).allowed {
             return Err(WorkbenchError::NotFound);
         }
-        let mut decision = agreement::DecisionState::default();
-        let mut official = agreement::OfficialState::default();
-        let mut headers = Vec::new();
-        for recorded in &snapshot.events {
-            agreement::evolve(&mut decision, &recorded.event);
-            let before = official.records.len();
-            agreement::evolve_official(&mut official, &recorded.event);
-            if official.records.len() > before {
-                headers.push((recorded.header.event_id, recorded.header.recorded_at));
-            }
-        }
-        // Explained by the official wording at each source; only changes
-        // after the newest record are its own, so that wording is this record's.
-        let premise_changes = super::premise::official_changes(&snapshot);
-        let (_, reconsideration) = fold_reconsiderations(&snapshot)?;
-        let mut records = Vec::with_capacity(official.records.len());
-        for (event, (event_id, recorded_at)) in official.records.iter().zip(headers).rev() {
-            let mut agreements: Vec<OfficialMemberRecord> = event
-                .agreements
-                .iter()
-                .map(|agreement| OfficialMemberRecord {
-                    member_id: agreement.member,
-                    statement_id: Some(agreement.statement_id),
-                    handle: member_name(&snapshot, agreement.member),
-                })
-                .collect();
-            agreements.sort_by(|left, right| left.handle.cmp(&right.handle));
-            records.push(OfficialRecord {
-                official_version: event.official_version,
-                event_id,
-                decision_id: event.decision_id,
-                wording_version: event.wording_version,
-                topic_version: event.topic_version,
-                wording_ref: event.wording.clone(),
-                wording: self.body(&event.wording).await?,
-                conditions_ref: event.conditions.clone(),
-                conditions: self.optional_body(event.conditions.as_ref()).await?,
-                uncertainty_ref: event.uncertainty.clone(),
-                uncertainty: self.optional_body(event.uncertainty.as_ref()).await?,
-                premises: decision
-                    .current
-                    .iter()
-                    .chain(decision.earlier_versions.iter())
-                    .find(|wording| wording.wording_version == event.wording_version)
-                    .map(|wording| wording.premises.clone())
-                    .unwrap_or_default(),
-                premise_changes: if records.is_empty() {
-                    premise_changes
-                        .iter()
-                        .filter(|change| {
-                            change.topic_version > event.topic_version
-                                && change.hit.wording_versions.contains(&event.wording_version)
-                        })
-                        .cloned()
-                        .collect()
-                } else {
-                    Vec::new()
-                },
-                agreements,
-                officialized_by: OfficialMemberRecord {
-                    member_id: event.officialized_by,
-                    statement_id: None,
-                    handle: member_name(&snapshot, event.officialized_by),
-                },
-                officialized_at_micros: recorded_at,
-                closed_reconsideration: reconsideration
-                    .reconsiderations
-                    .iter()
-                    .find(|record| {
-                        matches!(
-                            record.closure,
-                            Some(Closure::Reofficialized { official_version, .. })
-                                if official_version == event.official_version
-                        )
-                    })
-                    .map(|record| record.opened.reconsideration),
-            });
-        }
-        let content = OfficialContent {
-            topic_id,
-            topic_version: snapshot.access.facts.version,
-            current_wording_version: decision
-                .current
-                .as_ref()
-                .map(|current| current.wording_version),
-            records,
-            agreement: official_agreement_state(&snapshot.access.facts, &reconsideration),
-            reconsiderations: reconsideration_views(
-                viewer,
-                &snapshot,
-                self.content.as_ref(),
-                &reconsideration,
-            )
-            .await?,
-        };
+        let content = official_content_of(&snapshot, viewer, self.content.as_ref()).await?;
         Ok((content, snapshot))
     }
 
@@ -708,4 +597,128 @@ impl OfficialContentService {
             snapshot.access.authorization_position,
         ))
     }
+}
+
+async fn body(
+    content: &dyn ContentStorePort,
+    reference: &ContentRef,
+) -> Result<String, WorkbenchError> {
+    content
+        .get(reference)
+        .await?
+        .ok_or(WorkbenchError::Unavailable)
+}
+
+async fn optional_body(
+    content: &dyn ContentStorePort,
+    reference: Option<&ContentRef>,
+) -> Result<Option<String>, WorkbenchError> {
+    match reference {
+        Some(reference) => Ok(Some(body(content, reference).await?)),
+        None => Ok(None),
+    }
+}
+
+/// The official records of the snapshot's topic with their bodies for the
+/// authorized current member `viewer`, newest first, folded from the one
+/// snapshot the caller already read. The official read, the generated-artifact
+/// command and every other snapshot-based consumer share this body; it takes
+/// no second snapshot and never reads statement reasons or alignments.
+pub(crate) async fn official_content_of(
+    snapshot: &WorkbenchSnapshot,
+    viewer: Uuid,
+    content_store: &dyn ContentStorePort,
+) -> Result<OfficialContent, WorkbenchError> {
+    let topic_id = snapshot.access.facts.topic_id;
+    let mut decision = agreement::DecisionState::default();
+    let mut official = agreement::OfficialState::default();
+    let mut headers = Vec::new();
+    for recorded in &snapshot.events {
+        agreement::evolve(&mut decision, &recorded.event);
+        let before = official.records.len();
+        agreement::evolve_official(&mut official, &recorded.event);
+        if official.records.len() > before {
+            headers.push((recorded.header.event_id, recorded.header.recorded_at));
+        }
+    }
+    // Explained by the official wording at each source; only changes
+    // after the newest record are its own, so that wording is this record's.
+    let premise_changes = super::premise::official_changes(snapshot);
+    let (_, reconsideration) = fold_reconsiderations(snapshot)?;
+    let mut records = Vec::with_capacity(official.records.len());
+    for (event, (event_id, recorded_at)) in official.records.iter().zip(headers).rev() {
+        let mut agreements: Vec<OfficialMemberRecord> = event
+            .agreements
+            .iter()
+            .map(|agreement| OfficialMemberRecord {
+                member_id: agreement.member,
+                statement_id: Some(agreement.statement_id),
+                handle: member_name(snapshot, agreement.member),
+            })
+            .collect();
+        agreements.sort_by(|left, right| left.handle.cmp(&right.handle));
+        records.push(OfficialRecord {
+            official_version: event.official_version,
+            event_id,
+            decision_id: event.decision_id,
+            wording_version: event.wording_version,
+            topic_version: event.topic_version,
+            wording_ref: event.wording.clone(),
+            wording: body(content_store, &event.wording).await?,
+            conditions_ref: event.conditions.clone(),
+            conditions: optional_body(content_store, event.conditions.as_ref()).await?,
+            uncertainty_ref: event.uncertainty.clone(),
+            uncertainty: optional_body(content_store, event.uncertainty.as_ref()).await?,
+            premises: decision
+                .current
+                .iter()
+                .chain(decision.earlier_versions.iter())
+                .find(|wording| wording.wording_version == event.wording_version)
+                .map(|wording| wording.premises.clone())
+                .unwrap_or_default(),
+            premise_changes: if records.is_empty() {
+                premise_changes
+                    .iter()
+                    .filter(|change| {
+                        change.topic_version > event.topic_version
+                            && change.hit.wording_versions.contains(&event.wording_version)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            agreements,
+            officialized_by: OfficialMemberRecord {
+                member_id: event.officialized_by,
+                statement_id: None,
+                handle: member_name(snapshot, event.officialized_by),
+            },
+            officialized_at_micros: recorded_at,
+            closed_reconsideration: reconsideration
+                .reconsiderations
+                .iter()
+                .find(|record| {
+                    matches!(
+                        record.closure,
+                        Some(Closure::Reofficialized { official_version, .. })
+                            if official_version == event.official_version
+                    )
+                })
+                .map(|record| record.opened.reconsideration),
+        });
+    }
+    let content = OfficialContent {
+        topic_id,
+        topic_version: snapshot.access.facts.version,
+        current_wording_version: decision
+            .current
+            .as_ref()
+            .map(|current| current.wording_version),
+        records,
+        agreement: official_agreement_state(&snapshot.access.facts, &reconsideration),
+        reconsiderations: reconsideration_views(viewer, snapshot, content_store, &reconsideration)
+            .await?,
+    };
+    Ok(content)
 }

@@ -2395,3 +2395,167 @@ fn client_opinion_and_claim_interpretations_roundtrip_with_canonical_payload_key
             .expect("canonical payload preserved");
     }
 }
+
+#[test]
+fn generated_artifact_draft_roundtrips_with_exact_payload_keys_and_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        generated_artifact_stream_id, ContentRef, DraftGenerated, DraftSection, EpistemicState,
+        GeneratedArtifactEvent, GeneratedArtifactKind, LineageEntry, LineageSource, LineageState,
+        ObjectionStatus, OmissionKind,
+    };
+    let id = Uuid::from_u128;
+    let r = |n: u128, version: u64| ContentRef {
+        content_id: id(n),
+        version,
+    };
+    let entry = |section, source| LineageEntry {
+        section,
+        source,
+        event_id: id(100),
+        content: None,
+        source_id: None,
+        related_id: None,
+        version: None,
+        state: None,
+        member: None,
+        statement: None,
+    };
+    let draft = DraftGenerated {
+        topic_id: id(1),
+        version: 1,
+        kind: GeneratedArtifactKind::Prd,
+        generated_by: id(11),
+        generated_topic_version: 9,
+        official_event_id: id(100),
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 7,
+        body: r(20, 1),
+        lineage: vec![
+            LineageEntry {
+                content: Some(r(21, 1)),
+                ..entry(
+                    DraftSection::OfficialDecision,
+                    LineageSource::OfficialWording,
+                )
+            },
+            LineageEntry {
+                member: Some(id(12)),
+                statement: Some(id(13)),
+                ..entry(
+                    DraftSection::OfficialDecision,
+                    LineageSource::OfficialAgreement,
+                )
+            },
+            LineageEntry {
+                content: Some(r(22, 1)),
+                source_id: Some(id(30)),
+                version: Some(2),
+                state: Some(LineageState::Epistemic(EpistemicState::IfPremise)),
+                ..entry(
+                    DraftSection::PremisesAndEvidence,
+                    LineageSource::PremiseClaim,
+                )
+            },
+            LineageEntry {
+                content: Some(r(23, 1)),
+                source_id: Some(id(31)),
+                version: Some(3),
+                ..entry(DraftSection::PremisesAndEvidence, LineageSource::Evidence)
+            },
+            LineageEntry {
+                content: Some(r(24, 1)),
+                source_id: Some(id(32)),
+                member: Some(id(14)),
+                state: Some(LineageState::Objection(ObjectionStatus::Unresolved)),
+                ..entry(DraftSection::OpenDissent, LineageSource::Objection)
+            },
+            LineageEntry {
+                state: Some(LineageState::Omitted {
+                    kind: OmissionKind::OpenPoints,
+                    count: 3,
+                }),
+                ..entry(DraftSection::OpenDissent, LineageSource::Omission)
+            },
+            LineageEntry {
+                state: Some(LineageState::Unconfirmed),
+                ..entry(DraftSection::Unconfirmed, LineageSource::OfficialConditions)
+            },
+        ],
+    };
+    let domain = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft));
+    let recorded = record_of(&domain, generated_artifact_stream_id(id(1)));
+    assert_eq!(
+        recorded.header.payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/artifact_draft_generated.canonical.hex"
+        ))
+    );
+    let wire = recorded_event_to_wire(&recorded).expect("generated artifact wire");
+    assert_eq!(wire.kind, "GeneratedArtifact");
+    let outer = wire.payload.as_object().expect("externally tagged event");
+    assert_eq!(outer.len(), 1);
+    let fields = outer["DraftGenerated"].as_object().expect("draft fields");
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "body",
+            "generated_by",
+            "generated_topic_version",
+            "kind",
+            "lineage",
+            "official_event_id",
+            "official_topic_version",
+            "official_version",
+            "topic_id",
+            "version",
+            "wording_version",
+        ]
+    );
+    // No body text and no handle: references, ids and numbers only.
+    assert_eq!(
+        fields["body"],
+        serde_json::json!({ "content_id": id(20), "version": 1 })
+    );
+    assert_eq!(fields["kind"].as_str(), Some("Prd"));
+    let lineage = fields["lineage"].as_array().expect("lineage");
+    assert_eq!(lineage.len(), 7);
+    let mut lineage_keys: Vec<&str> = lineage[2]
+        .as_object()
+        .expect("entry")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    lineage_keys.sort_unstable();
+    assert_eq!(
+        lineage_keys,
+        [
+            "content",
+            "event_id",
+            "member",
+            "related_id",
+            "section",
+            "source",
+            "source_id",
+            "state",
+            "statement",
+            "version",
+        ]
+    );
+    assert_eq!(
+        lineage[2]["state"],
+        serde_json::json!({ "Epistemic": "IfPremise" })
+    );
+    assert_eq!(
+        lineage[5]["state"],
+        serde_json::json!({ "Omitted": { "kind": "OpenPoints", "count": 3 } })
+    );
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+        .expect("canonical payload preserved");
+}

@@ -113,6 +113,7 @@ fn fold_inner(
             | DomainEvent::Reconsideration(_)
             | DomainEvent::ScopeObjection(_)
             | DomainEvent::ClientRelay(_)
+            | DomainEvent::GeneratedArtifact(_)
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::SharingAdminDesignated(_)
             | DomainEvent::SharingAdminRevoked(_)

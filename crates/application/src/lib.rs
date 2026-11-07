@@ -181,6 +181,10 @@ pub use services::ai_session::{
     AiSessionModelPorts, AiSessionResult, AskQuestionRequest, ComposeSummaryRequest,
     RaiseQuestionLimitRequest, RecordInsightRequest,
 };
+pub use services::artifact_generated::{
+    generate_artifact, ArtifactPorts, ArtifactService, GenerateArtifactReceipt,
+    GenerateArtifactRequest,
+};
 pub use services::attention::{
     mark_attention_read, read_notification_settings, set_notification_settings,
     AttentionCommandPorts, AttentionError, AttentionReadPorts, AttentionService,
@@ -252,6 +256,12 @@ pub use services::topic_membership::{
 };
 pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRequest};
 
+pub use ideapot_domain::artifact::generated::{
+    decide_generate, generated_artifact_stream_id, DraftGenerated, DraftRecord, DraftSection,
+    GenerateDraft, GeneratedArtifactError, GeneratedArtifactEvent, GeneratedArtifactKind,
+    GeneratedArtifactState, LineageEntry, LineageSource, LineageState, OfficialBasis, OmissionKind,
+    GENERATED_ARTIFACT_NAMESPACE, MAX_LINEAGE_ENTRIES,
+};
 pub use ideapot_domain::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 pub use ideapot_domain::claim::{
     ClaimRecorded, ClaimRelated, ClaimReviewed, ClientStatementCitation, ContributionForm,
