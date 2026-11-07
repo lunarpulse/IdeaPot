@@ -1,0 +1,177 @@
+# tickets.toml — epic-artifacts-and-handoff의 엔트리 (사용자 승인 2026-11-08)
+
+[[entry]]
+id = 1
+type = "story"
+title = "산출물 tracer: 공식 내용에서 선택한 PRD 초안과 계보 보기"
+description = "`crates/domain/src/artifact/mod.rs`의 기존 import와 구별되는 선택 PRD 파생 초안 및 버전·부분별 입력 계보를 `ContentStorePort`와 artifact 소유 기록으로 연결하고, `crates/application/src/services/artifact_handler.rs`와 `official.rs`의 `OfficialContentService::official_content`로 현재 권한의 공식 문구·조건·불확실성·근거를 읽어 결정적 템플릿으로만 조립하며, 새 `crates/wire/src/artifact.rs`·`crates/web/src/artifacts.rs`와 `routes.rs` S-10에서 선택·생성·초안과 원래 공식 내용의 구분을 보여 준다; 파생 생성 자체는 합의·검증·공식 상태를 만들지 않는다."
+verify = "공식 내용이 있는 사안에서 PRD만 선택하면 출처·맥락 버전·조건·불확실성이 붙은 초안이 S-10에 나타나고 다른 종류는 생성되지 않으며, 미합의 내용이 공식 사실이 되지 않고 비구성원·Only-me 원문이 노출되지 않음이 접근 테스트와 두 사용자 e2e에서 확인된다."
+covers = ["CAP-26"]
+after = ["5.1", "6.2"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["PRD부터 시작하고 모든 다섯 종류를 후속 엔트리에서 지원한다(D1, 사용자 승인 2026-11-08).", "본문은 AI가 아니라 출처가 명시된 결정적 템플릿으로 만든다(D2, 사용자 승인 2026-11-08).", "초안 생성은 공식화가 아니며 산출물의 공식 표시는 별도 명시 행동이다(D3, 사용자 승인 2026-11-08).", "외부 검토: KF-1 통합 suite에서 조건·불확실성과 비공개 경계를 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md", "_bmad-output/initiative-ideapot-shared-context/epic-client-relay/story-client-relay-tracer-plan.md"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "불변 조건·재논의 영향에서 산출물 부분 재검토"
+description = "`crates/application/src/services/impact.rs`와 `artifact_handler.rs`에서 3.13 `ArtifactImpactRecorded`의 artifact·버전·invariant·cause와 5.8 `reconsideration::react` 및 6.3·6.5 고객 진술 원인에서 생긴 재논의 사실을 읽어 1의 입력 계보와 연결된 부분만 재검토 대상으로 표시하고, S-09 `crates/web/src/impact.rs`와 S-10에서 원인·현재/과거 버전·영향 부분을 연결하며 정확한 부분을 알 수 없으면 범위를 미확정으로 남기고 5.9 실행 정지 판단은 변경하지 않는다."
+verify = "연결 불변 조건 개정과 고객 진술로 열린 재논의 각각에서 해당 산출물의 관련 부분만 원인과 함께 표시되고 알 수 없는 범위는 미확정이며 무관한 산출물과 실행은 바뀌지 않음이 memory·PG·Turso conformance와 S-09/S-10 e2e로 확인된다."
+covers = ["CAP-27"]
+after = [1, "3.13", "5.8", "5.9", "6.5"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["외부 검토: KF-3 통합 suite에서 기존 재논의와 실행 정지가 유지되는지 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-invariant-impact-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-client-relay/story-context-changing-statement-plan.md"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "영향 부분만 비교·갱신하고 산출물 상태 구분"
+description = "`crates/domain/src/artifact/mod.rs`와 `crates/application/src/services/artifact_handler.rs`에서 새 근거·가정·공식 합의 변경도 1의 부분 계보로 판정해 2의 재검토에 합치고, S-10 `crates/web/src/artifacts.rs`에서 사람이 영향 부분만 새 입력으로 갱신·승인하며 전후 차이·원인·참조와 미완료 상태를 보여 주고, 관련 구성원의 명시 행동으로만 산출물 버전을 공식 표시하되 그 표시는 S-08 결정 합의나 사실 검증이 아니다."
+verify = "새 근거·조건부 가정·재공식화 각각에서 연결된 부분만 전후 비교해 갱신하고 무관한 부분은 바이트 그대로이며 실패 시 이전 내용과 미완료가 남고, 미승인 초안은 공식 산출물이 아님이 테스트와 e2e로 확인된다."
+covers = ["CAP-26", "CAP-27"]
+after = [2]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["현재 관련 구성원 누구나 검토한 해당 버전을 명시적으로 공식 표시할 수 있고, 변경 후 새 버전은 다시 초안이다(D3, 사용자 승인 2026-11-08).", "외부 검토: KF-2·KF-3 통합 suite의 버전과 변경 범위를 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "선택 가능한 UX·아키텍처·에픽·스토리 템플릿"
+description = "`crates/domain/src/artifact/mod.rs`, `crates/application/src/services/artifact_handler.rs`, `crates/wire/src/artifact.rs`, `crates/web/src/artifacts.rs`에 1·3의 계보·부분 갱신 규약을 따르는 UX·아키텍처·에픽·스토리 선택과 결정적 템플릿을 추가하고 각 종류에서 없는 내용은 미확인으로 남긴다."
+verify = "각 종류를 따로 선택해 생성·부분 갱신하면 그 종류만 만들어지고 같은 조건·불확실성·출처와 초안/공식 구분을 유지함이 테스트와 S-10 e2e로 확인된다."
+covers = ["CAP-26", "CAP-27"]
+after = [3]
+hitl = false
+risk = "medium"
+notes = ["다섯 종류를 지원하되 생성할 의무는 없고 사용자가 선택한 것만 만든다(D1, 사용자 승인 2026-11-08)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/spec-ideapot-shared-context.md"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "S-06 개념과 서로 다른 의미 기록"
+description = "`crates/domain/src/lib.rs`에 새 `concept` 소유 모듈 `crates/domain/src/concept/`를 등록하고 `client_relay`의 events/state/decide 분리 규약으로 사안별 용어·각각 독립된 의미·출처·버전과 명시적 정정 이력을 ledger에 기록하며, 새 `crates/application/src/services/concept.rs`, `crates/wire/src/concept.rs`, `crates/web/src/concept.rs`와 `routes.rs` S-06에서 의미를 나란히 표시하고 같은 철자를 자동 병합하지 않는다."
+verify = "같은 용어의 다른 두 의미를 현재 사안 구성원이 입력하면 출처·작성자 handle과 별개 버전으로 S-06에 함께 보이고, 정정 후 옛 의미가 이력으로 남으며 비구성원의 조회·명령은 거부됨이 새 golden·conformance·e2e로 확인된다."
+covers = ["CAP-29"]
+after = [4]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["형식 언어를 필수로 하지 않는 사안별 구조화된 용어·의미·관계와 버전된 JSON 교환을 쓴다(D4, OQ-6, 사용자 승인 2026-11-08).", "사안의 현재 구성원 누구나 개념을 만들고 정정하며 기록자·이유·이력을 남긴다(D5, 사용자 승인 2026-11-08).", "외부 검토: KF-2 다중 해석 e2e에서 임의 병합이 없는지 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/open-decisions.md", "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "개념 관계·조건과 주장·결정 연결"
+description = "`crates/domain/src/concept/`와 `crates/application/src/services/concept.rs`에 사람이 고른 의미 사이 방향 있는 관계·조건·출처 및 의미와 기존 claim·agreement 결정 버전의 명시적 연결을 기록하고, `crates/web/src/concept.rs` S-06 relation-list와 `crates/wire/src/concept.rs`에서 링크·서로 다른 해석·근거와 조건부 가정/if 전제 상태를 분리해 탐색하게 한다."
+verify = "두 의미에 조건이 있는 방향 관계를 만들고 한 주장과 결정에 연결하면 S-06에서 대상·방향·근거·조건과 해당 객체 링크가 보이고 다른 의미나 관계를 자동 추가하지 않음이 테스트와 e2e로 확인된다."
+covers = ["CAP-29"]
+after = [5]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["관계와 연결은 사람이 명시하며 그래프 DB나 형식 언어를 강요하지 않는다(D4, 사용자 승인 2026-11-08).", "외부 검토: S-06 relation-list 접근성 및 KF-2 서로 다른 해석을 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md", "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "개념 정정에서 주장·결정·산출물 영향 찾기"
+description = "`crates/application/src/services/concept.rs`, `impact.rs`, `reconsideration.rs`와 `crates/web/src/impact.rs`가 5의 정정 및 6의 버전 있는 연결을 따라 관련 주장·결정과 1의 계보를 쓰는 산출물 부분에만 재검토 사유를 보여 주고, 공식 결정에 원인 있는 영향이 있으면 기존 `reconsideration::react`와 5.9 실행 정지 반응을 원인과 같은 원자 commit으로 연결하며 `claim_review_need`는 읽기 판정을 유지한다."
+verify = "연결된 의미 정정은 S-06/S-09에서 영향 주장·결정·산출물과 원인을 찾게 하고 공식 결정의 재논의와 비가역 실행 정지를 열며 연결되지 않은 객체·다른 사안은 그대로임이 conformance와 다중 사용자 e2e로 확인된다."
+covers = ["CAP-27", "CAP-29"]
+after = [6, "5.8", "5.9", "4.7"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["외부 검토: KF-3에서 원인·관련 객체·무관 객체와 실행 정지를 함께 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-reconsideration-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-client-relay/story-context-changing-statement-plan.md"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "외부 전달 묶음 선택과 안전한 미리보기"
+description = "새 `crates/domain/src/delivery/`, `crates/application/src/services/delivery.rs`, `crates/wire/src/delivery.rs`와 `crates/web/src/artifacts.rs`에 S-10의 명시 선택·외부 대상·목적을 받아 현재 허용된 공유 맥락과 5–6의 개념·의미·관계를 버전 있는 JSON 묶음으로 조립·미리보고, 목적·사안·맥락 버전·합의 상태·근거·조건·불확실성·허용 범위와 쓰기/실행 권한 없음·회수 불가를 표시하며 `sharing.rs`·`AccessService`의 현재 권한 및 원문/파생 계보를 확인해 비공개 세션·Only-me를 포함하지 않는다."
+verify = "미리보기에서 선택된 허용 내용과 상태·조건·온톨로지가 정확히 보이고 타인의 비공개 대화·Only-me·접근 불가 제목이 어디에도 없으며 조건부 가정과 if 전제는 사실로 바뀌지 않고 권한 부족 선택은 차단됨이 접근 테스트와 e2e로 확인된다."
+covers = ["CAP-28", "CAP-29"]
+after = [7]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["외부 대상별 명시 선택·허용을 요구하며 내부 구성원 공유만으로 외부 공유를 추론하지 않는다(D7, 사용자 승인 2026-11-08).", "형식은 버전 있는 JSON이고 제품은 외부 시스템에 전송하지 않는다(D6, 사용자 승인 2026-11-08).", "외부 검토: S-04 공개 미리보기와 KF-1 통합 suite의 권한 경계를 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/mockups/s04-sharing-preview.html", "_bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/open-decisions.md"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "전달 시점 권한 재판정과 전달 버전 기록"
+description = "`crates/application/src/services/delivery.rs`가 8의 미리보기 뒤 명시 확인 시 선택 항목·계보·외부 허용 범위와 현재 사안 권한을 AD-8로 다시 판정하고 사안 snapshot·입력 버전 guard로 경쟁 변경을 거부한 다음 정확히 확인한 묶음을 내보내며, 사람이 실제 전달을 확인한 경우에만 `crates/domain/src/delivery/`의 별도 전달 사실과 전달 버전·대상·시점을 ledger에 기록하고 재시도 중복을 막는다."
+verify = "권한과 버전이 유지된 묶음만 내보낼 수 있고 미리보기 뒤 철회·구성원 제거·입력 변경은 노출과 기록 없이 거부되며 실제 전달 확인의 응답 유실 재시도는 전달 사실 하나만 남고 제거된 사용자의 replay는 거부됨이 세 backend와 e2e로 확인된다."
+covers = ["CAP-28"]
+after = [8]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["내보내기와 실제 전달 확인은 별개다. 제품은 전송 성공을 추정하지 않고 구성원의 전달 사실 확인만 기록한다(D6, 사용자 승인 2026-11-08).", "외부 수신 허용은 미리보기와 내보내기 각각 재판정한다(D7, 사용자 승인 2026-11-08).", "외부 검토: 서버 접근 테스트와 KF-1 권한 철회 경쟁 e2e를 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-14", "_bmad-output/initiative-ideapot-shared-context/epic-client-relay/story-result-review-relay-plan.md"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "전달 이후 변경과 별도 재전달 확인"
+description = "`crates/application/src/services/delivery.rs`와 `crates/web/src/artifacts.rs`에서 9의 전달 버전을 현재 맥락·공식 내용·개념·산출물 계보와 비교해 이후 변경과 원인을 과거 전달 기록 옆에 구분하고, 새로운 미리보기와 9의 현재 범위 재판정을 거친 별도 내보내기·전달 확인만 새 전달로 기록하며 외부 사본을 회수하거나 자동 갱신했다고 주장하지 않는다."
+verify = "전달 뒤 조건 또는 개념이 바뀌면 기존 전달은 과거 버전과 변경 필요로 보이고 새 전달은 자동 발생하지 않으며 명시적 재검토·재전달 확인 후 두 버전과 이유가 구분됨이 테스트와 e2e로 확인된다."
+covers = ["CAP-27", "CAP-28", "CAP-29"]
+after = [9]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["변경은 제품 안에 알리고 외부 통지와 재전달은 담당자가 별도로 한다. 실제 보존·실삭제 및 삭제 후 사본 처리 정책은 OQ-7로 남는다(D8, 사용자 승인 2026-11-08).", "외부 검토: KF-3 재전달 전후 버전과 회수 불가 고지를 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/open-decisions.md", "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md"]
+
+[[entry]]
+id = 11
+type = "story"
+title = "산출물·개념·전달 변경 attention과 알림"
+description = "`crates/application/src/services/attention/items.rs`, `crates/application/src/services/access.rs`, `crates/server/src/sse/mod.rs`, `crates/web/src/workbench.rs`에 2·7의 관련 부분 재검토와 10의 전달 후 변경을 현재 권한 있는 관련 구성원에게 필요한 행동·원인과 S-09/S-10 링크로 알리고 기존 알림 묶음 설정을 적용하며 비공개 본문·구성원 UUID를 알림이나 SSE에 넣지 않는다."
+verify = "영향받은 관련 구성원의 attention에는 재검토·전달 변경 항목이 나타나고 무관한 구성원·제거된 구성원에게는 보호 정보가 없으며 설정에 따른 묶음과 링크가 테스트와 e2e로 확인된다."
+covers = ["CAP-27", "CAP-28", "CAP-29"]
+after = [10, "4.7", "6.9"]
+hitl = false
+risk = "medium"
+notes = ["외부 통지 대신 권한 있는 관련 구성원의 제품 내 attention을 사용한다(D8, 사용자 승인 2026-11-08)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md"]
+
+[[entry]]
+id = 12
+type = "story"
+title = "Refactor sweep"
+description = "`crates/domain/src/artifact/`, `concept/`, `delivery/`와 `crates/application/src/services/` 등 에픽에서 건드린 영역의 plan·리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
+verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate와 PG·Turso compose e2e suite가 통과한다."
+covers = []
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+hitl = false
+risk = "low"
+references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
+
+[[entry]]
+id = 13
+type = "story"
+title = "에픽 통합 e2e suite: KF-1 산출물·전달과 KF-2·KF-3"
+description = "`e2e/`와 Playwright 설정·기존 지원 도우미에서 KF-1 8–10단계의 공식 내용→선택 초안→고객 수용과 별개인 허용 전달·버전 확인을 잇고, KF-2 2·7단계의 같은 용어 다른 의미와 선택 산출물, KF-3 1–2·7단계의 조건부 가정·개념 정정·영향 부분 갱신과 명시 재전달을 다중 사용자 여정으로 연결한다."
+verify = "PG·Turso compose에서 세 여정이 조건·불확실성·과거/현재 및 고객 수용 구분, Only-me와 비구성원 비노출, 범위 철회 시 전달 거부, 무관한 부분 불변 및 DTO·DOM의 구성원 UUID 부재와 함께 통과한다."
+covers = ["CAP-26", "CAP-27", "CAP-28", "CAP-29"]
+after = [12, "6.11", "5.12"]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md", "_bmad-output/initiative-ideapot-shared-context/epic-client-relay/story-kf1-relay-e2e-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-officialization-and-impact/story-kf3-integration-suite-plan.md"]

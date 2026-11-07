@@ -67,7 +67,7 @@ id = 7
 slug = "epic-artifacts-and-handoff"
 title = "산출물 생성·갱신, 개념 온톨로지와 외부 에이전트 전달"
 covers = ["CAP-26", "CAP-27", "CAP-28", "CAP-29"]
-after = [{ epic = 5, needs = "공식 내용 읽기(5.1)·재논의 사실(5.8)·실행 정지 판정(5.9)" }, { epic = 3, needs = "불변 조건 변경의 산출물 영향 사실" }]
+after = [{ epic = 5, needs = "공식 내용 읽기(5.1)·재논의 사실(5.8)·실행 정지 판정(5.9)·KF-3 suite(5.12)" }, { epic = 3, needs = "불변 조건 변경의 산출물 영향 사실(3.13)" }, { epic = 6, needs = "TopicCommandPorts(6.2)·고객 진술 영향(6.5)·attention(6.9)·KF-1 중계 suite(6.11)" }, { epic = 4, needs = "attention·주장 재검토 판정(4.7)" }]
 
 [[epic]]
 id = 8

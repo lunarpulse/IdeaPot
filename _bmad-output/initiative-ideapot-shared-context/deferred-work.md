@@ -241,3 +241,10 @@
 - relay raw-input 제어문자 검사의 **복제**는 `ideapot_wire::client_text_has_controls`로 해결했다. 그러나 6.1에서 기록한 **공유 `one_line`/`text_block`/web `command::check`의 trim-first 결함은 해결되지 않았다**(기존 execution·scope objection 등이 앞뒤 제어문자를 조용히 trim한다). 이 결함은 열린 상태이며 별도 bugfix가 모든 caller·경계 표를 고정해야 한다.
 - 6.5 진술 phantom-citation race는 6.10에서도 **미해결 보류**다(새 guard 종류 필요).
 - 6.6/6.7 `topic-workbench` 응답 유실 flake는 **원인 미확정, 열린 결함**이다. 6.10 조사: PG compose에서 임시 trace spec(EventSource 래핑, 폼 DOM 교체·메시지 25 ms 폴링, 요청 타임스탬프, CDP `Emulation.setCPUThrottlingRate` rate 4·8)으로 두 응답 유실 구간을 관찰했고, abort를 live `read_topic_workbench` 응답 적용 뒤로 보류한 live-before-abort(rate 1·8)와 기본 abort-before-live 모두에서 폼이 교체되지 않고 draft·command id·“Outcome unknown” 알림이 보존되며 동일 본문이 재전송되어 이벤트가 1회였다(전부 통과). 즉 `workbench.rs`의 live refresh가 폼/메시지를 reset한다는 증거는 없다. 남은 가설: 부하 중 SSE stream 종료 뒤 재연결의 첫 `AccessRecheck`(`crates/server/src/sse/mod.rs`, `resume` 시 `first = AccessRecheck`)가 `live.epoch`를 올려 보호 route 전체를 설계대로 unmount하는 경우(빈 `<p role=alert>`와 일치). `setOffline` blip으로 재연결 강제는 stream이 끊기지 않아 검증하지 못했다. 전체-suite 원순서·기본/제한 CPU 실행과 기존 실패 trace는 orchestrator가 확보해야 한다. `partial-perspective`/`facilitation-mode`/`objection`의 단발 실패는 이번 조사 범위 밖이다. trace 스크립트는 남기지 않았다.
+
+## Deferred from: epic-artifacts-and-handoff inception (2026-11-07, 기본안, 사용자 승인 대기)
+
+- AI 산출물 본문 생성: D2 기본안은 출처 있는 결정적 템플릿이다. AI 방식은 AD-9–11 처리 승인·`ContextAssembler`·비공개 세션·Only-me 및 stale/lineage 보호를 갖춘 별도 결정과 작업이 필요하다.
+- 외부 시스템 직접 발송과 자동 갱신 통지: D6·D8 기본안은 명시적 내보내기와 사람이 확인한 전달 사실·제품 내 변경 안내만 다룬다. 외부 수신자 endpoint, 자동 발송 및 전달 사본 회수는 약속하지 않는다.
+- OQ-7 실제 팀 자료의 보존·실삭제, 삭제 뒤 파생 본문·감사 참조 및 회수 불가 사본 처리 정책은 실제 자료 사용 전에 별도 결정한다. AD-4의 의존 사본 사용 중지와 삭제 미완료 경계는 유지한다.
+- 기존 artifact import 이벤트의 `markdown_body` 정본 이전: AD-4와 충돌하지만 이전 ledger·golden 변경을 수반하므로 이 인셉션의 새 파생물 구현과 별도로 다룬다.
