@@ -866,7 +866,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 48 spec files and 125 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 49 spec files and 127 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -903,6 +903,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `client-relay-result-review.spec.ts` (three S-11 scenarios: a member who is not related previewing only official version 1's wording, conditions, uncertainty, versions and standing with **Internal agreement and client acceptance are separate.** and recording its relay with the exact request and result keys, shown live on S-11 and the S-02 official view as relayed with **No client response recorded** while the topic version and the team agreement lines stay; a client answer marking the decision invalidating the open preview, marking the relay as recorded before reconsideration 1 and conflicting its stale request, a second relay recorded as under reconsideration, and after official version 2 both relays reading **Relayed official version v1; current is v2.**; a topic without official content offering no preview, browser and server refusals of channel, dates, stale or forged previews and changed retries writing nothing, nonmembers answered like an unknown topic and a removed member's replay `not found`; a lost relay response recovered with its byte-identical request after a live update and Reload),
 `client-relay-acceptance.spec.ts` (three S-11 scenarios: every related member agreeing, officialization and a relay of official version 1 leaving **No client response recorded** with no `latest_client_review` and no acceptance anywhere; a member who is not related recording the client's explicit acceptance with topic-members evidence and the exact request, read and result keys, shown live in `li#client-review-1` and as **Client review: the client accepted official version 1 …** on S-11 and the S-02 official view, a line apart from the official heading, the S-08 status line and the topic version, which stay, with the same read for every member, content-free `client_relay` notifications and no identifier but the evidence candidate's; a marked client answer's reconsideration that the acceptance does not close, official version 2 turning it into **Client accepted past official version 1 … — the current official version 2 has not been reviewed by the client.**, the client's later conditional response to the past relay replacing it and a relay of version 2 keeping that past sentence; an unmarked non-acceptance changing nothing, a change request marking the decision opening reconsideration in the same commit and linking its S-09 row both ways, someone else's correction refused and the recorder's correction keeping the earlier response as replaced; replacement, relay, mark, condition, date and control-character refusals, an Only-me, another topic's and an unknown evidence material refused alike, a nonmember answered like an unknown topic and a removed member's original request answered `not found`, all writing nothing; and a lost response confirmed after a reload by sending the exact retained request again),
 `client-relay-attention.spec.ts` (three scenarios: live related-member context-change items and the question author's answer item with read marks and recheck clearing; the current official version's client-review response and reofficialization clearing; silence without reminders, identical private-safe summary counts for all members, nonmember and removed-member access denial, and the unchanged S-11 link moved inside the S-02 summary),
+`epic-client-relay.spec.ts` (the KF-1 relay-stage integration across five accounts in two scenarios: a kept, relayed, answered, corrected and later replaced client question with its viewer-scoped attention, team interpretation, reopened decision, halted execution and an acceptance bound to official version 2 while version 3 stays unreviewed; and silence, a stale relay, a recorded no response, agreement, officialization and a result relay that never become an answer, acceptance or reminder),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -911,7 +912,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 47 baseline specifications first;
+The `existing` Playwright project runs the 48 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -2411,6 +2412,29 @@ passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/client-relay-acceptance.spec.ts --repeat-each=3
+```
+
+`epic-client-relay.spec.ts` is the KF-3-shaped integration suite of the KF-1
+relay stage (two multi-user scenarios; no S-10 output, external recipient,
+client login, sending, deadline, reminder or AI call). Each scenario seeds an
+unrelated topic first and its own topic second, with `tracer_owner` (the owner,
+related), `tracer_observer` (a related expert and the author of the team
+interpretation), `tracer_consultant` (a member who is not related and records
+the client's words) and the demo account `minseo` (a member who is not related
+and writes the question), admitted through the CLI; the demo account `jimin`
+stays an outsider. The first scenario keeps a question, relays it, records the
+client's answer marking the decision (reconsideration, the halted irreversible
+execution, viewer-scoped attention), an opinion and a claim interpreting the
+answer, a correction and a later statement, and the client's explicit
+acceptance of official version 2, which stays bound to that version when
+official version 3 follows; the second proves that a 400-day-old relay, a
+recorded no response, team agreement, officialization and a result relay never
+become a client answer, an acceptance or a reminder. Set all three tracer
+passwords and `DEMO_MINSEO_PASSWORD` and `DEMO_JIMIN_PASSWORD`:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/epic-client-relay.spec.ts --repeat-each=2
 ```
 
 ## Live updates

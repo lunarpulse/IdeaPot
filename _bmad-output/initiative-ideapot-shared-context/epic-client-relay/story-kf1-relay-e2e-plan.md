@@ -3,13 +3,13 @@ title: '에픽 통합 e2e suite: KF-1 중계 단계'
 type: 'feature'
 ticket: '11'
 created: '2026-11-06'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '694598201dc48644fc97d808419e9a10f424f529'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -102,9 +102,24 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현: `e2e/epic-client-relay.spec.ts`(2개 테스트: T1 본류 14단계, T2 침묵 5단계), `e2e/playwright.config.ts`(`client-relay-attention.spec.ts` 다음, `sharing-defaults.spec.ts` 이전 등록), `README.md`(49 spec / 48 baseline / 127 test, 설명, `--repeat-each=2` targeted 절). `support.ts`·다른 spec·제품 코드는 바꾸지 않았다. 새 helper는 spec 안의 로컬 함수(`setup`, `otherState`, `unavailable`, `outsiderSeesNothing`, `questionRows` 등)뿐이다.
+- 보수적 선택: 중계/수용 직전 attention 기준선은 `openTopicAttention` 재읽기로 새로 잡고(재방문은 부재 단정에만, 양성 live 확인 뒤), 전역 S-01 확인은 해당 사안 `topic_id`로 한정했다. 비구성원 접근 비교(S-11/S-09/요약 replay)는 T1에서만 하고 T2는 다른 사안 불변과 X의 알림/항목 0만 재사용한다.
+- 검증(실행한 것만): strict TypeScript(`tsc --noEmit --strict --noUnusedLocals`, spec+support) 오류 없음. 이미지 빌드 PG 1회·Turso 1회(Turso는 별도 `test-kit-runtime` 타깃이라 약 7분). PG: 새 spec `--project=existing --repeat-each=2` 4 passed(1.9분; T1 35.5/34.4 s, T2 21.1/21.7 s — 240 s 한도 대비 넉넉함, 병목 없음), `client-relay*.spec.ts`(8개, 새 spec 제외) + `epic-officialization.spec.ts` 25 passed(4.4분). Turso: 새 spec `--repeat-each=2` 4 passed(1.7분; T1 33.6/33.4 s, T2 17.4/18.9 s). 각 프로필 `down -v` 완료. `playwright test --list`: 127 tests in 49 files. 전체 suite(127 passed)는 Main gate이며 실행하지 않았다.
+- 실제 결함: 발견되지 않음. Rust/제품/golden 변경 없음, cargo 미실행(repo 루트 `target/` 없음 확인).
+- 리뷰 후속(2026-11-07): 단계 12에 O·R의 `acceptanceKey` 유지 단정과 M·C 목록 단정을 추가하고 단계 14 첫 줄에 X 확인을 추가했다(Review Triage Log). 재검증: strict TS 오류 없음; 이미지 재빌드(PG, 캐시) 후 새 spec `--repeat-each=2` PG 4 passed(T1 60/56.7 s, T2 34.9/35.2 s; 호스트 부하로 이전보다 느림, 240/360 s 한도 이내), Turso 결과는 아래 최종 보고 참조; 각 프로필 `down -v` 완료. 호스트 5432를 다른 프로젝트가 점유해 임시 override(`ports: !reset []`, 저장소 밖 `/tmp`)로 postgres 호스트 포트 매핑만 제거했고 저장소 파일은 바꾸지 않았다.
+
 ## Plan Change Log
 
+- 2026-11-07: 엔트리 9가 커밋된 뒤 이름·문구·수신 규칙을 `crates/web/src/client_relay/*.rs`와 `e2e/support.ts`(6.10 정리 반영)에서 다시 확인했다. 계획의 `built-in-working-tree` 표기는 더 이상 유효하지 않으며 같은 이름(`relaySummary`, `relaySummaryRead`, `relayCounts`, `answerReason`, `reviewReason`, `statementChangedImpact`, `recheckAction`)을 그대로 import한다. 계획의 `client_relay.rs:132-190` 줄 번호는 분할된 `client_relay/{questions,statements,reviews,summary}.rs`로 옮겨졌을 뿐 내용은 같다.
+- 2026-11-07: 실제 UI와 맞지 않아 단정을 바로잡은 곳(제품 결함 아님, 근거는 컴포넌트·기존 spec): (1) 한 사안 안의 O 페이지가 Official view로 전환되면 탐색 뷰의 주장 카드가 숨겨지므로 주장 카드 단정은 R(작성자) 페이지에서 한다. (2) `<option>` 문구(`Verified fact`) 단정은 규칙상 제거하고 `Uncertainty · Claim · Contributor: …` 양성 줄만 남겼다. (3) 대체된 진술 1의 주장 인용 체크박스 이름은 `… · wording v2 · superseded by statement 3`이다. (4) 질문 목록의 읽기 순서는 최신 우선이라 번호로 정렬해 비교한다(`questionRows`), 진술 답 목록은 시간순 `[1, 3]`이다. (5) 공식 3 뒤에도 요약·S-11·공식 읽기의 `latest_client_review`는 사라지지 않고 `{review:1, official_version:2, currency:{replaced:{current_official_version:3}}}`로 남는다(공식 3에 대한 수용은 없음): 계획의 S-11 DTO 기대와 같고, 요약 DTO의 `latest_client_review: null` 가정만 고쳤다. (6) `link(label, anchor)`의 `screen` 기본값이 `client_relay`라 `Open your claim` 링크는 `screen` 없는 리터럴로 비교한다.
+
 ## Review Triage Log
+
+- 2026-11-07 [low][patch] 수용 attention의 부재 증명이 약함: 단계 12에서 진술 3 + 재논의 2 뒤에도 O·R 목록에 `acceptanceKey`가 남아 있음을 양성으로 단정했다(제품 동작 확인: 항목은 새 공식 버전 전까지 유지되며 더 일찍 지워지지 않음). 따라서 단계 13의 소멸 단정은 공식 3 officialize가 원인임을 뜻한다. → 처리.
+- 2026-11-07 [low][patch] X의 SSE·전역 목록 확인이 마지막 두 중계 commit에서 빠짐: 단계 14 첫 줄에 `outsiderSeesNothing`을 추가. → 처리.
+- 2026-11-07 [low][defer→do] 단계 12에서 M·C 목록 미검사: M에게 `… recorded what the client said later in answer to your question 1 as client statement 3; it supersedes client statement 1.` 항목(분류·impact·action·링크 포함)을 양성 단정하고, M·C에 `supersedeReason`·`statementChangedReason`·`acceptReason` 부재, C에 later-answer 항목 부재, 4개 목록 전체에 `absentFrom`/`idsAbsent`를 적용. → 처리.
+- [low][defer] X의 빈 probe/전역 목록에 대한 별도 양성 대조 없음: 허용 구성원(O)의 `client_relay` 알림 도착을 fence로 삼는 기존 방식을 유지. 이유: X 전용 양성 신호는 X가 구독할 수 있는 사안이 없어 제품 동작 밖의 장치를 만들어야 함. 후속 필요 시 별도 항목.
+- [low][defer] S-09 DOM/aria 스캔 미적용: S-09 읽기 DTO의 id 검사(단계 7·8)와 S-02/S-11 DOM·aria·title id 스캔은 있으나 S-09 화면 자체의 aria 스캔은 없음. 이유: S-09 본문 렌더는 기존 impact spec이 소유하고 DTO 검사가 같은 필드를 덮음.
 
 ## Design Notes
 
@@ -195,3 +210,11 @@ docker compose --project-name ideapot-kf1-turso --profile turso-e2e down -v
 - 위 셸 override는 compose 기본 readiness 명령을 대체한다. 검증 담당은 앱/seed 완료·HTTP readiness를 기존 compose 기본 명령과 같은 방법으로 확인한 뒤 `--no-deps` targeted run을 시작한다. 준비 실패를 테스트 timeout으로 숨기지 않는다.
 - Main 전체 gate: 준비된 각 stack에서 `docker compose --project-name <해당 project> --profile <해당 profile> run --rm <playwright 서비스>` 기본 명령을 실행해 **127 passed**(`existing`126 + `sharing-defaults`1)를 확인한다. `existing` 실패로 정책 project가 skipped면 127 passed로 보고하지 않는다. 실제 실행 범위만 최종 보고한다.
 - README에 위 targeted 사용법·배역·S-10 제외·49/48/127 수를 설명한다. 테스트명/파일/project의 기존 목록 보존과 제품/golden 변경 여부는 실제 diff/목록 증거로 검증 담당이 확인한다. 순수 e2e 추가라 host cargo는 기본 gate가 아니며, 실제 Rust 결함 수정이 생긴 경우에만 그 계층 회귀·fmt/clippy 등 필요한 gate를 cargo 소유자와 조정한다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-08.
+- 게이트: fmt, e2e_turso 127 passed(스택당 127 테스트, 49 spec 파일). Rust 코드 변경이 없어 workspace/clippy/conformance 단계는 6.10 전체 게이트(2166 passed, 전부 통과)를 그대로 유효로 보고 다시 돌리지 않았다.
+- e2e_pg 첫 stage 실행에서 `existing` 126건이 전부 통과했고 의존 프로젝트 `sharing-defaults`만 hydration 대기 타임아웃으로 실패했다(호스트 부하). 같은 PG stack에서 `sharing-defaults`를 `--repeat-each=3`로 돌려 existing 126 + sharing-defaults 3 = 129건이 전부 통과했다.
+- 리뷰: sonnet 5.5 `reviewer` 1회, low 5건 중 3건(수용 attention 지속 증명, 외부인 마지막 단계 SSE·목록 확인, 3·4번째 구성원 attention 범위)을 패치했고 2건(외부인 프로브 양성 대조, S-09 DOM 스캔)은 이유와 함께 보류했다.
+- 제품 결함 발견 없음.
