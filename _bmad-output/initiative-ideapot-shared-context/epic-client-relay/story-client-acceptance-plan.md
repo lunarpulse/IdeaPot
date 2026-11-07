@@ -3,7 +3,7 @@ title: '고객 검토 응답과 고객 수용 기록'
 type: 'feature'
 ticket: '8'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: '5bfd552b1cbf1215f62a6dfd984404b47a5d1942'
 route: 'full'
 route_source: 'auto'

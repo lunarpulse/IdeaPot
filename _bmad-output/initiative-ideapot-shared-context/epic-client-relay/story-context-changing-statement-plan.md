@@ -3,7 +3,7 @@ title: '기존 맥락을 바꾸는 고객 진술의 영향 재검토와 재논�
 type: 'feature'
 ticket: '3'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: '74f4370033f84bffa68875eba451597b042e3888'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '질문 전달·무응답 기록과 고객 미확인 표시'
 type: 'feature'
 ticket: '6'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: '5c1941a2df3fe42e852be24386bfb3f7ec5763ed'
 route: 'full'
 route_source: 'auto'

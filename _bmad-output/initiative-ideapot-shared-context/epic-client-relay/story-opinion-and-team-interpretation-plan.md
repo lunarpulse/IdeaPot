@@ -3,7 +3,7 @@ title: '고객 의견과 팀 해석의 분리 기록'
 type: 'feature'
 ticket: '4'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: '0b0f688beef43be5986f3a2722e03c2da0e155e4'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '결과 검토 중계: 공식 버전 중계 미리보기와 중계 기록
 type: 'feature'
 ticket: '7'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: '9bc57e31edf96fe3d44452584e40e93ebc570b48'
 route: 'full'
 route_source: 'auto'

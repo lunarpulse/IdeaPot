@@ -3,7 +3,7 @@ title: '여는 정리: topic 명령 Ports 묶음 통합'
 type: 'refactor'
 ticket: '2'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: '21739260a4437cb3697a93bcd148271ce6bb7b20'
 route: 'full'
 route_source: 'auto'

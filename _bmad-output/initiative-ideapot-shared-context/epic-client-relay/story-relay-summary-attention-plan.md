@@ -3,7 +3,7 @@ title: 'S-02 고객 중계 요약과 attention·알림'
 type: 'feature'
 ticket: '9'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: 'f1fc5a03c25063238bbbb0d2d9154088ec867709'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '에픽 통합 e2e suite: KF-1 중계 단계'
 type: 'feature'
 ticket: '11'
 created: '2026-11-06'
-status: 'built'
+status: done
 baseline_revision: '694598201dc48644fc97d808419e9a10f424f529'
 route: 'full'
 route_source: 'auto'

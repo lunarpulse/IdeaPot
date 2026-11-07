@@ -3,7 +3,7 @@ title: '고객 중계 tracer: 고객 확인 질문과 기록된 고객 답을 S-
 type: 'feature'
 ticket: '1'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: 'd8365c4f7dae7424e1e79592ef7ea778dcf4874a'
 route: 'full'
 route_source: 'auto'

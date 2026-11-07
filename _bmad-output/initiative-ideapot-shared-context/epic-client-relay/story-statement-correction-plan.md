@@ -3,7 +3,7 @@ title: '고객 진술 정정과 고객의 이후 진술'
 type: 'feature'
 ticket: '5'
 created: '2026-11-04'
-status: 'built'
+status: done
 baseline_revision: '98a6c13e6e82bfac146eceec5263b94cec7c3625'
 route: 'full'
 route_source: 'auto'
