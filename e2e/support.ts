@@ -1528,6 +1528,30 @@ export async function loseNextResponse(page: Page, endpoint: string): Promise<()
   };
 }
 
+/** The accessible name of the client answer form of question `n` on S-11. */
+export const clientAnswerFormName = (n: number) => `Record the client's answer to question ${n}`;
+/** The accessible name of the claim box of `claim` in `state` on S-11. */
+export const claimBox = (claim: string, state: string) => `Claim: “${claim}” (${state})`;
+/** The relayed client review block of the S-02 official view. */
+export const officialReview = (page: Page) => officialContent(page).locator("#official-client-review");
+
+/** Opens S-02 of `topic` with its understanding and decision reads applied, as the decision fixture leaves it. */
+export async function openWorkbench(page: Page, topic: string) {
+  await page.goto(`/topic/${topic}`);
+  await readyUnderstanding(page);
+  await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
+  await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+}
+
+/** Opens the S-08 preview of `page`, officializes it and returns the topic version of the request the browser sent. */
+export async function officializeFrom(page: Page, expected: number): Promise<number> {
+  await openPreview(page);
+  const { response, payload } = await officialize(page);
+  expect(response.ok(), await response.text()).toBe(true);
+  expect((await response.json()).official_version).toBe(expected);
+  return payload.request.topic_version;
+}
+
 /** Opens the relay form of question `n` and fills it with `input`, without submitting. */
 export async function fillClientRelay(page: Page, n: number, input: ClientRelayInput): Promise<Locator> {
   const relay = await form(clientQuestion(page, n), clientRelayForm(n));

@@ -14,8 +14,10 @@
 //! reload or a lost permission never drops a request whose outcome is
 //! unknown, and only sending that exact request again confirms it.
 use crate::command::{
-    check, failure, use_retry, Command, Failure, Outcome, RecoveryWording, Retry, Wording,
+    check, use_controller, Command, Controller, OutcomeLine, Recovery, RecoveryWording, Wording,
 };
+#[cfg(test)]
+use crate::command::{failure, Failure};
 use crate::workbench::{field_error_id, utc, FieldError, Fields, TextField};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -277,6 +279,7 @@ fn judged_text(result: &ScopeObjectionResultWire, objector: &str) -> String {
 /// The failure line: a conflict in this screen's wording, anything else in
 /// the server's (an unavailable topic says so). An unknown outcome has no
 /// line of its own: its recovery says so.
+#[cfg(test)]
 fn failure_text(failure: &Failure) -> Option<String> {
     match failure {
         Failure::Conflict => Some(CONFLICT_TEXT.into()),
@@ -365,99 +368,6 @@ impl Command for JudgeScopeObjectionWire {
 
 // ── Controllers ────────────────────────────────────────────────────────────
 
-/// One command's state: its retained request, its form input and its last
-/// result. Created by a component that stays mounted while the form comes
-/// and goes.
-struct Controller<T: 'static> {
-    retry: Signal<Retry<T>>,
-    fields: Signal<Fields>,
-    errors: Signal<Fields>,
-    outcome: Signal<Option<Outcome>>,
-    seq: Signal<u64>,
-}
-
-impl<T: 'static> Clone for Controller<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T: 'static> Copy for Controller<T> {}
-
-impl<T: 'static> PartialEq for Controller<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.retry == other.retry
-            && self.fields == other.fields
-            && self.errors == other.errors
-            && self.outcome == other.outcome
-            && self.seq == other.seq
-    }
-}
-
-/// An explicit reload clears the result line and forgets only a conflicted
-/// command; an in-flight or unknown request keeps its exact request.
-fn use_controller<T: Command + 'static>(reload_generation: u64) -> Controller<T> {
-    let controller = Controller {
-        retry: use_retry(reload_generation),
-        fields: use_signal(Fields::new),
-        errors: use_signal(Fields::new),
-        outcome: use_signal(|| None),
-        seq: use_signal(|| 0),
-    };
-    let mut applied = use_signal(|| reload_generation);
-    use_effect(use_reactive!(|reload_generation| {
-        if *applied.peek() != reload_generation {
-            applied.set(reload_generation);
-            let mut outcome = controller.outcome;
-            outcome.set(None);
-        }
-    }));
-    controller
-}
-
-impl<T: Command + 'static> Controller<T> {
-    fn report(mut self, success: bool, text: String) {
-        let seq = *self.seq.peek() + 1;
-        self.seq.set(seq);
-        self.outcome.set(Some(Outcome { seq, success, text }));
-    }
-
-    /// Clears the previous result before a request is sent.
-    fn sending(mut self) {
-        self.outcome.set(None);
-    }
-
-    /// The exact retained request, to confirm an unknown outcome.
-    fn recover(mut self) -> Option<T> {
-        self.retry.write().recover()
-    }
-
-    /// Settles a sent request: the confirmed result, or `None` after a
-    /// definitive failure was reported or an unknown outcome was kept for
-    /// confirmation.
-    fn settle(
-        mut self,
-        sent: Result<ScopeObjectionResultWire, ServerFnError>,
-    ) -> Option<ScopeObjectionResultWire> {
-        match sent {
-            Ok(result) => {
-                self.retry.write().succeeded();
-                self.fields.write().clear();
-                self.errors.write().clear();
-                Some(result)
-            }
-            Err(error) => {
-                let failure = failure(&error);
-                self.retry.write().failed(&failure);
-                if let Some(text) = failure_text(&failure) {
-                    self.report(false, text);
-                }
-                None
-            }
-        }
-    }
-}
-
 // ── Components ─────────────────────────────────────────────────────────────
 
 /// `section#impact-scope` of S-09. It owns the objection command, so the
@@ -476,7 +386,10 @@ pub(crate) fn ScopeSection(
     let send = move |request: RaiseScopeObjectionWire| {
         raise.sending();
         spawn(async move {
-            if let Some(result) = raise.settle(raise_scope_objection(request).await) {
+            if let Some(result) = raise.settle::<ScopeObjectionResultWire>(
+                raise_scope_objection(request).await,
+                CONFLICT_TEXT,
+            ) {
                 raise.report(true, raised_text(&result));
                 oncommitted.call(result.cursor);
             }
@@ -580,7 +493,7 @@ fn RaiseCommand(
             }
         }
         if unknown {
-            Recovery { id: RAISE_SCOPE.to_owned(), wording: RAISE_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
+            Recovery { unknown: UNKNOWN_TEXT, id: RAISE_SCOPE.to_owned(), wording: RAISE_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
         }
         OutcomeLine { id: RAISE_SCOPE.to_owned(), slot: controller.outcome }
     }
@@ -602,7 +515,10 @@ fn ObjectionItem(
         judge.sending();
         let objector = objector.clone();
         spawn(async move {
-            if let Some(result) = judge.settle(judge_scope_objection(request).await) {
+            if let Some(result) = judge.settle::<ScopeObjectionResultWire>(
+                judge_scope_objection(request).await,
+                CONFLICT_TEXT,
+            ) {
                 judge.report(true, judged_text(&result, &objector));
                 oncommitted.call(result.cursor);
             }
@@ -655,7 +571,7 @@ fn ObjectionRecord(
                 p { "{NOT_PARTY}" }
             }
             if unknown {
-                Recovery { id: id.clone(), wording: JUDGE_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
+                Recovery { unknown: UNKNOWN_TEXT, id: id.clone(), wording: JUDGE_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
             }
             OutcomeLine { id: id.clone(), slot: judge.outcome }
         }
@@ -731,51 +647,6 @@ fn JudgeForm(
                 }
             }
         }
-    }
-}
-
-/// Shown while a request's outcome is unknown, outside the form (which is
-/// hidden meanwhile), so live changes cannot discard the unconfirmed request
-/// or replace it with a different one.
-#[component]
-fn Recovery(
-    id: String,
-    wording: RecoveryWording,
-    pending: bool,
-    onretry: EventHandler<MouseEvent>,
-) -> Element {
-    let reason = format!("{id}-recovery-reason");
-    rsx! {
-        p { id: "{id}-error", role: "alert", class: "mt-4", "{UNKNOWN_TEXT}" }
-        p { id: "{reason}", "{wording.reason}" }
-        button { id: "{id}-recovery", r#type: "button", class: "mt-2 rounded border border-rule px-4 py-3", "aria-describedby": "{reason}", disabled: pending, onclick: move |event| onretry.call(event),
-            if pending { "{wording.busy}" } else { "{wording.label}" }
-        }
-    }
-}
-
-/// The last result; a new outcome remounts the line so a success takes
-/// focus each time.
-#[component]
-fn OutcomeLine(id: String, slot: Signal<Option<Outcome>>) -> Element {
-    rsx! {
-        for outcome in slot() {
-            OutcomeText { key: "{outcome.seq}", id: id.clone(), outcome }
-        }
-    }
-}
-
-#[component]
-fn OutcomeText(id: String, outcome: Outcome) -> Element {
-    if outcome.success {
-        rsx! {
-            p { id: "{id}-result", role: "status", tabindex: "-1",
-                onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
-                "{outcome.text}"
-            }
-        }
-    } else {
-        rsx! { p { id: "{id}-error", role: "alert", "{outcome.text}" } }
     }
 }
 
@@ -1303,7 +1174,10 @@ mod tests {
         dom.in_runtime(|| {
             judge.sending();
             assert_eq!(
-                judge.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                judge.settle::<ScopeObjectionResultWire>(
+                    Err(ServerFnError::new(crate::command::CONFLICT)),
+                    CONFLICT_TEXT
+                ),
                 None
             );
         });
@@ -1343,7 +1217,10 @@ mod tests {
                 reason: "Pilot needs operators".into(),
             });
             judge.sending();
-            assert_eq!(judge.settle(Err(offline())), None);
+            assert_eq!(
+                judge.settle::<ScopeObjectionResultWire>(Err(offline()), CONFLICT_TEXT),
+                None
+            );
             // The viewer stops being a party and reloads.
             let mut may_judge = probe.may_judge;
             may_judge.set(false);
@@ -1382,12 +1259,15 @@ mod tests {
         assert!(html.contains("Confirming judgment…"), "{html}");
         assert!(!html.contains("<form"), "{html}");
         dom.in_runtime(|| {
-            let result = judge.settle(Ok(ScopeObjectionResultWire {
-                objection: 1,
-                version: 3,
-                outcome: Some(ScopeOutcomeWire::Accepted),
-                cursor: "c".into(),
-            }));
+            let result = judge.settle::<ScopeObjectionResultWire>(
+                Ok(ScopeObjectionResultWire {
+                    objection: 1,
+                    version: 3,
+                    outcome: Some(ScopeOutcomeWire::Accepted),
+                    cursor: "c".into(),
+                }),
+                CONFLICT_TEXT,
+            );
             assert!(result.is_some());
             judge.report(true, judged_text(&result.unwrap(), "consultant"));
         });
@@ -1414,7 +1294,10 @@ mod tests {
                 reason: "I operate the scripts".into(),
             });
             raise.sending();
-            assert_eq!(raise.settle(Err(offline())), None);
+            assert_eq!(
+                raise.settle::<ScopeObjectionResultWire>(Err(offline()), CONFLICT_TEXT),
+                None
+            );
             let mut reload = probe.reload;
             reload += 1;
             sent
@@ -1445,7 +1328,10 @@ mod tests {
             );
             assert_eq!(raise.recover(), sent);
             assert_eq!(
-                raise.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                raise.settle::<ScopeObjectionResultWire>(
+                    Err(ServerFnError::new(crate::command::CONFLICT)),
+                    CONFLICT_TEXT
+                ),
                 None
             );
             assert!(retry.read().conflicted);
@@ -1479,7 +1365,10 @@ mod tests {
             let mut retry = raise.retry;
             let first = retry.write().submit(0, |_| request("R")).expect("sent");
             assert_eq!(
-                raise.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                raise.settle::<ScopeObjectionResultWire>(
+                    Err(ServerFnError::new(crate::command::CONFLICT)),
+                    CONFLICT_TEXT
+                ),
                 None
             );
             first
@@ -1491,7 +1380,10 @@ mod tests {
             let again = retry.write().submit(0, |_| request("R")).expect("sent");
             assert_eq!(again, first);
             assert_eq!(
-                raise.settle(Err(ServerFnError::new(crate::command::CONFLICT))),
+                raise.settle::<ScopeObjectionResultWire>(
+                    Err(ServerFnError::new(crate::command::CONFLICT)),
+                    CONFLICT_TEXT
+                ),
                 None
             );
             let mut reload = probe.reload;

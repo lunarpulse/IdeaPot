@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Page, Request } from "@playwright/test";
+import type { Request } from "@playwright/test";
 import {
-  agreeOnWording, alreadySuperseded, checkUnderstanding, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientRelayUnknown, clientStatement, cliLive,
-  commandId, commitWorkbench, conflict, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, decisionPanel, disclosure, escape,
-  events, executionItem, executionsRead, fillClientCorrection, fillLaterStatement, form, freshCommand, impactAt, impactChange, impactReview, interpretations,
-  laterResult, live, noLeaks, noSuchClientStatement, notificationKeys, notRecorder, nothingToCorrect, officialize, onlyIds, opened, openClientRelay,
-  openImpactReview, openPreview, openTopicAttention, poseClientQuestion, probe, ready, readyUnderstanding, reasonControl, reconsiderationPanel, recordClientAnswer,
-  recordClientOpinion, recordLaterStatement, registerExecution, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statementChanged,
-  statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause, supersedeRow, topicLine, topicVersion, understanding, utcDay,
-  utcMidnight, uuid, workbench, workbenchRead, workbenchUnknown,
+  agreeOnWording, alreadySuperseded, checkUnderstanding, claimBox, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientRelayUnknown,
+  clientStatement, cliLive, commandId, commitWorkbench, conflict, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections,
+  decisionPanel, disclosure, escape, events, executionItem, executionsRead, fillClientCorrection, fillLaterStatement, form, freshCommand, impactAt,
+  impactChange, impactReview, interpretations, laterResult, live, noLeaks, noSuchClientStatement, nothingToCorrect, notificationKeys, notRecorder,
+  officialize, onlyIds, openClientRelay, opened, openImpactReview, openPreview, openTopicAttention, poseClientQuestion, probe, ready, readyUnderstanding,
+  reasonControl, reconsiderationPanel, recordClientAnswer, recordClientOpinion, recordLaterStatement, registerExecution, reloadClientRelay, replay, run,
+  loseNextResponse as loseNext, seedTopicAccounts, setupDecisionTopic, statementChanged, statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause,
+  supersedeRow, topicLine, topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead, workbenchUnknown,
 } from "./support";
 import type { ClientCorrectionResult, ClientSupersessionResult } from "./support";
 
@@ -59,7 +59,6 @@ type ImpactReviewRead = { topic_version: number; changes: ImpactChangeRead[] } &
 type AttentionItem = { reason: string; impact: string; action: string; links: { label: string; anchor: string; screen?: string }[] };
 type AttentionList = { items: AttentionItem[] };
 type ExecutionsRead = { executions: { number: number; state: string }[] } & Record<string, unknown>;
-type Lost = { request: Request; body: string; ok: boolean; text: string };
 
 // Exact S-11, S-02 and S-09 strings (crates/web/src/{client_relay,workbench,impact}.rs, crates/domain/src/client_relay.rs,
 // crates/application/src/services/{client_relay,context_reason,impact,attention/items}.rs).
@@ -80,7 +79,6 @@ const staleLine = (cited: number, current: number) => `This interpretation cites
 const correctHelp = (recorder: string) => `Correct a transcription error: what was written down differs from what the client said. Only the member who recorded it (${recorder}) can correct it. The earlier wording stays visible as a past version. If the client later said something different, use "Record what the client said later" instead.`;
 const laterHelp = (s: number) => `Record what the client said later that differs from statement ${s}. It becomes a new client statement that supersedes statement ${s}; statement ${s} stays visible as what the client said earlier. Any topic member can record it.`;
 const interpretsRole = (claim: string, state: string) => `“${claim}” — ${state}. Interprets the changed client statement. Review needed.`;
-const claimBox = (claim: string, state: string) => `Claim: “${claim}” (${state})`;
 const correctKeys = ["channel", "command_id", "quote", "reason", "source_time_micros", "speaker", "statement", "topic_id", "version"];
 const supersedeKeys = ["channel", "command_id", "quote", "source_time_micros", "speaker", "supersedes", "topic_id"];
 const correctionResultKeys = ["cursor", "statement", "version"];
@@ -97,21 +95,6 @@ const numbersOf = (view: ClientRelayView) => statements(view).map(item => item.s
 /** The `claim_review_needed` item of `claim` whose reason is a corrected or superseded client statement. */
 const changedItem = (list: AttentionList, claim: string) =>
   list.items.find(item => item.reason === statementChangedReason && item.links.some(link => link.anchor === `claim-${claim}`));
-
-/** Routes the next `endpoint` request through to the server and then drops its response. */
-async function loseNext(page: Page, endpoint: string): Promise<() => Lost> {
-  let lost: Lost | undefined;
-  await page.route(`**/*${endpoint}*`, async route => {
-    const response = await route.fetch();
-    lost = { request: route.request(), body: route.request().postData() ?? "", ok: response.ok(), text: await response.text() };
-    await route.abort("failed");
-  }, { times: 1 });
-  return () => {
-    expect(lost).toBeDefined();
-    expect(lost!.ok, lost!.text).toBe(true);
-    return lost!;
-  };
-}
 
 test("the recorder corrects a client answer two interpretations cite: one commit advances the topic, opens reconsideration and halts the irreversible execution, every S-11 keeps the earlier wording, only the claim authors are asked to review, and only the recorder may correct", async ({ browser }) => {
   test.setTimeout(240_000);

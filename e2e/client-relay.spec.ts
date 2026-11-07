@@ -6,8 +6,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
   clientQuestion, clientRelay, clientRelayRead, clientRelayUnknown, cliLive, commandId, decisionPanel, disclosure, escape, events, fillClientAnswer, form,
-  live, noLeaks, notificationKeys, openClientRelay, poseClientQuestion, probe, ready, recordClientAnswer, reloadClientRelay, replay, run, seedTopicAccounts,
-  settledTopicText, signIn, uuid,
+  freshCommand as fresh, live, noLeaks, notificationKeys, openClientRelay, poseClientQuestion, probe, ready, recordClientAnswer, reloadClientRelay, replay,
+  run, seedTopicAccounts, settledTopicText, signIn, utcDay, utcMidnight as midnight, uuid,
 } from "./support";
 import type { ClientRelayResult } from "./support";
 
@@ -49,14 +49,8 @@ const answerKeys = ["channel", "quote", "recorded_at_micros", "recorder", "sourc
 const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
 
 const writtenBy = (handle: string, topic: number) => new RegExp(`^${escape(`Written by ${handle} at Topic v${topic} · `)}.+ UTC$`);
-/** The UTC calendar date `days` from now, as the answer form takes it. */
-const utcDay = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
-/** The UTC midnight of `date` in microseconds, as the browser sends it. */
-const midnight = (date: string) => Date.parse(`${date}T00:00:00Z`) * 1000;
 /** The S-02 header line `Purpose v{p} · Topic v{t}`. */
 const topicLine = (page: Page) => page.locator('[data-component="topic-workbench"] > header > p').filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
-/** A new command with the same body except `change`. */
-const fresh = <P extends object>(body: { request: P }, change: Partial<P> = {}) => ({ request: { ...body.request, command_id: randomUUID(), ...change } });
 
 async function relayAt(page: Page, version: number, options?: { timeout: number }) {
   await expect(clientRelay(page).locator("[data-reflected-cursor] > p").first()).toHaveText(new RegExp(`^Topic v${version} · Read at .+ UTC$`), options);

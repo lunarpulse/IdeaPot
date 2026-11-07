@@ -3,12 +3,12 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
   agreeOnWording, checkUnderstanding, clientQuestion, clientRelayRead, clientRelayUnknown, cliLive, commandId, containsJsonString, currencyCurrent,
-  currencyReconsidered, currencyReplaced, decisionPanel, escape, events, fillResultRelay, freshCommand, live, loseNextResponse, noLeaks,
-  noOfficialToRelay, notificationKeys, officialContent, officialize, openClientRelay, openOfficialView, openPreview, openResultPreview,
-  poseClientQuestion, previewFirst, probe, readyUnderstanding, recordClientAnswer, recordResultRelay, relayedBeforeOfficialization, reloadClientRelay,
-  reloadReflected, replay, resultBoundary, resultExcluded, resultPreview, resultRelay, resultRelayConflict, resultRelayForm, resultReview,
-  reviewBeforeReconsideration, reviewNotRelayed, reviewNotRelayedSince, reviewRelayed, reviewRelayedAs, run, seedTopic, seedTopicAccounts,
-  setupDecisionTopic, standingCurrent, standingReconsidered, stateDecision, statusLine, understanding, utcDay, utcMidnight, uuid,
+  currencyReconsidered, currencyReplaced, decisionPanel, escape, events, fillResultRelay, freshCommand, live, loseNextResponse, noLeaks, noOfficialToRelay,
+  notificationKeys, officialContent, officializeFrom, officialReview, openClientRelay, openOfficialView, openResultPreview, openWorkbench,
+  poseClientQuestion, previewFirst, probe, recordClientAnswer, recordResultRelay, relayedBeforeOfficialization, reloadClientRelay, reloadReflected, replay,
+  resultBoundary, resultExcluded, resultPreview, resultRelay, resultRelayConflict, resultRelayForm, resultReview, reviewBeforeReconsideration,
+  reviewNotRelayed, reviewNotRelayedSince, reviewRelayed, reviewRelayedAs, run, seedTopic, seedTopicAccounts, setupDecisionTopic, standingCurrent,
+  standingReconsidered, stateDecision, statusLine, understanding, utcDay, utcMidnight, uuid,
 } from "./support";
 import type { ResultRelayResult } from "./support";
 
@@ -62,25 +62,7 @@ const relayReadKeys = [
 const latestKeys = ["agreement", "currency", "official_version", "relayed_on_micros", "result_relay"];
 
 const statusOf = (page: Page) => resultReview(page).locator("#client-result-review-status");
-const officialReview = (page: Page) => officialContent(page).locator("#official-client-review");
 const opener = (page: Page) => resultReview(page).getByRole("button", { name: "Preview the result relay", exact: true });
-
-/** Opens S-02 of `topic` with its understanding and decision reads applied, as the decision fixture leaves it. */
-async function openWorkbench(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`);
-  await readyUnderstanding(page);
-  await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-  await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
-}
-
-/** Opens the S-08 preview of `page`, officializes it and returns the topic version of the request the browser sent. */
-async function officializeFrom(page: Page, expected: number): Promise<number> {
-  await openPreview(page);
-  const { response, payload } = await officialize(page);
-  expect(response.ok(), await response.text()).toBe(true);
-  expect((await response.json()).official_version).toBe(expected);
-  return payload.request.topic_version;
-}
 
 /** Counts the result relay command requests `page` sends until the returned stop is called. */
 function countResultRelays(page: Page): { sent: () => number; stop: () => void } {

@@ -4,12 +4,12 @@ import type { Locator, Page } from "@playwright/test";
 import {
   agreeOnWording, checkUnderstanding, clientRelay, clientRelayUnknown, clientReview, clientReviewForm, cliLive, commandId, conditionsOnlyForConditional,
   conditionsRequired, conflict, containsJsonString, decisionPanel, events, fillClientReview, form, freshCommand, impactChange, impactReviewCause, live,
-  loseNextResponse, marksNotAllowed, noLeaks, noSuchEvidence, noSuchResultRelay, noSuchReview, notMarked, notTheRecorder, notificationKeys,
-  officialContent, officialize, opened, openClientRelay, openHeading, openOfficialView, openPreview, openResultPreview, outcomeLabel, pastReview,
-  poseClientQuestion, probe, readyUnderstanding, reasonControl, reconsiderationPanel, recordClientAnswer, recordClientReview, recordResultRelay,
-  register, reloadClientRelay, reloadReflected, replay, resultRelay, resultReview, reviewBinding, reviewBoundary, reviewCause, reviewDateFormat,
-  reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewRecoveryReason, reviewRelayed, reviewResult, reviewStatus, run, saidBeforeRelay,
-  seedTopicAccounts, setupDecisionTopic, stateDecision, statusLine, understanding, utcDay, utcMidnight, uuid, workbench,
+  loseNextResponse, marksNotAllowed, noLeaks, noSuchEvidence, noSuchResultRelay, noSuchReview, notificationKeys, notMarked, notTheRecorder, officialContent,
+  officializeFrom, officialReview, openClientRelay, opened, openHeading, openOfficialView, openResultPreview, openWorkbench, outcomeLabel, pastReview,
+  poseClientQuestion, probe, reasonControl, reconsiderationPanel, recordClientAnswer, recordClientReview, recordResultRelay, register, reloadClientRelay,
+  reloadReflected, replay, resultRelay, resultReview, reviewBinding, reviewBoundary, reviewCause, reviewDateFormat, reviewLine, reviewNotRelayed,
+  reviewNotRelayedSince, reviewRecoveryReason, reviewRelayed, reviewResult, reviewStatus, run, saidBeforeRelay, seedTopicAccounts, setupDecisionTopic,
+  stateDecision, statusLine, understanding, utcDay, utcMidnight, uuid, workbench,
 } from "./support";
 import type { ClientReviewResult } from "./support";
 
@@ -56,26 +56,8 @@ const reviewKeys = [
 ];
 const evidenceKeys = ["available", "current_version", "title", "version"];
 
-const officialReview = (page: Page) => officialContent(page).locator("#official-client-review");
 /** The S-02 decision panel's topic version line (`Topic v… ·`). */
 const decisionAt = (page: Page) => decisionPanel(page).locator("[data-reflected-cursor] > p").first();
-
-/** Opens S-02 of `topic` with its understanding and decision reads applied, as the decision fixture leaves it. */
-async function openWorkbench(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`);
-  await readyUnderstanding(page);
-  await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-  await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
-}
-
-/** Opens the S-08 preview of `page`, officializes it and returns the topic version of the request the browser sent. */
-async function officializeFrom(page: Page, expected: number): Promise<number> {
-  await openPreview(page);
-  const { response, payload } = await officialize(page);
-  expect(response.ok(), await response.text()).toBe(true);
-  expect((await response.json()).official_version).toBe(expected);
-  return payload.request.topic_version;
-}
 
 /** Waits until `page`'s probe heard exactly `count` notifications for `topic`, all content-free `client_relay` ones, and returns them. */
 async function clientRelayNotifications(page: Page, topic: string, count: number) {

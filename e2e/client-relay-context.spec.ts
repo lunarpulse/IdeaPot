@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, clientContextBox, clientQuestion, clientRelayAt, clientRelayRead, clientRelayUnknown, clientStatement, commandId, conflict,
-  contextCause, contextResult, contextRowCause, decisionPanel, disclosure, duplicate, escape, events, executionItem, executionRequest, executionsRead, fillClientAnswer,
-  form, freshCommand, haltedOpen, haltedState, impactAt, impactChange, impactReview, live, cliLive, noLeaks, noSuchTarget, notificationKeys, notMarked, officialContent,
-  officialize, opened, openClientRelay, openImpactReview, openOfficialView, openPreview, openTopicAttention, onlyIds, poseClientQuestion, probe, readyUnderstanding,
-  reconsiderationPanel, reconsiderationRecord, recordClientAnswer, registerExecution, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic,
-  statusLine, tooMany, topicVersion, understanding, utcDay, utcMidnight, workbench,
+  agreeOnWording, claimBox, clientAnswerFormName, clientContextBox, clientQuestion, clientRelayAt, clientRelayRead, clientRelayUnknown, clientStatement,
+  cliLive, commandId, conflict, contextCause, contextResult, contextRowCause, decisionPanel, disclosure, duplicate, escape, events, executionItem,
+  executionRequest, executionsRead, fillClientAnswer, form, freshCommand, haltedOpen, haltedState, impactAt, impactChange, impactReview, live, noLeaks,
+  noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview, openOfficialView, openPreview,
+  openTopicAttention, poseClientQuestion, probe, readyUnderstanding, reconsiderationPanel, reconsiderationRecord, recordClientAnswer, registerExecution,
+  reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statusLine, tooMany, topicVersion, understanding, utcDay, utcMidnight, workbench,
 } from "./support";
 import type { ClientRelayResult, DecisionFixture } from "./support";
 
@@ -56,7 +56,7 @@ const changesLegend = "What the client's words change (optional)";
 const changesHelp = "Mark only the records the client's words change. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review (S-09) lists the change, and an official decision goes under reconsideration. Leave everything unmarked if the answer changes nothing.";
 const answerRecoveryReason = "Record answer again to confirm sends your earlier request unchanged; it cannot record a second answer.";
 const genericReason = "Topic context changed — review your understanding again.";
-const answerForm = (n: number) => `Record the client's answer to question ${n}`;
+const answerForm = clientAnswerFormName;
 const recordKeys = ["channel", "command_id", "question", "quote", "source_time_micros", "speaker", "topic_id"];
 const markedRecordKeys = ["changes", ...recordKeys].sort();
 const resultKeys = ["cursor", "question", "statement"];
@@ -65,7 +65,6 @@ const impactStatementKeys = ["channel", "kind", "question", "quote", "recorded_a
 
 const claimMark = (claim_id: string, version: number): Mark => ({ claim: { claim_id, version } });
 const decisionV1: Mark = { decision: { wording_version: 1 } };
-const claimBox = (claim: string, state: string) => `Claim: “${claim}” (${state})`;
 const decisionBox = (wording: string) => `Decision wording v1: “${wording}”`;
 const statementsOf = (view: ClientRelayView) => view.questions.flatMap(question => question.answers.map(answer => answer.statement));
 /** The S-02 topic version line of the understanding record. */

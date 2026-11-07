@@ -3,13 +3,13 @@ title: 'Refactor sweep(에픽 6 정리)'
 type: 'refactor'
 ticket: '10'
 created: '2026-11-06'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'c26e55d216da64f964108d9e19e84f7cfd1bf0ba'
 route: 'full'
 route_source: 'pinned'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -107,7 +107,30 @@ deferred: []
 
 ## Implementation Notes
 
+**구현 결과(시작 기준 c26e55d, 행 번호는 이 baseline에서 재검색).** 1–7은 동작 보존 이동·중복 제거, 8은 조사 후 *문서화* 판정, 9는 이 노트·Change Log·`deferred-work.md`다. trim-first 거부 범위 확대와 6.5 phantom guard는 계획대로 건드리지 않았다.
+
+1. **application**: `services/client_relay.rs` 3531→1009줄(상수·공개 요청/receipt·공용 commit 조율·`fold_client_relay`·`context_targets_wire`·`channel_wire`/`outcome_wire`/`official_client_review` facade 유지). 새 비공개 `client_relay/{digest,context,read}.rs`, `client_relay/commands.rs` + `commands/{questions,statements,reviews}.rs`. 함수 본문은 이동만(줄 multiset 비교: 제거 8줄은 control 검사·시그니처 개행뿐). 가시성은 `pub(super)`만 열었다. 계획은 명령을 `impl` 블록으로 가정했으나 baseline의 명령은 자유 함수라 자유 함수 그대로 이동했다.
+2. **domain**: `domain/client_relay.rs` 2288→77줄 facade + `client_relay/{events,state,decide}.rs`. 외부 경로 불변, 줄 multiset 제거 0(추가는 `mod`/`use` 18줄). `state` 도우미는 `pub(super)`.
+3. **web**: `web/client_relay.rs` 9895→1542줄. `#[server]` 함수·route는 제자리. 새 `client_relay/{summary,questions,statements,reviews,validation}.rs`, 세 테스트 모듈은 동명 `tests.rs`/`review_tests.rs`/`summary_tests.rs`로 통째 이동(`--list` 이름 목록 동일).
+4. **`crate::command`**: `Controller<T>`·`use_controller`·`report/sending/recover`·`settle<R>(sent, conflict: &str)`·`Recovery`(unknown 문구를 `unknown` prop으로 받음)·`OutcomeLine/OutcomeText`를 하나로 옮기고 relay·scope_objection의 지역 정의를 삭제했다. execution/reconsideration은 계획대로 유지.
+5. **raw 검사**: `ideapot_wire::client_text_has_controls(&str, multiline: bool) -> bool`(`wire/client_relay.rs`) 하나를 application `block`/`line`과 web `check_original`이 호출. 오류 매핑·뒤의 `one_line`/`text_block`/`check`는 각 경계에 그대로.
+6. **conformance**: 새 비공개 `persistence/client_relay_support.rs::lp`(생산 helper 비호출 독립 oracle) 하나를 4개 시나리오가 import, 지역 `lp` 4벌 삭제, 부모에 `mod` 등록만 추가.
+7. **e2e**: `client-relay.spec.ts`는 `utcDay`/`utcMidnight as midnight`/`freshCommand as fresh`를, correction은 `loseNextResponse as loseNext`를 support에서 import. support 관계 절에 `openWorkbench`, `officializeFrom`, `officialReview`, `claimBox`, `clientAnswerFormName` export(본문 동일, 단정은 support로 이동). record는 `clientAnswerFormName as answerForm`, context는 `answerForm = clientAnswerFormName`. 쓰지 않게 된 import 정리. `relayAt`·6.9 `formalize`/`at` 등은 계획대로 유지.
+
+**측정(같은 feature, crate 하나씩, `/tmp/sweep10`)**: 테스트 passed/failed/ignored = domain 531/0/0, wire 129/0/0, application 895/0/0, web(`--features server`) 339/0/0 — before/after 동일, `-- --list` 이름 정렬 diff 0줄(경로 포함 동일). 메모리 conformance transcript `before-memory.txt`와 after의 `cmp` 동일, PG(`--ignored`)·Turso transcript도 같은 파일과 `cmp` 동일(Turso 7 passed, PG 1 passed). server relay/scope/attention access 10 target 10 passed, xtask 통과. server·adapters·xtask 전체 *before* 측정은 호스트 부하(load ≈120)로 server 테스트 빌드가 끝나지 않아 중단했다: 해당 crate의 테스트 파일은 이동·수정하지 않았으므로(변경은 application 서비스 내부·web·wire helper뿐) 위 개별 target 실행으로 대신했다(이 항목은 deviation). `allow(` 113→113, `serde_json::Value` 85→85, golden `.hex` 변경·추가 0, 루트 `target/` 부재.
+
+**e2e**: Playwright `--list` before/after 동일(125 tests/48 files, source 좌표 정규화). 대상 PG compose(이미지 1회 build, RustFS 포함) 별도 invocation: `client-relay*` 8개 spec 23 passed, `scope-objection` 3, `topic-workbench` 1, `attention-list` 3, `reconsideration`·`execution-records`·`consensus`·`ai-stale`·`private-revision`·`invariant-impact` 15 — 전부 passed, 이후 `down -v`. fmt/`cargo check --workspace --all-targets`(pg,turso)/clippy `-D warnings`(workspace pg+turso, wasm web) exit 0. 전체 suite·Turso compose·pg_ignored 전체 등은 orchestrator gate다(실행하지 않음).
+
+**8. topic-workbench 조사 — 판정: document(미해결 유지).** 코드 대조: `WorkbenchForm`의 prop-reactive effect는 `dirty`일 때 필드를 덮지 않고 `conflicted && 명시적 reload`가 아니면 `message`/`retry`를 지우지 않으며, submit 태스크는 `TopicWorkbench`의 `Some(Ok)` 분기에서 `key`된 폼이 유지되는 한 취소되지 않는다. 임시(커밋하지 않은) trace spec(기존 spec 복사본 + `EventSource` 래핑, 폼 DOM 교체·메시지 변화 25 ms 폴링, request/response/requestfailed 타임스탬프, CDP `Emulation.setCPUThrottlingRate`)를 PG compose에서 실행: CPU rate 4·8, 그리고 `route.fetch()` 뒤 abort를 live `read_topic_workbench` 응답 적용까지 보류(live-before-abort, 두 응답 유실 구간 모두)한 rate 1·8 — 모두 통과했고 폼 교체/재mount 없이 abort 뒤 “Outcome unknown” 알림이 표시되며 재전송은 동일 본문·이벤트 1회였다. abort-before-live(기본 순서)도 동일. 즉 live refresh의 순서로는 알림 소실을 재현하지 못했고 `workbench.rs`에 입증된 reset 경로가 없어 추측성 fix는 하지 않았다. 남은 가설: SSE 재연결의 첫 `AccessRecheck`(`sse/mod.rs`의 `resume` → `ChangeKind::AccessRecheck`)이 `live.epoch`를 올려 보호 route를 통째로 unmount하는 설계된 reset이 부하 중 stream 종료(예: `read_notification_page` 실패로 stream 반환)와 겹치는 경우. 오프라인 blip으로 재연결을 강제하려 했으나 stream이 끊기지 않아 검증하지 못했다. 전체-suite 원순서/기본·제한 CPU 실행은 orchestrator 몫이며 기존 실패 trace는 받지 못했다. 임시 trace spec/config는 삭제했다. `deferred-work.md`에 열린 결함으로 기록.
+
+**9.** `deferred-work.md`에 6.10 절을 추가했다(6.1 웹 부품 통합은 relay/scope 동일 장치만 해결, raw 검사 중복 해결 vs trim-first 미해결, 6.5 phantom 보류, flake 조사 결과). README에는 분할 파일을 경로로 가리키는 설명이 없어 수정하지 않았다.
+
 ## Plan Change Log
+
+- 2026-11-06: 테스트 본문의 `settle` 호출부를 새 generic 시그니처 `settle::<R>(sent, conflict)`에 맞춰 기계적으로 갱신(orchestrator 승인, shim 없음; 단정/expect는 의미 동일). `client_relay/tests.rs`: `result_and_failure_lines_appear_only_after_an_action`, `an_unknown_question_shows_only_its_recovery_and_a_reload_keeps_the_exact_request`, `only_a_reload_after_a_conflict_starts_a_new_question_command`, `an_unknown_answer_survives_a_live_update_and_a_reload_and_resends_the_exact_request`, `only_a_reload_after_a_conflict_starts_a_new_answer_command`, `an_unknown_marked_answer_keeps_its_exact_request_through_live_candidate_changes_and_a_reload`, `opinion_result_and_failure_lines_appear_only_after_an_action`, `an_unknown_opinion_shows_only_its_recovery_and_live_updates_and_a_reload_keep_the_exact_request`, `only_a_reload_after_a_conflict_starts_a_new_opinion_command`, `an_unknown_later_statement_keeps_its_recovery_after_the_statement_is_superseded`, `only_a_reload_after_a_conflict_starts_new_correction_and_later_statement_commands`, `relay_and_no_response_result_lines_come_before_the_answer_form_and_only_after_an_action`, `an_unknown_relay_hides_every_form_of_its_question_through_a_live_update_and_a_reload`, `an_unknown_no_response_keeps_its_recovery_when_its_form_condition_turns_false`, `an_unknown_answer_hides_the_relay_and_no_response_forms_too`, `only_a_reload_after_a_conflict_starts_new_relay_and_no_response_commands`, `an_unknown_relay_on_an_answered_question_withholds_its_statements_forms_too`, `a_statement_withholding_its_forms_keeps_its_drafts_recoveries_and_result_lines`, `the_first_edit_pins_the_relay_a_no_response_is_drafted_for_until_a_conflict_and_a_reload`, `an_unknown_result_relay_keeps_only_its_recovery_and_the_exact_request_through_a_new_official_version_and_a_reload`, `a_result_relay_conflict_says_to_preview_again_and_only_a_reload_after_it_starts_a_new_command`; `client_relay/review_tests.rs`: `the_form_pins_its_first_edit_including_no_response_through_live_reads_and_reload`, `an_unknown_response_survives_a_live_update_and_a_reload_and_resends_the_exact_request`, `only_a_reload_after_a_conflict_starts_a_new_response_command`; `scope_objection.rs`: `result_and_failure_lines_appear_only_after_an_action`, `an_unknown_judgment_survives_the_form_closing_and_a_reload_and_resends_the_exact_request`, `an_unknown_objection_keeps_its_recovery_outside_the_form_until_a_conflict_and_a_reload`, `only_a_reload_after_a_conflict_starts_a_new_objection_command`. 테스트 이름/수는 불변.
+- 2026-11-06: 계획의 `commands/*`를 `impl` 블록 이동으로 가정한 부분은 baseline이 자유 함수라 자유 함수로 이동(동작 동일).
+- 2026-11-06: web·scope의 `failure_text`는 이제 생산 호출부가 없어 `#[cfg(test)]` 전용으로 남겨 두었다(기존 테스트가 실패 문구 선택을 단정; relay 쪽은 `conflict` 인자를 받는다). 생산 경로는 `Controller::settle`이다.
+- 2026-11-06: server·adapters·xtask 전체 crate의 before 테스트 수 측정은 호스트 부하로 중단해 생략(Implementation Notes 참조). 항목 8은 fix가 아니라 document로 판정.
 
 ## Review Triage Log
 
@@ -148,3 +171,11 @@ deferred: []
 - fmt, workspace clippy(+s3/extract), `cargo test --workspace`(post-6.9와 총수 동일), local_blob, RustFS s3_blob, extraction, pg_ignored 전체, conformance(memory/PG/Turso), xtask verify, wasm build, wasm clippy, license deny·NOTICE 차이 검사를 전부 실행한다.
 - RustFS를 쓰는 PG·Turso compose **전체** e2e suite가 각각 baseline과 같은 수로 통과해야 한다. 8은 전체 선행 순서/worker 설정을 보존한 기본 CPU·제한 CPU 조사 결과도 함께 남긴다. 제한 CPU 실험은 본 gate 수를 바꾸거나 기본 suite를 대체하지 않는다.
 - 구현자 대상 검증만으로 full gate 통과를 주장하지 않는다. full-suite flake가 남았으면 원본 실패와 조사 기록을 인계하고, 이를 해결로 표시하거나 무조건 rerun으로 지우지 않는다.
+
+## Auto Run Result
+
+- 결과: built. 2026-11-07.
+- 게이트(전부 통과): fmt, clippy(+s3/extract), workspace_test 2166 passed(6.9 게이트와 동일), local_blob, s3_blob, extraction, pg_ignored, conformance(memory/PG/Turso), xtask_verify, wasm_build, wasm_clippy, license, e2e_pg 125 passed, e2e_turso 125 passed.
+- e2e_pg 첫 실행(35분, 호스트 부하 평균 약 45)에서 `ai-stale`·`client-relay-acceptance`·`client-relay-attention`이 로그인·반영 대기 타임아웃으로 실패했다. 세 spec은 단독 `--repeat-each=2`로 20/20 통과했고 같은 stage 재실행에서 전부 통과했다.
+- 리뷰: sonnet 5.5 `reviewer` 1회, low 2건: 미사용 `Page` import 1건을 수정했고, `failure_text`가 test 전용이 되어 그 단정이 운영 `settle` 매핑을 직접 덮지 않는 점은 계획 변경 로그의 의도된 결과로 수용했다.
+- 동작 보존: golden·wire·DOM·e2e 개수 변경 없음, workspace 테스트 총수 불변. 항목 8(topic-workbench flake)은 재현되지 않아 가설과 필요한 추가 추적을 `deferred-work.md`에 문서화했다.

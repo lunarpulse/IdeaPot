@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Epic 6 context-changing client statement persistence scenario.
 
+use super::client_relay_support::lp;
 use super::officialization::officialization_events;
 use super::*;
 
@@ -144,10 +145,6 @@ pub(super) async fn client_relay_context(
             assert_eq!(recorded.header.payload, canonicalize(&recorded.event));
             assert_eq!(workbench_topic_of(&recorded.event), Some(TOPIC));
         }
-    }
-    fn lp(hasher: &mut Sha256, text: &str) {
-        hasher.update((text.len() as u64).to_be_bytes());
-        hasher.update(text.as_bytes());
     }
     fn answer_fields(hasher: &mut Sha256, question: u64, quote: &str, speaker: &str, channel: u8) {
         hasher.update(TOPIC.as_bytes());

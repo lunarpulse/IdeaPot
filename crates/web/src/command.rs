@@ -225,3 +225,143 @@ pub(crate) struct RecoveryWording {
     pub(crate) label: &'static str,
     pub(crate) busy: &'static str,
 }
+
+/// One command's state: its retained request, its form input and its last
+/// result. Created by a component that stays mounted while the form comes
+/// and goes.
+pub(crate) struct Controller<T: 'static> {
+    pub(crate) retry: Signal<Retry<T>>,
+    pub(crate) fields: Signal<Fields>,
+    pub(crate) errors: Signal<Fields>,
+    pub(crate) outcome: Signal<Option<Outcome>>,
+    seq: Signal<u64>,
+}
+
+impl<T: 'static> Clone for Controller<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: 'static> Copy for Controller<T> {}
+
+impl<T: 'static> PartialEq for Controller<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.retry == other.retry
+            && self.fields == other.fields
+            && self.errors == other.errors
+            && self.outcome == other.outcome
+            && self.seq == other.seq
+    }
+}
+
+/// An explicit reload clears the result line and forgets only a conflicted
+/// command; an in-flight or unknown request keeps its exact request.
+pub(crate) fn use_controller<T: Command + 'static>(reload_generation: u64) -> Controller<T> {
+    let controller = Controller {
+        retry: use_retry(reload_generation),
+        fields: use_signal(Fields::new),
+        errors: use_signal(Fields::new),
+        outcome: use_signal(|| None),
+        seq: use_signal(|| 0),
+    };
+    let mut applied = use_signal(|| reload_generation);
+    use_effect(use_reactive!(|reload_generation| {
+        if *applied.peek() != reload_generation {
+            applied.set(reload_generation);
+            let mut outcome = controller.outcome;
+            outcome.set(None);
+        }
+    }));
+    controller
+}
+
+impl<T: Command + 'static> Controller<T> {
+    pub(crate) fn report(mut self, success: bool, text: String) {
+        let seq = *self.seq.peek() + 1;
+        self.seq.set(seq);
+        self.outcome.set(Some(Outcome { seq, success, text }));
+    }
+
+    /// Clears the previous result before a request is sent.
+    pub(crate) fn sending(mut self) {
+        self.outcome.set(None);
+    }
+
+    /// The exact retained request, to confirm an unknown outcome.
+    pub(crate) fn recover(mut self) -> Option<T> {
+        self.retry.write().recover()
+    }
+
+    /// Settles a sent request: the confirmed result, or `None` after a
+    /// definitive failure was reported or an unknown outcome was kept for
+    /// confirmation.
+    pub(crate) fn settle<R>(mut self, sent: Result<R, ServerFnError>, conflict: &str) -> Option<R> {
+        match sent {
+            Ok(result) => {
+                self.retry.write().succeeded();
+                self.fields.write().clear();
+                self.errors.write().clear();
+                Some(result)
+            }
+            Err(error) => {
+                let failure = failure(&error);
+                self.retry.write().failed(&failure);
+                if let Some(text) = match &failure {
+                    Failure::Conflict => Some(conflict.into()),
+                    Failure::Unknown => None,
+                    Failure::Rejected(text) => Some(text.clone()),
+                } {
+                    self.report(false, text);
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Shown while a request's outcome is unknown, outside the form (which is
+/// hidden meanwhile), so live changes cannot discard the unconfirmed request
+/// or replace it with a different one.
+#[component]
+pub(crate) fn Recovery(
+    id: String,
+    wording: RecoveryWording,
+    unknown: &'static str,
+    pending: bool,
+    onretry: EventHandler<MouseEvent>,
+) -> Element {
+    let reason = format!("{id}-recovery-reason");
+    rsx! {
+        p { id: "{id}-error", role: "alert", class: "mt-4", "{unknown}" }
+        p { id: "{reason}", "{wording.reason}" }
+        button { id: "{id}-recovery", r#type: "button", class: "mt-2 rounded border border-rule px-4 py-3", "aria-describedby": "{reason}", disabled: pending, onclick: move |event| onretry.call(event),
+            if pending { "{wording.busy}" } else { "{wording.label}" }
+        }
+    }
+}
+
+/// The last result; a new outcome remounts the line so a success takes
+/// focus each time.
+#[component]
+pub(crate) fn OutcomeLine(id: String, slot: Signal<Option<Outcome>>) -> Element {
+    rsx! {
+        for outcome in slot() {
+            OutcomeText { key: "{outcome.seq}", id: id.clone(), outcome }
+        }
+    }
+}
+
+#[component]
+fn OutcomeText(id: String, outcome: Outcome) -> Element {
+    if outcome.success {
+        rsx! {
+            p { id: "{id}-result", role: "status", tabindex: "-1",
+                onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
+                "{outcome.text}"
+            }
+        }
+    } else {
+        rsx! { p { id: "{id}-error", role: "alert", "{outcome.text}" } }
+    }
+}

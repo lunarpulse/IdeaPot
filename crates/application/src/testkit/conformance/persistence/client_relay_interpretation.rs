@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Epic 6 client opinion and team interpretation persistence scenario.
 
+use super::client_relay_support::lp;
 use super::officialization::officialization_events;
 use super::*;
 
@@ -164,10 +165,6 @@ pub(super) async fn client_relay_interpretation(
         assert_eq!(recorded.header.recorded_at, NOW_MICROS);
         assert_eq!(recorded.header.payload, canonicalize(&recorded.event));
         assert_eq!(workbench_topic_of(&recorded.event), Some(TOPIC));
-    }
-    fn lp(hasher: &mut Sha256, text: &str) {
-        hasher.update((text.len() as u64).to_be_bytes());
-        hasher.update(text.as_bytes());
     }
     /// The unmarked opinion digest: its own prefix, then entry 1's answer
     /// fields without the question.

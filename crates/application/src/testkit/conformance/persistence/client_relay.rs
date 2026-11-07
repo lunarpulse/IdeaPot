@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Epic 6 client relay persistence scenario.
 
+use super::client_relay_support::lp;
 use super::officialization::officialization_events;
 use super::*;
 
@@ -108,10 +109,6 @@ pub(super) async fn client_relay(
         assert_eq!(recorded.header.schema_version, 1);
         assert_eq!(recorded.header.payload, canonicalize(&recorded.event));
         assert_eq!(workbench_topic_of(&recorded.event), Some(TOPIC));
-    }
-    fn lp(hasher: &mut Sha256, text: &str) {
-        hasher.update((text.len() as u64).to_be_bytes());
-        hasher.update(text.as_bytes());
     }
     fn question_digest(question: &str) -> [u8; 32] {
         let mut hasher = Sha256::new();

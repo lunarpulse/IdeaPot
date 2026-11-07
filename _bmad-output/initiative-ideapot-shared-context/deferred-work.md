@@ -234,3 +234,10 @@
 ## Deferred from: epic-client-relay 6.6/6.7 gates (2026-11-07)
 
 - `topic-workbench.spec.ts`의 응답 유실 구간(`submit_workbench` abort 뒤 `role=alert` 표시: 약 :367, :387)이 전체 e2e 실행에서만 반복적으로 흔들린다(5.2 Turso, 6.6 PG·Turso 90초 타임아웃, 6.7 PG·Turso). 단독·`--repeat-each=6`에서는 통과하고 재실행에서도 통과한다. 알림 `<p role=alert>`는 존재하지만 비어 있다(폼 상태가 리셋된 것으로 보인다). 호스트 부하 외에 SSE live refresh와 폼 상태 리셋 사이의 경합이 있는지 6.10 sweep에서 원인을 조사한다. 같은 시기에 `partial-perspective`(Turso, "Committed." 상태)와 `facilitation-mode`·`objection`(Turso)이 각 1회 흔들렸다.
+
+## Deferred from: epic-client-relay 6.10 refactor sweep (2026-11-06)
+
+- 6.1 웹 부품 통합 후보는 **relay와 scope_objection에 동일하게 복제된 명령 장치(`Controller`/`use_controller`/`settle`/`Recovery`/`OutcomeLine`)만** `crate::command`로 해결했다. execution `OutcomeSlot`, reconsideration no-change settle/DOM은 변형이 달라 그대로 둔다(5.11 Design Notes 유지). source_plan: `epic-client-relay/story-refactor-sweep-plan.md`
+- relay raw-input 제어문자 검사의 **복제**는 `ideapot_wire::client_text_has_controls`로 해결했다. 그러나 6.1에서 기록한 **공유 `one_line`/`text_block`/web `command::check`의 trim-first 결함은 해결되지 않았다**(기존 execution·scope objection 등이 앞뒤 제어문자를 조용히 trim한다). 이 결함은 열린 상태이며 별도 bugfix가 모든 caller·경계 표를 고정해야 한다.
+- 6.5 진술 phantom-citation race는 6.10에서도 **미해결 보류**다(새 guard 종류 필요).
+- 6.6/6.7 `topic-workbench` 응답 유실 flake는 **원인 미확정, 열린 결함**이다. 6.10 조사: PG compose에서 임시 trace spec(EventSource 래핑, 폼 DOM 교체·메시지 25 ms 폴링, 요청 타임스탬프, CDP `Emulation.setCPUThrottlingRate` rate 4·8)으로 두 응답 유실 구간을 관찰했고, abort를 live `read_topic_workbench` 응답 적용 뒤로 보류한 live-before-abort(rate 1·8)와 기본 abort-before-live 모두에서 폼이 교체되지 않고 draft·command id·“Outcome unknown” 알림이 보존되며 동일 본문이 재전송되어 이벤트가 1회였다(전부 통과). 즉 `workbench.rs`의 live refresh가 폼/메시지를 reset한다는 증거는 없다. 남은 가설: 부하 중 SSE stream 종료 뒤 재연결의 첫 `AccessRecheck`(`crates/server/src/sse/mod.rs`, `resume` 시 `first = AccessRecheck`)가 `live.epoch`를 올려 보호 route 전체를 설계대로 unmount하는 경우(빈 `<p role=alert>`와 일치). `setOffline` blip으로 재연결 강제는 stream이 끊기지 않아 검증하지 못했다. 전체-suite 원순서·기본/제한 CPU 실행과 기존 실패 trace는 orchestrator가 확보해야 한다. `partial-perspective`/`facilitation-mode`/`objection`의 단발 실패는 이번 조사 범위 밖이다. trace 스크립트는 남기지 않았다.

@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, alreadyAnswered, checkedBeforeRelay, clientNoResponseForm, clientQuestion, clientRelay, clientRelayAt, clientRelayForm, clientRelayRead,
-  clientRelayUnknown, clientUnconfirmed, cliLive, commandId, conflict, containsJsonString, decisionPanel, disclosure, escape, events, fillClientNoResponse, fillClientRelay, form,
-  freshCommand, live, loseNextResponse, noLeaks, noResponseKind, noResponseResult, noResponseTwice, noSuchRelay, notificationKeys, notRelayed, officialContent,
-  officialize, openClientRelay, openOfficialView, openPreview, poseClientQuestion, probe, ready, readyUnderstanding, reasonControl, recordClientAnswer,
-  recordClientNoResponse, recordClientRelay, relayedKind, relayResult, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, stageKept,
-  stageNoResponse, stageRelayed, statusLine, topicLine, utcDay, utcMidnight, uuid,
+  agreeOnWording, alreadyAnswered, checkedBeforeRelay, clientAnswerFormName as answerForm, clientNoResponseForm, clientQuestion, clientRelay, clientRelayAt, clientRelayForm, clientRelayRead,
+  clientRelayUnknown, clientUnconfirmed, cliLive, commandId, conflict, containsJsonString, disclosure, escape, events, fillClientNoResponse, fillClientRelay,
+  form, freshCommand, live, loseNextResponse, noLeaks, noResponseKind, noResponseResult, noResponseTwice, noSuchRelay, notificationKeys, notRelayed,
+  officialContent, officialize, openClientRelay, openOfficialView, openPreview, openWorkbench, poseClientQuestion, probe, ready, reasonControl,
+  recordClientAnswer, recordClientNoResponse, recordClientRelay, relayedKind, relayResult, reloadClientRelay, replay, run, seedTopicAccounts,
+  setupDecisionTopic, stageKept, stageNoResponse, stageRelayed, statusLine, topicLine, utcDay, utcMidnight, uuid,
 } from "./support";
 import type { ClientNoResponseResult, ClientQuestionRelayedResult } from "./support";
 
@@ -39,7 +39,6 @@ const noResponseHelp = (r: number) =>
   `Record only that the client has not responded to the latest relay of this question (relay ${r}). Nothing records this on its own: no deadline or elapsed time does. A recorded no response is not an answer, an agreement or an acceptance, and a later client answer can still be recorded. Your handle is shown as the recorder, and the record is visible to every topic member.`;
 const relayRecoveryReason = "Record relay again to confirm sends your earlier request unchanged; it cannot record a second relay.";
 const noResponseRecoveryReason = "Record no response again to confirm sends your earlier request unchanged; it cannot record a second no response.";
-const answerForm = (n: number) => `Record the client's answer to question ${n}`;
 const relayDate = "Enter the date the question was relayed as YYYY-MM-DD.";
 const checkedDate = "Enter the date you checked for a response as YYYY-MM-DD.";
 const relayedLater = "The date the question was relayed cannot be later than today.";
@@ -60,14 +59,6 @@ const noResponseReadKeys = ["checked_on_micros", "no_response", "reason", "recor
 const questionOf = (view: ClientRelayView, n: number) => view.questions.find(question => question.question === n);
 const checkedLine = (date: string, r: number, recorder: string, t: number) =>
   new RegExp(`^${escape(`Checked on ${date} UTC for relay ${r} · recorded by ${recorder} at Topic v${t} · `)}.+ UTC$`);
-
-/** Opens S-02 of `topic` with its understanding and decision reads applied, as the decision fixture leaves it. */
-async function openWorkbench(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`);
-  await readyUnderstanding(page);
-  await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-  await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
-}
 
 /** Counts the relay and no-response command requests `pages` send until the returned stop is called. */
 function countRelayCommands(pages: Page[]): { sent: () => number; stop: () => void } {

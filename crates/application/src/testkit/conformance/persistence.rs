@@ -28,6 +28,7 @@ mod client_relay_interpretation;
 mod client_relay_record;
 mod client_relay_result_review;
 mod client_relay_review;
+mod client_relay_support;
 mod execution;
 mod officialization;
 mod scope_objection;

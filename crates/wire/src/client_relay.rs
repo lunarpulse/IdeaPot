@@ -32,6 +32,14 @@ use crate::workbench::MaterialCitationWire;
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
+/// Whether `text` holds a control character the relay refuses before any
+/// trimming; a multi-line field (`multiline`) may hold line feeds. Shared by the
+/// browser's pre-check and the application so both reject the same raw input.
+pub fn client_text_has_controls(text: &str, multiline: bool) -> bool {
+    text.chars()
+        .any(|character| character.is_control() && !(multiline && character == '\n'))
+}
+
 /// How the client said it, or how a question was relayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
