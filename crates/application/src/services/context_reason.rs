@@ -783,6 +783,17 @@ pub(crate) async fn reasons(
     content: &dyn ContentStorePort,
     causes: &[ContextCause],
 ) -> Result<Vec<String>, WorkbenchError> {
+    let causes: Vec<&ContextCause> = causes.iter().collect();
+    reasons_of(viewer, snapshot, content, &causes).await
+}
+
+/// The same sentences for a selection of causes.
+pub(crate) async fn reasons_of(
+    viewer: Uuid,
+    snapshot: &WorkbenchSnapshot,
+    content: &dyn ContentStorePort,
+    causes: &[&ContextCause],
+) -> Result<Vec<String>, WorkbenchError> {
     let mut result = Vec::with_capacity(causes.len());
     for cause in causes {
         let reason = if cause.valid {

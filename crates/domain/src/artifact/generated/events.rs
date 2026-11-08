@@ -88,6 +88,19 @@ pub enum LineageSource {
     /// Common-visible input left out of the draft (`state` carries the kind
     /// and count).
     Omission,
+    /// A current-topic invariant the draft lists in `Premises and evidence`
+    /// (`source_id` the invariant, `content` its statement, `version` its
+    /// version at generation). The event id is the proposal or revision that
+    /// set that version. A draft without any entry of this kind or of
+    /// `ImpactBasis` predates the impact lineage.
+    Invariant,
+    /// A client statement a claim of the part interprets (`source_id` the
+    /// statement, `related` the claim, `version` the cited wording version).
+    /// A citation, never verified evidence; the statement text is not kept.
+    ClientCitation,
+    /// Present exactly in drafts that record the impact lineage
+    /// (invariants and client citations), even when it holds none.
+    ImpactBasis,
 }
 
 impl CanonicalEncode for LineageSource {
@@ -105,6 +118,9 @@ impl CanonicalEncode for LineageSource {
             Self::Objection => "Objection",
             Self::Dispute => "Dispute",
             Self::Omission => "Omission",
+            Self::Invariant => "Invariant",
+            Self::ClientCitation => "ClientCitation",
+            Self::ImpactBasis => "ImpactBasis",
         });
     }
 }
@@ -118,6 +134,10 @@ pub enum OmissionKind {
     OpenPoints,
     /// Evidence beyond the draft's per-draft lineage limit.
     Evidence,
+    /// Invariants beyond the draft's per-draft listing limit.
+    Invariants,
+    /// Client statement citations beyond the draft's per-draft limit.
+    Citations,
 }
 
 impl CanonicalEncode for OmissionKind {
@@ -126,6 +146,8 @@ impl CanonicalEncode for OmissionKind {
             Self::PremiseChain => "PremiseChain",
             Self::OpenPoints => "OpenPoints",
             Self::Evidence => "Evidence",
+            Self::Invariants => "Invariants",
+            Self::Citations => "Citations",
         });
     }
 }

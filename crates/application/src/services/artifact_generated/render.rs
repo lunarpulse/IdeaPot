@@ -7,7 +7,7 @@
 //! Each user text is written verbatim as a quote block (`> `) so no value can
 //! forge a heading or a list item. A value that is empty or missing is written
 //! as `Unconfirmed`; nothing is promoted to an agreement or a verification.
-use super::context::{Collected, PointKind, PremiseItem};
+use super::context::{CitationItem, Collected, PointKind, PremiseItem};
 use crate::{ContentRef, EpistemicState, ObjectionStatus, Uuid};
 use std::collections::BTreeMap;
 
@@ -115,6 +115,18 @@ fn omission(out: &mut String, what: &str, count: u64) {
     }
 }
 
+/// A client statement a claim cites: its number and the wording version the
+/// claim named. The statement's words are never copied and the citation is
+/// not a check.
+fn cited(out: &mut String, indent: &str, items: &[CitationItem]) {
+    for item in items {
+        out.push_str(&format!(
+            "{indent}- Cited client statement {}, wording v{} (cited by a claim; not verified)\n",
+            item.number, item.version
+        ));
+    }
+}
+
 /// The PRD draft text of `input`.
 pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, MissingBody> {
     let official = &input.official;
@@ -170,10 +182,28 @@ pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, M
             out.push_str("  Stated condition:\n");
             quote(&mut out, "  ", &bodies.text(condition).ok_or(MissingBody)?);
         }
+        cited(&mut out, "  ", &premise.condition_citations);
     }
     out.push('\n');
 
     out.push_str("## Premises and evidence\n\n");
+    if input.invariants.is_empty() {
+        out.push_str("- Invariants: none recorded for this topic.\n");
+    }
+    for invariant in &input.invariants {
+        out.push_str(&format!(
+            "- Invariant {} (version {}):\n",
+            invariant.number, invariant.version
+        ));
+        quote(
+            &mut out,
+            "  ",
+            &bodies.text(&invariant.statement).ok_or(MissingBody)?,
+        );
+    }
+    if input.invariants_omitted > 0 {
+        omission(&mut out, "invariants", input.invariants_omitted);
+    }
     if input.premises.is_empty() {
         out.push_str(&format!("- Premises: {UNCONFIRMED}\n"));
     }
@@ -199,12 +229,20 @@ pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, M
                 evidence.version
             ));
         }
+        cited(&mut out, "  ", &premise.citations);
     }
     if input.chain_truncated {
         omission(&mut out, "premise chain", 0);
     }
     if input.evidence_omitted > 0 {
         omission(&mut out, "premise evidence", input.evidence_omitted);
+    }
+    if input.citations_omitted > 0 {
+        omission(
+            &mut out,
+            "client statement citations",
+            input.citations_omitted,
+        );
     }
     out.push('\n');
 
@@ -241,6 +279,7 @@ pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, M
                 );
             }
         }
+        cited(&mut out, "  ", &point.citations);
     }
     if input.points_omitted > 0 {
         omission(&mut out, "open points", input.points_omitted);
@@ -288,6 +327,9 @@ mod tests {
     fn collected(official: OfficialInput) -> Collected {
         Collected {
             official,
+            invariants: Vec::new(),
+            invariants_omitted: 0,
+            citations_omitted: 0,
             premises: Vec::new(),
             chain_truncated: false,
             evidence_omitted: 0,
@@ -309,6 +351,8 @@ mod tests {
             event_id: id(n + 500),
             condition_event_id: None,
             evidence: Vec::new(),
+            citations: Vec::new(),
+            condition_citations: Vec::new(),
         }
     }
 
@@ -340,6 +384,7 @@ mod tests {
              - Official conditions: Unconfirmed\n\
              - Official uncertainty: Unconfirmed\n\n\
              ## Premises and evidence\n\n\
+             - Invariants: none recorded for this topic.\n\
              - Premises: Unconfirmed\n\n\
              ## Open dissent and unresolved points\n\n\
              - No unresolved objection, dispute or conditional claim is recorded in the \
@@ -400,6 +445,7 @@ mod tests {
              - Condition [Conditional assumption]:\n  > Users export weekly\n  Stated condition:\n  > Only for paid plans\n\
              - Condition [If premise]:\n  > Legal approves\n\n\
              ## Premises and evidence\n\n\
+             - Invariants: none recorded for this topic.\n\
              - Premise [Conditional assumption]:\n  > Users export weekly\n  - Evidence: Unconfirmed\n\
              - Dependency (depth 1) [If premise]:\n  > Legal approves\n  - Evidence: Unconfirmed\n\
              - Premise [Verified fact]:\n  > The API exists\n  - Evidence: Unconfirmed\n\n\
@@ -432,6 +478,7 @@ mod tests {
             body: reference(n),
             version: Some(1),
             event_id: id(n + 500),
+            citations: Vec::new(),
         };
         input.points = vec![
             point(
@@ -583,5 +630,67 @@ mod tests {
             Err(MissingBody),
             "a missing body is never replaced by an invented one"
         );
+    }
+
+    #[test]
+    fn invariants_and_cited_statement_numbers_render_without_any_statement_text() {
+        use super::super::context::InvariantItem;
+        let mut input = collected(official());
+        input.invariants = vec![
+            InvariantItem {
+                number: 1,
+                invariant: id(30),
+                version: 2,
+                statement: reference(31),
+                event_id: id(32),
+            },
+            InvariantItem {
+                number: 2,
+                invariant: id(33),
+                version: 1,
+                statement: reference(34),
+                event_id: id(35),
+            },
+        ];
+        input.invariants_omitted = 4;
+        input.citations_omitted = 5;
+        let mut cited = premise(10, 0, EpistemicState::ConditionalAssumption);
+        cited.condition = Some(reference(11));
+        let item = CitationItem {
+            claim: id(10),
+            statement: id(60),
+            number: 3,
+            version: 2,
+            event_id: id(61),
+        };
+        cited.citations = vec![item.clone()];
+        cited.condition_citations = vec![item];
+        input.premises = vec![cited];
+        let text = render_prd(
+            &input,
+            &bodies(&[
+                (1, "D"),
+                (2, "C"),
+                (3, "U"),
+                (10, "Users export weekly"),
+                (11, "Only for paid plans"),
+                (31, "Keep a rollback path"),
+                (34, "Spend at most the budget"),
+            ]),
+        )
+        .unwrap();
+        let cite = "  - Cited client statement 3, wording v2 (cited by a claim; not verified)\n";
+        assert!(text.contains(&format!(
+            "  Stated condition:\n  > Only for paid plans\n{cite}"
+        )));
+        assert!(text.contains(&format!(
+            "## Premises and evidence\n\n\
+             - Invariant 1 (version 2):\n  > Keep a rollback path\n\
+             - Invariant 2 (version 1):\n  > Spend at most the budget\n\
+             - Partial perspectives omitted: invariants (4 not listed).\n\
+             - Premise [Conditional assumption]:\n  > Users export weekly\n  - Evidence: Unconfirmed\n{cite}\
+             - Partial perspectives omitted: client statement citations (5 not listed).\n"
+        )));
+        assert!(!text.contains("Invariants: none recorded"));
     }
 }

@@ -88,6 +88,53 @@ pub struct ArtifactDraftWire {
     pub body: Option<String>,
     /// Empty while the standing is `source_unavailable`.
     pub sections: Vec<ArtifactSectionWire>,
+    /// Recorded changes that reach the draft, in ledger order; omitted when
+    /// there are none (so a draft with none keeps its earlier bytes) and
+    /// always omitted while the standing is `source_unavailable`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impacts: Vec<ArtifactImpactWire>,
+    /// Set when the impacts of this draft could not be assessed; the screen
+    /// says so rather than "no recorded impacts". Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub impacts_unavailable: bool,
+}
+
+/// Where a recorded reconsideration of the draft's official record stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactImpactReconsiderationStatusWire {
+    Open,
+    NoChangeNeeded,
+    Reofficialized,
+}
+
+/// The reconsideration a recorded change belongs to, by its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactImpactReconsiderationWire {
+    pub number: u64,
+    pub status: ArtifactImpactReconsiderationStatusWire,
+}
+
+/// One recorded change that reaches one part of one generated draft, derived
+/// on every read from the draft's generation-time lineage; nothing is
+/// stored. `part` is the template heading the lineage proves, or `null`
+/// when the recorded change reaches the draft but names no part
+/// (`Affected part: undetermined`). The draft is not rewritten and the
+/// change is not a review: only people review it. No id: drafts and
+/// reconsiderations are addressed by number, the cause by its safe sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactImpactWire {
+    pub draft_version: u64,
+    /// The official record version the draft was composed from.
+    pub official_version: u64,
+    pub generated_topic_version: u64,
+    pub current_topic_version: u64,
+    pub part: Option<String>,
+    pub reconsideration: Option<ArtifactImpactReconsiderationWire>,
+    pub cause: String,
+    /// The topic version that keys the recorded change's S-09 row
+    /// (`impact-change-v{n}`); `null` when the change has no S-09 row.
+    pub change_topic_version: Option<u64>,
 }
 
 /// The current official record, as the draft source the member would use.

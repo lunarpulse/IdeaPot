@@ -18,10 +18,12 @@
 mod commands;
 mod context;
 mod digest;
+mod impact;
 mod read;
 mod render;
 
 pub use commands::generate_artifact;
+pub(crate) use impact::for_review;
 pub use read::ArtifactService;
 
 use super::workbench::WorkbenchError;

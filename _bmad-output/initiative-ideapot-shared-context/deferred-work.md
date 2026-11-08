@@ -253,3 +253,14 @@
 
 - 7.1 리뷰 5: `official_content_of`가 최신 공식 기록 외에 모든 이전 공식 기록·재논의 본문까지 읽어 생성 명령의 실패 표면이 넓다. 5.1과 공유하는 helper라 7.1에서는 그대로 두었다. 최신 기록만 읽는 `current_only` 변형이 생성 명령의 읽기와 실패 범위를 줄인다.
 - `sharing.spec.ts:24`의 철회 뒤 마지막 `noLeaks(observer, …)`(약 :259)는 `Reload workbench` 클릭 직후 reload 완료를 기다리지 않고 `page.content()`를 검사한다. 7.1 PG 전체 게이트에서 포화된 호스트의 지연으로 1회 실패했고(공유받은 메모 article이 아직 표시됨) 단독 `--repeat-each=4`와 재실행에서는 통과했다. 코드 결함이 아니라 테스트의 대기 부재이며, 철회된 article이 사라졌다는 긍정 대기(`toHaveCount(0)`)를 `noLeaks` 앞에 두면 고정된다.
+
+## Deferred from: epic-artifacts-and-handoff 7.2 review (2026-11-08)
+
+- S-09 읽기는 `resolve`와 `artifact_generated::for_review`에서 같은 `causes_since`·원인 문장을 두 번 계산한다(성능). 이미 계산한 원인을 `for_review`에 넘기면 된다.
+- `ArtifactImpactWire.current_topic_version`이 영향마다 복제되어 topic이 전진할 때마다 영향이 있는 행의 바이트가 바뀐다. S-10 읽기 수준으로 올리는 정리가 가능하다.
+- 영향 경로의 실패(`fold_generated`, `current_official`, `collect`, 본문 읽기)는 이제 "unavailable" 표시로 드러나지만 로그·진단은 남지 않는다.
+- S-09 live 대상의 `ChangeKind::Artifact`는 새 초안 생성이 영향을 만들 수 없으므로 불필요한 재읽기를 일으킨다(출력은 동일).
+- 조건부 전제의 인용이 `condition_citations`와 전제 목록에 두 번 기록되어 `MAX_CITATIONS`(32)를 한 claim이 먼저 소진할 수 있다(인용 17개 이상인 claim 하나).
+- `derive`의 relay 스캔이 인용마다 relay 전체를 훑는 O(drafts×32×relay)이다. 진술별 색인을 한 번 만들면 된다.
+- 브라우저에는 pre-7.2(marker 없는) 초안의 legacy 경로 케이스와 S-09 live 행 갱신 단언이 없고(단위·conformance가 대신 다룸), 가져온 artifact의 `ArtifactImpactRecorded`가 생성 초안과 공존하는 장면은 공유 conformance 시나리오가 아니라 e2e가 다룬다. 스냅샷과 최종 recheck 사이의 접근 변경 경합 주입 테스트도 없다.
+- 7.2 갱신 후에도 이전 7.1 초안(marker 없음)은 영향 부분이 항상 undetermined이고, S-10에는 "No recorded impacts for this draft."가 그대로 보인다(리뷰 7).

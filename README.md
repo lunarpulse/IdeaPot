@@ -866,7 +866,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 50 spec files and 130 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 51 spec files and 133 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -905,6 +905,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `client-relay-attention.spec.ts` (three scenarios: live related-member context-change items and the question author's answer item with read marks and recheck clearing; the current official version's client-review response and reofficialization clearing; silence without reminders, identical private-safe summary counts for all members, nonmember and removed-member access denial, and the unchanged S-11 link moved inside the S-02 summary),
 `epic-client-relay.spec.ts` (the KF-1 relay-stage integration across five accounts in two scenarios: a kept, relayed, answered, corrected and later replaced client question with its viewer-scoped attention, team interpretation, reopened decision, halted execution and an acceptance bound to official version 2 while version 3 stays unreviewed; and silence, a stale relay, a recorded no response, agreement, officialization and a result relay that never become an answer, acceptance or reminder),
 `artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage live, PRD the only choice, and the S-08 panel, official content and topic version unchanged; refusals without official content, for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response recovered by **Retry PRD generation to confirm** with the byte-identical request through live updates and Reload, one draft and the same receipt),
+`artifact-impact.spec.ts` (artifact impact review on S-10 and S-09, three tests: a revised invariant a draft listed reaching only its **Premises and evidence** part live on both screens with the exact versions, apart from an imported artifact's recorded impact (**Recorded artifact impact**, **Affected part: undetermined**) and a later unrelated invariant that names no part; a corrected and twice superseded client statement a claim cited reaching only the part that cited it, each with its S-09 row, the follow-up causes of an already open reconsideration, and the halted irreversible and the reversible execution unchanged; and a draft from before any invariant showing **Affected part: undetermined** only, with private input, another topic, a withdrawn input, a removed member and a non-member never shown any impact),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -913,7 +914,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 49 baseline specifications first;
+The `existing` Playwright project runs the 50 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -2477,6 +2478,43 @@ and lineage and shows only **Source unavailable; draft cannot be displayed.**
 A removed member or a non-member gets the same `not found` as a missing topic,
 also for an earlier request's receipt.
 
+**Artifact impact review** shows, per draft, which recorded changes since its
+generation reach which part. It is derived on every read from one topic
+snapshot and writes nothing: no new event, no projection, and the draft text,
+its lineage and the official, execution and reconsideration records are never
+touched. At generation the draft keeps, apart from the text, the topic's
+invariants (each with its version, listed under **Premises and evidence**) and,
+per part, the client statements the claims of that part cite with the wording
+version they cited; a statement's words are never copied and a citation is not
+a verification. A part is **reached** only through such a recorded identifier:
+a revised invariant the part listed (**Invariant n was revised: version a → b.**),
+or a client statement a claim of the part cited that was corrected (**Client
+statement n was corrected: wording version a → b.**) or replaced by a later
+statement (**Client statement n was superseded by statement m.**, followed along
+each later replacement). A recorded reconsideration of the draft's official
+record whose cause names no part of the draft, and a change no identifier
+reaches, is shown **Affected part: undetermined**, never guessed from similar
+wording, the same topic or a version number. Changes from before the draft was
+generated are not impacts; a closed reconsideration keeps its earlier causes and
+is not a review. A draft recorded before this lineage existed shows only the
+recorded reconsiderations, undetermined. Each impact reads **Review needed**
+(a person has not reviewed it), **Affected part: …**, **Cause: …**, an optional
+reconsideration number and status, **Draft v… · based on official v… ·
+generated at Topic v… · current Topic v…** and, when the change has an S-09 row,
+**Open recorded change (S-09)**; a draft without one says **No recorded impacts
+for this draft.** On S-09 each row that is such a change lists **Generated
+artifact drafts** with **PRD draft v…**, the same **Affected part** and
+**Cause**, and **Open artifact draft (S-10)**; the earlier **Linked artifacts**
+(an import's recorded impact) now read **Recorded artifact impact** with
+**Affected part: undetermined** and keep their own number and version. A client statement's chain is followed through every later replacement,
+including replacements recorded before the draft; a correction of any statement
+in that chain after the draft is an impact. If the impacts of a draft cannot be
+assessed, S-10 says **Impact assessment is unavailable for this draft.** (S-09:
+**Impact assessment is unavailable for generated artifact drafts.**), never
+**No recorded impacts for this draft.** Impacts
+of a draft that is **Source unavailable** are hidden everywhere. Open S-10 and
+S-09 refresh after the existing 300 ms debounce, also for client relay changes.
+
 The request carries the topic, official stream and generated stream versions the
 member read and a fixed `kind` of exactly `prd`; an empty, unsupported or
 control-character kind is refused before anything is read or written, and a
@@ -2490,6 +2528,20 @@ new command. Content-free `artifact` notifications (the existing four fields)
 go to current members only, and with topic, agreement, claim, material and share
 notifications refresh an open S-10 after a 300 ms debounce; losing access removes
 the drafts at once.
+
+`artifact-impact.spec.ts` is a configured Playwright specification with three
+tests: a revised invariant a draft listed reaches only its part live on S-10
+and S-09, apart from an imported artifact's recorded impact and a later
+unrelated invariant; a corrected and a superseded client statement a claim cited
+and an open reconsideration's follow-up cause reach only their parts while the
+halted and the unrelated execution stay as recorded; and a draft from before any
+invariant, private input, another topic, a withdrawn input, a removed member and
+a non-member never show an impact. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/artifact-impact.spec.ts
+```
 
 `artifact-prd.spec.ts` is a configured Playwright specification with three
 tests. Each seeds its own topic with `tracer_owner` and `tracer_observer` as

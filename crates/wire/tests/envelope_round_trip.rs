@@ -2493,6 +2493,7 @@ fn sparse_impact_change() -> ideapot_wire::ImpactChangeWire {
         scope_objection: None,
         client_statement: None,
         client_review: None,
+        generated_drafts: vec![],
     }
 }
 
@@ -2592,6 +2593,7 @@ fn full_impact_change() -> ideapot_wire::ImpactChangeWire {
         scope_objection: None,
         client_statement: None,
         client_review: None,
+        generated_drafts: vec![],
     }
 }
 
@@ -2625,6 +2627,7 @@ fn impact_review_without_changes_keeps_its_exact_bytes() {
         changes: vec![],
         reconsiderations: vec![],
         scope: empty_scope(),
+        generated_drafts_unavailable: false,
     };
     let text = serde_json::to_string(&empty).unwrap();
     assert_eq!(
@@ -2865,6 +2868,7 @@ fn impact_review_rows_keep_fixed_key_sets_with_null_optional_fields() {
         changes: vec![sparse.clone(), full.clone()],
         reconsiderations: vec![],
         scope: empty_scope(),
+        generated_drafts_unavailable: false,
     };
     let text = serde_json::to_string(&review).unwrap();
     assert_eq!(
@@ -3271,6 +3275,7 @@ fn reconsideration_fields_are_absent_when_current_and_present_otherwise() {
         changes: vec![change],
         reconsiderations: vec![open_reconsideration()],
         scope: empty_scope(),
+        generated_drafts_unavailable: false,
     };
     assert_eq!(
         keys(&review),
@@ -6166,5 +6171,105 @@ fn client_relay_attention_screen_round_trips_without_being_a_topic_anchor() {
     assert_eq!(
         serde_json::from_str::<AttentionScreenWire>(r#""client_relay""#).unwrap(),
         AttentionScreenWire::ClientRelay
+    );
+}
+
+#[test]
+fn artifact_impacts_are_omitted_when_empty_and_keep_a_fixed_key_set_when_present() {
+    use ideapot_wire::artifact::{
+        ArtifactDraftWire, ArtifactImpactReconsiderationStatusWire,
+        ArtifactImpactReconsiderationWire, ArtifactImpactWire, DraftStandingWire,
+    };
+    let draft = ArtifactDraftWire {
+        kind: "PRD".into(),
+        version: 2,
+        generated_topic_version: 6,
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 5,
+        generated_by: "owner".into(),
+        standing: DraftStandingWire::ReviewNeeded,
+        body: Some("# PRD draft".into()),
+        sections: vec![],
+        impacts: vec![],
+        impacts_unavailable: false,
+    };
+    let plain = serde_json::to_string(&draft).unwrap();
+    assert!(!plain.contains("impacts"), "{plain}");
+    assert_eq!(
+        serde_json::from_str::<ArtifactDraftWire>(&plain).unwrap(),
+        draft,
+        "an earlier body without the key still reads"
+    );
+    let impact = ArtifactImpactWire {
+        draft_version: 2,
+        official_version: 1,
+        generated_topic_version: 6,
+        current_topic_version: 9,
+        part: None,
+        reconsideration: Some(ArtifactImpactReconsiderationWire {
+            number: 1,
+            status: ArtifactImpactReconsiderationStatusWire::NoChangeNeeded,
+        }),
+        cause: "Invariant 1 was revised: version 1 → 2.".into(),
+        change_topic_version: None,
+    };
+    let keys_of_impact = [
+        "cause",
+        "change_topic_version",
+        "current_topic_version",
+        "draft_version",
+        "generated_topic_version",
+        "official_version",
+        "part",
+        "reconsideration",
+    ];
+    assert_eq!(keys(&impact), keys_of_impact);
+    let with = ArtifactDraftWire {
+        impacts: vec![impact.clone()],
+        ..draft
+    };
+    let text = serde_json::to_string(&with).unwrap();
+    assert!(
+        text.contains(
+            r#""impacts":[{"draft_version":2,"official_version":1,"generated_topic_version":6,"current_topic_version":9,"part":null,"reconsideration":{"number":1,"status":"no_change_needed"},"cause":"Invariant 1 was revised: version 1 → 2.","change_topic_version":null}]"#
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ArtifactDraftWire>(&text).unwrap(),
+        with
+    );
+
+    // A failed assessment is its own flag, omitted when false.
+    let failed = ArtifactDraftWire {
+        impacts_unavailable: true,
+        ..with.clone()
+    };
+    let failed_text = serde_json::to_string(&failed).unwrap();
+    assert!(
+        failed_text.contains(r#""impacts_unavailable":true"#),
+        "{failed_text}"
+    );
+    assert!(!text.contains("impacts_unavailable"));
+    assert_eq!(
+        serde_json::from_str::<ArtifactDraftWire>(&failed_text).unwrap(),
+        failed
+    );
+
+    // The S-09 row omits the list when empty, so earlier rows keep their bytes.
+    let mut row = sparse_impact_change();
+    assert!(!serde_json::to_string(&row)
+        .unwrap()
+        .contains("generated_drafts"));
+    row.generated_drafts = vec![impact];
+    let text = serde_json::to_string(&row).unwrap();
+    assert!(
+        text.contains(r#""generated_drafts":[{"draft_version":2"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ideapot_wire::ImpactChangeWire>(&text).unwrap(),
+        row
     );
 }

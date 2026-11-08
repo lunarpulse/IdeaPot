@@ -25,17 +25,20 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::artifact::*;
 use ideapot_wire::ChangeKind;
 
-/// `Topic` renames a removed member and moves the topic version the form
-/// declares; `Agreement` changes the official content; `Claim` and
-/// `Material` change the inputs a draft's sources are judged by; `Share`
-/// changes which of them every member can see; `Artifact` changes the
-/// drafts.
+/// `Topic` renames a removed member, moves the topic version the form
+/// declares and carries invariant revisions; `Agreement` changes the
+/// official content and its reconsiderations; `Claim` and `Material` change
+/// the inputs a draft's sources are judged by; `Share` changes which of them
+/// every member can see; `ClientRelay` records the client statement
+/// corrections and supersessions a draft's cited statements are judged by;
+/// `Artifact` changes the drafts.
 const ARTIFACT_KINDS: &[ChangeKind] = &[
     ChangeKind::Topic,
     ChangeKind::Agreement,
     ChangeKind::Claim,
     ChangeKind::Material,
     ChangeKind::Share,
+    ChangeKind::ClientRelay,
     ChangeKind::Artifact,
 ];
 
@@ -162,6 +165,12 @@ const UNAVAILABLE: &str = "Source unavailable; draft cannot be displayed.";
 const NO_INPUTS: &str = "No recorded inputs.";
 const NONE_STATED: &str = "None stated";
 const OPEN_OFFICIAL: &str = "Open the official content (S-02)";
+const IMPACT_HEADING: &str = "Artifact impact review";
+const IMPACT_REVIEW_NEEDED: &str = "Review needed";
+const NO_IMPACTS: &str = "No recorded impacts for this draft.";
+const OPEN_CHANGE: &str = "Open recorded change (S-09)";
+/// Shown instead of "no recorded impacts" when the assessment failed.
+pub(crate) const IMPACTS_UNAVAILABLE: &str = "Impact assessment is unavailable for this draft.";
 
 const FORM: &str = "Generate a PRD draft";
 const FORM_HELP: &str = "Choose PRD to compose a draft from the current official content with the fixed template. Nothing is changed in the topic, its agreement or its official content, and the draft is not official.";
@@ -206,6 +215,63 @@ fn standing_line(standing: DraftStandingWire) -> Option<&'static str> {
         DraftStandingWire::ReviewNeeded => Some(REVIEW_NEEDED),
         DraftStandingWire::SourceUnavailable => Some(UNAVAILABLE),
     }
+}
+
+/// `Affected part: {section}`, or `undetermined` when the recorded change
+/// reaches the draft but no recorded identifier names a part.
+pub(crate) fn impact_part_text(impact: &ArtifactImpactWire) -> String {
+    format!(
+        "Affected part: {}",
+        impact.part.as_deref().unwrap_or("undetermined")
+    )
+}
+
+/// A stable id fragment of a part: its heading in lower-case words, or
+/// `undetermined`.
+pub(crate) fn part_slug(part: Option<&str>) -> String {
+    part.map_or_else(
+        || "undetermined".to_owned(),
+        |heading| {
+            heading
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_ascii_lowercase)
+                .collect::<Vec<_>>()
+                .join("-")
+        },
+    )
+}
+
+/// `Cause: {safe cause}`.
+pub(crate) fn impact_cause_text(impact: &ArtifactImpactWire) -> String {
+    format!("Cause: {}", impact.cause)
+}
+
+/// The reconsideration a recorded change belongs to, by number and status.
+fn impact_reconsideration_text(reconsideration: &ArtifactImpactReconsiderationWire) -> String {
+    let status = match reconsideration.status {
+        ArtifactImpactReconsiderationStatusWire::Open => "open",
+        ArtifactImpactReconsiderationStatusWire::NoChangeNeeded => "closed: no change needed",
+        ArtifactImpactReconsiderationStatusWire::Reofficialized => "closed: re-officialized",
+    };
+    format!("Reconsideration {} ({status})", reconsideration.number)
+}
+
+/// `Draft v{draft} · based on official v{official} · generated at Topic
+/// v{generated} · current Topic v{current}`.
+fn impact_versions_text(impact: &ArtifactImpactWire) -> String {
+    format!(
+        "Draft v{} · based on official v{} · generated at Topic v{} · current Topic v{}",
+        impact.draft_version,
+        impact.official_version,
+        impact.generated_topic_version,
+        impact.current_topic_version
+    )
+}
+
+/// The S-09 row of a recorded change, by its stable anchor.
+fn change_href(topic_id: impl std::fmt::Display, topic_version: u64) -> String {
+    format!("/topics/{topic_id}/impact#impact-change-v{topic_version}")
 }
 
 /// The versions of the official record a draft was composed from.
@@ -357,6 +423,34 @@ pub fn Artifacts(topic_id: String) -> Element {
     }
     let failed = matches!(&*response, Some(Err(_)));
     drop(response);
+    // The first successful render consumes a draft fragment once (the S-09
+    // deep link); live re-reads never scroll.
+    #[cfg(feature = "web")]
+    {
+        let mut scroll_pending = use_signal(|| true);
+        use_effect(move || {
+            if snapshot.read().is_none() || !*scroll_pending.peek() {
+                return;
+            }
+            scroll_pending.set(false);
+            let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+                return;
+            };
+            let Some(target) = document
+                .url()
+                .ok()
+                .and_then(|url| url.split_once('#').map(|(_, fragment)| fragment.to_owned()))
+            else {
+                return;
+            };
+            if !target.starts_with("artifact-draft-") {
+                return;
+            }
+            if let Some(element) = document.get_element_by_id(&target) {
+                element.scroll_into_view();
+            }
+        });
+    }
     rsx! {
         main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
             div { class: "mx-auto w-full max-w-4xl px-4 py-8",
@@ -443,7 +537,7 @@ fn ArtifactsBody(
             } else {
                 ol { id: "artifact-drafts", class: "mt-4 flex flex-col gap-4",
                     for draft in data.drafts.iter() {
-                        DraftItem { key: "{draft.version}", draft: draft.clone() }
+                        DraftItem { key: "{draft.version}", topic_id, draft: draft.clone() }
                     }
                 }
             }
@@ -540,7 +634,7 @@ fn GenerateCommand(
 /// One listed draft: its labels, then its text under its own label, then the
 /// lineage of each template section.
 #[component]
-fn DraftItem(draft: ArtifactDraftWire) -> Element {
+fn DraftItem(topic_id: Uuid, draft: ArtifactDraftWire) -> Element {
     let standing = standing_attr(draft.standing);
     let line = standing_line(draft.standing);
     rsx! {
@@ -571,6 +665,29 @@ fn DraftItem(draft: ArtifactDraftWire) -> Element {
                                     for (position, entry) in section.lineage.iter().enumerate() {
                                         li { key: "{position}", "{lineage_text(entry)}" }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+                h4 { class: "mt-3 font-semibold", "{IMPACT_HEADING}" }
+                if draft.impacts_unavailable {
+                    p { id: "artifact-draft-{draft.version}-impacts-unavailable", role: "status", "{IMPACTS_UNAVAILABLE}" }
+                } else if draft.impacts.is_empty() {
+                    p { id: "artifact-draft-{draft.version}-no-impacts", "{NO_IMPACTS}" }
+                } else {
+                    ul { id: "artifact-draft-{draft.version}-impacts", class: "flex flex-col gap-2",
+                        for (index, impact) in draft.impacts.iter().enumerate() {
+                            li { key: "{index}", "data-impact-part": if impact.part.is_some() { "determined" } else { "undetermined" },
+                                p { "data-record-kind": "impact_status", "{IMPACT_REVIEW_NEEDED}" }
+                                p { "data-record-kind": "impact_part", "{impact_part_text(impact)}" }
+                                p { "data-record-kind": "impact_cause", "{impact_cause_text(impact)}" }
+                                if let Some(reconsideration) = &impact.reconsideration {
+                                    p { "data-record-kind": "impact_reconsideration", "{impact_reconsideration_text(reconsideration)}" }
+                                }
+                                p { "data-record-kind": "impact_versions", "{impact_versions_text(impact)}" }
+                                if let Some(version) = impact.change_topic_version {
+                                    a { class: "underline", href: "{change_href(topic_id, version)}", "{OPEN_CHANGE}" }
                                 }
                             }
                         }

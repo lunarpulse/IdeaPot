@@ -224,6 +224,8 @@ impl AccessReadPort for AccessCounter {
 struct GatedContent {
     store: Arc<MemoryCommitPort>,
     hidden: Mutex<BTreeSet<(Uuid, u64)>>,
+    /// A reference in `failing` makes the read itself fail.
+    failing: Mutex<BTreeSet<(Uuid, u64)>>,
 }
 
 #[async_trait]
@@ -260,6 +262,13 @@ impl ContentStorePort for GatedContent {
         self.store.reservation(key).await
     }
     async fn get(&self, reference: &ContentRef) -> Result<Option<String>, PortError> {
+        if self
+            .failing
+            .lock()
+            .contains(&(reference.content_id, reference.version))
+        {
+            return Err(PortError::Unavailable("injected".into()));
+        }
         if self
             .hidden
             .lock()
@@ -830,6 +839,7 @@ fn expected_body(official_topic_version: u64) -> String {
          - Condition [{CONDITIONAL}]:\n  > {P_TEXT}\n  Stated condition:\n  > {P_CONDITION}\n\
          - Uncertainty [{UNCERTAIN}]:\n  > {Q_TEXT}\n\n\
          ## Premises and evidence\n\n\
+         - Invariants: none recorded for this topic.\n\
          - Premise [{CONDITIONAL}]:\n  > {P_TEXT}\n  - Evidence: {MATERIAL_TITLE} (version 1)\n\
          - Dependency (depth 1) [{UNCERTAIN}]:\n  > {Q_TEXT}\n  - Evidence: Unconfirmed\n\n\
          ## Open dissent and unresolved points\n\n\
@@ -979,6 +989,7 @@ async fn a_member_generates_one_draft_with_the_exact_template_body_and_batch() {
             (ConditionsAndUncertainty, OfficialUncertainty),
             (ConditionsAndUncertainty, ClaimCondition),
             (ConditionsAndUncertainty, ClaimCondition),
+            (PremisesAndEvidence, ImpactBasis),
             (PremisesAndEvidence, PremiseClaim),
             (PremisesAndEvidence, Evidence),
             (PremisesAndEvidence, PremiseClaim),
@@ -997,7 +1008,7 @@ async fn a_member_generates_one_draft_with_the_exact_template_body_and_batch() {
             .unwrap()
     };
     assert_eq!(draft.lineage[0].event_id, official_event);
-    assert_eq!(draft.lineage[8].source_id, Some(f.p));
+    assert_eq!(draft.lineage[9].source_id, Some(f.p));
     // P was recorded, then related twice (events on P's stream are claim
     // events and relations); the latest recording/review event is its first.
     let p_events = f.events_on(f.p);
@@ -1007,15 +1018,15 @@ async fn a_member_generates_one_draft_with_the_exact_template_body_and_batch() {
         .unwrap()
         .header
         .event_id;
-    assert_eq!(draft.lineage[8].event_id, p_recorded);
+    assert_eq!(draft.lineage[9].event_id, p_recorded);
     assert_eq!(
         draft.lineage[6].event_id, p_recorded,
         "the condition's event"
     );
-    assert_eq!(draft.lineage[9].source_id, Some(f.material));
-    assert_eq!(draft.lineage[9].related_id, Some(f.p));
-    assert_eq!(draft.lineage[9].version, Some(1));
-    assert_eq!(draft.lineage[9].event_id, last_event_of(f.material, 0));
+    assert_eq!(draft.lineage[10].source_id, Some(f.material));
+    assert_eq!(draft.lineage[10].related_id, Some(f.p));
+    assert_eq!(draft.lineage[10].version, Some(1));
+    assert_eq!(draft.lineage[10].event_id, last_event_of(f.material, 0));
     let dispute = draft.lineage.last().unwrap();
     assert_eq!(
         (dispute.source_id, dispute.related_id),
@@ -1616,6 +1627,7 @@ async fn a_failed_stored_body_read_is_unavailable_and_never_returns_the_body() {
     let gated = Arc::new(GatedContent {
         store: f.store.clone(),
         hidden: Mutex::new(BTreeSet::new()),
+        failing: Mutex::new(BTreeSet::new()),
     });
     let service = ArtifactService::new(
         f.store.clone(),
@@ -2017,4 +2029,425 @@ async fn open_objections_are_listed_by_status_and_handle_only() {
         .collect();
     assert_eq!(members, ["mina", "yuna"]);
     assert!(!json(&read).contains("Secret objection reason"));
+}
+
+// ── Entry 2: recorded changes that reach a draft's parts ───────────────────
+
+const INVARIANT_ONE: &str = "Keep a rollback path";
+const INVARIANT_TWO: &str = "Spend at most the pilot budget";
+
+impl Fixture {
+    async fn propose_invariant(&self, statement: &str) -> Uuid {
+        self.workbench(
+            OWNER,
+            WorkbenchActionWire::ProposeInvariant {
+                statement: statement.into(),
+                source: "Safety review".into(),
+                applicability: "Every pilot run".into(),
+            },
+        )
+        .await
+        .expect("invariant")
+        .target_id
+    }
+
+    async fn revise_invariant(&self, invariant: Uuid, version: u64, statement: &str) {
+        self.workbench(
+            OWNER,
+            WorkbenchActionWire::ReviseInvariant {
+                invariant_id: invariant,
+                version,
+                statement: statement.into(),
+                source: "Safety review".into(),
+                applicability: "Every pilot run".into(),
+                reason: "The review changed".into(),
+            },
+        )
+        .await
+        .expect("revision");
+    }
+
+    fn impact_service(&self) -> ideapot_application::ImpactReviewService {
+        ideapot_application::ImpactReviewService::new(
+            self.store.clone(),
+            self.store.clone(),
+            self.store.clone(),
+            self.clock.clone(),
+        )
+    }
+
+    async fn impact_read(&self, viewer: u128) -> ideapot_wire::ImpactReviewWire {
+        self.impact_service()
+            .read_reflected(id(viewer), self.topic)
+            .await
+            .expect("impact read")
+            .0
+    }
+}
+
+#[tokio::test]
+async fn a_revised_invariant_a_draft_listed_reaches_only_its_part_on_both_screens() {
+    let f = Fixture::officialized().await;
+    let first = f.propose_invariant(INVARIANT_ONE).await;
+    f.propose_invariant(INVARIANT_TWO).await;
+    f.generate_prd(A).await;
+    let draft = drafts_of(&f).remove(0);
+    let body = f.store.content(&draft.body).unwrap();
+    assert!(body.contains(&format!(
+        "- Invariant 1 (version 1):\n  > {INVARIANT_ONE}\n- Invariant 2 (version 1):\n  > {INVARIANT_TWO}\n"
+    )));
+    assert_eq!(
+        draft
+            .lineage
+            .iter()
+            .filter(|entry| entry.source == LineageSource::Invariant)
+            .map(|entry| (entry.section, entry.version))
+            .collect::<Vec<_>>(),
+        [
+            (DraftSection::PremisesAndEvidence, Some(1)),
+            (DraftSection::PremisesAndEvidence, Some(1))
+        ]
+    );
+    assert!(draft
+        .lineage
+        .iter()
+        .any(|entry| entry.source == LineageSource::ImpactBasis));
+    let read = f.read(OWNER).await;
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+    assert!(read.drafts[0].impacts.is_empty());
+    assert!(!json(&read).contains("impacts"), "an empty list is omitted");
+
+    let events = f.store.event_count();
+    f.revise_invariant(first, 1, "Keep a tested rollback path")
+        .await;
+    let events_after_revision = f.store.event_count();
+    let mut reads = Vec::new();
+    for viewer in [OWNER, A, B, C] {
+        reads.push(f.read(viewer).await);
+        assert_eq!(
+            f.store.event_count(),
+            events_after_revision,
+            "reads write nothing"
+        );
+    }
+    for read in &reads {
+        assert_eq!(read.drafts, reads[0].drafts, "every member reads the same");
+    }
+    let draft_wire = &reads[0].drafts[0];
+    assert_eq!(draft_wire.standing, DraftStandingWire::ReviewNeeded);
+    let [impact] = draft_wire.impacts.as_slice() else {
+        panic!("one recorded change: {:?}", draft_wire.impacts)
+    };
+    assert_eq!(impact.draft_version, 1);
+    assert_eq!(impact.official_version, 1);
+    assert_eq!(impact.part.as_deref(), Some("Premises and evidence"));
+    assert_eq!(impact.cause, "Invariant 1 was revised: version 1 → 2.");
+    assert_eq!(
+        impact.generated_topic_version,
+        draft.generated_topic_version
+    );
+    assert_eq!(impact.current_topic_version, reads[0].topic_version);
+    assert!(impact.change_topic_version.is_some());
+    assert!(!has_uuid(&json(&reads[0])), "no identifier on the wire");
+    assert!(events < events_after_revision);
+
+    // S-09 lists the same cause and part on the row the S-10 link names.
+    let impact_read = f.impact_read(C).await;
+    let row = impact_read
+        .changes
+        .iter()
+        .find(|change| Some(change.topic_version) == impact.change_topic_version)
+        .expect("the recorded change row");
+    assert_eq!(row.generated_drafts, std::slice::from_ref(impact));
+    assert!(row.artifacts.is_empty(), "no import link is invented");
+    for other in impact_read
+        .changes
+        .iter()
+        .filter(|change| change.topic_version != row.topic_version)
+    {
+        assert!(other.generated_drafts.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn changes_before_generation_and_unrelated_invariants_name_no_part() {
+    let f = Fixture::officialized().await;
+    let early = f.propose_invariant(INVARIANT_ONE).await;
+    // Revised before the draft: its first version is already the revised one.
+    f.revise_invariant(early, 1, "Keep a tested rollback path")
+        .await;
+    f.generate_prd(A).await;
+    let draft = drafts_of(&f).remove(0);
+    assert!(draft
+        .lineage
+        .iter()
+        .any(|entry| entry.source == LineageSource::Invariant && entry.version == Some(2)));
+    let read = f.read(B).await;
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+    assert!(
+        read.drafts[0].impacts.is_empty(),
+        "a change before the draft is not an impact"
+    );
+
+    // An invariant proposed and revised after the draft was never listed in
+    // it: no part is named. The reconsideration the revision joins reaches
+    // the draft's official record, so the draft shows it undetermined.
+    let late = f.propose_invariant(INVARIANT_TWO).await;
+    f.revise_invariant(late, 1, "Spend at most half the pilot budget")
+        .await;
+    let read = f.read(OWNER).await;
+    let draft_wire = &read.drafts[0];
+    assert_eq!(draft_wire.standing, DraftStandingWire::ReviewNeeded);
+    assert!(
+        draft_wire
+            .impacts
+            .iter()
+            .all(|impact| impact.part.is_none() && impact.reconsideration.is_some()),
+        "{:?}",
+        draft_wire.impacts
+    );
+    assert_eq!(draft_wire.impacts.len(), 1);
+    let impact_read = f.impact_read(OWNER).await;
+    let rows: Vec<_> = impact_read
+        .changes
+        .iter()
+        .filter(|change| !change.generated_drafts.is_empty())
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].generated_drafts[0].part, None);
+
+    // A draft generated afterwards is judged only against what came later.
+    f.generate_prd(B).await;
+    let read = f.read(OWNER).await;
+    assert_eq!(read.drafts.len(), 2);
+    assert!(read.drafts[0].impacts.is_empty());
+    assert_eq!(
+        read.drafts[1].impacts.len(),
+        1,
+        "the earlier draft keeps its fact"
+    );
+}
+
+#[tokio::test]
+async fn an_unavailable_draft_and_a_non_member_see_no_impact() {
+    let f = Fixture::officialized().await;
+    let invariant = f.propose_invariant(INVARIANT_ONE).await;
+    f.generate_prd(A).await;
+    f.revise_invariant(invariant, 1, "Keep a tested rollback path")
+        .await;
+    assert_eq!(f.read(OWNER).await.drafts[0].impacts.len(), 1);
+    // The evidence the draft used is withdrawn: the draft is blocked and
+    // the protected impact vanishes from both screens.
+    f.workbench(
+        OWNER,
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: f.material,
+            reason: "Wrong file".into(),
+        },
+    )
+    .await
+    .unwrap();
+    for viewer in [OWNER, C] {
+        let read = f.read(viewer).await;
+        assert_eq!(
+            read.drafts[0].standing,
+            DraftStandingWire::SourceUnavailable
+        );
+        assert!(read.drafts[0].impacts.is_empty());
+        assert!(!json(&read).contains("Invariant 1 was revised"));
+        let impact_read = f.impact_read(viewer).await;
+        assert!(impact_read
+            .changes
+            .iter()
+            .all(|change| change.generated_drafts.is_empty()));
+        assert!(!json(&impact_read).contains("generated_drafts"));
+    }
+    // A non-member gets the same not found on both reads.
+    assert_eq!(
+        f.read_result(OUTSIDER).await.unwrap_err(),
+        WorkbenchError::NotFound
+    );
+    assert_eq!(
+        f.impact_service()
+            .read_reflected(id(OUTSIDER), f.topic)
+            .await
+            .unwrap_err(),
+        WorkbenchError::NotFound
+    );
+}
+
+#[tokio::test]
+async fn a_failure_judging_impacts_hides_them_without_failing_the_listing() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    // An invariant the draft never listed, proposed and revised inside the
+    // open reconsideration: its cause sentence needs the revised statement.
+    let late = f.propose_invariant(INVARIANT_TWO).await;
+    f.revise_invariant(late, 1, "Spend at most half the pilot budget")
+        .await;
+    let revised = f
+        .store
+        .events()
+        .into_iter()
+        .rev()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::TopicInvariantRevised(event) => Some(event.statement),
+            _ => None,
+        })
+        .expect("the revision");
+    let gated = Arc::new(GatedContent {
+        store: f.store.clone(),
+        hidden: Mutex::new(BTreeSet::new()),
+        failing: Mutex::new(BTreeSet::new()),
+    });
+    let service = ArtifactService::new(
+        f.store.clone(),
+        f.store.clone(),
+        gated.clone(),
+        f.clock.clone(),
+    );
+    let (healthy, _) = service.read_reflected(id(C), f.topic).await.unwrap();
+    assert_eq!(healthy.drafts[0].impacts.len(), 1);
+    gated
+        .failing
+        .lock()
+        .insert((revised.content_id, revised.version));
+    let (read, _) = service
+        .read_reflected(id(C), f.topic)
+        .await
+        .expect("the listing survives");
+    assert_eq!(read.drafts.len(), 1);
+    assert!(read.drafts[0].impacts.is_empty());
+    assert!(
+        read.drafts[0].impacts_unavailable,
+        "a failed assessment is not 'no impacts'"
+    );
+    assert!(!healthy.drafts[0].impacts_unavailable);
+    assert!(!json(&healthy).contains("impacts_unavailable"));
+    assert_eq!(read.drafts[0].body, healthy.drafts[0].body);
+    assert_eq!(read.drafts[0].standing, healthy.drafts[0].standing);
+    assert_eq!(read.official, healthy.official);
+}
+
+#[tokio::test]
+async fn invariants_and_citations_beyond_their_limits_are_exact_omissions_within_the_lineage_cap() {
+    use ideapot_application::{LineageState, OmissionKind, RecordClientOpinionRequest};
+    use ideapot_wire::ClientStatementCitationWire;
+    let f = Fixture::officialized().await;
+    for index in 0..17 {
+        f.propose_invariant(&format!("Invariant text {index}"))
+            .await;
+    }
+    // Thirty-three client statements, cited by five claims (at most eight each).
+    for index in 0..33 {
+        let ports = TopicCommandPorts {
+            commit: f.store.as_ref(),
+            reads: f.store.as_ref(),
+            ids: &f.ids,
+            clock: f.clock.as_ref(),
+        };
+        ideapot_application::record_client_opinion(
+            &ports,
+            &human(OWNER),
+            RecordClientOpinionRequest {
+                topic_id: f.topic,
+                command_id: f.command(),
+                quote: format!("Client said {index}"),
+                speaker: "Client lead".into(),
+                channel: ideapot_application::ClientChannel::Meeting,
+                source_time_micros: 1_699_833_600_000_000,
+                changes: Vec::new(),
+            },
+        )
+        .await
+        .expect("statement");
+    }
+    let cite = |from: u64, to: u64| -> Vec<ClientStatementCitationWire> {
+        (from..=to)
+            .map(|statement| ClientStatementCitationWire {
+                statement,
+                version: 1,
+            })
+            .collect()
+    };
+    for (claim, from, to, state, condition) in [
+        (f.p, 1, 8, CONDITIONAL, Some(P_CONDITION)),
+        (f.q, 9, 16, UNCERTAIN, None),
+        (f.u, 17, 24, IF_PREMISE, None),
+    ] {
+        let (version, evidence) = f.claim_facts(claim);
+        f.workbench(
+            OWNER,
+            WorkbenchActionWire::ReviewClaim {
+                claim_id: claim,
+                version,
+                condition: condition.map(Into::into),
+                state: state.into(),
+                evidence,
+                result: "Cited the client".into(),
+                interprets: Some(cite(from, to)),
+            },
+        )
+        .await
+        .expect("cite");
+    }
+    for (body, from, to) in [("Extra claim R", 25, 32), ("Extra claim S", 33, 33)] {
+        f.workbench(
+            OWNER,
+            WorkbenchActionWire::RecordClaim {
+                body: body.into(),
+                form: "Claim".into(),
+                state: "Uncertainty".into(),
+                evidence: Vec::new(),
+                condition: None,
+                scope: None,
+                review_result: None,
+                interprets: cite(from, to),
+            },
+        )
+        .await
+        .expect("claim");
+    }
+    f.generate_prd(A).await;
+    let draft = drafts_of(&f).remove(0);
+    let kept_invariants = draft
+        .lineage
+        .iter()
+        .filter(|entry| entry.source == LineageSource::Invariant)
+        .count();
+    assert_eq!(kept_invariants, 16);
+    let omitted = |wanted: OmissionKind| {
+        draft
+            .lineage
+            .iter()
+            .filter_map(|entry| match entry.state {
+                Some(LineageState::Omitted { kind, count }) if kind == wanted => Some(count),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        omitted(OmissionKind::Invariants),
+        [1],
+        "17 invariants, 16 kept"
+    );
+    let kept = draft
+        .lineage
+        .iter()
+        .filter(|entry| entry.source == LineageSource::ClientCitation)
+        .count();
+    assert_eq!(kept, 32);
+    let cut = omitted(OmissionKind::Citations);
+    assert_eq!(cut.len(), 1);
+    assert!(cut[0] >= 1, "{cut:?}");
+    assert!(draft.lineage.len() <= ideapot_application::MAX_LINEAGE_ENTRIES);
+    // The body and the wire list the same 16 invariants by number.
+    let body = f.store.content(&draft.body).unwrap();
+    assert!(body.contains("- Invariant 16 (version 1):"));
+    assert!(!body.contains("- Invariant 17 (version 1):"));
+    assert!(body.contains("Partial perspectives omitted: invariants (1 not listed)."));
+    assert!(body.contains(&format!(
+        "Partial perspectives omitted: client statement citations ({} not listed).",
+        cut[0]
+    )));
 }

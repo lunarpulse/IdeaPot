@@ -66,6 +66,8 @@ fn draft(version: u64, standing: DraftStandingWire) -> ArtifactDraftWire {
                 },
             ]
         },
+        impacts: vec![],
+        impacts_unavailable: false,
     }
 }
 
@@ -179,6 +181,7 @@ fn the_screen_has_its_own_route_and_wakes_only_on_the_kinds_that_change_it() {
             ChangeKind::Claim,
             ChangeKind::Material,
             ChangeKind::Share,
+            ChangeKind::ClientRelay,
             ChangeKind::Artifact
         ]
     );
@@ -589,4 +592,162 @@ fn a_confirmed_retry_clears_the_request_and_a_conflict_alone_starts_a_new_identi
         );
         assert_eq!(generate.retry.read().request, None);
     });
+}
+
+fn impact(
+    draft: u64,
+    part: Option<&str>,
+    cause: &str,
+    row: Option<u64>,
+    reconsideration: Option<ArtifactImpactReconsiderationWire>,
+) -> ArtifactImpactWire {
+    ArtifactImpactWire {
+        draft_version: draft,
+        official_version: 1,
+        generated_topic_version: 6,
+        current_topic_version: 9,
+        part: part.map(Into::into),
+        reconsideration,
+        cause: cause.into(),
+        change_topic_version: row,
+    }
+}
+
+#[test]
+fn recorded_impacts_show_their_part_cause_versions_and_the_row_link() {
+    let mut reached = draft(2, DraftStandingWire::ReviewNeeded);
+    reached.impacts = vec![
+        impact(
+            2,
+            Some("Premises and evidence"),
+            "Invariant 1 was revised: version 1 → 2.",
+            Some(8),
+            Some(ArtifactImpactReconsiderationWire {
+                number: 3,
+                status: ArtifactImpactReconsiderationStatusWire::Open,
+            }),
+        ),
+        impact(
+            2,
+            None,
+            "Client statement 2 was corrected: wording version 1 → 2.",
+            None,
+            None,
+        ),
+    ];
+    let html = render(artifacts(
+        Some(official()),
+        vec![reached, draft(1, DraftStandingWire::Current)],
+    ));
+    assert_in_order(
+        &html,
+        &[
+            "PRD draft v2",
+            "Artifact impact review",
+            "<ul id=\"artifact-draft-2-impacts\"",
+            "Review needed",
+            "Affected part: Premises and evidence",
+            "Cause: Invariant 1 was revised: version 1 → 2.",
+            "Reconsideration 3 (open)",
+            "Draft v2 · based on official v1 · generated at Topic v6 · current Topic v9",
+            "href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v8\"",
+            "Open recorded change (S-09)",
+            "Affected part: undetermined",
+            "Cause: Client statement 2 was corrected: wording version 1 → 2.",
+            "PRD draft v1",
+            "Artifact impact review",
+            "<p id=\"artifact-draft-1-no-impacts\">No recorded impacts for this draft.</p>",
+        ],
+    );
+    // The change without an S-09 row has no link.
+    assert_eq!(html.matches("Open recorded change (S-09)").count(), 1);
+    assert_eq!(html.matches("data-impact-part=\"undetermined\"").count(), 1);
+    assert_eq!(html.matches("data-impact-part=\"determined\"").count(), 1);
+}
+
+#[test]
+fn an_unavailable_draft_never_shows_the_impact_review() {
+    let mut blocked = draft(1, DraftStandingWire::SourceUnavailable);
+    blocked.impacts = vec![impact(1, None, "hidden", Some(2), None)];
+    let html = render(artifacts(Some(official()), vec![blocked]));
+    for absent in ["Artifact impact review", "hidden", "No recorded impacts"] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+}
+
+#[test]
+fn the_impact_labels_are_exact_and_carry_no_identifier() {
+    let reached = impact(
+        3,
+        Some("Open dissent and unresolved points"),
+        "Cause text",
+        Some(5),
+        None,
+    );
+    assert_eq!(
+        impact_part_text(&reached),
+        "Affected part: Open dissent and unresolved points"
+    );
+    assert_eq!(impact_cause_text(&reached), "Cause: Cause text");
+    assert_eq!(
+        impact_versions_text(&reached),
+        "Draft v3 · based on official v1 · generated at Topic v6 · current Topic v9"
+    );
+    assert_eq!(
+        change_href(topic(), 5),
+        "/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v5"
+    );
+    let none = impact(3, None, "Cause text", None, None);
+    assert_eq!(impact_part_text(&none), "Affected part: undetermined");
+}
+
+#[test]
+fn a_failed_assessment_is_never_shown_as_no_impacts() {
+    let mut failed = draft(1, DraftStandingWire::Current);
+    failed.impacts_unavailable = true;
+    let html = render(artifacts(Some(official()), vec![failed]));
+    assert!(
+        html.contains("<p id=\"artifact-draft-1-impacts-unavailable\" role=\"status\">Impact assessment is unavailable for this draft.</p>"),
+        "{html}"
+    );
+    assert!(!html.contains("No recorded impacts"), "{html}");
+    assert!(!html.contains("artifact-draft-1-impacts\""), "{html}");
+    let ok = render(artifacts(
+        Some(official()),
+        vec![draft(1, DraftStandingWire::Current)],
+    ));
+    assert!(!ok.contains("unavailable for this draft"), "{ok}");
+}
+
+#[test]
+fn the_status_labels_and_part_slugs_are_exact() {
+    let label = |status| {
+        render(artifacts(
+            Some(official()),
+            vec![{
+                let mut d = draft(1, DraftStandingWire::ReviewNeeded);
+                d.impacts = vec![impact(
+                    1,
+                    Some("Premises and evidence"),
+                    "Cause text",
+                    None,
+                    Some(ArtifactImpactReconsiderationWire { number: 2, status }),
+                )];
+                d
+            }],
+        ))
+    };
+    assert!(
+        label(ArtifactImpactReconsiderationStatusWire::Reofficialized)
+            .contains("Reconsideration 2 (closed: re-officialized)")
+    );
+    assert!(
+        label(ArtifactImpactReconsiderationStatusWire::NoChangeNeeded)
+            .contains("Reconsideration 2 (closed: no change needed)")
+    );
+    assert_eq!(part_slug(None), "undetermined");
+    assert_eq!(
+        part_slug(Some("Open dissent and unresolved points")),
+        "open-dissent-and-unresolved-points"
+    );
 }

@@ -213,6 +213,22 @@ impl Commands<'_> {
         }
     }
 
+    /// The S-09 read of `viewer` over the named workbench.
+    async fn review(&self, viewer: Uuid) -> Result<ideapot_wire::ImpactReviewWire, WorkbenchError> {
+        crate::ImpactReviewService::new(
+            Arc::new(self.named(None)),
+            self.p.access.clone(),
+            self.p.content.clone(),
+            self.clock.clone(),
+        )
+        .read_reflected(viewer, TOPIC)
+        .await
+        .map(|(mut read, _)| {
+            read.read_at_micros = 0;
+            read
+        })
+    }
+
     async fn snapshot(&self) -> WorkbenchSnapshot {
         self.p
             .workbench
@@ -959,4 +975,544 @@ pub(super) async fn artifact_generated(
         assert_eq!(p.reader.load_events(generated).await.unwrap().len(), 1);
         transcript.push_str(&format!("{LABEL}: fault_{stage:?} rolled_back recovered\n"));
     }
+}
+
+const INVARIANT: Uuid = Uuid::from_u128(0x7A0A0);
+const OTHER_INVARIANT: Uuid = Uuid::from_u128(0x7A0A1);
+const CLAIM_R: Uuid = Uuid::from_u128(0x7A0A2);
+const STATEMENT_ONE: Uuid = Uuid::from_u128(0x7A0A3);
+const STATEMENT_TWO: Uuid = Uuid::from_u128(0x7A0A4);
+const IMPACT_LABEL: &str = "artifact_impact";
+const PREMISES_PART: &str = "Premises and evidence";
+const DISSENT_PART: &str = "Open dissent and unresolved points";
+
+/// Entry 2 over every backend: the invariant and the client statement
+/// citation a draft recorded at generation, and what a later revision,
+/// correction, supersession and the reconsideration the revision opened do to
+/// the draft, on S-10 and S-09 alike. Reads write nothing; a draft recorded
+/// before the impact lineage and an unavailable draft are judged without
+/// inventing a link; a removed member gets the same `not found`.
+pub(super) async fn artifact_impact(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+    transcript: &mut String,
+) {
+    let official = official_stream_id(TOPIC);
+    let generated = generated_artifact_stream_id(TOPIC);
+    let relay = crate::client_relay_stream_id(TOPIC);
+    let clock = Arc::new(FakeClock::new(NOW_MILLIS));
+    let ids = FakeId::new(0x7A900, 0x7A900);
+    let p = fixture(h, owner, member).await;
+    let observed = ObservedCommit::new(p.commit.clone(), false);
+    let commands = Commands {
+        p: &p,
+        commit: &observed,
+        ids: &ids,
+        clock: &clock,
+        owner,
+        member,
+    };
+    let official_event = p.reader.load_events(official).await.unwrap()[0]
+        .header
+        .event_id;
+
+    // Topic v5: invariant I proposed; claim R (a conditional assumption)
+    // interprets client statement 1 at wording v1.
+    let mut before = batch(
+        owner,
+        0x7A900,
+        &[(TOPIC, 4, 1), (relay, 0, 1), (CLAIM_R, 0, 1)],
+    );
+    before.content_writes = vec![
+        write(40, "Keep a rollback path"),
+        write(41, "Safety review"),
+        write(42, "Every pilot run"),
+        write(43, "Roll out slowly"),
+        write(44, "Client call"),
+        write(45, "The rollout stays slow"),
+    ];
+    officialization_events(
+        &mut before,
+        vec![
+            DomainEvent::TopicInvariantProposed(crate::TopicInvariantProposed {
+                schema_version: 1,
+                topic_id: TOPIC,
+                invariant_id: INVARIANT,
+                statement: reference(40),
+                source: reference(41),
+                applicability: reference(42),
+                proposed_by: owner,
+            }),
+            DomainEvent::ClientRelay(crate::ClientRelayEvent::ClientStatementRecorded(
+                crate::ClientStatementRecorded {
+                    statement: 1,
+                    statement_id: STATEMENT_ONE,
+                    topic_id: TOPIC,
+                    topic_version: 4,
+                    kind: crate::ClientStatementKind::Opinion,
+                    quote: reference(43),
+                    speaker: reference(44),
+                    channel: crate::ClientChannel::Meeting,
+                    source_time_micros: 0,
+                    recorder: owner,
+                    changes: None,
+                    supersedes: None,
+                },
+            )),
+            DomainEvent::ClaimRecorded(crate::ClaimRecorded {
+                schema_version: 1,
+                claim_id: CLAIM_R,
+                topic_id: TOPIC,
+                body: reference(45),
+                form: crate::ContributionForm::Claim,
+                state: crate::EpistemicState::ConditionalAssumption,
+                evidence: Vec::new(),
+                condition: None,
+                scope: None,
+                review_result: None,
+                contributor: owner,
+                interprets: Some(vec![crate::ClientStatementCitation {
+                    statement_id: STATEMENT_ONE,
+                    version: 1,
+                }]),
+            }),
+        ],
+    );
+    p.commit
+        .commit(before)
+        .await
+        .expect("artifact_impact: seed");
+
+    // The member generates draft 1: it lists invariant I and the citation.
+    let read = commands.read(member, TOPIC).await.unwrap();
+    assert_eq!(read.topic_version, 5);
+    let request = commands.request(0x7A910, &read).await;
+    let receipt = commands
+        .generate(None, member, request)
+        .await
+        .expect("artifact_impact: draft 1");
+    assert_eq!(receipt.version, 1);
+    let candidate = observed.last();
+    let declared: BTreeMap<Uuid, u64> = candidate
+        .expected_versions
+        .iter()
+        .map(|expected| (expected.stream_id, expected.version))
+        .collect();
+    assert_eq!(
+        declared.get(&relay),
+        Some(&1),
+        "the cited statements' stream"
+    );
+    assert_eq!(declared.get(&TOPIC), Some(&5));
+    let draft = draft_of(&candidate.events[0]).clone();
+    // Copies of the entries' facts: nothing here borrows across an await.
+    let facts_of = |source: crate::LineageSource| -> Vec<_> {
+        draft
+            .lineage
+            .iter()
+            .filter(|entry| entry.source == source)
+            .map(|entry| {
+                (
+                    entry.source_id,
+                    entry.related_id,
+                    entry.version,
+                    entry.section,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        facts_of(crate::LineageSource::Invariant),
+        [(
+            Some(INVARIANT),
+            None,
+            Some(1),
+            crate::DraftSection::PremisesAndEvidence
+        )]
+    );
+    assert_eq!(
+        facts_of(crate::LineageSource::ClientCitation),
+        [(
+            Some(STATEMENT_ONE),
+            Some(CLAIM_R),
+            Some(1),
+            crate::DraftSection::OpenDissent
+        )]
+    );
+    assert_eq!(facts_of(crate::LineageSource::ImpactBasis).len(), 1);
+    let body = p.content.get(&draft.body).await.unwrap().expect("body");
+    assert!(body.contains("- Invariant 1 (version 1):\n  > Keep a rollback path\n"));
+    assert!(body
+        .contains("  - Cited client statement 1, wording v1 (cited by a claim; not verified)\n"));
+    assert!(
+        !body.contains("Roll out slowly"),
+        "the statement text is never copied"
+    );
+    // The draft is part of the topic's workbench snapshot.
+    assert!(commands
+        .snapshot()
+        .await
+        .events
+        .iter()
+        .any(|recorded| matches!(
+            &recorded.event,
+            DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(stored))
+                if stored.version == 1
+        )));
+    for viewer in [owner, member] {
+        let read = commands.read(viewer, TOPIC).await.unwrap();
+        assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+        assert!(read.drafts[0].impacts.is_empty());
+        assert!(commands
+            .review(viewer)
+            .await
+            .unwrap()
+            .changes
+            .iter()
+            .all(|change| change.generated_drafts.is_empty()));
+    }
+
+    // Topic v6: I revised; the same batch opens reconsideration 1 of the
+    // official record the draft used.
+    let mut revision = batch(owner, 0x7A901, &[(TOPIC, 5, 1), (official, 1, 1)]);
+    revision.content_writes = vec![
+        write(46, "Keep a tested rollback path"),
+        write(47, "Tests were added"),
+    ];
+    let revision_event = revision.events[0].header.event_id;
+    officialization_events(
+        &mut revision,
+        vec![
+            DomainEvent::TopicInvariantRevised(crate::TopicInvariantRevised {
+                schema_version: 1,
+                topic_id: TOPIC,
+                invariant_id: INVARIANT,
+                statement: reference(46),
+                source: reference(41),
+                applicability: reference(42),
+                reason: reference(47),
+                revised_by: owner,
+            }),
+            DomainEvent::Reconsideration(crate::ReconsiderationEvent::ReconsiderationOpened(
+                crate::ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: TOPIC,
+                    decision_id: decision_stream_id(TOPIC),
+                    official_version: 1,
+                    official_event_id: official_event,
+                    agreed_topic_version: 4,
+                    topic_version: 6,
+                    causes: vec![crate::ChangeCause {
+                        kind: crate::ChangeCauseKind::InvariantRevised,
+                        target: crate::ChangeTarget::Invariant { id: INVARIANT },
+                        event_id: revision_event,
+                    }],
+                },
+            )),
+        ],
+    );
+    p.commit
+        .commit(revision)
+        .await
+        .expect("artifact_impact: revision");
+
+    // The client statement is corrected (v2) and later superseded by
+    // statement 2, both without a context carrier.
+    let mut said = batch(owner, 0x7A902, &[(relay, 1, 2)]);
+    said.content_writes = vec![write(48, "Roll out slowly, in two steps"), write(49, "Why")];
+    officialization_events(
+        &mut said,
+        vec![
+            DomainEvent::ClientRelay(crate::ClientRelayEvent::ClientStatementCorrected(
+                crate::ClientStatementCorrected {
+                    statement: 1,
+                    statement_id: STATEMENT_ONE,
+                    topic_id: TOPIC,
+                    topic_version: 6,
+                    version: 2,
+                    quote: reference(48),
+                    speaker: reference(44),
+                    channel: crate::ClientChannel::Call,
+                    source_time_micros: 0,
+                    reason: reference(49),
+                    corrected_by: owner,
+                },
+            )),
+            DomainEvent::ClientRelay(crate::ClientRelayEvent::ClientStatementRecorded(
+                crate::ClientStatementRecorded {
+                    statement: 2,
+                    statement_id: STATEMENT_TWO,
+                    topic_id: TOPIC,
+                    topic_version: 6,
+                    kind: crate::ClientStatementKind::Opinion,
+                    quote: reference(48),
+                    speaker: reference(44),
+                    channel: crate::ClientChannel::Meeting,
+                    source_time_micros: 0,
+                    recorder: owner,
+                    changes: None,
+                    supersedes: Some(1),
+                },
+            )),
+        ],
+    );
+    p.commit
+        .commit(said)
+        .await
+        .expect("artifact_impact: statements");
+
+    // Topic v7 and v8: an invariant the draft never listed is proposed and
+    // revised while reconsideration 1 is open.
+    let mut later = batch(owner, 0x7A903, &[(TOPIC, 6, 2)]);
+    later.content_writes = vec![
+        write(50, "Spend at most the pilot budget"),
+        write(51, "Spend at most half"),
+        write(52, "Budget review"),
+    ];
+    officialization_events(
+        &mut later,
+        vec![
+            DomainEvent::TopicInvariantProposed(crate::TopicInvariantProposed {
+                schema_version: 1,
+                topic_id: TOPIC,
+                invariant_id: OTHER_INVARIANT,
+                statement: reference(50),
+                source: reference(41),
+                applicability: reference(42),
+                proposed_by: owner,
+            }),
+            DomainEvent::TopicInvariantRevised(crate::TopicInvariantRevised {
+                schema_version: 1,
+                topic_id: TOPIC,
+                invariant_id: OTHER_INVARIANT,
+                statement: reference(51),
+                source: reference(41),
+                applicability: reference(42),
+                reason: reference(52),
+                revised_by: owner,
+            }),
+        ],
+    );
+    p.commit
+        .commit(later)
+        .await
+        .expect("artifact_impact: later invariant");
+
+    // Both screens, both members: the same impacts in ledger order.
+    let ledger_before_reads = replay(&p, "artifact_impact: before reads").await;
+    let owner_read = commands.read(owner, TOPIC).await.unwrap();
+    let member_read = commands.read(member, TOPIC).await.unwrap();
+    assert_eq!(owner_read, member_read);
+    let shown = &owner_read.drafts[0];
+    assert_eq!(shown.standing, DraftStandingWire::ReviewNeeded);
+    let open = Some(ideapot_wire::artifact::ArtifactImpactReconsiderationWire {
+        number: 1,
+        status: ideapot_wire::artifact::ArtifactImpactReconsiderationStatusWire::Open,
+    });
+    let summary: Vec<(Option<String>, String, _, _)> = shown
+        .impacts
+        .iter()
+        .map(|impact| {
+            (
+                impact.part.clone(),
+                impact.cause.clone(),
+                impact.reconsideration,
+                impact.change_topic_version,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                Some(PREMISES_PART.to_owned()),
+                "Invariant 1 was revised: version 1 → 2.".to_owned(),
+                open,
+                Some(6)
+            ),
+            (
+                Some(DISSENT_PART.to_owned()),
+                "Client statement 1 was corrected: wording version 1 → 2.".to_owned(),
+                None,
+                None
+            ),
+            (
+                Some(DISSENT_PART.to_owned()),
+                "Client statement 1 was superseded by statement 2.".to_owned(),
+                None,
+                None
+            ),
+            (
+                None,
+                "Invariant “Spend at most half” was revised to v2".to_owned(),
+                open,
+                Some(8)
+            ),
+        ]
+    );
+    for impact in &shown.impacts {
+        assert_eq!(
+            (
+                impact.draft_version,
+                impact.official_version,
+                impact.generated_topic_version,
+                impact.current_topic_version
+            ),
+            (1, 1, 5, 8)
+        );
+    }
+    let owner_review = commands.review(owner).await.unwrap();
+    let member_review = commands.review(member).await.unwrap();
+    for change in &owner_review.changes {
+        let expected: Vec<_> = shown
+            .impacts
+            .iter()
+            .filter(|impact| impact.change_topic_version == Some(change.topic_version))
+            .cloned()
+            .collect();
+        assert_eq!(
+            change.generated_drafts, expected,
+            "S-09 row v{}",
+            change.topic_version
+        );
+    }
+    assert_eq!(
+        owner_review
+            .changes
+            .iter()
+            .map(|change| change.generated_drafts.len())
+            .sum::<usize>(),
+        2,
+        "only the changes with a recorded S-09 row appear there"
+    );
+    assert_eq!(
+        owner_review
+            .changes
+            .iter()
+            .map(|change| &change.generated_drafts)
+            .collect::<Vec<_>>(),
+        member_review
+            .changes
+            .iter()
+            .map(|change| &change.generated_drafts)
+            .collect::<Vec<_>>()
+    );
+    assert!(owner_review
+        .changes
+        .iter()
+        .all(|change| change.artifacts.is_empty()));
+    assert!(!contains_uuid(&serde_json::to_string(&owner_read).unwrap()));
+    let ledger_after_reads = replay(&p, "artifact_impact: after reads").await;
+    assert_eq!(
+        ledger_after_reads.events, ledger_before_reads.events,
+        "reads write nothing"
+    );
+    transcript.push_str(&format!(
+        "{IMPACT_LABEL}: impacts {}\n",
+        serde_json::to_string(&shown.impacts).unwrap()
+    ));
+
+    // A draft recorded before the impact lineage keeps its bytes and is
+    // judged without the entries it never had: current, no impact.
+    let mut old = batch(owner, 0x7A904, &[(generated, 1, 1)]);
+    old.content_writes = vec![write(53, "Earlier-format draft")];
+    let mut earlier = draft.clone();
+    earlier.version = 2;
+    earlier.generated_topic_version = 8;
+    earlier.body = reference(53);
+    earlier.lineage.retain(|entry| {
+        !matches!(
+            entry.source,
+            crate::LineageSource::ImpactBasis
+                | crate::LineageSource::Invariant
+                | crate::LineageSource::ClientCitation
+        )
+    });
+    officialization_events(
+        &mut old,
+        vec![DomainEvent::GeneratedArtifact(
+            GeneratedArtifactEvent::DraftGenerated(earlier),
+        )],
+    );
+    p.commit
+        .commit(old)
+        .await
+        .expect("artifact_impact: earlier draft");
+    let read = commands.read(member, TOPIC).await.unwrap();
+    assert_eq!(
+        read.drafts
+            .iter()
+            .map(|draft| (draft.version, draft.standing, draft.impacts.len()))
+            .collect::<Vec<_>>(),
+        [
+            (2, DraftStandingWire::Current, 0),
+            (1, DraftStandingWire::ReviewNeeded, 4)
+        ]
+    );
+    assert!(commands
+        .review(member)
+        .await
+        .unwrap()
+        .changes
+        .iter()
+        .flat_map(|change| &change.generated_drafts)
+        .all(|impact| impact.draft_version == 1));
+
+    // The evidence both drafts use is withdrawn: nothing of either draft or
+    // its impacts is shown; another topic stays unaffected.
+    let mut withdraw = batch(owner, 0x7A905, &[(MATERIAL, 1, 1)]);
+    withdraw.content_writes = vec![write(54, "Wrong file")];
+    officialization_events(
+        &mut withdraw,
+        vec![DomainEvent::MaterialWithdrawn(crate::MaterialWithdrawn {
+            schema_version: 1,
+            material_id: MATERIAL,
+            topic_id: TOPIC,
+            withdrawn_by: owner,
+            reason: reference(54),
+        })],
+    );
+    p.commit
+        .commit(withdraw)
+        .await
+        .expect("artifact_impact: withdraw");
+    for viewer in [owner, member] {
+        let read = commands.read(viewer, TOPIC).await.unwrap();
+        for draft in &read.drafts {
+            assert_eq!(draft.standing, DraftStandingWire::SourceUnavailable);
+            assert!(draft.impacts.is_empty() && draft.sections.is_empty() && draft.body.is_none());
+        }
+        assert!(commands
+            .review(viewer)
+            .await
+            .unwrap()
+            .changes
+            .iter()
+            .all(|change| change.generated_drafts.is_empty()));
+    }
+
+    // A removed member gets the same `not found` as a stranger on both.
+    let mut removal = batch(owner, 0x7A906, &[(TOPIC, 8, 1)]);
+    officialization_events(
+        &mut removal,
+        vec![DomainEvent::TopicMemberRemoved(crate::TopicMemberRemoved {
+            schema_version: 1,
+            topic_id: TOPIC,
+            member_id: member,
+        })],
+    );
+    p.commit
+        .commit(removal)
+        .await
+        .expect("artifact_impact: removal");
+    let stranger = Uuid::from_u128(0x7A0FF);
+    for viewer in [member, stranger] {
+        assert_eq!(
+            commands.read(viewer, TOPIC).await,
+            Err(WorkbenchError::NotFound)
+        );
+        assert_eq!(commands.review(viewer).await, Err(WorkbenchError::NotFound));
+    }
+    transcript.push_str(&format!("{IMPACT_LABEL}: unavailable and removed ok\n"));
 }

@@ -2397,6 +2397,101 @@ fn client_opinion_and_claim_interpretations_roundtrip_with_canonical_payload_key
 }
 
 #[test]
+fn generated_artifact_impact_lineage_roundtrips_through_the_wire_and_the_payload() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        generated_artifact_stream_id, ContentRef, DraftGenerated, DraftSection,
+        GeneratedArtifactEvent, GeneratedArtifactKind, LineageEntry, LineageSource, LineageState,
+        OmissionKind,
+    };
+    let id = Uuid::from_u128;
+    let entry = |source| LineageEntry {
+        section: DraftSection::PremisesAndEvidence,
+        source,
+        event_id: id(100),
+        content: None,
+        source_id: None,
+        related_id: None,
+        version: None,
+        state: None,
+        member: None,
+        statement: None,
+    };
+    let draft = DraftGenerated {
+        topic_id: id(1),
+        version: 2,
+        kind: GeneratedArtifactKind::Prd,
+        generated_by: id(11),
+        generated_topic_version: 9,
+        official_event_id: id(100),
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 7,
+        body: ContentRef {
+            content_id: id(20),
+            version: 1,
+        },
+        lineage: vec![
+            LineageEntry {
+                version: Some(1),
+                ..entry(LineageSource::ImpactBasis)
+            },
+            LineageEntry {
+                content: Some(ContentRef {
+                    content_id: id(61),
+                    version: 3,
+                }),
+                source_id: Some(id(62)),
+                version: Some(3),
+                ..entry(LineageSource::Invariant)
+            },
+            LineageEntry {
+                state: Some(LineageState::Omitted {
+                    kind: OmissionKind::Invariants,
+                    count: 2,
+                }),
+                ..entry(LineageSource::Omission)
+            },
+            LineageEntry {
+                source_id: Some(id(60)),
+                related_id: Some(id(30)),
+                version: Some(2),
+                ..entry(LineageSource::ClientCitation)
+            },
+            LineageEntry {
+                state: Some(LineageState::Omitted {
+                    kind: OmissionKind::Citations,
+                    count: 4,
+                }),
+                ..entry(LineageSource::Omission)
+            },
+        ],
+    };
+    let domain = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft));
+    let recorded = record_of(&domain, generated_artifact_stream_id(id(1)));
+    let wire = recorded_event_to_wire(&recorded).expect("generated artifact wire");
+    let fields = wire.payload["DraftGenerated"]["lineage"]
+        .as_array()
+        .expect("lineage");
+    assert_eq!(fields[0]["source"], "ImpactBasis");
+    assert_eq!(fields[1]["source"], "Invariant");
+    assert_eq!(fields[3]["source"], "ClientCitation");
+    assert_eq!(
+        fields[2]["state"],
+        serde_json::json!({ "Omitted": { "kind": "Invariants", "count": 2 } })
+    );
+    assert_eq!(
+        fields[4]["state"],
+        serde_json::json!({ "Omitted": { "kind": "Citations", "count": 4 } })
+    );
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+        .expect("canonical payload preserved");
+}
+
+#[test]
 fn generated_artifact_draft_roundtrips_with_exact_payload_keys_and_golden_bytes() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{

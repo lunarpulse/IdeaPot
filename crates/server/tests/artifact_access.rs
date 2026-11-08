@@ -510,6 +510,76 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
     let elsewhere = read(Some(owner), other.to_string()).await.unwrap();
     assert!(elsewhere.drafts.is_empty() && elsewhere.official.is_none());
 
+    // A draft lists the topic's invariant; revising it afterwards reaches that
+    // draft's part. Every member reads the same identifier-free impact and the
+    // impact never appears on a stranger's read.
+    let invariant = workbench(
+        owner,
+        topic,
+        WorkbenchActionWire::ProposeInvariant {
+            statement: "Keep a rollback path".into(),
+            source: "Safety review".into(),
+            applicability: "Every pilot run".into(),
+        },
+    )
+    .await;
+    let listing = read(Some(related), topic.to_string()).await.unwrap();
+    let second = generate(Some(related), request(topic, "prd", &listing))
+        .await
+        .expect("a second draft lists the invariant");
+    assert_eq!(second.version, 2);
+    assert!(read(Some(owner), topic.to_string())
+        .await
+        .unwrap()
+        .drafts
+        .iter()
+        .all(|draft| draft.impacts.is_empty()));
+    workbench(
+        owner,
+        topic,
+        WorkbenchActionWire::ReviseInvariant {
+            invariant_id: invariant,
+            version: 1,
+            statement: "Keep a tested rollback path".into(),
+            source: "Safety review".into(),
+            applicability: "Every pilot run".into(),
+            reason: "Tests were added".into(),
+        },
+    )
+    .await;
+    let reached = read(Some(owner), topic.to_string()).await.unwrap();
+    let impacts = &reached.drafts[0].impacts;
+    assert_eq!(reached.drafts[0].version, 2);
+    assert_eq!(impacts.len(), 1);
+    assert_eq!(
+        impacts[0].part.as_deref(),
+        Some("Premises and evidence"),
+        "{impacts:?}"
+    );
+    assert_eq!(impacts[0].cause, "Invariant 1 was revised: version 1 → 2.");
+    assert_eq!(
+        keys_of(&impacts[0]),
+        [
+            "cause",
+            "change_topic_version",
+            "current_topic_version",
+            "draft_version",
+            "generated_topic_version",
+            "official_version",
+            "part",
+            "reconsideration"
+        ]
+    );
+    for who in [owner, related, observer] {
+        let value = read(Some(who), topic.to_string()).await.unwrap();
+        assert_eq!(shared(value.clone()), shared(reached.clone()));
+        assert!(!contains_uuid(&serde_json::to_string(&value).unwrap()));
+    }
+    assert_eq!(
+        read(Some(outsider), topic.to_string()).await,
+        Err(not_found.clone())
+    );
+
     // A removed member is refused like a stranger, replay included.
     membership
         .apply(topic, observer, MembershipAction::Remove)

@@ -3,10 +3,10 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   agreeOnWording, artifactDraft, artifactForm, artifactPanel, artifactsRead, ask, commandId, containsJsonString, decisionPanel, disclosure, events, form, freshCommand, kinds, live,
-  loseNextResponse, noLeaks, notificationKeys, officializeFrom, openArtifacts, openOfficialView, openSession, probe, ready, reloadArtifacts, replay, seedPremiseClaims,
+  generatePrd, loseNextResponse, noLeaks, notificationKeys, officializeFrom, openArtifacts, openOfficialView, openSession, probe, ready, reloadArtifacts, replay, seedPremiseClaims,
   onlyIds, seedTopic, setupDecisionTopic, topicLine, workbench,
 } from "./support";
-import type { DecisionFixture, PremiseClaims } from "./support";
+import type { DecisionFixture, GenerateRequest, PremiseClaims } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -21,7 +21,6 @@ type Official = { official_version: number; wording_version: number; topic_versi
 type ArtifactsRead = {
   schema_version: number; topic_version: number; read_at_micros: number; official_stream_version: number; generated_version: number; official: Official | null; drafts: Draft[];
 };
-type GenerateRequest = { command_id: string; topic_id: string; kind: string; topic_version: number; official_version: number; generated_version: number };
 type OfficialContentRead = { current: unknown };
 
 // Exact S-10 strings (crates/web/src/artifacts.rs) and the template headings and lineage labels the application renders.
@@ -92,17 +91,6 @@ async function openFromTopic(page: Page, topic: string): Promise<{ value: Artifa
   return read;
 }
 
-/** Chooses PRD in the closed form and presses Generate; returns the browser's request body and the server response. */
-async function generate(page: Page) {
-  const generating = await form(artifactPanel(page), artifactForm);
-  await generating.getByRole("combobox", { name: "Draft kind", exact: true }).selectOption("prd");
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("generate_artifact")),
-    generating.getByRole("button", { name: "Generate PRD draft", exact: true }).click(),
-  ]);
-  return { response, request: response.request(), payload: response.request().postDataJSON() as { request: GenerateRequest } };
-}
-
 test("two current members read the same PRD draft and lineage of the official content, and the S-08 panel and S-02 stay unchanged", async ({ browser }) => {
   test.setTimeout(300_000);
   const { fixture, seeded, wording, conditions, uncertainty } = await officialized(browser, "artifact-prd");
@@ -146,7 +134,7 @@ test("two current members read the same PRD draft and lineage of the official co
     // The owner generates a PRD with the versions the read declared.
     const ownerSees = artifactsRead<ArtifactsRead>(owner, value => value.drafts.length === 1);
     const consultantSees = artifactsRead<ArtifactsRead>(consultant, value => value.drafts.length === 1);
-    const first = await generate(owner);
+    const first = await generatePrd(owner);
     expect(first.response.ok(), await first.response.text()).toBe(true);
     expect(first.payload.request).toEqual({
       command_id: commandId, topic_id: topic, kind: "prd", topic_version: ownerRead.value.topic_version, official_version: ownerRead.value.official_stream_version, generated_version: 0,
@@ -254,7 +242,7 @@ test("generation is refused without official content, for unsupported and contro
 
     // The owner generates the topic's first draft; its request is the template for the direct requests below.
     await openArtifacts<ArtifactsRead>(owner, topic);
-    const template = await generate(owner);
+    const template = await generatePrd(owner);
     expect(template.response.ok(), await template.response.text()).toBe(true);
     const sent = template.payload;
     await expect(artifactPanel(owner).locator("#artifact-generate-result")).toHaveText(generated(1));

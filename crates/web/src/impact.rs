@@ -13,6 +13,8 @@ use ideapot_wire::impact::*;
 use ideapot_wire::{ChangeKind, JudgmentRequestEffectWire, RoundStatusWire};
 
 /// Only these change a cause, an affected record or the viewer's own check.
+/// `ClientRelay` carries the statement corrections and supersessions and
+/// `Artifact` the generated drafts a row's generated-draft parts derive from.
 const IMPACT_KINDS: &[ChangeKind] = &[
     ChangeKind::Topic,
     ChangeKind::Claim,
@@ -20,6 +22,8 @@ const IMPACT_KINDS: &[ChangeKind] = &[
     ChangeKind::Understanding,
     ChangeKind::Execution,
     ChangeKind::ParticipationScope,
+    ChangeKind::ClientRelay,
+    ChangeKind::Artifact,
 ];
 
 /// The minimum of the next read and whether it came from a live change: a
@@ -40,6 +44,12 @@ pub(crate) fn read_minimum(
 
 /// The label of every S-09 link on other screens and in attention items.
 pub(crate) const REVIEW_IMPACT: &str = "Review the impact (S-09)";
+const RECORDED_ARTIFACT_IMPACT: &str = "Recorded artifact impact";
+const IMPORT_PART_UNDETERMINED: &str = "Affected part: undetermined";
+const GENERATED_DRAFTS: &str = "Generated artifact drafts";
+const GENERATED_DRAFTS_UNAVAILABLE: &str =
+    "Impact assessment is unavailable for generated artifact drafts.";
+const OPEN_DRAFT: &str = "Open artifact draft (S-10)";
 
 /// The S-09 screen head of a topic; other screens link here.
 pub(crate) fn impact_href(topic_id: impl std::fmt::Display) -> String {
@@ -521,6 +531,9 @@ fn ImpactRecords(
     rsx! {
         p { "Topic v{data.topic_version} · Read at {utc(data.read_at_micros)}" }
         p { id: "impact-review-uncaused", "{UNCAUSED}" }
+        if data.generated_drafts_unavailable {
+            p { id: "impact-generated-drafts-unavailable", role: "status", "{GENERATED_DRAFTS_UNAVAILABLE}" }
+        }
         if let Some(current) = &data.current {
             section { id: "impact-current", "aria-labelledby": "impact-current-heading", class: "mt-5 rounded border border-rule p-5",
                 h2 { id: "impact-current-heading", class: "text-doc-h3", "Current decision state" }
@@ -697,7 +710,26 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                 h3 { class: "mt-3 font-semibold", "Linked artifacts" }
                 ul { id: "{id}-artifacts",
                     for artifact in change.artifacts.iter() {
-                        li { key: "{artifact.number}", "Linked artifact {artifact.number}, version {artifact.artifact_version}: marked affected by this change. The artifact itself is unchanged." }
+                        li { key: "{artifact.number}",
+                            span { "{RECORDED_ARTIFACT_IMPACT}" }
+                            " "
+                            span { "Linked artifact {artifact.number}, version {artifact.artifact_version}: marked affected by this change. The artifact itself is unchanged." }
+                            " "
+                            span { "{IMPORT_PART_UNDETERMINED}" }
+                        }
+                    }
+                }
+            }
+            if !change.generated_drafts.is_empty() {
+                h3 { class: "mt-3 font-semibold", "{GENERATED_DRAFTS}" }
+                ul { id: "{id}-generated-drafts",
+                    for (index, draft) in change.generated_drafts.iter().enumerate() {
+                        li { key: "{index}", id: "{id}-generated-draft-{draft.draft_version}-{crate::artifacts::part_slug(draft.part.as_deref())}", "data-impact-part": if draft.part.is_some() { "determined" } else { "undetermined" },
+                            p { "PRD draft v{draft.draft_version}" }
+                            p { "{crate::artifacts::impact_part_text(draft)}" }
+                            p { "{crate::artifacts::impact_cause_text(draft)}" }
+                            a { class: "underline", href: "/topics/{topic_id}/artifacts#artifact-draft-{draft.draft_version}", "{OPEN_DRAFT}" }
+                        }
                     }
                 }
             }
@@ -758,6 +790,7 @@ mod tests {
             official: None,
             executions: vec![],
             artifacts: vec![],
+            generated_drafts: vec![],
             people: vec![],
             scope_objection: None,
             client_statement: None,
@@ -968,6 +1001,7 @@ mod tests {
             changes,
             reconsiderations: vec![],
             scope: empty_scope(),
+            generated_drafts_unavailable: false,
         }
     }
 
@@ -1175,7 +1209,7 @@ mod tests {
                 "<p>Unclassified — treated as irreversible</p>",
                 "<p>Judgment pending.</p>",
                 "Linked artifacts",
-                &format!("<ul id=\"{row}-artifacts\"><li>Linked artifact 1, version 1: marked affected by this change. The artifact itself is unchanged.</li></ul>"),
+                &format!("<ul id=\"{row}-artifacts\"><li><span>Recorded artifact impact</span> <span>Linked artifact 1, version 1: marked affected by this change. The artifact itself is unchanged.</span> <span>Affected part: undetermined</span></li></ul>"),
                 "Affected people",
                 &format!("<ul id=\"{row}-people\">"),
                 "<li>observer — related member: statements and understanding checks before Topic v5 do not count; assignee of Executions 1, 3</li>",
@@ -1246,6 +1280,110 @@ mod tests {
         let html = render(review(Some(current(true)), vec![full(5)]));
         assert!(!html.contains("-request\""), "{html}");
         assert!(!html.contains("Halted pending"), "{html}");
+    }
+
+    #[test]
+    fn a_row_lists_the_generated_draft_parts_it_reaches_apart_from_imports() {
+        let mut row = bare(
+            4,
+            ImpactCauseKindWire::InvariantRevised,
+            "Invariant “Budget cap” was revised to v2",
+        );
+        row.artifacts = vec![ImpactArtifactWire {
+            number: 1,
+            artifact_version: 1,
+        }];
+        let reached = |part: Option<&str>| ideapot_wire::artifact::ArtifactImpactWire {
+            draft_version: 2,
+            official_version: 1,
+            generated_topic_version: 3,
+            current_topic_version: 4,
+            part: part.map(Into::into),
+            reconsideration: None,
+            cause: "Invariant 1 was revised: version 1 → 2.".into(),
+            change_topic_version: Some(4),
+        };
+        row.generated_drafts = vec![reached(Some("Premises and evidence")), reached(None)];
+        let html = render(review(Some(current(false)), vec![row]));
+        assert_in_order(
+            &html,
+            &[
+                "Linked artifacts",
+                "Recorded artifact impact",
+                "Linked artifact 1, version 1: marked affected by this change. The artifact itself is unchanged.",
+                "Affected part: undetermined",
+                "Generated artifact drafts",
+                "<ul id=\"impact-change-v4-generated-drafts\">",
+                "PRD draft v2",
+                "Affected part: Premises and evidence",
+                "Cause: Invariant 1 was revised: version 1 → 2.",
+                "href=\"/topics/00000000-0000-0000-0000-000000000007/artifacts#artifact-draft-2\"",
+                "Open artifact draft (S-10)",
+                "PRD draft v2",
+                "Affected part: undetermined",
+            ],
+        );
+        // Without any generated draft the row has no such section.
+        let plain = render(review(
+            Some(current(false)),
+            vec![bare(3, ImpactCauseKindWire::Unverified, "Changed.")],
+        ));
+        assert!(!plain.contains("Generated artifact drafts"), "{plain}");
+        assert!(!plain.contains("Recorded artifact impact"), "{plain}");
+    }
+
+    #[test]
+    fn one_change_reaching_two_parts_has_unique_ids_and_a_failed_assessment_says_so() {
+        let mut row = bare(
+            4,
+            ImpactCauseKindWire::InvariantRevised,
+            "Invariant revised",
+        );
+        let reached = |part: Option<&str>| ideapot_wire::artifact::ArtifactImpactWire {
+            draft_version: 2,
+            official_version: 1,
+            generated_topic_version: 3,
+            current_topic_version: 4,
+            part: part.map(Into::into),
+            reconsideration: None,
+            cause: "Cause".into(),
+            change_topic_version: Some(4),
+        };
+        row.generated_drafts = vec![
+            reached(Some("Premises and evidence")),
+            reached(Some("Open dissent and unresolved points")),
+            reached(None),
+        ];
+        let html = render(review(Some(current(false)), vec![row]));
+        let ids: Vec<&str> = html
+            .match_indices("id=\"impact-change-v4-generated-draft-")
+            .map(|(at, _)| {
+                let rest = &html[at + 4..];
+                &rest[..rest.find('"').unwrap()]
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "impact-change-v4-generated-draft-2-premises-and-evidence",
+                "impact-change-v4-generated-draft-2-open-dissent-and-unresolved-points",
+                "impact-change-v4-generated-draft-2-undetermined",
+            ]
+        );
+        assert!(!html.contains("impact-generated-drafts-unavailable"));
+        let mut failed = review(Some(current(false)), vec![]);
+        failed.generated_drafts_unavailable = true;
+        let html = render(failed);
+        assert!(
+            html.contains("Impact assessment is unavailable for generated artifact drafts."),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_review_wakes_on_relay_and_artifact_changes() {
+        assert!(IMPACT_KINDS.contains(&ChangeKind::ClientRelay));
+        assert!(IMPACT_KINDS.contains(&ChangeKind::Artifact));
     }
 
     #[test]

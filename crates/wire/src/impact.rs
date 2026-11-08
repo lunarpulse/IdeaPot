@@ -14,6 +14,7 @@
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
+use crate::artifact::ArtifactImpactWire;
 use crate::{
     ClientChannelWire, ClientContextTargetWire, ClientReviewOutcomeWire, ClientStatementKindWire,
     ClientWordingWire, ExecutionJudgmentRequestWire, ExecutionJudgmentWire, ExecutionStateWire,
@@ -34,6 +35,11 @@ pub struct ImpactReviewWire {
     pub reconsiderations: Vec<ReconsiderationWire>,
     /// The participation scope and its objections; always present.
     pub scope: ParticipationScopeWire,
+    /// Set when the generated PRD drafts' impacts could not be assessed for
+    /// this read: S-09 then says so instead of listing none. Omitted when
+    /// false, so a read without it keeps its earlier bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_drafts_unavailable: bool,
 }
 
 /// The decision state now: the new agreement and the current official version.
@@ -105,6 +111,10 @@ pub struct ImpactChangeWire {
     /// otherwise so other rows keep their earlier bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_review: Option<ImpactClientReviewWire>,
+    /// The generated PRD drafts parts this change reaches (S-10), derived on
+    /// read; omitted when none so other rows keep their earlier bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated_drafts: Vec<ArtifactImpactWire>,
 }
 
 /// The client review response that is a row's cause: what the client said

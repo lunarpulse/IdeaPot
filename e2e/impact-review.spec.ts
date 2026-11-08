@@ -8,6 +8,7 @@ import {
   agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersionOf, form, impactChange, impactRead, impactReview, importArtifact,
   linkArtifact, live, noLeaks, officialize, officialTopic, openImpactReview, openPreview, ready, readyUnderstanding, registerExecution, replay, seedPremiseClaims,
   seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench,
+  importedImpactText,
 } from "./support";
 import type { DecisionFixture, PremiseClaims } from "./support";
 
@@ -470,7 +471,7 @@ test("an accepted objection's correction and an invariant revision show correcte
     await expect(row2.locator(`#impact-change-v${t2}-causes > li`)).toHaveText([`Invariant “${text.invariant}” was revised to v2.`]);
     await expect(row2.locator(`#impact-change-v${t2}-reason`)).toHaveText(`Reason: ${text.invariantReason}`);
     await expect(row2.locator(`#impact-change-v${t2}-by`)).toHaveText(changedBy);
-    await expect(row2.locator(`#impact-change-v${t2}-artifacts > li`)).toHaveText(["Linked artifact 1, version 1: marked affected by this change. The artifact itself is unchanged."]);
+    await expect(row2.locator(`#impact-change-v${t2}-artifacts > li`)).toHaveText([importedImpactText(1, 1)]);
     const current = row2.locator(`#impact-change-v${t2}-official-2`);
     await expect(current).toHaveAttribute("data-official-state", "current");
     for (const line of [officialWhen(2, 1, t1), stillCurrent, officialUndetermined]) await expect(current).toContainText(line);

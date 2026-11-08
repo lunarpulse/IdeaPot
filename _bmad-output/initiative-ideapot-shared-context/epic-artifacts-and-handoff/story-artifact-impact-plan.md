@@ -3,13 +3,13 @@ title: '불변 조건·재논의 영향에서 산출물 부분 재검토'
 type: 'feature'
 ticket: '2'
 created: '2026-11-07'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '2c05d2f69f776169403ccb2a2a3a2c99fd921789'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -93,9 +93,36 @@ deferred: []
 
 ## Implementation Notes
 
+- 계획 전용 선행 이름은 7.1의 실제 이름과 일치함을 확인했다(`artifact/generated/`, `services/artifact_generated/{commands,context,read,render,digest}`, `crates/wire/src/artifact.rs`, `crates/web/src/artifacts.rs`, `Route::Artifacts`, `ChangeKind::Artifact`, `DomainEvent::GeneratedArtifact(DraftGenerated)`, `LineageState::Premise{state,depth}`, `OmissionKind::Evidence`, `official_content_of`). 새 영속 이벤트·명령·상태·projection·migration은 만들지 않았다(기존 golden `.hex` 불변, 신규 golden 1개).
+- 도메인(`artifact/generated/events.rs`): 별도 선택 필드 대신 7.1의 `LineageEntry` 계보를 재사용해 enum 값만 추가했다: `LineageSource::{Invariant, ClientCitation, ImpactBasis}`, `OmissionKind::{Invariants, Citations}`. 기존 인코딩에는 영향이 없고 이전 바이트는 그대로 decode된다. 신규 golden `artifact_draft_generated_impact_lineage.canonical.hex`(populated 사례: 마커·불변 조건·인용·두 누락)와 이전 golden 불변·serde round-trip·fold 수용 테스트, adapters `event_wire` round-trip(payload/canonical 재구성)을 추가했다.
+- 생성 시 계보(`context.rs`, `render.rs`): `Premises and evidence` 맨 앞에 `ImpactBasis` 마커(이 계보 기록 여부; 불변 조건·인용이 0개여도 항상 기록) → 현재 사안 불변 조건 최대 16개(제안/개정 순서, 항목마다 invariant id·당시 버전·진술 ref·마지막 제안/개정 event id) → 기존 전제·근거. 포함된 각 claim(전제 사슬·조건 섹션·공개 이견의 claim과 dispute 상대 claim)의 생성 당시 `interprets`를 부분별 `ClientCitation`(진술 id, 인용 wording 버전, claim id, claim의 인용 설정 event id)으로 남긴다. 본문에는 불변 조건 진술과 `Cited client statement n, wording vk (cited by a claim; not verified)`만 쓰고 진술 원문은 넣지 않는다. 인용이 있으면 relay stream expected를 선언해 인용 판단 뒤 정정/대체 커밋이 충돌한다. 인용 목록은 최대 32개(초과분 `Citations` 누락 표시와 정확한 개수), 계보 256 상한은 인용 뒤 근거가 양보한다.
+- 호환: `read.rs::lineage_matches`는 `ImpactBasis`가 없는 이전 초안을 새 항목(불변 조건·인용·마커·해당 누락)을 뺀 계보와 비교하므로 이전 초안은 새 항목 때문에 `ReviewNeeded`가 되지 않고, 새 항목이 없다고 부분 영향을 만들지도 않는다. 마커가 있는 초안은 전체 비교(불변 조건을 나중에 추가해도 일반 stale)한다. 마커는 `sections` wire에서 숨긴다.
+- 공유 판정(`artifact_generated/impact.rs::derive`): 스냅샷 하나에서 사안 stream 위치/버전, 불변 조건 개정, relay 정정·대체를 한 번 훑고 `(초안, 부분, 원인 event)`당 한 줄로 dedupe한다. (1) 초안이 나열한 불변 조건의 생성 이후 개정 → `Premises and evidence`와 이전/현재 버전; (2) 초안이 부분별로 저장한 인용의 진술이 생성 이후 정정(wording 버전 증가) 또는 대체(번호 기반 해석, 대체 사슬을 따라가며 단계마다 별도 원인); (3) 초안의 공식 event id가 `ReconsiderationOpened.official_event_id`와 같은 재논의의 기간(`max(agreed_topic_version, 생성 topic 버전)` 초과, 닫힘은 닫힌 topic 버전까지)에 있는 유효한 `context_reason::causes_since` 원인 — 위 (1)(2)와 같은 원인이면 재논의 번호/상태만 덧붙이고, 원인 대상이 claim/material이면 계보의 `PremiseClaim·ClaimCondition·ConditionalClaim·Dispute·Objection·Evidence` 항목의 id와 일치하는 부분만, 그 외는 `Affected part: undetermined`. 순서는 원인 ledger 위치, 초안 버전, 부분(미확정 마지막). 생성 이전 변경은 `ledger 위치`와 topic 버전 둘 다로 제외한다.
+- 표면: S-10은 `ArtifactDraftWire.impacts`(비면 생략, `source_unavailable`이면 항상 빈 값), S-09는 `ImpactChangeWire.generated_drafts`(비면 생략)에 같은 `ArtifactImpactWire`를 싣는다(키: draft/official/generated/current 버전, 부분 제목 또는 null, 재논의 번호·상태, 안전한 문장, S-09 행 anchor 버전 또는 null). 직접 변경(불변·인용)의 문장은 숫자만으로 만든 고정 문장이고 재논의 연결 원인은 기존 S-09 문장(`context_reason::reasons_of`)이다. S-09는 `for_review`가 같은 스냅샷에서 원인·재논의를 재사용하고 읽을 수 없는 초안(근거 비가시/본문 없음)은 제외하며 판단 실패 시 초안 영향만 숨기고 S-09 자체는 영향을 받지 않는다. 기존 import `artifacts` 행은 `Recorded artifact impact`·`Affected part: undetermined` 표시만 더하고 `Linked artifact n, version v: …` 문장은 그대로다. S-10/S-09 구독은 각각 `ClientRelay`(+S-09는 `Artifact`)를 추가했고 새 SSE·attention은 없다.
+- 읽기는 기존과 같이 full snapshot 1개 + light access 재확인 1회다(S-09는 이미 있던 스냅샷을 재사용). 초안이 하나도 없는 사안의 S-09 비용은 `fold_generated` 한 번뿐이다.
+- 테스트: domain `generated_artifact` +2(새 golden·이전 golden 불변/round-trip, 태그 단정 확장), adapters `event_wire` +1, wire `envelope_round_trip` +1(생략/키 집합), application 단위 `artifact_generated::impact` 7(정정·대체 사슬·부분별, 생성 이전, 이전 초안, S-09 carrier 유무, 개정 이후만, 재논의 기간/닫힘/다른 공식, 미확정 한 줄)·`read` 2(`lineage_matches`)·`render` +1, 통합 `artifact_generated` +3(불변 개정 양 화면·무관/생성 이전 불변·불가 초안과 비구성원), 공용 conformance `artifact_impact` 시나리오 1개(memory·PG·Turso 통과; 이전 인코딩 초안, 읽기 무쓰기, 철회, 구성원 제거 포함), web `artifacts` +3·`impact` +2(+기존 문자열 갱신), server `artifact_access` 기존 테스트 확장(JSON 동일·키 집합), e2e `artifact-impact.spec.ts` 3 tests(README 51 spec / existing 50 / 133 tests; `support.ts`에 `generatePrd`·`officializedWithPremise`·영향 helper 추가, `artifact-prd.spec.ts`는 `generatePrd`를 공유하도록 정리).
+- 보수적 선택: 불변 조건에는 상태 필드가 없어 `Premises and evidence`에 진술·버전만 나열(상태 표시 없음), 불변 조건 번호는 사안 내 제안 순서 번호(`Invariant n`), 불변 조건 16개·인용 32개 상한과 누락 표시, relay 이벤트의 "생성 이후"는 ledger 위치로 판단, 인용 판단은 claim별 마지막 `interprets` 설정만 사용. 브라우저 spec은 "이전 인코딩 초안"을 만들 수 없으므로 결손 lineage는 "불변 조건이 생기기 전에 생성된 초안(마커만 있고 불변 항목 없음)"으로 검증하고, 실제 이전 인코딩과 carrier 없는 직접 변경은 단위 테스트와 공용 conformance로 고정했다. 정정/대체가 인용 claim을 거치면 기존 6.5 동작대로 사안 carrier(와 첫 원인이면 재논의 개시)가 생기므로 browser에서는 모든 인용 변경이 S-09 행을 가진다.
+- 검증: `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso`, workspace clippy `-D warnings`(pg,turso), wasm clippy, `cargo fmt --check`, application/web/server/domain/wire/adapters 집중 테스트, memory·PG·Turso 공용 conformance 통과; PG compose e2e는 신규 spec 3건과 `artifact-prd`·`invariant-impact`·`impact-review`·`reconsideration`·`client-relay-correction`·`client-relay-context`·`ai-stale`·`private-revision`·`topic-workbench`·`consensus`를 실행했다.
+- 리뷰 후속(7.2): (1) 불변 조건 17개·인용 33개 통합 테스트(유지 16/32, `Invariants` 1·`Citations` 정확한 개수, 계보 ≤256). (2) 본문 `Invariant {n} (version v)`로 제안 순서 번호를 표시해 원인 문장 `Invariant {n} was revised…`와 식별 가능(본문 텍스트만 변경, `InvariantItem.number`, 계보 인코딩·.hex 불변). (3) S-10 첫 렌더에서 `artifact-draft-` fragment를 `scroll_into_view`하고 e2e가 `toBeInViewport`를 확인. (4) `read.rs::impacts()` 실패 시 빈 영향으로 저하(목록·생성 폼은 유지), 테스트 추가. (5) 마커 없는 이전 초안은 저장된 `Evidence` 누락이 있으면 근거 항목을 접두사 비교하고 누락 항목 자체는 무시해 새 예산 때문에 `Review needed`로 뒤집히지 않으며 테스트 추가. (6) 수용: 일반 stale 표지(`Current`가 아닐 때의 `Review needed — sources changed…`)와 부분 영향의 `Review needed`는 계획대로 별개이며, 표준 `Current` 초안에 부분 영향이 `Review needed`로 보일 수 있음. (7) 보류: 마커 없는 이전 초안도 `No recorded impacts for this draft.`를 표시함(변경하지 않음).
+- 2차 리뷰 후속(7.2): (A) 대체 사슬은 relay 전체를 훑어 생성 이전의 대체(1→2)도 사슬 구성원으로 인정하고, 생성 이후 이벤트만 영향을 낸다. 사슬의 어떤 구성원(대체 진술 포함)의 생성 이후 정정도 영향이며(원래 인용 진술은 인용 wording 버전 초과일 때, 그 밖은 `version-1 → version`), 사슬 밖 진술은 영향이 아니다. (B) 분쟁(Dispute) 계보는 `related_id`(분쟁 대상 claim)로도 부분에 연결된다. (C) `ImpactBasis` 마커가 없는 초안은 식별자로 부분을 얻지 못하고 미확정으로 남는다(`lineage_parts` 게이트). (D) 영향 판단 실패는 "영향 없음"이 아니다: S-10은 초안별 `impacts_unavailable`(false면 생략)과 문구 `Impact assessment is unavailable for this draft.`, S-09는 `ImpactReviewWire.generated_drafts_unavailable`(false면 생략)과 `Impact assessment is unavailable for generated artifact drafts.`(S-09는 어느 행인지 알 수 없어 행 앞 섹션 수준 한 줄; 문구는 "this draft"가 아닌 복수형으로 달리했다). 원천 불가 초안은 둘 다 표시하지 않는다. (E) S-09 `li` id는 `…-generated-draft-{draft}-{part-slug}`로 부분마다 유일하고 `#artifact-draft-{n}` 앵커는 그대로다. (F) `Closure::Reofficialized`의 창은 닫는 `DecisionOfficialized`의 topic 버전에서 끝나고, 닫는 기록을 해석할 수 없으면 0이 아니라 무제한(보수적 과포함)이며 테스트했다; 웹 라벨 `closed: re-officialized`/`closed: no change needed` 테스트 추가. (G) 불변 조건 번호는 `context::invariant_ordinals` 하나로 본문과 원인 문장이 공유한다. 같은 id의 재제안은 `InvariantExists`로 도메인이 거절하므로 두 번 제안은 도달 불가(반증), 그래서 드리프트 테스트는 추가하지 않았다. (H) 관계 stream 보호 선언은 최종 계보의 `ClientCitation` 항목에서 도출하고 `section_heading`은 완전 match다. (I) 같은 claim이 두 부분에 인용된 정정 테스트를 추가했다. 가져온 산출물의 `ArtifactImpactRecorded`와 생성 초안의 S-09 공존은 공용 conformance에 새 import/link 하네스(수백 줄)가 필요해 추가하지 않고, 실제 PG e2e(`artifact-impact` 테스트 1)가 같은 행에서 검증한다.
+
 ## Plan Change Log
 
+- 2026-11-07: 선행 7.1의 실제 계보(`LineageEntry`)가 부분별 출처를 이미 제공하므로 "선택적 typed 확장 필드" 대신 enum 값 추가로 구현한다(`LineageSource`·`OmissionKind`). 필드 확장이 없어 기존 golden은 바뀌지 않는다.
+- 2026-11-07: 새 항목이 없는 이전 초안과 불변 조건/인용이 0개인 새 초안을 구별하기 위해 `LineageSource::ImpactBasis` 마커를 추가했다(계획에 없음). 이전 초안은 새 항목을 제외하고 비교하고 부분 영향을 만들지 않는다.
+- 2026-11-07: 불변 조건에는 상태가 없어 계획의 "상태·내용·버전" 중 상태를 쓰지 않는다. 불변 조건 16개/인용 32개 상한과 `OmissionKind::{Invariants, Citations}` 누락 표시를 추가했다(256 계보 상한 보호).
+- 2026-11-07: 브라우저 spec(2)의 "carrier 없는 직접 인용 변경"은 6.5 동작상 인용 claim이 있으면 carrier가 항상 생기므로 browser가 아닌 단위 테스트와 공용 conformance로 검증하고, browser는 정정·대체·대체 사슬 각 단계의 S-09 행 연결을 검증한다. 결손 lineage(3)는 이전 인코딩 대신 불변 조건 이전에 생성된 초안으로 대체했다.
+
 ## Review Triage Log
+
+- 1차 검토(구현자와 같은 sonnet-5.5 계열 reviewer): blocker 없음, low 7건. 구현자와 모델이 같아 객관성이 부족하다는 사용자 지시로 2차 검토를 따로 했다.
+  - 수정: 상한 테스트, 본문의 `Invariant n (version v)` 번호, S-10 fragment scroll, 영향 파생 실패 시 S-10이 실패하지 않음, 미표식 초안의 evidence 상한 허용.
+  - 수용: 일반 standing `Current`와 부분 영향 `Review needed`가 서로 다를 수 있음(계획이 일반 stale 줄과 부분 영향을 분리). 보류: 7.1 초안의 "No recorded impacts" 표시.
+- 2차 검토(`bmad-code-review` thorough, gpt-6.1-sol: edge-case-hunter·intent-alignment, glm-5.3: blind-hunter·verification-gap):
+  - 수정: 생성 전 supersession 연결과 체인 구성원 정정의 영향 귀속, dispute의 `related_id` 매칭, 미표식 초안의 부분 귀속 금지(undetermined 유지), 평가 실패를 "영향 없음"으로 표시하지 않고 `Impact assessment is unavailable …` 표시, S-09 행 id의 부분별 고유화, `Closure::Reofficialized` 테스트와 창 끝 해석 실패 시 무제한 창 처리, relay stream guard를 lineage에서 도출, `section_heading` 완전 매칭, 같은 claim 두 부분 테스트.
+  - 반증: 같은 invariant id의 이중 제안(도메인이 `InvariantExists`로 거부). 공통 helper `invariant_ordinals`로만 정리.
+  - 보류(`deferred-work.md`): S-09 이중 원인 계산, `current_topic_version` 복제, 실패 로그, S-09 `Artifact` wake, 조건부 전제 인용 이중 계산, relay 이차 스캔, 브라우저 legacy·live 행 단언, 가져온 artifact 공존의 shared conformance, 접근 경합 주입 테스트.
+- 게이트: 첫 실행은 `CleanHuge`의 대형 타깃 정리(사용자 지시)로 중단되어 처음부터 재실행했고, 전부 통과했다.
 
 ## Design Notes
 
@@ -116,3 +143,11 @@ deferred: []
 5. S-09의 기존 import 번호와 생성 PRD 버전은 분리하고 실제 원인 행과 S-10 버전만 교차 연결한다. carrier 없는 직접 인용 변경에 가짜 S-09 행은 만들지 않는다.
 6. 기존 원천 알림을 재사용하고 새 SSE·attention·외부 알림을 만들지 않는다. 영향 범위는 현재 구성원과 공통 공개 소스에 한정한다.
 7. 신규 browser spec 3건을 추가해 엔트리 1 목표 대비 51 전체 specs / 50 existing specs / backend stack당 133 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `2c05d2f`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2255 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 133 passed, Turso 133 passed. README 기준 51 spec files / 50 `existing` / 133 tests per stack.
+- 새 이벤트 없음. 새 golden 1개(`artifact_draft_generated_impact_lineage.canonical.hex`), 기존 golden 변경 없음.
+- 리뷰: 1차 sonnet-5.5(구현자와 동일 모델), 2차 `bmad-code-review` thorough(gpt-6.1-sol, glm-5.3). 보류 항목은 `deferred-work.md`.

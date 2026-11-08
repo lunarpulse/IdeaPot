@@ -14,6 +14,7 @@ import {
   reloadReflected, remaining, reofficializedLine, run, scopeJudgedLine, scopeObjection, seedPremiseClaims, seedTopicAccounts,
   settledTopicText, signIn, stateDecision, stateJudgment, submitRefinement, suggestWording, understanding, wordingClarification, workbench,
   closedByOfficial,
+  importedImpactText,
 } from "./support";
 import type { DecisionFixture } from "./support";
 
@@ -270,7 +271,7 @@ test("a premise change found by a related expert reopens the official decision, 
       await expect(member.locator(`#impact-change-v${ti}-causes > li`)).toHaveText([`${invariantCause}.`]);
       await expect(member.locator(`#impact-change-v${ti}-reason`)).toHaveText(`Reason: The audit now covers releases ${unique}`);
       await expect(member.locator(`#impact-change-v${ti}-by`)).toHaveText(/^Changed by tracer_owner · .+ UTC$/);
-      await expect(member.locator(`#impact-change-v${ti}-artifacts > li`)).toHaveText(["Linked artifact 1, version 1: marked affected by this change. The artifact itself is unchanged."]);
+      await expect(member.locator(`#impact-change-v${ti}-artifacts > li`)).toHaveText([importedImpactText(1, 1)]);
       await expect(member.locator(`#impact-change-v${ti}-decision-impact`)).toHaveText(undetermined(1, ti));
       await expect(member.locator(`#impact-change-v${ti}-official-1`)).toContainText(officialUndetermined);
       await expect(member.locator(`#impact-change-v${ti}-official-1-reconsideration`)).toHaveText(joined);

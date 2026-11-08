@@ -38,6 +38,8 @@ pub struct ImpactReview {
     /// join them by cause event id in `ImpactOfficialWire.reconsideration`.
     pub reconsiderations: Vec<super::reconsideration::ReconsiderationView>,
     pub scope: super::scope_objection::ParticipationScopeView,
+    /// The generated drafts' impacts could not be assessed.
+    pub generated_drafts_unavailable: bool,
 }
 
 /// Source identities stay in the application layer for subsequent reconsideration.
@@ -63,6 +65,9 @@ pub struct ImpactChange {
     pub official: Option<ImpactOfficialWire>,
     pub executions: Vec<ImpactExecutionWire>,
     pub artifacts: Vec<ImpactArtifactWire>,
+    /// The generated PRD draft parts this change reaches, derived on read
+    /// from the drafts' generation-time lineage.
+    pub generated_drafts: Vec<ArtifactImpactWire>,
     pub people: Vec<ImpactPersonWire>,
 }
 
@@ -87,6 +92,7 @@ impl From<ImpactChange> for ImpactChangeWire {
             official: change.official,
             executions: change.executions,
             artifacts: change.artifacts,
+            generated_drafts: change.generated_drafts,
             people: change.people,
         }
     }
@@ -128,6 +134,7 @@ impl ImpactReviewService {
             return Err(WorkbenchError::NotFound);
         }
         let facts = collect(viewer, &snapshot)?;
+        let premises = facts.premises.clone();
         let content = CachedContent::new(self.content.as_ref());
         let (_, reconsideration) = super::reconsideration::fold_reconsiderations(&snapshot)?;
         let mut review = resolve(viewer, &snapshot, facts, &content, &reconsideration).await?;
@@ -139,6 +146,23 @@ impl ImpactReviewService {
         )
         .await?;
         join_reconsiderations(&mut review);
+        let drafts = super::artifact_generated::for_review(
+            viewer,
+            &snapshot,
+            &content,
+            &premises,
+            &reconsideration,
+        )
+        .await;
+        review.generated_drafts_unavailable = drafts.unavailable;
+        for change in &mut review.changes {
+            change.generated_drafts = drafts
+                .rows
+                .iter()
+                .filter(|(event_id, _)| *event_id == change.source_event_id)
+                .map(|(_, wire)| wire.clone())
+                .collect();
+        }
         recheck_topic_access(
             &self.access,
             viewer,
@@ -162,6 +186,7 @@ impl ImpactReviewService {
                 read_at_micros: self.clock.now_micros(),
                 current: review.current,
                 scope: review.scope,
+                generated_drafts_unavailable: review.generated_drafts_unavailable,
                 changes: review.changes.into_iter().map(Into::into).collect(),
                 reconsiderations: review
                     .reconsiderations
@@ -1050,6 +1075,7 @@ async fn resolve(
             official: None,
             executions: Vec::new(),
             artifacts: Vec::new(),
+            generated_drafts: Vec::new(),
             people: Vec::new(),
         };
         for cause in &group.causes {
@@ -1433,6 +1459,7 @@ async fn resolve(
         changes,
         reconsiderations: Vec::new(),
         scope,
+        generated_drafts_unavailable: false,
     })
 }
 

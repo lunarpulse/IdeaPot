@@ -160,6 +160,98 @@ fn the_draft_replays_the_static_canonical_golden() {
     );
 }
 
+/// The same draft as the golden, with the impact lineage entry 2 records:
+/// the marker, an invariant and its omission, a client statement citation
+/// and its omission.
+fn impact_lineage_golden() -> DraftGenerated {
+    let mut draft = golden();
+    let at = draft
+        .lineage
+        .iter()
+        .position(|entry| entry.section == DraftSection::OpenDissent)
+        .expect("open dissent starts");
+    let premises = draft
+        .lineage
+        .iter()
+        .position(|entry| entry.source == LineageSource::PremiseClaim)
+        .expect("a premise");
+    let citation = LineageEntry {
+        source_id: Some(id(60)),
+        related_id: Some(draft.lineage[premises].source_id.expect("claim")),
+        version: Some(2),
+        event_id: id(106),
+        ..entry(
+            DraftSection::PremisesAndEvidence,
+            LineageSource::ClientCitation,
+        )
+    };
+    let omitted = |kind, count| LineageEntry {
+        state: Some(LineageState::Omitted { kind, count }),
+        ..entry(DraftSection::PremisesAndEvidence, LineageSource::Omission)
+    };
+    let impact = vec![
+        LineageEntry {
+            version: Some(1),
+            ..entry(
+                DraftSection::PremisesAndEvidence,
+                LineageSource::ImpactBasis,
+            )
+        },
+        LineageEntry {
+            content: Some(r(61, 3)),
+            source_id: Some(id(62)),
+            version: Some(3),
+            event_id: id(105),
+            ..entry(DraftSection::PremisesAndEvidence, LineageSource::Invariant)
+        },
+        omitted(OmissionKind::Invariants, 2),
+    ];
+    draft
+        .lineage
+        .splice(at..at, [citation, omitted(OmissionKind::Citations, 4)]);
+    draft.lineage.splice(premises..premises, impact);
+    draft
+}
+
+#[test]
+fn the_impact_lineage_draft_replays_its_own_golden() {
+    let draft = impact_lineage_golden();
+    let event = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft));
+    assert_eq!(
+        encode_hex(&event),
+        include_str!("golden/artifact_draft_generated_impact_lineage.canonical.hex").trim(),
+        "canonical golden mismatch for artifact_draft_generated_impact_lineage"
+    );
+}
+
+#[test]
+fn the_impact_lineage_round_trips_and_the_earlier_golden_is_unchanged() {
+    let event = GeneratedArtifactEvent::DraftGenerated(impact_lineage_golden());
+    let json = serde_json::to_string(&event).expect("serialize");
+    let back: GeneratedArtifactEvent = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, event);
+    // A draft recorded before the impact lineage has none of its entries
+    // and keeps its bytes.
+    let earlier = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(golden()));
+    assert!(!golden().lineage.iter().any(|entry| matches!(
+        entry.source,
+        LineageSource::ImpactBasis | LineageSource::Invariant | LineageSource::ClientCitation
+    )));
+    assert_eq!(
+        encode_hex(&earlier),
+        include_str!("golden/artifact_draft_generated.canonical.hex").trim()
+    );
+    let stream = GeneratedArtifactState::default();
+    let mut state = stream.clone();
+    evolve(
+        &mut state,
+        id(900),
+        &GeneratedArtifactEvent::DraftGenerated(impact_lineage_golden()),
+    )
+    .expect("the fold keeps a draft with the impact lineage");
+    assert_eq!(state.drafts.len(), 1);
+}
+
 #[test]
 fn the_domain_event_nests_the_generated_event_under_its_own_key() {
     let inner = GeneratedArtifactEvent::DraftGenerated(golden());
@@ -205,6 +297,11 @@ fn enum_tags_and_sections_are_frozen_and_ordered() {
         (encode_hex(&DraftSection::OpenDissent), "OpenDissent"),
         (encode_hex(&LineageSource::Evidence), "Evidence"),
         (encode_hex(&OmissionKind::PremiseChain), "PremiseChain"),
+        (encode_hex(&OmissionKind::Invariants), "Invariants"),
+        (encode_hex(&OmissionKind::Citations), "Citations"),
+        (encode_hex(&LineageSource::Invariant), "Invariant"),
+        (encode_hex(&LineageSource::ClientCitation), "ClientCitation"),
+        (encode_hex(&LineageSource::ImpactBasis), "ImpactBasis"),
     ] {
         let tag = expected
             .as_bytes()

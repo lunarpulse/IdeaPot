@@ -1797,3 +1797,69 @@ export async function artifactsRead<T>(page: Page, accept: (value: T) => boolean
 export async function reloadArtifacts<T>(page: Page): Promise<T> {
   return reloadReflected<T>(page, artifactPanel(page), "Reload artifacts", "read_artifacts_reflected");
 }
+
+/** The request body the S-10 generation form sends. */
+export type GenerateRequest = { command_id: string; topic_id: string; kind: string; topic_version: number; official_version: number; generated_version: number };
+
+/** Chooses PRD in the closed form and presses Generate; returns the browser's request body and the server response. */
+export async function generatePrd(page: Page) {
+  const generating = await form(artifactPanel(page), artifactForm);
+  await generating.getByRole("combobox", { name: "Draft kind", exact: true }).selectOption("prd");
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("generate_artifact")),
+    generating.getByRole("button", { name: "Generate PRD draft", exact: true }).click(),
+  ]);
+  return { response, request: response.request(), payload: response.request().postDataJSON() as { request: GenerateRequest } };
+}
+
+// Artifact impact review (S-10 and S-09, entry 2; crates/web/src/{artifacts,impact}.rs, crates/application/src/services/artifact_generated/impact.rs).
+/** The fixed key set of one recorded change that reaches a draft; every optional field is serialized as null. */
+export const artifactImpactKeys = ["cause", "change_topic_version", "current_topic_version", "draft_version", "generated_topic_version", "official_version", "part", "reconsideration"];
+export type ArtifactImpactRead = {
+  draft_version: number; official_version: number; generated_topic_version: number; current_topic_version: number;
+  part: string | null; reconsideration: { number: number; status: "open" | "no_change_needed" | "reofficialized" } | null; cause: string; change_topic_version: number | null;
+};
+/** The listed impacts of draft `number` on the open S-10, one list item each. */
+export const artifactImpacts = (page: Page, number: number) => artifactDraft(page, number).locator(`ul#artifact-draft-${number}-impacts > li`);
+/** The S-09 generated-draft items of the change row keyed by `version`. */
+export const generatedDrafts = (page: Page, version: number) => impactChange(page, version).locator(`ul#impact-change-v${version}-generated-drafts > li`);
+/** The S-09 linked import items of the change row keyed by `version`. */
+export const importedImpacts = (page: Page, version: number) => impactChange(page, version).locator(`ul#impact-change-v${version}-artifacts > li`);
+/** The exact S-10 lines of one impact. */
+export const impactLines = (impact: ArtifactImpactRead) => ({
+  part: `Affected part: ${impact.part ?? "undetermined"}`,
+  cause: `Cause: ${impact.cause}`,
+  versions: `Draft v${impact.draft_version} · based on official v${impact.official_version} · generated at Topic v${impact.generated_topic_version} · current Topic v${impact.current_topic_version}`,
+});
+export const impactReviewHeading = "Artifact impact review";
+export const noDraftImpacts = "No recorded impacts for this draft.";
+export const openChange = "Open recorded change (S-09)";
+export const openDraft = "Open artifact draft (S-10)";
+export const generatedDraftsHeading = "Generated artifact drafts";
+export const recordedImpact = "Recorded artifact impact";
+export const affectedUndetermined = "Affected part: undetermined";
+/** The S-09 line of an import's recorded impact: its own number and version, and no part. */
+export const importedImpactText = (number: number, version: number) => `${recordedImpact} Linked artifact ${number}, version ${version}: marked affected by this change. The artifact itself is unchanged. ${affectedUndetermined}`;
+
+/**
+ * A decision topic whose official version 1 links the conditional premise P (with its chain), officialized by the observer, with
+ * every page showing it. `prepare` runs more CLI commands before anyone signs in, after the premise claims exist.
+ */
+export async function officializedWithPremise(
+  browser: Browser, label: string, prepare: (directory: string, topic: string, unique: string, claims: PremiseClaims) => void = () => {},
+): Promise<{ fixture: DecisionFixture; claims: PremiseClaims }> {
+  let claims: PremiseClaims | undefined;
+  const fixture = await setupDecisionTopic(browser, label, (directory, topic, unique) => {
+    claims = seedPremiseClaims(directory, topic, unique);
+    prepare(directory, topic, unique, claims);
+  });
+  try {
+    await agreeOnWording(fixture, "Agree", { premise: { state: "Conditional assumption", claim: claims!.text.p } });
+    await officializeFrom(fixture.pages[1], 1);
+    for (const page of fixture.pages) await expect(page.locator("#decision-official-status")).toContainText("Official version 1 records decision wording v1", { timeout: 30_000 });
+    return { fixture, claims: claims! };
+  } catch (error) {
+    await fixture.close();
+    throw error;
+  }
+}

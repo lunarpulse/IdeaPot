@@ -18,12 +18,28 @@ use crate::{
     LineageEntry, LineageSource, LineageState, MaterialAudience, ObjectionStatus, OmissionKind,
     Uuid, WorkbenchSnapshot,
 };
-use ideapot_domain::{agreement::decision_stream_id, claim::RelationKind};
+use ideapot_domain::{
+    agreement::decision_stream_id,
+    claim::RelationKind,
+    client_relay::{client_relay_stream_id, ClientRelayEvent},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most open points (objections, disputes, conditional claims) one draft
 /// lists; the rest are recorded as an `OpenPoints` omission with the count.
 pub(super) const MAX_OPEN_POINTS: usize = 32;
+
+/// Most invariants one draft lists; the rest are recorded as an `Invariants`
+/// omission with the count.
+pub(super) const MAX_INVARIANTS: usize = 16;
+
+/// Most client statement citations one draft records; the rest are recorded
+/// as a `Citations` omission with the count.
+pub(super) const MAX_CITATIONS: usize = 32;
+
+/// The `ImpactBasis` marker's version: drafts with it record the invariants
+/// and client citations their parts used.
+pub(super) const IMPACT_LINEAGE_VERSION: u64 = 1;
 
 /// The official record a draft is based on, with the person references that
 /// stay in lineage.
@@ -52,6 +68,33 @@ pub(super) struct EvidenceItem {
     pub(super) event_id: Uuid,
 }
 
+/// A current-topic invariant the draft lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct InvariantItem {
+    /// The invariant's proposal-order number on the topic (from 1), the
+    /// number the impact sentences use.
+    pub(super) number: u64,
+    pub(super) invariant: Uuid,
+    /// 1 when proposed, plus 1 per revision.
+    pub(super) version: u64,
+    pub(super) statement: ContentRef,
+    /// The latest proposal or revision of the invariant.
+    pub(super) event_id: Uuid,
+}
+
+/// One client statement a claim interprets, as the claim cited it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CitationItem {
+    pub(super) claim: Uuid,
+    pub(super) statement: Uuid,
+    /// The statement's number on the relay, shown in the body.
+    pub(super) number: u64,
+    /// The wording version the claim cited.
+    pub(super) version: u64,
+    /// The latest claim event that set the claim's citations.
+    pub(super) event_id: Uuid,
+}
+
 /// One claim of the official wording's premise chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PremiseItem {
@@ -68,6 +111,11 @@ pub(super) struct PremiseItem {
     /// The latest event that set the condition text.
     pub(super) condition_event_id: Option<Uuid>,
     pub(super) evidence: Vec<EvidenceItem>,
+    /// The client statements the claim cites, as listed under the premise.
+    pub(super) citations: Vec<CitationItem>,
+    /// The same citations as listed under the condition, for a claim shown
+    /// in the conditions section.
+    pub(super) condition_citations: Vec<CitationItem>,
 }
 
 impl PremiseItem {
@@ -104,12 +152,18 @@ pub(super) struct PointItem {
     /// The claim's version for a conditional claim.
     pub(super) version: Option<u64>,
     pub(super) event_id: Uuid,
+    /// The client statements the claim (and a dispute's related claim) cites.
+    pub(super) citations: Vec<CitationItem>,
 }
 
 /// Everything a draft is built from, with no body text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Collected {
     pub(super) official: OfficialInput,
+    /// The topic's invariants in proposal order, at most [`MAX_INVARIANTS`].
+    pub(super) invariants: Vec<InvariantItem>,
+    /// Invariants beyond [`MAX_INVARIANTS`].
+    pub(super) invariants_omitted: u64,
     pub(super) premises: Vec<PremiseItem>,
     /// The premise chain stopped at its depth or size limit.
     pub(super) chain_truncated: bool,
@@ -118,6 +172,8 @@ pub(super) struct Collected {
     pub(super) points: Vec<PointItem>,
     /// Open points beyond [`MAX_OPEN_POINTS`].
     pub(super) points_omitted: u64,
+    /// Client statement citations beyond [`MAX_CITATIONS`].
+    pub(super) citations_omitted: u64,
     /// Every common-visible material of the topic at the snapshot; used only
     /// to decide whether a stored lineage's evidence is still readable.
     pub(super) visible_materials: BTreeSet<Uuid>,
@@ -140,6 +196,7 @@ impl Collected {
         let mut refs = vec![&self.official.wording];
         refs.extend(self.official.conditions.iter());
         refs.extend(self.official.uncertainty.iter());
+        refs.extend(self.invariants.iter().map(|invariant| &invariant.statement));
         for premise in &self.premises {
             refs.push(&premise.body);
             refs.extend(premise.condition.iter());
@@ -169,6 +226,12 @@ impl Collected {
             state: None,
             member: None,
             statement: None,
+        };
+        let citation = |section, item: &CitationItem| LineageEntry {
+            source_id: Some(item.statement),
+            related_id: Some(item.claim),
+            version: Some(item.version),
+            ..entry(section, LineageSource::ClientCitation, item.event_id)
         };
         let mut lineage = Vec::new();
         lineage.push(LineageEntry {
@@ -232,6 +295,44 @@ impl Collected {
                     premise.condition_event_id.unwrap_or(premise.event_id),
                 )
             });
+            for item in &premise.condition_citations {
+                lineage.push(citation(DraftSection::ConditionsAndUncertainty, item));
+            }
+        }
+        // The impact lineage opens `Premises and evidence`: the marker, then
+        // the topic's invariants.
+        lineage.push(LineageEntry {
+            version: Some(IMPACT_LINEAGE_VERSION),
+            ..entry(
+                DraftSection::PremisesAndEvidence,
+                LineageSource::ImpactBasis,
+                official.event_id,
+            )
+        });
+        for invariant in &self.invariants {
+            lineage.push(LineageEntry {
+                content: Some(invariant.statement.clone()),
+                source_id: Some(invariant.invariant),
+                version: Some(invariant.version),
+                ..entry(
+                    DraftSection::PremisesAndEvidence,
+                    LineageSource::Invariant,
+                    invariant.event_id,
+                )
+            });
+        }
+        if self.invariants_omitted > 0 {
+            lineage.push(LineageEntry {
+                state: Some(LineageState::Omitted {
+                    kind: OmissionKind::Invariants,
+                    count: self.invariants_omitted,
+                }),
+                ..entry(
+                    DraftSection::PremisesAndEvidence,
+                    LineageSource::Omission,
+                    official.event_id,
+                )
+            });
         }
         for premise in &self.premises {
             lineage.push(LineageEntry {
@@ -261,6 +362,9 @@ impl Collected {
                     )
                 });
             }
+            for item in &premise.citations {
+                lineage.push(citation(DraftSection::PremisesAndEvidence, item));
+            }
         }
         for (kind, count) in [
             (OmissionKind::PremiseChain, 0, self.chain_truncated),
@@ -268,6 +372,11 @@ impl Collected {
                 OmissionKind::Evidence,
                 self.evidence_omitted,
                 self.evidence_omitted > 0,
+            ),
+            (
+                OmissionKind::Citations,
+                self.citations_omitted,
+                self.citations_omitted > 0,
             ),
         ]
         .into_iter()
@@ -323,6 +432,9 @@ impl Collected {
                     )
                 },
             });
+            for item in &point.citations {
+                lineage.push(citation(DraftSection::OpenDissent, item));
+            }
         }
         if self.points_omitted > 0 {
             lineage.push(LineageEntry {
@@ -341,13 +453,36 @@ impl Collected {
     }
 }
 
+/// The proposal-order number (from 1) of each invariant of the topic: the
+/// one rule the body's `Invariant n` and the impact sentences share.
+pub(super) fn invariant_ordinals(snapshot: &WorkbenchSnapshot) -> BTreeMap<Uuid, u64> {
+    let topic = snapshot.access.facts.topic_id;
+    let mut ordinals = BTreeMap::new();
+    for recorded in &snapshot.events {
+        if let DomainEvent::TopicInvariantProposed(event) = &recorded.event {
+            if event.topic_id == topic && recorded.header.stream_id == topic {
+                let next = ordinals.len() as u64 + 1;
+                ordinals.entry(event.invariant_id).or_insert(next);
+            }
+        }
+    }
+    ordinals
+}
+
 /// Header event ids of the latest event that set each input.
 #[derive(Default)]
 struct Latest {
     claim: BTreeMap<Uuid, Uuid>,
+    /// The latest claim event that set the claim's client statement citations.
+    interprets: BTreeMap<Uuid, Uuid>,
+    /// Invariants in proposal order, each with its latest proposal or
+    /// revision.
+    invariants: Vec<(Uuid, Uuid)>,
     condition: BTreeMap<Uuid, Uuid>,
     material: BTreeMap<Uuid, Uuid>,
     disputes: Vec<(Uuid, Uuid, Uuid)>,
+    /// The number of each client statement on the topic's relay.
+    statements: BTreeMap<Uuid, u64>,
 }
 
 fn latest_events(snapshot: &WorkbenchSnapshot) -> Latest {
@@ -361,12 +496,42 @@ fn latest_events(snapshot: &WorkbenchSnapshot) -> Latest {
                 if event.condition.is_some() {
                     latest.condition.insert(event.claim_id, event_id);
                 }
+                if event.interprets.is_some() {
+                    latest.interprets.insert(event.claim_id, event_id);
+                }
             }
             DomainEvent::ClaimReviewed(event) if event.topic_id == topic => {
                 latest.claim.insert(event.claim_id, event_id);
                 if event.condition.is_some() {
                     latest.condition.insert(event.claim_id, event_id);
                 }
+                if event.interprets.is_some() {
+                    latest.interprets.insert(event.claim_id, event_id);
+                }
+            }
+            DomainEvent::TopicInvariantProposed(event)
+                if event.topic_id == topic && recorded.header.stream_id == topic =>
+            {
+                latest.invariants.push((event.invariant_id, event_id));
+            }
+            DomainEvent::TopicInvariantRevised(event)
+                if event.topic_id == topic && recorded.header.stream_id == topic =>
+            {
+                if let Some(entry) = latest
+                    .invariants
+                    .iter_mut()
+                    .find(|(invariant, _)| *invariant == event.invariant_id)
+                {
+                    entry.1 = event_id;
+                }
+            }
+            DomainEvent::ClientRelay(ClientRelayEvent::ClientStatementRecorded(event))
+                if event.topic_id == topic
+                    && recorded.header.stream_id == client_relay_stream_id(topic) =>
+            {
+                latest
+                    .statements
+                    .insert(event.statement_id, event.statement);
             }
             DomainEvent::MaterialRegistered(event) if event.topic_id == topic => {
                 latest.material.insert(event.material_id, event_id);
@@ -429,6 +594,46 @@ pub(super) fn collect(
         })
         .map(|(id, _)| *id)
         .collect();
+    // The statements a claim cites at this snapshot, by statement number; a
+    // citation of a statement the relay does not hold is never listed.
+    let citations_of = |claim: Uuid| -> Vec<CitationItem> {
+        let Some((refs, event_id)) = fold.claims.get(&claim).zip(latest.interprets.get(&claim))
+        else {
+            return Vec::new();
+        };
+        refs.current
+            .interprets
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|cited| {
+                Some(CitationItem {
+                    claim,
+                    statement: cited.statement_id,
+                    number: *latest.statements.get(&cited.statement_id)?,
+                    version: cited.version,
+                    event_id: *event_id,
+                })
+            })
+            .collect()
+    };
+    let ordinals = invariant_ordinals(snapshot);
+    let mut invariants: Vec<InvariantItem> = latest
+        .invariants
+        .iter()
+        .filter_map(|(invariant, event_id)| {
+            let refs = fold.invariants.get(invariant)?;
+            Some(InvariantItem {
+                number: *ordinals.get(invariant)?,
+                invariant: *invariant,
+                version: refs.version,
+                statement: refs.statement.clone(),
+                event_id: *event_id,
+            })
+        })
+        .collect();
+    let invariants_omitted = invariants.len().saturating_sub(MAX_INVARIANTS) as u64;
+    invariants.truncate(MAX_INVARIANTS);
     let mut streams = BTreeMap::new();
     let mut use_stream = |id: Uuid| {
         streams.insert(id, fold.versions.get(&id).copied().unwrap_or_default());
@@ -475,6 +680,12 @@ pub(super) fn collect(
             event_id,
             condition_event_id: latest.condition.get(&claim.claim_id).copied(),
             evidence,
+            citations: citations_of(claim.claim_id),
+            condition_citations: if is_conditional(claim.state) || claim.condition.is_some() {
+                citations_of(claim.claim_id)
+            } else {
+                Vec::new()
+            },
         });
     }
 
@@ -511,6 +722,7 @@ pub(super) fn collect(
                         .resolutions
                         .last()
                         .map_or(model.raised_event_id, |resolution| resolution.event_id),
+                    citations: citations_of(claim.claim_id),
                 },
                 vec![model.objection_id, claim.claim_id],
             ));
@@ -523,6 +735,7 @@ pub(super) fn collect(
                     body: claim.body.clone(),
                     version,
                     event_id: claim_event.ok_or(WorkbenchError::Unavailable)?,
+                    citations: citations_of(claim.claim_id),
                 },
                 vec![claim.claim_id],
             ));
@@ -543,6 +756,10 @@ pub(super) fn collect(
                 body: claim.body.clone(),
                 version: None,
                 event_id: *event_id,
+                citations: citations_of(claim.claim_id)
+                    .into_iter()
+                    .chain(citations_of(related.claim_id))
+                    .collect(),
             },
             vec![claim.claim_id, related.claim_id],
         ));
@@ -561,14 +778,48 @@ pub(super) fn collect(
     // input without a fixed bound, so it yields to the rest.
     let mut collected = Collected {
         official,
+        invariants,
+        invariants_omitted,
         premises,
         chain_truncated: chain.truncated,
         evidence_omitted: 0,
         points,
         points_omitted,
+        citations_omitted: 0,
         visible_materials,
         streams: BTreeMap::new(),
     };
+    // Citations come first in lineage order, so the cut keeps the earliest.
+    let mut citation_budget = MAX_CITATIONS;
+    let mut cut = 0_u64;
+    let mut keep = |list: &mut Vec<CitationItem>| {
+        let kept = list.len().min(citation_budget);
+        citation_budget -= kept;
+        cut += (list.len() - kept) as u64;
+        list.truncate(kept);
+    };
+    for premise in collected
+        .premises
+        .iter_mut()
+        .filter(|premise| premise.is_condition())
+    {
+        keep(&mut premise.condition_citations);
+    }
+    for premise in &mut collected.premises {
+        keep(&mut premise.citations);
+    }
+    for point in &mut collected.points {
+        keep(&mut point.citations);
+    }
+    collected.citations_omitted = cut;
+    // Declared from the citations the lineage actually records.
+    if collected
+        .lineage()
+        .iter()
+        .any(|entry| entry.source == LineageSource::ClientCitation)
+    {
+        use_stream(client_relay_stream_id(snapshot.access.facts.topic_id));
+    }
     let evidence_total: usize = collected
         .premises
         .iter()
