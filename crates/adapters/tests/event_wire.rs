@@ -2492,6 +2492,139 @@ fn generated_artifact_impact_lineage_roundtrips_through_the_wire_and_the_payload
 }
 
 #[test]
+fn generated_artifact_update_and_mark_roundtrip_through_the_wire_and_the_payload() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        generated_artifact_stream_id, ArtifactVersionOfficialMarked, ContentRef, DraftPart,
+        DraftPartsRegenerated, DraftSection, GeneratedArtifactEvent, GeneratedArtifactKind,
+        LineageEntry, LineageSource, PartBasis, PartCause, PartCauseKind, DRAFT_SECTIONS,
+    };
+    let id = Uuid::from_u128;
+    let basis = |rendered_version: u64| PartBasis {
+        rendered_version,
+        topic_version: 9 + rendered_version,
+        official_event_id: id(100),
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 7,
+    };
+    let part = |section: DraftSection, rendered_version: u64| DraftPart {
+        section,
+        basis: basis(rendered_version),
+        lineage: if section == DraftSection::Unconfirmed {
+            Vec::new()
+        } else {
+            vec![LineageEntry {
+                section,
+                source: LineageSource::OfficialWording,
+                event_id: id(100),
+                content: Some(ContentRef {
+                    content_id: id(21),
+                    version: 1,
+                }),
+                source_id: None,
+                related_id: None,
+                version: Some(1),
+                state: None,
+                member: None,
+                statement: None,
+            }]
+        },
+    };
+    let regenerated = DraftPartsRegenerated {
+        topic_id: id(1),
+        version: 2,
+        base_version: 1,
+        kind: GeneratedArtifactKind::Prd,
+        regenerated_by: id(11),
+        generated_topic_version: 11,
+        body: ContentRef {
+            content_id: id(26),
+            version: 1,
+        },
+        parts: DRAFT_SECTIONS
+            .iter()
+            .map(|section| {
+                part(
+                    *section,
+                    if *section == DraftSection::OpenDissent {
+                        2
+                    } else {
+                        1
+                    },
+                )
+            })
+            .collect(),
+        causes: vec![
+            PartCause {
+                section: DraftSection::OpenDissent,
+                event_id: None,
+                kind: PartCauseKind::InputsChanged,
+            },
+            PartCause {
+                section: DraftSection::OpenDissent,
+                event_id: Some(id(121)),
+                kind: PartCauseKind::StatementSuperseded {
+                    number: 1,
+                    replacement: 2,
+                },
+            },
+        ],
+    };
+    let marked = ArtifactVersionOfficialMarked {
+        topic_id: id(1),
+        kind: GeneratedArtifactKind::Prd,
+        version: 2,
+        marked_by: id(11),
+        marked_topic_version: 13,
+    };
+    for (event, tag) in [
+        (
+            GeneratedArtifactEvent::DraftPartsRegenerated(regenerated),
+            "DraftPartsRegenerated",
+        ),
+        (
+            GeneratedArtifactEvent::ArtifactVersionOfficialMarked(marked),
+            "ArtifactVersionOfficialMarked",
+        ),
+    ] {
+        let domain = DomainEvent::GeneratedArtifact(event);
+        let recorded = record_of(&domain, generated_artifact_stream_id(id(1)));
+        assert_eq!(
+            recorded.header.payload,
+            ideapot_application::canonicalize(&domain)
+        );
+        let wire = recorded_event_to_wire(&recorded).expect("generated artifact wire");
+        assert_eq!(wire.kind, "GeneratedArtifact");
+        let object = wire.payload.as_object().expect("externally tagged");
+        assert_eq!(object.keys().collect::<Vec<_>>(), [tag]);
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("codec decodes");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+    // The mark's canonical bytes are the static golden.
+    let golden = DomainEvent::GeneratedArtifact(
+        GeneratedArtifactEvent::ArtifactVersionOfficialMarked(ArtifactVersionOfficialMarked {
+            topic_id: id(1),
+            kind: GeneratedArtifactKind::Prd,
+            version: 2,
+            marked_by: id(11),
+            marked_topic_version: 13,
+        }),
+    );
+    assert_eq!(
+        record_of(&golden, generated_artifact_stream_id(id(1)))
+            .header
+            .payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/artifact_version_official_marked.canonical.hex"
+        ))
+    );
+}
+
+#[test]
 fn generated_artifact_draft_roundtrips_with_exact_payload_keys_and_golden_bytes() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{

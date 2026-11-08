@@ -32,10 +32,15 @@ fn checked_kind(kind: &str) -> Result<GeneratedArtifactKind, WorkbenchError> {
     }
 }
 
-fn generated_error(error: GeneratedArtifactError) -> WorkbenchError {
+pub(super) fn generated_error(error: GeneratedArtifactError) -> WorkbenchError {
     match error {
         GeneratedArtifactError::NotMember => WorkbenchError::NotFound,
-        GeneratedArtifactError::NoOfficial => WorkbenchError::Invalid(error.to_string()),
+        GeneratedArtifactError::NoOfficial
+        | GeneratedArtifactError::NotRelated
+        | GeneratedArtifactError::NoSuchVersion
+        | GeneratedArtifactError::AlreadyMarked => WorkbenchError::Invalid(error.to_string()),
+        // The newest draft moved on since the member read: reload and review.
+        GeneratedArtifactError::NotLatest => WorkbenchError::Conflict,
         // The same input always fails the same way: a definite refusal, not an
         // unknown outcome a retry could confirm.
         GeneratedArtifactError::OutOfOrder
@@ -45,28 +50,35 @@ fn generated_error(error: GeneratedArtifactError) -> WorkbenchError {
 }
 
 /// The one safe sentence for a draft the current topic input cannot produce.
-fn cannot_compose() -> WorkbenchError {
+pub(super) fn cannot_compose() -> WorkbenchError {
     WorkbenchError::Invalid("A PRD draft cannot be composed from the current topic input.".into())
+}
+
+/// The stored receipt's version and the commit's newest cursor token.
+pub(super) fn stored_receipt(
+    bytes: &[u8],
+    cursor_tokens: Vec<String>,
+) -> Result<(u64, String), WorkbenchError> {
+    let stored: StoredReceipt =
+        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    let cursor = cursor_tokens
+        .into_iter()
+        .last()
+        .ok_or(WorkbenchError::Unavailable)?;
+    Ok((stored.version, cursor))
 }
 
 fn receipt(
     bytes: &[u8],
     cursor_tokens: Vec<String>,
 ) -> Result<GenerateArtifactReceipt, WorkbenchError> {
-    let stored: StoredReceipt =
-        serde_json::from_slice(bytes).map_err(|_| WorkbenchError::Unavailable)?;
-    Ok(GenerateArtifactReceipt {
-        version: stored.version,
-        cursor: cursor_tokens
-            .into_iter()
-            .last()
-            .ok_or(WorkbenchError::Unavailable)?,
-    })
+    let (version, cursor) = stored_receipt(bytes, cursor_tokens)?;
+    Ok(GenerateArtifactReceipt { version, cursor })
 }
 
 /// Reads every body the draft renders that the official read did not already
 /// supply.
-async fn load_bodies(
+pub(super) async fn load_bodies(
     content: &dyn ContentStorePort,
     references: &[&ContentRef],
     mut bodies: Bodies,

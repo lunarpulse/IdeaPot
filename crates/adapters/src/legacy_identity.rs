@@ -1084,6 +1084,61 @@ mod tests {
         }
     }
     #[test]
+    fn an_artifact_update_and_mark_carry_no_legacy_event_reference() {
+        let basis = json!({
+            "rendered_version": 2,
+            "topic_version": 11,
+            "official_event_id": Uuid::from_u128(92),
+            "official_version": 1,
+            "wording_version": 1,
+            "official_topic_version": 7
+        });
+        let update = json!({ "GeneratedArtifact": { "DraftPartsRegenerated": {
+            "topic_id": Uuid::from_u128(90),
+            "version": 2,
+            "base_version": 1,
+            "kind": "Prd",
+            "regenerated_by": Uuid::from_u128(91),
+            "generated_topic_version": 11,
+            "body": { "content_id": Uuid::from_u128(93), "version": 1 },
+            "parts": [{
+                "section": "OpenDissent",
+                "basis": basis,
+                "lineage": [{
+                    "section": "OpenDissent",
+                    "source": "Objection",
+                    "event_id": Uuid::from_u128(94),
+                    "content": { "content_id": Uuid::from_u128(95), "version": 1 },
+                    "source_id": Uuid::from_u128(96),
+                    "related_id": null,
+                    "version": null,
+                    "state": { "Objection": "Unresolved" },
+                    "member": null,
+                    "statement": null
+                }]
+            }],
+            "causes": [
+                { "section": "OpenDissent", "event_id": Uuid::from_u128(97), "kind": { "InvariantRevised": { "ordinal": 1, "from_version": 1, "to_version": 2 } } },
+                { "section": "OpenDissent", "event_id": null, "kind": "InputsChanged" }
+            ]
+        }}});
+        let mark = json!({ "GeneratedArtifact": { "ArtifactVersionOfficialMarked": {
+            "topic_id": Uuid::from_u128(90),
+            "kind": "Prd",
+            "version": 2,
+            "marked_by": Uuid::from_u128(91),
+            "marked_topic_version": 13
+        }}});
+        for original in [update, mark] {
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, original);
+        }
+    }
+    #[test]
     fn a_generated_artifact_draft_carries_no_legacy_event_reference() {
         let draft = json!({ "GeneratedArtifact": { "DraftGenerated": {
             "topic_id": Uuid::from_u128(90),

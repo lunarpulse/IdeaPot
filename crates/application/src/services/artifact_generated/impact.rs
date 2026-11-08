@@ -22,8 +22,9 @@ use super::super::workbench::WorkbenchError;
 use super::read::{readable_body, section_heading};
 use super::{context::collect, fold_generated};
 use crate::{
-    ChangeTarget, ContentStorePort, DomainEvent, DraftRecord, DraftSection, GeneratedArtifactState,
-    LineageSource, RecordedPremiseChange, Uuid, WorkbenchSnapshot,
+    ChangeTarget, ContentStorePort, DomainEvent, DraftOrigin, DraftPart, DraftRecord, DraftSection,
+    GeneratedArtifactState, LineageSource, PartCauseKind, RecordedPremiseChange, Uuid,
+    WorkbenchSnapshot,
 };
 use ideapot_domain::agreement::reconsideration::{Closure, ReconsiderationState};
 use ideapot_domain::client_relay::{client_relay_stream_id, ClientRelayEvent};
@@ -54,8 +55,42 @@ pub(crate) struct DraftImpact {
     /// The first topic version of the cause's S-09 row, when it has one.
     row: Option<u64>,
     cause: CauseText,
+    /// The same cause as numbers only, for a regeneration to record.
+    pub(crate) kind: PartCauseKind,
     /// The cause event's ledger position, the primary order.
     position: usize,
+}
+
+/// The fixed sentence of a cause that is told by numbers only.
+pub(super) fn cause_sentence(kind: PartCauseKind) -> String {
+    match kind {
+        PartCauseKind::InputsChanged => {
+            "What this part consumes now differs from what it recorded.".into()
+        }
+        PartCauseKind::InvariantRevised {
+            ordinal,
+            from_version,
+            to_version,
+        } => format!("Invariant {ordinal} was revised: version {from_version} → {to_version}."),
+        PartCauseKind::StatementCorrected {
+            number,
+            from_version,
+            to_version,
+        } => format!(
+            "Client statement {number} was corrected: wording version {from_version} → {to_version}."
+        ),
+        PartCauseKind::StatementSuperseded {
+            number,
+            replacement,
+        } => format!("Client statement {number} was superseded by statement {replacement}."),
+        PartCauseKind::ReconsiderationChange { number } => {
+            format!("A recorded change reached this part during reconsideration {number}.")
+        }
+    }
+}
+
+fn fixed(kind: PartCauseKind) -> (CauseText, PartCauseKind) {
+    (CauseText::Fixed(cause_sentence(kind)), kind)
 }
 
 /// The order of a part: template order, undetermined last.
@@ -94,9 +129,10 @@ impl Found<'_> {
         draft: u64,
         part: Option<DraftSection>,
         event_id: Uuid,
-        cause: CauseText,
+        cause: (CauseText, PartCauseKind),
         reconsideration: Reconsideration,
     ) {
+        let (cause, kind) = cause;
         let Some(&position) = self.positions.get(&event_id) else {
             return;
         };
@@ -112,6 +148,7 @@ impl Found<'_> {
                 reconsideration,
                 row: self.rows.get(&event_id).copied(),
                 cause,
+                kind,
                 position,
             });
     }
@@ -142,22 +179,48 @@ fn reconsideration_status(closure: Option<&Closure>) -> ArtifactImpactReconsider
     }
 }
 
-/// The sections of `draft` whose lineage names the claim or material `id`.
-/// A draft from before the impact lineage (no `ImpactBasis` marker) never gets
-/// a part from identifiers: it stays undetermined.
-fn lineage_parts(draft: &DraftRecord, target: ChangeTarget) -> BTreeSet<DraftSection> {
+/// Whether the part was rendered by a renderer that records the impact
+/// lineage: a regeneration always is, a whole generation is when it holds the
+/// `ImpactBasis` marker.
+pub(super) fn part_marked(
+    generated: &GeneratedArtifactState,
+    record: &DraftRecord,
+    part: &DraftPart,
+) -> bool {
+    let rendered = if part.basis.rendered_version == record.generated.version {
+        Some(record)
+    } else {
+        generated.draft(record.generated.kind, part.basis.rendered_version)
+    };
+    rendered.is_some_and(|rendered| match rendered.origin {
+        DraftOrigin::Regenerated { .. } => true,
+        DraftOrigin::Generated => rendered
+            .generated
+            .lineage
+            .iter()
+            .any(|entry| entry.source == LineageSource::ImpactBasis),
+    })
+}
+
+/// The parts of `draft` whose lineage names the claim or material `id`.
+/// A draft with a part from before the impact lineage (no `ImpactBasis`
+/// marker) never gets a part from identifiers: it stays undetermined.
+fn lineage_parts(
+    generated: &GeneratedArtifactState,
+    draft: &DraftRecord,
+    target: ChangeTarget,
+) -> BTreeSet<DraftSection> {
     if !draft
-        .generated
-        .lineage
+        .parts
         .iter()
-        .any(|entry| entry.source == LineageSource::ImpactBasis)
+        .all(|part| part_marked(generated, draft, part))
     {
         return BTreeSet::new();
     }
     draft
-        .generated
-        .lineage
+        .parts
         .iter()
+        .flat_map(|part| part.lineage.iter())
         .filter(|entry| match target {
             ChangeTarget::Claim { id } => {
                 (matches!(
@@ -177,10 +240,35 @@ fn lineage_parts(draft: &DraftRecord, target: ChangeTarget) -> BTreeSet<DraftSec
             ChangeTarget::Material { id } => {
                 entry.source == LineageSource::Evidence && entry.source_id == Some(id)
             }
+            // An invariant a part listed and a client statement a claim of a
+            // part cited are named by the exact id the lineage recorded.
+            ChangeTarget::Invariant { id } => {
+                entry.source == LineageSource::Invariant && entry.source_id == Some(id)
+            }
+            ChangeTarget::ClientStatement { id } => {
+                entry.source == LineageSource::ClientCitation && entry.source_id == Some(id)
+            }
             _ => false,
         })
         .map(|entry| entry.section)
         .collect()
+}
+
+/// Whether a cause that names parts reaches one of them without being a
+/// cause of the reconsidered record: a named part rendered from another
+/// official record, before the cause was recorded. Such a cause is not
+/// dropped; it stays undetermined.
+fn unplaced(
+    record: &DraftRecord,
+    named: &BTreeSet<DraftSection>,
+    reconsidered: Uuid,
+    cause_topic_version: u64,
+) -> bool {
+    record.parts.iter().any(|part| {
+        named.contains(&part.section)
+            && part.basis.official_event_id != reconsidered
+            && cause_topic_version > part.basis.topic_version
+    })
 }
 
 /// Derives every draft impact of `snapshot` for the current viewer: the
@@ -276,112 +364,139 @@ pub(crate) fn derive(
 
     for record in &generated.drafts {
         let draft = &record.generated;
-        let Some(&drafted_at) = positions.get(&record.event_id) else {
+        if !positions.contains_key(&record.event_id) {
             continue;
-        };
-        let generated_at = draft.generated_topic_version;
-
-        // Invariants the draft listed, revised after it.
-        for entry in draft
-            .lineage
-            .iter()
-            .filter(|entry| entry.source == LineageSource::Invariant)
-        {
-            let (Some(invariant), Some(listed)) = (entry.source_id, entry.version) else {
-                continue;
-            };
-            let Some(&ordinal) = ordinals.get(&invariant) else {
-                continue;
-            };
-            for revision in revisions.iter().filter(|revision| {
-                revision.invariant == invariant
-                    && revision.topic_version > generated_at
-                    && revision.position > drafted_at
-                    && revision.version > listed
-            }) {
-                found.add(
-                    draft.version,
-                    Some(entry.section),
-                    revision.event_id,
-                    CauseText::Fixed(format!(
-                        "Invariant {ordinal} was revised: version {listed} → {}.",
-                        revision.version
-                    )),
-                    None,
-                );
-            }
         }
+        // Each part is judged from where it was rendered: its own draft's
+        // ledger position and topic version, so a part copied from an earlier
+        // draft is not rebased and a part rendered again starts over.
+        let rendered_at = |part: &DraftPart| {
+            generated
+                .draft(draft.kind, part.basis.rendered_version)
+                .and_then(|rendered| positions.get(&rendered.event_id))
+                .copied()
+        };
 
-        // Client statements a claim of a part cited, corrected or superseded
-        // after the draft. A correction names the cited wording version;
-        // each supersession in the chain from the cited statement is its own
-        // cause.
-        for entry in draft
-            .lineage
-            .iter()
-            .filter(|entry| entry.source == LineageSource::ClientCitation)
-        {
-            let (Some(cited), Some(wording)) = (entry.source_id, entry.version) else {
+        // Invariants a part listed, revised after it was rendered.
+        for part in &record.parts {
+            let Some(drafted_at) = rendered_at(part) else {
                 continue;
             };
-            if !numbers.contains_key(&cited) {
-                continue;
-            }
-            // The chain from the cited statement is followed over the whole
-            // relay, so a replacement recorded before the draft still makes
-            // its own replacement a change of this citation; only events
-            // after the draft are impacts.
-            let mut chain = BTreeSet::from([cited]);
-            for (position, event_id, fact) in &relay {
-                let after = *position > drafted_at;
-                match fact {
-                    RelayFact::Corrected { id, version }
-                        if after && chain.contains(id) && (*id != cited || *version > wording) =>
-                    {
-                        let member = numbers.get(id).copied().unwrap_or_default();
-                        let from = if *id == cited { wording } else { version - 1 };
-                        found.add(
-                            draft.version,
-                            Some(entry.section),
-                            *event_id,
-                            CauseText::Fixed(format!(
-                                "Client statement {member} was corrected: wording version {from} → {version}."
-                            )),
-                            None,
-                        );
-                    }
-                    RelayFact::Recorded {
-                        id,
-                        supersedes: Some(earlier),
-                    } if by_number
-                        .get(earlier)
-                        .is_some_and(|old| chain.contains(old)) =>
-                    {
-                        chain.insert(*id);
-                        if after {
-                            let replacement = numbers.get(id).copied().unwrap_or_default();
-                            found.add(
-                                draft.version,
-                                Some(entry.section),
-                                *event_id,
-                                CauseText::Fixed(format!(
-                                    "Client statement {earlier} was superseded by statement {replacement}."
-                                )),
-                                None,
-                            );
-                        }
-                    }
-                    _ => {}
+            let generated_at = part.basis.topic_version;
+            for entry in part
+                .lineage
+                .iter()
+                .filter(|entry| entry.source == LineageSource::Invariant)
+            {
+                let (Some(invariant), Some(listed)) = (entry.source_id, entry.version) else {
+                    continue;
+                };
+                let Some(&ordinal) = ordinals.get(&invariant) else {
+                    continue;
+                };
+                for revision in revisions.iter().filter(|revision| {
+                    revision.invariant == invariant
+                        && revision.topic_version > generated_at
+                        && revision.position > drafted_at
+                        && revision.version > listed
+                }) {
+                    found.add(
+                        draft.version,
+                        Some(entry.section),
+                        revision.event_id,
+                        fixed(PartCauseKind::InvariantRevised {
+                            ordinal,
+                            from_version: listed,
+                            to_version: revision.version,
+                        }),
+                        None,
+                    );
                 }
             }
         }
 
-        // Recorded reconsiderations of the official record the draft used.
+        // Client statements a claim of a part cited, corrected or superseded
+        // after the part was rendered. A correction names the cited wording
+        // version; each supersession in the chain from the cited statement
+        // is its own cause.
+        for part in &record.parts {
+            let Some(drafted_at) = rendered_at(part) else {
+                continue;
+            };
+            for entry in part
+                .lineage
+                .iter()
+                .filter(|entry| entry.source == LineageSource::ClientCitation)
+            {
+                let (Some(cited), Some(wording)) = (entry.source_id, entry.version) else {
+                    continue;
+                };
+                if !numbers.contains_key(&cited) {
+                    continue;
+                }
+                // The chain from the cited statement is followed over the
+                // whole relay, so a replacement recorded before the part
+                // still makes its own replacement a change of this citation;
+                // only events after the part are impacts.
+                let mut chain = BTreeSet::from([cited]);
+                for (position, event_id, fact) in &relay {
+                    let after = *position > drafted_at;
+                    match fact {
+                        RelayFact::Corrected { id, version }
+                            if after
+                                && chain.contains(id)
+                                && (*id != cited || *version > wording) =>
+                        {
+                            let member = numbers.get(id).copied().unwrap_or_default();
+                            let from = if *id == cited { wording } else { version - 1 };
+                            found.add(
+                                draft.version,
+                                Some(entry.section),
+                                *event_id,
+                                fixed(PartCauseKind::StatementCorrected {
+                                    number: member,
+                                    from_version: from,
+                                    to_version: *version,
+                                }),
+                                None,
+                            );
+                        }
+                        RelayFact::Recorded {
+                            id,
+                            supersedes: Some(earlier),
+                        } if by_number
+                            .get(earlier)
+                            .is_some_and(|old| chain.contains(old)) =>
+                        {
+                            chain.insert(*id);
+                            if after {
+                                let replacement = numbers.get(id).copied().unwrap_or_default();
+                                found.add(
+                                    draft.version,
+                                    Some(entry.section),
+                                    *event_id,
+                                    fixed(PartCauseKind::StatementSuperseded {
+                                        number: *earlier,
+                                        replacement,
+                                    }),
+                                    None,
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // Recorded reconsiderations of an official record a part used.
         for reconsideration in reconsiderations
             .reconsiderations
             .iter()
             .filter(|reconsideration| {
-                reconsideration.opened.official_event_id == draft.official_event_id
+                record.parts.iter().any(|part| {
+                    part.basis.official_event_id == reconsideration.opened.official_event_id
+                })
             })
         {
             let end = match &reconsideration.closure {
@@ -398,13 +513,30 @@ pub(crate) fn derive(
                     .unwrap_or(u64::MAX),
             };
             let status = reconsideration_status(reconsideration.closure.as_ref());
-            let tag = Some((reconsideration.opened.reconsideration, status));
-            let since = reconsideration
-                .opened
-                .agreed_topic_version
-                .max(generated_at);
+            let number = reconsideration.opened.reconsideration;
+            let tag = Some((number, status));
+            // The parts of the reconsidered record, each from its own basis.
+            let used: Vec<&DraftPart> = record
+                .parts
+                .iter()
+                .filter(|part| {
+                    part.basis.official_event_id == reconsideration.opened.official_event_id
+                })
+                .collect();
+            let since_of = |part: &DraftPart| {
+                reconsideration
+                    .opened
+                    .agreed_topic_version
+                    .max(part.basis.topic_version)
+            };
+            // With no part named, the oldest part of the record bounds it.
+            let any_since = used
+                .iter()
+                .map(|part| since_of(part))
+                .min()
+                .unwrap_or(u64::MAX);
             for (index, cause) in causes.iter().enumerate() {
-                if !cause.valid() || cause.topic_version <= since || cause.topic_version > end {
+                if !cause.valid() || cause.topic_version <= any_since || cause.topic_version > end {
                     continue;
                 }
                 let event_id = cause.event_id();
@@ -412,13 +544,38 @@ pub(crate) fn derive(
                 if found.tag(draft.version, event_id, tag) {
                     continue;
                 }
-                let parts = lineage_parts(record, cause.cause().target);
-                let text = CauseText::Context(index);
-                if parts.is_empty() {
+                let named = lineage_parts(generated, record, cause.cause().target);
+                let text = (
+                    CauseText::Context(index),
+                    PartCauseKind::ReconsiderationChange { number },
+                );
+                if named.is_empty() {
                     found.add(draft.version, None, event_id, text, tag);
                 } else {
-                    for part in parts {
-                        found.add(draft.version, Some(part), event_id, text.clone(), tag);
+                    for part in used
+                        .iter()
+                        .filter(|part| named.contains(&part.section))
+                        .filter(|part| cause.topic_version > since_of(part))
+                    {
+                        found.add(
+                            draft.version,
+                            Some(part.section),
+                            event_id,
+                            text.clone(),
+                            tag,
+                        );
+                    }
+                    // A named part rendered from another official record is
+                    // not this reconsideration's: a cause recorded after it
+                    // was rendered still cannot be placed, so it is not
+                    // dropped but left undetermined.
+                    if unplaced(
+                        record,
+                        &named,
+                        reconsideration.opened.official_event_id,
+                        cause.topic_version,
+                    ) {
+                        found.add(draft.version, None, event_id, text, tag);
                     }
                 }
             }
@@ -1238,6 +1395,10 @@ mod tests {
         state_of(&snapshot).drafts.remove(0)
     }
 
+    fn lineage_parts_of(record: &DraftRecord, target: ChangeTarget) -> BTreeSet<DraftSection> {
+        lineage_parts(&GeneratedArtifactState::default(), record, target)
+    }
+
     #[test]
     fn a_dispute_is_reached_through_the_claim_it_disputes_and_unmarked_drafts_name_no_part() {
         let dispute = LineageEntry {
@@ -1248,16 +1409,16 @@ mod tests {
         let record = record_of(vec![marked(), dispute.clone()]);
         for claim in [30, 31] {
             assert_eq!(
-                lineage_parts(&record, ChangeTarget::Claim { id: id(claim) }),
+                lineage_parts_of(&record, ChangeTarget::Claim { id: id(claim) }),
                 BTreeSet::from([DraftSection::OpenDissent]),
                 "claim {claim}"
             );
         }
-        assert!(lineage_parts(&record, ChangeTarget::Claim { id: id(32) }).is_empty());
+        assert!(lineage_parts_of(&record, ChangeTarget::Claim { id: id(32) }).is_empty());
         // Without the marker the same lineage proves nothing.
         let unmarked = record_of(vec![dispute]);
-        assert!(lineage_parts(&unmarked, ChangeTarget::Claim { id: id(30) }).is_empty());
-        assert!(lineage_parts(&unmarked, ChangeTarget::Claim { id: id(31) }).is_empty());
+        assert!(lineage_parts_of(&unmarked, ChangeTarget::Claim { id: id(30) }).is_empty());
+        assert!(lineage_parts_of(&unmarked, ChangeTarget::Claim { id: id(31) }).is_empty());
     }
 
     fn official_record(event_id: u128, topic_version: u64) -> RecordedDomainEvent {
@@ -1323,5 +1484,27 @@ mod tests {
                 Some(ArtifactImpactReconsiderationStatusWire::Reofficialized)
             ]
         );
+    }
+
+    #[test]
+    fn a_named_part_of_another_official_record_is_not_dropped_when_the_cause_is_after_it() {
+        let draft = |official: u128, topic_version: u64| {
+            let mut record = record_of(vec![marked()]);
+            for part in &mut record.parts {
+                part.basis.official_event_id = id(official);
+                part.basis.topic_version = topic_version;
+            }
+            record
+        };
+        let named = BTreeSet::from([DraftSection::PremisesAndEvidence]);
+        // The part was rendered from the reconsidered record: its own window
+        // places the cause.
+        assert!(!unplaced(&draft(OFFICIAL, 3), &named, id(OFFICIAL), 9));
+        // Rendered from another official record before the cause: unplaced.
+        assert!(unplaced(&draft(951, 3), &named, id(OFFICIAL), 9));
+        // Rendered from another official record after the cause: the cause
+        // is behind the part and is rightly not its impact.
+        assert!(!unplaced(&draft(951, 9), &named, id(OFFICIAL), 9));
+        assert!(!unplaced(&draft(951, 3), &BTreeSet::new(), id(OFFICIAL), 9));
     }
 }

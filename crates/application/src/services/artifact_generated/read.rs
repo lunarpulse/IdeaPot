@@ -5,33 +5,23 @@ use super::super::workbench::{objection_status_label, state_label, WorkbenchErro
 use super::super::{context_reason, member_name, premise, recheck_topic_access};
 use super::context::{collect, Collected};
 use super::fold_generated;
-use super::impact::{derive, wire_rows};
+use super::impact::{cause_sentence, derive, wire_rows, DraftImpact};
+use super::judge::{judge, parts_current, Judgement};
+use super::render::split_prd;
 use crate::{
-    AccessReadPort, AccessService, ClockPort, ContentRef, ContentStorePort, DraftRecord,
-    DraftSection, GeneratedArtifactKind, GeneratedArtifactState, LedgerPosition, LineageEntry,
-    LineageSource, LineageState, OmissionKind, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    AccessReadPort, AccessService, ClockPort, ContentRef, ContentStorePort, DraftOrigin,
+    DraftRecord, DraftSection, GeneratedArtifactKind, GeneratedArtifactState, LedgerPosition,
+    LineageEntry, LineageSource, LineageState, OmissionKind, Uuid, WorkbenchReadPort,
+    WorkbenchSnapshot,
 };
 use ideapot_wire::artifact::{
-    ArtifactDraftWire, ArtifactImpactWire, ArtifactLineageWire, ArtifactOfficialWire,
-    ArtifactSectionWire, ArtifactsWire, DraftStandingWire,
+    ArtifactDraftWire, ArtifactImpactWire, ArtifactLineageWire, ArtifactMarkWire,
+    ArtifactOfficialWire, ArtifactPartBasisWire, ArtifactPartDiffWire, ArtifactPendingPartWire,
+    ArtifactPendingWire, ArtifactSectionWire, ArtifactStatusWire, ArtifactUpdateWire,
+    ArtifactsWire, DraftStandingWire,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-/// The template sections in order with their headings.
-const SECTIONS: [(DraftSection, &str); 5] = [
-    (DraftSection::OfficialDecision, "Official decision"),
-    (
-        DraftSection::ConditionsAndUncertainty,
-        "Conditions and uncertainty",
-    ),
-    (DraftSection::PremisesAndEvidence, "Premises and evidence"),
-    (
-        DraftSection::OpenDissent,
-        "Open dissent and unresolved points",
-    ),
-    (DraftSection::Unconfirmed, "Unconfirmed"),
-];
 
 /// The template heading of a section.
 pub(super) fn section_heading(section: DraftSection) -> &'static str {
@@ -102,19 +92,23 @@ fn lineage_wire(snapshot: &WorkbenchSnapshot, entry: &LineageEntry) -> ArtifactL
     }
 }
 
-fn sections_wire(
-    snapshot: &WorkbenchSnapshot,
-    lineage: &[LineageEntry],
-) -> Vec<ArtifactSectionWire> {
-    SECTIONS
+fn sections_wire(snapshot: &WorkbenchSnapshot, record: &DraftRecord) -> Vec<ArtifactSectionWire> {
+    record
+        .parts
         .iter()
-        .map(|(section, heading)| ArtifactSectionWire {
-            heading: (*heading).into(),
-            lineage: lineage
+        .map(|part| ArtifactSectionWire {
+            heading: section_heading(part.section).into(),
+            basis: ArtifactPartBasisWire {
+                rendered_version: part.basis.rendered_version,
+                topic_version: part.basis.topic_version,
+                official_version: part.basis.official_version,
+                wording_version: part.basis.wording_version,
+                official_topic_version: part.basis.official_topic_version,
+            },
+            lineage: part
+                .lineage
                 .iter()
-                .filter(|entry| {
-                    entry.section == *section && entry.source != LineageSource::ImpactBasis
-                })
+                .filter(|entry| entry.source != LineageSource::ImpactBasis)
                 .map(|entry| lineage_wire(snapshot, entry))
                 .collect(),
         })
@@ -137,15 +131,17 @@ fn evidence_readable(collected: Option<&Collected>, lineage: &[LineageEntry]) ->
         })
 }
 
-/// Whether a stored lineage still equals the recomputed one. A draft that
-/// predates the impact lineage (no `ImpactBasis` marker) is compared without
-/// the invariant and citation entries the recomputation now adds: it neither
+/// Whether the stored lineage of a part still equals the recomputed one of
+/// its section. A part rendered before the impact lineage (`marked` is false:
+/// no `ImpactBasis` marker in its generation) is compared without the
+/// invariant and citation entries the recomputation now adds: it neither
 /// gains nor loses a standing for what it never recorded.
-fn lineage_matches(stored: &[LineageEntry], recomputed: &[LineageEntry]) -> bool {
-    if stored
-        .iter()
-        .any(|entry| entry.source == LineageSource::ImpactBasis)
-    {
+pub(super) fn lineage_matches(
+    stored: &[LineageEntry],
+    recomputed: &[LineageEntry],
+    marked: bool,
+) -> bool {
+    if marked {
         return stored == recomputed;
     }
     let evidence_omission = |entry: &LineageEntry| {
@@ -208,6 +204,75 @@ pub(super) async fn readable_body(
     content.get(&generated.body).await.ok().flatten()
 }
 
+fn pending_wire(judgement: &Judgement) -> ArtifactPendingWire {
+    ArtifactPendingWire {
+        parts: judgement
+            .affected
+            .iter()
+            .map(|(section, causes)| ArtifactPendingPartWire {
+                heading: section_heading(*section).into(),
+                causes: causes
+                    .iter()
+                    .map(|cause| cause_sentence(cause.kind))
+                    .collect(),
+            })
+            .collect(),
+        undetermined: judgement.undetermined,
+    }
+}
+
+/// The comparison of an updated draft with its base: the exact text of each
+/// part rendered again before and after, and why. Hidden entirely when the
+/// base text is unreadable or either body lacks the template's boundaries.
+fn update_wire(
+    record: &DraftRecord,
+    base_version: u64,
+    causes: &[crate::PartCause],
+    base: Option<&str>,
+    text: &str,
+) -> ArtifactUpdateWire {
+    let split = base.and_then(|base| Some((split_prd(base).ok()?, split_prd(text).ok()?)));
+    let Some((before, after)) = split else {
+        return ArtifactUpdateWire {
+            base_version,
+            diff_hidden: true,
+            parts: Vec::new(),
+        };
+    };
+    let hidden = || ArtifactUpdateWire {
+        base_version,
+        diff_hidden: true,
+        parts: Vec::new(),
+    };
+    let mut parts = Vec::with_capacity(record.parts.len());
+    for (index, part) in record.parts.iter().enumerate() {
+        let (Some(before), Some(after)) = (
+            before.sections.get(index).copied(),
+            after.sections.get(index).copied(),
+        ) else {
+            return hidden();
+        };
+        let regenerated = part.basis.rendered_version == record.generated.version;
+        parts.push(ArtifactPartDiffWire {
+            heading: section_heading(part.section).into(),
+            regenerated,
+            changed: regenerated && before != after,
+            causes: causes
+                .iter()
+                .filter(|cause| cause.section == part.section)
+                .map(|cause| cause_sentence(cause.kind))
+                .collect(),
+            before: regenerated.then(|| before.to_owned()),
+            after: regenerated.then(|| after.to_owned()),
+        });
+    }
+    ArtifactUpdateWire {
+        base_version,
+        diff_hidden: false,
+        parts,
+    }
+}
+
 /// The S-10 read: the topic's PRD drafts newest first with their standing,
 /// body and per-section lineage, and the current official content, the same
 /// for every current member (a related member reads exactly what an
@@ -248,17 +313,19 @@ impl ArtifactService {
     /// differs from the stored one, needs review.
     async fn standing(
         &self,
+        state: &GeneratedArtifactState,
         record: &DraftRecord,
         current_event: Option<Uuid>,
         collected: Option<&Collected>,
         recomputed: &[LineageEntry],
     ) -> (DraftStandingWire, Option<String>) {
-        let generated = &record.generated;
         let Some(body) = readable_body(self.content.as_ref(), record, collected).await else {
             return (DraftStandingWire::SourceUnavailable, None);
         };
-        let unchanged = current_event == Some(generated.official_event_id)
-            && lineage_matches(&generated.lineage, recomputed);
+        // Each part is compared with its own recorded input: a part copied
+        // from an earlier draft keeps that draft's basis, so an update never
+        // makes an untouched part look stale, nor a stale one look current.
+        let unchanged = parts_current(state, record, current_event, recomputed);
         let standing = if unchanged {
             DraftStandingWire::Current
         } else {
@@ -275,7 +342,7 @@ impl ArtifactService {
         snapshot: &WorkbenchSnapshot,
         generated: &GeneratedArtifactState,
         standings: &BTreeMap<u64, (DraftStandingWire, Option<String>)>,
-    ) -> Result<BTreeMap<u64, Vec<ArtifactImpactWire>>, WorkbenchError> {
+    ) -> Result<(BTreeMap<u64, Vec<ArtifactImpactWire>>, Vec<DraftImpact>), WorkbenchError> {
         let shown = |version: u64| {
             standings
                 .get(&version)
@@ -286,7 +353,7 @@ impl ArtifactService {
             .iter()
             .any(|record| shown(record.generated.version))
         {
-            return Ok(BTreeMap::new());
+            return Ok((BTreeMap::new(), Vec::new()));
         }
         let (_, reconsiderations) = fold_reconsiderations(snapshot)?;
         let premises = premise::recorded_changes(snapshot);
@@ -308,7 +375,7 @@ impl ArtifactService {
         {
             by_draft.entry(wire.draft_version).or_default().push(wire);
         }
-        Ok(by_draft)
+        Ok((by_draft, found))
     }
 
     /// The S-10 read for `viewer`. Non-members, missing topics and a viewer
@@ -363,8 +430,14 @@ impl ArtifactService {
         for record in generated.drafts.iter().rev() {
             standings.insert(
                 record.generated.version,
-                self.standing(record, current_event, collected.as_ref(), &recomputed)
-                    .await,
+                self.standing(
+                    &generated,
+                    record,
+                    current_event,
+                    collected.as_ref(),
+                    &recomputed,
+                )
+                .await,
             );
         }
         // A failure to judge the impacts never fails the listing, and never
@@ -374,18 +447,60 @@ impl ArtifactService {
             .await
             .ok();
         let impacts_failed = assessed.is_none();
-        let mut impacts = assessed.unwrap_or_default();
+        let (mut impacts, raw_impacts) = assessed.unwrap_or_default();
+        // The newest draft is the one an update or a mark would act on: what
+        // the current input still asks of it, part by part.
+        let newest = generated.latest(GeneratedArtifactKind::Prd);
+        let pending = match (newest, current_event) {
+            (Some(record), Some(current_event))
+                if standings
+                    .get(&record.generated.version)
+                    .is_some_and(|(standing, _)| {
+                        *standing != DraftStandingWire::SourceUnavailable
+                    }) =>
+            {
+                let mut judgement =
+                    judge(&generated, record, current_event, &recomputed, &raw_impacts);
+                // Without the impact assessment the scope cannot be ruled
+                // out: the parts the recorded inputs name stay listed, and
+                // the scope is undetermined.
+                judgement.undetermined |= impacts_failed;
+                (!judgement.is_current()).then(|| pending_wire(&judgement))
+            }
+            _ => None,
+        };
+        let newest_version = newest.map(|record| record.generated.version);
+        // The standing bodies, kept for the comparison of updated drafts.
+        let bodies: BTreeMap<u64, Option<String>> = standings
+            .iter()
+            .map(|(version, (_, body))| (*version, body.clone()))
+            .collect();
         let mut drafts = Vec::with_capacity(generated.drafts.len());
         for record in generated.drafts.iter().rev() {
             let draft = &record.generated;
             let Some((standing, body)) = standings.remove(&draft.version) else {
                 continue;
             };
-            let sections = if standing == DraftStandingWire::SourceUnavailable {
-                Vec::new()
+            let shown = standing != DraftStandingWire::SourceUnavailable;
+            let sections = if shown {
+                sections_wire(&snapshot, record)
             } else {
-                sections_wire(&snapshot, &draft.lineage)
+                Vec::new()
             };
+            let update = match (&record.origin, body.as_deref()) {
+                (
+                    DraftOrigin::Regenerated {
+                        base_version,
+                        causes,
+                    },
+                    Some(text),
+                ) if shown => {
+                    let base = bodies.get(base_version).and_then(|base| base.as_deref());
+                    Some(update_wire(record, *base_version, causes, base, text))
+                }
+                _ => None,
+            };
+            let mark = generated.mark_of(draft.version);
             drafts.push(ArtifactDraftWire {
                 kind: match draft.kind {
                     GeneratedArtifactKind::Prd => "PRD".into(),
@@ -397,11 +512,26 @@ impl ArtifactService {
                 official_topic_version: draft.official_topic_version,
                 generated_by: member_name(&snapshot, draft.generated_by),
                 standing,
+                status: if mark.is_some() {
+                    ArtifactStatusWire::OfficialMarked
+                } else {
+                    ArtifactStatusWire::Draft
+                },
+                superseded: newest_version != Some(draft.version),
+                mark: mark.filter(|_| shown).map(|mark| ArtifactMarkWire {
+                    marked_by: member_name(&snapshot, mark.marked_by),
+                    marked_topic_version: mark.marked_topic_version,
+                }),
+                update,
+                pending: if newest_version == Some(draft.version) {
+                    pending.clone()
+                } else {
+                    None
+                },
                 body,
                 sections,
                 impacts: impacts.remove(&draft.version).unwrap_or_default(),
-                impacts_unavailable: impacts_failed
-                    && standing != DraftStandingWire::SourceUnavailable,
+                impacts_unavailable: impacts_failed && shown,
             });
         }
         recheck_topic_access(
@@ -431,6 +561,14 @@ impl ArtifactService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A whole generation's lineage: marked when it holds the marker.
+    fn whole_matches(stored: &[LineageEntry], recomputed: &[LineageEntry]) -> bool {
+        let marked = stored
+            .iter()
+            .any(|entry| entry.source == LineageSource::ImpactBasis);
+        lineage_matches(stored, recomputed, marked)
+    }
 
     fn entry(section: DraftSection, source: LineageSource, version: Option<u64>) -> LineageEntry {
         LineageEntry {
@@ -501,23 +639,23 @@ mod tests {
     #[test]
     fn a_draft_from_before_the_impact_lineage_is_compared_without_the_new_entries() {
         let stored = earlier();
-        assert!(lineage_matches(&stored, &with_impact_lineage(earlier())));
+        assert!(whole_matches(&stored, &with_impact_lineage(earlier())));
         let mut changed = with_impact_lineage(earlier());
         changed[5].version = Some(3);
-        assert!(!lineage_matches(&stored, &changed));
+        assert!(!whole_matches(&stored, &changed));
     }
 
     #[test]
     fn a_draft_with_the_impact_lineage_is_compared_in_full() {
         let stored = with_impact_lineage(earlier());
-        assert!(lineage_matches(&stored, &stored));
+        assert!(whole_matches(&stored, &stored));
         assert!(
-            !lineage_matches(&stored, &earlier()),
+            !whole_matches(&stored, &earlier()),
             "an invariant the draft listed that is gone changes it"
         );
         let mut revised = stored.clone();
         revised[2].version = Some(2);
-        assert!(!lineage_matches(&stored, &revised));
+        assert!(!whole_matches(&stored, &revised));
         // Even a draft that listed none records the marker, so an invariant
         // proposed later is a change.
         let empty = {
@@ -532,8 +670,8 @@ mod tests {
             );
             base
         };
-        assert!(lineage_matches(&empty, &empty));
-        assert!(!lineage_matches(&empty, &with_impact_lineage(earlier())));
+        assert!(whole_matches(&empty, &empty));
+        assert!(!whole_matches(&empty, &with_impact_lineage(earlier())));
     }
 
     #[test]
@@ -560,13 +698,13 @@ mod tests {
         let stored = vec![evidence(1), evidence(2), evidence(3), omission(2)];
         // The budget shrank by the new entries: one fewer kept, one more cut.
         let recomputed = vec![evidence(1), evidence(2), omission(3)];
-        assert!(lineage_matches(&stored, &recomputed));
+        assert!(whole_matches(&stored, &recomputed));
         // An evidence entry that changed is still a change.
         let mut changed = recomputed.clone();
         changed[0].version = Some(2);
-        assert!(!lineage_matches(&stored, &changed));
+        assert!(!whole_matches(&stored, &changed));
         // Without a stored cut the evidence is compared exactly.
-        assert!(!lineage_matches(&stored[..3], &recomputed[..2]));
+        assert!(!whole_matches(&stored[..3], &recomputed[..2]));
         // A marked draft is always compared in full.
         let mut marked = stored.clone();
         marked.insert(
@@ -577,6 +715,6 @@ mod tests {
                 Some(1),
             ),
         );
-        assert!(!lineage_matches(&marked, &recomputed));
+        assert!(!whole_matches(&marked, &recomputed));
     }
 }

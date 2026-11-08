@@ -2169,5 +2169,34 @@ mod tests {
         evolve_topic_access(&mut facts, &event, 100);
         assert_eq!(facts.version, 7);
         assert_eq!(facts.related, [owner, related].into());
+        // The update and the official mark use the same content-free kind,
+        // for the same members only.
+        let mark =
+            DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::ArtifactVersionOfficialMarked(
+                crate::artifact::generated::ArtifactVersionOfficialMarked {
+                    topic_id,
+                    kind: GeneratedArtifactKind::Prd,
+                    version: 1,
+                    marked_by: owner,
+                    marked_topic_version: 7,
+                },
+            ));
+        assert_eq!(notification_topic(&mark), Some(topic_id));
+        for principal in [owner, related, member] {
+            assert_eq!(
+                notification_decision(principal, &mark, &facts, &[], &[], None),
+                NotificationDecision::Artifact
+            );
+        }
+        assert_eq!(
+            notification_decision(outsider, &mark, &facts, &[], &[], None),
+            NotificationDecision::None
+        );
+        assert_eq!(
+            notification_decision(member, &mark, &removed, &[], &[], None),
+            NotificationDecision::None
+        );
+        evolve_topic_access(&mut facts, &mark, 101);
+        assert_eq!((facts.version, facts.related.len()), (7, 2));
     }
 }

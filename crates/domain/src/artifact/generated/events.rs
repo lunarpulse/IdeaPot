@@ -43,6 +43,15 @@ pub enum DraftSection {
     Unconfirmed,
 }
 
+/// Every template section in order.
+pub const DRAFT_SECTIONS: [DraftSection; 5] = [
+    DraftSection::OfficialDecision,
+    DraftSection::ConditionsAndUncertainty,
+    DraftSection::PremisesAndEvidence,
+    DraftSection::OpenDissent,
+    DraftSection::Unconfirmed,
+];
+
 impl CanonicalEncode for DraftSection {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.encode_enum_tag(match self {
@@ -281,12 +290,16 @@ impl CanonicalEncode for DraftGenerated {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GeneratedArtifactEvent {
     DraftGenerated(DraftGenerated),
+    DraftPartsRegenerated(DraftPartsRegenerated),
+    ArtifactVersionOfficialMarked(ArtifactVersionOfficialMarked),
 }
 
 impl GeneratedArtifactEvent {
     pub fn topic_id(&self) -> Uuid {
         match self {
             Self::DraftGenerated(event) => event.topic_id,
+            Self::DraftPartsRegenerated(event) => event.topic_id,
+            Self::ArtifactVersionOfficialMarked(event) => event.topic_id,
         }
     }
 }
@@ -295,6 +308,211 @@ impl CanonicalEncode for GeneratedArtifactEvent {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         match self {
             Self::DraftGenerated(event) => event.encode(enc),
+            Self::DraftPartsRegenerated(event) => event.encode(enc),
+            Self::ArtifactVersionOfficialMarked(event) => event.encode(enc),
         }
+    }
+}
+
+/// What one part of a draft was last rendered from. A part keeps its own
+/// basis when a later draft copies it unchanged, so a draft can mix parts of
+/// different generations and never claims one single basis for the whole
+/// document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartBasis {
+    /// The draft number whose generation or regeneration rendered the part.
+    pub rendered_version: u64,
+    /// The topic version of the snapshot the part was judged on.
+    pub topic_version: u64,
+    /// The header event id of the official record the part is based on.
+    pub official_event_id: Uuid,
+    pub official_version: u64,
+    pub wording_version: u64,
+    pub official_topic_version: u64,
+}
+
+impl CanonicalEncode for PartBasis {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("official_event_id", &self.official_event_id);
+        enc.field("official_topic_version", &self.official_topic_version);
+        enc.field("official_version", &self.official_version);
+        enc.field("rendered_version", &self.rendered_version);
+        enc.field("topic_version", &self.topic_version);
+        enc.field("wording_version", &self.wording_version);
+        enc.finish_map();
+    }
+}
+
+/// One template section of a draft with the basis and the lineage it was
+/// rendered from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPart {
+    pub section: DraftSection,
+    pub basis: PartBasis,
+    /// The part's own lineage, in the template's input order.
+    pub lineage: Vec<LineageEntry>,
+}
+
+impl CanonicalEncode for DraftPart {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("basis", &self.basis);
+        enc.field("lineage", &self.lineage);
+        enc.field("section", &self.section);
+        enc.finish_map();
+    }
+}
+
+/// Why a part was rendered again. Numbers and versions only: no id of a
+/// person or a source, no text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartCauseKind {
+    /// What the part consumes now differs from what it recorded.
+    InputsChanged,
+    /// An invariant the part listed was revised (`ordinal` is its proposal
+    /// order number on the topic).
+    InvariantRevised {
+        ordinal: u64,
+        from_version: u64,
+        to_version: u64,
+    },
+    /// A client statement a claim of the part cited was corrected.
+    StatementCorrected {
+        number: u64,
+        from_version: u64,
+        to_version: u64,
+    },
+    /// A client statement a claim of the part cited was superseded.
+    StatementSuperseded { number: u64, replacement: u64 },
+    /// A recorded change reached the part while a reconsideration of the
+    /// official record it used was recorded.
+    ReconsiderationChange { number: u64 },
+}
+
+impl CanonicalEncode for PartCauseKind {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        match self {
+            Self::InputsChanged => enc.field("kind", "InputsChanged"),
+            Self::InvariantRevised {
+                ordinal,
+                from_version,
+                to_version,
+            } => {
+                enc.field("from_version", from_version);
+                enc.field("kind", "InvariantRevised");
+                enc.field("ordinal", ordinal);
+                enc.field("to_version", to_version);
+            }
+            Self::StatementCorrected {
+                number,
+                from_version,
+                to_version,
+            } => {
+                enc.field("from_version", from_version);
+                enc.field("kind", "StatementCorrected");
+                enc.field("number", number);
+                enc.field("to_version", to_version);
+            }
+            Self::StatementSuperseded {
+                number,
+                replacement,
+            } => {
+                enc.field("kind", "StatementSuperseded");
+                enc.field("number", number);
+                enc.field("replacement", replacement);
+            }
+            Self::ReconsiderationChange { number } => {
+                enc.field("kind", "ReconsiderationChange");
+                enc.field("number", number);
+            }
+        }
+        enc.finish_map();
+    }
+}
+
+/// One cause of one regenerated part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartCause {
+    pub section: DraftSection,
+    /// The header event id of the recorded change; `None` for a difference
+    /// found by comparing inputs.
+    pub event_id: Option<Uuid>,
+    pub kind: PartCauseKind,
+}
+
+impl CanonicalEncode for PartCause {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("event_id", &self.event_id);
+        enc.field("kind", &self.kind);
+        enc.field("section", &self.section);
+        enc.finish_map();
+    }
+}
+
+/// A topic member rendered again the parts of the latest draft that the
+/// topic's current input reaches, and kept the other parts' bytes, lineage
+/// and basis. A new draft, never official. The body is a content reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPartsRegenerated {
+    pub topic_id: Uuid,
+    /// The new draft number, counted with `DraftGenerated` drafts.
+    pub version: u64,
+    /// The latest draft the new one is based on.
+    pub base_version: u64,
+    pub kind: GeneratedArtifactKind,
+    pub regenerated_by: Uuid,
+    /// The topic version of the snapshot the update was judged on.
+    pub generated_topic_version: u64,
+    pub body: ContentRef,
+    /// Every template section in order. A part whose `basis.rendered_version`
+    /// is `version` was rendered again; any other is the base's part, copied.
+    pub parts: Vec<DraftPart>,
+    /// Ordered by section; every rendered-again part has at least one.
+    pub causes: Vec<PartCause>,
+}
+
+impl CanonicalEncode for DraftPartsRegenerated {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("base_version", &self.base_version);
+        enc.field("body", &self.body);
+        enc.field("causes", &self.causes);
+        enc.field("event_type", "DraftPartsRegenerated");
+        enc.field("generated_topic_version", &self.generated_topic_version);
+        enc.field("kind", &self.kind);
+        enc.field("parts", &self.parts);
+        enc.field("regenerated_by", &self.regenerated_by);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("version", &self.version);
+        enc.finish_map();
+    }
+}
+
+/// A current related member marked one exact draft version as an official
+/// artifact after reviewing it. A person's label for that version only: not
+/// an official decision, an agreement or a fact verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactVersionOfficialMarked {
+    pub topic_id: Uuid,
+    pub kind: GeneratedArtifactKind,
+    pub version: u64,
+    pub marked_by: Uuid,
+    /// The topic version of the snapshot the mark was judged on.
+    pub marked_topic_version: u64,
+}
+
+impl CanonicalEncode for ArtifactVersionOfficialMarked {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("event_type", "ArtifactVersionOfficialMarked");
+        enc.field("kind", &self.kind);
+        enc.field("marked_by", &self.marked_by);
+        enc.field("marked_topic_version", &self.marked_topic_version);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("version", &self.version);
+        enc.finish_map();
     }
 }

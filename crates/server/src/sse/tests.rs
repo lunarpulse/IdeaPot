@@ -2430,55 +2430,104 @@ fn client_relay_change_kind_is_snake_case_on_the_wire() {
     );
 }
 
-/// Topic 100's two generated PRD drafts on its one generated-artifact
-/// stream, then the topic 101 fence at position 3.
+/// Topic 100's generated PRD draft, its partial update and the official mark
+/// of the update on its one generated-artifact stream, then the topic 101
+/// fence at position 4.
 fn artifact_page() -> Vec<SequencedEvent> {
     use ideapot_application::{
-        generated_artifact_stream_id, DraftGenerated, DraftSection, GeneratedArtifactEvent,
-        GeneratedArtifactKind, LineageEntry, LineageSource,
+        generated_artifact_stream_id, ArtifactVersionOfficialMarked, DraftGenerated, DraftPart,
+        DraftPartsRegenerated, DraftSection, GeneratedArtifactEvent, GeneratedArtifactKind,
+        LineageEntry, LineageSource, PartBasis, PartCause, PartCauseKind, DRAFT_SECTIONS,
     };
     let topic = Uuid::from_u128(100);
     let reference = |n: u128| ContentRef {
         content_id: Uuid::from_u128(n),
         version: 1,
     };
-    let mut page: Vec<SequencedEvent> = (1u64..=2)
-        .map(|version| {
-            let event = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(
-                DraftGenerated {
-                    topic_id: topic,
-                    version,
-                    kind: GeneratedArtifactKind::Prd,
-                    generated_by: Uuid::from_u128(1),
-                    generated_topic_version: 2,
-                    official_event_id: Uuid::from_u128(1_000),
-                    official_version: 1,
-                    wording_version: 1,
-                    official_topic_version: 1,
-                    body: reference(1_001 + u128::from(version)),
-                    lineage: vec![LineageEntry {
-                        section: DraftSection::OfficialDecision,
-                        source: LineageSource::OfficialWording,
-                        event_id: Uuid::from_u128(1_000),
-                        content: Some(reference(1_010)),
-                        source_id: None,
-                        related_id: None,
-                        version: Some(1),
-                        state: None,
-                        member: None,
-                        statement: None,
-                    }],
-                },
-            ));
-            let mut sequenced = material(version, false);
-            sequenced.stream_version = version;
+    let lineage = |section| LineageEntry {
+        section,
+        source: LineageSource::OfficialWording,
+        event_id: Uuid::from_u128(1_000),
+        content: Some(reference(1_010)),
+        source_id: None,
+        related_id: None,
+        version: Some(1),
+        state: None,
+        member: None,
+        statement: None,
+    };
+    let basis = |rendered_version| PartBasis {
+        rendered_version,
+        topic_version: 2,
+        official_event_id: Uuid::from_u128(1_000),
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 1,
+    };
+    let events = [
+        GeneratedArtifactEvent::DraftGenerated(DraftGenerated {
+            topic_id: topic,
+            version: 1,
+            kind: GeneratedArtifactKind::Prd,
+            generated_by: Uuid::from_u128(1),
+            generated_topic_version: 2,
+            official_event_id: Uuid::from_u128(1_000),
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 1,
+            body: reference(1_002),
+            lineage: vec![lineage(DraftSection::OfficialDecision)],
+        }),
+        GeneratedArtifactEvent::DraftPartsRegenerated(DraftPartsRegenerated {
+            topic_id: topic,
+            version: 2,
+            base_version: 1,
+            kind: GeneratedArtifactKind::Prd,
+            regenerated_by: Uuid::from_u128(2),
+            generated_topic_version: 2,
+            body: reference(1_003),
+            parts: DRAFT_SECTIONS
+                .iter()
+                .map(|section| DraftPart {
+                    section: *section,
+                    basis: basis(if *section == DraftSection::OpenDissent {
+                        2
+                    } else {
+                        1
+                    }),
+                    lineage: if *section == DraftSection::OfficialDecision {
+                        vec![lineage(*section)]
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .collect(),
+            causes: vec![PartCause {
+                section: DraftSection::OpenDissent,
+                event_id: None,
+                kind: PartCauseKind::InputsChanged,
+            }],
+        }),
+        GeneratedArtifactEvent::ArtifactVersionOfficialMarked(ArtifactVersionOfficialMarked {
+            topic_id: topic,
+            kind: GeneratedArtifactKind::Prd,
+            version: 2,
+            marked_by: Uuid::from_u128(1),
+            marked_topic_version: 2,
+        }),
+    ];
+    let mut page: Vec<SequencedEvent> = (1u64..)
+        .zip(events)
+        .map(|(position, event)| {
+            let mut sequenced = material(position, false);
+            sequenced.stream_version = position;
             sequenced.recorded.header.stream_id = generated_artifact_stream_id(topic);
-            sequenced.recorded.event = event;
+            sequenced.recorded.event = DomainEvent::GeneratedArtifact(event);
             sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
             sequenced
         })
         .collect();
-    page.push(other_topic_sentinel(3));
+    page.push(other_topic_sentinel(4));
     page
 }
 
@@ -2528,7 +2577,7 @@ fn set_artifact_membership(reads: &NotificationReads, removed: bool) {
 async fn artifact_replays_a_content_free_artifact_to_current_members_only() {
     for removed in [false, true] {
         for viewer in [1, 2, 3, 4] {
-            let (state, _, _) = artifact_fixture(viewer, removed, 3);
+            let (state, _, _) = artifact_fixture(viewer, removed, 4);
             let mut body = subscribe(Extension(state), resume(0))
                 .await
                 .unwrap()
@@ -2541,7 +2590,7 @@ async fn artifact_replays_a_content_free_artifact_to_current_members_only() {
                 (ChangeKind::AccessRecheck, None)
             );
             if !matches!((viewer, removed), (4, _) | (3, true)) {
-                for position in 1..=2 {
+                for position in 1..=3 {
                     // Exactly the four existing envelope fields are accepted.
                     let change = next_exact_notification(&mut body).await;
                     assert_eq!(
@@ -2562,7 +2611,7 @@ async fn artifact_replays_a_content_free_artifact_to_current_members_only() {
             assert_eq!(
                 (decoded(&fence), fence.kind, fence.topic_id),
                 (
-                    LedgerPosition(3),
+                    LedgerPosition(4),
                     ChangeKind::Material,
                     Some(Uuid::from_u128(101))
                 ),
@@ -2590,9 +2639,9 @@ async fn artifact_live_delivery_is_judged_on_the_membership_at_delivery() {
             // Membership changes after the subscription and before the commit
             // is delivered: the live decision reads the current facts.
             set_artifact_membership(&reads, removed);
-            reader.set_watermark(3);
+            reader.set_watermark(4);
             if !matches!((viewer, removed), (4, _) | (3, true)) {
-                for position in 1..=2 {
+                for position in 1..=3 {
                     let change = next_exact_notification(&mut body).await;
                     assert_eq!(
                         (decoded(&change), change.kind, change.topic_id),
@@ -2609,7 +2658,7 @@ async fn artifact_live_delivery_is_judged_on_the_membership_at_delivery() {
             assert_eq!(
                 (decoded(&fence), fence.kind, fence.topic_id),
                 (
-                    LedgerPosition(3),
+                    LedgerPosition(4),
                     ChangeKind::Material,
                     Some(Uuid::from_u128(101))
                 ),

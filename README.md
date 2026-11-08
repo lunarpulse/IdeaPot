@@ -866,7 +866,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 51 spec files and 133 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 52 spec files and 137 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -906,6 +906,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `epic-client-relay.spec.ts` (the KF-1 relay-stage integration across five accounts in two scenarios: a kept, relayed, answered, corrected and later replaced client question with its viewer-scoped attention, team interpretation, reopened decision, halted execution and an acceptance bound to official version 2 while version 3 stays unreviewed; and silence, a stale relay, a recorded no response, agreement, officialization and a result relay that never become an answer, acceptance or reminder),
 `artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage live, PRD the only choice, and the S-08 panel, official content and topic version unchanged; refusals without official content, for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response recovered by **Retry PRD generation to confirm** with the byte-identical request through live updates and Reload, one draft and the same receipt),
 `artifact-impact.spec.ts` (artifact impact review on S-10 and S-09, three tests: a revised invariant a draft listed reaching only its **Premises and evidence** part live on both screens with the exact versions, apart from an imported artifact's recorded impact (**Recorded artifact impact**, **Affected part: undetermined**) and a later unrelated invariant that names no part; a corrected and twice superseded client statement a claim cited reaching only the part that cited it, each with its S-09 row, the follow-up causes of an already open reconsideration, and the halted irreversible and the reversible execution unchanged; and a draft from before any invariant showing **Affected part: undetermined** only, with private input, another topic, a withdrawn input, a removed member and a non-member never shown any impact),
+`artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related, an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response recovered by **Retry artifact update to confirm** with the byte-identical request after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response recovered once and a removed member's replay refused),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -914,7 +915,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 50 baseline specifications first;
+The `existing` Playwright project runs the 51 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -2528,6 +2529,73 @@ new command. Content-free `artifact` notifications (the existing four fields)
 go to current members only, and with topic, agreement, claim, material and share
 notifications refresh an open S-10 after a 300 ms debounce; losing access removes
 the drafts at once.
+
+**Update affected parts** and **Mark as official artifact** act on the newest
+PRD draft only. When the current input reaches it, the newest draft lists **What
+the current topic input asks of this draft**: each **Affected part: …** with its
+**Cause: …**, judged on the server from the parts' recorded lineage and the
+inputs each part of the template actually consumes (a new public objection, new
+evidence or a re-officialization reaches only the parts that use it). Any
+current member, related or not, may update: the request names the reviewed
+draft and the topic, official stream and generated stream versions read, never
+a part or a cause; the reached parts are rendered again and every other part is
+copied byte for byte with its own lineage and basis into a new draft, which is
+not official and not marked, while the earlier draft stays as it was. The
+updated draft shows **Based on draft …** and, per part, **Changed** or
+**Unchanged**, its causes and the exact **Before** and **After** text (or
+**Comparison unavailable** when the base can no longer be shown), and every part
+says **Rendered in draft …, judged at topic version …**. A current related
+member may mark the newest version after ticking **I reviewed PRD draft v… as
+shown and mark this exact version**; the click confirms that member's review of
+that version and does not prove an independent review. Each draft carries
+independent badges: **Artifact status: Draft** or **Artifact status:
+Official-marked artifact**, **Artifact status: Superseded** once a newer draft
+exists, **Review needed** and **Affected part: undetermined**, always beside
+**Official-marked artifact is a member's artifact label, not an S-08 official
+decision, agreement, or fact verification.** A mark records the member's handle
+and topic version (**Marked as an official artifact by … at Topic v….**) and is
+kept when the input changes again or a newer draft supersedes the version; the
+generated text's own **Draft — not official content** stays as the fact of its
+generation. The server refuses an update with nothing reached (**The PRD draft
+already reflects the current topic input; there is nothing to update.**), an
+update or a mark with an undetermined scope, a mark of a changed version
+(**Review needed: update the draft before marking it as an official
+artifact.**), a member who is not related (**Only related members can mark an
+artifact version as official.**), a second mark (**This artifact version is
+already marked as an official artifact.**) and a source that can no longer be
+shown, a stored text that no longer has the template's section boundaries
+(**The stored PRD draft text no longer has the template's section boundaries;
+generate a new PRD draft instead.**), an update whose copied and new parts
+together would exceed the lineage limit (**The updated PRD draft would exceed the
+lineage limit; generate a new PRD draft instead.**) and a draft recorded before
+the impact lineage (its scope is always undetermined); a topic without a draft
+says **There is no PRD draft yet.** in both panels; an older version or stale
+versions conflict, and nothing is written.
+Marking never writes a decision, agreement, reconsideration, execution or fact
+state. Both commands keep their retained request, with the draft version and the
+parts the member reviewed, in the same stable component as generation: live
+updates, **Reload artifacts** and lost access never change or drop it, and while
+an outcome is unknown **Retry artifact update to confirm** or **Retry artifact
+official mark to confirm** resends the byte-identical request (a removed member
+is refused); only a definite conflict starts a new command against the newly
+read draft. Both use the existing content-free `artifact` notification.
+
+`artifact-update.spec.ts` is a configured Playwright specification with four
+tests: a re-officialization, a new objection and new evidence on the conditional
+premise each reach only their parts while every other part keeps its bytes, and
+a related member's mark leaves S-08 and the official content unchanged; an
+undetermined scope, a withdrawn input, a member who is not related, an older
+version, a second mark and another topic are refused or protected while a later
+change keeps the mark beside **Review needed** and **Superseded**; and two lost
+update responses, one whose reviewed parts live updates replace and one whose
+parts the reflected read clears, recovered with the byte-identical request into
+one draft, with a lost mark recovered once and a removed member's replay
+refused. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/artifact-update.spec.ts
+```
 
 `artifact-impact.spec.ts` is a configured Playwright specification with three
 tests: a revised invariant a draft listed reaches only its part live on S-10

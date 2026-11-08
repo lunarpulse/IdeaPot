@@ -25,7 +25,9 @@ use ideapot_kernel::{
 use ideapot_web::{
     agreement::{read_topic_agreement, submit_agreement},
     app_state::{init_app_state, AppState},
-    artifacts::{generate_artifact, read_artifacts, read_artifacts_reflected},
+    artifacts::{
+        generate_artifact, mark_artifact, read_artifacts, read_artifacts_reflected, update_artifact,
+    },
     official::officialize_decision,
     understanding::submit_understanding,
     workbench::submit_workbench,
@@ -36,7 +38,8 @@ use ideapot_wire::{
         KeyQuestionAnswerInputWire, UnderstandingActionWire, UnderstandingCommandWire,
     },
     workbench::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire},
-    ArtifactsWire, GenerateArtifactResultWire, GenerateArtifactWire,
+    ArtifactsWire, GenerateArtifactResultWire, GenerateArtifactWire, MarkArtifactResultWire,
+    MarkArtifactWire, UpdateArtifactResultWire, UpdateArtifactWire,
 };
 use std::sync::Arc;
 
@@ -85,6 +88,46 @@ fn request(topic: Uuid, kind: &str, read: &ArtifactsWire) -> GenerateArtifactWir
         command_id: Uuid::now_v7(),
         topic_id: topic,
         kind: kind.into(),
+        topic_version: read.topic_version,
+        official_version: read.official_stream_version,
+        generated_version: read.generated_version,
+    }
+}
+
+async fn update(
+    who: Option<Uuid>,
+    request: UpdateArtifactWire,
+) -> Result<UpdateArtifactResultWire, String> {
+    with_request_principal(who.map(actor), update_artifact(request))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn mark(
+    who: Option<Uuid>,
+    request: MarkArtifactWire,
+) -> Result<MarkArtifactResultWire, String> {
+    with_request_principal(who.map(actor), mark_artifact(request))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn update_request(topic: Uuid, read: &ArtifactsWire) -> UpdateArtifactWire {
+    UpdateArtifactWire {
+        command_id: Uuid::now_v7(),
+        topic_id: topic,
+        base_version: read.drafts[0].version,
+        topic_version: read.topic_version,
+        official_version: read.official_stream_version,
+        generated_version: read.generated_version,
+    }
+}
+
+fn mark_request(topic: Uuid, read: &ArtifactsWire) -> MarkArtifactWire {
+    MarkArtifactWire {
+        command_id: Uuid::now_v7(),
+        topic_id: topic,
+        version: read.drafts[0].version,
         topic_version: read.topic_version,
         official_version: read.official_stream_version,
         generated_version: read.generated_version,
@@ -580,6 +623,108 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
         Err(not_found.clone())
     );
 
+    // The revision reaches draft 2's part: any current member updates it,
+    // the result is a number and a cursor only, and a replay returns it.
+    let wanted = update_request(topic, &reached);
+    let before = store.event_count();
+    for stranger in [Some(outsider), None] {
+        assert_eq!(
+            update(stranger, wanted.clone()).await,
+            Err(not_found.clone())
+        );
+        assert_eq!(
+            mark(stranger, mark_request(topic, &reached)).await,
+            Err(not_found.clone())
+        );
+    }
+    let mut missing = wanted.clone();
+    missing.topic_id = Uuid::now_v7();
+    assert_eq!(update(Some(owner), missing).await, Err(not_found.clone()));
+    assert_eq!(store.event_count(), before, "refusals write nothing");
+    // A draft the input changed cannot be marked.
+    assert_eq!(
+        mark(Some(related), mark_request(topic, &reached)).await,
+        Err(refusal(
+            "Review needed: update the draft before marking it as an official artifact."
+        ))
+    );
+    let updated = update(Some(observer), wanted.clone())
+        .await
+        .expect("a member who is not related updates");
+    assert_eq!(keys_of(&updated), ["cursor", "version"]);
+    assert_eq!(updated.version, 3);
+    assert!(!contains_uuid(&serde_json::to_string(&updated).unwrap()));
+    assert_eq!(update(Some(observer), wanted.clone()).await, Ok(updated));
+    assert_eq!(
+        update(
+            Some(observer),
+            UpdateArtifactWire {
+                generated_version: wanted.generated_version + 1,
+                ..wanted.clone()
+            }
+        )
+        .await,
+        Err(refusal(CONFLICT))
+    );
+    assert_eq!(
+        update(Some(owner), wanted).await,
+        Err(refusal(CONFLICT)),
+        "the earlier view is stale"
+    );
+    let current = read(Some(owner), topic.to_string()).await.unwrap();
+    assert_eq!(
+        update(Some(owner), update_request(topic, &current)).await,
+        Err(refusal(
+            "The PRD draft already reflects the current topic input; there is nothing to update."
+        ))
+    );
+    // Only a related member marks, once; the label never touches S-08.
+    let to_mark = mark_request(topic, &current);
+    assert_eq!(
+        mark(Some(observer), to_mark.clone()).await,
+        Err(refusal(
+            "Only related members can mark an artifact version as official."
+        ))
+    );
+    let marked = mark(Some(related), to_mark.clone())
+        .await
+        .expect("a related member marks the reviewed version");
+    assert_eq!(keys_of(&marked), ["cursor", "version"]);
+    assert_eq!(marked.version, 3);
+    assert_eq!(mark(Some(related), to_mark.clone()).await, Ok(marked));
+    let after_mark = read(Some(owner), topic.to_string()).await.unwrap();
+    assert_eq!(
+        mark(Some(owner), mark_request(topic, &after_mark)).await,
+        Err(refusal(
+            "This artifact version is already marked as an official artifact."
+        ))
+    );
+    let shown = read(Some(owner), topic.to_string()).await.unwrap();
+    assert_eq!(shown.drafts[0].version, 3);
+    assert_eq!(shown.drafts[0].mark.as_ref().unwrap().marked_by, "jimin");
+    assert_eq!(shown.drafts[0].update.as_ref().unwrap().base_version, 2);
+    assert!(shown.drafts[1].superseded && shown.drafts[2].superseded);
+    for who in [owner, related, observer] {
+        let value = read(Some(who), topic.to_string()).await.unwrap();
+        assert_eq!(shared(value.clone()), shared(shown.clone()));
+        let text = serde_json::to_string(&value).unwrap();
+        assert!(!contains_uuid(&text), "no identifier in S-10");
+        assert!(!text.contains(PRIVATE_TITLE));
+        assert!(!text.contains("SECRET_"));
+    }
+    assert_eq!(
+        read(Some(outsider), topic.to_string()).await,
+        Err(not_found.clone())
+    );
+    assert!(
+        read(Some(owner), other.to_string())
+            .await
+            .unwrap()
+            .drafts
+            .is_empty(),
+        "another topic stays untouched"
+    );
+
     // A removed member is refused like a stranger, replay included.
     membership
         .apply(topic, observer, MembershipAction::Remove)
@@ -588,5 +733,13 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
         read(Some(observer), topic.to_string()).await,
         Err(not_found.clone())
     );
-    assert_eq!(generate(Some(observer), ask).await, Err(not_found));
+    assert_eq!(generate(Some(observer), ask).await, Err(not_found.clone()));
+    assert_eq!(
+        update(Some(observer), update_request(topic, &shown)).await,
+        Err(not_found.clone())
+    );
+    assert_eq!(
+        mark(Some(observer), mark_request(topic, &shown)).await,
+        Err(not_found)
+    );
 }

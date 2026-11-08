@@ -22,7 +22,7 @@ use ideapot_application::{
     agreement::{decision_stream_id, official_stream_id},
     generate_artifact, generated_artifact_stream_id, handle_agreement, handle_membership,
     handle_open_topic, handle_share_items, handle_understanding, handle_workbench,
-    officialize_decision,
+    mark_artifact_official, officialize_decision,
     ports::topic::TopicListSnapshot,
     testkit::{
         blob_memory::MemoryBlobStore,
@@ -32,18 +32,19 @@ use ideapot_application::{
         extraction_stub::StubExtractionPort,
         inspection::contains_uuid as has_uuid,
     },
-    AccessReadPort, Actor, ActorKind, AiSessionReadPort, ArtifactPorts, ArtifactService,
-    AttentionReadPorts, AttentionService, CommandExecutionGuard, CommitBatch, CommitPort,
-    CommitReceipt, ContentRef, ContentStorePort, DomainEvent, DraftSection,
+    update_artifact, AccessReadPort, Actor, ActorKind, AiSessionReadPort, ArtifactPorts,
+    ArtifactService, AttentionReadPorts, AttentionService, CommandExecutionGuard, CommitBatch,
+    CommitPort, CommitReceipt, ContentRef, ContentStorePort, DomainEvent, DraftSection,
     GenerateArtifactRequest, GeneratedArtifactEvent, IdempotencyKey, LineageSource,
-    MembershipAction, MembershipRequest, OfficializeDecisionRequest, OpenTopicRequest, PortError,
-    Principal, RecordedDomainEvent, SharingService, TopicAccessSnapshot, TopicCommandPorts,
-    TopicListItem, TopicListPort, TopicSnapshotGuard, UnderstandingReads, Uuid,
-    WorkbenchCommandPorts, WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
+    MarkArtifactRequest, MembershipAction, MembershipRequest, OfficializeDecisionRequest,
+    OpenTopicRequest, PortError, Principal, RecordedDomainEvent, SharingService,
+    TopicAccessSnapshot, TopicCommandPorts, TopicListItem, TopicListPort, TopicSnapshotGuard,
+    UnderstandingReads, UpdateArtifactRequest, Uuid, WorkbenchCommandPorts, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire},
-    artifact::{ArtifactsWire, DraftStandingWire},
+    artifact::{ArtifactStatusWire, ArtifactsWire, DraftStandingWire},
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
     understanding::{
         KeyQuestionAnswerInputWire, UnderstandingActionWire, UnderstandingCommandWire,
@@ -2323,6 +2324,12 @@ async fn a_failure_judging_impacts_hides_them_without_failing_the_listing() {
         "a failed assessment is not 'no impacts'"
     );
     assert!(!healthy.drafts[0].impacts_unavailable);
+    // The assessment failing leaves the lineage judgement: the parts the
+    // recorded inputs name stay listed and the scope is undetermined, so the
+    // screen never says that nothing is left to update.
+    let pending = read.drafts[0].pending.as_ref().expect("pending");
+    assert!(pending.undetermined);
+    assert!(!pending.parts.is_empty());
     assert!(!json(&healthy).contains("impacts_unavailable"));
     assert_eq!(read.drafts[0].body, healthy.drafts[0].body);
     assert_eq!(read.drafts[0].standing, healthy.drafts[0].standing);
@@ -2450,4 +2457,1220 @@ async fn invariants_and_citations_beyond_their_limits_are_exact_omissions_within
         "Partial perspectives omitted: client statement citations ({} not listed).",
         cut[0]
     )));
+}
+
+// ---- Entry 3: partial update and the official-artifact mark ----
+
+const NOTHING_TO_UPDATE: &str =
+    "The PRD draft already reflects the current topic input; there is nothing to update.";
+const SOURCE_UNAVAILABLE: &str = "Source unavailable; draft cannot be displayed.";
+const REVIEW_NEEDED: &str =
+    "Review needed: update the draft before marking it as an official artifact.";
+const NOT_RELATED: &str = "Only related members can mark an artifact version as official.";
+const ALREADY_MARKED: &str = "This artifact version is already marked as an official artifact.";
+
+impl Fixture {
+    /// The generated stream folded by the domain, as a replay would.
+    fn folded(&self) -> ideapot_application::GeneratedArtifactState {
+        let mut state = ideapot_application::GeneratedArtifactState::default();
+        for recorded in self.draft_events() {
+            let DomainEvent::GeneratedArtifact(event) = recorded.event else {
+                panic!("a generated stream holds generated events")
+            };
+            ideapot_domain::artifact::generated::evolve(
+                &mut state,
+                recorded.header.event_id,
+                &event,
+            )
+            .expect("the stream folds");
+        }
+        state
+    }
+
+    /// The text of draft `version`.
+    fn body_of(&self, version: u64) -> String {
+        let state = self.folded();
+        let record = state
+            .draft(ideapot_application::GeneratedArtifactKind::Prd, version)
+            .expect("the draft exists");
+        self.store.content(&record.generated.body).expect("a body")
+    }
+
+    async fn update_request(&self) -> UpdateArtifactRequest {
+        let read = self.read(OWNER).await;
+        UpdateArtifactRequest {
+            topic_id: self.topic,
+            command_id: self.command(),
+            base_version: read.drafts.first().map_or(0, |draft| draft.version),
+            topic_version: read.topic_version,
+            official_version: read.official_stream_version,
+            generated_version: read.generated_version,
+        }
+    }
+
+    async fn update(
+        &self,
+        who: u128,
+        request: UpdateArtifactRequest,
+    ) -> Result<ideapot_application::UpdateArtifactReceipt, WorkbenchError> {
+        update_artifact(&self.ports(), &human(who), request).await
+    }
+
+    async fn update_as(
+        &self,
+        who: u128,
+    ) -> Result<ideapot_application::UpdateArtifactReceipt, WorkbenchError> {
+        let request = self.update_request().await;
+        self.update(who, request).await
+    }
+
+    async fn mark_request(&self) -> MarkArtifactRequest {
+        let read = self.read(OWNER).await;
+        MarkArtifactRequest {
+            topic_id: self.topic,
+            command_id: self.command(),
+            version: read.drafts.first().map_or(0, |draft| draft.version),
+            topic_version: read.topic_version,
+            official_version: read.official_stream_version,
+            generated_version: read.generated_version,
+        }
+    }
+
+    async fn mark(
+        &self,
+        who: u128,
+        request: MarkArtifactRequest,
+    ) -> Result<ideapot_application::MarkArtifactReceipt, WorkbenchError> {
+        mark_artifact_official(&self.ports(), &human(who), request).await
+    }
+
+    async fn mark_as(
+        &self,
+        who: u128,
+    ) -> Result<ideapot_application::MarkArtifactReceipt, WorkbenchError> {
+        let request = self.mark_request().await;
+        self.mark(who, request).await
+    }
+
+    async fn review_with_evidence(&self, claim: Uuid, evidence: Vec<MaterialCitationWire>) {
+        let (version, _) = self.claim_facts(claim);
+        self.workbench(
+            OWNER,
+            WorkbenchActionWire::ReviewClaim {
+                claim_id: claim,
+                version,
+                condition: None,
+                state: CONDITIONAL.into(),
+                evidence,
+                result: "Checked again".into(),
+                interprets: None,
+            },
+        )
+        .await
+        .expect("review");
+    }
+}
+
+/// The section texts of a PRD body, by splitting at the template headings.
+fn section_texts(body: &str) -> Vec<String> {
+    let rest = body.strip_prefix(HEADER).expect("the fixed preamble");
+    let mut sections: Vec<String> = Vec::new();
+    for line in rest.split_inclusive('\n') {
+        if line.starts_with("## ") {
+            sections.push(String::new());
+        }
+        sections
+            .last_mut()
+            .expect("starts with a heading")
+            .push_str(line);
+    }
+    assert_eq!(sections.len(), 5);
+    sections
+}
+
+#[tokio::test]
+async fn an_update_renders_only_the_reached_part_and_keeps_every_other_byte() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    let first = f.body_of(1);
+    // A new public objection reaches only the open points.
+    f.raise_objection(C, f.p).await;
+    let before = f.read(OWNER).await;
+    assert_eq!(before.drafts[0].standing, DraftStandingWire::ReviewNeeded);
+    let pending = before.drafts[0].pending.as_ref().expect("pending");
+    assert_eq!(
+        pending
+            .parts
+            .iter()
+            .map(|part| part.heading.as_str())
+            .collect::<Vec<_>>(),
+        ["Open dissent and unresolved points"]
+    );
+    assert!(!pending.undetermined);
+    let events = f.store.event_count();
+    // Any current member updates, related or not.
+    let receipt = f.update_as(C).await.expect("update");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(f.store.event_count(), events + 1, "one event");
+    assert_eq!(f.body_of(1), first, "the earlier text is kept");
+    let second = f.body_of(2);
+    let (old, new) = (section_texts(&first), section_texts(&second));
+    assert_eq!(new[..3], old[..3], "unreached parts keep their bytes");
+    assert_eq!(new[4], old[4]);
+    assert_ne!(new[3], old[3]);
+    assert!(new[3].contains("- Objection [Under review] to the claim:\n  > Most decisions"));
+    // The ledger holds the update as one event with its own basis per part.
+    let state = f.folded();
+    assert_eq!((state.version, state.drafts.len()), (2, 2));
+    let newest = state
+        .latest(ideapot_application::GeneratedArtifactKind::Prd)
+        .unwrap();
+    assert_eq!(newest.base_version(), Some(1));
+    assert_eq!(newest.rendered_sections(), vec![DraftSection::OpenDissent]);
+    assert_eq!(newest.generated.generated_by, id(C));
+    for part in &newest.parts {
+        let expected = if part.section == DraftSection::OpenDissent {
+            2
+        } else {
+            1
+        };
+        assert_eq!(part.basis.rendered_version, expected, "{:?}", part.section);
+    }
+    let ideapot_application::DraftOrigin::Regenerated { causes, .. } = &newest.origin else {
+        panic!("a regeneration")
+    };
+    assert_eq!(
+        causes.iter().map(|cause| cause.section).collect::<Vec<_>>(),
+        [DraftSection::OpenDissent]
+    );
+    // The read: the new draft is current, the base superseded with its text.
+    for viewer in [OWNER, A, B, C] {
+        let read = f.read(viewer).await;
+        let [newest, base] = read.drafts.as_slice() else {
+            panic!("two drafts")
+        };
+        assert_eq!(newest.standing, DraftStandingWire::Current, "{viewer}");
+        assert!(newest.pending.is_none());
+        assert!(!newest.superseded && base.superseded);
+        assert_eq!(newest.status, ArtifactStatusWire::Draft);
+        assert_eq!(newest.generated_by, "yuna");
+        assert_eq!(base.body.as_deref(), Some(first.as_str()));
+        let update = newest.update.as_ref().expect("the comparison");
+        assert_eq!((update.base_version, update.diff_hidden), (1, false));
+        assert!(base.update.is_none());
+        let regenerated: Vec<_> = update
+            .parts
+            .iter()
+            .map(|part| (part.heading.as_str(), part.regenerated, part.changed))
+            .collect();
+        assert_eq!(
+            regenerated,
+            [
+                ("Official decision", false, false),
+                ("Conditions and uncertainty", false, false),
+                ("Premises and evidence", false, false),
+                ("Open dissent and unresolved points", true, true),
+                ("Unconfirmed", false, false),
+            ]
+        );
+        let part = &update.parts[3];
+        assert_eq!(part.before.as_deref(), Some(old[3].as_str()));
+        assert_eq!(part.after.as_deref(), Some(new[3].as_str()));
+        assert_eq!(part.causes.len(), 1);
+        assert!(update.parts[0].before.is_none() && update.parts[0].causes.is_empty());
+        // Each part says which draft rendered it and from what.
+        assert_eq!(
+            newest
+                .sections
+                .iter()
+                .map(|s| s.basis.rendered_version)
+                .collect::<Vec<_>>(),
+            [1, 1, 1, 2, 1]
+        );
+        let text = json(&read);
+        assert!(!has_uuid(&text), "no identifier on the wire");
+        assert!(!text.contains("Secret objection reason"));
+    }
+    // Nothing is left to update.
+    let events = f.store.event_count();
+    assert_eq!(f.update_as(A).await, Err(invalid(NOTHING_TO_UPDATE)));
+    assert_eq!(f.store.event_count(), events);
+}
+
+#[tokio::test]
+async fn an_update_reaches_every_part_a_changed_source_is_consumed_by_and_no_other() {
+    // A new cited material and a review of the claim that cites it: the claim
+    // is a premise, a condition and an open point, so three parts are
+    // reached; the official decision and the template-only part are not.
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    let first = f.body_of(1);
+    let late = f.register(OWNER, "Late notes", "Topic members").await;
+    f.review_with_evidence(
+        f.p,
+        vec![
+            MaterialCitationWire {
+                material_id: f.material,
+                version: 1,
+            },
+            MaterialCitationWire {
+                material_id: late,
+                version: 1,
+            },
+        ],
+    )
+    .await;
+    let pending = f.read(A).await.drafts[0].pending.clone().expect("pending");
+    assert_eq!(
+        pending
+            .parts
+            .iter()
+            .map(|part| part.heading.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Conditions and uncertainty",
+            "Premises and evidence",
+            "Open dissent and unresolved points"
+        ]
+    );
+    assert!(pending.parts.iter().all(|part| !part.causes.is_empty()));
+    f.update_as(B).await.expect("update");
+    let (old, new) = (section_texts(&first), section_texts(&f.body_of(2)));
+    assert_eq!(new[0], old[0], "the official decision is untouched");
+    assert_eq!(new[4], old[4]);
+    assert!(new[2].contains("Evidence: Late notes (version 1)"));
+    assert!(!old[2].contains("Late notes"));
+    let state = f.folded();
+    let newest = state
+        .latest(ideapot_application::GeneratedArtifactKind::Prd)
+        .unwrap();
+    // The new source was not in the earlier lineage and is now.
+    assert!(newest
+        .part(DraftSection::PremisesAndEvidence)
+        .unwrap()
+        .lineage
+        .iter()
+        .any(|entry| entry.source == LineageSource::Evidence && entry.source_id == Some(late)));
+    assert_eq!(
+        newest.part(DraftSection::OfficialDecision),
+        state.drafts[0].part(DraftSection::OfficialDecision)
+    );
+    assert_eq!(
+        f.read(C).await.drafts[0].standing,
+        DraftStandingWire::Current
+    );
+}
+
+#[tokio::test]
+async fn an_input_no_part_consumes_is_no_update_and_a_stale_view_conflicts() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    // A claim the draft does not use.
+    f.record_claim(
+        C,
+        "A side remark",
+        "Verified fact",
+        None,
+        vec![MaterialCitationWire {
+            material_id: f.material,
+            version: 1,
+        }],
+    )
+    .await;
+    let events = f.store.event_count();
+    assert_eq!(f.update_as(A).await, Err(invalid(NOTHING_TO_UPDATE)));
+    assert_eq!(f.store.event_count(), events);
+    assert!(f.read(A).await.drafts[0].pending.is_none());
+    // Stale expected versions and a stale base are conflicts with no write.
+    f.raise_objection(C, f.p).await;
+    let request = f.update_request().await;
+    // Each stale expected version is exactly a conflict; a base that is not
+    // the newest draft the member read is a conflict when older and an
+    // unknown version when ahead.
+    for change in [
+        |r: &mut UpdateArtifactRequest| r.topic_version += 1,
+        |r: &mut UpdateArtifactRequest| r.topic_version -= 1,
+        |r: &mut UpdateArtifactRequest| r.official_version += 1,
+        |r: &mut UpdateArtifactRequest| r.generated_version += 1,
+    ] {
+        let mut stale = request.clone();
+        stale.command_id = f.command();
+        change(&mut stale);
+        let events = f.store.event_count();
+        assert_eq!(f.update(A, stale).await, Err(WorkbenchError::Conflict));
+        assert_eq!(f.store.event_count(), events);
+    }
+    let mut ahead = request.clone();
+    ahead.command_id = f.command();
+    ahead.base_version += 1;
+    assert_eq!(
+        f.update(A, ahead).await,
+        Err(invalid("No such artifact version."))
+    );
+    let mut base_ahead = request.clone();
+    base_ahead.command_id = f.command();
+    base_ahead.base_version = 7;
+    assert_eq!(
+        f.update(A, base_ahead).await,
+        Err(invalid("No such artifact version."))
+    );
+    // After an update the earlier view is stale, and the old base conflicts.
+    f.update(A, request.clone()).await.expect("update");
+    let mut again = request;
+    again.command_id = f.command();
+    assert_eq!(f.update(B, again).await, Err(WorkbenchError::Conflict));
+    assert_eq!(f.draft_events().len(), 2);
+}
+
+#[tokio::test]
+async fn a_reformulated_official_record_renders_its_parts_and_keeps_the_rest_with_their_own_basis()
+{
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.reofficialize().await;
+    let read = f.read(B).await;
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::ReviewNeeded);
+    let parts: Vec<_> = read.drafts[0]
+        .pending
+        .as_ref()
+        .expect("pending")
+        .parts
+        .iter()
+        .map(|part| part.heading.clone())
+        .collect();
+    assert!(parts.contains(&"Official decision".to_owned()), "{parts:?}");
+    f.update_as(B).await.expect("update");
+    let second = f.body_of(2);
+    assert!(second.contains(&format!("> {WORDING} v2\n")));
+    let read = f.read(OWNER).await;
+    let newest = &read.drafts[0];
+    assert_eq!(newest.standing, DraftStandingWire::Current);
+    assert_eq!(newest.official_version, 2, "the official part's basis");
+    assert!(newest.pending.is_none());
+    // A part nothing reached keeps the earlier official basis: the whole
+    // draft is not one single basis.
+    let bases: Vec<_> = newest
+        .sections
+        .iter()
+        .map(|s| (s.basis.rendered_version, s.basis.official_version))
+        .collect();
+    assert_eq!(bases[0], (2, 2));
+    assert!(
+        bases.iter().any(|basis| basis.0 == 1 && basis.1 == 1),
+        "an untouched part keeps draft 1's basis: {bases:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_source_that_can_no_longer_be_shown_blocks_every_update_and_leaves_nothing() {
+    for lose_access in [false, true] {
+        let f = Fixture::officialized().await;
+        f.generate_prd(A).await;
+        f.raise_objection(C, f.p).await;
+        let action = if lose_access {
+            WorkbenchActionWire::ReportMaterialAccessLost {
+                material_id: f.material,
+                reason: "The file moved".into(),
+            }
+        } else {
+            WorkbenchActionWire::WithdrawMaterial {
+                material_id: f.material,
+                reason: "Wrong file".into(),
+            }
+        };
+        f.workbench(OWNER, action).await.unwrap();
+        let events = f.store.event_count();
+        assert_eq!(f.update_as(A).await, Err(invalid(SOURCE_UNAVAILABLE)));
+        assert_eq!(f.mark_as(A).await, Err(invalid(SOURCE_UNAVAILABLE)));
+        assert_eq!(f.store.event_count(), events);
+        assert_eq!(f.draft_events().len(), 1);
+        let read = f.read(C).await;
+        assert_eq!(
+            read.drafts[0].standing,
+            DraftStandingWire::SourceUnavailable
+        );
+        assert!(read.drafts[0].pending.is_none() && read.drafts[0].update.is_none());
+        assert!(!has_uuid(&json(&read)));
+    }
+    // A stored body that cannot be read blocks the same way.
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.raise_objection(C, f.p).await;
+    let body = drafts_of(&f)[0].body.clone();
+    let gated = Arc::new(GatedContent {
+        store: f.store.clone(),
+        hidden: Mutex::new(BTreeSet::from([(body.content_id, body.version)])),
+        failing: Mutex::new(BTreeSet::new()),
+    });
+    let ports = ArtifactPorts {
+        commit: f.store.as_ref(),
+        reads: f.store.as_ref(),
+        content: gated.as_ref(),
+        ids: &f.ids,
+        clock: f.clock.as_ref(),
+    };
+    let request = f.update_request().await;
+    assert_eq!(
+        update_artifact(&ports, &human(A), request).await,
+        Err(invalid(SOURCE_UNAVAILABLE))
+    );
+    assert_eq!(f.draft_events().len(), 1);
+}
+
+#[tokio::test]
+async fn a_body_a_part_reads_that_is_missing_blocks_the_update_without_writing() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.raise_objection(C, f.p).await;
+    // The objected claim's body is read by the open points part only.
+    let claim_body = f
+        .store
+        .events()
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::ClaimRecorded(event) if event.claim_id == f.p => Some(event.body),
+            _ => None,
+        })
+        .expect("claim body");
+    let gated = Arc::new(GatedContent {
+        store: f.store.clone(),
+        hidden: Mutex::new(BTreeSet::from([(
+            claim_body.content_id,
+            claim_body.version,
+        )])),
+        failing: Mutex::new(BTreeSet::new()),
+    });
+    let ports = ArtifactPorts {
+        commit: f.store.as_ref(),
+        reads: f.store.as_ref(),
+        content: gated.as_ref(),
+        ids: &f.ids,
+        clock: f.clock.as_ref(),
+    };
+    let events = f.store.event_count();
+    let request = f.update_request().await;
+    assert_eq!(
+        update_artifact(&ports, &human(A), request.clone()).await,
+        Err(invalid(SOURCE_UNAVAILABLE))
+    );
+    assert_eq!(f.store.event_count(), events);
+    // Reading works again: the same request then commits once.
+    assert_eq!(f.update(A, request).await.unwrap().version, 2);
+}
+
+#[tokio::test]
+async fn a_replay_follows_the_current_permission_and_a_different_request_conflicts() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.raise_objection(C, f.p).await;
+    let request = f.update_request().await;
+    let first = f.update(C, request.clone()).await.unwrap();
+    let events = f.store.event_count();
+    // More changes afterwards: the replay still returns the receipt.
+    f.review(OWNER, f.q, IF_PREMISE).await;
+    let after_change = f.store.event_count();
+    assert_eq!(f.update(C, request.clone()).await.unwrap(), first);
+    assert_eq!(f.store.event_count(), after_change);
+    assert!(after_change > events);
+    assert_eq!(f.draft_events().len(), 2);
+    for change in [
+        |r: &mut UpdateArtifactRequest| r.base_version += 1,
+        |r: &mut UpdateArtifactRequest| r.topic_version += 1,
+        |r: &mut UpdateArtifactRequest| r.official_version += 1,
+        |r: &mut UpdateArtifactRequest| r.generated_version += 1,
+    ] {
+        let mut other = request.clone();
+        change(&mut other);
+        assert_eq!(f.update(C, other).await, Err(WorkbenchError::Conflict));
+    }
+    assert_eq!(f.draft_events().len(), 2);
+    // A non-member and a removed member get the same not found, replay or not.
+    assert_eq!(
+        f.update(OUTSIDER, request.clone()).await,
+        Err(WorkbenchError::NotFound)
+    );
+    f.member(C, MembershipAction::Remove).await;
+    let removed = f.store.event_count();
+    assert_eq!(f.update(C, request).await, Err(WorkbenchError::NotFound));
+    assert_eq!(f.store.event_count(), removed);
+    let mut missing = f.update_request().await;
+    missing.topic_id = id(0xDEAD);
+    assert_eq!(f.update(A, missing).await, Err(WorkbenchError::NotFound));
+    // The raw principal is checked before anything is read.
+    let recording = Recording::new(&f);
+    let ports = ArtifactPorts {
+        commit: &recording,
+        reads: &recording,
+        content: f.store.as_ref(),
+        ids: &f.ids,
+        clock: f.clock.as_ref(),
+    };
+    let request = f.update_request().await;
+    assert_eq!(
+        update_artifact(&ports, &principal(A, ActorKind::Agent), request).await,
+        Err(invalid("Only a person can update an artifact draft."))
+    );
+    assert_eq!(recording.calls(), 0);
+}
+
+#[tokio::test]
+async fn every_failed_update_stage_leaves_no_body_event_or_receipt() {
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::ProjectionUpdate,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let f = Fixture::officialized().await;
+        f.generate_prd(A).await;
+        f.raise_objection(C, f.p).await;
+        let request = f.update_request().await;
+        let events = f.store.event_count();
+        let recording = Recording::new(&f);
+        let ports = ArtifactPorts {
+            commit: &recording,
+            reads: &recording,
+            content: f.store.as_ref(),
+            ids: &f.ids,
+            clock: f.clock.as_ref(),
+        };
+        f.store.fail_next_commit_at(stage);
+        assert_eq!(
+            update_artifact(&ports, &human(A), request.clone()).await,
+            Err(WorkbenchError::Unavailable),
+            "{stage:?}"
+        );
+        let attempted = recording.batch();
+        assert_eq!(f.store.event_count(), events, "{stage:?}");
+        assert_eq!(f.draft_events().len(), 1, "{stage:?}");
+        assert_eq!(
+            f.store.content(&attempted.content_writes[0].reference),
+            None,
+            "{stage:?}: no body"
+        );
+        let read = f.read(OWNER).await;
+        assert_eq!(read.drafts.len(), 1, "{stage:?}: the earlier draft stays");
+        assert_eq!(read.drafts[0].standing, DraftStandingWire::ReviewNeeded);
+        // No receipt remained: the same request commits once and replays.
+        let committed = f.update(A, request.clone()).await.unwrap();
+        assert_eq!(committed.version, 2, "{stage:?}");
+        assert_eq!(f.update(A, request).await.unwrap(), committed, "{stage:?}");
+        assert_eq!(f.store.event_count(), events + 1, "{stage:?}");
+    }
+}
+
+async fn update_held_across<F, Fut>(
+    f: &Arc<Fixture>,
+    who: u128,
+    request: UpdateArtifactRequest,
+    other: F,
+) -> Result<ideapot_application::UpdateArtifactReceipt, WorkbenchError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let writer = f.clone();
+    let pending = tokio::spawn(async move { writer.update(who, request).await });
+    hold.wait_held().await;
+    other().await;
+    hold.release();
+    pending.await.unwrap()
+}
+
+#[tokio::test]
+async fn anything_recorded_after_the_update_judgement_conflicts_the_commit() {
+    async fn fixture() -> Arc<Fixture> {
+        let f = Arc::new(Fixture::officialized().await);
+        f.generate_prd(A).await;
+        f.raise_objection(C, f.p).await;
+        f
+    }
+    // Re-officialization.
+    let f = fixture().await;
+    let request = f.update_request().await;
+    let outcome = update_held_across(&f, A, request, || async { f.reofficialize().await }).await;
+    assert_eq!(outcome, Err(WorkbenchError::Conflict));
+    assert_eq!(f.draft_events().len(), 1);
+    // A new public objection on another claim.
+    let f = fixture().await;
+    let request = f.update_request().await;
+    let outcome = update_held_across(&f, A, request, || async {
+        f.raise_objection(B, f.u).await;
+    })
+    .await;
+    assert_eq!(outcome, Err(WorkbenchError::Conflict));
+    // A new material no claim cites: only the topic-wide guard sees it.
+    let f = fixture().await;
+    let request = f.update_request().await;
+    let outcome = update_held_across(&f, A, request, || async {
+        f.register(OWNER, "Late notes", "Topic members").await;
+    })
+    .await;
+    assert_eq!(outcome, Err(WorkbenchError::Conflict));
+    // A member change.
+    let f = fixture().await;
+    let request = f.update_request().await;
+    let outcome = update_held_across(&f, A, request, || async {
+        f.member(C, MembershipAction::Remove).await;
+    })
+    .await;
+    assert_eq!(outcome, Err(WorkbenchError::Conflict));
+    // A concurrent update by someone else.
+    let f = fixture().await;
+    let request = f.update_request().await;
+    let outcome = update_held_across(&f, A, request, || async {
+        f.update_as(B).await.expect("the other update");
+    })
+    .await;
+    assert_eq!(outcome, Err(WorkbenchError::Conflict));
+    assert_eq!(f.draft_events().len(), 2, "exactly one update landed");
+    // Unchanged, the same request commits.
+    let f = fixture().await;
+    let request = f.update_request().await;
+    assert_eq!(
+        update_held_across(&f, A, request, || async {})
+            .await
+            .unwrap()
+            .version,
+        2
+    );
+}
+
+#[tokio::test]
+async fn only_a_current_related_member_marks_the_newest_unchanged_version() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.raise_objection(C, f.p).await;
+    f.update_as(C).await.expect("update");
+    let before = f.read(OWNER).await;
+    assert_eq!(before.drafts[0].status, ArtifactStatusWire::Draft);
+    assert!(before.drafts[0].mark.is_none());
+    let events = f.store.event_count();
+    // Unrelated members, non-members and a stale view cannot mark.
+    assert_eq!(f.mark_as(C).await, Err(invalid(NOT_RELATED)));
+    assert_eq!(f.mark_as(OWNER).await, Err(invalid(NOT_RELATED)));
+    assert_eq!(f.mark_as(OUTSIDER).await, Err(WorkbenchError::NotFound));
+    let request = f.mark_request().await;
+    for change in [
+        |r: &mut MarkArtifactRequest| r.topic_version += 1,
+        |r: &mut MarkArtifactRequest| r.official_version += 1,
+        |r: &mut MarkArtifactRequest| r.generated_version += 1,
+    ] {
+        let mut stale = request.clone();
+        stale.command_id = f.command();
+        change(&mut stale);
+        assert_eq!(f.mark(A, stale).await, Err(WorkbenchError::Conflict));
+    }
+    let mut earlier = request.clone();
+    earlier.command_id = f.command();
+    earlier.version = 1;
+    assert_eq!(
+        f.mark(A, earlier).await,
+        Err(WorkbenchError::Conflict),
+        "an older version"
+    );
+    let mut missing = request.clone();
+    missing.command_id = f.command();
+    missing.version = 9;
+    assert_eq!(
+        f.mark(A, missing).await,
+        Err(invalid("No such artifact version."))
+    );
+    assert_eq!(f.store.event_count(), events, "refusals write nothing");
+
+    let receipt = f.mark(A, request.clone()).await.expect("mark");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(f.store.event_count(), events + 1);
+    let state = f.folded();
+    assert_eq!(
+        (state.version, state.drafts.len()),
+        (3, 2),
+        "the mark is no version"
+    );
+    assert_eq!(state.mark_of(2).map(|mark| mark.marked_by), Some(id(A)));
+    // The same command id replays; another command id is a clear no-op.
+    assert_eq!(f.mark(A, request.clone()).await.unwrap(), receipt);
+    assert_eq!(f.store.event_count(), events + 1);
+    assert_eq!(f.mark_as(B).await, Err(invalid(ALREADY_MARKED)));
+    // Every member reads the same fact: status, who and when; the draft text,
+    // the decision and the agreement are untouched.
+    for viewer in [OWNER, A, B, C] {
+        let read = f.read(viewer).await;
+        let newest = &read.drafts[0];
+        assert_eq!(
+            newest.status,
+            ArtifactStatusWire::OfficialMarked,
+            "{viewer}"
+        );
+        assert_eq!(newest.mark.as_ref().unwrap().marked_by, "zara");
+        assert_eq!(newest.standing, DraftStandingWire::Current);
+        assert_eq!(read.drafts[1].status, ArtifactStatusWire::Draft);
+        assert!(read.drafts[1].mark.is_none());
+        assert!(!has_uuid(&json(&read)));
+    }
+    let official = f
+        .store
+        .events()
+        .into_iter()
+        .filter(|recorded| matches!(recorded.event, DomainEvent::DecisionOfficialized(_)))
+        .count();
+    assert_eq!(official, 1, "no decision, agreement or fact is written");
+}
+
+#[tokio::test]
+async fn a_mark_of_a_changed_version_is_refused_and_a_past_mark_stays_a_fact() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    // A changed input: review needed, no mark.
+    f.raise_objection(C, f.p).await;
+    let events = f.store.event_count();
+    assert_eq!(f.mark_as(A).await, Err(invalid(REVIEW_NEEDED)));
+    assert_eq!(f.store.event_count(), events);
+    f.update_as(B).await.expect("update");
+    f.mark_as(B).await.expect("mark of the updated version");
+    // The input changes again after the mark: the fact stays with the review
+    // needed, the version is not marked again and is not current input.
+    f.raise_objection(B, f.u).await;
+    let read = f.read(A).await;
+    let newest = &read.drafts[0];
+    assert_eq!(newest.status, ArtifactStatusWire::OfficialMarked);
+    assert_eq!(newest.standing, DraftStandingWire::ReviewNeeded);
+    assert!(newest.pending.is_some());
+    assert_eq!(f.mark_as(A).await, Err(invalid(ALREADY_MARKED)));
+    // A new version supersedes the marked one without erasing the mark.
+    f.update_as(A).await.expect("update after the mark");
+    let read = f.read(A).await;
+    let [third, second, _first] = read.drafts.as_slice() else {
+        panic!("three drafts")
+    };
+    assert_eq!(third.status, ArtifactStatusWire::Draft);
+    assert!(!third.superseded);
+    assert_eq!(second.status, ArtifactStatusWire::OfficialMarked);
+    assert!(second.superseded);
+    assert_eq!(second.mark.as_ref().unwrap().marked_by, "mina");
+    // Marking an older version is refused; the newest marks after review.
+    let mut older = f.mark_request().await;
+    older.version = 2;
+    assert_eq!(f.mark(A, older).await, Err(WorkbenchError::Conflict));
+    assert_eq!(f.mark_as(A).await.unwrap().version, 3);
+}
+
+#[tokio::test]
+async fn a_mark_follows_the_current_relation_before_a_replay_and_rolls_back_on_a_fault() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    let request = f.mark_request().await;
+    let receipt = f.mark(A, request.clone()).await.unwrap();
+    let events = f.store.event_count();
+    // A removed member is not found; a member who is no longer related is
+    // refused as not related, both before the replay.
+    f.member(B, MembershipAction::Remove).await;
+    let removed = f.store.event_count();
+    assert!(removed > events);
+    let mut by_removed = request.clone();
+    by_removed.command_id = f.command();
+    assert_eq!(f.mark(B, by_removed).await, Err(WorkbenchError::NotFound));
+    assert_eq!(f.mark(A, request.clone()).await.unwrap(), receipt);
+    assert_eq!(f.store.event_count(), removed);
+
+    for stage in [
+        CommitStage::AfterFirstEvent,
+        CommitStage::ProjectionUpdate,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let f = Fixture::officialized().await;
+        f.generate_prd(A).await;
+        let request = f.mark_request().await;
+        let events = f.store.event_count();
+        f.store.fail_next_commit_at(stage);
+        assert_eq!(
+            f.mark(A, request.clone()).await,
+            Err(WorkbenchError::Unavailable),
+            "{stage:?}"
+        );
+        assert_eq!(f.store.event_count(), events, "{stage:?}");
+        assert_eq!(f.read(C).await.drafts[0].status, ArtifactStatusWire::Draft);
+        let committed = f.mark(A, request.clone()).await.unwrap();
+        assert_eq!(f.mark(A, request).await.unwrap(), committed, "{stage:?}");
+        assert_eq!(f.store.event_count(), events + 1, "{stage:?}");
+    }
+}
+
+#[tokio::test]
+async fn anything_recorded_after_the_mark_judgement_conflicts_the_commit() {
+    for other in 0..3 {
+        let f = Arc::new(Fixture::officialized().await);
+        f.generate_prd(A).await;
+        let request = f.mark_request().await;
+        let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+        let writer = f.clone();
+        let pending = tokio::spawn(async move { writer.mark(A, request).await });
+        hold.wait_held().await;
+        match other {
+            0 => {
+                f.raise_objection(C, f.p).await;
+            }
+            1 => {
+                f.register(OWNER, "Late notes", "Topic members").await;
+            }
+            _ => f.member(B, MembershipAction::Remove).await,
+        }
+        hold.release();
+        assert_eq!(
+            pending.await.unwrap(),
+            Err(WorkbenchError::Conflict),
+            "{other}"
+        );
+        assert_eq!(f.read(C).await.drafts[0].status, ArtifactStatusWire::Draft);
+    }
+}
+
+#[tokio::test]
+async fn updating_and_marking_leave_other_topics_decisions_and_imports_untouched() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    let other = f.open("Other topic").await;
+    let ledger_before: Vec<_> = f
+        .store
+        .events()
+        .into_iter()
+        .filter(|recorded| {
+            recorded.header.stream_id == other
+                || matches!(
+                    recorded.event,
+                    DomainEvent::DecisionOfficialized(_)
+                        | DomainEvent::DecisionStatementRecorded(_)
+                        | DomainEvent::ArtifactImported(_)
+                )
+        })
+        .map(|recorded| recorded.header.event_id)
+        .collect();
+    f.raise_objection(C, f.p).await;
+    f.update_as(A).await.expect("update");
+    f.mark_as(B).await.expect("mark");
+    let after: Vec<_> = f
+        .store
+        .events()
+        .into_iter()
+        .filter(|recorded| {
+            recorded.header.stream_id == other
+                || matches!(
+                    recorded.event,
+                    DomainEvent::DecisionOfficialized(_)
+                        | DomainEvent::DecisionStatementRecorded(_)
+                        | DomainEvent::ArtifactImported(_)
+                )
+        })
+        .map(|recorded| recorded.header.event_id)
+        .collect();
+    assert_eq!(after, ledger_before);
+    // The other topic reads no draft and the same not found for a stranger.
+    assert_eq!(
+        f.service()
+            .read_reflected(id(OWNER), other)
+            .await
+            .unwrap()
+            .0
+            .drafts
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_recorded_cause_is_kept_with_the_part_it_reached_and_does_not_reach_the_new_part() {
+    let f = Fixture::officialized().await;
+    let first = f.propose_invariant(INVARIANT_ONE).await;
+    f.generate_prd(A).await;
+    f.revise_invariant(first, 1, "Keep a tested rollback path")
+        .await;
+    let before = f.read(C).await;
+    assert_eq!(before.drafts[0].impacts.len(), 1);
+    let pending = before.drafts[0].pending.as_ref().expect("pending");
+    assert_eq!(pending.parts.len(), 1);
+    assert_eq!(pending.parts[0].heading, "Premises and evidence");
+    assert!(pending.parts[0]
+        .causes
+        .contains(&"Invariant 1 was revised: version 1 → 2.".to_owned()));
+    f.update_as(C).await.expect("update");
+    let state = f.folded();
+    let newest = state
+        .latest(ideapot_application::GeneratedArtifactKind::Prd)
+        .unwrap();
+    let ideapot_application::DraftOrigin::Regenerated { causes, .. } = &newest.origin else {
+        panic!("a regeneration")
+    };
+    assert!(causes.iter().any(|cause| matches!(
+        cause.kind,
+        ideapot_application::PartCauseKind::InvariantRevised {
+            ordinal: 1,
+            from_version: 1,
+            to_version: 2
+        }
+    ) && cause.event_id.is_some()));
+    assert!(causes
+        .iter()
+        .all(|cause| cause.section == DraftSection::PremisesAndEvidence));
+    assert!(f
+        .body_of(2)
+        .contains("- Invariant 1 (version 2):\n  > Keep a tested rollback path\n"));
+    let read = f.read(A).await;
+    // The new draft is judged from where its part was rendered: the revision
+    // is behind it. The base still shows the change that reached it.
+    assert!(
+        read.drafts[0].impacts.is_empty(),
+        "{:?}",
+        read.drafts[0].impacts
+    );
+    assert!(read.drafts[0].pending.is_none());
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+    assert_eq!(read.drafts[1].impacts.len(), 1);
+    let update = read.drafts[0].update.as_ref().unwrap();
+    let part = &update.parts[2];
+    assert!(part.regenerated && part.changed);
+    assert!(part
+        .causes
+        .contains(&"Invariant 1 was revised: version 1 → 2.".to_owned()));
+    assert!(part
+        .causes
+        .contains(&"What this part consumes now differs from what it recorded.".to_owned()));
+    // A later revision reaches the part again.
+    f.revise_invariant(first, 2, "Keep a tested rollback path, rehearsed")
+        .await;
+    let read = f.read(A).await;
+    assert_eq!(read.drafts[0].impacts.len(), 1);
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::ReviewNeeded);
+    assert_eq!(f.update_as(B).await.unwrap().version, 3);
+    // A copied part keeps its own basis through further updates.
+    let read = f.read(A).await;
+    assert_eq!(
+        read.drafts[0]
+            .sections
+            .iter()
+            .map(|section| section.basis.rendered_version)
+            .collect::<Vec<_>>(),
+        [1, 1, 3, 1, 1]
+    );
+}
+
+/// Commits, directly, a draft `version + 1` copied from the newest draft with
+/// its text and lineage changed by the caller: the way an older encoding or a
+/// damaged text reaches the stream.
+async fn commit_raw_draft(
+    f: &Fixture,
+    body: &str,
+    lineage: impl FnOnce(
+        Vec<ideapot_application::LineageEntry>,
+    ) -> Vec<ideapot_application::LineageEntry>,
+) {
+    use ideapot_application::{
+        canonicalize, ContentWrite, EventHeader, ExpectedStreamVersion, IdPort, IdempotencyRecord,
+    };
+    let mut draft = drafts_of(f).pop().expect("a generated draft");
+    draft.version += 1;
+    draft.body = ContentRef {
+        content_id: f.ids.next_uuid(),
+        version: 1,
+    };
+    draft.lineage = lineage(draft.lineage);
+    let reference = draft.body.clone();
+    let event = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft));
+    let key = f.command();
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: f.generated_stream(),
+                version: f.stream_len(f.generated_stream()),
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.ids.next_event_id(),
+                    causation_id: key,
+                    correlation_id: key,
+                    actor: human(A).actor,
+                    recorded_at: 1,
+                    stream_id: f.generated_stream(),
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![ContentWrite {
+                reference,
+                body: body.into(),
+            }],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(A),
+                    command_type: "SeedRawDraft".into(),
+                    scope_marker: f.topic.to_string(),
+                    key,
+                },
+                request_digest: [7; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("the raw draft commits");
+}
+
+const BAD_BOUNDARIES: &str = "The stored PRD draft text no longer has the template's section boundaries; generate a new PRD draft instead.";
+
+#[tokio::test]
+async fn a_stored_text_without_the_template_boundaries_is_refused_by_update_and_mark_with_no_write()
+{
+    // Marking: the newest draft is unchanged but its text is damaged.
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    commit_raw_draft(&f, "Not a PRD at all", |lineage| lineage).await;
+    let read = f.read(C).await;
+    assert_eq!(read.drafts[0].version, 2);
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+    let events = f.store.event_count();
+    assert_eq!(f.mark_as(A).await, Err(invalid(BAD_BOUNDARIES)));
+    assert_eq!(f.store.event_count(), events);
+    // Updating: the input changed, so an update would need to cut the text.
+    f.raise_objection(C, f.p).await;
+    let events = f.store.event_count();
+    assert_eq!(f.update_as(B).await, Err(invalid(BAD_BOUNDARIES)));
+    assert_eq!(f.store.event_count(), events);
+    assert_eq!(f.draft_events().len(), 2, "no draft was added");
+    assert!(!json(&f.read(C).await).contains("Not a PRD at all\\n"));
+}
+
+#[tokio::test]
+async fn a_draft_without_the_impact_lineage_has_an_undetermined_scope_and_is_never_updated_or_marked(
+) {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    let body = f.body_of(1);
+    // The newest draft is as an older encoding recorded it: no marker, no
+    // invariant or citation entries.
+    commit_raw_draft(&f, &body, |lineage| {
+        lineage
+            .into_iter()
+            .filter(|entry| {
+                !matches!(
+                    entry.source,
+                    LineageSource::ImpactBasis
+                        | LineageSource::Invariant
+                        | LineageSource::ClientCitation
+                )
+            })
+            .collect()
+    })
+    .await;
+    let read = f.read(C).await;
+    let newest = &read.drafts[0];
+    assert_eq!(newest.version, 2);
+    let pending = newest.pending.as_ref().expect("the scope is unknown");
+    assert!(pending.undetermined && pending.parts.is_empty());
+    let events = f.store.event_count();
+    assert!(
+        matches!(f.update_as(A).await, Err(WorkbenchError::Invalid(text)) if text.starts_with("Affected part: undetermined"))
+    );
+    assert!(
+        matches!(f.mark_as(A).await, Err(WorkbenchError::Invalid(text)) if text.starts_with("Affected part: undetermined"))
+    );
+    // A new invariant the old draft never recorded cannot be ruled out either.
+    f.propose_invariant(INVARIANT_ONE).await;
+    let events_after = f.store.event_count();
+    assert!(matches!(
+        f.update_as(A).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert!(matches!(
+        f.mark_as(A).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(f.store.event_count(), events_after);
+    assert!(events < events_after);
+}
+
+#[tokio::test]
+async fn a_mark_needs_every_input_body_the_draft_consumed_to_be_readable() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    let claim_body = f
+        .store
+        .events()
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::ClaimRecorded(event) if event.claim_id == f.p => Some(event.body),
+            _ => None,
+        })
+        .expect("claim body");
+    let gated = Arc::new(GatedContent {
+        store: f.store.clone(),
+        hidden: Mutex::new(BTreeSet::from([(
+            claim_body.content_id,
+            claim_body.version,
+        )])),
+        failing: Mutex::new(BTreeSet::new()),
+    });
+    let ports = ArtifactPorts {
+        commit: f.store.as_ref(),
+        reads: f.store.as_ref(),
+        content: gated.as_ref(),
+        ids: &f.ids,
+        clock: f.clock.as_ref(),
+    };
+    let request = f.mark_request().await;
+    let events = f.store.event_count();
+    assert_eq!(
+        mark_artifact_official(&ports, &human(A), request.clone()).await,
+        Err(invalid(SOURCE_UNAVAILABLE))
+    );
+    assert_eq!(f.store.event_count(), events);
+    assert_eq!(f.mark(A, request).await.unwrap().version, 1);
+}
+
+#[tokio::test]
+async fn a_withdrawn_input_only_the_base_cited_hides_the_comparison_not_the_new_draft() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    // The update drops the citation of the pilot log from the premise.
+    let late = f.register(OWNER, "Late notes", "Topic members").await;
+    f.review_with_evidence(
+        f.p,
+        vec![MaterialCitationWire {
+            material_id: late,
+            version: 1,
+        }],
+    )
+    .await;
+    f.update_as(B).await.expect("update");
+    assert!(!f.body_of(2).contains(MATERIAL_TITLE));
+    f.workbench(
+        OWNER,
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: f.material,
+            reason: "Wrong file".into(),
+        },
+    )
+    .await
+    .unwrap();
+    for viewer in [OWNER, A, C] {
+        let read = f.read(viewer).await;
+        let [newest, base] = read.drafts.as_slice() else {
+            panic!("two drafts")
+        };
+        assert_eq!(newest.standing, DraftStandingWire::Current, "{viewer}");
+        let update = newest.update.as_ref().expect("the comparison entry");
+        assert!(update.diff_hidden && update.parts.is_empty());
+        assert_eq!(base.standing, DraftStandingWire::SourceUnavailable);
+        assert!(base.update.is_none() && base.body.is_none());
+        let text = json(&read);
+        // The base's own text and lineage are gone; the withdrawal itself is
+        // the recorded change S-09 already shows every member.
+        assert!(!newest.body.as_deref().unwrap().contains(MATERIAL_TITLE));
+        assert!(base.sections.is_empty());
+        assert!(!has_uuid(&text), "uuid {text}");
+    }
 }

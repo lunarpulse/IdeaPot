@@ -3,13 +3,13 @@ title: '영향 부분 비교·갱신과 산출물 공식 표시'
 type: 'feature'
 ticket: '3'
 created: '2026-11-07'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '208a562514c0b4dfd771a5209a77ed5bc99ea690'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -95,9 +95,32 @@ deferred: []
 
 ## Implementation Notes
 
+- 선행 이름 재확인: 7.1/7.2의 실제 코드를 기준으로 구현했다(`artifact/generated/`, `services/artifact_generated/{commands,context,render,read,digest,impact}`, `LineageState::Premise{state,depth}`, `LineageSource::{Invariant,ClientCitation,ImpactBasis}`, `OmissionKind::{Evidence,Invariants,Citations}`, `ArtifactDraftWire.impacts`/`impacts_unavailable`, `invariant_ordinals`, 결정적 렌더/계보 실패의 `Invalid` 매핑). 새 영속 상태·migration·projection은 만들지 않았고 기존 golden `.hex`는 불변이며 신규 golden 2개(`artifact_draft_parts_regenerated`, `artifact_version_official_marked`)만 추가했다.
+- 도메인(`artifact/generated/{events,state,decide}.rs`): 기존 `GeneratedArtifactEvent`에 `DraftPartsRegenerated`/`ArtifactVersionOfficialMarked`를 추가했다. 기존 `DomainEvent::GeneratedArtifact` 변형과 stream 하나를 재사용하므로 `DomainEvent` 수준의 exhaustive 위치(access 알림, comment/constitution/substrate/artifact fold, projections·anchoring·round_opening, `workbench_topic_of`, `commit_memory::belongs`, PG/Turso `topic_store`)는 코드 변경 없이 새 이벤트를 포함하고 `GeneratedArtifactEvent` 안의 위치(`topic_id`, canonical, `evolve`)만 늘었다. `PartBasis{rendered_version, topic_version, official_event_id/version, wording_version, official_topic_version}`·`DraftPart{section, basis, lineage}`·`PartCause{section, event_id?, kind}`(`PartCauseKind`: `InputsChanged`, `InvariantRevised`, `StatementCorrected`, `StatementSuperseded`, `ReconsiderationChange`; 번호·버전만, 본문·사람 ID 없음). 갱신 이벤트는 다섯 부분 모두(복사 또는 재렌더)와 재렌더 부분의 원인을 담고, fold가 복사 부분이 base와 정확히 같은지·재렌더 부분만 이 draft의 기준(`rendered_version == version`, 갱신 시점 topic version)인지·재렌더 부분마다 원인이 있고 그 밖에는 없는지·base가 최신인지를 검증한다. `DraftRecord`는 `generated`(정규화된 전체 draft 모양: 계보는 부분 연결, 공식 필드는 `Official decision` 부분 기준, 생성자·topic version은 갱신의 것), `parts`, `origin`을 갖고 과거 `DraftGenerated`는 같은 기준의 부분 5개로 풀어 읽는다. 공식 표시 이벤트는 `version`, `marked_by`, `marked_topic_version`이고 fold는 그 시점의 최신 버전에 대한 단 한 번의 표시만 받는다. stream 이벤트 수와 PRD 버전은 분리된다(표시는 버전이 아니다). 새 오류: `NotRelated`, `NotLatest`(→Conflict), `NoSuchVersion`, `AlreadyMarked`(→명확한 no-op Invalid).
+- 렌더 경계(`render.rs`): `render_prd`를 `PREAMBLE` + `render_section` 5개로 분리했다(출력 바이트 불변, 기존 golden 렌더 테스트 통과). 사용자 텍스트는 항상 `> ` 인용이거나 들여쓴 목록이므로 줄 시작 `## `는 템플릿 제목뿐이다. `split_prd`는 정확한 preamble·다섯 제목의 순서와 유일성과 그 밖의 `## ` 줄 부재를 검증하고 어긋나면 `BadBoundaries`로 거절한다(읽기는 diff를 숨기고 명령은 고정 문장으로 거절). 갱신은 영향 부분이 읽는 body만 로드·재렌더하고 나머지 부분은 이전 본문의 byte slice를 그대로 복사한다.
+- 판정(`judge.rs`, 읽기·갱신·표시 공용): (1) 부분별 입력 집합 비교: 저장된 부분 계보와 같은 snapshot의 `collect(..).lineage()` 중 같은 section을 비교하고(공식 event id가 달라지면 `Official decision`도) 다르면 `InputsChanged`. 새 source·제거·변경·공식 재공식화·조건부/if 가정·인용·불변 조건은 모두 계보 항목이라 이전 계보에 없어도 잡히고, 같은 source가 여러 부분에 쓰이면 각 부분이 따로 비교된다. (2) 7.2의 `derive`를 부분별 기준으로 일반화했다: 각 부분을 그 부분을 렌더한 draft의 ledger 위치/topic version부터 판정하고(복사 부분은 재기준화하지 않고 재렌더 부분은 새로 시작한다), `DraftImpact`가 숫자뿐인 `PartCauseKind`를 함께 싣는다. 부분을 지목하지 못하는 원인(예: 공식 재논의 개시)은 `undetermined`이고 갱신·표시를 거부한다. 재렌더된 부분 뒤의 개정이 가짜 미확정이 되지 않도록 `ChangeTarget::{Invariant, ClientStatement}`를 계보의 정확한 id로 부분에 연결한다. 7.2의 "마커 없는 이전 draft" 규칙은 부분 단위(`part_marked`: 재생성 부분은 항상 표시됨, 생성 부분은 해당 생성의 `ImpactBasis`)로 유지하며 표시 안 된 부분이 하나라도 있으면 식별자 기반 부분 연결을 하지 않는다.
+- 명령(`revise.rs`, `digest.rs`): 순서는 사람 → (표시만) → digest/키 → `member_snapshot` → (표시만 `facts.related`, `official.rs` 전례대로 비관련은 `Invalid`) → replay → `Conflict`(topic/official stream/generated stream expected, 낡은 base·이전 버전) → 최신 draft·읽을 수 있는 본문(`readable_body`) → `judge` → 렌더/검증 → 원자 commit(`ContentWrite`+이벤트+receipt, 생성과 같은 topic·official·generated·사용 source expected와 `TopicSnapshotGuard::for_topic` All guard). 갱신/표시 digest는 각각 `artifact-update-v1`/`artifact-mark-v1`에 모든 필드를 포함하고 명령 type(`UpdateArtifact`/`MarkArtifactOfficial`)이 달라 키가 분리된다. 소스 차단·미확정·영향 없음·검토 필요·이미 표시는 고정 문장의 `Invalid`(쓰기 0), 낡은 expected/이전 버전은 `Conflict`, 없는 버전은 `Invalid`.
+- 읽기(`read.rs`)·wire: `standing`을 부분 기준 비교(`parts_current`)로 교체했다. 새 wire: `ArtifactDraftWire.{status, superseded, mark?, update?, pending?}`, `ArtifactSectionWire.basis`, 요청/결과 4개(`deny_unknown_fields`). `update`는 이전 본문과 본문의 부분 byte slice에서 재렌더된 부분만 정확한 `before`/`after`와 숫자 원인 문장을 싣고, 기준 본문·계보 접근 불가나 경계 불일치면 `diff_hidden`으로 전체를 숨긴다. `pending`은 최신이며 읽을 수 있는 draft에 아직 반영되지 않은 부분·원인(없으면 생략)이다. 읽기는 full snapshot 1개 + light access 1회다.
+- Web/e2e(`crates/web/src/artifacts.rs`, `e2e/artifact-update.spec.ts`): 안정된 `ArtifactRecords`가 갱신·표시 controller와 요청·expected·검토 기준(draft 버전과 pending 부분·원인)을 함께 보존하고, 폼 밖 `Retry artifact update to confirm` / `Retry artifact official mark to confirm`이 보존 요청을 바이트 동일하게 재전송한다. 신규 spec 정확히 4 tests, README 52 spec files / existing 51 / 137 tests per stack 갱신.
+- 보수적 선택: (1) 공식 재논의 개시처럼 부분을 지목하지 않는 원인은 가장 오래된 부분 기준 이후이면 미확정으로 남아, 부분 갱신 뒤에도 재논의가 닫힐 때까지(또는 명시적 전체 생성으로 새 draft를 만들 때까지) 갱신·표시가 거부된다. (2) 복사 부분과 새 부분의 계보 합이 256을 넘으면 `InvalidLineage`→고정 문장으로 거절한다. (3) 이미 표시된 버전은 새 command id에서 명확한 no-op 거부이고, 표시 후 입력 변경은 표시를 지우지 않고 `Official-marked artifact`와 `Review needed`를 함께 보인다. (4) 공식 표시 권한(관련성)은 읽기 DTO에 싣지 않는다(요청자 본인만 오류로 안다). (5) 소스 body 누락·증거 비가시는 읽기와 같은 `readable_body` 기준으로 기준 draft 전체를 차단한다.
+- 테스트: domain `generated_artifact` +6(golden 2·serde 태그·갱신 fold/거부·표시 규칙·태그)·access 알림 확장, application 단위 `render` +2·`digest` +1, 통합 `artifact_generated` +16(부분만 재렌더·바이트 보존, 다부분 원인과 무관 입력, 재공식화와 부분 기준 혼합, 소스 차단/누락 body, 권한 선행 replay·다른 digest, 전 단계 commit fault, 경합, 표시 권한·최신성·재변경, 원인 보존, 다른 사안/결정 불변), notifications +1, 공용 conformance `artifact_update`(memory·Turso·PG 통과), adapters `event_wire` +1·`legacy_identity` +1, server SSE 확장·`artifact_access` 확장, wire/web 단위 추가.
+- 리뷰 후속(7.3): (1) 보존된 `Reviewed` 기준은 요청 재전송용으로 내부에 유지하되 해당 draft가 `SourceUnavailable`이면 부분·원인·개수 없이 고정 문장만 표시한다(web 테스트; e2e 보강은 보존 요청과 철회를 한 시나리오에 묶는 비용이 커서 하지 않았다). (2) 각 draft의 `Review needed`는 `pending`뿐 아니라 `impacts`가 남아 있으면 표시한다(최신이 아닌 draft 포함; web 테스트, e2e 배지 계산 동기화; 응용 쪽 근거는 `a_recorded_cause…` 테스트가 이미 이전 draft의 영향 유지를 고정). (3) 표시 없는(옛 인코딩) 부분이 하나라도 있으면 `judge`가 범위를 미확정으로 판정해 갱신·표시를 거부한다(응용 테스트). (4) 공식 표시도 본문 경계(`split_prd`)와 소비한 입력 본문 전체 로드를 검증하고 고정 문장으로 거부한다. 경계 문장 `The stored PRD draft text no longer has the template's section boundaries; generate a new PRD draft instead.`는 갱신에도 쓴다. (5) 부분을 지목하는 원인이 다른 공식 기록으로 렌더된 부분을 그 렌더 뒤에 닿으면 버리지 않고 미확정으로 남긴다(`unplaced`, 단위 테스트; 렌더 뒤의 원인은 올바르게 제외). (6) 영향 판단 실패 시에도 계보 판정으로 `pending`을 만들고 범위를 미확정으로 표시해 "갱신할 부분 없음"이라 말하지 않는다. (7) `update_wire`는 전체 함수(없으면 `diff_hidden`). (8) `check_regenerated`는 재렌더된 모든 부분이 같은 기준이며 그 공식 필드가 `Official decision` 부분과 같음을 요구한다(도메인 테스트). (9) draft가 없으면 `There is no PRD draft yet.`만 표시(web·e2e). (10) 갱신의 계보 합 한도 초과는 별도 고정 문장 `The updated PRD draft would exceed the lineage limit; generate a new PRD draft instead.`로 거절하고 도메인에서 계보·원인 예산 거절을 테스트했다(응용 통합 테스트는 한도에 이르는 복사 부분을 만들 수 없어 단위/도메인으로 갈음). (11)(12) 손상 본문·소스 철회 후 비교 숨김 응용 테스트 추가, (13) 낡은 expected는 `Conflict`, 앞선 base는 `Invalid`로 고정, 영향 판단 실패 시 `pending` 확인. (14) 공용 conformance `artifact_update`에 표시 후 재변경→새 draft(과거 표시 보존)를 추가했다. "관련성만 잃은 현재 구성원"의 replay는 멤버십에 관련 해제 동작이 없어(`Admit/Remove/Relate`뿐) 하네스에서 만들 수 없으므로 제거된 구성원의 `not found` replay로만 검증한다.
+
 ## Plan Change Log
 
+- 2026-11-08: 리뷰 반영으로 옛 인코딩(표시 없는) draft의 범위를 미확정으로 취급하고, 갱신 한도 초과·본문 경계 불일치에 각각 고정 거절 문장을 두었다.
+- 2026-11-08: `DraftGenerated`의 단일 기준을 바꾸지 않고 `DraftRecord`에 부분 기준 투영(`parts`/`origin`)을 추가해 모든 draft를 같은 모양으로 읽는다(기존 이벤트 바이트 불변).
+- 2026-11-08: 갱신 이벤트에는 영향 원인을 숫자뿐인 `PartCauseKind`로 저장한다(7.2의 S-09 문장은 viewer별이라 저장하지 않음). 계획의 "원인 참조"는 이 형태로 구현했다.
+- 2026-11-08: 7.2 `derive`를 부분별 기준으로 일반화하고 `ChangeTarget::{Invariant, ClientStatement}`를 계보 id로 부분에 연결하도록 확장했다(한 번에 생성된 draft에 대한 7.2 동작은 동일).
+- 2026-11-08: 계획의 "기존 `read.rs::standing` 교체"는 `lineage_matches`에 부분별 `marked` 인자를 추가하고 `judge.rs::parts_current`로 비교를 옮겨 구현했다.
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review` thorough; 구현자 sonnet-5.5와 다른 gpt-6.1-sol: edge-case-hunter·intent-alignment, glm-5.3: blind-hunter·verification-gap).
+  - 수정: source unavailable 뒤 retained 기준의 부분·원인 노출 차단(web), 대체된 초안의 outstanding 영향으로 review-needed 배지 유지, 표식 없는 legacy 초안의 update·mark를 미확정으로 거절, mark의 본문 경계·소비 입력 읽기 검증, 재논의 원인이 부분에 귀속되지 않을 때 미확정 처리, 영향 평가 실패 시에도 pending을 lineage 판정에서 도출, `update_wire` 위치 인덱스 panic 제거, `check_regenerated` 공통 basis 검증, 초안 없음 문구, 갱신 한도 초과의 별도 고정 문장, 손상 본문 갱신 거절·base 숨김 diff·정확한 stale 오류·mark 이후 재변경 연속 테스트.
+  - 부분 수용: 재논의 원인 귀속(#5)은 지적된 경로가 아니라 "원인보다 먼저 다른 공식 기록으로 렌더된 부분"만 미확정으로 추가.
+  - 보류(`deferred-work.md`): `InputsChanged`의 구체 원인 부재, e2e 배지 helper 중복, 본문 복제 할당, `revise.rs::batch` 중복(7.12), 사전 After 미리보기 없음, 일부 e2e·시나리오 미구성.
+- 게이트: 첫 실행에서 PG `topic-workbench.spec.ts:15`(기지의 전체 suite flake)와 Turso `client-relay-attention.spec.ts:122`(60초 `waitForResponse` 시간 초과)가 각 1회 실패했다. 두 스펙을 Turso에서 `--repeat-each=3`으로 12/12 통과시킨 뒤 e2e 두 단계를 재실행해 모두 통과했다.
 
 ## Design Notes
 
@@ -118,3 +141,11 @@ deferred: []
 5. 새 부분 갱신과 공식 표시 이벤트를 기존 generated stream에 기록하고 본문은 ContentRef만 사용한다. 두 명령은 현재 행동 권한 확인 후 replay하며 현재 snapshot과 expected/All guard로 경합을 막는다.
 6. diff는 기준과 새 버전의 인가된 부분 텍스트·원인·참조 버전을 보여 주며 어느 쪽 source라도 접근 불가면 전체 diff를 숨긴다. 안정 controller가 요청과 diff baseline을 함께 보존한다.
 7. 기존 content-free `artifact` SSE를 재사용하며 새 attention·외부 알림은 없다. 신규 browser spec 4건을 더해 전체 52 specs / existing 51 specs / backend stack당 137 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `208a562`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2303 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 137 passed, Turso 137 passed(첫 실행의 각 1회 flake는 위 Review Triage Log 참고). README 기준 52 spec files / 51 `existing` / 137 tests per stack.
+- 새 이벤트 2개(`PartsRegenerated`, `VersionOfficialMarked`), 새 golden 2개(`artifact_draft_parts_regenerated`, `artifact_version_official_marked`), 기존 golden 변경 없음.
+- 리뷰: 구현자 sonnet-5.5와 다른 모델(gpt-6.1-sol, glm-5.3)의 `bmad-code-review` thorough. 보류 항목은 `deferred-work.md`.

@@ -264,3 +264,12 @@
 - `derive`의 relay 스캔이 인용마다 relay 전체를 훑는 O(drafts×32×relay)이다. 진술별 색인을 한 번 만들면 된다.
 - 브라우저에는 pre-7.2(marker 없는) 초안의 legacy 경로 케이스와 S-09 live 행 갱신 단언이 없고(단위·conformance가 대신 다룸), 가져온 artifact의 `ArtifactImpactRecorded`가 생성 초안과 공존하는 장면은 공유 conformance 시나리오가 아니라 e2e가 다룬다. 스냅샷과 최종 recheck 사이의 접근 변경 경합 주입 테스트도 없다.
 - 7.2 갱신 후에도 이전 7.1 초안(marker 없음)은 영향 부분이 항상 undetermined이고, S-10에는 "No recorded impacts for this draft."가 그대로 보인다(리뷰 7).
+
+## Deferred from: epic-artifacts-and-handoff 7.3 review (2026-11-08)
+
+- 7.3의 입력 집합 차이 원인(`InputsChanged`)은 특정 event/version 참조 없이 "무엇을 소비하는지가 기록과 다르다"는 고정 문장만 가진다. 추가·제거·재공식화를 구체 원인으로 남기려면 영향 파생에 원인 단위를 더해야 한다.
+- `e2e/support.ts`의 `artifactBadgeTexts`가 web `badges()`의 순서·조건을 한 번 더 구현해, 둘이 함께 어긋나면 e2e가 통과한다. 시나리오별 리터럴 기대값이나 공유 fixture로 바꿀 수 있다.
+- S-10 읽기가 base 본문 조회를 위해 모든 초안 본문을 복제한다(할당만 두 배). 빌려 쓰도록 바꿀 수 있다.
+- `revise.rs::batch`가 `commands.rs`의 생성 expected-version 조립을 복제한다. 생성 선언에 source stream이 추가될 때 한쪽만 바뀔 위험이 있어 7.12 sweep에서 공통 helper로 합친다.
+- 7.3은 갱신 전 After 텍스트 미리보기가 없다(계획의 읽기 2: 갱신된 버전에서 Before/After 비교). 사전 미리보기가 필요하면 별도 결정이다.
+- 동일 응답 유실 + 철회를 한 장면으로 묶은 e2e와, 혼합 basis 초안에서 재논의 원인이 부분에 귀속되지 않는 end-to-end 시나리오, 구성원이 related 상태만 잃는 시나리오(멤버십에 Admit/Remove/Relate만 있어 구성 불가)는 단위·application 테스트로만 덮는다.

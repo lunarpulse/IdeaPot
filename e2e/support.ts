@@ -1841,6 +1841,70 @@ export const affectedUndetermined = "Affected part: undetermined";
 /** The S-09 line of an import's recorded impact: its own number and version, and no part. */
 export const importedImpactText = (number: number, version: number) => `${recordedImpact} Linked artifact ${number}, version ${version}: marked affected by this change. The artifact itself is unchanged. ${affectedUndetermined}`;
 
+// Artifact update and official mark (S-10, entry 3; crates/web/src/artifacts.rs, crates/application/src/services/artifact_generated/revise.rs).
+/** The accessible names of the S-10 update and mark forms and their disclosures. */
+export const artifactUpdateForm = "Update affected parts";
+export const artifactMarkForm = "Mark as official artifact";
+/** The independent status badges of a draft. */
+export const artifactStatus = {
+  draft: "Artifact status: Draft", marked: "Artifact status: Official-marked artifact", superseded: "Artifact status: Superseded", reviewNeeded: "Review needed", undetermined: affectedUndetermined,
+} as const;
+/** The sentence beside every draft's status and above the mark form. */
+export const markBoundary = "Official-marked artifact is a member's artifact label, not an S-08 official decision, agreement, or fact verification.";
+/** The mark form's confirmation of the exact version on screen. */
+export const markConfirm = (version: number) => `I reviewed PRD draft v${version} as shown and mark this exact version`;
+/** The recorded mark of a draft. */
+export const markFact = (handle: string, topicVersion: number) => `Marked as an official artifact by ${handle} at Topic v${topicVersion}.`;
+/** The line of a retained update or mark request beside its recovery. */
+export const reviewedRequest = (version: number) => `Your retained request is for PRD draft v${version} as you reviewed it.`;
+/** The request bodies the S-10 update and mark forms send. */
+export type UpdateRequest = { command_id: string; topic_id: string; base_version: number; topic_version: number; official_version: number; generated_version: number };
+export type MarkRequest = { command_id: string; topic_id: string; version: number; topic_version: number; official_version: number; generated_version: number };
+/** What decides a draft's status badges. */
+export type ArtifactStatusRead = { status: "draft" | "official_marked"; superseded: boolean; standing: "current" | "review_needed" | "source_unavailable"; pending?: { undetermined: boolean }; impacts?: unknown[] };
+/** The status badges of draft `number` on the open S-10, in order. */
+export const artifactBadges = (page: Page, number: number) => artifactDraft(page, number).locator(`ul#artifact-draft-${number}-status > li`);
+/** The badges a draft read shows, in order: its mark status, then superseded, review needed and an undetermined scope. */
+export function artifactBadgeTexts(draft: ArtifactStatusRead): string[] {
+  return [
+    draft.status === "official_marked" ? artifactStatus.marked : artifactStatus.draft,
+    ...(draft.superseded ? [artifactStatus.superseded] : []),
+    ...(draft.standing === "review_needed" || draft.pending !== undefined || (draft.impacts?.length ?? 0) > 0 ? [artifactStatus.reviewNeeded] : []),
+    ...(draft.pending?.undetermined ? [artifactStatus.undetermined] : []),
+  ];
+}
+
+/** Opens the closed update form and presses the update of newest draft `version`, without waiting for the response. */
+export async function submitUpdate(page: Page, version: number) {
+  const updating = await form(artifactPanel(page), artifactUpdateForm);
+  await updating.getByRole("button", { name: `Update PRD draft v${version}`, exact: true }).click();
+}
+
+/** Updates newest draft `version` through S-10; returns the browser's request body and the server response, whatever it is. */
+export async function updateDraft(page: Page, version: number) {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("update_artifact")),
+    submitUpdate(page, version),
+  ]);
+  return { response, request: response.request(), payload: response.request().postDataJSON() as { request: UpdateRequest } };
+}
+
+/** Opens the closed mark form, confirms the review of `version` and presses its mark, without waiting for the response. */
+export async function submitMark(page: Page, version: number) {
+  const marking = await form(artifactPanel(page), artifactMarkForm);
+  await marking.getByRole("checkbox", { name: markConfirm(version), exact: true }).check();
+  await marking.getByRole("button", { name: `Mark PRD draft v${version} as an official artifact`, exact: true }).click();
+}
+
+/** Marks newest draft `version` through S-10; returns the browser's request body and the server response, whatever it is. */
+export async function markDraft(page: Page, version: number) {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("mark_artifact")),
+    submitMark(page, version),
+  ]);
+  return { response, request: response.request(), payload: response.request().postDataJSON() as { request: MarkRequest } };
+}
+
 /**
  * A decision topic whose official version 1 links the conditional premise P (with its chain), officialized by the observer, with
  * every page showing it. `prepare` runs more CLI commands before anyone signs in, after the premise claims exist.

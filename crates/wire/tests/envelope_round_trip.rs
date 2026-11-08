@@ -6189,6 +6189,11 @@ fn artifact_impacts_are_omitted_when_empty_and_keep_a_fixed_key_set_when_present
         official_topic_version: 5,
         generated_by: "owner".into(),
         standing: DraftStandingWire::ReviewNeeded,
+        status: ideapot_wire::artifact::ArtifactStatusWire::Draft,
+        superseded: false,
+        mark: None,
+        update: None,
+        pending: None,
         body: Some("# PRD draft".into()),
         sections: vec![],
         impacts: vec![],
@@ -6272,4 +6277,298 @@ fn artifact_impacts_are_omitted_when_empty_and_keep_a_fixed_key_set_when_present
         serde_json::from_str::<ideapot_wire::ImpactChangeWire>(&text).unwrap(),
         row
     );
+}
+
+#[test]
+fn artifact_update_and_mark_requests_and_results_round_trip_with_exact_keys() {
+    use ideapot_wire::artifact::{
+        MarkArtifactResultWire, MarkArtifactWire, UpdateArtifactResultWire, UpdateArtifactWire,
+    };
+    let update = UpdateArtifactWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        base_version: 3,
+        topic_version: 9,
+        official_version: 2,
+        generated_version: 4,
+    };
+    assert_eq!(
+        keys(&update),
+        [
+            "base_version",
+            "command_id",
+            "generated_version",
+            "official_version",
+            "topic_id",
+            "topic_version"
+        ]
+    );
+    let text = serde_json::to_string(&update).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","base_version":3,"topic_version":9,"official_version":2,"generated_version":4}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<UpdateArtifactWire>(&text).unwrap(),
+        update
+    );
+    let mark = MarkArtifactWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        version: 3,
+        topic_version: 9,
+        official_version: 2,
+        generated_version: 4,
+    };
+    assert_eq!(
+        keys(&mark),
+        [
+            "command_id",
+            "generated_version",
+            "official_version",
+            "topic_id",
+            "topic_version",
+            "version"
+        ]
+    );
+    let text = serde_json::to_string(&mark).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","version":3,"topic_version":9,"official_version":2,"generated_version":4}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<MarkArtifactWire>(&text).unwrap(),
+        mark
+    );
+
+    let updated = UpdateArtifactResultWire {
+        version: 4,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&updated), ["cursor", "version"]);
+    let text = serde_json::to_string(&updated).unwrap();
+    assert_eq!(text, r#"{"version":4,"cursor":"c"}"#);
+    assert_eq!(
+        serde_json::from_str::<UpdateArtifactResultWire>(&text).unwrap(),
+        updated
+    );
+    let marked = MarkArtifactResultWire {
+        version: 4,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&marked), ["cursor", "version"]);
+    let text = serde_json::to_string(&marked).unwrap();
+    assert_eq!(text, r#"{"version":4,"cursor":"c"}"#);
+    assert_eq!(
+        serde_json::from_str::<MarkArtifactResultWire>(&text).unwrap(),
+        marked
+    );
+}
+
+#[test]
+fn artifact_update_and_mark_requests_reject_any_unknown_key_such_as_a_part_or_a_cause() {
+    use ideapot_wire::artifact::{MarkArtifactWire, UpdateArtifactWire};
+    let update = r#""command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","base_version":3,"topic_version":9,"official_version":2,"generated_version":4"#;
+    let mark = r#""command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","version":3,"topic_version":9,"official_version":2,"generated_version":4"#;
+    let exact = format!("{{{update}}}");
+    let parsed = serde_json::from_str::<UpdateArtifactWire>(&exact).unwrap();
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), exact);
+    let exact = format!("{{{mark}}}");
+    let parsed = serde_json::from_str::<MarkArtifactWire>(&exact).unwrap();
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), exact);
+    for extra in [
+        r#""parts":["Official decision"]"#,
+        r#""causes":["Injected cause"]"#,
+        r#""body":"Injected text""#,
+        r#""status":"official_marked""#,
+        r#""kind":"prd""#,
+    ] {
+        for (base, name) in [(update, "update"), (mark, "mark")] {
+            let text = format!("{{{base},{extra}}}");
+            let parsed = if name == "update" {
+                serde_json::from_str::<UpdateArtifactWire>(&text).map(|_| ())
+            } else {
+                serde_json::from_str::<MarkArtifactWire>(&text).map(|_| ())
+            };
+            let error = parsed.expect_err("the request names no part, cause or text");
+            assert!(
+                error.to_string().contains("unknown field"),
+                "{name}: {error}"
+            );
+        }
+    }
+    // The update names its base and the mark its version: neither reads the other's.
+    assert!(serde_json::from_str::<UpdateArtifactWire>(&format!("{{{mark}}}")).is_err());
+    assert!(serde_json::from_str::<MarkArtifactWire>(&format!("{{{update}}}")).is_err());
+}
+
+#[test]
+fn artifact_status_mark_update_and_pending_have_fixed_keys_and_are_omitted_when_absent() {
+    use ideapot_wire::artifact::{
+        ArtifactDraftWire, ArtifactMarkWire, ArtifactPartBasisWire, ArtifactPartDiffWire,
+        ArtifactPendingPartWire, ArtifactPendingWire, ArtifactSectionWire, ArtifactStatusWire,
+        ArtifactUpdateWire, DraftStandingWire,
+    };
+    let basis = ArtifactPartBasisWire {
+        rendered_version: 2,
+        topic_version: 9,
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 5,
+    };
+    assert_eq!(
+        keys(&basis),
+        [
+            "official_topic_version",
+            "official_version",
+            "rendered_version",
+            "topic_version",
+            "wording_version"
+        ]
+    );
+    let section = ArtifactSectionWire {
+        heading: "Official decision".into(),
+        basis,
+        lineage: vec![],
+    };
+    assert_eq!(keys(&section), ["basis", "heading", "lineage"]);
+    let draft = ArtifactDraftWire {
+        kind: "PRD".into(),
+        version: 2,
+        generated_topic_version: 9,
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 5,
+        generated_by: "owner".into(),
+        standing: DraftStandingWire::Current,
+        status: ArtifactStatusWire::Draft,
+        superseded: false,
+        mark: None,
+        update: None,
+        pending: None,
+        body: Some("# PRD draft".into()),
+        sections: vec![section],
+        impacts: vec![],
+        impacts_unavailable: false,
+    };
+    // Without a mark, an update or anything pending the three keys are omitted;
+    // the status and the superseded flag are always there.
+    assert_eq!(
+        keys(&draft),
+        [
+            "body",
+            "generated_by",
+            "generated_topic_version",
+            "kind",
+            "official_topic_version",
+            "official_version",
+            "sections",
+            "standing",
+            "status",
+            "superseded",
+            "version",
+            "wording_version"
+        ]
+    );
+    let plain = serde_json::to_string(&draft).unwrap();
+    assert!(
+        plain.contains(r#""standing":"current","status":"draft","superseded":false,"body":"#),
+        "{plain}"
+    );
+    for absent in ["\"mark\"", "\"update\"", "\"pending\""] {
+        assert!(!plain.contains(absent), "{absent}: {plain}");
+    }
+    assert_eq!(
+        serde_json::from_str::<ArtifactDraftWire>(&plain).unwrap(),
+        draft
+    );
+
+    let mark = ArtifactMarkWire {
+        marked_by: "observer".into(),
+        marked_topic_version: 9,
+    };
+    assert_eq!(keys(&mark), ["marked_by", "marked_topic_version"]);
+    let part = ArtifactPartDiffWire {
+        heading: "Open dissent and unresolved points".into(),
+        regenerated: true,
+        changed: true,
+        causes: vec!["Objection 1 was raised.".into()],
+        before: Some("## Open dissent and unresolved points\n\nBefore\n".into()),
+        after: Some("## Open dissent and unresolved points\n\nAfter\n".into()),
+    };
+    assert_eq!(
+        keys(&part),
+        [
+            "after",
+            "before",
+            "causes",
+            "changed",
+            "heading",
+            "regenerated"
+        ]
+    );
+    let kept = ArtifactPartDiffWire {
+        heading: "Official decision".into(),
+        regenerated: false,
+        changed: false,
+        causes: vec![],
+        before: None,
+        after: None,
+    };
+    // A part that was not rendered again keeps its fixed keys, as null.
+    assert_eq!(
+        serde_json::to_string(&kept).unwrap(),
+        r#"{"heading":"Official decision","regenerated":false,"changed":false,"causes":[],"before":null,"after":null}"#
+    );
+    let update = ArtifactUpdateWire {
+        base_version: 1,
+        diff_hidden: false,
+        parts: vec![kept, part],
+    };
+    assert_eq!(keys(&update), ["base_version", "diff_hidden", "parts"]);
+    let pending = ArtifactPendingWire {
+        parts: vec![ArtifactPendingPartWire {
+            heading: "Premises and evidence".into(),
+            causes: vec!["Material 2 was registered.".into()],
+        }],
+        undetermined: false,
+    };
+    assert_eq!(keys(&pending), ["parts", "undetermined"]);
+    assert_eq!(keys(&pending.parts[0]), ["causes", "heading"]);
+    let full = ArtifactDraftWire {
+        status: ArtifactStatusWire::OfficialMarked,
+        superseded: true,
+        mark: Some(mark),
+        update: Some(update),
+        pending: Some(pending),
+        ..draft
+    };
+    let text = serde_json::to_string(&full).unwrap();
+    assert!(
+        text.contains(
+            r#""status":"official_marked","superseded":true,"mark":{"marked_by":"observer","marked_topic_version":9},"update":{"base_version":1,"diff_hidden":false,"parts":["#
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            r#""pending":{"parts":[{"heading":"Premises and evidence","causes":["Material 2 was registered."]}],"undetermined":false},"body":"#
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ArtifactDraftWire>(&text).unwrap(),
+        full
+    );
+    assert!(!text.contains("-0000-"), "no identifier in a draft: {text}");
+    for (status, wire) in [
+        (ArtifactStatusWire::Draft, r#""draft""#),
+        (ArtifactStatusWire::OfficialMarked, r#""official_marked""#),
+    ] {
+        assert_eq!(serde_json::to_string(&status).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_str::<ArtifactStatusWire>(wire).unwrap(),
+            status
+        );
+    }
 }

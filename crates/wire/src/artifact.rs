@@ -36,6 +36,61 @@ pub struct GenerateArtifactResultWire {
     pub cursor: String,
 }
 
+/// Update the newest PRD draft: render again the parts the topic's current
+/// input reaches and keep every other part byte for byte. The request names
+/// neither a part nor a cause: the server judges them on its own snapshot.
+///
+/// `base_version` is the newest draft the member read; the three versions are
+/// `ArtifactsWire::topic_version`, `official_stream_version` and
+/// `generated_version`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateArtifactWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub base_version: u64,
+    pub topic_version: u64,
+    pub official_version: u64,
+    pub generated_version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateArtifactResultWire {
+    /// The new draft's number.
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// Mark one reviewed draft version as an official artifact. The member names
+/// the exact version; the mark is that member's label, not an official
+/// decision, an agreement or a fact verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkArtifactWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub version: u64,
+    pub topic_version: u64,
+    pub official_version: u64,
+    pub generated_version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkArtifactResultWire {
+    /// The marked draft's number.
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// Whether a member marked the draft version as an official artifact. Not a
+/// currency: a marked version can also be superseded or need review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactStatusWire {
+    Draft,
+    OfficialMarked,
+}
+
 /// Where a draft stands when it is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,11 +117,80 @@ pub struct ArtifactLineageWire {
     pub member: Option<String>,
 }
 
+/// What one part of a draft was last rendered from. A part copied unchanged
+/// into a later draft keeps its own basis, so a draft can mix parts of
+/// different drafts and never states one basis for the whole document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactPartBasisWire {
+    /// The draft number that rendered the part.
+    pub rendered_version: u64,
+    /// The topic version the part was judged on.
+    pub topic_version: u64,
+    pub official_version: u64,
+    pub wording_version: u64,
+    pub official_topic_version: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactSectionWire {
     /// A template heading such as `Official decision`.
     pub heading: String,
+    pub basis: ArtifactPartBasisWire,
     pub lineage: Vec<ArtifactLineageWire>,
+}
+
+/// A member's official-artifact mark of one draft version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactMarkWire {
+    /// The marking member's current handle.
+    pub marked_by: String,
+    /// The topic version the mark was judged on.
+    pub marked_topic_version: u64,
+}
+
+/// One template part of an updated draft against its base. Only the parts
+/// rendered again carry `before` and `after`, the exact authorized text of
+/// the part (heading included) in the base and in this draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactPartDiffWire {
+    pub heading: String,
+    /// The part was rendered again for this draft.
+    pub regenerated: bool,
+    /// The rendered text differs from the base's (always false for a part
+    /// that was not rendered again).
+    pub changed: bool,
+    /// Why the part was rendered again, as safe sentences; empty otherwise.
+    pub causes: Vec<String>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// How an updated draft differs from the draft it is based on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactUpdateWire {
+    pub base_version: u64,
+    /// The base text or one of its inputs can no longer be shown, so no part
+    /// comparison is: `parts` is then empty.
+    pub diff_hidden: bool,
+    /// Every template part in order; empty while `diff_hidden`.
+    pub parts: Vec<ArtifactPartDiffWire>,
+}
+
+/// What the current input still asks of the newest draft: the parts it
+/// reaches with their causes, or an undetermined scope. Only the newest
+/// readable draft carries it, and only when it is not current.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactPendingWire {
+    pub parts: Vec<ArtifactPendingPartWire>,
+    /// A recorded change reaches the draft but names no part
+    /// (`Affected part: undetermined`): an update and a mark are refused.
+    pub undetermined: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactPendingPartWire {
+    pub heading: String,
+    pub causes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +208,24 @@ pub struct ArtifactDraftWire {
     /// The generating member's handle.
     pub generated_by: String,
     pub standing: DraftStandingWire,
+    /// Whether a member marked this version as an official artifact. Always
+    /// `draft` for a version nobody marked.
+    pub status: ArtifactStatusWire,
+    /// A newer draft exists: this one is not the newest.
+    pub superseded: bool,
+    /// The recorded mark; omitted for an unmarked version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<ArtifactMarkWire>,
+    /// The comparison with the base, for a draft rendered by an update;
+    /// omitted for a whole generation and while the standing is
+    /// `source_unavailable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<ArtifactUpdateWire>,
+    /// What the current input still asks of the draft; omitted when nothing
+    /// does, for a draft that is not the newest and while the standing is
+    /// `source_unavailable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<ArtifactPendingWire>,
     /// The draft text; absent while the standing is `source_unavailable`.
     pub body: Option<String>,
     /// Empty while the standing is `source_unavailable`.

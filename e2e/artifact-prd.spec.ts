@@ -42,7 +42,7 @@ const sectionHeadings = ["Official decision", "Conditions and uncertainty", "Pre
 // Fixed key sets: every optional field is serialized as null.
 const readKeys = ["drafts", "generated_version", "official", "official_stream_version", "read_at_micros", "schema_version", "topic_version"];
 const officialKeys = ["conditions", "official_version", "topic_version", "uncertainty", "wording", "wording_version"];
-const draftKeys = ["body", "generated_by", "generated_topic_version", "kind", "official_topic_version", "official_version", "sections", "standing", "version", "wording_version"];
+const draftKeys = ["body", "generated_by", "generated_topic_version", "kind", "official_topic_version", "official_version", "sections", "standing", "status", "superseded", "version", "wording_version"];
 const lineageKeys = ["member", "source", "state", "version"];
 
 type Seeded = {

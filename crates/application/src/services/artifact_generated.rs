@@ -19,12 +19,15 @@ mod commands;
 mod context;
 mod digest;
 mod impact;
+mod judge;
 mod read;
 mod render;
+mod revise;
 
 pub use commands::generate_artifact;
 pub(crate) use impact::for_review;
 pub use read::ArtifactService;
+pub use revise::{mark_artifact_official, update_artifact};
 
 use super::workbench::WorkbenchError;
 use crate::{
@@ -37,8 +40,12 @@ use serde::{Deserialize, Serialize};
 
 const SERVICE: &str = "artifact_generated";
 const COMMAND_TYPE: &str = "GenerateArtifact";
+const UPDATE_COMMAND_TYPE: &str = "UpdateArtifact";
+const MARK_COMMAND_TYPE: &str = "MarkArtifactOfficial";
 /// Part of the request digest, so a future digest layout cannot collide.
 const DIGEST_VERSION: &str = "artifact-generate-v1";
+const UPDATE_DIGEST_VERSION: &str = "artifact-update-v1";
+const MARK_DIGEST_VERSION: &str = "artifact-mark-v1";
 const NOT_HUMAN: &str = "Only a person can generate an artifact draft.";
 const KIND_MESSAGES: [&str; 3] = [
     "Choose the kind of artifact to generate.",
@@ -75,6 +82,48 @@ pub struct GenerateArtifactRequest {
 /// commit receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenerateArtifactReceipt {
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// Updates the newest PRD draft: the parts the current input reaches are
+/// rendered again and every other part is kept byte for byte. The request
+/// names neither parts nor causes; the server judges them on its snapshot.
+/// `base_version` is the newest draft the member read and the other three
+/// versions are the ones a generation declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateArtifactRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub base_version: u64,
+    pub topic_version: u64,
+    pub official_version: u64,
+    pub generated_version: u64,
+}
+
+/// Receipt of an update: the new draft's number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateArtifactReceipt {
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// Marks one exact draft version as an official artifact. A current related
+/// member who reviewed `version` says so; the mark is not a decision, an
+/// agreement or a verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkArtifactRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub version: u64,
+    pub topic_version: u64,
+    pub official_version: u64,
+    pub generated_version: u64,
+}
+
+/// Receipt of a mark: the marked draft's number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkArtifactReceipt {
     pub version: u64,
     pub cursor: String,
 }

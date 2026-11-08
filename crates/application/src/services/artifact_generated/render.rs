@@ -8,7 +8,8 @@
 //! forge a heading or a list item. A value that is empty or missing is written
 //! as `Unconfirmed`; nothing is promoted to an agreement or a verification.
 use super::context::{CitationItem, Collected, PointKind, PremiseItem};
-use crate::{ContentRef, EpistemicState, ObjectionStatus, Uuid};
+use super::read::section_heading;
+use crate::{ContentRef, DraftSection, EpistemicState, ObjectionStatus, Uuid, DRAFT_SECTIONS};
 use std::collections::BTreeMap;
 
 use super::super::workbench::state_label;
@@ -127,38 +128,111 @@ fn cited(out: &mut String, indent: &str, items: &[CitationItem]) {
     }
 }
 
-/// The PRD draft text of `input`.
-pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, MissingBody> {
-    let official = &input.official;
-    let mut out = String::new();
-    out.push_str("# PRD draft\n\n");
-    out.push_str(
-        "Draft — not official content. Composed by a fixed template from the official \
-         decision content and the inputs every topic member may see; generation is not \
-         agreement or fact verification.\n\n",
-    );
+/// The fixed text every PRD draft opens with, before its first section.
+pub(super) const PREAMBLE: &str = "# PRD draft\n\nDraft — not official content. Composed by a \
+     fixed template from the official decision content and the inputs every topic member \
+     may see; generation is not agreement or fact verification.\n\n";
 
+/// The text of one section, from its `## ` heading through its last line
+/// (and the blank line that separates it from the next section, except for
+/// the last section). User text is always written as a quote block or a list
+/// continuation, so no line of a section but its own heading starts with
+/// `## `: a section ends exactly where the next heading starts.
+pub(super) fn render_section(
+    section: DraftSection,
+    input: &Collected,
+    bodies: &Bodies,
+) -> Result<String, MissingBody> {
+    let mut out = String::new();
+    match section {
+        DraftSection::OfficialDecision => official_decision(&mut out, input, bodies)?,
+        DraftSection::ConditionsAndUncertainty => conditions(&mut out, input, bodies)?,
+        DraftSection::PremisesAndEvidence => premises(&mut out, input, bodies)?,
+        DraftSection::OpenDissent => open_dissent(&mut out, input, bodies)?,
+        DraftSection::Unconfirmed => unconfirmed(&mut out),
+    }
+    Ok(out)
+}
+
+/// The PRD draft text of `input`: the preamble and every section.
+pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, MissingBody> {
+    let mut out = String::from(PREAMBLE);
+    for section in DRAFT_SECTIONS {
+        out.push_str(&render_section(section, input, bodies)?);
+    }
+    Ok(out)
+}
+
+/// A rendered PRD split at its fixed template boundaries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SplitPrd<'a> {
+    /// The text of each section in template order, heading included.
+    pub(super) sections: [&'a str; 5],
+}
+
+/// The body does not have the fixed template's exact boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BadBoundaries;
+
+/// Splits a stored PRD body at the fixed template's boundaries. The preamble
+/// must be the template's exactly and the five `## ` headings must each
+/// occur once, in order, at the start of a line, with no other line starting
+/// with `## `; anything else (a missing, repeated or reordered section, a
+/// different preamble) is refused rather than guessed at.
+pub(super) fn split_prd(body: &str) -> Result<SplitPrd<'_>, BadBoundaries> {
+    let rest = body.strip_prefix(PREAMBLE).ok_or(BadBoundaries)?;
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.starts_with("## ") {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    if starts.len() != DRAFT_SECTIONS.len() || starts.first() != Some(&0) {
+        return Err(BadBoundaries);
+    }
+    let mut sections = [""; 5];
+    for (index, section) in DRAFT_SECTIONS.iter().enumerate() {
+        let from = starts[index];
+        let to = starts.get(index + 1).copied().unwrap_or(rest.len());
+        let text = &rest[from..to];
+        let expected = format!("## {}\n\n", section_heading(*section));
+        if !text.starts_with(&expected) {
+            return Err(BadBoundaries);
+        }
+        sections[index] = text;
+    }
+    Ok(SplitPrd { sections })
+}
+
+fn official_decision(
+    out: &mut String,
+    input: &Collected,
+    bodies: &Bodies,
+) -> Result<(), MissingBody> {
+    let official = &input.official;
     out.push_str("## Official decision\n\n");
     out.push_str(&format!(
         "Official version {}, wording version {}, agreed at topic version {}.\n\n",
         official.official_version, official.wording_version, official.topic_version
     ));
-    quote(
-        &mut out,
-        "",
-        &bodies.text(&official.wording).ok_or(MissingBody)?,
-    );
+    quote(out, "", &bodies.text(&official.wording).ok_or(MissingBody)?);
     out.push('\n');
+    Ok(())
+}
 
+fn conditions(out: &mut String, input: &Collected, bodies: &Bodies) -> Result<(), MissingBody> {
+    let official = &input.official;
     out.push_str("## Conditions and uncertainty\n\n");
     optional(
-        &mut out,
+        out,
         "Official conditions",
         official.conditions.as_ref(),
         bodies,
     )?;
     optional(
-        &mut out,
+        out,
         "Official uncertainty",
         official.uncertainty.as_ref(),
         bodies,
@@ -173,19 +247,18 @@ pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, M
             condition_label(premise),
             state_label(premise.state)
         ));
-        quote(
-            &mut out,
-            "  ",
-            &bodies.text(&premise.body).ok_or(MissingBody)?,
-        );
+        quote(out, "  ", &bodies.text(&premise.body).ok_or(MissingBody)?);
         if let Some(condition) = &premise.condition {
             out.push_str("  Stated condition:\n");
-            quote(&mut out, "  ", &bodies.text(condition).ok_or(MissingBody)?);
+            quote(out, "  ", &bodies.text(condition).ok_or(MissingBody)?);
         }
-        cited(&mut out, "  ", &premise.condition_citations);
+        cited(out, "  ", &premise.condition_citations);
     }
     out.push('\n');
+    Ok(())
+}
 
+fn premises(out: &mut String, input: &Collected, bodies: &Bodies) -> Result<(), MissingBody> {
     out.push_str("## Premises and evidence\n\n");
     if input.invariants.is_empty() {
         out.push_str("- Invariants: none recorded for this topic.\n");
@@ -196,13 +269,13 @@ pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, M
             invariant.number, invariant.version
         ));
         quote(
-            &mut out,
+            out,
             "  ",
             &bodies.text(&invariant.statement).ok_or(MissingBody)?,
         );
     }
     if input.invariants_omitted > 0 {
-        omission(&mut out, "invariants", input.invariants_omitted);
+        omission(out, "invariants", input.invariants_omitted);
     }
     if input.premises.is_empty() {
         out.push_str(&format!("- Premises: {UNCONFIRMED}\n"));
@@ -214,11 +287,7 @@ pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, M
             format!("Dependency (depth {})", premise.depth)
         };
         out.push_str(&format!("- {kind} [{}]:\n", state_label(premise.state)));
-        quote(
-            &mut out,
-            "  ",
-            &bodies.text(&premise.body).ok_or(MissingBody)?,
-        );
+        quote(out, "  ", &bodies.text(&premise.body).ok_or(MissingBody)?);
         if premise.evidence.is_empty() {
             out.push_str(&format!("  - Evidence: {UNCONFIRMED}\n"));
         }
@@ -229,23 +298,22 @@ pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, M
                 evidence.version
             ));
         }
-        cited(&mut out, "  ", &premise.citations);
+        cited(out, "  ", &premise.citations);
     }
     if input.chain_truncated {
-        omission(&mut out, "premise chain", 0);
+        omission(out, "premise chain", 0);
     }
     if input.evidence_omitted > 0 {
-        omission(&mut out, "premise evidence", input.evidence_omitted);
+        omission(out, "premise evidence", input.evidence_omitted);
     }
     if input.citations_omitted > 0 {
-        omission(
-            &mut out,
-            "client statement citations",
-            input.citations_omitted,
-        );
+        omission(out, "client statement citations", input.citations_omitted);
     }
     out.push('\n');
+    Ok(())
+}
 
+fn open_dissent(out: &mut String, input: &Collected, bodies: &Bodies) -> Result<(), MissingBody> {
     out.push_str("## Open dissent and unresolved points\n\n");
     if input.points.is_empty() {
         out.push_str(
@@ -262,35 +330,33 @@ pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, M
                     _ => "Unresolved",
                 };
                 out.push_str(&format!("- Objection [{status}] to the claim:\n"));
-                quote(&mut out, "  ", &body);
+                quote(out, "  ", &body);
             }
             PointKind::Conditional { state } => {
                 out.push_str(&format!("- Conditional claim [{}]:\n", state_label(*state)));
-                quote(&mut out, "  ", &body);
+                quote(out, "  ", &body);
             }
             PointKind::Dispute { related_body, .. } => {
                 out.push_str("- Dispute [Unresolved]:\n");
-                quote(&mut out, "  ", &body);
+                quote(out, "  ", &body);
                 out.push_str("  Disputes:\n");
-                quote(
-                    &mut out,
-                    "  ",
-                    &bodies.text(related_body).ok_or(MissingBody)?,
-                );
+                quote(out, "  ", &bodies.text(related_body).ok_or(MissingBody)?);
             }
         }
-        cited(&mut out, "  ", &point.citations);
+        cited(out, "  ", &point.citations);
     }
     if input.points_omitted > 0 {
-        omission(&mut out, "open points", input.points_omitted);
+        omission(out, "open points", input.points_omitted);
     }
     out.push('\n');
+    Ok(())
+}
 
+fn unconfirmed(out: &mut String) {
     out.push_str("## Unconfirmed\n\n");
     for item in ["Product requirements", "Scope", "Success measures"] {
         out.push_str(&format!("- {item}: {UNCONFIRMED}\n"));
     }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -692,5 +758,92 @@ mod tests {
              - Partial perspectives omitted: client statement citations (5 not listed).\n"
         )));
         assert!(!text.contains("Invariants: none recorded"));
+    }
+
+    #[test]
+    fn a_rendered_body_splits_at_its_fixed_boundaries_and_rejoins_byte_for_byte() {
+        let mut input = collected(official());
+        input
+            .premises
+            .push(premise(10, 0, EpistemicState::ConditionalAssumption));
+        let text = render_prd(
+            &input,
+            &bodies(&[
+                (1, "Ship\n## Official decision\n# PRD draft"),
+                (2, "Budget\r\n## Premises and evidence"),
+                (3, "  "),
+                (10, "## Unconfirmed\n\n## Scope"),
+            ]),
+        )
+        .unwrap();
+        let split = split_prd(&text).expect("the template's own boundaries");
+        assert_eq!(
+            format!("{PREAMBLE}{}", split.sections.concat()),
+            text,
+            "the parts are exact byte ranges"
+        );
+        for (section, slice) in DRAFT_SECTIONS.iter().zip(split.sections) {
+            assert!(slice.starts_with(&format!("## {}\n\n", section_heading(*section))));
+            assert_eq!(
+                render_section(
+                    *section,
+                    &input,
+                    &bodies(&[
+                        (1, "Ship\n## Official decision\n# PRD draft"),
+                        (2, "Budget\r\n## Premises and evidence"),
+                        (3, "  "),
+                        (10, "## Unconfirmed\n\n## Scope"),
+                    ])
+                )
+                .unwrap(),
+                slice
+            );
+        }
+        // Quoted user text that looks like a heading is not a boundary.
+        assert!(split.sections[0].contains("> ## Official decision\n"));
+        assert!(split.sections[1].contains("  > ## Premises and evidence\n"));
+        assert!(split.sections[2].contains("  > ## Unconfirmed\n"));
+        assert!(split.sections[4].ends_with("- Success measures: Unconfirmed\n"));
+        assert!(!split.sections[3].ends_with("\n\n\n"));
+    }
+
+    #[test]
+    fn a_body_without_the_exact_template_boundaries_is_refused_not_guessed() {
+        let input = collected(official());
+        let text = render_prd(&input, &bodies(&[(1, "Ship"), (2, "x"), (3, "y")])).unwrap();
+        assert!(split_prd(&text).is_ok());
+        // A different preamble, a missing, repeated, reordered or extra
+        // section, and text before the first heading.
+        assert_eq!(
+            split_prd(&text.replacen("# PRD draft", "# PRD", 1)),
+            Err(BadBoundaries)
+        );
+        assert_eq!(split_prd(""), Err(BadBoundaries));
+        assert_eq!(split_prd(PREAMBLE), Err(BadBoundaries));
+        let split = split_prd(&text).unwrap();
+        let join = |order: &[usize]| {
+            let mut body = String::from(PREAMBLE);
+            for index in order {
+                body.push_str(split.sections[*index]);
+            }
+            body
+        };
+        assert!(split_prd(&join(&[0, 1, 2, 3, 4])).is_ok());
+        for bad in [
+            &[0, 1, 2, 3][..],
+            &[0, 1, 2, 3, 3, 4][..],
+            &[1, 0, 2, 3, 4][..],
+            &[0, 1, 3, 2, 4][..],
+        ] {
+            assert_eq!(split_prd(&join(bad)), Err(BadBoundaries), "{bad:?}");
+        }
+        assert_eq!(
+            split_prd(&format!("{text}\n## Extra\n\n")),
+            Err(BadBoundaries)
+        );
+        assert_eq!(
+            split_prd(&format!("{PREAMBLE}stray\n{}", split.sections.concat())),
+            Err(BadBoundaries)
+        );
     }
 }

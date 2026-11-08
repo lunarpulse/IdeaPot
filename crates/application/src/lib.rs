@@ -182,8 +182,9 @@ pub use services::ai_session::{
     RaiseQuestionLimitRequest, RecordInsightRequest,
 };
 pub use services::artifact_generated::{
-    generate_artifact, ArtifactPorts, ArtifactService, GenerateArtifactReceipt,
-    GenerateArtifactRequest,
+    generate_artifact, mark_artifact_official, update_artifact, ArtifactPorts, ArtifactService,
+    GenerateArtifactReceipt, GenerateArtifactRequest, MarkArtifactReceipt, MarkArtifactRequest,
+    UpdateArtifactReceipt, UpdateArtifactRequest,
 };
 pub use services::attention::{
     mark_attention_read, read_notification_settings, set_notification_settings,
@@ -257,10 +258,13 @@ pub use services::topic_membership::{
 pub use services::topic_opening::{handle_open_topic, OpenTopicError, OpenTopicRequest};
 
 pub use ideapot_domain::artifact::generated::{
-    decide_generate, generated_artifact_stream_id, DraftGenerated, DraftRecord, DraftSection,
-    GenerateDraft, GeneratedArtifactError, GeneratedArtifactEvent, GeneratedArtifactKind,
-    GeneratedArtifactState, LineageEntry, LineageSource, LineageState, OfficialBasis, OmissionKind,
-    GENERATED_ARTIFACT_NAMESPACE, MAX_LINEAGE_ENTRIES,
+    decide_generate, decide_mark, decide_regenerate, generated_artifact_stream_id,
+    ArtifactVersionOfficialMarked, DraftGenerated, DraftOrigin, DraftPart, DraftPartsRegenerated,
+    DraftRecord, DraftSection, GenerateDraft, GeneratedArtifactError, GeneratedArtifactEvent,
+    GeneratedArtifactKind, GeneratedArtifactState, LineageEntry, LineageSource, LineageState,
+    MarkRecord, MarkVersion, OfficialBasis, OmissionKind, PartBasis, PartCause, PartCauseKind,
+    RegenerateParts, DRAFT_SECTIONS, GENERATED_ARTIFACT_NAMESPACE, MAX_LINEAGE_ENTRIES,
+    MAX_PART_CAUSES,
 };
 pub use ideapot_domain::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 pub use ideapot_domain::claim::{

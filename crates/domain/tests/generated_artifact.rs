@@ -472,3 +472,551 @@ fn generating_leaves_the_decision_stream_alone() {
         decision_stream_id(TOPIC)
     );
 }
+
+// ---- Entry 3: partial regeneration and the official-artifact mark ----
+
+fn related_facts() -> TopicAccessFacts {
+    TopicAccessFacts {
+        related: BTreeSet::from([MEMBER]),
+        ..facts()
+    }
+}
+
+fn generated_state() -> GeneratedArtifactState {
+    let mut state = GeneratedArtifactState::default();
+    evolve(
+        &mut state,
+        id(200),
+        &GeneratedArtifactEvent::DraftGenerated(golden()),
+    )
+    .unwrap();
+    state
+}
+
+/// Draft 2: the `Premises and evidence` part rendered again at topic
+/// version 12 from another official record; the other parts are draft 1's.
+fn regenerated_golden() -> DraftPartsRegenerated {
+    let state = generated_state();
+    let base = state.latest(GeneratedArtifactKind::Prd).unwrap();
+    let basis = PartBasis {
+        rendered_version: 2,
+        topic_version: 12,
+        official_event_id: id(100),
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 7,
+    };
+    let parts = base
+        .parts
+        .iter()
+        .map(|part| {
+            if part.section == DraftSection::PremisesAndEvidence {
+                DraftPart {
+                    basis,
+                    lineage: vec![LineageEntry {
+                        content: Some(r(25, 1)),
+                        source_id: Some(id(30)),
+                        version: Some(3),
+                        state: Some(LineageState::Premise {
+                            state: EpistemicState::IfPremise,
+                            depth: 0,
+                        }),
+                        event_id: id(120),
+                        ..entry(
+                            DraftSection::PremisesAndEvidence,
+                            LineageSource::PremiseClaim,
+                        )
+                    }],
+                    section: part.section,
+                }
+            } else {
+                part.clone()
+            }
+        })
+        .collect();
+    DraftPartsRegenerated {
+        topic_id: TOPIC,
+        version: 2,
+        base_version: 1,
+        kind: GeneratedArtifactKind::Prd,
+        regenerated_by: MEMBER,
+        generated_topic_version: 12,
+        body: r(26, 1),
+        parts,
+        causes: vec![
+            PartCause {
+                section: DraftSection::PremisesAndEvidence,
+                event_id: None,
+                kind: PartCauseKind::InputsChanged,
+            },
+            PartCause {
+                section: DraftSection::PremisesAndEvidence,
+                event_id: Some(id(121)),
+                kind: PartCauseKind::InvariantRevised {
+                    ordinal: 1,
+                    from_version: 1,
+                    to_version: 2,
+                },
+            },
+        ],
+    }
+}
+
+fn marked_golden() -> ArtifactVersionOfficialMarked {
+    ArtifactVersionOfficialMarked {
+        topic_id: TOPIC,
+        kind: GeneratedArtifactKind::Prd,
+        version: 2,
+        marked_by: MEMBER,
+        marked_topic_version: 13,
+    }
+}
+
+#[test]
+fn the_new_events_replay_their_own_goldens_and_the_earlier_ones_stay() {
+    let regenerated = DomainEvent::GeneratedArtifact(
+        GeneratedArtifactEvent::DraftPartsRegenerated(regenerated_golden()),
+    );
+    assert_eq!(
+        encode_hex(&regenerated),
+        include_str!("golden/artifact_draft_parts_regenerated.canonical.hex").trim(),
+        "canonical golden mismatch for artifact_draft_parts_regenerated"
+    );
+    let marked = DomainEvent::GeneratedArtifact(
+        GeneratedArtifactEvent::ArtifactVersionOfficialMarked(marked_golden()),
+    );
+    assert_eq!(
+        encode_hex(&marked),
+        include_str!("golden/artifact_version_official_marked.canonical.hex").trim(),
+        "canonical golden mismatch for artifact_version_official_marked"
+    );
+    let earlier = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(golden()));
+    assert_eq!(
+        encode_hex(&earlier),
+        include_str!("golden/artifact_draft_generated.canonical.hex").trim()
+    );
+}
+
+#[test]
+fn the_new_events_round_trip_through_serde_with_their_own_tags() {
+    for (event, tag) in [
+        (
+            GeneratedArtifactEvent::DraftPartsRegenerated(regenerated_golden()),
+            r#"{"DraftPartsRegenerated":"#,
+        ),
+        (
+            GeneratedArtifactEvent::ArtifactVersionOfficialMarked(marked_golden()),
+            r#"{"ArtifactVersionOfficialMarked":"#,
+        ),
+    ] {
+        let json = serde_json::to_string(&event).expect("serialize");
+        assert!(json.starts_with(tag), "{json}");
+        let back: GeneratedArtifactEvent = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, event);
+        assert_eq!(event.topic_id(), TOPIC);
+    }
+}
+
+#[test]
+fn a_regeneration_keeps_the_other_parts_and_counts_events_apart_from_versions() {
+    let mut state = generated_state();
+    let event = decide_regenerate(
+        &state,
+        &facts(),
+        RegenerateParts {
+            topic_id: TOPIC,
+            regenerated_by: MEMBER,
+            kind: GeneratedArtifactKind::Prd,
+            base_version: 1,
+            generated_topic_version: 12,
+            body: r(26, 1),
+            parts: regenerated_golden().parts,
+            causes: regenerated_golden().causes,
+        },
+    )
+    .expect("regeneration");
+    assert_eq!(event, regenerated_golden());
+    evolve(
+        &mut state,
+        id(201),
+        &GeneratedArtifactEvent::DraftPartsRegenerated(event),
+    )
+    .unwrap();
+    assert_eq!((state.version, state.drafts.len()), (2, 2));
+    let newest = state.latest(GeneratedArtifactKind::Prd).unwrap();
+    assert_eq!(newest.generated.version, 2);
+    assert_eq!(newest.base_version(), Some(1));
+    assert_eq!(
+        newest.rendered_sections(),
+        vec![DraftSection::PremisesAndEvidence]
+    );
+    // The other parts keep draft 1's own basis and lineage.
+    let first = &state.drafts[0];
+    for section in [
+        DraftSection::OfficialDecision,
+        DraftSection::OpenDissent,
+        DraftSection::Unconfirmed,
+    ] {
+        assert_eq!(newest.part(section), first.part(section));
+        assert_eq!(newest.part(section).unwrap().basis.rendered_version, 1);
+    }
+    assert_eq!(newest.generated.generated_topic_version, 12);
+    assert_eq!(
+        newest.generated.lineage.len(),
+        newest.parts.iter().map(|p| p.lineage.len()).sum::<usize>()
+    );
+    assert_eq!(first.parts.len(), 5, "a whole generation has every part");
+    assert_eq!(first.rendered_sections().len(), 5);
+}
+
+#[test]
+fn a_regeneration_is_refused_for_outsiders_stale_bases_and_unfaithful_copies() {
+    let state = generated_state();
+    let command = || RegenerateParts {
+        topic_id: TOPIC,
+        regenerated_by: MEMBER,
+        kind: GeneratedArtifactKind::Prd,
+        base_version: 1,
+        generated_topic_version: 12,
+        body: r(26, 1),
+        parts: regenerated_golden().parts,
+        causes: regenerated_golden().causes,
+    };
+    let mut outsider = command();
+    outsider.regenerated_by = OUTSIDER;
+    assert_eq!(
+        decide_regenerate(&state, &facts(), outsider),
+        Err(GeneratedArtifactError::NotMember)
+    );
+    let mut missing = command();
+    missing.base_version = 4;
+    assert_eq!(
+        decide_regenerate(&state, &facts(), missing),
+        Err(GeneratedArtifactError::NoSuchVersion)
+    );
+    let mut older = state.clone();
+    evolve(
+        &mut older,
+        id(201),
+        &GeneratedArtifactEvent::DraftPartsRegenerated(regenerated_golden()),
+    )
+    .unwrap();
+    assert_eq!(
+        decide_regenerate(&older, &facts(), command()),
+        Err(GeneratedArtifactError::NotLatest),
+        "only the newest draft is a base"
+    );
+    let mut altered = command();
+    altered.parts[0].lineage[0].version = Some(9);
+    assert_eq!(
+        decide_regenerate(&state, &facts(), altered),
+        Err(GeneratedArtifactError::InvalidLineage),
+        "a copied part must equal the base's"
+    );
+    let mut no_cause = command();
+    no_cause.causes.clear();
+    assert_eq!(
+        decide_regenerate(&state, &facts(), no_cause),
+        Err(GeneratedArtifactError::InvalidLineage)
+    );
+    let mut stray_cause = command();
+    stray_cause.causes.push(PartCause {
+        section: DraftSection::OpenDissent,
+        event_id: None,
+        kind: PartCauseKind::InputsChanged,
+    });
+    assert_eq!(
+        decide_regenerate(&state, &facts(), stray_cause),
+        Err(GeneratedArtifactError::InvalidLineage),
+        "a cause for a part that was not rendered again"
+    );
+    let mut shuffled = command();
+    shuffled.parts.swap(0, 1);
+    assert_eq!(
+        decide_regenerate(&state, &facts(), shuffled),
+        Err(GeneratedArtifactError::InvalidLineage)
+    );
+    let mut stale_basis = command();
+    stale_basis.parts[2].basis.topic_version = 9;
+    assert_eq!(
+        decide_regenerate(&state, &facts(), stale_basis),
+        Err(GeneratedArtifactError::InvalidLineage)
+    );
+    let mut unchanged = command();
+    unchanged.parts = generated_state().drafts[0].parts.clone();
+    unchanged.causes.clear();
+    assert_eq!(
+        decide_regenerate(&state, &facts(), unchanged),
+        Err(GeneratedArtifactError::InvalidLineage),
+        "nothing rendered again"
+    );
+    let mut zero = command();
+    zero.body.version = 0;
+    assert_eq!(
+        decide_regenerate(&state, &facts(), zero),
+        Err(GeneratedArtifactError::InvalidReference)
+    );
+    let mut cloned = state.clone();
+    let before = cloned.clone();
+    let mut bad = regenerated_golden();
+    bad.version = 3;
+    assert_eq!(
+        evolve(
+            &mut cloned,
+            id(201),
+            &GeneratedArtifactEvent::DraftPartsRegenerated(bad)
+        ),
+        Err(GeneratedArtifactError::OutOfOrder)
+    );
+    let mut other_base = regenerated_golden();
+    other_base.base_version = 2;
+    assert_eq!(
+        evolve(
+            &mut cloned,
+            id(201),
+            &GeneratedArtifactEvent::DraftPartsRegenerated(other_base)
+        ),
+        Err(GeneratedArtifactError::OutOfOrder)
+    );
+    assert_eq!(cloned, before, "a rejected event changes nothing");
+}
+
+#[test]
+fn a_mark_needs_a_related_member_the_newest_version_and_is_recorded_once() {
+    let mut state = generated_state();
+    evolve(
+        &mut state,
+        id(201),
+        &GeneratedArtifactEvent::DraftPartsRegenerated(regenerated_golden()),
+    )
+    .unwrap();
+    let mark = |version, by| MarkVersion {
+        topic_id: TOPIC,
+        marked_by: by,
+        kind: GeneratedArtifactKind::Prd,
+        version,
+        marked_topic_version: 13,
+    };
+    assert_eq!(
+        decide_mark(&state, &facts(), mark(2, MEMBER)),
+        Err(GeneratedArtifactError::NotRelated),
+        "a member who is not related cannot mark"
+    );
+    assert_eq!(
+        decide_mark(&state, &related_facts(), mark(2, OUTSIDER)),
+        Err(GeneratedArtifactError::NotMember)
+    );
+    assert_eq!(
+        decide_mark(&state, &related_facts(), mark(1, MEMBER)),
+        Err(GeneratedArtifactError::NotLatest)
+    );
+    assert_eq!(
+        decide_mark(&state, &related_facts(), mark(3, MEMBER)),
+        Err(GeneratedArtifactError::NoSuchVersion)
+    );
+    let event = decide_mark(&state, &related_facts(), mark(2, MEMBER)).expect("mark");
+    assert_eq!(event, marked_golden());
+    let before = state.version;
+    evolve(
+        &mut state,
+        id(202),
+        &GeneratedArtifactEvent::ArtifactVersionOfficialMarked(event.clone()),
+    )
+    .unwrap();
+    assert_eq!(state.version, before + 1, "the mark is a stream event");
+    assert_eq!(state.drafts.len(), 2, "the mark is not a version");
+    assert_eq!(state.mark_of(2).map(|m| m.marked_by), Some(MEMBER));
+    assert!(state.mark_of(1).is_none());
+    assert_eq!(
+        decide_mark(&state, &related_facts(), mark(2, MEMBER)),
+        Err(GeneratedArtifactError::AlreadyMarked)
+    );
+    let snapshot = state.clone();
+    assert_eq!(
+        evolve(
+            &mut state,
+            id(203),
+            &GeneratedArtifactEvent::ArtifactVersionOfficialMarked(event)
+        ),
+        Err(GeneratedArtifactError::OutOfOrder),
+        "a version is marked once"
+    );
+    assert_eq!(state, snapshot);
+    // A mark of a version that was not the newest at that point never folds.
+    let mut older = generated_state();
+    evolve(
+        &mut older,
+        id(201),
+        &GeneratedArtifactEvent::DraftPartsRegenerated(regenerated_golden()),
+    )
+    .unwrap();
+    let stale = ArtifactVersionOfficialMarked {
+        version: 1,
+        ..marked_golden()
+    };
+    assert_eq!(
+        evolve(
+            &mut older,
+            id(204),
+            &GeneratedArtifactEvent::ArtifactVersionOfficialMarked(stale)
+        ),
+        Err(GeneratedArtifactError::OutOfOrder)
+    );
+    // After a newer draft a past mark stays a fact.
+    let mut marked_then_updated = generated_state();
+    evolve(
+        &mut marked_then_updated,
+        id(205),
+        &GeneratedArtifactEvent::ArtifactVersionOfficialMarked(ArtifactVersionOfficialMarked {
+            version: 1,
+            ..marked_golden()
+        }),
+    )
+    .unwrap();
+    evolve(
+        &mut marked_then_updated,
+        id(206),
+        &GeneratedArtifactEvent::DraftPartsRegenerated(regenerated_golden()),
+    )
+    .unwrap();
+    assert!(marked_then_updated.mark_of(1).is_some());
+    assert!(marked_then_updated.mark_of(2).is_none());
+    assert_eq!(marked_then_updated.version, 3);
+}
+
+#[test]
+fn the_new_enum_tags_are_frozen() {
+    for (actual, expected) in [
+        (encode_hex(&PartCauseKind::InputsChanged), "InputsChanged"),
+        (
+            encode_hex(&PartCauseKind::ReconsiderationChange { number: 1 }),
+            "ReconsiderationChange",
+        ),
+    ] {
+        let tag = expected
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        assert!(actual.contains(&tag), "{expected}: {actual}");
+    }
+}
+
+#[test]
+fn rendered_parts_share_one_basis_equal_to_the_official_decision_parts() {
+    let state = generated_state();
+    let refused = |event: DraftPartsRegenerated| {
+        let mut state = state.clone();
+        let before = state.clone();
+        assert_eq!(
+            evolve(
+                &mut state,
+                id(201),
+                &GeneratedArtifactEvent::DraftPartsRegenerated(event)
+            ),
+            Err(GeneratedArtifactError::InvalidLineage)
+        );
+        assert_eq!(state, before);
+    };
+    // Two rendered parts with different official wording versions.
+    let mut split = regenerated_golden();
+    let mut dissent = split.parts[3].clone();
+    dissent.basis = split.parts[2].basis;
+    dissent.basis.wording_version = 2;
+    dissent.lineage = state.drafts[0].parts[3].lineage.clone();
+    split.parts[3] = dissent;
+    split.causes.push(PartCause {
+        section: DraftSection::OpenDissent,
+        event_id: None,
+        kind: PartCauseKind::InputsChanged,
+    });
+    refused(split);
+    // A rendered part on another official record than the copied
+    // `Official decision` part.
+    let mut other = regenerated_golden();
+    other.parts[2].basis.official_event_id = id(101);
+    refused(other);
+    let mut version = regenerated_golden();
+    version.parts[2].basis.official_version = 2;
+    refused(version);
+    // The same basis on every rendered part is accepted.
+    let mut both = regenerated_golden();
+    both.parts[3] = DraftPart {
+        basis: both.parts[2].basis,
+        lineage: state.drafts[0].parts[3].lineage.clone(),
+        section: DraftSection::OpenDissent,
+    };
+    both.causes.push(PartCause {
+        section: DraftSection::OpenDissent,
+        event_id: None,
+        kind: PartCauseKind::InputsChanged,
+    });
+    let mut accepted = state.clone();
+    evolve(
+        &mut accepted,
+        id(201),
+        &GeneratedArtifactEvent::DraftPartsRegenerated(both),
+    )
+    .expect("one shared basis");
+    assert_eq!(accepted.drafts[1].generated.official_event_id, id(100));
+}
+
+#[test]
+fn a_regeneration_beyond_the_lineage_or_cause_budget_is_refused_by_decide_and_the_fold() {
+    let state = generated_state();
+    let command = |parts: Vec<DraftPart>, causes: Vec<PartCause>| RegenerateParts {
+        topic_id: TOPIC,
+        regenerated_by: MEMBER,
+        kind: GeneratedArtifactKind::Prd,
+        base_version: 1,
+        generated_topic_version: 12,
+        body: r(26, 1),
+        parts,
+        causes,
+    };
+    // One more lineage entry than the draft may hold.
+    let mut parts = regenerated_golden().parts;
+    let filler = parts[2].lineage[0].clone();
+    parts[2].lineage = vec![filler; MAX_LINEAGE_ENTRIES];
+    let others: usize = parts
+        .iter()
+        .filter(|part| part.section != DraftSection::PremisesAndEvidence)
+        .map(|part| part.lineage.len())
+        .sum();
+    assert!(others > 0);
+    assert_eq!(
+        decide_regenerate(
+            &state,
+            &facts(),
+            command(parts.clone(), regenerated_golden().causes)
+        ),
+        Err(GeneratedArtifactError::InvalidLineage)
+    );
+    let mut event = regenerated_golden();
+    event.parts = parts;
+    let mut folded = state.clone();
+    assert_eq!(
+        evolve(
+            &mut folded,
+            id(201),
+            &GeneratedArtifactEvent::DraftPartsRegenerated(event)
+        ),
+        Err(GeneratedArtifactError::InvalidLineage)
+    );
+    // One more cause than the limit.
+    let cause = regenerated_golden().causes[0];
+    assert_eq!(
+        decide_regenerate(
+            &state,
+            &facts(),
+            command(regenerated_golden().parts, vec![cause; MAX_PART_CAUSES + 1])
+        ),
+        Err(GeneratedArtifactError::InvalidLineage)
+    );
+    assert!(decide_regenerate(
+        &state,
+        &facts(),
+        command(regenerated_golden().parts, vec![cause; MAX_PART_CAUSES])
+    )
+    .is_ok());
+}

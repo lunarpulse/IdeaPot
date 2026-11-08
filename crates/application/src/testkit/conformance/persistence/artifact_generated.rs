@@ -16,11 +16,13 @@ use crate::testkit::{
     determinism_fakes::FakeClock, determinism_fakes::FakeId, inspection::contains_uuid,
 };
 use crate::{
-    generate_artifact, generated_artifact_stream_id, ArtifactPorts, ArtifactService,
-    GenerateArtifactReceipt, GenerateArtifactRequest, GeneratedArtifactEvent, TopicSnapshotGuard,
+    generate_artifact, generated_artifact_stream_id, mark_artifact_official, update_artifact,
+    ArtifactPorts, ArtifactService, GenerateArtifactReceipt, GenerateArtifactRequest,
+    GeneratedArtifactEvent, MarkArtifactReceipt, MarkArtifactRequest, TopicSnapshotGuard,
+    UpdateArtifactReceipt, UpdateArtifactRequest,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
-use ideapot_wire::artifact::{ArtifactsWire, DraftStandingWire};
+use ideapot_wire::artifact::{ArtifactStatusWire, ArtifactsWire, DraftStandingWire};
 
 const TOPIC: Uuid = Uuid::from_u128(0x7A000);
 const OTHER_TOPIC: Uuid = Uuid::from_u128(0x7A001);
@@ -501,13 +503,20 @@ async fn compete(p: &PersistencePorts, owner: Uuid, member: Uuid, competing: Com
                 material_id: MATERIAL,
                 topic_id: TOPIC,
                 withdrawn_by: owner,
-                reason: reference(20),
+                reason: reference(25),
             }),
             Some("Wrong file"),
         ),
     };
+    // Each competing commit has its own content slot, so two of them can
+    // land in one store.
+    let slot = if matches!(competing, Competing::MaterialWithdrawal) {
+        25
+    } else {
+        20
+    };
     candidate.content_writes = write_reason
-        .map(|reason| vec![write(20, reason)])
+        .map(|reason| vec![write(slot, reason)])
         .unwrap_or_default();
     officialization_events(&mut candidate, vec![event]);
     candidate.events[0].header.recorded_at = NOW_MICROS - 500_000;
@@ -1515,4 +1524,843 @@ pub(super) async fn artifact_impact(
         assert_eq!(commands.review(viewer).await, Err(WorkbenchError::NotFound));
     }
     transcript.push_str(&format!("{IMPACT_LABEL}: unavailable and removed ok\n"));
+}
+
+const OBJECTION_TWO: Uuid = Uuid::from_u128(0x7A0B0);
+const LATE_MATERIAL: Uuid = Uuid::from_u128(0x7A0B1);
+const UPDATE_LABEL: &str = "artifact_update";
+const UPDATE_COMMAND: u128 = 0x7A741;
+const MARK_COMMAND: u128 = 0x7A751;
+const DISSENT_HEADING: &str = "## Open dissent and unresolved points\n\n";
+
+impl Commands<'_> {
+    async fn update(
+        &self,
+        pinned: Option<WorkbenchSnapshot>,
+        who: Uuid,
+        request: UpdateArtifactRequest,
+    ) -> Result<UpdateArtifactReceipt, WorkbenchError> {
+        let reads = self.named(pinned);
+        update_artifact(
+            &ArtifactPorts {
+                commit: self.commit,
+                reads: &reads,
+                content: self.p.content.as_ref(),
+                ids: self.ids,
+                clock: self.clock.as_ref(),
+            },
+            &human(who),
+            request,
+        )
+        .await
+    }
+
+    async fn mark(
+        &self,
+        pinned: Option<WorkbenchSnapshot>,
+        who: Uuid,
+        request: MarkArtifactRequest,
+    ) -> Result<MarkArtifactReceipt, WorkbenchError> {
+        let reads = self.named(pinned);
+        mark_artifact_official(
+            &ArtifactPorts {
+                commit: self.commit,
+                reads: &reads,
+                content: self.p.content.as_ref(),
+                ids: self.ids,
+                clock: self.clock.as_ref(),
+            },
+            &human(who),
+            request,
+        )
+        .await
+    }
+
+    /// The update request of a member who just read the S-10 view.
+    fn update_request(&self, command: u128, read: &ArtifactsWire) -> UpdateArtifactRequest {
+        UpdateArtifactRequest {
+            topic_id: TOPIC,
+            command_id: fixture_uuid(command),
+            base_version: read.drafts.first().map_or(0, |draft| draft.version),
+            topic_version: read.topic_version,
+            official_version: read.official_stream_version,
+            generated_version: read.generated_version,
+        }
+    }
+
+    fn mark_request(&self, command: u128, read: &ArtifactsWire) -> MarkArtifactRequest {
+        MarkArtifactRequest {
+            topic_id: TOPIC,
+            command_id: fixture_uuid(command),
+            version: read.drafts.first().map_or(0, |draft| draft.version),
+            topic_version: read.topic_version,
+            official_version: read.official_stream_version,
+            generated_version: read.generated_version,
+        }
+    }
+}
+
+/// Independent oracle of the update and mark digest bytes.
+fn command_digest(version_label: &str, numbers: [u64; 4]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    lp(&mut hasher, version_label);
+    hasher.update(TOPIC.as_bytes());
+    for number in numbers {
+        hasher.update(number.to_be_bytes());
+    }
+    hasher.finalize().into()
+}
+
+/// A competing commit that only the update and mark scenarios use: a second
+/// public objection and a material no claim cites.
+async fn compete_more(p: &PersistencePorts, owner: Uuid, member: Uuid, late_material: bool) {
+    let (mut candidate, event, write_reason) = if late_material {
+        (
+            batch(owner, 0x7A064, &[(LATE_MATERIAL, 0, 1)]),
+            DomainEvent::MaterialRegistered(crate::MaterialRegistered {
+                schema_version: 1,
+                material_id: LATE_MATERIAL,
+                topic_id: TOPIC,
+                title: reference(22),
+                body: reference(23),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: crate::MaterialAudience::TopicMembers,
+                registered_by: owner,
+                attachment: None,
+                offline: None,
+            }),
+            vec![write(22, "Late notes"), write(23, "Late body")],
+        )
+    } else {
+        (
+            batch(member, 0x7A065, &[(OBJECTION_TWO, 0, 1)]),
+            DomainEvent::ObjectionRaised(crate::ObjectionRaised {
+                schema_version: 1,
+                objection_id: OBJECTION_TWO,
+                topic_id: TOPIC,
+                claim_id: PREMISE_P,
+                claim_version: 1,
+                cited_evidence: None,
+                reason: reference(24),
+                raised_by: member,
+            }),
+            vec![write(24, "Second objection reason")],
+        )
+    };
+    candidate.content_writes = write_reason;
+    officialization_events(&mut candidate, vec![event]);
+    candidate.events[0].header.recorded_at = NOW_MICROS - 400_000;
+    p.commit
+        .commit(candidate)
+        .await
+        .unwrap_or_else(|error| panic!("{UPDATE_LABEL}: more competing: {error:?}"));
+}
+
+/// Draft 1 generated by the member, then the member's public objection to
+/// claim Q: the draft needs review in its open-points part only.
+async fn objected(
+    commands: &Commands<'_>,
+    p: &PersistencePorts,
+    owner: Uuid,
+    member: Uuid,
+    base_command: u128,
+) {
+    let read = commands.read(member, TOPIC).await.unwrap();
+    let request = commands.request(base_command, &read).await;
+    commands
+        .generate(None, member, request)
+        .await
+        .expect("artifact_update: draft 1");
+    compete(p, owner, member, Competing::NewObjection).await;
+}
+
+fn regenerated_of(recorded: &RecordedDomainEvent) -> &crate::DraftPartsRegenerated {
+    match &recorded.event {
+        DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftPartsRegenerated(event)) => {
+            event
+        }
+        other => panic!("{UPDATE_LABEL}: not a regeneration: {other:?}"),
+    }
+}
+
+/// Epic 7 entry 3 over every backend: the partial update of the newest draft
+/// and the official-artifact mark. The update renders only the part the
+/// current input reaches and keeps every other part byte for byte with its
+/// own basis; both commands authorize the member before a replay, declare the
+/// topic, official, generated and source streams and the topic-wide guard,
+/// and roll back whole on a conflict or a fault.
+pub(super) async fn artifact_update(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+    transcript: &mut String,
+) {
+    let official = official_stream_id(TOPIC);
+    let decision = decision_stream_id(TOPIC);
+    let generated = generated_artifact_stream_id(TOPIC);
+    let clock = Arc::new(FakeClock::new(NOW_MILLIS));
+    let ids = FakeId::new(0x7AA00, 0x7AA00);
+
+    let p = fixture(h, owner, member).await;
+    let other_events = {
+        let mut other = batch(owner, 0x7A052, &[(OTHER_TOPIC, 0, 1)]);
+        other.content_writes = vec![write(30, "Other topic"), write(31, "Other purpose")];
+        officialization_events(
+            &mut other,
+            vec![DomainEvent::TopicOpened(crate::decide_open_topic(
+                crate::OpenTopic {
+                    topic_id: OTHER_TOPIC,
+                    owner_id: owner,
+                    title: reference(30),
+                    purpose: reference(31),
+                },
+            ))],
+        );
+        p.commit
+            .commit(other)
+            .await
+            .expect("artifact_update: other topic");
+        p.reader.load_events(OTHER_TOPIC).await.unwrap()
+    };
+    let observed = ObservedCommit::new(p.commit.clone(), false);
+    let commands = Commands {
+        p: &p,
+        commit: &observed,
+        ids: &ids,
+        clock: &clock,
+        owner,
+        member,
+    };
+
+    // Nothing to update before there is a draft: a definite refusal, no write.
+    let read = commands.read(member, TOPIC).await.unwrap();
+    let ledger = replay(&p, "artifact_update: empty").await;
+    assert!(matches!(
+        commands
+            .update(None, member, commands.update_request(UPDATE_COMMAND, &read))
+            .await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert!(matches!(
+        commands
+            .mark(None, member, commands.mark_request(MARK_COMMAND, &read))
+            .await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(
+        replay(&p, "artifact_update: empty").await.events,
+        ledger.events
+    );
+
+    objected(&commands, &p, owner, member, UPDATE_COMMAND - 1).await;
+    let first_body = {
+        let events = p.reader.load_events(generated).await.unwrap();
+        p.content
+            .get(&draft_of(&events[0]).body)
+            .await
+            .unwrap()
+            .expect("artifact_update: draft 1 body")
+    };
+    let read = commands.read(owner, TOPIC).await.unwrap();
+    assert_eq!(read.drafts.len(), 1);
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::ReviewNeeded);
+    let pending = read.drafts[0].pending.as_ref().expect("pending part");
+    assert_eq!(
+        pending
+            .parts
+            .iter()
+            .map(|part| part.heading.as_str())
+            .collect::<Vec<_>>(),
+        [DISSENT_PART]
+    );
+    assert!(!pending.undetermined);
+    // A mark of a version the input changed is refused, and so is an update
+    // by someone who is not a member, and neither writes.
+    let ledger = replay(&p, "artifact_update: refused").await;
+    assert!(matches!(
+        commands
+            .mark(None, owner, commands.mark_request(MARK_COMMAND, &read))
+            .await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(
+        commands
+            .update(
+                None,
+                Uuid::from_u128(0x7A0FF),
+                commands.update_request(UPDATE_COMMAND, &read)
+            )
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(
+        replay(&p, "artifact_update: refused").await.events,
+        ledger.events
+    );
+
+    // The owner updates the draft.
+    let judged = commands.snapshot().await;
+    let ledger_before = replay(&p, "artifact_update: before").await;
+    let request = commands.update_request(UPDATE_COMMAND, &read);
+    let receipt = commands
+        .update(None, owner, request.clone())
+        .await
+        .expect("artifact_update: update");
+    assert_eq!(receipt.version, 2);
+    let candidate = observed.last();
+    assert_eq!(candidate.events.len(), 1);
+    assert_eq!(candidate.content_writes.len(), 1);
+    assert!(candidate.attachment_writes.is_empty());
+    assert_eq!(candidate.reservation_judged_at_micros, None);
+    assert_eq!(
+        candidate.topic_guard,
+        Some(TopicSnapshotGuard::for_topic(
+            TOPIC,
+            judged.access.authorization_position
+        ))
+    );
+    let recorded = &candidate.events[0];
+    assert_eq!(recorded.header.stream_id, generated);
+    assert_eq!(recorded.header.causation_id, fixture_uuid(UPDATE_COMMAND));
+    assert_eq!(recorded.header.actor, human(owner).actor);
+    assert_eq!(recorded.header.payload, canonicalize(&recorded.event));
+    assert_eq!(workbench_topic_of(&recorded.event), Some(TOPIC));
+    let regenerated = regenerated_of(recorded);
+    assert_eq!((regenerated.version, regenerated.base_version), (2, 1));
+    assert_eq!(regenerated.regenerated_by, owner);
+    assert_eq!(regenerated.generated_topic_version, 4);
+    assert_eq!(
+        regenerated
+            .parts
+            .iter()
+            .map(|part| part.basis.rendered_version)
+            .collect::<Vec<_>>(),
+        [1, 1, 1, 2, 1]
+    );
+    assert_eq!(
+        regenerated
+            .causes
+            .iter()
+            .map(|cause| cause.section)
+            .collect::<Vec<_>>(),
+        [crate::DraftSection::OpenDissent]
+    );
+    assert_eq!(candidate.content_writes[0].reference, regenerated.body);
+    assert_eq!(
+        candidate.idempotency.result_bytes,
+        br#"{"version":2}"#.to_vec()
+    );
+    assert_eq!(
+        candidate.idempotency.key,
+        IdempotencyKey {
+            principal_id: owner,
+            command_type: "UpdateArtifact".into(),
+            scope_marker: TOPIC.to_string(),
+            key: fixture_uuid(UPDATE_COMMAND),
+        }
+    );
+    assert_eq!(
+        candidate.idempotency.request_digest,
+        command_digest("artifact-update-v1", [1, 4, 1, 1])
+    );
+    let declared: BTreeMap<Uuid, u64> = candidate
+        .expected_versions
+        .iter()
+        .map(|expected| (expected.stream_id, expected.version))
+        .collect();
+    assert_eq!(declared.len(), candidate.expected_versions.len());
+    assert_eq!(
+        declared,
+        BTreeMap::from([
+            (TOPIC, 4),
+            (official, 1),
+            (generated, 1),
+            (decision, 1),
+            (PREMISE_P, 2),
+            (PREMISE_Q, 1),
+            (MATERIAL, 1),
+            (OBJECTION, 1),
+        ])
+    );
+    // The one event is the whole ledger delta; draft 1's text is untouched
+    // and draft 2 differs from it in the open-points part only.
+    let ledger_after = replay(&p, "artifact_update: after").await;
+    assert_eq!(ledger_after.events.len(), ledger_before.events.len() + 1);
+    assert_eq!(
+        ledger_after.events[..ledger_before.events.len()],
+        ledger_before.events[..]
+    );
+    let stored = p.reader.load_events(generated).await.unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(regenerated_of(&stored[1]), regenerated);
+    let first_ref = draft_of(&stored[0]).body.clone();
+    assert_eq!(
+        p.content.get(&first_ref).await.unwrap().as_deref(),
+        Some(first_body.as_str())
+    );
+    let second_body = p
+        .content
+        .get(&regenerated.body)
+        .await
+        .unwrap()
+        .expect("artifact_update: draft 2 body");
+    assert_eq!(second_body, candidate.content_writes[0].body);
+    let split = |body: &str| {
+        let at = body.find(DISSENT_HEADING).expect("the open-points heading");
+        let end = body[at..]
+            .find("\n## Unconfirmed")
+            .map(|offset| at + offset + 1);
+        (
+            body[..at].to_owned(),
+            body[at..end.unwrap()].to_owned(),
+            body[end.unwrap()..].to_owned(),
+        )
+    };
+    let (head_one, dissent_one, tail_one) = split(&first_body);
+    let (head_two, dissent_two, tail_two) = split(&second_body);
+    assert_eq!(
+        (head_one, tail_one),
+        (head_two, tail_two),
+        "unreached parts keep their bytes"
+    );
+    assert_ne!(dissent_one, dissent_two);
+    assert!(dissent_two.contains("- Objection [Under review] to the claim:"));
+    assert!(!contains_uuid(&second_body));
+    assert!(!second_body.contains("Late objection reason"));
+    assert_eq!(
+        p.reader.load_events(OTHER_TOPIC).await.unwrap(),
+        other_events,
+        "another topic is untouched"
+    );
+
+    // Both members read the same two drafts; the new one is current and
+    // carries the comparison, each part its own basis.
+    let owner_read = commands.read(owner, TOPIC).await.unwrap();
+    let member_read = commands.read(member, TOPIC).await.unwrap();
+    assert_eq!(owner_read, member_read);
+    let json = serde_json::to_string(&owner_read).unwrap();
+    assert!(!contains_uuid(&json));
+    assert!(!json.contains("Late objection reason"));
+    assert_eq!(owner_read.generated_version, 2);
+    let [newest, base] = owner_read.drafts.as_slice() else {
+        panic!("{UPDATE_LABEL}: two drafts")
+    };
+    assert_eq!(newest.standing, DraftStandingWire::Current);
+    assert_eq!(newest.generated_by, OWNER_HANDLE);
+    assert_eq!(newest.body.as_deref(), Some(second_body.as_str()));
+    assert_eq!(base.body.as_deref(), Some(first_body.as_str()));
+    assert!(base.superseded && !newest.superseded);
+    assert!(newest.pending.is_none());
+    let update = newest.update.as_ref().expect("the comparison");
+    assert_eq!((update.base_version, update.diff_hidden), (1, false));
+    assert_eq!(
+        update.parts[3].before.as_deref(),
+        Some(dissent_one.as_str())
+    );
+    assert_eq!(update.parts[3].after.as_deref(), Some(dissent_two.as_str()));
+    assert!(update.parts[3].regenerated && update.parts[3].changed);
+    assert!(update
+        .parts
+        .iter()
+        .enumerate()
+        .all(|(index, part)| index == 3 || !part.regenerated));
+    transcript.push_str(&format!("{UPDATE_LABEL}: update read {json}\n"));
+
+    // A replay returns the receipt and adds nothing; another request under
+    // the same command id conflicts; a stale base conflicts.
+    let batches = observed.count();
+    assert_eq!(
+        commands.update(None, owner, request.clone()).await.unwrap(),
+        receipt
+    );
+    assert_eq!(observed.count(), batches, "a replay commits nothing");
+    let mut different = request.clone();
+    different.generated_version = 2;
+    assert_eq!(
+        commands.update(None, owner, different).await,
+        Err(WorkbenchError::Conflict)
+    );
+    let stale = commands.update_request(UPDATE_COMMAND + 1, &read);
+    assert_eq!(
+        commands.update(None, member, stale).await,
+        Err(WorkbenchError::Conflict)
+    );
+    // Nothing is left to update, and the member marks the current version.
+    let nothing = commands.update_request(UPDATE_COMMAND + 2, &owner_read);
+    assert!(matches!(
+        commands.update(None, member, nothing).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(observed.count(), batches);
+
+    let mark_judged = commands.snapshot().await;
+    let mark_request = commands.mark_request(MARK_COMMAND, &owner_read);
+    let mark_receipt = commands
+        .mark(None, member, mark_request.clone())
+        .await
+        .expect("artifact_update: mark");
+    assert_eq!(mark_receipt.version, 2);
+    let candidate = observed.last();
+    assert_eq!(candidate.events.len(), 1);
+    assert!(candidate.content_writes.is_empty());
+    assert_eq!(
+        candidate.topic_guard,
+        Some(TopicSnapshotGuard::for_topic(
+            TOPIC,
+            mark_judged.access.authorization_position
+        ))
+    );
+    let recorded = &candidate.events[0];
+    assert_eq!(recorded.header.stream_id, generated);
+    assert_eq!(recorded.header.actor, human(member).actor);
+    assert_eq!(workbench_topic_of(&recorded.event), Some(TOPIC));
+    let DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::ArtifactVersionOfficialMarked(
+        marked,
+    )) = &recorded.event
+    else {
+        panic!("{UPDATE_LABEL}: not a mark")
+    };
+    assert_eq!((marked.version, marked.marked_by), (2, member));
+    assert_eq!(
+        candidate.idempotency.key,
+        IdempotencyKey {
+            principal_id: member,
+            command_type: "MarkArtifactOfficial".into(),
+            scope_marker: TOPIC.to_string(),
+            key: fixture_uuid(MARK_COMMAND),
+        }
+    );
+    assert_eq!(
+        candidate.idempotency.request_digest,
+        command_digest("artifact-mark-v1", [2, 4, 1, 2])
+    );
+    let declared: BTreeMap<Uuid, u64> = candidate
+        .expected_versions
+        .iter()
+        .map(|expected| (expected.stream_id, expected.version))
+        .collect();
+    assert_eq!(declared[&generated], 2);
+    assert_eq!(declared[&TOPIC], 4);
+    assert_eq!(declared[&official], 1);
+    for viewer in [owner, member] {
+        let read = commands.read(viewer, TOPIC).await.unwrap();
+        assert_eq!(read.generated_version, 3, "the mark is a stream event");
+        assert_eq!(read.drafts.len(), 2, "the mark is no version");
+        assert_eq!(read.drafts[0].status, ArtifactStatusWire::OfficialMarked);
+        assert_eq!(
+            read.drafts[0].mark.as_ref().unwrap().marked_by,
+            MEMBER_HANDLE
+        );
+        assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+        assert_eq!(read.drafts[1].status, ArtifactStatusWire::Draft);
+        assert!(!contains_uuid(&serde_json::to_string(&read).unwrap()));
+    }
+    // The mark's replay returns the receipt; a new command id is a clear
+    // no-op refusal.
+    let batches = observed.count();
+    assert_eq!(
+        commands.mark(None, member, mark_request).await.unwrap(),
+        mark_receipt
+    );
+    let again = commands.mark_request(
+        MARK_COMMAND + 1,
+        &commands.read(owner, TOPIC).await.unwrap(),
+    );
+    assert!(matches!(
+        commands.mark(None, owner, again).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    assert_eq!(observed.count(), batches);
+    // The decision and the official record are untouched by both commands.
+    assert_eq!(p.reader.load_events(official).await.unwrap().len(), 1);
+    assert_eq!(p.reader.load_events(decision).await.unwrap().len(), 1);
+    transcript.push_str(&format!(
+        "{UPDATE_LABEL}: update v{} mark v{} body_len {}\n",
+        receipt.version,
+        mark_receipt.version,
+        second_body.len()
+    ));
+
+    // The input changes again after the mark: the mark stays a fact beside
+    // the review, and an update makes a newer draft that leaves the marked
+    // version marked and superseded.
+    compete_more(&p, owner, member, false).await;
+    let changed = commands.read(owner, TOPIC).await.unwrap();
+    assert_eq!(changed.drafts[0].status, ArtifactStatusWire::OfficialMarked);
+    assert_eq!(changed.drafts[0].standing, DraftStandingWire::ReviewNeeded);
+    let third = commands
+        .update(
+            None,
+            owner,
+            commands.update_request(UPDATE_COMMAND + 3, &changed),
+        )
+        .await
+        .expect("artifact_update: update after the mark");
+    assert_eq!(third.version, 3);
+    let continued = commands.read(member, TOPIC).await.unwrap();
+    assert_eq!(continued.drafts.len(), 3);
+    assert_eq!(continued.drafts[0].status, ArtifactStatusWire::Draft);
+    assert!(!continued.drafts[0].superseded && continued.drafts[0].mark.is_none());
+    assert_eq!(
+        continued.drafts[1].status,
+        ArtifactStatusWire::OfficialMarked
+    );
+    assert!(continued.drafts[1].superseded);
+    assert_eq!(
+        continued.drafts[1].mark.as_ref().unwrap().marked_by,
+        MEMBER_HANDLE
+    );
+
+    // After the member is removed, the member's replays are not found.
+    compete(&p, owner, member, Competing::MemberRemoval).await;
+    assert_eq!(
+        commands
+            .mark(
+                None,
+                member,
+                commands.mark_request(MARK_COMMAND, &owner_read)
+            )
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+    let after_removal = commands.read(owner, TOPIC).await.unwrap();
+    assert_eq!(
+        after_removal.drafts[1].mark.as_ref().unwrap().marked_by,
+        "a former member"
+    );
+
+    // Anything committed after the judged snapshot conflicts: the update and
+    // the mark leave no event, body or receipt.
+    for (mark, competing) in [
+        (false, Some(Competing::Reofficialization)),
+        (false, Some(Competing::MemberRemoval)),
+        (false, Some(Competing::MaterialWithdrawal)),
+        (false, None),
+        (true, Some(Competing::NewObjection)),
+        (true, Some(Competing::Reofficialization)),
+        (true, Some(Competing::MemberRemoval)),
+        (true, Some(Competing::MaterialWithdrawal)),
+        (true, None),
+    ] {
+        let p = fixture(h, owner, member).await;
+        let observed = ObservedCommit::new(p.commit.clone(), false);
+        let commands = Commands {
+            p: &p,
+            commit: &observed,
+            ids: &ids,
+            clock: &clock,
+            owner,
+            member,
+        };
+        if mark {
+            let read = commands.read(member, TOPIC).await.unwrap();
+            let request = commands.request(COMMAND + 10, &read).await;
+            commands.generate(None, member, request).await.unwrap();
+        } else {
+            objected(&commands, &p, owner, member, COMMAND + 10).await;
+        }
+        let read = commands.read(owner, TOPIC).await.unwrap();
+        let pinned = commands.snapshot().await;
+        match competing {
+            Some(competing) => compete(&p, owner, member, competing).await,
+            None => compete_more(&p, owner, member, true).await,
+        }
+        let ledger = replay(&p, "artifact_update: raced").await;
+        let outcome = if mark {
+            commands
+                .mark(
+                    Some(pinned),
+                    owner,
+                    commands.mark_request(MARK_COMMAND + 20, &read),
+                )
+                .await
+                .map(|_| ())
+        } else {
+            commands
+                .update(
+                    Some(pinned),
+                    owner,
+                    commands.update_request(UPDATE_COMMAND + 20, &read),
+                )
+                .await
+                .map(|_| ())
+        };
+        assert_eq!(
+            outcome,
+            Err(WorkbenchError::Conflict),
+            "{UPDATE_LABEL}: mark {mark} {competing:?}"
+        );
+        let attempted = observed.last();
+        assert_eq!(
+            replay(&p, "artifact_update: raced").await.events,
+            ledger.events,
+            "{competing:?}: nothing written"
+        );
+        let drafts_only = p.reader.load_events(generated).await.unwrap();
+        assert_eq!(
+            drafts_only.len(),
+            1,
+            "{competing:?}: the draft stream is unchanged"
+        );
+        for write in &attempted.content_writes {
+            assert_eq!(
+                p.content.get(&write.reference).await.unwrap(),
+                None,
+                "{competing:?}: no body"
+            );
+        }
+        assert!(
+            p.commit
+                .lookup_idempotent(
+                    &attempted.idempotency.key,
+                    attempted.idempotency.request_digest
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "{competing:?}: no receipt"
+        );
+        transcript.push_str(&format!(
+            "{UPDATE_LABEL}: after_judgement mark {mark} {competing:?} conflict\n"
+        ));
+    }
+    // A second objection by the member after the judgement also conflicts.
+    {
+        let p = fixture(h, owner, member).await;
+        let observed = ObservedCommit::new(p.commit.clone(), false);
+        let commands = Commands {
+            p: &p,
+            commit: &observed,
+            ids: &ids,
+            clock: &clock,
+            owner,
+            member,
+        };
+        objected(&commands, &p, owner, member, COMMAND + 11).await;
+        let read = commands.read(owner, TOPIC).await.unwrap();
+        let pinned = commands.snapshot().await;
+        compete_more(&p, owner, member, false).await;
+        assert_eq!(
+            commands
+                .update(
+                    Some(pinned),
+                    owner,
+                    commands.update_request(UPDATE_COMMAND + 21, &read)
+                )
+                .await,
+            Err(WorkbenchError::Conflict)
+        );
+    }
+
+    // A fault at every stage leaves no body, event or receipt; the same batch
+    // then commits once and its retry returns the same receipt.
+    for (mark, stage) in [false, true].into_iter().flat_map(|mark| {
+        [
+            CommitStage::ContentWrite,
+            CommitStage::AfterFirstEvent,
+            CommitStage::ProjectionUpdate,
+            CommitStage::IdempotencyRecord,
+            CommitStage::TransactionCommit,
+        ]
+        .into_iter()
+        .filter(move |stage| !(mark && *stage == CommitStage::ContentWrite))
+        .map(move |stage| (mark, stage))
+    }) {
+        let p = fixture(h, owner, member).await;
+        let capture = ObservedCommit::new(p.commit.clone(), true);
+        let commands = Commands {
+            p: &p,
+            commit: &capture,
+            ids: &ids,
+            clock: &clock,
+            owner,
+            member,
+        };
+        // The setup commits for real; only the command's batch is captured.
+        let real = ObservedCommit::new(p.commit.clone(), false);
+        let setup = Commands {
+            p: &p,
+            commit: &real,
+            ids: &ids,
+            clock: &clock,
+            owner,
+            member,
+        };
+        if mark {
+            let read = setup.read(member, TOPIC).await.unwrap();
+            let request = setup.request(COMMAND + 12, &read).await;
+            setup.generate(None, member, request).await.unwrap();
+        } else {
+            objected(&setup, &p, owner, member, COMMAND + 12).await;
+        }
+        let read = commands.read(owner, TOPIC).await.unwrap();
+        let outcome = if mark {
+            commands
+                .mark(None, owner, commands.mark_request(MARK_COMMAND + 30, &read))
+                .await
+                .map(|_| ())
+        } else {
+            commands
+                .update(
+                    None,
+                    owner,
+                    commands.update_request(UPDATE_COMMAND + 30, &read),
+                )
+                .await
+                .map(|_| ())
+        };
+        assert!(matches!(outcome, Err(WorkbenchError::Unavailable)));
+        let candidate = capture.last();
+        let before = replay(&p, "artifact_update: rollback").await;
+        h.fail_next_commit_at(stage).await;
+        assert!(
+            matches!(
+                p.commit.commit(candidate.clone()).await,
+                Err(PortError::Unavailable(_))
+            ),
+            "{UPDATE_LABEL} mark {mark} fault_{stage:?}"
+        );
+        assert_eq!(
+            replay(&p, "artifact_update: rollback").await.events,
+            before.events,
+            "{UPDATE_LABEL} mark {mark} fault_{stage:?}: ledger rolls back"
+        );
+        assert_eq!(p.reader.load_events(generated).await.unwrap().len(), 1);
+        for write in &candidate.content_writes {
+            assert_eq!(
+                p.content.get(&write.reference).await.unwrap(),
+                None,
+                "{UPDATE_LABEL} mark {mark} fault_{stage:?}: no body"
+            );
+        }
+        assert!(
+            p.commit
+                .lookup_idempotent(
+                    &candidate.idempotency.key,
+                    candidate.idempotency.request_digest
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "{UPDATE_LABEL} mark {mark} fault_{stage:?}: no receipt"
+        );
+        let recovered = p
+            .commit
+            .commit(candidate.clone())
+            .await
+            .expect("artifact_update: recover");
+        assert_eq!(
+            p.commit
+                .commit(candidate.clone())
+                .await
+                .expect("artifact_update: retry"),
+            recovered
+        );
+        assert_eq!(p.reader.load_events(generated).await.unwrap().len(), 2);
+        transcript.push_str(&format!(
+            "{UPDATE_LABEL}: mark {mark} fault_{stage:?} rolled_back recovered\n"
+        ));
+    }
 }

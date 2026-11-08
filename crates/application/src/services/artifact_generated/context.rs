@@ -211,6 +211,51 @@ impl Collected {
         refs
     }
 
+    /// Every content reference the renderer reads for one section.
+    pub(super) fn section_refs(&self, section: DraftSection) -> Vec<&ContentRef> {
+        let mut refs = Vec::new();
+        match section {
+            DraftSection::OfficialDecision => refs.push(&self.official.wording),
+            DraftSection::ConditionsAndUncertainty => {
+                refs.extend(self.official.conditions.iter());
+                refs.extend(self.official.uncertainty.iter());
+                for premise in self
+                    .premises
+                    .iter()
+                    .filter(|premise| premise.is_condition())
+                {
+                    refs.push(&premise.body);
+                    refs.extend(premise.condition.iter());
+                }
+            }
+            DraftSection::PremisesAndEvidence => {
+                refs.extend(self.invariants.iter().map(|invariant| &invariant.statement));
+                for premise in &self.premises {
+                    refs.push(&premise.body);
+                    refs.extend(premise.evidence.iter().map(|evidence| &evidence.title));
+                }
+            }
+            DraftSection::OpenDissent => {
+                for point in &self.points {
+                    refs.push(&point.body);
+                    if let PointKind::Dispute { related_body, .. } = &point.kind {
+                        refs.push(related_body);
+                    }
+                }
+            }
+            DraftSection::Unconfirmed => {}
+        }
+        refs
+    }
+
+    /// The part of the recomputed lineage that belongs to `section`.
+    pub(super) fn lineage_of(&self, section: DraftSection) -> Vec<LineageEntry> {
+        self.lineage()
+            .into_iter()
+            .filter(|entry| entry.section == section)
+            .collect()
+    }
+
     /// The lineage of the draft, ordered by section and then in template
     /// order. Each entry names an input the renderer reads.
     pub(super) fn lineage(&self) -> Vec<LineageEntry> {
