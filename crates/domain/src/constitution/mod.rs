@@ -256,6 +256,7 @@ pub fn evolve(state: &mut ConstitutionState, event: &crate::DomainEvent) -> Resu
         | crate::DomainEvent::ScopeObjection(_)
         | crate::DomainEvent::ClientRelay(_)
         | crate::DomainEvent::GeneratedArtifact(_)
+        | crate::DomainEvent::Concept(_)
         | crate::DomainEvent::TopicKeyQuestionPosed(_)
         | crate::DomainEvent::DataProcessingApproved(_)
         | crate::DomainEvent::AnchorReceiptRecorded(_)

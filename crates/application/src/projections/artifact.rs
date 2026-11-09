@@ -78,6 +78,7 @@ impl ProjectionFold for ArtifactSummary {
                 | DomainEvent::ScopeObjection(_)
                 | DomainEvent::ClientRelay(_)
                 | DomainEvent::GeneratedArtifact(_)
+                | DomainEvent::Concept(_)
                 | DomainEvent::DataProcessingApproved(_)
                 | DomainEvent::SharingAdminDesignated(_)
                 | DomainEvent::SharingAdminRevoked(_)

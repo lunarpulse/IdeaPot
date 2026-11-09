@@ -298,6 +298,7 @@ pub enum NotificationDecision {
     ParticipationScope,
     ClientRelay,
     Artifact,
+    Concept,
 }
 
 /// Topic metadata carried by the closed event vocabulary; private sessions are
@@ -341,6 +342,7 @@ pub fn notification_topic(event: &crate::DomainEvent) -> Option<Uuid> {
         ScopeObjection(e) => Some(e.topic_id()),
         ClientRelay(e) => Some(e.topic_id()),
         GeneratedArtifact(e) => Some(e.topic_id()),
+        Concept(e) => Some(e.topic_id()),
         SharingDefaultSet(e) => match e.scope {
             crate::sharing_policy::SharingScope::Workspace => None,
             crate::sharing_policy::SharingScope::Topic { topic_id } => Some(topic_id),
@@ -467,6 +469,13 @@ pub fn notification_decision(
         GeneratedArtifact(_) => {
             if member && notification_topic(event) == Some(topic.topic_id) {
                 N::Artifact
+            } else {
+                N::None
+            }
+        }
+        Concept(_) => {
+            if member && notification_topic(event) == Some(topic.topic_id) {
+                N::Concept
             } else {
                 N::None
             }
@@ -2198,5 +2207,85 @@ mod tests {
         );
         evolve_topic_access(&mut facts, &mark, 101);
         assert_eq!((facts.version, facts.related.len()), (7, 2));
+    }
+
+    #[test]
+    fn concept_notifications_reach_current_members_of_that_topic_only() {
+        use crate::concept::{
+            concept_stream_id, ConceptCreated, ConceptEvent, ConceptSource, MeaningAdded,
+        };
+        use crate::topic::ContentRef;
+        use crate::DomainEvent;
+        let owner = Uuid::from_u128(1);
+        let related = Uuid::from_u128(2);
+        let member = Uuid::from_u128(3);
+        let outsider = Uuid::from_u128(4);
+        let topic_id = Uuid::from_u128(5);
+        let mut facts = TopicAccessFacts {
+            topic_id,
+            members: [owner, related, member].into(),
+            related: [owner, related].into(),
+            version: 7,
+        };
+        let reference = |n: u128| ContentRef {
+            content_id: Uuid::from_u128(n),
+            version: 1,
+        };
+        let created = DomainEvent::Concept(ConceptEvent::ConceptCreated(ConceptCreated {
+            topic_id,
+            topic_version: 7,
+            concept: 1,
+            meaning: 1,
+            version: 1,
+            term: reference(8),
+            text: reference(9),
+            author: member,
+            // A private source reference never changes who is told.
+            sources: vec![ConceptSource::Material {
+                material_id: Uuid::from_u128(10),
+                version: 1,
+            }],
+        }));
+        let added = DomainEvent::Concept(ConceptEvent::MeaningAdded(MeaningAdded {
+            topic_id,
+            topic_version: 7,
+            concept: 1,
+            meaning: 2,
+            version: 1,
+            text: reference(11),
+            author: owner,
+            sources: Vec::new(),
+        }));
+        assert_ne!(concept_stream_id(topic_id), topic_id);
+        let mut removed = facts.clone();
+        removed.members.remove(&member);
+        let mut other_topic = facts.clone();
+        other_topic.topic_id = Uuid::from_u128(99);
+        for event in [&created, &added] {
+            assert_eq!(notification_topic(event), Some(topic_id));
+            // Related or not, every current member gets the content-free kind.
+            for principal in [owner, related, member] {
+                assert_eq!(
+                    notification_decision(principal, event, &facts, &[], &[], None),
+                    NotificationDecision::Concept
+                );
+            }
+            assert_eq!(
+                notification_decision(outsider, event, &facts, &[], &[], None),
+                NotificationDecision::None
+            );
+            assert_eq!(
+                notification_decision(owner, event, &other_topic, &[], &[], None),
+                NotificationDecision::None
+            );
+            // A removed member is no longer told, even about their own write.
+            assert_eq!(
+                notification_decision(member, event, &removed, &[], &[], None),
+                NotificationDecision::None
+            );
+            // Recording a concept never moves the topic version or the related set.
+            evolve_topic_access(&mut facts, event, 100);
+            assert_eq!((facts.version, facts.related.len()), (7, 2));
+        }
     }
 }

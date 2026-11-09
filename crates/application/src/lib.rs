@@ -206,6 +206,10 @@ pub use services::client_relay::{
     RecordClientReviewRequest, RecordResultReviewRelayRequest, ResultReviewRelayReceipt,
     SupersedeClientStatementRequest,
 };
+pub use services::concept::{
+    add_meaning, correct_meaning, create_concept, AddMeaningRequest, ConceptReceipt,
+    ConceptService, CorrectMeaningRequest, CreateConceptRequest,
+};
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
     WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
@@ -288,6 +292,12 @@ pub use ideapot_domain::client_relay::{
     ResultRelayRecord, ResultReviewRelayed, ReviewEvidenceFacts, ReviewRecord, StatementCite,
     StatementRecord, SupersedeClientStatement, CLIENT_RELAY_NAMESPACE, MAX_CITED_STATEMENTS,
     MAX_CONTEXT_TARGETS, SOURCE_TIME_LEEWAY_MICROS,
+};
+pub use ideapot_domain::concept::{
+    concept_stream_id, decide_add_meaning, decide_correct_meaning, decide_create, AddMeaning,
+    ConceptCreated, ConceptError, ConceptEvent, ConceptRecord, ConceptSource, ConceptState,
+    CorrectMeaning, CreateConcept, MeaningAdded, MeaningCorrected, MeaningRecord, MeaningVersion,
+    CONCEPT_NAMESPACE, MAX_SOURCES,
 };
 pub use ideapot_domain::source::{
     original_kind, signature_media_type, version_is_unconfirmed, ExtractionIssue, ExtractionState,

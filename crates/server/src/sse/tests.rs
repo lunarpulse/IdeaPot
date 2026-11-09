@@ -2676,6 +2676,207 @@ fn artifact_change_kind_is_snake_case_on_the_wire() {
     );
 }
 
+/// Topic 100's concept stream: a creation that cites a statement and a
+/// (possibly private) material, then an added meaning and a correction, then
+/// the topic 101 fence at position 4. Nothing a notification could carry
+/// (text, term, title, sources) is in the envelope.
+fn concept_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        concept_stream_id, ConceptCreated, ConceptEvent, ConceptSource, MeaningAdded,
+        MeaningCorrected,
+    };
+    let topic = Uuid::from_u128(100);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let events = [
+        ConceptEvent::ConceptCreated(ConceptCreated {
+            topic_id: topic,
+            topic_version: 2,
+            concept: 1,
+            meaning: 1,
+            version: 1,
+            term: reference(2_001),
+            text: reference(2_002),
+            author: Uuid::from_u128(1),
+            sources: vec![
+                ConceptSource::ClientStatement {
+                    statement: 1,
+                    version: 1,
+                },
+                ConceptSource::Material {
+                    material_id: Uuid::from_u128(2_003),
+                    version: 1,
+                },
+            ],
+        }),
+        ConceptEvent::MeaningAdded(MeaningAdded {
+            topic_id: topic,
+            topic_version: 2,
+            concept: 1,
+            meaning: 2,
+            version: 1,
+            text: reference(2_004),
+            author: Uuid::from_u128(2),
+            sources: Vec::new(),
+        }),
+        ConceptEvent::MeaningCorrected(MeaningCorrected {
+            topic_id: topic,
+            topic_version: 2,
+            concept: 1,
+            meaning: 1,
+            previous_version: 1,
+            version: 2,
+            text: reference(2_005),
+            reason: reference(2_006),
+            author: Uuid::from_u128(2),
+            sources: Vec::new(),
+        }),
+    ];
+    let mut page: Vec<SequencedEvent> = events
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let version = index as u64 + 1;
+            let mut sequenced = material(version, false);
+            sequenced.stream_version = version;
+            sequenced.recorded.header.stream_id = concept_stream_id(topic);
+            sequenced.recorded.event = DomainEvent::Concept(event);
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect();
+    page.push(other_topic_sentinel(4));
+    page
+}
+
+fn concept_fixture(
+    viewer: u128,
+    removed: bool,
+    head: u64,
+) -> (
+    Arc<SseState>,
+    Arc<ScriptedRealtimeEventReader>,
+    Arc<NotificationReads>,
+) {
+    let (state, reader, reads) = fixture_as(concept_page(), head, viewer);
+    reads
+        .topics
+        .lock()
+        .get_mut(&Uuid::from_u128(100))
+        .unwrap()
+        .access
+        .facts
+        .members
+        .insert(Uuid::from_u128(3));
+    set_artifact_membership(&reads, removed);
+    (state, reader, reads)
+}
+
+#[tokio::test]
+async fn concept_replays_a_content_free_notification_to_current_members_only() {
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let (state, _, _) = concept_fixture(viewer, removed, 4);
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None)
+            );
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=3 {
+                    // Exactly the four existing envelope fields are accepted.
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Concept,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // A positive fence proves outsiders and removed members heard no
+            // concept notification, not just that a timeout happened.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(4),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn concept_live_delivery_is_judged_on_the_membership_at_delivery() {
+    for removed in [false, true] {
+        for viewer in [1, 3, 4] {
+            let (state, reader, reads) = concept_fixture(viewer, false, 0);
+            let mut body = subscribe(Extension(state), HeaderMap::new())
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            assert_eq!(
+                next_exact_notification(&mut body).await.kind,
+                ChangeKind::Resync
+            );
+            // Membership changes after the subscription and before the commit
+            // is delivered: the live decision reads the current facts.
+            set_artifact_membership(&reads, removed);
+            reader.set_watermark(4);
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=3 {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Concept,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                }
+            }
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(4),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn concept_change_kind_is_snake_case_on_the_wire() {
+    assert_eq!(
+        serde_json::to_string(&ChangeKind::Concept).unwrap(),
+        r#""concept""#
+    );
+}
+
 /// One marked client answer's batch in topic 100: non-related member 3
 /// records statement 1 marking claim 990 and the decision on the relay
 /// stream, the topic advances with the client statement cause, official

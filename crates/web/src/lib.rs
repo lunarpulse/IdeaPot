@@ -7,6 +7,7 @@ pub mod breadth_depth;
 pub mod client_relay;
 pub(crate) mod command;
 pub mod components;
+pub mod concept;
 pub mod execution;
 pub mod expert_request;
 pub mod impact;

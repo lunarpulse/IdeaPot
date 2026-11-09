@@ -2961,3 +2961,156 @@ fn generated_artifact_kinds_roundtrip_for_draft_update_and_mark_and_the_new_gold
         );
     }
 }
+
+#[test]
+fn concept_events_roundtrip_with_exact_payload_keys_and_the_three_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        concept_stream_id, ConceptCreated, ConceptEvent, ConceptSource, MeaningAdded,
+        MeaningCorrected,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ideapot_application::ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let created = ConceptCreated {
+        topic_id: id(1),
+        topic_version: 9,
+        concept: 1,
+        meaning: 1,
+        version: 1,
+        term: reference(20),
+        text: reference(21),
+        author: id(11),
+        sources: vec![
+            ConceptSource::ClientStatement {
+                statement: 3,
+                version: 2,
+            },
+            ConceptSource::Material {
+                material_id: id(30),
+                version: 1,
+            },
+        ],
+    };
+    let added = MeaningAdded {
+        topic_id: id(1),
+        topic_version: 9,
+        concept: 1,
+        meaning: 2,
+        version: 1,
+        text: reference(22),
+        author: id(12),
+        sources: Vec::new(),
+    };
+    let corrected = MeaningCorrected {
+        topic_id: id(1),
+        topic_version: 10,
+        concept: 1,
+        meaning: 1,
+        previous_version: 1,
+        version: 2,
+        text: reference(23),
+        reason: reference(24),
+        author: id(12),
+        sources: vec![ConceptSource::Material {
+            material_id: id(31),
+            version: 4,
+        }],
+    };
+    let cases = [
+        (
+            ConceptEvent::ConceptCreated(created),
+            "ConceptCreated",
+            include_str!("../../domain/tests/golden/concept_created.canonical.hex"),
+            vec![
+                "author",
+                "concept",
+                "meaning",
+                "sources",
+                "term",
+                "text",
+                "topic_id",
+                "topic_version",
+                "version",
+            ],
+        ),
+        (
+            ConceptEvent::MeaningAdded(added),
+            "MeaningAdded",
+            include_str!("../../domain/tests/golden/meaning_added.canonical.hex"),
+            vec![
+                "author",
+                "concept",
+                "meaning",
+                "sources",
+                "text",
+                "topic_id",
+                "topic_version",
+                "version",
+            ],
+        ),
+        (
+            ConceptEvent::MeaningCorrected(corrected),
+            "MeaningCorrected",
+            include_str!("../../domain/tests/golden/meaning_corrected.canonical.hex"),
+            vec![
+                "author",
+                "concept",
+                "meaning",
+                "previous_version",
+                "reason",
+                "sources",
+                "text",
+                "topic_id",
+                "topic_version",
+                "version",
+            ],
+        ),
+    ];
+    for (event, name, golden, expected_keys) in cases {
+        let domain = DomainEvent::Concept(event);
+        let recorded = record_of(&domain, concept_stream_id(id(1)));
+        assert_eq!(recorded.header.payload, golden_bytes(golden), "{name}");
+        let wire = recorded_event_to_wire(&recorded).expect("concept wire");
+        assert_eq!(wire.kind, "Concept");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer[name].as_object().expect("event fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys, "{name}");
+        // References, numbers and internal ids only: no text, no handle.
+        assert_eq!(fields["text"]["version"], 1, "{name}");
+        assert!(fields["text"]["content_id"].is_string(), "{name}");
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+        assert_eq!(rebuilt, domain, "{name}");
+        verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+    // Sources are tagged internal references.
+    let sources = serde_json::to_value(
+        &ConceptCreated {
+            topic_id: id(1),
+            topic_version: 9,
+            concept: 1,
+            meaning: 1,
+            version: 1,
+            term: reference(20),
+            text: reference(21),
+            author: id(11),
+            sources: vec![ConceptSource::ClientStatement {
+                statement: 3,
+                version: 2,
+            }],
+        }
+        .sources,
+    )
+    .unwrap();
+    assert_eq!(
+        sources,
+        serde_json::json!([{ "ClientStatement": { "statement": 3, "version": 2 } }])
+    );
+}

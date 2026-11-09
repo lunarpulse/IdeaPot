@@ -2575,3 +2575,116 @@ async fn client_question_relays_and_no_responses_notify_current_members_only_wit
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
 }
+
+#[tokio::test]
+async fn concept_events_notify_current_members_only_with_concept() {
+    use ideapot_application::{
+        concept_stream_id, ConceptCreated, ConceptEvent, ConceptSource, MeaningAdded,
+    };
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let consultant = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let content = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let created = |topic_id: Uuid| {
+        DomainEvent::Concept(ConceptEvent::ConceptCreated(ConceptCreated {
+            topic_id,
+            topic_version: 4,
+            concept: 1,
+            meaning: 1,
+            version: 1,
+            term: content(900),
+            text: content(901),
+            author: consultant,
+            // A private source never changes who is told, nor what.
+            sources: vec![ConceptSource::Material {
+                material_id: Uuid::from_u128(902),
+                version: 1,
+            }],
+        }))
+    };
+    let added = DomainEvent::Concept(ConceptEvent::MeaningAdded(MeaningAdded {
+        topic_id: topic,
+        topic_version: 4,
+        concept: 1,
+        meaning: 2,
+        version: 1,
+        text: content(903),
+        author: owner,
+        sources: Vec::new(),
+    }));
+    let stream = concept_stream_id(topic);
+    let page = vec![
+        sequenced(1, stream, created(topic)),
+        sequenced(2, stream, added),
+    ];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, consultant].into(),
+                    related: [owner].into(),
+                    version: 4,
+                },
+                authorization_position: LedgerPosition(2),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    let told = vec![Some((N::Concept, topic)); 2];
+    // Related or not, every current member is told only that the concepts
+    // changed (no term, meaning, source or author); one page reads facts once.
+    for member in [owner, related, consultant] {
+        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            told,
+            "{member}"
+        );
+        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None; 2]
+    );
+    // Another topic's concept tells nobody here.
+    let elsewhere = vec![sequenced(
+        3,
+        concept_stream_id(other_topic),
+        created(other_topic),
+    )];
+    for member in [owner, related, consultant, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed member (even the author) gets
+    // nothing on replay, the remaining members still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&consultant);
+    assert_eq!(
+        access.notifications(consultant, &page).await.unwrap(),
+        vec![None; 2]
+    );
+    assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+}

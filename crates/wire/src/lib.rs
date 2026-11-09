@@ -30,6 +30,8 @@ pub mod attention;
 pub use attention::*;
 pub mod client_relay;
 pub use client_relay::*;
+pub mod concept;
+pub use concept::*;
 pub mod execution;
 pub use execution::*;
 pub mod impact;
@@ -469,6 +471,8 @@ pub enum ChangeKind {
     ClientRelay,
     /// Generated artifact drafts of one topic; wakes S-10 only.
     Artifact,
+    /// Concepts and meanings of one topic; wakes S-06 only.
+    Concept,
     #[serde(other)]
     Unknown,
 }

@@ -1314,6 +1314,7 @@ async fn apply_topic_projection(
         | DomainEvent::ScopeObjection(_)
         | DomainEvent::ClientRelay(_)
         | DomainEvent::GeneratedArtifact(_)
+        | DomainEvent::Concept(_)
         | DomainEvent::RoundOpened(_) => {}
     }
     if matches!(

@@ -29,6 +29,7 @@ use crate::client_relay::ClientRelay;
 use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
 use crate::components::shell::{SheetPanel, Shell};
+use crate::concept::Concepts;
 use crate::impact::ImpactReview;
 use crate::sharing_policy::SharingSettings;
 
@@ -1558,6 +1559,8 @@ pub enum Route {
     ClientRelay { topic_id: String },
     #[route("/topics/:topic_id/artifacts")]
     Artifacts { topic_id: String },
+    #[route("/topics/:topic_id/concepts")]
+    Concepts { topic_id: String },
     #[route("/session/:id")]
     Session { id: String },
 }
@@ -2043,6 +2046,12 @@ fn Topic(id: String) -> Element {
                             id: "artifacts-link",
                             class: "ml-4 text-ui text-ink-soft underline",
                             "Artifacts (S-10)"
+                        }
+                        Link {
+                            to: Route::Concepts { topic_id: id.clone() },
+                            id: "concepts-link",
+                            class: "ml-4 text-ui text-ink-soft underline",
+                            "Concepts and relations (S-06)"
                         }
                         if refresh_failed {
                             p { role: "alert", class: "mt-3 text-doc-body text-danger",

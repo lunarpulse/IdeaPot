@@ -6614,3 +6614,230 @@ fn the_artifact_kind_choices_are_exactly_five_in_screen_order_and_labels_map_bac
         assert_eq!(artifact_kind_value(other), None, "{other:?}");
     }
 }
+
+#[test]
+fn concept_requests_round_trip_with_exact_keys_and_reject_any_unknown_key() {
+    use ideapot_wire::concept::{
+        AddMeaningWire, ConceptSourceChoiceWire, ConceptSourceKindWire, CorrectMeaningWire,
+        CreateConceptWire,
+    };
+    let sources = vec![
+        ConceptSourceChoiceWire {
+            kind: ConceptSourceKindWire::Statement,
+            handle: 3,
+            version: 2,
+        },
+        ConceptSourceChoiceWire {
+            kind: ConceptSourceKindWire::Material,
+            handle: 1,
+            version: 4,
+        },
+    ];
+    let create = CreateConceptWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        term: "Account".into(),
+        text: "A billing entity".into(),
+        candidate_snapshot: 77,
+        sources: sources.clone(),
+    };
+    assert_eq!(
+        keys(&create),
+        [
+            "candidate_snapshot",
+            "command_id",
+            "sources",
+            "term",
+            "text",
+            "topic_id"
+        ]
+    );
+    let text = serde_json::to_string(&create).unwrap();
+    assert_eq!(
+        text,
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","term":"Account","text":"A billing entity","candidate_snapshot":77,"sources":[{"kind":"statement","handle":3,"version":2},{"kind":"material","handle":1,"version":4}]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<CreateConceptWire>(&text).unwrap(),
+        create
+    );
+    let add = AddMeaningWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        concept: 1,
+        text: "A login identity".into(),
+        candidate_snapshot: 0,
+        sources: Vec::new(),
+    };
+    assert_eq!(
+        keys(&add),
+        [
+            "candidate_snapshot",
+            "command_id",
+            "concept",
+            "sources",
+            "text",
+            "topic_id"
+        ]
+    );
+    let correct = CorrectMeaningWire {
+        command_id: Uuid::from_u128(1),
+        topic_id: Uuid::from_u128(2),
+        concept: 1,
+        meaning: 2,
+        version: 3,
+        text: "New".into(),
+        reason: "Why".into(),
+        candidate_snapshot: 9,
+        sources,
+    };
+    assert_eq!(
+        keys(&correct),
+        [
+            "candidate_snapshot",
+            "command_id",
+            "concept",
+            "meaning",
+            "reason",
+            "sources",
+            "text",
+            "topic_id",
+            "version"
+        ]
+    );
+    for original in [
+        serde_json::to_string(&create).unwrap(),
+        serde_json::to_string(&add).unwrap(),
+        serde_json::to_string(&correct).unwrap(),
+    ] {
+        // Any extra key, such as an id of a member, a material or a content, is
+        // refused, on the request and on each chosen source.
+        let with_extra = original.replacen('{', r#"{"material_id":"x","#, 1);
+        assert!(serde_json::from_str::<CreateConceptWire>(&with_extra).is_err());
+        assert!(serde_json::from_str::<AddMeaningWire>(&with_extra).is_err());
+        assert!(serde_json::from_str::<CorrectMeaningWire>(&with_extra).is_err());
+    }
+    assert!(serde_json::from_str::<ConceptSourceChoiceWire>(
+        r#"{"kind":"material","handle":1,"version":1,"material_id":"x"}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<ConceptSourceChoiceWire>(
+        r#"{"kind":"claim","handle":1,"version":1}"#
+    )
+    .is_err());
+    assert!(
+        serde_json::from_str::<ConceptSourceChoiceWire>(r#"{"kind":"material","handle":1}"#)
+            .is_err()
+    );
+}
+
+#[test]
+fn the_concept_read_has_a_fixed_key_set_with_null_for_what_is_absent_and_no_ids() {
+    use ideapot_wire::concept::{
+        ConceptMaterialCandidateWire, ConceptResultWire, ConceptSourceKindWire, ConceptSourceWire,
+        ConceptStatementCandidateWire, ConceptWire, ConceptsWire, MeaningVersionWire, MeaningWire,
+    };
+    let version = |number, reason: Option<&str>, sources| MeaningVersionWire {
+        version: number,
+        text: "A billing entity".into(),
+        recorded_by: "mina".into(),
+        reason: reason.map(Into::into),
+        sources,
+    };
+    let read = ConceptsWire {
+        schema_version: 1,
+        topic_version: 5,
+        read_at_micros: 7,
+        candidate_snapshot: 11,
+        concepts: vec![ConceptWire {
+            concept: 1,
+            term: "Account".into(),
+            recorded_by: "zara".into(),
+            meanings: vec![MeaningWire {
+                meaning: 1,
+                current: version(
+                    2,
+                    Some("Billing"),
+                    vec![
+                        ConceptSourceWire {
+                            kind: ConceptSourceKindWire::Material,
+                            handle: 1,
+                            title: Some("Pilot log".into()),
+                            version: 1,
+                            current_version: 2,
+                        },
+                        ConceptSourceWire {
+                            kind: ConceptSourceKindWire::Statement,
+                            handle: 3,
+                            title: None,
+                            version: 1,
+                            current_version: 1,
+                        },
+                    ],
+                ),
+                previous: vec![version(1, None, Vec::new())],
+            }],
+        }],
+        material_candidates: vec![ConceptMaterialCandidateWire {
+            handle: 1,
+            title: "Pilot log".into(),
+            version: 2,
+        }],
+        statement_candidates: vec![ConceptStatementCandidateWire {
+            statement: 3,
+            version: 1,
+        }],
+    };
+    assert_eq!(
+        keys(&read),
+        [
+            "candidate_snapshot",
+            "concepts",
+            "material_candidates",
+            "read_at_micros",
+            "schema_version",
+            "statement_candidates",
+            "topic_version"
+        ]
+    );
+    let text = serde_json::to_string(&read).unwrap();
+    assert_eq!(serde_json::from_str::<ConceptsWire>(&text).unwrap(), read);
+    // Absent fields serialize as null; the key set never varies.
+    assert!(text.contains(r#""reason":null"#));
+    assert!(text.contains(r#""title":null"#));
+    assert!(text.contains(r#""kind":"material""#) && text.contains(r#""kind":"statement""#));
+    assert!(!text.contains("uuid") && !text.contains("_id"), "{text}");
+    let result = ConceptResultWire {
+        concept: 1,
+        meaning: 2,
+        version: 3,
+        cursor: "c".into(),
+    };
+    assert_eq!(keys(&result), ["concept", "cursor", "meaning", "version"]);
+}
+
+#[test]
+fn the_concept_change_kind_is_snake_case_and_the_limits_are_the_plans() {
+    use ideapot_wire::{
+        ChangeKind, CONCEPT_CANDIDATE_SNAPSHOT_MAX, CONCEPT_MAX_SOURCES, CONCEPT_MEANING_MAX_CHARS,
+        CONCEPT_REASON_MAX_CHARS, CONCEPT_TERM_MAX_CHARS,
+    };
+    assert_eq!(CONCEPT_CANDIDATE_SNAPSHOT_MAX, 9_007_199_254_740_991);
+    assert_eq!(
+        serde_json::to_string(&ChangeKind::Concept).unwrap(),
+        r#""concept""#
+    );
+    assert_eq!(
+        serde_json::from_str::<ChangeKind>(r#""concept""#).unwrap(),
+        ChangeKind::Concept
+    );
+    assert_eq!(
+        (
+            CONCEPT_TERM_MAX_CHARS,
+            CONCEPT_MEANING_MAX_CHARS,
+            CONCEPT_REASON_MAX_CHARS,
+            CONCEPT_MAX_SOURCES
+        ),
+        (120, 4000, 1000, 10)
+    );
+}

@@ -19,6 +19,7 @@ pub mod cause;
 pub mod claim;
 pub mod client_relay;
 pub mod comment;
+pub mod concept;
 pub mod constitution;
 pub mod data_processing;
 pub mod deliberation;
@@ -196,6 +197,7 @@ pub enum DomainEvent {
     ScopeObjection(topic::scope_objection::ScopeObjectionEvent),
     ClientRelay(client_relay::ClientRelayEvent),
     GeneratedArtifact(artifact::generated::GeneratedArtifactEvent),
+    Concept(concept::ConceptEvent),
     MaterialRegistered(source::MaterialRegistered),
     MaterialRevised(source::MaterialRevised),
     MaterialWithdrawn(source::MaterialWithdrawn),
@@ -291,6 +293,7 @@ impl CanonicalEncode for DomainEvent {
             Self::ScopeObjection(event) => enc.field("ScopeObjection", event),
             Self::ClientRelay(event) => enc.field("ClientRelay", event),
             Self::GeneratedArtifact(event) => enc.field("GeneratedArtifact", event),
+            Self::Concept(event) => enc.field("Concept", event),
             Self::MaterialRegistered(event) => enc.field("MaterialRegistered", event),
             Self::MaterialRevised(event) => enc.field("MaterialRevised", event),
             Self::MaterialWithdrawn(event) => enc.field("MaterialWithdrawn", event),

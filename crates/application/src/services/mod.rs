@@ -15,6 +15,7 @@ pub mod breadth_depth;
 pub mod client_relay;
 pub mod command_handler;
 pub mod comment_handler;
+pub mod concept;
 pub mod context_assembler;
 mod context_reason;
 pub mod execution;

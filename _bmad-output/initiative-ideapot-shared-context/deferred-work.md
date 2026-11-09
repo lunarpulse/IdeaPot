@@ -279,3 +279,12 @@
 - 7.4의 공유 conformance `artifact_templates`는 Architecture·Epic·Story에 대해 생성·영향·철회 거절까지만 확인하고, 부분 갱신과 공식 표시의 성공 경로는 UX·PRD로만 세 backend에서 확인한다. 갱신·표시 코드는 종류에 독립이고 application 통합 테스트가 종류별로 확인하지만, 세 종류의 성공 경로를 conformance에 더하면 종류별 키 누락 회귀를 backend 전체에서 잡는다.
 - 갱신·표시 form은 종류별 버튼이 하나의 닫힌 form에 있어 Enter 암묵 제출이 없다(종류를 모호하게 제출하지 않기 위한 선택). 버튼 포커스 후 Enter·Space는 동작한다. 암묵 제출을 되살릴 필요가 생기면 종류 선택을 먼저 두어야 한다.
 - 7.4 e2e의 타입 오류(`artifact-update.spec.ts` ~236 `official_version`)는 7.3에서 온 기존 오류로 실행에는 영향이 없다. 7.12 sweep에서 정리한다.
+
+## Deferred from: epic-artifacts-and-handoff 7.5 review (2026-11-09)
+
+- `services/concept.rs`의 `block`/`line` helper는 `client_relay.rs`와 줄 단위로 같고 `artifact_generated/commands.rs::checked_kind`에도 같은 "원문 제어문자 → trim" 순서가 인라인되어 있다. `services/topic_command.rs`의 `line_problem_error` 옆 공통 helper로 합쳐야 서비스별 드리프트가 없다(7.12 sweep).
+- `ConceptSource`의 canonical 인코딩은 `kind` 문자열 필드를 가진 하나의 map이라 `MaterialCitation`·`ClientStatementCitation`처럼 필드명이 변형을 나르는 기존 선례와 다르다. 새 golden이 고정하므로 바꾸려면 golden 재생성이 필요하다.
+- S-06 읽기는 모든 개념의 모든 의미의 모든 과거 버전 본문을 매번 반환한다(상한·페이지 없음). 정정이 수백 개 쌓이는 사안에서는 읽기 크기가 무한히 커진다. 상한 또는 접기 결정이 필요하다.
+- e2e에는 같은 의미를 두 구성원이 정정하는 앱 내 Conflict 흐름(form 제출 → 고정 문장 → Reload)과 add/correct form의 클라이언트 검증 문구가 없다(단위 테스트만). 오래된 선택 snapshot의 Conflict도 단위와 서버 재생 테스트가 다룬다.
+- 정리 후보(7.12): `e2e/support.ts`의 `replay`/`replayText` 중복, 서버 SSE 테스트의 `set_artifact_membership`가 개념 테스트에도 쓰이는 이름, web 테스트의 `has_uuid`가 `testkit::inspection::contains_uuid`와 중복, `Concepts`와 `artifacts.rs`의 실패 문구 마크업 중복, e2e 1·3번이 쓰지 않는 세 번째 계정·사안 시드.
+- 환경: `docker compose build`가 GitHub의 binaryen 에셋 504로 실패한다(`dx bundle`이 wasm-opt를 내려받음). 7.5 게이트는 `/tmp/e2e-gate-override.yml`(dx tools 사전 복사 이미지)로 실행했다. 영구 해결은 Dockerfile에서 dx tools 캐시를 고정하거나 wasm-opt를 건너뛰는 것이며 저장소 결정이 필요하다.

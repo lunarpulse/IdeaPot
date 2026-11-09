@@ -866,7 +866,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 53 spec files and 141 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 54 spec files and 144 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -907,7 +907,8 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage live, PRD chosen explicitly, and the S-08 panel, official content and topic version unchanged; refusals without official content, for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response recovered by **Retry PRD generation to confirm** with the byte-identical request through live updates and Reload, one draft and the same receipt),
 `artifact-impact.spec.ts` (artifact impact review on S-10 and S-09, three tests: a revised invariant a draft listed reaching only its **Premises and evidence** part live on both screens with the exact versions, apart from an imported artifact's recorded impact (**Recorded artifact impact**, **Affected part: undetermined**) and a later unrelated invariant that names no part; a corrected and twice superseded client statement a claim cited reaching only the part that cited it, each with its S-09 row, the follow-up causes of an already open reconsideration, and the halted irreversible and the reversible execution unchanged; and a draft from before any invariant showing **Affected part: undetermined** only, with private input, another topic, a withdrawn input, a removed member and a non-member never shown any impact),
 `artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related, an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response recovered by **Retry artifact update to confirm** with the byte-identical request after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response recovered once and a removed member's replay refused),
-`artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response recovered with the byte-identical request, each in one of the tests). app-e2e, seed and
+`artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response recovered with the byte-identical request, each in one of the tests),
+`concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation and correction responses recovered by the byte-identical request through live updates, Reload and a changed candidate set, and a removed member's replay refused),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -916,7 +917,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 52 baseline specifications first;
+The `existing` Playwright project runs the 53 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1127,8 +1128,8 @@ The existing private AI panel remains below the workbench and uses the current
 purpose after a revision.
 The purpose and each revised invariant show the latest change reason, author,
 and UTC timestamp; newly proposed invariants have no revision reason yet.
-The topic header links to **Sharing settings**, **Impact review (S-09)** and
-**Artifacts (S-10)**.
+The topic header links to **Sharing settings**, **Impact review (S-09)**,
+**Artifacts (S-10)** and **Concepts and relations (S-06)**.
 Below it, **Client relay summary** links to **Client relay (S-11)** and shows
 the kept questions, questions unconfirmed by the client, explicit no-response
 records and current client statements. When official content exists, a separate
@@ -2681,6 +2682,86 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/artifact-prd.spec.ts --repeat-each=2
 ```
 
+### S-06 concepts and meanings
+
+**Concepts and relations (S-06)** is a screen at `/topics/<topic-uuid>/concepts`,
+linked as **Concepts and relations (S-06)** from the topic header after
+**Artifacts (S-10)**; S-02 gets only that link: no extra read, no live
+subscription and no new always-rendered section. Any current topic member,
+related or not, records what a term means through three closed forms:
+**Create concept** makes a new concept and its first meaning, **Add meaning**
+adds a new independent meaning under the concept the member chose, and
+**Correct meaning** records a new version of one meaning with a **Correction
+reason**. The same spelling is never merged: a second concept named like the
+first stays a second concept, and every meaning keeps its own number. Concept
+numbers and meaning numbers are separate topic-wide handles (**Concept 1**,
+**Meaning 2**), and a version is named by its concept, meaning and version
+number. A meaning shows its current version and, under **Previous versions**
+(newest first), every earlier one, each with **Recorded by** (a handle, or
+**a former member**), its **Correction reason** from version 2 on and its
+**Sources**. A correction adds a version: it never overwrites an earlier
+version or another meaning, and it keeps the original recorder.
+
+Recording a meaning is not agreement or verification, and the screen says so.
+The **Term**, **Meaning** and **Correction reason** are content the member
+writes and saves on purpose for every current topic member; each form shows
+**This term, meaning and correction reason will be visible to all current topic
+members.** immediately before its save action. Nothing from a private AI
+session or an Only-me material is copied, suggested or generated into them. A
+term is one line of 1–120 characters, a meaning 1–4000 and a reason 1–1000
+characters (after trimming; raw control characters are refused before the text
+is trimmed, a meaning and a reason may hold line breaks), checked in the browser
+with the server's limits and wording before anything is sent. No relations,
+claims, decisions, AI use, export, migration or deletion are part of S-06.
+
+A meaning version may list up to ten **Sources** the recorder chose
+explicitly: material candidates, shown by title and **Source version**, and
+client statements by their S-11 number and **Source version**. A correction form
+starts with the sources of the version it corrects that are still selectable
+(a statement at its cited version, a material that has not moved on from the
+cited version) and records the whole new list. A material is chosen by a number
+that is valid only together with the candidate snapshot of the read it came
+from: every command carries that snapshot, and a changed snapshot, a stale
+meaning version or a source that is withdrawn or not the viewer's to use is a
+definite conflict (**The concept or source changed. Reload and choose again.**)
+or the one sentence **The selected source is unavailable.** An Only-me
+material another member chose is absent from every other viewer's sources and
+candidates, without a placeholder, count, title, number or version, and after
+its withdrawal or any access loss from its owner's view too; the **Sources**
+block is rendered only for a version that lists a source the viewer may use,
+and the shared meaning text stays as the member wrote it. No account, material,
+event or content identifier is read or shown.
+
+A response lost after a commit never loses the request: the creation request
+belongs to the always-mounted records component, an add-meaning request to the
+item of its concept and a correction to the item of its meaning, which keep the
+exact request, including its sources and candidate snapshot and the meaning
+version it was drafted against, through live updates, **Reload concepts** and a
+changed candidate set. While an outcome is unknown **Retry creating the concept
+to confirm**, **Retry adding the meaning to confirm** or **Retry correcting the
+meaning to confirm** resends the byte-identical request (a removed member's
+replay is `not found`); only a definite conflict starts a new command. S-06
+refreshes after a 300 ms debounce on content-free `topic`, `concept`, `material`,
+`share` and `client_relay` notifications and drops the concepts at once when
+access is lost.
+
+`concept-meanings.spec.ts` is a configured Playwright specification with three
+tests: two members record independent meanings of the same spelling and an
+independent concept with their sources, authors and versions, and one corrects
+the other's meaning with a reason and a new source while the earlier version and
+the unrelated meanings stay; an Only-me material chosen as an explicit source is
+shown only to its owner while it is current, never to another member or a
+non-member in a response or the DOM, and nobody sees it after its withdrawal,
+apart from the shared meaning text; and lost creation and correction responses
+are recovered with the byte-identical request through live updates, Reload and a
+changed candidate set into one concept and one correction, with a removed
+member's replay refused as `not found`. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/concept-meanings.spec.ts
+```
+
 ## Live updates
 
 Authenticated screens share one `EventSource` at `/api/events` per browser tab.
@@ -2716,7 +2797,7 @@ commits from other processes and missed notifications. An SSE keepalive is sent
 every 15 seconds. Neither the old frame protocol nor `/api/presence` is served;
 the presence library remains available pending a separate architecture decision.
 
-S-01 through S-04, S-07, S-08, S-09, S-10 and S-11 requery authorized server reads without navigation. Reads
+S-01 through S-04, S-06, S-07, S-08, S-09, S-10 and S-11 requery authorized server reads without navigation. Reads
 accept the triggering cursor as a minimum reflected position and return either
 `{ "status": "ready", "value": ..., "cursor": "..." }` or content-free
 `{ "status": "pending" }`. Pending reads retry while retaining the current view.

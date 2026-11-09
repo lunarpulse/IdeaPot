@@ -1968,3 +1968,117 @@ export async function officializedWithPremise(
     throw error;
   }
 }
+
+// Concepts and meanings (S-06; crates/web/src/concept.rs, crates/application/src/services/concept/).
+/** The fixed S-06 sentences: the heading, the public-sharing warning shown before every save action and the empty state. */
+export const conceptsHeading = "Concepts and relations (S-06)";
+export const conceptsDescription = "Different meanings remain separate; recording a meaning is not agreement or verification.";
+export const conceptWarning = "This term, meaning and correction reason will be visible to all current topic members.";
+export const noConcepts = "No concepts in this topic yet.";
+/** The server's one sentence for a source that is missing, withdrawn, not the viewer's to use, of another topic or not at the chosen version. */
+export const sourceUnavailable = "The selected source is unavailable.";
+export const conceptsPanel = (page: Page) => page.locator('section[data-component="concepts"]');
+/** Concept `concept` of the open S-06 (concept numbers and meaning numbers are separate topic-wide handles). */
+export const conceptItem = (page: Page, concept: number) => conceptsPanel(page).locator(`ol#concept-list > li#concept-${concept}`);
+/** Meaning `meaning` of the open S-06, in whichever concept holds it. */
+export const meaningItem = (page: Page, meaning: number) => conceptsPanel(page).locator(`li#meaning-${meaning}`);
+/** The accessible label of a selectable material candidate and of a selectable statement candidate. */
+export const conceptMaterialChoice = (title: string, version = 1) => `${title} · Source version ${version}`;
+export const conceptStatementChoice = (statement: number, version = 1) => `Statement ${statement} · Source version ${version}`;
+
+export type ConceptSourceRead = { kind: "material" | "statement"; handle: number; title: string | null; version: number; current_version: number };
+export type MeaningVersionRead = { version: number; text: string; recorded_by: string; reason: string | null; sources: ConceptSourceRead[] };
+export type MeaningRead = { meaning: number; current: MeaningVersionRead; previous: MeaningVersionRead[] };
+export type ConceptRead = { concept: number; term: string; recorded_by: string; meanings: MeaningRead[] };
+export type ConceptsRead = {
+  schema_version: number; topic_version: number; read_at_micros: number; candidate_snapshot: number; concepts: ConceptRead[];
+  material_candidates: { handle: number; title: string; version: number }[]; statement_candidates: { statement: number; version: number }[];
+};
+export type ConceptResult = { concept: number; meaning: number; version: number; cursor: string };
+export type ConceptSourceChoice = { kind: "material" | "statement"; handle: number; version: number };
+/** The keys every S-06 request carries; `P` adds the command's own. */
+export type ConceptRequest<P = object> = { command_id: string; topic_id: string; candidate_snapshot: number; sources: ConceptSourceChoice[] } & P;
+export type CreateConceptRequest = ConceptRequest<{ term: string; text: string }>;
+export type AddMeaningRequest = ConceptRequest<{ concept: number; text: string }>;
+export type CorrectMeaningRequest = ConceptRequest<{ concept: number; meaning: number; version: number; text: string; reason: string }>;
+export type ConceptCommand<P> = { payload: { request: P }; request: Request; result: ConceptResult };
+
+/**
+ * Runs `navigate` (by default a visit to the topic's S-06) and returns the concepts read the screen applied, picked by its
+ * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
+ */
+export async function openConcepts<T = ConceptsRead>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/concepts`)): Promise<AppliedRead<T>> {
+  return openAppliedRead<T>(page, conceptsPanel(page), "read_concepts_reflected", topic, navigate);
+}
+
+/** Waits for the open S-06's next settled read whose value satisfies `accept`; start it before the action that causes the read. */
+export async function conceptsRead<T = ConceptsRead>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<AppliedRead<T>> {
+  return settledRead<T>(page, "read_concepts_reflected", accept, timeout);
+}
+
+/** Reloads the open S-06 through its button and returns the read it applied. */
+export async function reloadConcepts<T = ConceptsRead>(page: Page): Promise<T> {
+  return reloadReflected<T>(page, conceptsPanel(page), "Reload concepts", "read_concepts_reflected");
+}
+
+/** The text of a read with its read time normalized, to compare what two viewers were shown. */
+export const withoutConceptsReadTime = (read: ConceptsRead) => ({ ...read, read_at_micros: 0 });
+
+/** Opens the closed form `name` inside `scope`, fills its fields and checks the sources whose checkbox labels are `input.sources`, without submitting. */
+export async function fillConcept(scope: Locator, name: "Create concept" | "Add meaning" | "Correct meaning", input: { term?: string; text: string; reason?: string; sources?: string[] }): Promise<Locator> {
+  const target = await form(scope, name);
+  if (input.term !== undefined) await target.getByRole("textbox", { name: "Term", exact: true }).fill(input.term);
+  await target.getByRole("textbox", { name: "Meaning", exact: true }).fill(input.text);
+  if (input.reason !== undefined) await target.getByRole("textbox", { name: "Correction reason", exact: true }).fill(input.reason);
+  for (const source of input.sources ?? []) await target.getByRole("checkbox", { name: source, exact: true }).check();
+  return target;
+}
+
+/** Clicks `name` in the filled `target`, waits for the `endpoint` command response and requires it to succeed. */
+async function conceptCommand<P>(page: Page, target: Locator, name: string, endpoint: string): Promise<ConceptCommand<P>> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
+    target.getByRole("button", { name, exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as ConceptResult };
+}
+
+/** The focused status line a confirmed S-06 command leaves. */
+async function conceptResult(line: Locator, text: string) {
+  await expect(line).toHaveText(text);
+  await expect(line).toHaveAttribute("role", "status");
+  await expect(line).toBeFocused();
+}
+
+/** Creates a concept and its first meaning through the closed S-06 form and waits for its focused result line. */
+export async function createConcept(page: Page, input: { term: string; text: string; sources?: string[] }): Promise<ConceptCommand<CreateConceptRequest>> {
+  const target = await fillConcept(conceptsPanel(page), "Create concept", input);
+  const command = await conceptCommand<CreateConceptRequest>(page, target, "Create concept", "create_concept");
+  await conceptResult(conceptsPanel(page).locator("#concept-create-result"), "Concept recorded.");
+  return command;
+}
+
+/** Adds a new independent meaning under concept `concept` through its closed form and waits for its focused result line. */
+export async function addMeaning(page: Page, concept: number, input: { text: string; sources?: string[] }): Promise<ConceptCommand<AddMeaningRequest>> {
+  const target = await fillConcept(conceptItem(page, concept), "Add meaning", input);
+  const command = await conceptCommand<AddMeaningRequest>(page, target, "Add meaning", "add_meaning");
+  await conceptResult(conceptItem(page, concept).locator(`#concept-${concept}-add-result`), "Meaning added.");
+  return command;
+}
+
+/** Corrects meaning `meaning` through its closed form, with the sources `input.sources` checked in addition to the ones the form starts with, and waits for its focused result line. */
+export async function correctMeaning(page: Page, meaning: number, input: { text: string; reason: string; sources?: string[] }): Promise<ConceptCommand<CorrectMeaningRequest>> {
+  const target = await fillConcept(meaningItem(page, meaning), "Correct meaning", input);
+  const command = await conceptCommand<CorrectMeaningRequest>(page, target, "Correct meaning", "correct_meaning");
+  await conceptResult(meaningItem(page, meaning).locator(`#meaning-${meaning}-correct-result`), "Meaning corrected.");
+  return command;
+}
+
+/** Posts the raw text `body` to the server function `request` called, with that request's method and content type, and returns the status and response text. */
+export async function replayText(page: Page, request: Request, body: string) {
+  return page.evaluate(async input => {
+    const response = await fetch(input.url, { method: input.method, headers: { "Content-Type": input.contentType }, body: input.body });
+    return { ok: response.ok, status: response.status, text: await response.text() };
+  }, { url: request.url(), method: request.method(), contentType: request.headers()["content-type"] ?? "application/json", body });
+}

@@ -1204,4 +1204,54 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn a_concept_event_carries_no_legacy_event_reference() {
+        let sources = json!([
+            { "ClientStatement": { "statement": 3, "version": 2 } },
+            { "Material": { "material_id": Uuid::from_u128(96), "version": 1 } }
+        ]);
+        for event in [
+            json!({ "ConceptCreated": {
+                "topic_id": Uuid::from_u128(90),
+                "topic_version": 4,
+                "concept": 1,
+                "meaning": 1,
+                "version": 1,
+                "term": { "content_id": Uuid::from_u128(91), "version": 1 },
+                "text": { "content_id": Uuid::from_u128(92), "version": 1 },
+                "author": Uuid::from_u128(93),
+                "sources": sources.clone()
+            }}),
+            json!({ "MeaningAdded": {
+                "topic_id": Uuid::from_u128(90),
+                "topic_version": 4,
+                "concept": 1,
+                "meaning": 2,
+                "version": 1,
+                "text": { "content_id": Uuid::from_u128(92), "version": 1 },
+                "author": Uuid::from_u128(93),
+                "sources": []
+            }}),
+            json!({ "MeaningCorrected": {
+                "topic_id": Uuid::from_u128(90),
+                "topic_version": 4,
+                "concept": 1,
+                "meaning": 1,
+                "previous_version": 1,
+                "version": 2,
+                "text": { "content_id": Uuid::from_u128(92), "version": 1 },
+                "reason": { "content_id": Uuid::from_u128(94), "version": 1 },
+                "author": Uuid::from_u128(93),
+                "sources": sources.clone()
+            }}),
+        ] {
+            let original = json!({ "Concept": event });
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, original);
+        }
+    }
 }

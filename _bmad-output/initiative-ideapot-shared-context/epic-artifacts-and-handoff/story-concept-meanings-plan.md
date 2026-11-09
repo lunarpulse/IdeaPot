@@ -3,13 +3,13 @@ title: 'S-06 개념과 서로 다른 의미 기록'
 type: 'feature'
 ticket: '5'
 created: '2026-11-07'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'a5e649bd6b127c15e6f912a6bde284a3a64f8ada'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -98,9 +98,38 @@ deferred: []
 
 ## Implementation Notes
 
+- 선행 이름 재확인(계획은 7.2–7.4 이전에 작성됨): 실제 커밋된 7.2–7.4 코드를 기준으로 구현했다. 구조는 `artifact/generated`의 전례를 따른다: domain `crates/domain/src/concept/{mod,events,state,decide}.rs`(`CONCEPT_NAMESPACE`/`concept_stream_id`는 기존 모든 stream namespace와 다른 UUIDv5, 시험으로 고정), 응용 `services/concept.rs`+`concept/{commands,digest,read,sources}.rs`(`TopicCommandPorts`·`person`·`member_snapshot`·`topic_command_key`·`length_prefixed` 재사용, `ConceptService::read_reflected`), wire `crates/wire/src/concept.rs`, web `crates/web/src/concept.rs`(`Route::Concepts`, S-10 `artifacts.rs`의 `ports()/service()/viewer()`·`use_controller`·`read_minimum`·`live_updates` 패턴), e2e는 실제 `support.ts` helper 재사용+S-06 helper 추가. `DomainEvent::Concept(ConceptEvent)`는 `ClientRelay`/`GeneratedArtifact` 바로 뒤에 추가했다. 이름 충돌로 계획의 `SourceRef`는 **`ConceptSource`**로 바꿨다(application 루트에 artifact `SourceRef`가 이미 있음).
+- 새 persisted 이벤트 체크리스트(전부 점검): domain `DomainEvent` canonical(`Self::Concept`)·`artifact/mod.rs`·`comment.rs`·`constitution/mod.rs`·`substrate/mod.rs`·`round_opened_golden.rs`의 no-op 목록, `access.rs`(`notification_topic`, `NotificationDecision::Concept`, 현재 구성원만), application `workbench_topic_of`·projections(`artifact`,`comment`,`comment_thread`)·`anchoring`·`round_opening`(2곳), `testkit/commit_memory.rs` `belongs`의 `_` fallback **앞** 귀속 arm, adapters `event_wire`(타입 `Concept`)·`ledger_codec`(`"Concept"` decode)·PG/Turso `topic_store`의 projection no-op(귀속은 공용 `workbench_topic_of`)·`legacy_identity`(참조 재작성 대상 없음, 시험으로 고정), server `sse/mod.rs`(`NotificationDecision::Concept => ChangeKind::Concept`), wire `ChangeKind::Concept`(snake_case `concept`). cause/impact의 `_` fallback은 개념 이벤트가 원인이 아니므로 그대로 둔다(7.7). **새 golden 3개만 추가**(`concept_created`/`meaning_added`/`meaning_corrected.canonical.hex`); 기존 `.hex`는 수정하지 않았다.
+- 의미 번호는 **사안 전체에서 단조 증가**하는 handle이고 한 개념에만 속한다(`state.meaning(concept, meaning)`은 다른 개념 아래의 번호를 찾지 못한다). concept 번호와 별도로 센다. 철자는 domain이 보지 않으며 어떤 경로도 텍스트로 병합하지 않는다. 정정은 `previous_version`이 현재 version이어야 한다(stale은 `Conflict`, 없는 대상은 고정 `Invalid`). fold는 다른 사안·다음이 아닌 번호·틀린 previous/version·0 참조·source 11개/중복·overflow를 상태 변경 없이 거부한다.
+- 명령 순서(교훈 반영): `person` → **원문** 제어문자 검사(`client_text_has_controls`, trim 전; 용어는 한 줄, 의미·이유는 줄바꿈 허용) → trim·길이(120/4000/1000문자) → source 목록 형태(10개·0·중복; port 호출 없음) → `member_snapshot`(비구성원·없는 사안 `not found`) → **idempotent replay**(인가 뒤) → 같은 snapshot에서 concept fold·source 후보 해석 → decide → 원자 commit. 같은 key·다른 digest는 replay 조회가 `Conflict`. digest는 명령별 v1 tag(`concept-create-v1`/`concept-add-meaning-v1`/`concept-correct-meaning-v1`)+길이 접두 텍스트+(source가 있을 때만) 후보 snapshot·개수·각 선택의 종류/handle/version 순서. 요청당 `workbench_snapshot` 1회; 읽기는 snapshot 1회+light recheck 1회(counting reader 시험).
+- **후보 snapshot은 원장 위치가 아니라 viewer 후보 집합의 53비트 해시**다(계획의 "snapshot 위치"에서 변경). 이유: `authorization_position`은 전역 최대 sequence라 다른 사안의 쓰기에도 움직여 허위 Conflict를 만들고, 사안 이벤트 수는 다른 구성원의 비공개 활동을 드러낸다. 해시는 viewer가 인용할 수 있는 자료(id+version)와 진술(번호+version)만 입력으로 하므로 숨은 활동이 후보 목록·번호·개수·snapshot을 바꾸지 않는다(시험: 다른 구성원의 비공개 등록·수정·철회 뒤에도 B의 후보·snapshot 동일). JSON 수 정확도를 위해 53비트로 마스크했다. 후보 번호는 후보 id 순 1부터. 해시가 다르면 `Conflict`; 후보가 아니거나 version이 다르거나 진술이 없으면 고정 `Invalid`(`The selected source is unavailable.`)로 비구성원·숨은 자료와 구별되지 않는다.
+- 후보 자격(보수적): 자료는 viewer가 현재 볼 수 있고(`material_visible`) 철회·접근 상실·추출 미확인이 아니며 **TopicMembers 자료이거나 viewer 본인의 Only-me 자료**일 때만 후보다(다른 구성원이 나에게 공유한 비공개 자료도 후보가 아니다). 진술은 모든 진술(대체된 것 포함)을 현재 wording version으로 제시한다. 정정 시 옛 version의 인용은 암묵 복사하지 않으며 새 목록이 전체 교체다.
+- 읽기 가시성: 각 version의 source는 viewer의 현재 후보에 속할 때만 출력된다(비공개 자료는 소유자만, 철회·상실·비구성원이면 모든 viewer에게 없음). placeholder·개수·위치·`No visible sources.` 없음. 공유 본문(용어·의미·이유·기록자)은 viewer와 무관하게 동일하며 시험이 비공개 인용 유무 대조 사안과 `json` 바이트 동일을 확인한다. 저장 이벤트는 자료 id+version만 갖고 제목·본문을 갖지 않는다. 본문 누락은 읽기 전체 `Unavailable`(빈 문자열 금지). 탈퇴한 기록자는 `a former member`.
+- 동시성: source 없는 명령은 topic+concept stream expected만(topic-wide guard 없음; 무관한 자료·진술 쓰기에 conflict하지 않음을 시험), source 선택 명령은 인용 stream(자료 stream=자료 id, relay stream)의 judged version과 `TopicSnapshotGuardScope::All`을 더한다(자료 수정·신규 자료·신규 진술 후 commit은 `Conflict`, 시험). 구성원 제거·concept 동시 쓰기는 topic/concept expected로 `Conflict`.
+- 오류 문구(계획 고정 문구 외 추가, 모두 고정): `Choose at most 10 sources.`, `Choose each source only once.`, `That concept or meaning is not in this topic.`, 결정적 도메인 거절은 `The concept cannot be recorded from the current topic input.`(상세 없음). 비사람 `Only a person can record concepts and meanings.`.
+- wire/web(실제 코드와의 차이): `ConceptsWire`에는 계획의 항목 외 시각·내부 topic version을 넣지 않았다(이력 표시는 version·기록자·이유·출처). 자료 출처의 `handle`은 한 번의 읽기 후보 번호이며 UI는 번호를 보여주지 않고 제목을 보여준다. add-meaning controller는 meaning이 아니라 **concept handle로 key된 안정 항목**이 소유한다(plan은 meaning handle 항목이 추가/정정을 모두 소유한다고 했으나 추가는 concept 대상이다). 정정 폼 본문은 미리 채우지 않고 source만 아직 선택 가능한 것(진술=같은 version, 자료=cited==current & 후보)을 미리 선택한다. 첫 편집이 draft version·source 선택·후보 snapshot을 고정(6.4 교훈)하며 소스 선택 순서는 정규(자료 handle순→진술 번호순)라 재전송 digest가 같다. 접근 상실 시 item controller는 항목과 함께 사라지고 생성 recovery만 남는다(서버가 어차피 거절). S-02에는 링크만 추가했고 새 읽기·live는 없다.
+- 시험(추가): domain `concept` +14 및 `access` 알림 +1; 응용 `concept` 통합 +25(독립 의미·같은 철자, 정정·보존, 배치 내용·선언, 검증 표, 경계, 대상·stale, 비구성원/없는 사안, replay·제거 후 replay, 원자 rollback 5단계×3명령, 동시성 4건, 후보 snapshot 53비트, source 6건(후보 번호·사적·숨은 활동 불변·공유된 사적 자료·철회·정정 시 비복사), 읽기 1회·누락 본문·사안 격리) + 단위 +1 + `notifications` +1; 공용 conformance `concept`(memory·PG·Turso 모두 통과, transcript 한 줄 추가); wire +3; adapters `event_wire` +1·`legacy_identity` +1; server `concept_access` +1·SSE +3(replay·live·kind); web +27; e2e +3. 기존 시험은 수정하지 않았다.
+- e2e 문서: `e2e/concept-meanings.spec.ts`(정확히 3 tests)를 `existing`에 등록, README 수치는 실제 README/`playwright --list`로 재계산해 7.4 후 **53 전체 / 52 existing / stack당 141 → 54 / 53 / 144**(계획과 일치). 관련 shared helper는 `support.ts`에 문서화해 추가했다.
+- 리뷰 반영(7.5 review 1): (1) 저장된 Concept 이벤트가 이 사안의 concept stream/topic과 다르면 `fold_concepts`가 건너뛰지 않고 `Unavailable`(시험: 다른 stream에 재커밋한 이벤트). (2) domain 검증은 이제 모든 본문 ContentRef가 **version 1**이어야 한다(AD-4: 용어·의미·이유는 각각 새 ContentWrite; 0·2 이상 거부, fold 포함). (3) source 중복은 domain도 app처럼 (종류, 번호/자료)로 판정(같은 출처를 두 version으로 두 번 넣는 것도 중복), 개수→0 참조→중복 순서; app/domain 한도와 wire 한도 일치 시험, `CONCEPT_CANDIDATE_SNAPSHOT_MAX`(2^53−1)를 wire 상수·시험으로 고정. (4) 시험 보강: source 동반 명령의 동일 재시도는 후보 집합·출처 변경 뒤에도 원 receipt(replay가 해석보다 앞), 공유(grant) 경합은 All guard로 Conflict, 대체된 진술도 현재 wording version으로 인용 가능, `concept_stored`가 개념 이벤트 JSON·canonical 바이트·본문을 실제로 훑는다, 공용 conformance에 source 동반 AddMeaning/CorrectMeaning(expected 선언·All guard·digest·재시도) 추가(memory·PG·Turso). (5) 반박: "정정 폼은 사적 출처를 기본 해제해야 한다"는 계획과 다르다 — 계약은 "정정 시 UI는 이전 목록을 초기값으로 제시하고 사용자의 선택을 기록"하며 본문 저장이 소유자의 명시 행동이므로 `preselected()`를 유지했다(타인의 비공개 출처는 목록에 없어 복사되지 않는다). 읽기 payload의 이력 무제한은 의도된 범위(계획에 한도 없음)로 기록만 한다. 웹/e2e 반영은 아래 별도 항목.
+- 미검증/주의: 이 환경의 stock `docker compose build`는 builder 안의 `dx bundle`이 wasm-opt 내려받기에 실패했다(인프라 문제로 repo 변경 없음); 구현자는 repo 밖의 로컬 복사 Dockerfile/override로 PG compose e2e를 돌렸다. Turso stack e2e와 전체 e2e는 실행하지 않았다.
+
+
 ## Plan Change Log
 
+- 2026-11-09: 계획의 "후보 snapshot 위치"를 원장 위치 대신 viewer 후보 집합의 53비트 해시로 구현했다(전역 위치는 다른 사안·비공개 활동으로 움직이고 사안 이벤트 수는 숨은 활동을 드러냄). Conflict·digest·guard 계약은 그대로다.
+- 2026-11-09: 계획의 `SourceRef`를 `ConceptSource`로 개명했다(기존 artifact `SourceRef`와 application 루트 충돌). 이벤트 필드·직렬화·canonical은 계획대로다.
+- 2026-11-09: 의미 번호를 사안 전체 단조 증가로 정했다(계획: "사안 내 각각 단조 증가"). 후보 자격은 TopicMembers 자료와 본인 Only-me 자료로 제한했다(공유받은 타인의 비공개 자료는 후보 아님).
+- 2026-11-09: add-meaning 요청의 controller 소유를 meaning 항목이 아닌 concept 항목으로 두었고, 정정 폼 본문은 미리 채우지 않는다(source만 선택 가능한 것을 미리 선택).
+- 2026-11-09: 계획의 고정 UI 오류 문구 3개 외에 서버 고정 Invalid 문구 4개(출처 10개 초과·중복·대상 없음·기록 불가)를 추가했다.
+- 2026-11-09: 리뷰 반영으로 domain 본문 ContentRef를 version 1로 강제하고 source 중복 판정을 (종류, 번호)로 통일했으며, 변조된 concept 이벤트는 fold를 `Unavailable`로 만든다(저장 바이트·golden 불변).
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review` thorough, 두 청크; 구현자 sonnet-5.5와 다른 gpt-6.1-sol: edge-case-hunter(A,B)·intent-alignment, glm-5.3: blind-hunter(A,B)·verification-gap).
+  - 수정: 고정된 선택·snapshot으로 제출해 stale 선택이 서버 Conflict가 되게 함과 explicit Reload 뒤 correction pick 초기화, 읽기 실패 뒤 철회된 Only-me 출처 비표시, 불일치 Concept 이벤트를 `Unavailable`로 처리하고 domain이 본문 ContentRef를 version 1로 강제, 출처 중복 규칙(domain/app)과 10개 상한·53-bit snapshot 상한의 일치, 제목 없는 material 고정 문구, 출처 포함 재시도의 원 receipt 반환·공유 경합·superseded 진술 테스트, 공유 conformance의 출처 포함 add/correct, `concept_stored` 오라클, module doc 정정, add-meaning 응답 유실 e2e.
+  - 반증: 이전 출처를 정정 form에서 미리 선택하지 말아야 한다는 지적(계획이 이전 목록을 초기값으로 제시하고 사용자의 선택을 기록하도록 정함; 소유자가 아니면 목록에 보이지 않음).
+  - 보류(`deferred-work.md`): helper 3중 복제, `ConceptSource` canonical 모양, 읽기 payload 무한 증가, 일부 e2e, 정리 후보, docker 빌드 환경 문제.
+- 게이트: 모두 통과(첫 실행). docker 이미지는 GitHub binaryen 에셋 504 때문에 `/tmp`의 dx tools 사전 복사 override로 빌드했다(저장소 파일 변경 없음).
 
 ## Design Notes
 
@@ -123,3 +152,12 @@ deferred: []
 7. S-06 별도 route와 S-02 링크, 접근 가능한 텍스트 기반 목록, 내용 없는 현재 구성원 SSE 및 정확한 요청의 응답 유실 복구를 쓴다.
 8. 7.6은 명시 관계·조건·주장/결정 연결, 7.7은 정정 영향·재논의·실행 반응, 7.8 이후는 JSON 전달을 구현한다. 이 엔트리는 이들을 미리 주장하지 않는다.
 9. 신규 browser spec 3건으로 선행 목표 대비 전체 54 specs / existing 53 specs / backend stack당 144 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `a5e649b`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2422 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 144 passed, Turso 144 passed. README 기준 54 spec files / 53 `existing` / 144 tests per stack.
+- 새 이벤트 3개(`DomainEvent::Concept` 아래), 새 golden 3개(`concept_*`), 기존 golden 변경 없음.
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3의 `bmad-code-review` thorough. 보류 항목은 `deferred-work.md`.
+- 환경: `docker compose build`가 GitHub binaryen 에셋 504로 실패해 게이트 e2e는 `COMPOSE_FILE=docker-compose.yml:/tmp/e2e-gate-override.yml BUILDX_BAKE_ENTITLEMENTS_FS=0`로 실행했다.
