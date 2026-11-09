@@ -3,13 +3,13 @@ title: 'S-06 개념 관계·조건과 주장·결정 연결'
 type: 'feature'
 ticket: '6'
 created: '2026-11-08'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'ccfcd5b39d701d5f2bccafad9880373b139fb1c4'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -97,9 +97,40 @@ deferred: []
 
 ## Implementation Notes
 
+- 선행 이름 재확인(계획은 7.5 이전에 작성됨): 실제 커밋된 7.5 코드 기준으로 구현했다. domain `crates/domain/src/concept/`(`ConceptEvent`, `ConceptState`, `ConceptSource`, `concept_stream_id`), 응용 `services/concept.rs`+`concept/{commands,digest,read,sources}.rs`(`TopicCommandPorts`·`person`·`member_snapshot`·`topic_command_key`·`length_prefixed`, `Candidates`/`resolve`/`check_choices`, `ConceptService::read_reflected`), wire `crates/wire/src/concept.rs`, web `crates/web/src/concept.rs`(`use_controller`·`Retry`·`Recovery`·`pin_draft`·`without_sources`)를 확장했고 병렬 모델은 만들지 않았다. 6개 새 이벤트는 `DomainEvent::Concept(ConceptEvent)` 안의 nested variant라 바깥 `DomainEvent` match(`comment.rs`, `artifact/mod.rs`, `constitution/mod.rs`, `substrate/mod.rs`, projections, anchoring, round_opening, `commit_memory::belongs`, `workbench_topic_of`, PG/Turso `topic_store`, `access.rs` 알림, SSE `ChangeKind::Concept`)은 모두 `Concept(_)`로 이미 처리되어 변경이 없고, 내부 match(`ConceptEvent::topic_id`·canonical·`event_wire`/`ledger_codec` serde·`legacy_identity`)만 점검·시험했다. 기존 golden은 수정하지 않고 신규 6개(`relation_{recorded,corrected,retracted}`, `meaning_link_{recorded,corrected,retracted}`.canonical.hex)만 추가했다.
+- 구조: domain은 계획의 `events/state/decide` 외에 `concept/relation.rs`(관계 이벤트·상태·결정)와 `concept/link.rs`(링크 이벤트·상태·결정)를 추가했다(기존 파일이 두 배가 되는 것을 피함). 공용 검증(`check_*`)은 decide와 fold가 같은 함수를 쓴다(parity). 응용은 `concept/{relations,links,targets}.rs`를 추가했고 `commit_judged`·`Judged`·`resolved_with`를 공용으로 일반화했다(`Judged.result`는 직렬화된 receipt).
+- 식별: relation은 사안 전체 단조 증가 공개 번호(`relation: u64`), link는 내부 `link_id: Uuid`(명령이 `IdPort::next_uuid`로 발급, DTO에 절대 나가지 않음). 두 끝/출발 의미는 `MeaningEnd{concept,meaning,version}`. 정정은 값 전체(양 끝·type·조건·출처·대상)를 교체하며 철회는 새 version을 만들지 않고 닫힌 version과 이유만 기록한다(`Retraction{version,...}`). 철회된 항목의 정정/재철회는 `Retracted`. 조건은 `Option<ContentRef>`(빈 조건=None, ContentWrite 없음). 모든 ContentRef는 version 1(domain 강제).
+- 중복 키: 관계는 `(출발 meaning, 도착 meaning, type)`, 링크는 `(meaning, 대상 종류+식별)`이며 버전·조건·출처를 보지 않는다. 대상 식별은 claim=claim_id, decision/official=사안당 하나, statement=번호이고 네 종류는 서로 섞이지 않는다. 자기 관계는 같은 meaning handle이면 버전과 무관하게 거부, 반대 방향·cycle은 허용(직접 행만 표시, 순회 없음). 정정은 자기 자신을 제외한 활성 키와 충돌하면 거부한다.
+- 끝 버전: 양 끝·링크의 meaning은 판정 시점의 **현재 의미 버전**이어야 하고 아니면 `StaleVersion`→`Conflict`(조용한 rebase 없음). 이미 기록된 관계/링크는 선택 당시 버전을 유지하며 UI는 사용자가 새 버전을 명시 선택하게 한다.
+- 대상: claim은 사안 claim을 내부 id 순으로 센 snapshot 번호(1..)와 claim 검토 버전, decision은 `wording_version`, official은 현재 `official_version`(기록의 wording_version·topic_version 포함), statement는 S-11 번호와 현재 wording version(대체된 진술은 새 대상 후보에서 제외하되 기존 링크는 유지)이다. `target_snapshot`은 후보 전체(claim id+version, decision wording, official 기록+standing, 진술)의 53비트 해시, `link_snapshot`은 viewer에게 보이는 링크(id+version+철회)의 53비트 해시이며 숨은 활동으로 움직이지 않는다. 링크 번호는 필터 **후** 부여한다. 현재 모든 대상이 사안 구성원 공유 내용이라 가시성은 "대상이 이 사안 이력에 존재하는가"이며(`VisibleLinks`), 어떤 버전의 대상이든 찾을 수 없으면 링크 행을 통째로 숨긴다(보수적). 숨은/없는 링크 번호는 같은 고정 문장이다.
+- 대상 사실 표시: claim 본문은 불변이라 항상, claim 상태·조건은 기록된 version의 검토 이력에서, decision/official의 본문·조건·불확실성은 해당 version의 실제 이력(`DecisionState`·`OfficialState.records`)에서 복원한다. 진술은 현재 wording일 때만 본문을 주고 옛 wording은 version만 보인다(현재 본문을 옛 버전으로 가장하지 않음). 후보 목록은 각 텍스트를 160자 excerpt로 줄여 보낸다. 링크의 `Recorded version`/`Current version`/`changed`는 대상별 실제 현재 version과 비교한다.
+- 명령 순서(교훈 반영): `person` → 원문 제어문자(trim 전) → trim·길이 → source/대상 형태(port 호출 없음) → `member_snapshot` → **idempotent replay** → 같은 snapshot의 fold·후보 판정 → decide → 원자 commit. 길이 접두 digest + 명령별 v1 tag(`concept-record-relation-v1` 등 6개)에 모든 입력(끝·type·조건·reason·대상 종류/번호/version·각 snapshot·출처 순서)을 넣는다. expected: 모든 쓰기는 topic+concept stream; 대상(링크 생성·정정)은 대상 소유 stream(claim id/decision/official/relay)과 `TopicSnapshotGuardScope::All`, 출처가 있는 관계 생성·정정은 인용 stream+`All`, 출처 없는 관계 명령과 모든 철회는 topic+concept만(전역 guard 없음). 결정적 도메인 거절은 고정 문장(자기 관계·중복·철회됨·없는 관계/링크·`The selected target is unavailable.`)이고 stale은 `Conflict`다.
+- 읽기: 기존 `ConceptsWire`에 `relations`·`links`·`link_snapshot`·`target_snapshot`·`target_candidates`를 추가해 snapshot 1회+light 재확인 1회를 유지한다(counting reader 시험). 관계는 공유 내용이라 모두에게 같고 출처만 viewer별이며, 보이지 않는 출처는 자리표시자·개수 없이 빠진다. 본문 누락·불일치 stream의 이벤트는 읽기·명령 전체 `Unavailable`.
+- wire/web: 요청은 `deny_unknown_fields`, 숫자/UUID 누출 없음(topic UUID는 링크 href에만). S-06 화면(`concept/relations.rs`)은 항상 mount되는 `RelationRecords`가 기록 두 명령을, 관계 번호/링크 번호로 key된 항목이 정정·철회를 소유한다. 첫 편집·제출이 끝(meaning end)·대상 선택값(옵션 값에 버전 포함)·`candidate_snapshot`/`target_snapshot`/`link_snapshot`·행 version을 고정해 이후 read가 rebase하지 않고 stale은 서버의 확정 Conflict가 된다. 실패한 refresh는 관계/링크의 material 출처를 숨기고 빈 상태를 보이지 않는다. S-06은 기존 알림에 `claim`·`agreement`를 더해 대상 변경(Changed)을 300ms debounce로 반영한다. 객체 이동은 per-object anchor가 없어 topic/client relay 페이지 단위 링크다(UUID anchor를 만들지 않음).
+- 시험(추가): domain `tests/concept_relations.rs` 19(+golden 6, serde, fold 거절, 중복·cycle·정정/철회·대상 4종 구분); 응용 `tests/concept/relations.rs` 25(조건부 방향 관계, 정정·철회 이력, 자기·중복·반대·stale 끝, 경계값과 port 호출 없음, 비구성원/제거 후 replay·다른 digest, 선언 stream·guard, 출처 비누출·후보 snapshot, 경합(출처·대상·새 후보·concept stream·제거), 링크 4종 대상/정정/철회, 대상 이동 `changed`, 대체 진술, 롤백 5단계×6명령, 읽기 횟수, 숨은 활동 불변, 다른 사안 격리, 본문 누락·불일치 이벤트 `Unavailable`, 한도 일치); adapters `event_wire` +1·`legacy_identity` +1; server SSE +2(replay·live 6이벤트); wire +1(기존 read 키 셋 갱신); web 31(`concept/relations/tests.rs`); 공용 conformance `concept_relations`(memory·PG·Turso 통과, 단계별 boxed future로 분리해 debug 스택 초과를 피함); e2e +3.
+- e2e: `e2e/concept-relations.spec.ts`(정확히 3 tests)를 `existing`에 등록했고 공용 helper는 `support.ts`에 추가했다(`relationsPanel`/`relationItem`/`linkItem`, 6개 명령 helper, `openMembersFixture`/`seedMembersTopic`/`signInMembers`). 기존 `concept-meanings.spec.ts`는 읽기 키 셋이 늘어 `readKeys`만 갱신했다. README 수치는 실제 README로 재계산해 7.5의 **54 spec files / 53 existing / 144 tests per stack → 55 / 54 / 147**(계획과 일치). 토픽 화면에는 항상 렌더되는 새 section이 없어 `settledTopicText`는 확장하지 않았다.
+- 미검증/주의: e2e는 이 환경의 PG compose(repo 밖 override)에서만 새 spec·`concept-meanings`·`topic-workbench`를 실행했고 Turso stack e2e와 전체 e2e는 실행하지 않았다.
+- 리뷰 반영(7.6 review 1): (1) 링크된 진술은 기록된 wording version의 quote를 진술 이력(최초 기록·`corrections[]`)에서 읽는다. (2) 저장된 링크 대상의 version/튜플(claim·진술 version 범위, official의 wording_version·topic_version 일치, decision wording 존재)이 대상 이력에 없으면 읽기와 링크 명령 전체가 `Unavailable`이다(숨김·저하 행 없음; `exists`/`linked` 규칙을 `validate` 하나로 통일). 대상의 소유 stream이 비어 있으면 0이 아니라 `Unavailable`. (3) 계획이 새 대상은 "현재 유효한 standing"이어야 한다고 하므로 official은 standing이 `Current`일 때만 후보로 제공·수락한다(아니면 `The selected target is unavailable.`); 기록된 링크는 현재 standing을 그대로 읽는다. (4) `LinkedTargetWire.superseded`(읽기 전용)와 'Superseded' 표시를 추가했다. (5) 후보 목록은 이미 160자 excerpt였고 `target_candidates` doc을 보강했다. (6) 철회 양식은 자기 문장을 쓰고 관계·링크 행의 자체 version 라벨을 `Version`으로 통일했다. (7) 잡정리. 시험: domain +2(키 해방, 링크 fold parity), 응용 +6(손상 튜플 8종, official 비현행, 대체 진술, 이전 버전 최신순, correct-link 키 변경 Conflict, 긴 claim excerpt)와 진술 본문 기대 갱신, conformance correct-link digest oracle, web +1, e2e(실제 읽기 요청 replay, 중복 링크, claim 알림 live `Changed`).
+- 반박/보류: 없음(모든 PATCH 항목을 검증 후 반영). 보류 항목은 Main이 기록.
+
 ## Plan Change Log
 
+- 2026-11-09: 7.5의 실제 이름·구조로 재확인했고(`ConceptSource`, `ConceptService`, `Candidates`), 계획의 `Route::Concepts`/S-06 controller 가정은 실제 코드(`/topics/:topic_id/concepts`, `use_controller`)로 바꾸었다.
+- 2026-11-09: domain에 `concept/relation.rs`, `concept/link.rs`를 추가했다(계획은 events/state/decide 세 파일). 이벤트 필드·직렬화·canonical은 계획의 규칙을 따른다.
+- 2026-11-09: 철회는 새 version을 만들지 않고 닫힌 version과 이유를 기록하며, 정정은 양 끝·대상까지 포함한 값 전체 교체다. 정정/생성의 끝 버전은 판정 시점의 현재 의미 버전이어야 하고 어긋나면 `Conflict`다(rebase 없음).
+- 2026-11-09: 링크 번호는 viewer별 snapshot handle(`link_snapshot`), claim 번호는 `target_snapshot`과 함께 쓰는 후보 번호이며 둘 다 53비트 해시 snapshot이다(원장 위치 아님; 7.5와 같은 이유). 대상 후보는 대체된 진술을 제외한다.
+- 2026-11-09: 대상은 모두 사안 구성원 공유 내용이라 링크 가시성은 "대상이 이력에 존재"로 구현했다(숨김 필터와 번호 부여는 필터 후). 후보 텍스트는 160자 excerpt, 옛 진술 wording의 본문은 version만 보인다.
+- 2026-11-09: 객체 이동은 per-object anchor가 없어 topic/client relay 페이지 단위 링크로 구현했다(계획은 snapshot handle 재해석 navigation을 허용했으나 UUID·handle URL을 만들지 않는 보수 선택).
+- 2026-11-09: 새 DTO는 별도 read가 아니라 기존 `ConceptsWire`를 확장했다(읽기 1회 규칙). S-06은 `claim`·`agreement` 알림도 구독한다. 새 서버 고정 문장 6개(자기 관계·관계/링크 중복·철회됨·없는 관계/링크·대상 사용 불가)와 비사람 문장을 추가했다.
+- 2026-11-09: 기존 `concept-meanings.spec.ts`의 `readKeys`를 새 읽기 키 셋으로 갱신했다. 토픽 화면에는 새 always-rendered section이 없어 `settledTopicText`는 확장하지 않았다. 공용 conformance는 debug 스택 초과를 피하려고 단계별 boxed future로 나누었다.
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review` thorough, 두 청크; 구현자 sonnet-5.5와 다른 gpt-6.1-sol: edge-case-hunter(A,B)·intent-alignment, glm-5.3: blind-hunter(A,B)·verification-gap).
+  - 수정: 연결한 진술 버전의 본문을 이력에서 복원, 영구 저장된 대상 참조의 공통 유효성 규칙(`Targets::validate`; 존재하지 않는 버전·공식 기록 tuple은 `Unavailable`, cited stream 부재는 hard failure), 새 공식 대상은 현재 유효할 때만 허용, 연결 진술의 superseded 상태 표시, retract form 문구·버전 라벨·README 문구, 사소한 정리, `correct_link` digest oracle과 same-key Conflict, 공식 standing 이동의 stale snapshot Conflict, 정정으로 key 해제, `previous` 최신순, 연결 fold parity, e2e의 실제 읽기 요청 replay·중복 연결·live `Changed`.
+  - 반증: `target_candidates`가 전체 본문을 싣는다는 지적(이미 160자 excerpt이며 doc 주석과 테스트만 추가).
+  - 보류(`deferred-work.md`): 객체 단위 이동, 행 controller의 접근 상실 처리, 개별 대상 접근 상실, 중복 정리 후보, 성능 후보, receipt echo.
+- 게이트: 첫 실행에서 `workspace_test`가 7.5의 `concept_access` 정확한 키 집합 단언(`ConceptsWire` 확장으로 키 6개 추가) 때문에 실패해 키 집합을 갱신하고 단계를 재실행했다(2511 passed). Turso e2e는 첫 실행에서 `epic-officialization.spec.ts:137`(`selectOption` 15초 시간 초과, 부하)로, 재실행에서 `sharing.spec.ts:24`(7.1에서 기록한 철회 뒤 reload 대기 부재)로 실패했다. 후자는 `#material-<id>`가 사라지길 기다리는 대기를 `noLeaks` 앞에 추가해 고쳤고 Turso 재실행이 통과했다. PG는 첫 실행에서 통과했다.
 
 ## Design Notes
 
@@ -120,3 +151,12 @@ deferred: []
 5. claim과 링크는 viewer별 snapshot 한정 숫자 handle, decision/official/statement는 기존 사안 내 version/번호를 사용한다. 인가가 replay보다 앞서며 대상·source 선택은 stream expected와 `All` guard로 보호한다.
 6. S-06의 접근 가능한 relation-list, 안정적인 응답 유실 복구 및 내용 없는 Concept 알림을 재사용한다. 7.7의 영향·재논의와 7.8 이후 교환은 선행 구현하지 않는다.
 7. 신규 browser spec 3건을 더해 7.5 목표 대비 전체 55 specs / existing 54 specs / backend stack당 147 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `ccfcd5b`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2511 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 147 passed, Turso 147 passed. README 기준 55 spec files / 54 `existing` / 147 tests per stack.
+- 새 이벤트 6개(`ConceptEvent` 안의 관계·연결 기록/정정/철회), 새 golden 6개, 기존 golden 변경 없음.
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3의 `bmad-code-review` thorough. 보류 항목은 `deferred-work.md`.
+- 환경: GitHub binaryen 504로 게이트 e2e는 `/tmp/e2e-gate-override.yml`로 이미지를 만들었다.

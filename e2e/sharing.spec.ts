@@ -256,6 +256,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(consultant.locator(`#material-${material.target_id}`)).not.toContainText("tracer_observer");
     await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
     await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toHaveCount(0);
+    await expect(observer.locator(`#material-${material.target_id}`)).toHaveCount(0);
     await noLeaks(observer, [memoTitle, memoBody, material.target_id, ...questions, sessionId, omittedInsight]);
   } finally {
     await Promise.all(contexts.map(context => context.close()));

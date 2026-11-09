@@ -29,6 +29,11 @@
 //! of the others anyway). A correction also keeps the meaning version and the
 //! source selection it was drafted against for as long as its request is
 //! retained.
+//!
+//! The relations between meanings and the links from meanings to claims,
+//! the decision wording, the official record and client statements live in
+//! the `relations` submodule, a section mounted beside the concept records
+//! the same way, sharing the source choices and their pins.
 use crate::command::{
     check, use_controller, Command, Controller, OutcomeLine, Recovery, RecoveryWording, Retry,
     Wording,
@@ -41,16 +46,23 @@ use ideapot_wire::concept::*;
 use ideapot_wire::ChangeKind;
 use std::collections::BTreeSet;
 
+mod relations;
+use relations::*;
+
 /// `Topic` renames a removed member and moves the topic version; `Concept`
-/// changes the terms, meanings and versions; `Material` and `Share` change
-/// which materials a viewer may cite and their numbers; `ClientRelay` changes
-/// the statements a source cites.
+/// changes the terms, meanings, relations and links; `Material` and `Share`
+/// change which materials a viewer may cite and their numbers; `ClientRelay`
+/// changes the statements a source or a link cites; `Claim` (a claim's
+/// review) and `Agreement` (the decision wording, its officialization and a
+/// reconsideration) change the current version a link's target has now.
 const WAKE_KINDS: &[ChangeKind] = &[
     ChangeKind::Topic,
     ChangeKind::Concept,
     ChangeKind::Material,
     ChangeKind::Share,
     ChangeKind::ClientRelay,
+    ChangeKind::Claim,
+    ChangeKind::Agreement,
 ];
 
 #[cfg(feature = "server")]
@@ -167,6 +179,187 @@ pub async fn correct_meaning(
     )
     .await
     .map(result_of)
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+#[cfg(feature = "server")]
+fn relation_result_of(receipt: ideapot_application::RelationReceipt) -> RelationResultWire {
+    RelationResultWire {
+        relation: receipt.relation,
+        version: receipt.version,
+        cursor: receipt.cursor,
+    }
+}
+
+#[cfg(feature = "server")]
+fn link_result_of(receipt: ideapot_application::LinkReceipt) -> LinkResultWire {
+    LinkResultWire {
+        version: receipt.version,
+        cursor: receipt.cursor,
+    }
+}
+
+/// A missing principal is "not found"; the service's error is passed on in
+/// its own wording.
+#[server]
+pub async fn record_relation(
+    request: RecordRelationWire,
+) -> Result<RelationResultWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?;
+    ideapot_application::record_relation(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RecordRelationRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            from: request.from,
+            to: request.to,
+            relation_type: request.relation_type,
+            condition: request.condition,
+            candidate_snapshot: request.candidate_snapshot,
+            sources: request.sources,
+        },
+    )
+    .await
+    .map(relation_result_of)
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+/// A missing principal is "not found"; the service's error is passed on in
+/// its own wording.
+#[server]
+pub async fn correct_relation(
+    request: CorrectRelationWire,
+) -> Result<RelationResultWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?;
+    ideapot_application::correct_relation(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::CorrectRelationRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            relation: request.relation,
+            version: request.version,
+            from: request.from,
+            to: request.to,
+            relation_type: request.relation_type,
+            condition: request.condition,
+            reason: request.reason,
+            candidate_snapshot: request.candidate_snapshot,
+            sources: request.sources,
+        },
+    )
+    .await
+    .map(relation_result_of)
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+/// A missing principal is "not found"; the service's error is passed on in
+/// its own wording.
+#[server]
+pub async fn retract_relation(
+    request: RetractRelationWire,
+) -> Result<RelationResultWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?;
+    ideapot_application::retract_relation(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RetractRelationRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            relation: request.relation,
+            version: request.version,
+            reason: request.reason,
+        },
+    )
+    .await
+    .map(relation_result_of)
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+/// A missing principal is "not found"; the service's error is passed on in
+/// its own wording.
+#[server]
+pub async fn record_link(request: RecordLinkWire) -> Result<LinkResultWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?;
+    ideapot_application::record_link(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RecordLinkRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            meaning: request.meaning,
+            target: request.target,
+            target_snapshot: request.target_snapshot,
+            condition: request.condition,
+            candidate_snapshot: request.candidate_snapshot,
+            sources: request.sources,
+        },
+    )
+    .await
+    .map(link_result_of)
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+/// A missing principal is "not found"; the service's error is passed on in
+/// its own wording.
+#[server]
+pub async fn correct_link(request: CorrectLinkWire) -> Result<LinkResultWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?;
+    ideapot_application::correct_link(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::CorrectLinkRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            link: request.link,
+            link_snapshot: request.link_snapshot,
+            version: request.version,
+            meaning: request.meaning,
+            target: request.target,
+            target_snapshot: request.target_snapshot,
+            condition: request.condition,
+            reason: request.reason,
+            candidate_snapshot: request.candidate_snapshot,
+            sources: request.sources,
+        },
+    )
+    .await
+    .map(link_result_of)
+    .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+/// A missing principal is "not found"; the service's error is passed on in
+/// its own wording.
+#[server]
+pub async fn retract_link(request: RetractLinkWire) -> Result<LinkResultWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?;
+    ideapot_application::retract_link(
+        &crate::command::topic_command_ports()?,
+        &principal,
+        ideapot_application::RetractLinkRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            link: request.link,
+            link_snapshot: request.link_snapshot,
+            version: request.version,
+            reason: request.reason,
+        },
+    )
+    .await
+    .map(link_result_of)
     .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
@@ -496,9 +689,14 @@ struct SourcePick {
 }
 
 /// What a read that failed to refresh shows of the sources: no material
-/// source title, no candidate, until a read succeeds. Terms, meanings, reasons
-/// and the statements' numbers stay.
+/// source title, no candidate, until a read succeeds. Terms, meanings,
+/// relations, links, conditions, reasons, the statements' numbers and the
+/// shared link target candidates stay; the material sources of every meaning,
+/// relation and link version go.
 fn without_sources(data: &ConceptsWire) -> ConceptsWire {
+    let statements_only = |sources: &mut Vec<ConceptSourceWire>| {
+        sources.retain(|source| source.kind == ConceptSourceKindWire::Statement)
+    };
     let mut shown = data.clone();
     shown.material_candidates.clear();
     shown.statement_candidates.clear();
@@ -506,22 +704,34 @@ fn without_sources(data: &ConceptsWire) -> ConceptsWire {
         for meaning in &mut concept.meanings {
             for version in std::iter::once(&mut meaning.current).chain(meaning.previous.iter_mut())
             {
-                version
-                    .sources
-                    .retain(|source| source.kind == ConceptSourceKindWire::Statement);
+                statements_only(&mut version.sources);
             }
+        }
+    }
+    for relation in &mut shown.relations {
+        for version in std::iter::once(&mut relation.current).chain(relation.previous.iter_mut()) {
+            statements_only(&mut version.sources);
+        }
+    }
+    for link in &mut shown.links {
+        for version in std::iter::once(&mut link.current).chain(link.previous.iter_mut()) {
+            statements_only(&mut version.sources);
         }
     }
     shown
 }
 
 /// What a correction form starts with: the sources of the version it
-/// corrects, only where each is still selectable. A statement is selectable at
-/// the version it was cited; a material when it has not moved on from the
-/// version cited and is still a candidate.
+/// corrects, only where each is still selectable.
 fn preselected(version: &MeaningVersionWire, candidates: &Candidates) -> BTreeSet<Pick> {
-    version
-        .sources
+    preselected_sources(&version.sources, candidates)
+}
+
+/// The cited sources that are still selectable: a statement at the version it
+/// was cited; a material when it has not moved on from the version cited and
+/// is still a candidate.
+fn preselected_sources(sources: &[ConceptSourceWire], candidates: &Candidates) -> BTreeSet<Pick> {
+    sources
         .iter()
         .filter_map(|source| match source.kind {
             ConceptSourceKindWire::Material => (source.current_version == source.version
@@ -597,9 +807,13 @@ fn pin_draft<T: Command + 'static>(
 
 /// A draft's selection lives and dies with its draft: when the retained
 /// command forgets its draft (a confirmed command, or an explicit reload that
-/// clears a definite conflict) the pinned selection goes with it. A pending or
-/// unknown request keeps both.
-fn use_pick_reset<T: Command + 'static>(retry: Signal<Retry<T>>, pick: Signal<Option<SourcePick>>) {
+/// clears a definite conflict) the pinned selection (or any other pin of the
+/// draft, such as the snapshots a link form chose under) goes with it. A
+/// pending or unknown request keeps both.
+fn use_pick_reset<T: Command + 'static, P: 'static>(
+    retry: Signal<Retry<T>>,
+    pick: Signal<Option<P>>,
+) {
     use_effect(move || {
         let forgotten = retry.read().draft.is_none();
         let mut pick = pick;
@@ -783,6 +997,12 @@ pub fn Concepts(topic_id: String) -> Element {
                     // read, a reload nor lost access drops a retained request.
                     if let Some(topic) = topic {
                         ConceptRecords { topic_id: topic, data: snapshot().map(|(data, _)| if failed && !denied { without_sources(&data) } else { data }), reload_generation: reload(),
+                            oncommitted: move |cursor: String| committed.set(Some((minimum.peek().clone(), cursor)))
+                        }
+                        // The relations and links section keeps its record
+                        // commands mounted the same way; it shows its empty
+                        // state only for a read that succeeded.
+                        RelationRecords { topic_id: topic, data: snapshot().map(|(data, _)| if failed && !denied { without_sources(&data) } else { data }), fresh: !failed, reload_generation: reload(),
                             oncommitted: move |cursor: String| committed.set(Some((minimum.peek().clone(), cursor)))
                         }
                     }
@@ -1207,7 +1427,6 @@ fn RecordForm(
     onedit: EventHandler<()>,
     onsubmit: EventHandler<()>,
 ) -> Element {
-    let source_error = errors.read().get(SOURCES).cloned();
     let public = format!("{scope}-public");
     rsx! {
         details { class: "mt-4 rounded border border-rule p-4",
@@ -1224,60 +1443,77 @@ fn RecordForm(
                     if reason {
                         TextField { name: REASON, fields, errors, scope: scope.clone(), multiline: true }
                     }
-                    if !candidates.is_empty() {
-                        fieldset { class: "mt-3", "aria-describedby": source_error.as_ref().map(|_| format!("{scope}-sources-error")),
-                            legend { "{SOURCES}" }
-                            if !candidates.materials.is_empty() {
-                                p { class: "font-semibold", "{MATERIAL_CANDIDATES}" }
-                                ul {
-                                    for material in candidates.materials.iter() {
-                                        {
-                                            let pick = Pick::Material { handle: material.handle, version: material.version };
-                                            rsx! {
-                                                li { key: "m{material.handle}",
-                                                    label {
-                                                        input { r#type: "checkbox", checked: selected.contains(&pick),
-                                                            onchange: move |event: Event<FormData>| ontoggle.call((pick, event.checked()))
-                                                        }
-                                                        " {material_label(material)}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if !candidates.statements.is_empty() {
-                                p { class: "font-semibold", "{STATEMENT_CANDIDATES}" }
-                                ul {
-                                    for statement in candidates.statements.iter() {
-                                        {
-                                            let pick = Pick::Statement { number: statement.statement, version: statement.version };
-                                            rsx! {
-                                                li { key: "s{statement.statement}",
-                                                    label {
-                                                        input { r#type: "checkbox", checked: selected.contains(&pick),
-                                                            onchange: move |event: Event<FormData>| ontoggle.call((pick, event.checked()))
-                                                        }
-                                                        " {statement_label(statement)}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(text) = source_error {
-                        p { id: "{scope}-sources-error", role: "alert", "{text}" }
-                    }
+                    SourceChoices { scope: scope.clone(), errors, candidates, selected, ontoggle }
                     p { id: "{public}", class: "mt-3", "{PUBLIC_WARNING}" }
                     button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3", "aria-describedby": "{public}",
                         "{name}"
                     }
                 }
             }
+        }
+    }
+}
+
+/// The source choices of one form: the candidates of the read as checkboxes
+/// showing the selection (pinned or starting), and the source problem as an
+/// alert beside them. Nothing renders for a read without candidates.
+#[component]
+fn SourceChoices(
+    scope: String,
+    errors: Signal<Fields>,
+    candidates: Candidates,
+    selected: BTreeSet<Pick>,
+    ontoggle: EventHandler<(Pick, bool)>,
+) -> Element {
+    let source_error = errors.read().get(SOURCES).cloned();
+    rsx! {
+        if !candidates.is_empty() {
+            fieldset { class: "mt-3", "aria-describedby": source_error.as_ref().map(|_| format!("{scope}-sources-error")),
+                legend { "{SOURCES}" }
+                if !candidates.materials.is_empty() {
+                    p { class: "font-semibold", "{MATERIAL_CANDIDATES}" }
+                    ul {
+                        for material in candidates.materials.iter() {
+                            {
+                                let pick = Pick::Material { handle: material.handle, version: material.version };
+                                rsx! {
+                                    li { key: "m{material.handle}",
+                                        label {
+                                            input { r#type: "checkbox", checked: selected.contains(&pick),
+                                                onchange: move |event: Event<FormData>| ontoggle.call((pick, event.checked()))
+                                            }
+                                            " {material_label(material)}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !candidates.statements.is_empty() {
+                    p { class: "font-semibold", "{STATEMENT_CANDIDATES}" }
+                    ul {
+                        for statement in candidates.statements.iter() {
+                            {
+                                let pick = Pick::Statement { number: statement.statement, version: statement.version };
+                                rsx! {
+                                    li { key: "s{statement.statement}",
+                                        label {
+                                            input { r#type: "checkbox", checked: selected.contains(&pick),
+                                                onchange: move |event: Event<FormData>| ontoggle.call((pick, event.checked()))
+                                            }
+                                            " {statement_label(statement)}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(text) = source_error {
+            p { id: "{scope}-sources-error", role: "alert", "{text}" }
         }
     }
 }

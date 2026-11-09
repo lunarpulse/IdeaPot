@@ -46,7 +46,7 @@ use client_relay_interpretation::client_relay_interpretation;
 use client_relay_record::client_relay_record;
 use client_relay_result_review::client_relay_result_review;
 use client_relay_review::client_relay_review;
-use concept::concept;
+use concept::{concept, concept_relations};
 use execution::{execution_freeze, execution_records};
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
@@ -1156,6 +1156,13 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     artifact_update(h, owner, second_principal, &mut transcript).await;
     artifact_templates(h, owner, second_principal, &mut transcript).await;
     concept(h, owner, second_principal, &mut transcript).await;
+    Box::pin(concept_relations(
+        h,
+        owner,
+        second_principal,
+        &mut transcript,
+    ))
+    .await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,

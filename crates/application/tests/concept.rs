@@ -547,6 +547,20 @@ impl Fixture {
                 ConceptEvent::MeaningCorrected(corrected) => {
                     vec![&corrected.text, &corrected.reason]
                 }
+                ConceptEvent::RelationRecorded(recorded) => recorded.condition.iter().collect(),
+                ConceptEvent::RelationCorrected(corrected) => corrected
+                    .condition
+                    .iter()
+                    .chain(std::iter::once(&corrected.reason))
+                    .collect(),
+                ConceptEvent::RelationRetracted(retracted) => vec![&retracted.reason],
+                ConceptEvent::MeaningLinkRecorded(recorded) => recorded.condition.iter().collect(),
+                ConceptEvent::MeaningLinkCorrected(corrected) => corrected
+                    .condition
+                    .iter()
+                    .chain(std::iter::once(&corrected.reason))
+                    .collect(),
+                ConceptEvent::MeaningLinkRetracted(retracted) => vec![&retracted.reason],
             };
             for reference in refs {
                 text.push_str(&self.store.content(reference).expect("a stored body"));
@@ -562,6 +576,9 @@ fn event_of(recorded: &RecordedDomainEvent) -> &ConceptEvent {
         other => panic!("not a concept event: {other:?}"),
     }
 }
+
+#[path = "concept/relations.rs"]
+mod relations;
 
 // ── independent meanings ───────────────────────────────────────────────────
 
@@ -2038,6 +2055,8 @@ async fn a_missing_body_fails_the_whole_read_and_never_reads_as_empty_text() {
                 refs.push(corrected.reason.clone());
             }
             ConceptEvent::MeaningAdded(added) => refs.push(added.text.clone()),
+            // This test records no relation or link.
+            _ => {}
         }
     }
     assert_eq!(refs.len(), 4);

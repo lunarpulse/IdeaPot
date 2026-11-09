@@ -92,6 +92,11 @@ fn concepts(
         concepts: list,
         material_candidates: materials,
         statement_candidates: statements,
+        relations: Vec::new(),
+        links: Vec::new(),
+        link_snapshot: 0,
+        target_snapshot: 0,
+        target_candidates: Vec::new(),
     }
 }
 
@@ -424,7 +429,9 @@ fn the_fixed_wording_the_route_and_the_wake_kinds_are_exact() {
         route.to_string(),
         "/topics/00000000-0000-0000-0000-000000000007/concepts"
     );
-    // Exactly the five kinds that can change the screen, no more.
+    // Exactly the kinds that can change the screen, no more: the concepts and
+    // their sources, and a link target's current version (claim review,
+    // decision wording, officialization and reconsideration).
     assert_eq!(
         WAKE_KINDS,
         &[
@@ -432,7 +439,9 @@ fn the_fixed_wording_the_route_and_the_wake_kinds_are_exact() {
             ChangeKind::Concept,
             ChangeKind::Material,
             ChangeKind::Share,
-            ChangeKind::ClientRelay
+            ChangeKind::ClientRelay,
+            ChangeKind::Claim,
+            ChangeKind::Agreement
         ]
     );
 }

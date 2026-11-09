@@ -3,8 +3,9 @@ use super::digest::{add_digest, correct_digest, create_digest};
 use super::sources::{check_choices, resolve, Candidates, Resolved};
 use super::{
     block, fold_concepts, line, AddMeaningRequest, ConceptReceipt, CorrectMeaningRequest,
-    CreateConceptRequest, StoredReceipt, ADD, CANNOT_RECORD, CORRECT, CREATE, MEANING_MESSAGES,
-    NOT_HUMAN, NO_TARGET, REASON_MESSAGES, SERVICE, TERM_MESSAGES,
+    CreateConceptRequest, StoredReceipt, ADD, CANNOT_RECORD, CORRECT, CREATE, DUPLICATE_LINK,
+    DUPLICATE_RELATION, MEANING_MESSAGES, NOT_HUMAN, NO_RELATION, NO_TARGET, REASON_MESSAGES,
+    RETRACTED, SELF_RELATION, SERVICE, TERM_MESSAGES,
 };
 use crate::services::client_relay::fold_client_relay;
 use crate::services::observe;
@@ -32,13 +33,20 @@ use std::collections::BTreeMap;
 /// of the topic's state. A stale meaning version is a `Conflict`; the rest
 /// the same input always fails the same way (a definite refusal, not an
 /// unknown outcome a retry could confirm).
-fn concept_error(error: ConceptError) -> WorkbenchError {
+pub(super) fn concept_error(error: ConceptError) -> WorkbenchError {
     match error {
         ConceptError::NotMember => WorkbenchError::NotFound,
         ConceptError::NoSuchConcept | ConceptError::NoSuchMeaning => {
             WorkbenchError::Invalid(NO_TARGET.into())
         }
         ConceptError::StaleVersion => WorkbenchError::Conflict,
+        ConceptError::SelfRelation => WorkbenchError::Invalid(SELF_RELATION.into()),
+        ConceptError::DuplicateRelation => WorkbenchError::Invalid(DUPLICATE_RELATION.into()),
+        ConceptError::DuplicateLink => WorkbenchError::Invalid(DUPLICATE_LINK.into()),
+        ConceptError::Retracted => WorkbenchError::Invalid(RETRACTED.into()),
+        ConceptError::NoSuchRelation | ConceptError::NoSuchLink => {
+            WorkbenchError::Invalid(NO_RELATION.into())
+        }
         ConceptError::InvalidSources
         | ConceptError::OutOfOrder
         | ConceptError::InvalidReference => WorkbenchError::Invalid(CANNOT_RECORD.into()),
@@ -60,7 +68,7 @@ fn receipt(bytes: &[u8], cursor_tokens: Vec<String>) -> Result<ConceptReceipt, W
     })
 }
 
-fn new_content(
+pub(super) fn new_content(
     ports: &TopicCommandPorts<'_>,
     body: &str,
     writes: &mut Vec<ContentWrite>,
@@ -79,7 +87,7 @@ fn new_content(
 /// The sources a command chose, judged on the command's snapshot: nothing for
 /// no choice (no relay or material is read), otherwise the viewer's candidate
 /// set of this snapshot against which the choices are resolved.
-fn resolved(
+pub(super) fn resolved(
     snapshot: &WorkbenchSnapshot,
     viewer: Uuid,
     candidate_snapshot: u64,
@@ -93,22 +101,47 @@ fn resolved(
     }
     let fold = Fold::from_snapshot(snapshot);
     let relay = fold_client_relay(snapshot)?;
-    let candidates = Candidates::of(viewer, snapshot, &fold, &relay);
-    resolve(snapshot, &fold, &candidates, candidate_snapshot, choices)
+    resolved_with(snapshot, &fold, &relay, viewer, candidate_snapshot, choices)
+}
+
+/// [`resolved`] on a fold and relay the caller already built from the same
+/// snapshot.
+pub(super) fn resolved_with(
+    snapshot: &WorkbenchSnapshot,
+    fold: &Fold,
+    relay: &ideapot_domain::client_relay::ClientRelayState,
+    viewer: Uuid,
+    candidate_snapshot: u64,
+    choices: &[ConceptSourceChoiceWire],
+) -> Result<Resolved, WorkbenchError> {
+    if choices.is_empty() {
+        return Ok(Resolved {
+            sources: Vec::new(),
+            streams: BTreeMap::new(),
+        });
+    }
+    let candidates = Candidates::of(viewer, snapshot, fold, relay);
+    resolve(snapshot, fold, &candidates, candidate_snapshot, choices)
 }
 
 /// One judged command ready to commit: the event, its bodies and the receipt.
-struct Judged {
-    event: ConceptEvent,
-    content_writes: Vec<ContentWrite>,
-    stored: StoredReceipt,
+pub(super) struct Judged {
+    pub event: ConceptEvent,
+    pub content_writes: Vec<ContentWrite>,
+    /// The receipt the idempotency record stores, serialized.
+    pub result: Vec<u8>,
     /// The cited streams at their judged versions; a command that chose
-    /// sources also holds the topic-wide snapshot guard.
-    cited: BTreeMap<Uuid, u64>,
-    guarded: bool,
+    /// sources or a target also holds the topic-wide snapshot guard.
+    pub cited: BTreeMap<Uuid, u64>,
+    pub guarded: bool,
 }
 
-async fn commit_judged(
+/// The serialized receipt a command stores.
+pub(super) fn stored_bytes<T: serde::Serialize>(stored: &T) -> Result<Vec<u8>, WorkbenchError> {
+    serde_json::to_vec(stored).map_err(|_| WorkbenchError::Unavailable)
+}
+
+pub(super) async fn commit_judged(
     ports: &TopicCommandPorts<'_>,
     principal: &Principal,
     key: IdempotencyKey,
@@ -140,8 +173,6 @@ async fn commit_judged(
         },
         event,
     };
-    let result_bytes =
-        serde_json::to_vec(&judged.stored).map_err(|_| WorkbenchError::Unavailable)?;
     ports
         .commit
         .commit(CommitBatch {
@@ -159,7 +190,7 @@ async fn commit_judged(
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
-                result_bytes,
+                result_bytes: judged.result,
             },
         })
         .await
@@ -251,7 +282,7 @@ async fn create_inner(
         Judged {
             event: ConceptEvent::ConceptCreated(created),
             content_writes: writes,
-            stored,
+            result: stored_bytes(&stored)?,
             guarded: !chosen.streams.is_empty(),
             cited: chosen.streams,
         },
@@ -329,7 +360,7 @@ async fn add_inner(
         Judged {
             event: ConceptEvent::MeaningAdded(added),
             content_writes: writes,
-            stored,
+            result: stored_bytes(&stored)?,
             guarded: !chosen.streams.is_empty(),
             cited: chosen.streams,
         },
@@ -419,7 +450,7 @@ async fn correct_inner(
         Judged {
             event: ConceptEvent::MeaningCorrected(corrected),
             content_writes: writes,
-            stored,
+            result: stored_bytes(&stored)?,
             guarded: !chosen.streams.is_empty(),
             cited: chosen.streams,
         },

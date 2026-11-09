@@ -1,5 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 
+use super::link::{MeaningLinkCorrected, MeaningLinkRecorded, MeaningLinkRetracted};
+use super::relation::{RelationCorrected, RelationRecorded, RelationRetracted};
 use crate::topic::ContentRef;
 use ideapot_kernel::canonical::{CanonicalEncode, CanonicalEncoder};
 use ideapot_kernel::Uuid;
@@ -158,6 +160,12 @@ pub enum ConceptEvent {
     ConceptCreated(ConceptCreated),
     MeaningAdded(MeaningAdded),
     MeaningCorrected(MeaningCorrected),
+    RelationRecorded(RelationRecorded),
+    RelationCorrected(RelationCorrected),
+    RelationRetracted(RelationRetracted),
+    MeaningLinkRecorded(MeaningLinkRecorded),
+    MeaningLinkCorrected(MeaningLinkCorrected),
+    MeaningLinkRetracted(MeaningLinkRetracted),
 }
 
 impl ConceptEvent {
@@ -166,6 +174,12 @@ impl ConceptEvent {
             Self::ConceptCreated(event) => event.topic_id,
             Self::MeaningAdded(event) => event.topic_id,
             Self::MeaningCorrected(event) => event.topic_id,
+            Self::RelationRecorded(event) => event.topic_id,
+            Self::RelationCorrected(event) => event.topic_id,
+            Self::RelationRetracted(event) => event.topic_id,
+            Self::MeaningLinkRecorded(event) => event.topic_id,
+            Self::MeaningLinkCorrected(event) => event.topic_id,
+            Self::MeaningLinkRetracted(event) => event.topic_id,
         }
     }
 }
@@ -176,6 +190,12 @@ impl CanonicalEncode for ConceptEvent {
             Self::ConceptCreated(event) => event.encode(enc),
             Self::MeaningAdded(event) => event.encode(enc),
             Self::MeaningCorrected(event) => event.encode(enc),
+            Self::RelationRecorded(event) => event.encode(enc),
+            Self::RelationCorrected(event) => event.encode(enc),
+            Self::RelationRetracted(event) => event.encode(enc),
+            Self::MeaningLinkRecorded(event) => event.encode(enc),
+            Self::MeaningLinkCorrected(event) => event.encode(enc),
+            Self::MeaningLinkRetracted(event) => event.encode(enc),
         }
     }
 }

@@ -1254,4 +1254,53 @@ mod tests {
             assert_eq!(payload, original);
         }
     }
+    #[test]
+    fn a_relation_or_link_event_carries_no_legacy_event_reference() {
+        let sources = json!([{ "ClientStatement": { "statement": 3, "version": 2 } }]);
+        let end = |meaning: u64| json!({ "concept": 1, "meaning": meaning, "version": 1 });
+        let reason = json!({ "content_id": Uuid::from_u128(94), "version": 1 });
+        let link_id = Uuid::from_u128(97);
+        let target = json!({ "Claim": { "claim_id": Uuid::from_u128(98), "version": 2 } });
+        for event in [
+            json!({ "RelationRecorded": {
+                "topic_id": Uuid::from_u128(90), "topic_version": 4, "relation": 1,
+                "version": 1, "from": end(1), "to": end(2), "relation_type": "DependsOn",
+                "condition": reason.clone(), "author": Uuid::from_u128(93),
+                "sources": sources.clone()
+            }}),
+            json!({ "RelationCorrected": {
+                "topic_id": Uuid::from_u128(90), "topic_version": 4, "relation": 1,
+                "previous_version": 1, "version": 2, "from": end(1), "to": end(2),
+                "relation_type": "Disputes", "condition": null, "reason": reason.clone(),
+                "author": Uuid::from_u128(93), "sources": []
+            }}),
+            json!({ "RelationRetracted": {
+                "topic_id": Uuid::from_u128(90), "topic_version": 4, "relation": 1,
+                "previous_version": 2, "reason": reason.clone(), "author": Uuid::from_u128(93)
+            }}),
+            json!({ "MeaningLinkRecorded": {
+                "topic_id": Uuid::from_u128(90), "topic_version": 4, "link_id": link_id,
+                "version": 1, "meaning": end(1), "target": target.clone(),
+                "condition": null, "author": Uuid::from_u128(93), "sources": sources.clone()
+            }}),
+            json!({ "MeaningLinkCorrected": {
+                "topic_id": Uuid::from_u128(90), "topic_version": 4, "link_id": link_id,
+                "previous_version": 1, "version": 2, "meaning": end(1), "target": target.clone(),
+                "condition": reason.clone(), "reason": reason.clone(),
+                "author": Uuid::from_u128(93), "sources": []
+            }}),
+            json!({ "MeaningLinkRetracted": {
+                "topic_id": Uuid::from_u128(90), "topic_version": 4, "link_id": link_id,
+                "previous_version": 2, "reason": reason.clone(), "author": Uuid::from_u128(93)
+            }}),
+        ] {
+            let original = json!({ "Concept": event });
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, original);
+        }
+    }
 }

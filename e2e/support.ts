@@ -1993,6 +1993,7 @@ export type ConceptRead = { concept: number; term: string; recorded_by: string; 
 export type ConceptsRead = {
   schema_version: number; topic_version: number; read_at_micros: number; candidate_snapshot: number; concepts: ConceptRead[];
   material_candidates: { handle: number; title: string; version: number }[]; statement_candidates: { statement: number; version: number }[];
+  relations: RelationRead[]; links: MeaningLinkRead[]; link_snapshot: number; target_snapshot: number; target_candidates: TargetCandidateRead[];
 };
 export type ConceptResult = { concept: number; meaning: number; version: number; cursor: string };
 export type ConceptSourceChoice = { kind: "material" | "statement"; handle: number; version: number };
@@ -2081,4 +2082,176 @@ export async function replayText(page: Page, request: Request, body: string) {
     const response = await fetch(input.url, { method: input.method, headers: { "Content-Type": input.contentType }, body: input.body });
     return { ok: response.ok, status: response.status, text: await response.text() };
   }, { url: request.url(), method: request.method(), contentType: request.headers()["content-type"] ?? "application/json", body });
+}
+
+// Relations between meanings and links to claims, decision wording, the official record and client statements (S-06;
+// crates/web/src/concept/relations.rs, crates/application/src/services/concept/{relations,links,targets}.rs).
+export const relationsHeading = "Relations and links";
+export const relationsNote = "Conditions and if premises are not verified facts.";
+export const noRelations = "No relations recorded yet.";
+export const relationWarning = "This relation, condition and change reason will be visible to all current topic members.";
+export const relationConflict = "The relation, target or source changed. Reload and choose again.";
+export const targetUnavailable = "The selected target or source is unavailable.";
+export const selfRelation = "A meaning cannot be related to itself.";
+export const duplicateRelation = "That relation is already recorded. Correct the existing relation instead.";
+export const duplicateLink = "That link is already recorded. Correct the existing link instead.";
+export const retractedRelation = "A retracted relation or link cannot be changed.";
+export const relationsPanel = (page: Page) => conceptsPanel(page).locator("section#relations-links");
+/** Relation `relation` (its public number) and link `link` (a number of one read only) of the open S-06. */
+export const relationItem = (page: Page, relation: number) => relationsPanel(page).locator(`ol#relation-list > li#relation-${relation}`);
+export const linkItem = (page: Page, link: number) => relationsPanel(page).locator(`ol#link-list > li#link-${link}`);
+/** The select values of a meaning at a version, a relation type and a link target, as the forms' options carry them. */
+export const endKey = (concept: number, meaning: number, version: number) => `${concept}-${meaning}-${version}`;
+export const targetKey = (kind: LinkTargetKind, handle: number, version: number) => `${kind}-${handle}-${version}`;
+
+export type RelationType = "depends_on" | "disputes" | "related_to";
+export type LinkTargetKind = "claim" | "decision" | "official" | "statement";
+export type MeaningEndRead = { concept: number; meaning: number; version: number };
+export type RelationVersionRead = { version: number; from: MeaningEndRead; to: MeaningEndRead; relation_type: RelationType; condition: string | null; recorded_by: string; reason: string | null; sources: ConceptSourceRead[] };
+export type RetractionRead = { version: number; recorded_by: string; reason: string };
+export type RelationRead = { relation: number; recorded_by: string; current: RelationVersionRead; previous: RelationVersionRead[]; retracted: RetractionRead | null };
+export type LinkedTargetRead = {
+  kind: LinkTargetKind; handle: number; recorded_version: number; current_version: number; changed: boolean;
+  text: string | null; epistemic_state: string | null; condition: string | null; uncertainty: string | null; standing: string | null;
+};
+export type LinkVersionRead = { version: number; meaning: MeaningEndRead; target: LinkedTargetRead; condition: string | null; recorded_by: string; reason: string | null; sources: ConceptSourceRead[] };
+export type MeaningLinkRead = { link: number; recorded_by: string; current: LinkVersionRead; previous: LinkVersionRead[]; retracted: RetractionRead | null };
+export type TargetCandidateRead = { kind: LinkTargetKind; handle: number; version: number; text: string | null; epistemic_state: string | null; condition: string | null; uncertainty: string | null; standing: string | null };
+export type RelationResult = { relation: number; version: number; cursor: string };
+export type LinkResult = { version: number; cursor: string };
+export type RelationCommand<P, R> = { payload: { request: P }; request: Request; result: R };
+export type TargetChoice = { kind: LinkTargetKind; handle: number; version: number };
+export type RecordRelationRequest = { command_id: string; topic_id: string; from: MeaningEndRead; to: MeaningEndRead; relation_type: RelationType; condition: string; candidate_snapshot: number; sources: ConceptSourceChoice[] };
+export type CorrectRelationRequest = RecordRelationRequest & { relation: number; version: number; reason: string };
+export type RetractRelationRequest = { command_id: string; topic_id: string; relation: number; version: number; reason: string };
+export type RecordLinkRequest = { command_id: string; topic_id: string; meaning: MeaningEndRead; target: TargetChoice; target_snapshot: number; condition: string; candidate_snapshot: number; sources: ConceptSourceChoice[] };
+export type CorrectLinkRequest = RecordLinkRequest & { link: number; link_snapshot: number; version: number; reason: string };
+export type RetractLinkRequest = { command_id: string; topic_id: string; link: number; link_snapshot: number; version: number; reason: string };
+
+type RelationInput = { from?: string; relationType?: RelationType; to?: string; condition?: string; reason?: string; sources?: string[] };
+type LinkInput = { meaning?: string; target?: string; condition?: string; reason?: string; sources?: string[] };
+
+/** Opens the closed form `name` inside `scope` and fills what `input` names (select values, texts, the sources whose checkbox labels are listed), without submitting. */
+async function fillChange(scope: Locator, name: string, input: RelationInput & LinkInput): Promise<Locator> {
+  const target = await form(scope, name);
+  const select = async (label: string, value: string | undefined) => { if (value !== undefined) await target.getByRole("combobox", { name: new RegExp(`^${label}`) }).selectOption(value); };
+  await select("From meaning", input.from ?? input.meaning);
+  await select("Relation type", input.relationType);
+  await select("To meaning", input.to);
+  await select("Linked target", input.target);
+  if (input.condition !== undefined) await target.getByRole("textbox", { name: /^Condition \(optional\)/ }).fill(input.condition);
+  if (input.reason !== undefined) await target.getByRole("textbox", { name: /^Change reason/ }).fill(input.reason);
+  for (const source of input.sources ?? []) await target.getByRole("checkbox", { name: source, exact: true }).check();
+  return target;
+}
+
+export const fillRelation = (scope: Locator, name: "Record relation" | "Correct relation", input: RelationInput) => fillChange(scope, name, input);
+export const fillLink = (scope: Locator, name: "Link meaning" | "Correct link", input: LinkInput) => fillChange(scope, name, input);
+export const fillRetraction = (scope: Locator, name: "Retract relation" | "Retract link", reason: string) => fillChange(scope, name, { reason });
+
+/** Clicks `name` in the filled `target`, waits for the `endpoint` command response and requires it to succeed. */
+async function changeCommand<P, R>(page: Page, target: Locator, name: string, endpoint: string): Promise<RelationCommand<P, R>> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
+    target.getByRole("button", { name, exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as R };
+}
+
+/** The focused status line a confirmed relation or link command leaves. */
+async function changeResult(line: Locator, text: string) {
+  await expect(line).toHaveText(text);
+  await expect(line).toHaveAttribute("role", "status");
+  await expect(line).toBeFocused();
+}
+
+export async function recordRelation(page: Page, input: RelationInput): Promise<RelationCommand<RecordRelationRequest, RelationResult>> {
+  const target = await fillRelation(relationsPanel(page), "Record relation", input);
+  const command = await changeCommand<RecordRelationRequest, RelationResult>(page, target, "Record relation", "record_relation");
+  await changeResult(relationsPanel(page).locator("#relation-record-result"), "Relation recorded.");
+  return command;
+}
+
+export async function correctRelation(page: Page, relation: number, input: RelationInput): Promise<RelationCommand<CorrectRelationRequest, RelationResult>> {
+  const target = await fillRelation(relationItem(page, relation), "Correct relation", input);
+  const command = await changeCommand<CorrectRelationRequest, RelationResult>(page, target, "Correct relation", "correct_relation");
+  await changeResult(relationItem(page, relation).locator(`#relation-${relation}-correct-result`), "Relation corrected.");
+  return command;
+}
+
+export async function retractRelation(page: Page, relation: number, reason: string): Promise<RelationCommand<RetractRelationRequest, RelationResult>> {
+  const target = await fillRetraction(relationItem(page, relation), "Retract relation", reason);
+  const command = await changeCommand<RetractRelationRequest, RelationResult>(page, target, "Retract relation", "retract_relation");
+  await changeResult(relationItem(page, relation).locator(`#relation-${relation}-retract-result`), "Relation retracted.");
+  return command;
+}
+
+export async function recordLink(page: Page, input: LinkInput): Promise<RelationCommand<RecordLinkRequest, LinkResult>> {
+  const target = await fillLink(relationsPanel(page), "Link meaning", input);
+  const command = await changeCommand<RecordLinkRequest, LinkResult>(page, target, "Link meaning", "record_link");
+  await changeResult(relationsPanel(page).locator("#link-record-result"), "Link recorded.");
+  return command;
+}
+
+export async function correctLink(page: Page, link: number, input: LinkInput): Promise<RelationCommand<CorrectLinkRequest, LinkResult>> {
+  const target = await fillLink(linkItem(page, link), "Correct link", input);
+  const command = await changeCommand<CorrectLinkRequest, LinkResult>(page, target, "Correct link", "correct_link");
+  await changeResult(linkItem(page, link).locator(`#link-${link}-correct-result`), "Link corrected.");
+  return command;
+}
+
+export async function retractLink(page: Page, link: number, reason: string): Promise<RelationCommand<RetractLinkRequest, LinkResult>> {
+  const target = await fillRetraction(linkItem(page, link), "Retract link", reason);
+  const command = await changeCommand<RetractLinkRequest, LinkResult>(page, target, "Retract link", "retract_link");
+  await changeResult(linkItem(page, link).locator(`#link-${link}-retract-result`), "Link retracted.");
+  return command;
+}
+
+/** The one S-06 reflected read the open page last applied, as the page's own request would be replayed with other bodies. */
+export const conceptsReadBody = (topic: string) => JSON.stringify({ topic_id: topic, minimum: null });
+
+/** Three signed-out pages (`tracer_owner`, `tracer_observer`, `tracer_consultant`) and a temporary directory; `tag` is a short marker that is not UUID-shaped. */
+export type MembersFixture = { directory: string; unique: string; tag: string; pages: Page[]; close: () => Promise<void> };
+
+export async function openMembersFixture(browser: Browser, label: string): Promise<MembersFixture> {
+  const directory = mkdtempSync(join(tmpdir(), `ideapot-${label}-`));
+  const contexts = await Promise.all([0, 1, 2].map(() => browser.newContext()));
+  try {
+    const pages = await Promise.all(contexts.map(context => context.newPage()));
+    const unique = randomUUID();
+    return {
+      directory, unique, tag: unique.slice(0, 8), pages,
+      close: async () => { await Promise.all(contexts.map(context => context.close())); rmSync(directory, { recursive: true, force: true }); },
+    };
+  } catch (error) {
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/**
+ * Seeds a topic owned (and related) by `tracer_owner` with `tracer_observer` a member, and a second topic only `tracer_consultant`
+ * belongs to, so the consultant has an account but is no member of the first.
+ */
+export function seedMembersTopic(fixture: MembersFixture, label: string): { topic: string; ownerId: string } {
+  const { unique, directory } = fixture;
+  const seeded = seedTopicAccounts(directory, `${label}-${unique}`, {
+    owner: "tracer_owner", title: `${label} ${unique}`, purpose: "Record how meanings relate", members: ["tracer_observer"], related: [{ handle: "tracer_owner", reason: `Owns the glossary ${unique}` }],
+  });
+  seedTopic(directory, `${label}-outside-${unique}`, {
+    owner: "tracer_owner", title: `${label} outside ${unique}`, purpose: "Give the consultant an account outside the topic", members: ["tracer_consultant"], related: [{ handle: "tracer_owner", reason: `Owns the outside topic ${unique}` }],
+  });
+  return { topic: seeded.topic, ownerId: seeded.accountId("tracer_owner") };
+}
+
+/** Signs `pages` in as the three tracer accounts, in order. */
+export async function signInMembers(pages: Page[]) {
+  const accounts = [["tracer_owner", process.env.TRACER_OWNER_PASSWORD], ["tracer_observer", process.env.TRACER_OBSERVER_PASSWORD], ["tracer_consultant", process.env.TRACER_CONSULTANT_PASSWORD]] as const;
+  for (const [index, page] of pages.entries()) {
+    const [handle, password] = accounts[index];
+    if (!password) throw new Error(`Set the password for ${handle}`);
+    await signIn(page, handle, password);
+  }
 }

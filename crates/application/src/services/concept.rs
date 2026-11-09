@@ -32,17 +32,24 @@
 //! never listed: no placeholder, no count, no position.
 mod commands;
 mod digest;
+mod links;
 mod read;
+mod relations;
 mod sources;
+mod targets;
 
 pub use commands::{add_meaning, correct_meaning, create_concept};
+pub use links::{correct_link, record_link, retract_link};
 pub use read::ConceptService;
+pub use relations::{correct_relation, record_relation, retract_relation};
 
 use super::workbench::WorkbenchError;
 use super::{one_line, text_block, LineProblem};
 use crate::{DomainEvent, Uuid, WorkbenchSnapshot};
 use ideapot_domain::concept::{self, concept_stream_id, ConceptState};
-use ideapot_wire::ConceptSourceChoiceWire;
+use ideapot_wire::{
+    ConceptSourceChoiceWire, LinkTargetChoiceWire, MeaningEndWire, RelationTypeWire,
+};
 use serde::{Deserialize, Serialize};
 
 const SERVICE: &str = "concept";
@@ -71,6 +78,33 @@ const REASON_MESSAGES: [&str; 3] = [
 pub(crate) const SOURCE_UNAVAILABLE: &str = "The selected source is unavailable.";
 const TOO_MANY_SOURCES: &str = "Choose at most 10 sources.";
 const DUPLICATE_SOURCE: &str = "Choose each source only once.";
+const CONDITION_MESSAGES: [&str; 3] = [
+    "Enter the condition.",
+    "Remove control characters from the condition.",
+    "Keep the condition to 4000 characters or fewer.",
+];
+const CHANGE_REASON_MESSAGES: [&str; 3] = [
+    "Enter why this is changed.",
+    "Remove control characters from the reason.",
+    "Keep the reason to 1000 characters or fewer.",
+];
+/// The one sentence for every link target that is missing, not the viewer's
+/// to use, not at the chosen version or of another topic.
+pub(crate) const TARGET_UNAVAILABLE: &str = "The selected target is unavailable.";
+const SELF_RELATION: &str = "A meaning cannot be related to itself.";
+const DUPLICATE_RELATION: &str =
+    "That relation is already recorded. Correct the existing relation instead.";
+const DUPLICATE_LINK: &str = "That link is already recorded. Correct the existing link instead.";
+const RETRACTED: &str = "A retracted relation or link cannot be changed.";
+/// A relation or link the topic does not hold (or the viewer does not see).
+const NO_RELATION: &str = "That relation or link is not in this topic.";
+const RELATION_NOT_HUMAN: &str = "Only a person can record relations and links.";
+const RECORD_RELATION: &str = "RecordRelation";
+const CORRECT_RELATION: &str = "CorrectRelation";
+const RETRACT_RELATION: &str = "RetractRelation";
+const RECORD_LINK: &str = "RecordLink";
+const CORRECT_LINK: &str = "CorrectLink";
+const RETRACT_LINK: &str = "RetractLink";
 /// A target the topic does not hold.
 const NO_TARGET: &str = "That concept or meaning is not in this topic.";
 /// The one sentence for a deterministic domain refusal of an input the
@@ -127,12 +161,133 @@ pub struct ConceptReceipt {
     pub cursor: String,
 }
 
+/// Records a directed relation between two meanings at their current
+/// versions. `condition` is optional (empty is none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordRelationRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub from: MeaningEndWire,
+    pub to: MeaningEndWire,
+    pub relation_type: RelationTypeWire,
+    pub condition: String,
+    pub candidate_snapshot: u64,
+    pub sources: Vec<ConceptSourceChoiceWire>,
+}
+
+/// Corrects relation `relation` at the `version` the member read with a whole
+/// new value and a reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorrectRelationRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub relation: u64,
+    pub version: u64,
+    pub from: MeaningEndWire,
+    pub to: MeaningEndWire,
+    pub relation_type: RelationTypeWire,
+    pub condition: String,
+    pub reason: String,
+    pub candidate_snapshot: u64,
+    pub sources: Vec<ConceptSourceChoiceWire>,
+}
+
+/// Retracts relation `relation` at the `version` the member read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetractRelationRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub relation: u64,
+    pub version: u64,
+    pub reason: String,
+}
+
+/// Links a meaning at its current version to a target the member chose from
+/// the `target_snapshot` read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordLinkRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub meaning: MeaningEndWire,
+    pub target: LinkTargetChoiceWire,
+    pub target_snapshot: u64,
+    pub condition: String,
+    pub candidate_snapshot: u64,
+    pub sources: Vec<ConceptSourceChoiceWire>,
+}
+
+/// Corrects link number `link` of the `link_snapshot` read at the `version`
+/// the member read with a whole new value and a reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorrectLinkRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub link: u64,
+    pub link_snapshot: u64,
+    pub version: u64,
+    pub meaning: MeaningEndWire,
+    pub target: LinkTargetChoiceWire,
+    pub target_snapshot: u64,
+    pub condition: String,
+    pub reason: String,
+    pub candidate_snapshot: u64,
+    pub sources: Vec<ConceptSourceChoiceWire>,
+}
+
+/// Retracts link number `link` of the `link_snapshot` read at the `version`
+/// the member read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetractLinkRequest {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub link: u64,
+    pub link_snapshot: u64,
+    pub version: u64,
+    pub reason: String,
+}
+
+/// Receipt of a relation command: the relation number and the version it
+/// recorded (a retraction: the version it closed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationReceipt {
+    pub relation: u64,
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// Receipt of a link command: the version it recorded (a retraction: the
+/// version it closed). A link has no number outside one read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkReceipt {
+    pub version: u64,
+    pub cursor: String,
+}
+
 /// What the idempotency receipt stores; the cursor comes from the commit.
 #[derive(Serialize, Deserialize)]
 struct StoredReceipt {
     concept: u64,
     meaning: u64,
     version: u64,
+}
+
+/// An optional multi-line text: empty after trimming is none; otherwise the
+/// same raw control check (before trimming) and length bound as `block`.
+fn optional_block(
+    text: &str,
+    max: usize,
+    messages: [&str; 3],
+) -> Result<Option<String>, WorkbenchError> {
+    if ideapot_wire::client_text_has_controls(text, true) {
+        return Err(super::topic_command::line_problem_error(
+            LineProblem::Control,
+            messages,
+        ));
+    }
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    block(text, max, messages).map(Some)
 }
 
 fn block(text: &str, max: usize, messages: [&str; 3]) -> Result<String, WorkbenchError> {

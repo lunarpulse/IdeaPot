@@ -2,6 +2,8 @@
 
 use super::decide::{check_sources, positive, ConceptError};
 use super::events::*;
+use super::link::{self, LinkRecord, LinkTargetIdentity};
+use super::relation::{self, RelationRecord, RelationType};
 use crate::topic::ContentRef;
 use ideapot_kernel::Uuid;
 
@@ -52,6 +54,10 @@ pub struct ConceptState {
     pub version: u64,
     topic_id: Option<Uuid>,
     pub concepts: Vec<ConceptRecord>,
+    /// Relations in relation-number order, retracted ones included.
+    pub relations: Vec<RelationRecord>,
+    /// Links in record order, retracted ones included.
+    pub links: Vec<LinkRecord>,
 }
 
 impl ConceptState {
@@ -86,6 +92,63 @@ impl ConceptState {
             .map(|concept| concept.meanings.len())
             .sum();
         (meanings as u64).checked_add(1)
+    }
+
+    pub fn relation(&self, relation: u64) -> Option<&RelationRecord> {
+        self.relations
+            .iter()
+            .find(|record| record.relation == relation)
+    }
+
+    pub fn next_relation(&self) -> Option<u64> {
+        (self.relations.len() as u64).checked_add(1)
+    }
+
+    /// Whether an active relation (other than `except`) already has this
+    /// from meaning, to meaning and type. Versions, conditions and sources
+    /// never make two relations different; a reversed direction does.
+    pub fn relation_key_taken(
+        &self,
+        from_meaning: u64,
+        to_meaning: u64,
+        relation_type: RelationType,
+        except: Option<u64>,
+    ) -> bool {
+        self.relations.iter().any(|record| {
+            record.is_active()
+                && Some(record.relation) != except
+                && record.current.from.meaning == from_meaning
+                && record.current.to.meaning == to_meaning
+                && record.current.relation_type == relation_type
+        })
+    }
+
+    pub fn link(&self, link_id: Uuid) -> Option<&LinkRecord> {
+        self.links.iter().find(|record| record.link_id == link_id)
+    }
+
+    /// Whether an active link (other than `except`) of this meaning already
+    /// points at this target, whatever version either side records.
+    pub fn link_key_taken(
+        &self,
+        meaning: u64,
+        target: LinkTargetIdentity,
+        except: Option<Uuid>,
+    ) -> bool {
+        self.links.iter().any(|record| {
+            record.is_active()
+                && Some(record.link_id) != except
+                && record.current.meaning.meaning == meaning
+                && record.current.target.identity() == target
+        })
+    }
+
+    /// Every link, active or retracted, whose newest version points at the
+    /// target (a later change reads the recorded identity and version back).
+    pub fn links_to(&self, target: LinkTargetIdentity) -> impl Iterator<Item = &LinkRecord> {
+        self.links
+            .iter()
+            .filter(move |record| record.current.target.identity() == target)
     }
 }
 
@@ -230,6 +293,30 @@ pub fn evolve(
                 },
             );
             record.earlier.push(replaced);
+        }
+        ConceptEvent::RelationRecorded(recorded) => {
+            relation::check_recorded(state, recorded)?;
+            relation::apply_recorded(state, event_id, recorded);
+        }
+        ConceptEvent::RelationCorrected(corrected) => {
+            relation::check_corrected(state, corrected)?;
+            relation::apply_corrected(state, event_id, corrected);
+        }
+        ConceptEvent::RelationRetracted(retracted) => {
+            relation::check_retracted(state, retracted)?;
+            relation::apply_retracted(state, event_id, retracted);
+        }
+        ConceptEvent::MeaningLinkRecorded(recorded) => {
+            link::check_recorded(state, recorded)?;
+            link::apply_recorded(state, event_id, recorded);
+        }
+        ConceptEvent::MeaningLinkCorrected(corrected) => {
+            link::check_corrected(state, corrected)?;
+            link::apply_corrected(state, event_id, corrected);
+        }
+        ConceptEvent::MeaningLinkRetracted(retracted) => {
+            link::check_retracted(state, retracted)?;
+            link::apply_retracted(state, event_id, retracted);
         }
     }
     state.topic_id = Some(event.topic_id());

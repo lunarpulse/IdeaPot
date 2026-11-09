@@ -131,6 +131,17 @@ pub(crate) struct ClaimRefs {
     pub(crate) version: u64,
     reviews: Vec<ReviewRefs>,
 }
+impl ClaimRefs {
+    /// The epistemic state and condition the claim had at review version
+    /// `version` (1 when recorded, plus 1 per review), read back from its own
+    /// history; `None` for a version it never had.
+    pub(crate) fn at_version(&self, version: u64) -> Option<(EpistemicState, Option<&ContentRef>)> {
+        let review = self
+            .reviews
+            .get(usize::try_from(version.checked_sub(1)?).ok()?)?;
+        Some((review.state, review.condition.as_ref()))
+    }
+}
 
 /// Viewer-scoped objection facts for downstream consumers (including story 3.12).
 /// Protected citation identities are removed rather than replaced by placeholders.

@@ -288,3 +288,12 @@
 - e2e에는 같은 의미를 두 구성원이 정정하는 앱 내 Conflict 흐름(form 제출 → 고정 문장 → Reload)과 add/correct form의 클라이언트 검증 문구가 없다(단위 테스트만). 오래된 선택 snapshot의 Conflict도 단위와 서버 재생 테스트가 다룬다.
 - 정리 후보(7.12): `e2e/support.ts`의 `replay`/`replayText` 중복, 서버 SSE 테스트의 `set_artifact_membership`가 개념 테스트에도 쓰이는 이름, web 테스트의 `has_uuid`가 `testkit::inspection::contains_uuid`와 중복, `Concepts`와 `artifacts.rs`의 실패 문구 마크업 중복, e2e 1·3번이 쓰지 않는 세 번째 계정·사안 시드.
 - 환경: `docker compose build`가 GitHub의 binaryen 에셋 504로 실패한다(`dx bundle`이 wasm-opt를 내려받음). 7.5 게이트는 `/tmp/e2e-gate-override.yml`(dx tools 사전 복사 이미지)로 실행했다. 영구 해결은 Dockerfile에서 dx tools 캐시를 고정하거나 wasm-opt를 건너뛰는 것이며 저장소 결정이 필요하다.
+
+## Deferred from: epic-artifacts-and-handoff 7.6 review (2026-11-10)
+
+- S-06의 연결 이동은 객체 단위가 아니라 사안 화면·고객 relay 화면 단위(section-level)다. 두 화면에 객체별 anchor가 없어 선택한 claim·진술로 도착하지 않는다. 대상 화면에 anchor·snapshot 해석을 더하는 별도 작업이 필요하다.
+- 관계·연결의 정정/철회 controller는 행 단위라 접근 상실로 `data`가 사라지면 행과 함께 사라지고 생성 controller만 남는다(7.5와 같은 선택). 행 controller의 live 교체 중 unknown outcome 유지는 e2e만 확인하고 단위 회귀 테스트는 없다.
+- 현재 연결 대상 4종(claim·결정 문구·공식 기록·진술)은 모두 사안 구성원 공유 내용이라 개별 대상의 접근 상실 시나리오는 없다. 비공개 대상이 생기면 `Targets`에 viewer 인자와 "숨김 시 개수 불변" 테스트가 필요하다.
+- 중복 정리 후보(7.12): web `ChoiceSelect`와 공유 `Choice` select, `RelationList`/`LinkList`의 행별 `data` 깊은 복제, web `SERVER_UNAVAILABLE`가 application 고정 문장을 문자열로 재선언(wire로 올리기), SSE fixture가 쓰는 `set_artifact_membership` 이름, `optional_block`의 제어문자 이중 검사.
+- 성능 후보: S-06 읽기가 같은 대상 본문을 후보와 연결 버전마다 다시 읽고(읽기당 메모화 없음), `Targets::of`가 결정 stream을 `Fold`와 별도로 다시 접으며, 철회가 판단에 쓰지 않는 전체 대상 fold를 만든다.
+- `LinkReceipt`가 연결·대상 정보를 담지 않아 재시도 receipt만으로 의도한 연결이 기록되었는지 구별할 수 없고, 연결 id 충돌이 "개념을 기록할 수 없다" 문장으로 표시된다(id 충돌은 `next_uuid` 결함에서만 가능).

@@ -3114,3 +3114,221 @@ fn concept_events_roundtrip_with_exact_payload_keys_and_the_three_golden_bytes()
         serde_json::json!([{ "ClientStatement": { "statement": 3, "version": 2 } }])
     );
 }
+
+#[test]
+fn relation_and_link_events_roundtrip_with_exact_payload_keys_and_the_six_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        concept_stream_id, ConceptEvent, ConceptSource, LinkTarget, MeaningEnd,
+        MeaningLinkCorrected, MeaningLinkRecorded, MeaningLinkRetracted, RelationCorrected,
+        RelationRecorded, RelationRetracted, RelationType,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ideapot_application::ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let end = |concept, meaning, version| MeaningEnd {
+        concept,
+        meaning,
+        version,
+    };
+    let source = ConceptSource::ClientStatement {
+        statement: 3,
+        version: 2,
+    };
+    // The same values the domain goldens were written from.
+    let cases = [
+        (
+            ConceptEvent::RelationRecorded(RelationRecorded {
+                topic_id: id(1),
+                topic_version: 9,
+                relation: 1,
+                version: 1,
+                from: end(1, 1, 1),
+                to: end(2, 2, 1),
+                relation_type: RelationType::DependsOn,
+                condition: Some(reference(40)),
+                author: id(11),
+                sources: vec![source],
+            }),
+            "RelationRecorded",
+            include_str!("../../domain/tests/golden/relation_recorded.canonical.hex"),
+            vec![
+                "author",
+                "condition",
+                "from",
+                "relation",
+                "relation_type",
+                "sources",
+                "to",
+                "topic_id",
+                "topic_version",
+                "version",
+            ],
+        ),
+        (
+            ConceptEvent::RelationCorrected(RelationCorrected {
+                topic_id: id(1),
+                topic_version: 10,
+                relation: 1,
+                previous_version: 1,
+                version: 2,
+                from: end(1, 1, 1),
+                to: end(2, 2, 1),
+                relation_type: RelationType::Disputes,
+                condition: None,
+                reason: reference(41),
+                author: id(12),
+                sources: Vec::new(),
+            }),
+            "RelationCorrected",
+            include_str!("../../domain/tests/golden/relation_corrected.canonical.hex"),
+            vec![
+                "author",
+                "condition",
+                "from",
+                "previous_version",
+                "reason",
+                "relation",
+                "relation_type",
+                "sources",
+                "to",
+                "topic_id",
+                "topic_version",
+                "version",
+            ],
+        ),
+        (
+            ConceptEvent::RelationRetracted(RelationRetracted {
+                topic_id: id(1),
+                topic_version: 11,
+                relation: 1,
+                previous_version: 2,
+                reason: reference(42),
+                author: id(11),
+            }),
+            "RelationRetracted",
+            include_str!("../../domain/tests/golden/relation_retracted.canonical.hex"),
+            vec![
+                "author",
+                "previous_version",
+                "reason",
+                "relation",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+        (
+            ConceptEvent::MeaningLinkRecorded(MeaningLinkRecorded {
+                topic_id: id(1),
+                topic_version: 9,
+                link_id: id(600),
+                version: 1,
+                meaning: end(1, 1, 1),
+                target: LinkTarget::Claim {
+                    claim_id: id(500),
+                    version: 2,
+                },
+                condition: Some(reference(43)),
+                author: id(11),
+                sources: vec![source],
+            }),
+            "MeaningLinkRecorded",
+            include_str!("../../domain/tests/golden/meaning_link_recorded.canonical.hex"),
+            vec![
+                "author",
+                "condition",
+                "link_id",
+                "meaning",
+                "sources",
+                "target",
+                "topic_id",
+                "topic_version",
+                "version",
+            ],
+        ),
+        (
+            ConceptEvent::MeaningLinkCorrected(MeaningLinkCorrected {
+                topic_id: id(1),
+                topic_version: 10,
+                link_id: id(600),
+                previous_version: 1,
+                version: 2,
+                meaning: end(1, 1, 1),
+                target: LinkTarget::Official {
+                    official_version: 2,
+                    wording_version: 3,
+                    topic_version: 8,
+                },
+                condition: None,
+                reason: reference(44),
+                author: id(12),
+                sources: Vec::new(),
+            }),
+            "MeaningLinkCorrected",
+            include_str!("../../domain/tests/golden/meaning_link_corrected.canonical.hex"),
+            vec![
+                "author",
+                "condition",
+                "link_id",
+                "meaning",
+                "previous_version",
+                "reason",
+                "sources",
+                "target",
+                "topic_id",
+                "topic_version",
+                "version",
+            ],
+        ),
+        (
+            ConceptEvent::MeaningLinkRetracted(MeaningLinkRetracted {
+                topic_id: id(1),
+                topic_version: 11,
+                link_id: id(600),
+                previous_version: 2,
+                reason: reference(45),
+                author: id(11),
+            }),
+            "MeaningLinkRetracted",
+            include_str!("../../domain/tests/golden/meaning_link_retracted.canonical.hex"),
+            vec![
+                "author",
+                "link_id",
+                "previous_version",
+                "reason",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+    ];
+    for (event, name, golden, expected_keys) in cases {
+        let domain = DomainEvent::Concept(event);
+        let recorded = record_of(&domain, concept_stream_id(id(1)));
+        assert_eq!(recorded.header.payload, golden_bytes(golden), "{name}");
+        let wire = recorded_event_to_wire(&recorded).expect("concept wire");
+        assert_eq!(wire.kind, "Concept");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer[name].as_object().expect("event fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys, "{name}");
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+        assert_eq!(rebuilt, domain, "{name}");
+        verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+    // A link target is a tagged internal reference with no text.
+    let target = serde_json::to_value(LinkTarget::Statement {
+        statement: 3,
+        version: 2,
+    })
+    .unwrap();
+    assert_eq!(
+        target,
+        serde_json::json!({ "Statement": { "statement": 3, "version": 2 } })
+    );
+}

@@ -207,8 +207,11 @@ pub use services::client_relay::{
     SupersedeClientStatementRequest,
 };
 pub use services::concept::{
-    add_meaning, correct_meaning, create_concept, AddMeaningRequest, ConceptReceipt,
-    ConceptService, CorrectMeaningRequest, CreateConceptRequest,
+    add_meaning, correct_link, correct_meaning, correct_relation, create_concept, record_link,
+    record_relation, retract_link, retract_relation, AddMeaningRequest, ConceptReceipt,
+    ConceptService, CorrectLinkRequest, CorrectMeaningRequest, CorrectRelationRequest,
+    CreateConceptRequest, LinkReceipt, RecordLinkRequest, RecordRelationRequest, RelationReceipt,
+    RetractLinkRequest, RetractRelationRequest,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
@@ -298,6 +301,14 @@ pub use ideapot_domain::concept::{
     ConceptCreated, ConceptError, ConceptEvent, ConceptRecord, ConceptSource, ConceptState,
     CorrectMeaning, CreateConcept, MeaningAdded, MeaningCorrected, MeaningRecord, MeaningVersion,
     CONCEPT_NAMESPACE, MAX_SOURCES,
+};
+pub use ideapot_domain::concept::{
+    decide_correct_link, decide_correct_relation, decide_record_link, decide_record_relation,
+    decide_retract_link, decide_retract_relation, CorrectLink, CorrectRelation, LinkRecord,
+    LinkTarget, LinkTargetIdentity, LinkVersion, MeaningEnd, MeaningLinkCorrected,
+    MeaningLinkRecorded, MeaningLinkRetracted, RecordLink, RecordRelation, RelationCorrected,
+    RelationRecord, RelationRecorded, RelationRetracted, RelationType, RelationVersion,
+    RetractLink, RetractRelation, Retraction,
 };
 pub use ideapot_domain::source::{
     original_kind, signature_media_type, version_is_unconfirmed, ExtractionIssue, ExtractionState,

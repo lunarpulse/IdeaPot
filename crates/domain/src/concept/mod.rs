@@ -24,11 +24,26 @@
 //! statement number and version, or a material and its version); every
 //! version records its own full, explicit list, so a private source is never
 //! copied from an earlier version implicitly.
+//!
+//! A relation is a directed, typed (`DependsOn`, `Disputes`, `RelatedTo`)
+//! record from one meaning at an exact version to another, with an optional
+//! human-written condition (context, never a fact) and the same explicit
+//! sources; a link ties a meaning at an exact version to a claim, a decision
+//! wording, the official record or a client statement at the version the
+//! member chose. Relations and links have their own versions: a correction
+//! replaces the whole value with a reason, a retraction closes it with a
+//! reason, and no earlier version is overwritten. Nothing is inferred,
+//! reversed or followed transitively, and a link neither gives the target
+//! evidence nor changes its state.
 
 mod decide;
 mod events;
+mod link;
+mod relation;
 mod state;
 
 pub use decide::*;
 pub use events::*;
+pub use link::*;
+pub use relation::*;
 pub use state::*;

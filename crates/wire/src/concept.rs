@@ -11,6 +11,15 @@
 //! source candidates depend on the viewer, and a source the viewer may not see
 //! is absent, never a placeholder or a count.
 //!
+//! A relation is a directed, typed record from one meaning at an exact version
+//! to another with an optional human-written condition and chosen sources; a
+//! link ties a meaning at an exact version to a claim, the decision wording,
+//! the official record or a client statement at the version the member chose.
+//! Relations and links have versions, corrections with reasons and
+//! retractions with reasons. A claim and a link are named only by numbers of
+//! one read (`candidate`/`link_snapshot`, `target_snapshot`), never by an id;
+//! a link the viewer may not see is absent with no placeholder or count.
+//!
 //! Concept numbers and meaning numbers are separate, topic-wide public
 //! handles; `(concept, meaning, version)` names one exact version. A material
 //! is never named by an id: the viewer's candidate numbers are valid only
@@ -27,7 +36,10 @@ pub const CONCEPT_TERM_MAX_CHARS: usize = 120;
 pub const CONCEPT_MEANING_MAX_CHARS: usize = 4000;
 /// Longest correction reason, in characters.
 pub const CONCEPT_REASON_MAX_CHARS: usize = 1000;
-/// Most sources one meaning version lists.
+/// Longest relation or link condition, in characters (optional; an empty
+/// condition is no condition).
+pub const CONCEPT_CONDITION_MAX_CHARS: usize = 4000;
+/// Most sources one meaning, relation or link version lists.
 pub const CONCEPT_MAX_SOURCES: usize = 10;
 /// The largest `candidate_snapshot` the server names a candidate set with:
 /// 2^53 - 1, the largest integer a client that reads JSON numbers as doubles
@@ -165,8 +177,10 @@ pub struct ConceptStatementCandidateWire {
     pub version: u64,
 }
 
-/// What S-06 shows: every concept of the topic, concepts in number order, and
-/// the viewer's source candidates.
+/// What S-06 shows: every concept of the topic, concepts in number order, the
+/// viewer's source candidates, the relations between meanings and the links
+/// from meanings to claims, decision wording, the official record and client
+/// statements the viewer may see.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConceptsWire {
     pub schema_version: u32,
@@ -179,4 +193,278 @@ pub struct ConceptsWire {
     pub concepts: Vec<ConceptWire>,
     pub material_candidates: Vec<ConceptMaterialCandidateWire>,
     pub statement_candidates: Vec<ConceptStatementCandidateWire>,
+    /// Every relation of the topic in relation-number order, retracted ones
+    /// included. Relations are shared topic content; only their sources
+    /// depend on the viewer.
+    pub relations: Vec<RelationWire>,
+    /// The links the viewer may see, in record order, numbered for this read
+    /// only after the ones the viewer may not see were left out.
+    pub links: Vec<MeaningLinkWire>,
+    /// Names the viewer's visible link set of this read (at most
+    /// `CONCEPT_CANDIDATE_SNAPSHOT_MAX`); a link correction or retraction
+    /// carries it with the link's number and is refused when the set changed.
+    pub link_snapshot: u64,
+    /// Names the viewer's link target candidates of this read (at most
+    /// `CONCEPT_CANDIDATE_SNAPSHOT_MAX`); recording or correcting a link
+    /// carries it and is refused when the set changed.
+    pub target_snapshot: u64,
+    /// What a new link may choose now: each text is an excerpt (at most 160
+    /// characters), claims are numbered for this read, and the official record
+    /// is offered only while its standing is `Current`.
+    pub target_candidates: Vec<LinkTargetCandidateWire>,
+}
+
+/// The closed set of relation types; the direction always runs from the first
+/// meaning to the second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationTypeWire {
+    /// The first meaning depends on the second.
+    DependsOn,
+    /// The first meaning disagrees with the second.
+    Disputes,
+    /// The first meaning is recorded as related to the second.
+    RelatedTo,
+}
+
+/// A meaning at an exact version: an end of a relation or the origin of a
+/// link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeaningEndWire {
+    pub concept: u64,
+    pub meaning: u64,
+    pub version: u64,
+}
+
+/// What a link points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkTargetKindWire {
+    /// A claim; its handle is a candidate number of one read and its version
+    /// its review version.
+    Claim,
+    /// The topic's decision wording; its version is the wording version and
+    /// its handle is 0.
+    Decision,
+    /// The topic's official record; its version is the official version and
+    /// its handle is 0.
+    Official,
+    /// A client statement; its handle is its S-11 number and its version its
+    /// wording version.
+    Statement,
+}
+
+/// A target a member chose: its kind, its candidate number or statement
+/// number (0 for the decision and the official record) and the version the
+/// member saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkTargetChoiceWire {
+    pub kind: LinkTargetKindWire,
+    pub handle: u64,
+    pub version: u64,
+}
+
+/// Record a directed relation between two meanings at their current
+/// versions. An empty `condition` is no condition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordRelationWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub from: MeaningEndWire,
+    pub to: MeaningEndWire,
+    pub relation_type: RelationTypeWire,
+    pub condition: String,
+    pub candidate_snapshot: u64,
+    pub sources: Vec<ConceptSourceChoiceWire>,
+}
+
+/// Correct one relation with a whole new value and a reason. `version` is the
+/// relation's current version the member read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectRelationWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub relation: u64,
+    pub version: u64,
+    pub from: MeaningEndWire,
+    pub to: MeaningEndWire,
+    pub relation_type: RelationTypeWire,
+    pub condition: String,
+    pub reason: String,
+    pub candidate_snapshot: u64,
+    pub sources: Vec<ConceptSourceChoiceWire>,
+}
+
+/// Retract one relation at the version the member read, with a reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetractRelationWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub relation: u64,
+    pub version: u64,
+    pub reason: String,
+}
+
+/// Link a meaning at its current version to a target. `target_snapshot` is
+/// `ConceptsWire::target_snapshot` of the read the target was chosen from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordLinkWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub meaning: MeaningEndWire,
+    pub target: LinkTargetChoiceWire,
+    pub target_snapshot: u64,
+    pub condition: String,
+    pub candidate_snapshot: u64,
+    pub sources: Vec<ConceptSourceChoiceWire>,
+}
+
+/// Correct one link with a whole new value and a reason. `link` and
+/// `link_snapshot` come from the same read; `version` is the link's current
+/// version the member read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectLinkWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub link: u64,
+    pub link_snapshot: u64,
+    pub version: u64,
+    pub meaning: MeaningEndWire,
+    pub target: LinkTargetChoiceWire,
+    pub target_snapshot: u64,
+    pub condition: String,
+    pub reason: String,
+    pub candidate_snapshot: u64,
+    pub sources: Vec<ConceptSourceChoiceWire>,
+}
+
+/// Retract one link at the version the member read, with a reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetractLinkWire {
+    pub command_id: Uuid,
+    pub topic_id: Uuid,
+    pub link: u64,
+    pub link_snapshot: u64,
+    pub version: u64,
+    pub reason: String,
+}
+
+/// The receipt of a relation command: its number and the version recorded
+/// (a retraction reports the version it closed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationResultWire {
+    pub relation: u64,
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// The receipt of a link command. A link has no number outside one read, so
+/// the receipt names only the version recorded (a retraction reports the
+/// version it closed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkResultWire {
+    pub version: u64,
+    pub cursor: String,
+}
+
+/// One version of a relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationVersionWire {
+    pub version: u64,
+    pub from: MeaningEndWire,
+    pub to: MeaningEndWire,
+    pub relation_type: RelationTypeWire,
+    /// The human-written condition; `null` for none. Never a verified fact.
+    pub condition: Option<String>,
+    pub recorded_by: String,
+    /// Why this version corrected the one before; `null` for version 1.
+    pub reason: Option<String>,
+    pub sources: Vec<ConceptSourceWire>,
+}
+
+/// Who retracted a relation or link, why, and the version it closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetractionWire {
+    pub version: u64,
+    pub recorded_by: String,
+    pub reason: String,
+}
+
+/// One relation: its current version, every earlier one newest first, who
+/// first recorded it and its retraction, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationWire {
+    pub relation: u64,
+    pub recorded_by: String,
+    pub current: RelationVersionWire,
+    pub previous: Vec<RelationVersionWire>,
+    pub retracted: Option<RetractionWire>,
+}
+
+/// The target of a link at the version the member chose, with the version it
+/// has now. A text, state, condition or uncertainty is present only when it
+/// can be read back from the target's real history at the recorded version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedTargetWire {
+    pub kind: LinkTargetKindWire,
+    /// The claim's number in this read or the statement's S-11 number; 0 for
+    /// the decision and the official record.
+    pub handle: u64,
+    pub recorded_version: u64,
+    pub current_version: u64,
+    /// The target moved on since the recorded version.
+    pub changed: bool,
+    pub text: Option<String>,
+    /// A claim's epistemic state at the recorded version.
+    pub epistemic_state: Option<String>,
+    pub condition: Option<String>,
+    pub uncertainty: Option<String>,
+    /// The official record's standing now.
+    pub standing: Option<String>,
+    /// A client statement a later statement superseded; read-only, apart from
+    /// the wording versions. Always false for other targets.
+    pub superseded: bool,
+}
+
+/// One version of a link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkVersionWire {
+    pub version: u64,
+    pub meaning: MeaningEndWire,
+    pub target: LinkedTargetWire,
+    pub condition: Option<String>,
+    pub recorded_by: String,
+    pub reason: Option<String>,
+    pub sources: Vec<ConceptSourceWire>,
+}
+
+/// One link the viewer may see. `link` is a number of this read only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeaningLinkWire {
+    pub link: u64,
+    pub recorded_by: String,
+    pub current: LinkVersionWire,
+    pub previous: Vec<LinkVersionWire>,
+    pub retracted: Option<RetractionWire>,
+}
+
+/// A target the viewer may link a meaning to now, at its current version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkTargetCandidateWire {
+    pub kind: LinkTargetKindWire,
+    pub handle: u64,
+    pub version: u64,
+    pub text: Option<String>,
+    pub epistemic_state: Option<String>,
+    pub condition: Option<String>,
+    pub uncertainty: Option<String>,
+    pub standing: Option<String>,
 }

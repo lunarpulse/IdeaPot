@@ -6787,16 +6787,26 @@ fn the_concept_read_has_a_fixed_key_set_with_null_for_what_is_absent_and_no_ids(
             statement: 3,
             version: 1,
         }],
+        relations: Vec::new(),
+        links: Vec::new(),
+        link_snapshot: 0,
+        target_snapshot: 0,
+        target_candidates: Vec::new(),
     };
     assert_eq!(
         keys(&read),
         [
             "candidate_snapshot",
             "concepts",
+            "link_snapshot",
+            "links",
             "material_candidates",
             "read_at_micros",
+            "relations",
             "schema_version",
             "statement_candidates",
+            "target_candidates",
+            "target_snapshot",
             "topic_version"
         ]
     );
@@ -6840,4 +6850,333 @@ fn the_concept_change_kind_is_snake_case_and_the_limits_are_the_plans() {
         ),
         (120, 4000, 1000, 10)
     );
+}
+
+#[test]
+fn the_relation_and_link_wires_have_fixed_key_sets_deny_unknown_fields_and_carry_no_ids() {
+    use ideapot_wire::concept::{
+        ConceptSourceChoiceWire, ConceptSourceKindWire, CorrectLinkWire, CorrectRelationWire,
+        LinkResultWire, LinkTargetCandidateWire, LinkTargetChoiceWire, LinkTargetKindWire,
+        LinkVersionWire, LinkedTargetWire, MeaningEndWire, MeaningLinkWire, RecordLinkWire,
+        RecordRelationWire, RelationResultWire, RelationTypeWire, RelationVersionWire,
+        RelationWire, RetractLinkWire, RetractRelationWire, RetractionWire,
+        CONCEPT_CONDITION_MAX_CHARS,
+    };
+    assert_eq!(CONCEPT_CONDITION_MAX_CHARS, 4000);
+    let end = |meaning| MeaningEndWire {
+        concept: 1,
+        meaning,
+        version: 1,
+    };
+    let source = ConceptSourceChoiceWire {
+        kind: ConceptSourceKindWire::Statement,
+        handle: 3,
+        version: 1,
+    };
+    let target = LinkTargetChoiceWire {
+        kind: LinkTargetKindWire::Official,
+        handle: 0,
+        version: 2,
+    };
+    // The enums are snake case.
+    assert_eq!(
+        serde_json::to_string(&RelationTypeWire::DependsOn).unwrap(),
+        r#""depends_on""#
+    );
+    assert_eq!(
+        serde_json::to_string(&RelationTypeWire::RelatedTo).unwrap(),
+        r#""related_to""#
+    );
+    assert_eq!(
+        serde_json::to_string(&LinkTargetKindWire::Claim).unwrap(),
+        r#""claim""#
+    );
+
+    // Every request round-trips, has exactly its keys and refuses an unknown
+    // one.
+    macro_rules! request {
+        ($value:expr, $type:ty, $keys:expr) => {{
+            let value: $type = $value;
+            assert_eq!(keys(&value), $keys);
+            let text = serde_json::to_string(&value).unwrap();
+            assert_eq!(serde_json::from_str::<$type>(&text).unwrap(), value);
+            let extra = text.replacen('{', r#"{"extra":1,"#, 1);
+            assert!(serde_json::from_str::<$type>(&extra).is_err(), "{extra}");
+        }};
+    }
+    let topic = Uuid::from_u128(1);
+    let command = Uuid::from_u128(2);
+    request!(
+        RecordRelationWire {
+            command_id: command,
+            topic_id: topic,
+            from: end(1),
+            to: end(2),
+            relation_type: RelationTypeWire::Disputes,
+            condition: "c".into(),
+            candidate_snapshot: 5,
+            sources: vec![source],
+        },
+        RecordRelationWire,
+        [
+            "candidate_snapshot",
+            "command_id",
+            "condition",
+            "from",
+            "relation_type",
+            "sources",
+            "to",
+            "topic_id"
+        ]
+    );
+    request!(
+        CorrectRelationWire {
+            command_id: command,
+            topic_id: topic,
+            relation: 1,
+            version: 1,
+            from: end(1),
+            to: end(2),
+            relation_type: RelationTypeWire::RelatedTo,
+            condition: String::new(),
+            reason: "r".into(),
+            candidate_snapshot: 0,
+            sources: Vec::new(),
+        },
+        CorrectRelationWire,
+        [
+            "candidate_snapshot",
+            "command_id",
+            "condition",
+            "from",
+            "reason",
+            "relation",
+            "relation_type",
+            "sources",
+            "to",
+            "topic_id",
+            "version"
+        ]
+    );
+    request!(
+        RetractRelationWire {
+            command_id: command,
+            topic_id: topic,
+            relation: 1,
+            version: 2,
+            reason: "r".into(),
+        },
+        RetractRelationWire,
+        ["command_id", "reason", "relation", "topic_id", "version"]
+    );
+    request!(
+        RecordLinkWire {
+            command_id: command,
+            topic_id: topic,
+            meaning: end(1),
+            target,
+            target_snapshot: 9,
+            condition: String::new(),
+            candidate_snapshot: 0,
+            sources: Vec::new(),
+        },
+        RecordLinkWire,
+        [
+            "candidate_snapshot",
+            "command_id",
+            "condition",
+            "meaning",
+            "sources",
+            "target",
+            "target_snapshot",
+            "topic_id"
+        ]
+    );
+    request!(
+        CorrectLinkWire {
+            command_id: command,
+            topic_id: topic,
+            link: 2,
+            link_snapshot: 7,
+            version: 1,
+            meaning: end(1),
+            target,
+            target_snapshot: 9,
+            condition: "c".into(),
+            reason: "r".into(),
+            candidate_snapshot: 0,
+            sources: Vec::new(),
+        },
+        CorrectLinkWire,
+        [
+            "candidate_snapshot",
+            "command_id",
+            "condition",
+            "link",
+            "link_snapshot",
+            "meaning",
+            "reason",
+            "sources",
+            "target",
+            "target_snapshot",
+            "topic_id",
+            "version"
+        ]
+    );
+    request!(
+        RetractLinkWire {
+            command_id: command,
+            topic_id: topic,
+            link: 2,
+            link_snapshot: 7,
+            version: 1,
+            reason: "r".into(),
+        },
+        RetractLinkWire,
+        [
+            "command_id",
+            "link",
+            "link_snapshot",
+            "reason",
+            "topic_id",
+            "version"
+        ]
+    );
+    // The nested choices refuse an unknown key too.
+    assert!(serde_json::from_str::<MeaningEndWire>(
+        r#"{"concept":1,"meaning":1,"version":1,"extra":1}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<LinkTargetChoiceWire>(
+        r#"{"kind":"claim","handle":1,"version":1,"extra":1}"#
+    )
+    .is_err());
+    // The receipts name no link id: a link has no number outside one read.
+    assert_eq!(
+        keys(&RelationResultWire {
+            relation: 1,
+            version: 1,
+            cursor: "c".into()
+        }),
+        ["cursor", "relation", "version"]
+    );
+    assert_eq!(
+        keys(&LinkResultWire {
+            version: 1,
+            cursor: "c".into()
+        }),
+        ["cursor", "version"]
+    );
+
+    // The read shapes: a fixed key set with null for what is absent, and no
+    // id of any kind.
+    let linked = LinkedTargetWire {
+        kind: LinkTargetKindWire::Claim,
+        handle: 2,
+        recorded_version: 1,
+        current_version: 2,
+        changed: true,
+        text: Some("Accounts bill".into()),
+        epistemic_state: Some("Conditional assumption".into()),
+        condition: None,
+        uncertainty: None,
+        standing: None,
+        superseded: false,
+    };
+    assert_eq!(
+        keys(&linked),
+        [
+            "changed",
+            "condition",
+            "current_version",
+            "epistemic_state",
+            "handle",
+            "kind",
+            "recorded_version",
+            "standing",
+            "superseded",
+            "text",
+            "uncertainty"
+        ]
+    );
+    let link = MeaningLinkWire {
+        link: 1,
+        recorded_by: "zara".into(),
+        current: LinkVersionWire {
+            version: 1,
+            meaning: end(1),
+            target: linked,
+            condition: None,
+            recorded_by: "zara".into(),
+            reason: None,
+            sources: Vec::new(),
+        },
+        previous: Vec::new(),
+        retracted: Some(RetractionWire {
+            version: 1,
+            recorded_by: "mina".into(),
+            reason: "Closed".into(),
+        }),
+    };
+    assert_eq!(
+        keys(&link),
+        ["current", "link", "previous", "recorded_by", "retracted"]
+    );
+    let relation = RelationWire {
+        relation: 1,
+        recorded_by: "zara".into(),
+        current: RelationVersionWire {
+            version: 1,
+            from: end(1),
+            to: end(2),
+            relation_type: RelationTypeWire::DependsOn,
+            condition: None,
+            recorded_by: "zara".into(),
+            reason: None,
+            sources: Vec::new(),
+        },
+        previous: Vec::new(),
+        retracted: None,
+    };
+    assert_eq!(
+        keys(&relation),
+        [
+            "current",
+            "previous",
+            "recorded_by",
+            "relation",
+            "retracted"
+        ]
+    );
+    let candidate = LinkTargetCandidateWire {
+        kind: LinkTargetKindWire::Decision,
+        handle: 0,
+        version: 1,
+        text: Some("Pilot".into()),
+        epistemic_state: None,
+        condition: None,
+        uncertainty: None,
+        standing: None,
+    };
+    assert_eq!(
+        keys(&candidate),
+        [
+            "condition",
+            "epistemic_state",
+            "handle",
+            "kind",
+            "standing",
+            "text",
+            "uncertainty",
+            "version"
+        ]
+    );
+    for text in [
+        serde_json::to_string(&link).unwrap(),
+        serde_json::to_string(&relation).unwrap(),
+        serde_json::to_string(&candidate).unwrap(),
+    ] {
+        assert!(!text.contains("uuid") && !text.contains("_id"), "{text}");
+        assert!(text.contains(":null"), "{text}");
+    }
 }

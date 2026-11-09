@@ -22,8 +22,22 @@ pub enum ConceptError {
     NoSuchConcept,
     /// The named meaning does not exist under the named concept.
     NoSuchMeaning,
-    /// The version the corrector saw is not the meaning's current version.
+    /// The version the corrector saw is not the current version of the
+    /// meaning, relation, link or relation end it names.
     StaleVersion,
+    /// A relation of a meaning with itself, whatever the versions.
+    SelfRelation,
+    /// An active relation already has the same from meaning, to meaning and
+    /// type.
+    DuplicateRelation,
+    /// An active link already has the same meaning and target.
+    DuplicateLink,
+    /// The named relation does not exist.
+    NoSuchRelation,
+    /// The named link does not exist.
+    NoSuchLink,
+    /// The relation or link was retracted and takes no further change.
+    Retracted,
 }
 
 impl core::fmt::Display for ConceptError {
@@ -37,7 +51,13 @@ impl core::fmt::Display for ConceptError {
             Self::InvalidSources => "a meaning lists at most ten different sources",
             Self::NoSuchConcept => "no such concept",
             Self::NoSuchMeaning => "no such meaning",
-            Self::StaleVersion => "the meaning changed since it was read",
+            Self::StaleVersion => "the record changed since it was read",
+            Self::SelfRelation => "a meaning is not related to itself",
+            Self::DuplicateRelation => "that relation is already recorded",
+            Self::DuplicateLink => "that link is already recorded",
+            Self::NoSuchRelation => "no such relation",
+            Self::NoSuchLink => "no such link",
+            Self::Retracted => "a retracted record takes no further change",
         })
     }
 }
@@ -115,7 +135,11 @@ pub(super) fn check_sources(sources: &[ConceptSource]) -> Result<(), ConceptErro
     Ok(())
 }
 
-fn member(facts: &TopicAccessFacts, topic_id: Uuid, author: Uuid) -> Result<(), ConceptError> {
+pub(super) fn member(
+    facts: &TopicAccessFacts,
+    topic_id: Uuid,
+    author: Uuid,
+) -> Result<(), ConceptError> {
     if facts.topic_id != topic_id || !facts.members.contains(&author) {
         return Err(ConceptError::NotMember);
     }

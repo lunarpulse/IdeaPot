@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use super::fold_concepts;
 use super::sources::Candidates;
+use super::targets::{Targets, VisibleLinks};
 use crate::services::client_relay::fold_client_relay;
 use crate::services::impact::CachedContent;
 use crate::services::workbench::{Fold, WorkbenchError};
@@ -9,10 +10,15 @@ use crate::{
     AccessReadPort, AccessService, ClockPort, ContentRef, ContentStorePort, LedgerPosition, Uuid,
     WorkbenchReadPort, WorkbenchSnapshot,
 };
-use ideapot_domain::concept::{ConceptSource, MeaningVersion};
+use ideapot_domain::concept::{
+    ConceptSource, LinkRecord, LinkVersion, MeaningEnd, MeaningVersion, RelationRecord,
+    RelationType, RelationVersion, Retraction,
+};
 use ideapot_wire::{
     ConceptMaterialCandidateWire, ConceptSourceKindWire, ConceptSourceWire,
-    ConceptStatementCandidateWire, ConceptWire, ConceptsWire, MeaningVersionWire, MeaningWire,
+    ConceptStatementCandidateWire, ConceptWire, ConceptsWire, LinkVersionWire, MeaningEndWire,
+    MeaningLinkWire, MeaningVersionWire, MeaningWire, RelationTypeWire, RelationVersionWire,
+    RelationWire, RetractionWire,
 };
 use std::sync::Arc;
 
@@ -25,7 +31,7 @@ pub struct ConceptService {
 
 /// The body a stored reference names; a missing one is a storage fault and
 /// fails the whole read, never an empty text.
-async fn body(
+pub(super) async fn body(
     content: &dyn ContentStorePort,
     reference: &ContentRef,
 ) -> Result<String, WorkbenchError> {
@@ -111,6 +117,28 @@ impl ConceptService {
                 meanings,
             });
         }
+        let targets = Targets::of(&snapshot, &fold, &relay)?;
+        let mut relations = Vec::with_capacity(state.relations.len());
+        for record in &state.relations {
+            relations.push(relation_wire(content, &snapshot, &candidates, &relay, record).await?);
+        }
+        let visible = VisibleLinks::of(&state, &targets)?;
+        let mut links = Vec::with_capacity(visible.rows.len());
+        for (handle, record) in &visible.rows {
+            links.push(
+                link_wire(
+                    content,
+                    &snapshot,
+                    &candidates,
+                    &relay,
+                    &targets,
+                    *handle,
+                    record,
+                )
+                .await?,
+            );
+        }
+        let target_candidates = targets.candidates(content).await?;
         let mut material_candidates = Vec::with_capacity(candidates.materials.len());
         for candidate in &candidates.materials {
             material_candidates.push(ConceptMaterialCandidateWire {
@@ -138,30 +166,35 @@ impl ConceptService {
                 concepts,
                 material_candidates,
                 statement_candidates,
+                relations,
+                links,
+                link_snapshot: visible.snapshot,
+                target_snapshot: targets.snapshot,
+                target_candidates,
             },
             snapshot.access.authorization_position,
         ))
     }
 }
 
-/// One version as the viewer sees it: the shared text, reason and recorder,
-/// and only the sources the viewer may use now.
-async fn version_wire(
+/// The sources of one version the viewer may use now, in the order the
+/// recorder chose; a source the viewer cannot use is left out with no
+/// placeholder, no count and no number.
+async fn visible_sources(
     content: &dyn ContentStorePort,
-    snapshot: &WorkbenchSnapshot,
     candidates: &Candidates<'_>,
     relay: &ideapot_domain::client_relay::ClientRelayState,
-    version: &MeaningVersion,
-) -> Result<MeaningVersionWire, WorkbenchError> {
-    let mut sources = Vec::new();
-    for source in &version.sources {
+    sources: &[ConceptSource],
+) -> Result<Vec<ConceptSourceWire>, WorkbenchError> {
+    let mut visible = Vec::new();
+    for source in sources {
         match source {
             ConceptSource::ClientStatement {
                 statement,
                 version: cited,
             } => {
                 if let Some(record) = relay.statement(*statement) {
-                    sources.push(ConceptSourceWire {
+                    visible.push(ConceptSourceWire {
                         kind: ConceptSourceKindWire::Statement,
                         handle: *statement,
                         title: None,
@@ -175,7 +208,7 @@ async fn version_wire(
                 version: cited,
             } => {
                 if let Some(candidate) = candidates.material(*material_id) {
-                    sources.push(ConceptSourceWire {
+                    visible.push(ConceptSourceWire {
                         kind: ConceptSourceKindWire::Material,
                         handle: candidate.handle,
                         title: Some(body(content, &candidate.refs.registration.title).await?),
@@ -186,14 +219,161 @@ async fn version_wire(
             }
         }
     }
+    Ok(visible)
+}
+
+pub(super) async fn optional_body(
+    content: &dyn ContentStorePort,
+    reference: Option<&ContentRef>,
+) -> Result<Option<String>, WorkbenchError> {
+    match reference {
+        Some(reference) => Ok(Some(body(content, reference).await?)),
+        None => Ok(None),
+    }
+}
+
+/// One version as the viewer sees it: the shared text, reason and recorder,
+/// and only the sources the viewer may use now.
+async fn version_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    candidates: &Candidates<'_>,
+    relay: &ideapot_domain::client_relay::ClientRelayState,
+    version: &MeaningVersion,
+) -> Result<MeaningVersionWire, WorkbenchError> {
     Ok(MeaningVersionWire {
         version: version.version,
         text: body(content, &version.text).await?,
         recorded_by: member_name(snapshot, version.author),
-        reason: match &version.reason {
-            Some(reason) => Some(body(content, reason).await?),
+        reason: optional_body(content, version.reason.as_ref()).await?,
+        sources: visible_sources(content, candidates, relay, &version.sources).await?,
+    })
+}
+
+fn end_wire(end: MeaningEnd) -> MeaningEndWire {
+    MeaningEndWire {
+        concept: end.concept,
+        meaning: end.meaning,
+        version: end.version,
+    }
+}
+
+fn type_wire(relation_type: RelationType) -> RelationTypeWire {
+    match relation_type {
+        RelationType::DependsOn => RelationTypeWire::DependsOn,
+        RelationType::Disputes => RelationTypeWire::Disputes,
+        RelationType::RelatedTo => RelationTypeWire::RelatedTo,
+    }
+}
+
+async fn retraction_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    retraction: &Retraction,
+) -> Result<RetractionWire, WorkbenchError> {
+    Ok(RetractionWire {
+        version: retraction.version,
+        recorded_by: member_name(snapshot, retraction.author),
+        reason: body(content, &retraction.reason).await?,
+    })
+}
+
+async fn relation_version_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    candidates: &Candidates<'_>,
+    relay: &ideapot_domain::client_relay::ClientRelayState,
+    version: &RelationVersion,
+) -> Result<RelationVersionWire, WorkbenchError> {
+    Ok(RelationVersionWire {
+        version: version.version,
+        from: end_wire(version.from),
+        to: end_wire(version.to),
+        relation_type: type_wire(version.relation_type),
+        condition: optional_body(content, version.condition.as_ref()).await?,
+        recorded_by: member_name(snapshot, version.author),
+        reason: optional_body(content, version.reason.as_ref()).await?,
+        sources: visible_sources(content, candidates, relay, &version.sources).await?,
+    })
+}
+
+/// One relation: shared topic content for every member, whose sources alone
+/// depend on the viewer.
+async fn relation_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    candidates: &Candidates<'_>,
+    relay: &ideapot_domain::client_relay::ClientRelayState,
+    record: &RelationRecord,
+) -> Result<RelationWire, WorkbenchError> {
+    let mut previous = Vec::with_capacity(record.earlier.len());
+    for version in record.earlier.iter().rev() {
+        previous.push(relation_version_wire(content, snapshot, candidates, relay, version).await?);
+    }
+    Ok(RelationWire {
+        relation: record.relation,
+        recorded_by: member_name(snapshot, record.created_by()),
+        current: relation_version_wire(content, snapshot, candidates, relay, &record.current)
+            .await?,
+        previous,
+        retracted: match &record.retracted {
+            Some(retraction) => Some(retraction_wire(content, snapshot, retraction).await?),
             None => None,
         },
-        sources,
+    })
+}
+
+async fn link_version_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    candidates: &Candidates<'_>,
+    relay: &ideapot_domain::client_relay::ClientRelayState,
+    targets: &Targets<'_>,
+    version: &LinkVersion,
+) -> Result<LinkVersionWire, WorkbenchError> {
+    Ok(LinkVersionWire {
+        version: version.version,
+        meaning: end_wire(version.meaning),
+        target: targets.linked(content, &version.target).await?,
+        condition: optional_body(content, version.condition.as_ref()).await?,
+        recorded_by: member_name(snapshot, version.author),
+        reason: optional_body(content, version.reason.as_ref()).await?,
+        sources: visible_sources(content, candidates, relay, &version.sources).await?,
+    })
+}
+
+/// One link the viewer may see (every version's target was found in the
+/// snapshot), numbered for this read.
+async fn link_wire(
+    content: &dyn ContentStorePort,
+    snapshot: &WorkbenchSnapshot,
+    candidates: &Candidates<'_>,
+    relay: &ideapot_domain::client_relay::ClientRelayState,
+    targets: &Targets<'_>,
+    handle: u64,
+    record: &LinkRecord,
+) -> Result<MeaningLinkWire, WorkbenchError> {
+    let mut previous = Vec::with_capacity(record.earlier.len());
+    for version in record.earlier.iter().rev() {
+        previous
+            .push(link_version_wire(content, snapshot, candidates, relay, targets, version).await?);
+    }
+    Ok(MeaningLinkWire {
+        link: handle,
+        recorded_by: member_name(snapshot, record.created_by()),
+        current: link_version_wire(
+            content,
+            snapshot,
+            candidates,
+            relay,
+            targets,
+            &record.current,
+        )
+        .await?,
+        previous,
+        retracted: match &record.retracted {
+            Some(retraction) => Some(retraction_wire(content, snapshot, retraction).await?),
+            None => None,
+        },
     })
 }

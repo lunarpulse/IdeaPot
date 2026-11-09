@@ -394,10 +394,15 @@ async fn concepts_are_member_recorded_shared_identifier_free_and_hidden_from_out
         [
             "candidate_snapshot",
             "concepts",
+            "link_snapshot",
+            "links",
             "material_candidates",
             "read_at_micros",
+            "relations",
             "schema_version",
             "statement_candidates",
+            "target_candidates",
+            "target_snapshot",
             "topic_version"
         ]
     );

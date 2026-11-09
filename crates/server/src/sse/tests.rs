@@ -2877,6 +2877,234 @@ fn concept_change_kind_is_snake_case_on_the_wire() {
     );
 }
 
+/// Topic 100's concept stream: the six relation and link events, then the
+/// topic 101 fence at position 7. Nothing a notification could carry (a
+/// condition, a reason, a target, a source) is in the envelope.
+fn relation_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        concept_stream_id, ConceptEvent, ConceptSource, LinkTarget, MeaningEnd,
+        MeaningLinkCorrected, MeaningLinkRecorded, MeaningLinkRetracted, RelationCorrected,
+        RelationRecorded, RelationRetracted, RelationType,
+    };
+    let topic = Uuid::from_u128(100);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let end = |meaning| MeaningEnd {
+        concept: 1,
+        meaning,
+        version: 1,
+    };
+    let author = Uuid::from_u128(1);
+    let link_id = Uuid::from_u128(3_000);
+    let events = [
+        ConceptEvent::RelationRecorded(RelationRecorded {
+            topic_id: topic,
+            topic_version: 2,
+            relation: 1,
+            version: 1,
+            from: end(1),
+            to: end(2),
+            relation_type: RelationType::DependsOn,
+            condition: Some(reference(2_001)),
+            author,
+            sources: vec![ConceptSource::ClientStatement {
+                statement: 1,
+                version: 1,
+            }],
+        }),
+        ConceptEvent::RelationCorrected(RelationCorrected {
+            topic_id: topic,
+            topic_version: 2,
+            relation: 1,
+            previous_version: 1,
+            version: 2,
+            from: end(1),
+            to: end(2),
+            relation_type: RelationType::Disputes,
+            condition: None,
+            reason: reference(2_002),
+            author,
+            sources: Vec::new(),
+        }),
+        ConceptEvent::RelationRetracted(RelationRetracted {
+            topic_id: topic,
+            topic_version: 2,
+            relation: 1,
+            previous_version: 2,
+            reason: reference(2_003),
+            author,
+        }),
+        ConceptEvent::MeaningLinkRecorded(MeaningLinkRecorded {
+            topic_id: topic,
+            topic_version: 2,
+            link_id,
+            version: 1,
+            meaning: end(1),
+            target: LinkTarget::Claim {
+                claim_id: Uuid::from_u128(3_001),
+                version: 1,
+            },
+            condition: Some(reference(2_004)),
+            author,
+            sources: Vec::new(),
+        }),
+        ConceptEvent::MeaningLinkCorrected(MeaningLinkCorrected {
+            topic_id: topic,
+            topic_version: 2,
+            link_id,
+            previous_version: 1,
+            version: 2,
+            meaning: end(1),
+            target: LinkTarget::Decision { wording_version: 1 },
+            condition: None,
+            reason: reference(2_005),
+            author,
+            sources: Vec::new(),
+        }),
+        ConceptEvent::MeaningLinkRetracted(MeaningLinkRetracted {
+            topic_id: topic,
+            topic_version: 2,
+            link_id,
+            previous_version: 2,
+            reason: reference(2_006),
+            author,
+        }),
+    ];
+    let mut page: Vec<SequencedEvent> = events
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let version = index as u64 + 1;
+            let mut sequenced = material(version, false);
+            sequenced.stream_version = version;
+            sequenced.recorded.header.stream_id = concept_stream_id(topic);
+            sequenced.recorded.event = DomainEvent::Concept(event);
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect();
+    page.push(other_topic_sentinel(7));
+    page
+}
+
+fn relation_fixture(
+    viewer: u128,
+    removed: bool,
+    head: u64,
+) -> (
+    Arc<SseState>,
+    Arc<ScriptedRealtimeEventReader>,
+    Arc<NotificationReads>,
+) {
+    let (state, reader, reads) = fixture_as(relation_page(), head, viewer);
+    reads
+        .topics
+        .lock()
+        .get_mut(&Uuid::from_u128(100))
+        .unwrap()
+        .access
+        .facts
+        .members
+        .insert(Uuid::from_u128(3));
+    set_artifact_membership(&reads, removed);
+    (state, reader, reads)
+}
+
+#[tokio::test]
+async fn relation_and_link_events_replay_the_same_content_free_concept_notification_to_current_members_only(
+) {
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let (state, _, _) = relation_fixture(viewer, removed, 7);
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None)
+            );
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=6 {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Concept,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // A positive fence proves outsiders and removed members heard no
+            // relation or link notification.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(7),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn relation_and_link_live_delivery_is_judged_on_the_membership_at_delivery() {
+    for removed in [false, true] {
+        for viewer in [1, 3, 4] {
+            let (state, reader, reads) = relation_fixture(viewer, false, 0);
+            let mut body = subscribe(Extension(state), HeaderMap::new())
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            assert_eq!(
+                next_exact_notification(&mut body).await.kind,
+                ChangeKind::Resync
+            );
+            set_artifact_membership(&reads, removed);
+            reader.set_watermark(7);
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=6 {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Concept,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                }
+            }
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(7),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
 /// One marked client answer's batch in topic 100: non-related member 3
 /// records statement 1 marking claim 990 and the decision on the relay
 /// stream, the topic advances with the client statement cause, official

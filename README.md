@@ -866,7 +866,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 54 spec files and 144 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 55 spec files and 147 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -908,7 +908,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `artifact-impact.spec.ts` (artifact impact review on S-10 and S-09, three tests: a revised invariant a draft listed reaching only its **Premises and evidence** part live on both screens with the exact versions, apart from an imported artifact's recorded impact (**Recorded artifact impact**, **Affected part: undetermined**) and a later unrelated invariant that names no part; a corrected and twice superseded client statement a claim cited reaching only the part that cited it, each with its S-09 row, the follow-up causes of an already open reconsideration, and the halted irreversible and the reversible execution unchanged; and a draft from before any invariant showing **Affected part: undetermined** only, with private input, another topic, a withdrawn input, a removed member and a non-member never shown any impact),
 `artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related, an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response recovered by **Retry artifact update to confirm** with the byte-identical request after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response recovered once and a removed member's replay refused),
 `artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response recovered with the byte-identical request, each in one of the tests),
-`concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation and correction responses recovered by the byte-identical request through live updates, Reload and a changed candidate set, and a removed member's replay refused),
+`concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation and correction responses recovered by the byte-identical request through live updates, Reload and a changed candidate set, and a removed member's replay refused), `concept-relations.spec.ts` (S-06 relations and links, three tests: a conditional directed **Depends on** relation between two independent meanings, its reverse as a separate relation, a correction and a retraction with their reasons, and links to a claim, the decision wording, the official record and a client statement whose target moves on while the recorded version, state and text stay; an Only-me source seen only by its owner, hidden activity that moves nobody else's numbers, a non-member's and a removed member's `not found`; and a lost response to each of the six commands recovered by the byte-identical request),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -917,7 +917,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 53 baseline specifications first;
+The `existing` Playwright project runs the 54 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -2760,6 +2760,124 @@ member's replay refused as `not found`. Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/concept-meanings.spec.ts
+```
+
+### S-06 relations and links
+
+Below the concept list, **Relations and links** (`section#relations-links`) lets
+any current topic member, related or not, record how two meanings relate and
+tie a meaning to what the team already holds. A **relation** is directed and
+typed: **Depends on** (the first meaning depends on the second), **Disputes**
+(the first disagrees with the second) or **Related to** (the first is recorded
+as related to the second). Each end is a meaning **at the version the member
+chose**; the screen writes the direction as a sentence (`Concept 1 “Account” ·
+meaning 1 · version 1 depends on Concept 2 “Order” · meaning 2 · version 1`).
+Nothing is reversed, inferred or followed: A depends on B never creates B
+depends on A, a same-spelling meaning is never merged in, and a cycle (A → B
+and B → A) is allowed and shown as its two direct rows. A meaning is never
+related to itself (any version), and an active relation with the same from
+meaning, to meaning and type is refused as a duplicate whatever its versions,
+condition or sources (**That relation is already recorded. Correct the existing
+relation instead.**); a retracted relation frees its key and the same relation
+may be recorded again as a new one with a new number.
+
+A **link** ties a meaning (again at an exact version) to a **claim**, the
+topic's **decision wording**, its **official record** or a **client statement**
+at the version the member chose. A link is context a person recorded: it gives
+the target no evidence, changes no claim state, agrees nothing and verifies
+nothing, and it writes nothing to the claim, decision, official or client relay
+streams. The four target kinds are separate identities: the same number or
+version of a claim, a wording, an official version and a statement are never
+confused, and one meaning links to one target once while it is active. A relation or a link may carry a
+**Condition (optional)** (1–4000 characters; empty is no condition; raw control
+characters are refused before trimming) and the same chosen **Sources** as a
+meaning (at most ten, the viewer's current candidates). **Conditions and if
+premises are not verified facts**, and the screen says so: a claim that is a
+conditional assumption or an if premise is shown with its state and condition
+exactly as the claim holds them, and the decision's conditions and uncertainty
+as the wording holds them.
+
+Every relation and link has its own versions. A correction replaces the whole
+value with a required **Change reason** (1–1000 characters) at the version the
+member read; a retraction closes it with a reason. Nothing is overwritten: the
+first author, every version with its recorder and reason, each version's
+sources and the retraction (**Retracted**, the closed version, who and why)
+stay, **Previous versions** lists the earlier ones newest first, and a
+retracted relation or link takes no further correction or retraction. Both ends
+of a relation, and the meaning of a link, must be **the current version** of
+their meaning when the command is judged; a meaning corrected in the meantime is
+a definite conflict, never silently rebased, and the form's explicit choice of
+the new version is what records. A recorded relation or link keeps the version
+it chose.
+
+A relation or link row shows its own **Version**; a link's target shows **Recorded version** (the target's version when linked), **Current
+version**, **Changed** when the target has moved on and **Superseded** when a later
+client statement superseded the linked one. The official record is offered as a
+new target only while its standing is **Current**. The target's text,
+claim state, condition, uncertainty and the official record's standing are
+shown as the target's own history gives them for the recorded version (an
+earlier client statement wording shows its own quote, never the current one); a
+recorded version the history does not hold makes the read `Unavailable`. A claim is named by a number of the viewer's snapshot
+(claims in internal order), the decision and the official record by their
+version, a statement by its S-11 number; no claim, member, event, content or
+link identifier is read or shown, and a link's number is valid only with the
+`link_snapshot` of the read it came from. Each link has a real anchor to the page
+that holds its target (the topic for a claim, the decision wording and the
+official record, the client relay for a statement); neither page has an anchor
+for a single claim or statement, so navigation is section-level and carries no
+identifier but the topic's.
+
+Privacy follows the sources and the viewer: a relation is shared topic content;
+only its sources depend on the viewer, so an Only-me material another member
+chose is absent from every other viewer's relation, link and candidate lists
+(no placeholder, count, title or number) and, after its withdrawal or any
+access loss, from its owner's view too. A link the viewer may not see is absent
+without an empty state, a count or a number: the link list renders nothing at
+all when there is none. The shared rows are otherwise identical for every
+member, and hidden activity never moves another viewer's candidate, link or
+target snapshot. A non-member, an unknown topic and a removed member's replay
+are the same `not found`.
+
+Commands judge on one snapshot after the member check and replay an identical
+retry (same key, same input) only for a current member, before any target or
+source is resolved; another digest for the key is a `Conflict`. A command that
+chooses a target or a source is pinned to the read it chose from
+(`candidate_snapshot`, `target_snapshot`, `link_snapshot`, the row's version):
+a candidate set, a target version or standing, a link set or a version that
+moved is a definite conflict (**The relation, target or source changed. Reload
+and choose again.**) or the one sentence **The selected target or source is
+unavailable.**; every such command declares the stream that owns the target
+and the cited source streams and holds the topic-wide snapshot guard, while a
+retraction and a relation without sources declare only the topic and concept
+streams. A response lost after a commit never loses the request: the two record
+commands belong to the always-mounted section, a correction or retraction to the
+item of its relation or link, and **Retry recording the relation to confirm**,
+**Retry correcting the relation to confirm**, **Retry retracting the relation
+to confirm**, **Retry linking the meaning to confirm**, **Retry correcting the
+link to confirm** and **Retry retracting the link to confirm** resend the
+byte-identical request through live updates, **Reload concepts** and a moved
+target set. The screen refreshes on the same content-free notifications as the
+concepts and also on `claim` and `agreement`, so a target that moved on shows
+**Changed**. Nothing here agrees, verifies, sorts, reopens a discussion,
+registers an execution, raises attention, feeds an AI or leaves the system;
+reading a conditional effect of a corrected meaning on claims and agreements is
+a later story.
+
+`concept-relations.spec.ts` is a configured Playwright specification with three
+tests: two independent meanings get a conditional directed relation (its
+reverse a separate relation, a correction and a retraction with their reasons
+and a recreated key) and links to a claim, the decision wording, the official
+record and a client statement, while a moved target shows the recorded version
+and state beside its current version and nothing is inferred; an Only-me source
+is seen only by its owner, hidden activity moves nobody else's numbers, a
+non-member and a removed member are refused with the same `not found`, and
+nothing shows after a withdrawal; and a lost response to each of the six
+commands is recovered with the byte-identical request through live updates,
+Reload and a moved candidate or target set. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/concept-relations.spec.ts
 ```
 
 ## Live updates
