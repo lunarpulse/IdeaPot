@@ -3,9 +3,9 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
   artifactBadgeTexts, artifactBadges, artifactDraft, artifactMarkForm, artifactPanel, artifactsRead, artifactStatus, artifactUpdateForm, commandId, conflict, decisionPanel,
-  disclosure, events, freshCommand, generatePrd, kinds, live, loseNextResponse, markBoundary, markDraft, markFact, noLeaks, notificationKeys, officialize, officializedWithPremise,
-  onlyIds, openArtifacts, openOfficialView, openPreview, openRefinement, openWorkbench, probe, register, reloadArtifacts, replay, reviewedRequest, run, seedTopicAccounts,
-  settledTopicText, stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, updateDraft, workbench,
+  decisionText, disclosure, events, freshCommand, generatePrd, kinds, live, loseNextResponse, markBoundary, markDraft, markFact, noLeaks, notificationKeys, officialize, officializedWithPremise,
+  onlyIds, openArtifacts, openOfficialView, openPreview, openRefinement, openWorkbench, partsOf, probe, register, reloadArtifacts, replay, reviewedRequest, run, seedTopicAccounts,
+  stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, updateDraft, workbench,
 } from "./support";
 import type { DecisionFixture, MarkRequest, PremiseClaims, UpdateRequest } from "./support";
 
@@ -45,26 +45,18 @@ const alreadyMarked = "This artifact version is already marked as an official ar
 const pendingUndetermined = "Affected part: undetermined. A recorded change reaches this draft but names no part, so it cannot be updated or marked as an official artifact until the affected part is known.";
 const updated = (version: number) => `PRD draft v${version} created by the update.`;
 const marked = (version: number) => `PRD draft v${version} marked as an official artifact.`;
-const updateUnknown = "Outcome unknown. Retry artifact update to confirm it before updating again.";
-const markUnknown = "Outcome unknown. Retry artifact official mark to confirm it before marking again.";
-const updateRecovery = "Retry artifact update to confirm";
-const updateRecoveryReason = "Retry artifact update to confirm sends your earlier request unchanged; it cannot create a second draft.";
-const markRecovery = "Retry artifact official mark to confirm";
-const markRecoveryReason = "Retry artifact official mark to confirm sends your earlier request unchanged; it cannot mark twice.";
-const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
+const updateUnknown = "Outcome unknown. Retry PRD update to confirm it before updating again.";
+const markUnknown = "Outcome unknown. Retry PRD official mark to confirm it before marking again.";
+const updateRecovery = "Retry PRD update to confirm";
+const updateRecoveryReason = "Retry PRD update to confirm sends your earlier request unchanged; it cannot create a second draft.";
+const markRecovery = "Retry PRD official mark to confirm";
+const markRecoveryReason = "Retry PRD official mark to confirm sends your earlier request unchanged; it cannot mark twice.";
 
 const stripRead = (value: ArtifactsRead) => ({ ...value, read_at_micros: 0 });
 const versionsOf = (read: ArtifactsRead) => ({ topic_version: read.topic_version, official_version: read.official_stream_version, generated_version: read.generated_version });
 const causesOf = (pending: Pending) => pending.parts.flatMap(part => part.causes.map(cause => `Cause: ${cause}`));
 const section = (draft: Draft, heading: string) => draft.sections.find(candidate => candidate.heading === heading)!;
 const basisText = (basis: Basis) => `Rendered in draft ${basis.rendered_version}, judged at topic version ${basis.topic_version}`;
-
-/** The fixed preamble and the five part texts of a PRD body, cut where each `## ` heading starts a line (quoted user text never does). */
-function partsOf(body: string): { preamble: string; parts: string[] } {
-  const starts = [...body.matchAll(/^## /gm)].map(match => match.index!);
-  expect(starts).toHaveLength(sectionHeadings.length);
-  return { preamble: body.slice(0, starts[0]), parts: starts.map((start, index) => body.slice(start, starts[index + 1] ?? body.length)) };
-}
 
 /** The objection that reaches only the open-points part: on the conditional claim U, which no other part consumes. */
 function objectToU(directory: string, topic: string, claims: PremiseClaims, as: string, reason: string) {
@@ -148,7 +140,7 @@ async function updateFrom(page: Page, topic: string, read: ArtifactsRead): Promi
   const reflected = artifactsRead<ArtifactsRead>(page, value => value.drafts[0]?.version === base.version + 1);
   const sent = await updateDraft(page, base.version);
   expect(sent.response.ok(), await sent.response.text()).toBe(true);
-  expect(sent.payload.request).toEqual({ command_id: commandId, topic_id: topic, base_version: base.version, ...versionsOf(read) });
+  expect(sent.payload.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", base_version: base.version, ...versionsOf(read) });
   const result = await sent.response.json() as Receipt;
   expect(Object.keys(result).sort()).toEqual(["cursor", "version"]);
   expect(result.version).toBe(base.version + 1);
@@ -192,13 +184,6 @@ async function reofficialize(fixture: DecisionFixture, wording: string) {
   expect((await officialized.response.json()).official_version).toBe(2);
 }
 
-/** The S-08 panel text with its read time normalized, after every section settled. */
-async function decisionText(page: Page, topic: string) {
-  await openWorkbench(page, topic);
-  await expect(decisionPanel(page)).not.toContainText("Loading decision");
-  return (await settledTopicText(page, decisionPanel(page))).replace(readAt, "Read at [read timestamp]");
-}
-
 test("an update renders again only the parts a re-officialization, a new objection and new evidence reach, keeping every other byte, and a related member's mark changes no decision, agreement or fact", async ({ browser }) => {
   test.setTimeout(600_000);
   const { fixture, claims } = await officializedWithPremise(browser, "artifact-update-parts");
@@ -209,8 +194,8 @@ test("an update renders again only the parts a re-officialization, a new objecti
     await openArtifacts<ArtifactsRead>(consultant, topic);
     // Before any draft the panels say there is none, never "the newest draft".
     for (const page of [owner, consultant]) {
-      await expect(artifactPanel(page).locator("#artifact-update-no-draft")).toHaveText("There is no PRD draft yet.");
-      await expect(artifactPanel(page).locator("#artifact-mark-no-draft")).toHaveText("There is no PRD draft yet.");
+      await expect(artifactPanel(page).locator("#artifact-update-no-draft")).toHaveText("There is no artifact draft yet.");
+      await expect(artifactPanel(page).locator("#artifact-mark-no-draft")).toHaveText("There is no artifact draft yet.");
       await expect(artifactPanel(page).locator("#artifact-update-none, #artifact-mark-none")).toHaveCount(0);
     }
     const sees = artifactsRead<ArtifactsRead>(consultant, value => value.drafts.length === 1);
@@ -299,7 +284,7 @@ test("an update renders again only the parts a re-officialization, a new objecti
     const consultantSees = artifactsRead<ArtifactsRead>(consultant, value => value.drafts[0]?.status === "official_marked");
     const marking = await markDraft(observer, 4);
     expect(marking.response.ok(), await marking.response.text()).toBe(true);
-    expect(marking.payload.request).toEqual({ command_id: commandId, topic_id: topic, version: 4, ...versionsOf(observerRead.value) });
+    expect(marking.payload.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", version: 4, ...versionsOf(observerRead.value) });
     const receipt = await marking.response.json() as Receipt;
     expect(Object.keys(receipt).sort()).toEqual(["cursor", "version"]);
     expect(receipt.version).toBe(4);
@@ -407,7 +392,7 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     expect(older.ok).toBe(false);
     expect(older.text).toContain(conflict);
     const updateRequest = update.request;
-    const staleBase = await replay(consultant, updateRequest, { request: { command_id: randomUUID(), topic_id: topic, base_version: 1, ...versionsOf(update.read) } });
+    const staleBase = await replay(consultant, updateRequest, { request: { command_id: randomUUID(), topic_id: topic, kind: "prd", base_version: 1, ...versionsOf(update.read) } });
     expect(staleBase.ok).toBe(false);
     expect(staleBase.text).toContain(conflict);
     expect((await reloadArtifacts<ArtifactsRead>(owner)).generated_version).toBe(update.read.generated_version);
@@ -452,7 +437,7 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
       await expect(disclosure(artifactPanel(page), artifactMarkForm)).toHaveCount(0);
       await noLeaks(page, [claims.text.q, claims.text.material, changedRead.drafts[0].pending!.parts[0].causes[0]]);
     }
-    const blockedUpdate = await replay(owner, updateRequest, { request: { command_id: randomUUID(), topic_id: topic, base_version: 2, ...versionsOf(hiddenRead) } });
+    const blockedUpdate = await replay(owner, updateRequest, { request: { command_id: randomUUID(), topic_id: topic, kind: "prd", base_version: 2, ...versionsOf(hiddenRead) } });
     expect(blockedUpdate.ok).toBe(false);
     expect(blockedUpdate.text).toContain(unavailable);
     const blockedMark = await replay(observer, marking.request, freshCommand(marking.payload, { version: 2, ...versionsOf(hiddenRead) }));
@@ -461,13 +446,13 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     expect((await reloadArtifacts<ArtifactsRead>(owner)).generated_version).toBe(hiddenRead.generated_version);
 
     // A topic the member is not in and a random topic are the same "not found" for both commands, with nothing of the topic shown.
-    const outsideUpdate = { request: { command_id: randomUUID(), topic_id: outside.topic, base_version: 1, topic_version: outsideBefore.topic_version, official_version: 0, generated_version: 0 } };
+    const outsideUpdate = { request: { command_id: randomUUID(), topic_id: outside.topic, kind: "prd", base_version: 1, topic_version: outsideBefore.topic_version, official_version: 0, generated_version: 0 } };
     const randomUpdate = { request: { ...outsideUpdate.request, command_id: randomUUID(), topic_id: randomUUID() } };
     const [outsiderUpdate, missingUpdate] = [await replay(observer, updateRequest, outsideUpdate), await replay(observer, updateRequest, randomUpdate)];
     expect(outsiderUpdate.ok).toBe(false);
     expect([outsiderUpdate.status, outsiderUpdate.text]).toEqual([missingUpdate.status, missingUpdate.text]);
     expect(outsiderUpdate.text).toContain("not found");
-    const outsideMark = { request: { command_id: randomUUID(), topic_id: outside.topic, version: 1, topic_version: outsideBefore.topic_version, official_version: 0, generated_version: 0 } };
+    const outsideMark = { request: { command_id: randomUUID(), topic_id: outside.topic, kind: "prd", version: 1, topic_version: outsideBefore.topic_version, official_version: 0, generated_version: 0 } };
     const randomMark = { request: { ...outsideMark.request, command_id: randomUUID(), topic_id: randomUUID() } };
     const [outsiderMark, missingMark] = [await replay(observer, marking.request, outsideMark), await replay(observer, marking.request, randomMark)];
     expect(outsiderMark.ok).toBe(false);
@@ -508,7 +493,7 @@ test("a lost update response is recovered with the byte-identical request after 
     await expect(error).toHaveAttribute("role", "alert");
     const lostResponse = lost();
     const lostBody = JSON.parse(lostResponse.body) as { request: UpdateRequest };
-    expect(lostBody.request).toEqual({ command_id: commandId, topic_id: topic, base_version: 1, ...versionsOf(read) });
+    expect(lostBody.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", base_version: 1, ...versionsOf(read) });
     const lostResult = JSON.parse(lostResponse.text) as Receipt;
     expect(lostResult.version).toBe(2);
 
@@ -606,7 +591,7 @@ test("a lost update response is recovered with the same request after the reflec
     await expect(error).toHaveText(updateUnknown);
     const lostResponse = lost();
     const lostBody = JSON.parse(lostResponse.body) as { request: UpdateRequest };
-    expect(lostBody.request).toEqual({ command_id: commandId, topic_id: topic, base_version: 1, ...versionsOf(read) });
+    expect(lostBody.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", base_version: 1, ...versionsOf(read) });
     const lostResult = JSON.parse(lostResponse.text) as Receipt;
     const clearedRead = (await cleared).value;
     for (const draft of clearedRead.drafts) expect(Object.keys(draft)).not.toContain("pending");
@@ -649,7 +634,7 @@ test("a lost update response is recovered with the same request after the reflec
     await expect(markError).toHaveText(markUnknown);
     const lostMarkResponse = lostMark();
     const lostMarkBody = JSON.parse(lostMarkResponse.body) as { request: MarkRequest };
-    expect(lostMarkBody.request).toEqual({ command_id: commandId, topic_id: topic, version: 2, ...versionsOf(observerRead.value) });
+    expect(lostMarkBody.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", version: 2, ...versionsOf(observerRead.value) });
     const lostMarkResult = JSON.parse(lostMarkResponse.text) as Receipt;
     expect(lostMarkResult.version).toBe(2);
     await markShown;

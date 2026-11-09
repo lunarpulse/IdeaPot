@@ -34,7 +34,9 @@ mod execution;
 mod officialization;
 mod scope_objection;
 
-use artifact_generated::{artifact_generated, artifact_impact, artifact_update};
+use artifact_generated::{
+    artifact_generated, artifact_impact, artifact_templates, artifact_update,
+};
 use client_relay::client_relay;
 use client_relay_attention::client_relay_attention;
 use client_relay_context::client_relay_context;
@@ -1150,6 +1152,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     artifact_generated(h, owner, second_principal, &mut transcript).await;
     artifact_impact(h, owner, second_principal, &mut transcript).await;
     artifact_update(h, owner, second_principal, &mut transcript).await;
+    artifact_templates(h, owner, second_principal, &mut transcript).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,

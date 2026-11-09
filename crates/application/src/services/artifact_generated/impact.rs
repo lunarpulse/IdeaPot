@@ -23,8 +23,8 @@ use super::read::{readable_body, section_heading};
 use super::{context::collect, fold_generated};
 use crate::{
     ChangeTarget, ContentStorePort, DomainEvent, DraftOrigin, DraftPart, DraftRecord, DraftSection,
-    GeneratedArtifactState, LineageSource, PartCauseKind, RecordedPremiseChange, Uuid,
-    WorkbenchSnapshot,
+    GeneratedArtifactKind, GeneratedArtifactState, LineageSource, PartCauseKind,
+    RecordedPremiseChange, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::agreement::reconsideration::{Closure, ReconsiderationState};
 use ideapot_domain::client_relay::{client_relay_stream_id, ClientRelayEvent};
@@ -42,10 +42,15 @@ enum CauseText {
     Context(usize),
 }
 
+/// A draft is identified by its kind and its number: the numbers count per
+/// kind, so the number alone names a draft of every kind.
+pub(crate) type DraftKey = (GeneratedArtifactKind, u64);
+
 /// One (draft, part, cause) fact; `part` is `None` when the recorded change
 /// reaches the draft but no identifier names a part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DraftImpact {
+    pub(crate) draft_kind: GeneratedArtifactKind,
     pub(crate) draft: u64,
     pub(crate) part: Option<DraftSection>,
     /// The cause's source event id; joins an S-09 row. Never leaves the
@@ -116,9 +121,16 @@ struct Revision {
 
 type Reconsideration = Option<(u64, ArtifactImpactReconsiderationStatusWire)>;
 
+impl DraftImpact {
+    /// The draft this impact reaches: its kind and number.
+    pub(crate) fn key(&self) -> DraftKey {
+        (self.draft_kind, self.draft)
+    }
+}
+
 /// The impacts found so far, one per (draft, part, cause event).
 struct Found<'a> {
-    map: BTreeMap<(u64, PartKey, Uuid), DraftImpact>,
+    map: BTreeMap<(DraftKey, PartKey, Uuid), DraftImpact>,
     positions: &'a BTreeMap<Uuid, usize>,
     rows: &'a BTreeMap<Uuid, u64>,
 }
@@ -126,7 +138,7 @@ struct Found<'a> {
 impl Found<'_> {
     fn add(
         &mut self,
-        draft: u64,
+        draft: DraftKey,
         part: Option<DraftSection>,
         event_id: Uuid,
         cause: (CauseText, PartCauseKind),
@@ -142,7 +154,8 @@ impl Found<'_> {
                 existing.reconsideration = existing.reconsideration.or(reconsideration);
             })
             .or_insert(DraftImpact {
-                draft,
+                draft_kind: draft.0,
+                draft: draft.1,
                 part,
                 event_id,
                 reconsideration,
@@ -155,7 +168,7 @@ impl Found<'_> {
 
     /// Tags every impact the draft already has from `event_id`; whether
     /// there was one.
-    fn tag(&mut self, draft: u64, event_id: Uuid, reconsideration: Reconsideration) -> bool {
+    fn tag(&mut self, draft: DraftKey, event_id: Uuid, reconsideration: Reconsideration) -> bool {
         let mut any = false;
         for (key, existing) in &mut self.map {
             if key.0 == draft && key.2 == event_id {
@@ -364,6 +377,7 @@ pub(crate) fn derive(
 
     for record in &generated.drafts {
         let draft = &record.generated;
+        let key: DraftKey = (draft.kind, draft.version);
         if !positions.contains_key(&record.event_id) {
             continue;
         }
@@ -401,7 +415,7 @@ pub(crate) fn derive(
                         && revision.version > listed
                 }) {
                     found.add(
-                        draft.version,
+                        key,
                         Some(entry.section),
                         revision.event_id,
                         fixed(PartCauseKind::InvariantRevised {
@@ -450,7 +464,7 @@ pub(crate) fn derive(
                             let member = numbers.get(id).copied().unwrap_or_default();
                             let from = if *id == cited { wording } else { version - 1 };
                             found.add(
-                                draft.version,
+                                key,
                                 Some(entry.section),
                                 *event_id,
                                 fixed(PartCauseKind::StatementCorrected {
@@ -472,7 +486,7 @@ pub(crate) fn derive(
                             if after {
                                 let replacement = numbers.get(id).copied().unwrap_or_default();
                                 found.add(
-                                    draft.version,
+                                    key,
                                     Some(entry.section),
                                     *event_id,
                                     fixed(PartCauseKind::StatementSuperseded {
@@ -541,7 +555,7 @@ pub(crate) fn derive(
                 }
                 let event_id = cause.event_id();
                 // Already named by an identifier path above: only tag it.
-                if found.tag(draft.version, event_id, tag) {
+                if found.tag(key, event_id, tag) {
                     continue;
                 }
                 let named = lineage_parts(generated, record, cause.cause().target);
@@ -550,20 +564,14 @@ pub(crate) fn derive(
                     PartCauseKind::ReconsiderationChange { number },
                 );
                 if named.is_empty() {
-                    found.add(draft.version, None, event_id, text, tag);
+                    found.add(key, None, event_id, text, tag);
                 } else {
                     for part in used
                         .iter()
                         .filter(|part| named.contains(&part.section))
                         .filter(|part| cause.topic_version > since_of(part))
                     {
-                        found.add(
-                            draft.version,
-                            Some(part.section),
-                            event_id,
-                            text.clone(),
-                            tag,
-                        );
+                        found.add(key, Some(part.section), event_id, text.clone(), tag);
                     }
                     // A named part rendered from another official record is
                     // not this reconsideration's: a cause recorded after it
@@ -575,18 +583,19 @@ pub(crate) fn derive(
                         reconsideration.opened.official_event_id,
                         cause.topic_version,
                     ) {
-                        found.add(draft.version, None, event_id, text, tag);
+                        found.add(key, None, event_id, text, tag);
                     }
                 }
             }
         }
     }
     let mut impacts: Vec<_> = found.map.into_values().collect();
-    impacts.sort_by_key(|impact| (impact.position, impact.draft, part_key(impact.part)));
+    impacts.sort_by_key(|impact| (impact.position, impact.key(), part_key(impact.part)));
     impacts
 }
 
-/// The wire rows of `impacts`, with the S-09 sentence of each context cause.
+/// The wire rows of `impacts`, with the S-09 sentence of each context cause
+/// and the draft each reaches.
 pub(crate) async fn wire_rows(
     viewer: Uuid,
     snapshot: &WorkbenchSnapshot,
@@ -594,7 +603,7 @@ pub(crate) async fn wire_rows(
     generated: &GeneratedArtifactState,
     causes: &[ContextCause],
     impacts: &[DraftImpact],
-) -> Result<Vec<(Uuid, ArtifactImpactWire)>, WorkbenchError> {
+) -> Result<Vec<(Uuid, DraftKey, ArtifactImpactWire)>, WorkbenchError> {
     let wanted: Vec<usize> = impacts
         .iter()
         .filter_map(|impact| match impact.cause {
@@ -607,14 +616,14 @@ pub(crate) async fn wire_rows(
     let subset: Vec<&ContextCause> = wanted.iter().map(|index| &causes[*index]).collect();
     let texts = context_reason::reasons_of(viewer, snapshot, content, &subset).await?;
     let sentence: BTreeMap<usize, &String> = wanted.iter().copied().zip(&texts).collect();
-    let by_version: BTreeMap<u64, &DraftRecord> = generated
+    let by_version: BTreeMap<DraftKey, &DraftRecord> = generated
         .drafts
         .iter()
-        .map(|record| (record.generated.version, record))
+        .map(|record| ((record.generated.kind, record.generated.version), record))
         .collect();
     let mut rows = Vec::with_capacity(impacts.len());
     for impact in impacts {
-        let Some(record) = by_version.get(&impact.draft) else {
+        let Some(record) = by_version.get(&impact.key()) else {
             continue;
         };
         let cause = match &impact.cause {
@@ -626,7 +635,9 @@ pub(crate) async fn wire_rows(
         };
         rows.push((
             impact.event_id,
+            impact.key(),
             ArtifactImpactWire {
+                kind: super::kind::label(impact.draft_kind).into(),
                 draft_version: impact.draft,
                 official_version: record.generated.official_version,
                 generated_topic_version: record.generated.generated_topic_version,
@@ -688,22 +699,25 @@ pub(crate) async fn for_review(
     };
     let mut readable = BTreeSet::new();
     for record in &generated.drafts {
-        let version = record.generated.version;
-        if impacts.iter().any(|impact| impact.draft == version)
+        let key: DraftKey = (record.generated.kind, record.generated.version);
+        if impacts.iter().any(|impact| impact.key() == key)
             && readable_body(content, record, collected.as_ref())
                 .await
                 .is_some()
         {
-            readable.insert(version);
+            readable.insert(key);
         }
     }
     let impacts: Vec<_> = impacts
         .into_iter()
-        .filter(|impact| readable.contains(&impact.draft))
+        .filter(|impact| readable.contains(&impact.key()))
         .collect();
     match wire_rows(viewer, snapshot, content, &generated, &causes, &impacts).await {
         Ok(rows) => ReviewDrafts {
-            rows,
+            rows: rows
+                .into_iter()
+                .map(|(event_id, _, wire)| (event_id, wire))
+                .collect(),
             unavailable: false,
         },
         Err(_) => unavailable,

@@ -35,7 +35,7 @@ impl core::fmt::Display for GeneratedArtifactError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::NotMember => "not a member of the topic",
-            Self::NoOfficial => "Official content is required before generating a PRD draft.",
+            Self::NoOfficial => "Official content is required before generating a draft.",
             Self::OutOfOrder => "generated artifact event out of order",
             Self::InvalidReference => "versions and content references must be positive",
             Self::InvalidLineage => "a draft needs ordered lineage within its limit",
@@ -340,7 +340,7 @@ pub fn decide_mark(
     {
         return Err(GeneratedArtifactError::NotLatest);
     }
-    if state.mark_of(command.version).is_some() {
+    if state.mark_of(command.kind, command.version).is_some() {
         return Err(GeneratedArtifactError::AlreadyMarked);
     }
     if command.marked_topic_version == 0 {

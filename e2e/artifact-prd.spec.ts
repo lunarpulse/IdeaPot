@@ -29,8 +29,10 @@ const boundary = "Generation is not agreement or fact verification.";
 const notOfficial = "Draft — not official content";
 const basedOn = "Based on official decision content";
 const noOfficial = "No official content yet";
-const noOfficialReason = "Official content is required before generating a PRD draft.";
-const noDrafts = "No PRD drafts yet";
+const noOfficialReason = "Official content is required before generating an artifact draft.";
+// The server judges the kind it was sent, so its own refusal names it.
+const serverNoOfficial = "Official content is required before generating a PRD draft.";
+const noDrafts = "No artifact drafts yet";
 const unavailable = "Source unavailable; draft cannot be displayed.";
 const reviewNeeded = "Review needed — sources changed since generation.";
 const generated = (version: number) => `PRD draft v${version} generated.`;
@@ -236,7 +238,7 @@ test("generation is refused without official content, for unsupported and contro
     await expect(artifactPanel(owner).getByText(noOfficialReason, { exact: true }).first()).toBeVisible();
     await expect(artifactPanel(owner).getByText(noDrafts, { exact: true })).toBeVisible();
     const disabledForm = await form(artifactPanel(owner), artifactForm);
-    await expect(disabledForm.getByRole("button", { name: "Generate PRD draft", exact: true })).toBeDisabled();
+    await expect(disabledForm.getByRole("button", { name: "Generate draft", exact: true })).toBeDisabled();
     await expect(artifactPanel(owner).locator("#artifact-generate-disabled")).toHaveText(noOfficialReason);
     await expect(artifactPanel(owner).locator("article")).toHaveCount(0);
 
@@ -252,10 +254,10 @@ test("generation is refused without official content, for unsupported and contro
     const emptyRequest = freshCommand(sent, { topic_id: empty, topic_version: emptyRead.value.topic_version, official_version: 0, generated_version: 0 });
     const noOfficialRefusal = await replay(owner, template.request, emptyRequest);
     expect(noOfficialRefusal.ok).toBe(false);
-    expect(noOfficialRefusal.text).toContain(noOfficialReason);
+    expect(noOfficialRefusal.text).toContain(serverNoOfficial);
     // Unsupported, empty and control-character kinds are refused and write nothing.
     const kindRefusals: [string, string][] = [
-      ...["ux", "architecture", "epic", "story", "PRD"].map((kind): [string, string] => [kind, "Only a PRD draft can be generated."]),
+      ...["PRD", "Ux", "design", "tasks", "prd ux"].map((kind): [string, string] => [kind, "Choose PRD, UX, Architecture, Epic or Story."]),
       ["", "Choose the kind of artifact to generate."],
       ...["prd\u0000", "p\nrd", "prd\u0007", "\tprd"].map((kind): [string, string] => [kind, "Remove control characters from the artifact kind."]),
     ];
@@ -270,10 +272,10 @@ test("generation is refused without official content, for unsupported and contro
     expect(outsider.ok).toBe(false);
     expect([outsider.status, outsider.text]).toEqual([missing.status, missing.text]);
     expect(outsider.text).toContain("not found");
-    expect(outsider.text).not.toContain(noOfficialReason);
+    expect(outsider.text).not.toContain(serverNoOfficial);
     await observer.goto(`/topics/${empty}/artifacts`);
     await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
-    await noLeaks(observer, [emptyTitle, noOfficialReason]);
+    await noLeaks(observer, [emptyTitle, noOfficialReason, serverNoOfficial]);
 
     // Nothing the refusals sent wrote a draft: still exactly one, read the same by the unrelated member.
     await openArtifacts<ArtifactsRead>(consultant, topic);
@@ -329,7 +331,7 @@ test("a lost generation response is recovered with the byte-identical request th
     const lost = await loseNextResponse(owner, "generate_artifact");
     const generating = await form(artifactPanel(owner), artifactForm);
     await generating.getByRole("combobox", { name: "Draft kind", exact: true }).selectOption("prd");
-    await generating.getByRole("button", { name: "Generate PRD draft", exact: true }).click();
+    await generating.getByRole("button", { name: "Generate draft", exact: true }).click();
     const error = artifactPanel(owner).locator("#artifact-generate-error");
     await expect(error).toHaveText(unknown);
     await expect(error).toHaveAttribute("role", "alert");

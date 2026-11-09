@@ -61,15 +61,16 @@ impl DraftRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkRecord {
     pub event_id: Uuid,
+    pub kind: GeneratedArtifactKind,
     pub version: u64,
     pub marked_by: Uuid,
     pub marked_topic_version: u64,
 }
 
 /// The topic's generated-artifact stream folded: drafts in generation order.
-/// `version` is the stream's event count; the PRD business version is each
-/// draft's own `version`, counted apart from the import stream and from the
-/// marks.
+/// `version` is the stream's event count; the business version is each
+/// draft's own `version`, counted per kind apart from the import stream and
+/// from the marks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GeneratedArtifactState {
     topic_id: Option<Uuid>,
@@ -86,7 +87,7 @@ impl GeneratedArtifactState {
         self.topic_id
     }
 
-    /// The number the next PRD draft gets; `None` when the counter would
+    /// The number the next draft of `kind` gets; `None` when the counter would
     /// overflow.
     pub fn next_version(&self, kind: GeneratedArtifactKind) -> Option<u64> {
         self.drafts
@@ -113,9 +114,12 @@ impl GeneratedArtifactState {
             .find(|record| record.generated.kind == kind && record.generated.version == version)
     }
 
-    /// The mark of the draft numbered `version`, when one was recorded.
-    pub fn mark_of(&self, version: u64) -> Option<&MarkRecord> {
-        self.marks.iter().find(|mark| mark.version == version)
+    /// The mark of the draft of `kind` numbered `version`, when one was
+    /// recorded. Another kind's draft of the same number is not this one.
+    pub fn mark_of(&self, kind: GeneratedArtifactKind, version: u64) -> Option<&MarkRecord> {
+        self.marks
+            .iter()
+            .find(|mark| mark.kind == kind && mark.version == version)
     }
 }
 
@@ -200,12 +204,13 @@ pub fn evolve(
                 || state
                     .latest(marked.kind)
                     .is_none_or(|record| record.generated.version != marked.version)
-                || state.mark_of(marked.version).is_some()
+                || state.mark_of(marked.kind, marked.version).is_some()
             {
                 return Err(GeneratedArtifactError::OutOfOrder);
             }
             state.marks.push(MarkRecord {
                 event_id,
+                kind: marked.kind,
                 version: marked.version,
                 marked_by: marked.marked_by,
                 marked_topic_version: marked.marked_topic_version,

@@ -724,11 +724,11 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                 h3 { class: "mt-3 font-semibold", "{GENERATED_DRAFTS}" }
                 ul { id: "{id}-generated-drafts",
                     for (index, draft) in change.generated_drafts.iter().enumerate() {
-                        li { key: "{index}", id: "{id}-generated-draft-{draft.draft_version}-{crate::artifacts::part_slug(draft.part.as_deref())}", "data-impact-part": if draft.part.is_some() { "determined" } else { "undetermined" },
-                            p { "PRD draft v{draft.draft_version}" }
+                        li { key: "{index}", id: "{id}-generated-draft-{crate::artifacts::draft_slug(&draft.kind, draft.draft_version)}-{crate::artifacts::part_slug(draft.part.as_deref())}", "data-impact-part": if draft.part.is_some() { "determined" } else { "undetermined" },
+                            p { "{draft.kind} draft v{draft.draft_version}" }
                             p { "{crate::artifacts::impact_part_text(draft)}" }
                             p { "{crate::artifacts::impact_cause_text(draft)}" }
-                            a { class: "underline", href: "/topics/{topic_id}/artifacts#artifact-draft-{draft.draft_version}", "{OPEN_DRAFT}" }
+                            a { class: "underline", href: "/topics/{topic_id}/artifacts#{crate::artifacts::draft_id(&draft.kind, draft.draft_version)}", "{OPEN_DRAFT}" }
                         }
                     }
                 }
@@ -1294,6 +1294,7 @@ mod tests {
             artifact_version: 1,
         }];
         let reached = |part: Option<&str>| ideapot_wire::artifact::ArtifactImpactWire {
+            kind: "PRD".into(),
             draft_version: 2,
             official_version: 1,
             generated_topic_version: 3,
@@ -1340,6 +1341,7 @@ mod tests {
             "Invariant revised",
         );
         let reached = |part: Option<&str>| ideapot_wire::artifact::ArtifactImpactWire {
+            kind: "PRD".into(),
             draft_version: 2,
             official_version: 1,
             generated_topic_version: 3,
@@ -1349,10 +1351,16 @@ mod tests {
             cause: "Cause".into(),
             change_topic_version: Some(4),
         };
+        let ux = |part: Option<&str>| ideapot_wire::artifact::ArtifactImpactWire {
+            kind: "UX".into(),
+            ..reached(part)
+        };
         row.generated_drafts = vec![
             reached(Some("Premises and evidence")),
             reached(Some("Open dissent and unresolved points")),
             reached(None),
+            ux(Some("Premises and evidence")),
+            ux(None),
         ];
         let html = render(review(Some(current(false)), vec![row]));
         let ids: Vec<&str> = html
@@ -1368,7 +1376,20 @@ mod tests {
                 "impact-change-v4-generated-draft-2-premises-and-evidence",
                 "impact-change-v4-generated-draft-2-open-dissent-and-unresolved-points",
                 "impact-change-v4-generated-draft-2-undetermined",
-            ]
+                "impact-change-v4-generated-draft-ux-2-premises-and-evidence",
+                "impact-change-v4-generated-draft-ux-2-undetermined",
+            ],
+            "the same number of two kinds is two drafts with two ids"
+        );
+        // Each row names its own kind and links to its own draft.
+        assert_in_order(
+            &html,
+            &[
+                "PRD draft v2",
+                "artifacts#artifact-draft-2\"",
+                "UX draft v2",
+                "artifacts#artifact-draft-ux-2\"",
+            ],
         );
         assert!(!html.contains("impact-generated-drafts-unavailable"));
         let mut failed = review(Some(current(false)), vec![]);

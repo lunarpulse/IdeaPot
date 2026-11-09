@@ -263,8 +263,8 @@ pub use ideapot_domain::artifact::generated::{
     DraftRecord, DraftSection, GenerateDraft, GeneratedArtifactError, GeneratedArtifactEvent,
     GeneratedArtifactKind, GeneratedArtifactState, LineageEntry, LineageSource, LineageState,
     MarkRecord, MarkVersion, OfficialBasis, OmissionKind, PartBasis, PartCause, PartCauseKind,
-    RegenerateParts, DRAFT_SECTIONS, GENERATED_ARTIFACT_NAMESPACE, MAX_LINEAGE_ENTRIES,
-    MAX_PART_CAUSES,
+    RegenerateParts, DRAFT_SECTIONS, GENERATED_ARTIFACT_KINDS, GENERATED_ARTIFACT_NAMESPACE,
+    MAX_LINEAGE_ENTRIES, MAX_PART_CAUSES,
 };
 pub use ideapot_domain::cause::{ChangeCause, ChangeCauseKind, ChangeTarget};
 pub use ideapot_domain::claim::{

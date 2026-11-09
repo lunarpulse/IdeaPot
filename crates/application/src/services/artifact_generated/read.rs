@@ -5,9 +5,10 @@ use super::super::workbench::{objection_status_label, state_label, WorkbenchErro
 use super::super::{context_reason, member_name, premise, recheck_topic_access};
 use super::context::{collect, Collected};
 use super::fold_generated;
-use super::impact::{cause_sentence, derive, wire_rows, DraftImpact};
+use super::impact::{cause_sentence, derive, wire_rows, DraftImpact, DraftKey};
 use super::judge::{judge, parts_current, Judgement};
-use super::render::split_prd;
+use super::kind::label;
+use super::render::split_draft;
 use crate::{
     AccessReadPort, AccessService, ClockPort, ContentRef, ContentStorePort, DraftOrigin,
     DraftRecord, DraftSection, GeneratedArtifactKind, GeneratedArtifactState, LedgerPosition,
@@ -231,7 +232,9 @@ fn update_wire(
     base: Option<&str>,
     text: &str,
 ) -> ArtifactUpdateWire {
-    let split = base.and_then(|base| Some((split_prd(base).ok()?, split_prd(text).ok()?)));
+    let kind = record.generated.kind;
+    let split =
+        base.and_then(|base| Some((split_draft(kind, base).ok()?, split_draft(kind, text).ok()?)));
     let Some((before, after)) = split else {
         return ArtifactUpdateWire {
             base_version,
@@ -273,10 +276,11 @@ fn update_wire(
     }
 }
 
-/// The S-10 read: the topic's PRD drafts newest first with their standing,
-/// body and per-section lineage, and the current official content, the same
-/// for every current member (a related member reads exactly what an
-/// unrelated one does).
+/// The S-10 read: the topic's drafts of every kind newest first with their
+/// standing, body and per-section lineage, and the current official content,
+/// the same for every current member (a related member reads exactly what an
+/// unrelated one does). A draft is identified by its kind and its number: the
+/// numbers count per kind, so every map below is keyed by both.
 pub struct ArtifactService {
     reads: Arc<dyn WorkbenchReadPort>,
     access: Arc<dyn AccessReadPort>,
@@ -341,17 +345,23 @@ impl ArtifactService {
         viewer: Uuid,
         snapshot: &WorkbenchSnapshot,
         generated: &GeneratedArtifactState,
-        standings: &BTreeMap<u64, (DraftStandingWire, Option<String>)>,
-    ) -> Result<(BTreeMap<u64, Vec<ArtifactImpactWire>>, Vec<DraftImpact>), WorkbenchError> {
-        let shown = |version: u64| {
+        standings: &BTreeMap<DraftKey, (DraftStandingWire, Option<String>)>,
+    ) -> Result<
+        (
+            BTreeMap<DraftKey, Vec<ArtifactImpactWire>>,
+            Vec<DraftImpact>,
+        ),
+        WorkbenchError,
+    > {
+        let shown = |key: DraftKey| {
             standings
-                .get(&version)
+                .get(&key)
                 .is_some_and(|(standing, _)| *standing != DraftStandingWire::SourceUnavailable)
         };
         if !generated
             .drafts
             .iter()
-            .any(|record| shown(record.generated.version))
+            .any(|record| shown((record.generated.kind, record.generated.version)))
         {
             return Ok((BTreeMap::new(), Vec::new()));
         }
@@ -360,10 +370,10 @@ impl ArtifactService {
         let causes = context_reason::causes_since(viewer, snapshot, &premises, 0, None);
         let found: Vec<_> = derive(snapshot, generated, &reconsiderations, &causes)
             .into_iter()
-            .filter(|impact| shown(impact.draft))
+            .filter(|impact| shown(impact.key()))
             .collect();
-        let mut by_draft: BTreeMap<u64, Vec<ArtifactImpactWire>> = BTreeMap::new();
-        for (_, wire) in wire_rows(
+        let mut by_draft: BTreeMap<DraftKey, Vec<ArtifactImpactWire>> = BTreeMap::new();
+        for (_, key, wire) in wire_rows(
             viewer,
             snapshot,
             self.content.as_ref(),
@@ -373,7 +383,7 @@ impl ArtifactService {
         )
         .await?
         {
-            by_draft.entry(wire.draft_version).or_default().push(wire);
+            by_draft.entry(key).or_default().push(wire);
         }
         Ok((by_draft, found))
     }
@@ -426,10 +436,10 @@ impl ArtifactService {
             }
             None => None,
         };
-        let mut standings = BTreeMap::new();
+        let mut standings: BTreeMap<DraftKey, _> = BTreeMap::new();
         for record in generated.drafts.iter().rev() {
             standings.insert(
-                record.generated.version,
+                (record.generated.kind, record.generated.version),
                 self.standing(
                     &generated,
                     record,
@@ -448,37 +458,43 @@ impl ArtifactService {
             .ok();
         let impacts_failed = assessed.is_none();
         let (mut impacts, raw_impacts) = assessed.unwrap_or_default();
-        // The newest draft is the one an update or a mark would act on: what
-        // the current input still asks of it, part by part.
-        let newest = generated.latest(GeneratedArtifactKind::Prd);
-        let pending = match (newest, current_event) {
-            (Some(record), Some(current_event))
-                if standings
-                    .get(&record.generated.version)
-                    .is_some_and(|(standing, _)| {
-                        *standing != DraftStandingWire::SourceUnavailable
-                    }) =>
-            {
+        // The newest draft of each kind is the one an update or a mark of that
+        // kind would act on: what the current input still asks of it, part by
+        // part. A newer draft of another kind supersedes nothing.
+        let newest: BTreeMap<GeneratedArtifactKind, &DraftRecord> = crate::GENERATED_ARTIFACT_KINDS
+            .into_iter()
+            .filter_map(|kind| generated.latest(kind).map(|record| (kind, record)))
+            .collect();
+        let mut pending: BTreeMap<GeneratedArtifactKind, ArtifactPendingWire> = BTreeMap::new();
+        if let Some(current_event) = current_event {
+            for (kind, record) in &newest {
+                let shown = standings
+                    .get(&(*kind, record.generated.version))
+                    .is_some_and(|(standing, _)| *standing != DraftStandingWire::SourceUnavailable);
+                if !shown {
+                    continue;
+                }
                 let mut judgement =
                     judge(&generated, record, current_event, &recomputed, &raw_impacts);
                 // Without the impact assessment the scope cannot be ruled
                 // out: the parts the recorded inputs name stay listed, and
                 // the scope is undetermined.
                 judgement.undetermined |= impacts_failed;
-                (!judgement.is_current()).then(|| pending_wire(&judgement))
+                if !judgement.is_current() {
+                    pending.insert(*kind, pending_wire(&judgement));
+                }
             }
-            _ => None,
-        };
-        let newest_version = newest.map(|record| record.generated.version);
+        }
         // The standing bodies, kept for the comparison of updated drafts.
-        let bodies: BTreeMap<u64, Option<String>> = standings
+        let bodies: BTreeMap<DraftKey, Option<String>> = standings
             .iter()
-            .map(|(version, (_, body))| (*version, body.clone()))
+            .map(|(key, (_, body))| (*key, body.clone()))
             .collect();
         let mut drafts = Vec::with_capacity(generated.drafts.len());
         for record in generated.drafts.iter().rev() {
             let draft = &record.generated;
-            let Some((standing, body)) = standings.remove(&draft.version) else {
+            let key: DraftKey = (draft.kind, draft.version);
+            let Some((standing, body)) = standings.remove(&key) else {
                 continue;
             };
             let shown = standing != DraftStandingWire::SourceUnavailable;
@@ -495,16 +511,19 @@ impl ArtifactService {
                     },
                     Some(text),
                 ) if shown => {
-                    let base = bodies.get(base_version).and_then(|base| base.as_deref());
+                    let base = bodies
+                        .get(&(draft.kind, *base_version))
+                        .and_then(|base| base.as_deref());
                     Some(update_wire(record, *base_version, causes, base, text))
                 }
                 _ => None,
             };
-            let mark = generated.mark_of(draft.version);
+            let mark = generated.mark_of(draft.kind, draft.version);
+            let is_newest = newest
+                .get(&draft.kind)
+                .is_some_and(|newest| newest.generated.version == draft.version);
             drafts.push(ArtifactDraftWire {
-                kind: match draft.kind {
-                    GeneratedArtifactKind::Prd => "PRD".into(),
-                },
+                kind: label(draft.kind).into(),
                 version: draft.version,
                 generated_topic_version: draft.generated_topic_version,
                 official_version: draft.official_version,
@@ -517,20 +536,20 @@ impl ArtifactService {
                 } else {
                     ArtifactStatusWire::Draft
                 },
-                superseded: newest_version != Some(draft.version),
+                superseded: !is_newest,
                 mark: mark.filter(|_| shown).map(|mark| ArtifactMarkWire {
                     marked_by: member_name(&snapshot, mark.marked_by),
                     marked_topic_version: mark.marked_topic_version,
                 }),
                 update,
-                pending: if newest_version == Some(draft.version) {
-                    pending.clone()
+                pending: if is_newest {
+                    pending.get(&draft.kind).cloned()
                 } else {
                     None
                 },
                 body,
                 sections,
-                impacts: impacts.remove(&draft.version).unwrap_or_default(),
+                impacts: impacts.remove(&key).unwrap_or_default(),
                 impacts_unavailable: impacts_failed && shown,
             });
         }

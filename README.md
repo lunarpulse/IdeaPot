@@ -866,7 +866,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 52 spec files and 137 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 53 spec files and 141 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -904,9 +904,10 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `client-relay-acceptance.spec.ts` (three S-11 scenarios: every related member agreeing, officialization and a relay of official version 1 leaving **No client response recorded** with no `latest_client_review` and no acceptance anywhere; a member who is not related recording the client's explicit acceptance with topic-members evidence and the exact request, read and result keys, shown live in `li#client-review-1` and as **Client review: the client accepted official version 1 …** on S-11 and the S-02 official view, a line apart from the official heading, the S-08 status line and the topic version, which stay, with the same read for every member, content-free `client_relay` notifications and no identifier but the evidence candidate's; a marked client answer's reconsideration that the acceptance does not close, official version 2 turning it into **Client accepted past official version 1 … — the current official version 2 has not been reviewed by the client.**, the client's later conditional response to the past relay replacing it and a relay of version 2 keeping that past sentence; an unmarked non-acceptance changing nothing, a change request marking the decision opening reconsideration in the same commit and linking its S-09 row both ways, someone else's correction refused and the recorder's correction keeping the earlier response as replaced; replacement, relay, mark, condition, date and control-character refusals, an Only-me, another topic's and an unknown evidence material refused alike, a nonmember answered like an unknown topic and a removed member's original request answered `not found`, all writing nothing; and a lost response confirmed after a reload by sending the exact retained request again),
 `client-relay-attention.spec.ts` (three scenarios: live related-member context-change items and the question author's answer item with read marks and recheck clearing; the current official version's client-review response and reofficialization clearing; silence without reminders, identical private-safe summary counts for all members, nonmember and removed-member access denial, and the unchanged S-11 link moved inside the S-02 summary),
 `epic-client-relay.spec.ts` (the KF-1 relay-stage integration across five accounts in two scenarios: a kept, relayed, answered, corrected and later replaced client question with its viewer-scoped attention, team interpretation, reopened decision, halted execution and an acceptance bound to official version 2 while version 3 stays unreviewed; and silence, a stale relay, a recorded no response, agreement, officialization and a result relay that never become an answer, acceptance or reminder),
-`artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage live, PRD the only choice, and the S-08 panel, official content and topic version unchanged; refusals without official content, for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response recovered by **Retry PRD generation to confirm** with the byte-identical request through live updates and Reload, one draft and the same receipt),
+`artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage live, PRD chosen explicitly, and the S-08 panel, official content and topic version unchanged; refusals without official content, for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response recovered by **Retry PRD generation to confirm** with the byte-identical request through live updates and Reload, one draft and the same receipt),
 `artifact-impact.spec.ts` (artifact impact review on S-10 and S-09, three tests: a revised invariant a draft listed reaching only its **Premises and evidence** part live on both screens with the exact versions, apart from an imported artifact's recorded impact (**Recorded artifact impact**, **Affected part: undetermined**) and a later unrelated invariant that names no part; a corrected and twice superseded client statement a claim cited reaching only the part that cited it, each with its S-09 row, the follow-up causes of an already open reconsideration, and the halted irreversible and the reversible execution unchanged; and a draft from before any invariant showing **Affected part: undetermined** only, with private input, another topic, a withdrawn input, a removed member and a non-member never shown any impact),
 `artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related, an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response recovered by **Retry artifact update to confirm** with the byte-identical request after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response recovered once and a removed member's replay refused),
+`artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response recovered with the byte-identical request, each in one of the tests). app-e2e, seed and
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -915,7 +916,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 51 baseline specifications first;
+The `existing` Playwright project runs the 52 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -2446,9 +2447,27 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 **Artifacts** is a screen at `/topics/<topic-uuid>/artifacts`, linked as
 **Artifacts (S-10)** from the topic header after **Impact review (S-09)**; S-02
 gets only that link and no extra read. A current topic member, related or not,
-generates a **PRD draft** from the topic's current official content by choosing
-**PRD** (the only choice) in the closed **Generate a PRD draft** form; every
-member reads the same drafts, newest first, and anyone can generate the next one.
+generates one draft from the topic's current official content by explicitly
+choosing exactly one of **PRD**, **UX**, **Architecture**, **Epic** or **Story**
+in the closed **Generate an artifact draft** form (there is no default choice and
+no other kind is generated); every member reads the same drafts, newest first,
+and anyone can generate the next one. A draft is identified by its kind and its
+number: the numbers count per kind, so **PRD draft v1** and **UX draft v1** are
+two independent drafts (their history, impacts, comparison and official-artifact
+mark never cross), and a new draft of one kind supersedes nothing of another.
+The PRD keeps its earlier anchors (`#artifact-draft-1`); every other kind has its
+own (`#artifact-draft-ux-1`, `-architecture-`, `-epic-`, `-story-`). All five
+share one fixed template of five sections (**Official decision**, **Conditions
+and uncertainty**, **Premises and evidence**, **Open dissent and unresolved
+points** and **Unconfirmed**) and the same lineage; each has its own title
+(`# UX draft`, …) and its own purpose items in **Unconfirmed**, which are always
+**Unconfirmed** because no structured input proves them: PRD **Product
+requirements**, **Scope**, **Success measures**; UX **Users and context of use**,
+**Journeys and interactions**, **Accessibility**; Architecture **System
+boundaries and components**, **Interfaces and data flows**, **Quality attributes
+and constraints**; Epic **Goals and scope**, **Outcomes and success criteria**,
+**Dependencies**; Story **Users and needs**, **Behavior and scope**, **Acceptance
+criteria**. Official wording is never classified into one of them.
 The draft is composed by a fixed template with no AI from the official wording,
 conditions and uncertainty, the explicit premises of that wording and their
 dependency chain with each claim's current state and condition and its cited
@@ -2471,7 +2490,9 @@ generation, its version and, for people, the handle (or **a former member**);
 source, content, claim, material, member and statement ids stay on the server.
 Without official content the screen says **No official content yet** and the
 generate button is disabled with **Official content is required before
-generating a PRD draft.**; a topic with no draft says **No PRD drafts yet**.
+generating an artifact draft.** (a direct request is refused in the chosen
+kind's words, for example **Official content is required before generating a UX
+draft.**); a topic with no draft says **No artifact drafts yet**.
 Reading re-judges every draft on the current facts: a changed source keeps the
 earlier draft and adds **Review needed — sources changed since generation.**,
 and a withdrawn input, lost access or an unreadable stored text hides the text
@@ -2500,12 +2521,12 @@ generated are not impacts; a closed reconsideration keeps its earlier causes and
 is not a review. A draft recorded before this lineage existed shows only the
 recorded reconsiderations, undetermined. Each impact reads **Review needed**
 (a person has not reviewed it), **Affected part: …**, **Cause: …**, an optional
-reconsideration number and status, **Draft v… · based on official v… ·
+reconsideration number and status, **{kind} draft v… · based on official v… ·
 generated at Topic v… · current Topic v…** and, when the change has an S-09 row,
 **Open recorded change (S-09)**; a draft without one says **No recorded impacts
 for this draft.** On S-09 each row that is such a change lists **Generated
-artifact drafts** with **PRD draft v…**, the same **Affected part** and
-**Cause**, and **Open artifact draft (S-10)**; the earlier **Linked artifacts**
+artifact drafts** with **{kind} draft v…** (PRD, UX, …), the same **Affected part**
+and **Cause**, and **Open artifact draft (S-10)**, which opens that kind's draft; the earlier **Linked artifacts**
 (an import's recorded impact) now read **Recorded artifact impact** with
 **Affected part: undetermined** and keep their own number and version. A client statement's chain is followed through every later replacement,
 including replacements recorded before the draft; a correction of any statement
@@ -2517,21 +2538,28 @@ of a draft that is **Source unavailable** are hidden everywhere. Open S-10 and
 S-09 refresh after the existing 300 ms debounce, also for client relay changes.
 
 The request carries the topic, official stream and generated stream versions the
-member read and a fixed `kind` of exactly `prd`; an empty, unsupported or
-control-character kind is refused before anything is read or written, and a
-request without official content writes nothing. Success reads **PRD draft v…
-generated.** The command's retained request lives in a stable component outside
-the form, so live updates and **Reload artifacts** never drop it: while a lost
-response leaves the outcome unknown the form is hidden and **Retry PRD
-generation to confirm** resends the byte-identical request and returns the
-first receipt, with one draft; only a definite conflict lets a reload start a
-new command. Content-free `artifact` notifications (the existing four fields)
+member read and a `kind` of exactly `prd`, `ux`, `architecture`, `epic` or
+`story`; an empty, unsupported (**Choose PRD, UX, Architecture, Epic or Story.**)
+or control-character kind is refused before anything is read or written, and a
+request without official content writes nothing. The generated stream's version
+is the count of its events, not a draft number, so another kind's write also
+makes a stale view a conflict while each kind's newest-draft rules stay apart.
+Success reads **{kind} draft v… generated.** The command's retained request lives
+in a stable component outside the form, so live updates and **Reload artifacts**
+never drop it: while a lost response leaves the outcome unknown the form is
+hidden and **Retry {kind} generation to confirm** resends the byte-identical
+request (its kind included) and returns the first receipt, with one draft; only a
+definite conflict lets a reload start a new command. Content-free `artifact` notifications (the existing four fields)
 go to current members only, and with topic, agreement, claim, material and share
 notifications refresh an open S-10 after a 300 ms debounce; losing access removes
 the drafts at once.
 
 **Update affected parts** and **Mark as official artifact** act on the newest
-PRD draft only. When the current input reaches it, the newest draft lists **What
+draft of one kind (each request names its `kind` and number; the digest of a PRD
+request is unchanged and any other kind adds its own). One closed form lists a
+button per newest draft, each by kind and number (**Update UX draft v2**, **Mark
+Story draft v1 as an official artifact**), and the mark confirmation of one kind
+never confirms another's. When the current input reaches it, the newest draft lists **What
 the current topic input asks of this draft**: each **Affected part: …** with its
 **Cause: …**, judged on the server from the parts' recorded lineage and the
 inputs each part of the template actually consumes (a new public objection, new
@@ -2545,8 +2573,8 @@ updated draft shows **Based on draft …** and, per part, **Changed** or
 **Unchanged**, its causes and the exact **Before** and **After** text (or
 **Comparison unavailable** when the base can no longer be shown), and every part
 says **Rendered in draft …, judged at topic version …**. A current related
-member may mark the newest version after ticking **I reviewed PRD draft v… as
-shown and mark this exact version**; the click confirms that member's review of
+member may mark the newest version of a kind after ticking **I reviewed {kind}
+draft v… as shown and mark this exact version**; the click confirms that member's review of
 that version and does not prove an independent review. Each draft carries
 independent badges: **Artifact status: Draft** or **Artifact status:
 Official-marked artifact**, **Artifact status: Superseded** once a newer draft
@@ -2556,7 +2584,7 @@ decision, agreement, or fact verification.** A mark records the member's handle
 and topic version (**Marked as an official artifact by … at Topic v….**) and is
 kept when the input changes again or a newer draft supersedes the version; the
 generated text's own **Draft — not official content** stays as the fact of its
-generation. The server refuses an update with nothing reached (**The PRD draft
+generation. The server refuses an update with nothing reached (**The {kind} draft
 already reflects the current topic input; there is nothing to update.**), an
 update or a mark with an undetermined scope, a mark of a changed version
 (**Review needed: update the draft before marking it as an official
@@ -2564,19 +2592,21 @@ artifact.**), a member who is not related (**Only related members can mark an
 artifact version as official.**), a second mark (**This artifact version is
 already marked as an official artifact.**) and a source that can no longer be
 shown, a stored text that no longer has the template's section boundaries
-(**The stored PRD draft text no longer has the template's section boundaries;
-generate a new PRD draft instead.**), an update whose copied and new parts
-together would exceed the lineage limit (**The updated PRD draft would exceed the
-lineage limit; generate a new PRD draft instead.**) and a draft recorded before
+(**The stored {kind} draft text no longer has the template's section boundaries;
+generate a new {kind} draft instead.**), an update whose copied and new parts
+together would exceed the lineage limit (**The updated {kind} draft would exceed the
+lineage limit; generate a new {kind} draft instead.**) and a draft recorded before
 the impact lineage (its scope is always undetermined); a topic without a draft
-says **There is no PRD draft yet.** in both panels; an older version or stale
-versions conflict, and nothing is written.
+says **There is no artifact draft yet.** in both panels; an older version or stale
+versions conflict, and nothing is written. A version of another kind with the
+same number is another draft: it is neither the newest, the marked nor the
+affected one.
 Marking never writes a decision, agreement, reconsideration, execution or fact
 state. Both commands keep their retained request, with the draft version and the
 parts the member reviewed, in the same stable component as generation: live
 updates, **Reload artifacts** and lost access never change or drop it, and while
-an outcome is unknown **Retry artifact update to confirm** or **Retry artifact
-official mark to confirm** resends the byte-identical request (a removed member
+an outcome is unknown **Retry {kind} update to confirm** or **Retry {kind} official
+mark to confirm** resends the byte-identical request (its kind included) (a removed member
 is refused); only a definite conflict starts a new command against the newly
 read draft. Both use the existing content-free `artifact` notification.
 
@@ -2595,6 +2625,27 @@ refused. Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/artifact-update.spec.ts
+```
+
+`artifact-templates.spec.ts` is a configured Playwright specification with four
+tests, one for each kind besides the PRD (UX, Architecture, Epic and Story). Each
+generates a PRD and then explicitly selects its kind, checks that only that kind
+was added with its own number 1 beside the PRD's, that both members read the same
+conditions, uncertainty, sources and **Unconfirmed** purpose items, that a new
+public objection updates only that kind's open-points part while every other
+part keeps its bytes, lineage and basis and the PRD of the same number stays
+unchanged and still asks for review, and that a related member's mark of that
+kind alone leaves the PRD, S-08, the official content and the topic version
+unchanged and is refused for an unrelated member, a second time and for the
+PRD that still needs review. The UX test also covers a topic without official
+content, the Architecture test the Only-me input and a non-member's identical
+`not found`, the Epic test a withdrawn source hiding every kind, and the Story
+test a lost generation response recovered by **Retry Story generation to
+confirm** with the byte-identical request. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/artifact-templates.spec.ts
 ```
 
 `artifact-impact.spec.ts` is a configured Playwright specification with three

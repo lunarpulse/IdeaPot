@@ -63,7 +63,8 @@ fn part_differs(
 }
 
 /// The judgement of `record` against the `recomputed` lineage of the current
-/// snapshot and the `impacts` derived for it (only the ones of this draft).
+/// snapshot and the `impacts` derived for it (only the ones of this draft: the
+/// same kind and number, never another kind's draft of the same number).
 pub(super) fn judge(
     generated: &GeneratedArtifactState,
     record: &DraftRecord,
@@ -96,7 +97,7 @@ pub(super) fn judge(
     }
     for impact in impacts
         .iter()
-        .filter(|impact| impact.draft == record.generated.version)
+        .filter(|impact| impact.key() == (record.generated.kind, record.generated.version))
     {
         match impact.part {
             Some(section) => {

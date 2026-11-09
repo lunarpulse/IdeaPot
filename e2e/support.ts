@@ -1775,10 +1775,42 @@ export async function recordClientReview<P>(page: Page, k: number, input: Client
 
 // Artifacts (S-10).
 export const artifactPanel = (page: Page) => page.locator('section[data-component="artifacts"]');
-/** One listed PRD draft of S-10, by its number. */
+/** One listed PRD draft of S-10, by its number (the PRD keeps its earlier anchors). */
 export const artifactDraft = (page: Page, number: number) => artifactPanel(page).locator(`ol#artifact-drafts > li#artifact-draft-${number}`);
+/** The five draft kinds: the request text, the label every draft shows and the anchor slug (the PRD keeps `artifact-draft-{n}`). */
+export const artifactKinds = {
+  prd: { request: "prd", label: "PRD", slug: "" },
+  ux: { request: "ux", label: "UX", slug: "ux-" },
+  architecture: { request: "architecture", label: "Architecture", slug: "architecture-" },
+  epic: { request: "epic", label: "Epic", slug: "epic-" },
+  story: { request: "story", label: "Story", slug: "story-" },
+} as const;
+export type ArtifactKind = keyof typeof artifactKinds;
+/** The DOM id of draft `number` of `kind`: a kind and a number name a draft, never the number alone. */
+export const artifactDraftId = (kind: ArtifactKind, number: number) => `artifact-draft-${artifactKinds[kind].slug}${number}`;
+/** One listed draft of S-10 of `kind`, by its number. */
+export const artifactDraftOf = (page: Page, kind: ArtifactKind, number: number) => artifactPanel(page).locator(`ol#artifact-drafts > li#${artifactDraftId(kind, number)}`);
+/** The status badges of draft `number` of `kind` on the open S-10, in order. */
+export const artifactBadgesOf = (page: Page, kind: ArtifactKind, number: number) => artifactDraftOf(page, kind, number).locator(`ul#${artifactDraftId(kind, number)}-status > li`);
+/** The five template section headings of a generated draft, in order. */
+export const draftSectionHeadings = ["Official decision", "Conditions and uncertainty", "Premises and evidence", "Open dissent and unresolved points", "Unconfirmed"];
+
+/** The fixed preamble and the five part texts of a generated body, cut where each `## ` heading starts a line (quoted user text never does). */
+export function partsOf(body: string): { preamble: string; parts: string[] } {
+  const starts = [...body.matchAll(/^## /gm)].map(match => match.index!);
+  expect(starts).toHaveLength(draftSectionHeadings.length);
+  return { preamble: body.slice(0, starts[0]), parts: starts.map((start, index) => body.slice(start, starts[index + 1] ?? body.length)) };
+}
+
+/** The S-08 panel text of `topic` with its read time normalized, after every section settled. */
+export async function decisionText(page: Page, topic: string) {
+  await openWorkbench(page, topic);
+  await expect(decisionPanel(page)).not.toContainText("Loading decision");
+  return (await settledTopicText(page, decisionPanel(page))).replace(/Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]");
+}
+
 /** The accessible name of the S-10 generation form and its disclosure. */
-export const artifactForm = "Generate a PRD draft";
+export const artifactForm = "Generate an artifact draft";
 
 /**
  * Runs `navigate` (by default a visit to the topic's S-10) and returns the artifacts read the screen applied, picked by its
@@ -1801,22 +1833,30 @@ export async function reloadArtifacts<T>(page: Page): Promise<T> {
 /** The request body the S-10 generation form sends. */
 export type GenerateRequest = { command_id: string; topic_id: string; kind: string; topic_version: number; official_version: number; generated_version: number };
 
-/** Chooses PRD in the closed form and presses Generate; returns the browser's request body and the server response. */
-export async function generatePrd(page: Page) {
+/** Chooses `kind` explicitly in the closed form and presses Generate, without waiting for the response. */
+export async function submitGenerate(page: Page, kind: ArtifactKind) {
   const generating = await form(artifactPanel(page), artifactForm);
-  await generating.getByRole("combobox", { name: "Draft kind", exact: true }).selectOption("prd");
+  await generating.getByRole("combobox", { name: "Draft kind", exact: true }).selectOption(artifactKinds[kind].request);
+  await generating.getByRole("button", { name: "Generate draft", exact: true }).click();
+}
+
+/** Chooses `kind` in the closed form and presses Generate; returns the browser's request body and the server response. */
+export async function generateKind(page: Page, kind: ArtifactKind) {
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("generate_artifact")),
-    generating.getByRole("button", { name: "Generate PRD draft", exact: true }).click(),
+    submitGenerate(page, kind),
   ]);
   return { response, request: response.request(), payload: response.request().postDataJSON() as { request: GenerateRequest } };
 }
 
+/** Chooses PRD in the closed form and presses Generate; returns the browser's request body and the server response. */
+export const generatePrd = (page: Page) => generateKind(page, "prd");
+
 // Artifact impact review (S-10 and S-09, entry 2; crates/web/src/{artifacts,impact}.rs, crates/application/src/services/artifact_generated/impact.rs).
 /** The fixed key set of one recorded change that reaches a draft; every optional field is serialized as null. */
-export const artifactImpactKeys = ["cause", "change_topic_version", "current_topic_version", "draft_version", "generated_topic_version", "official_version", "part", "reconsideration"];
+export const artifactImpactKeys = ["cause", "change_topic_version", "current_topic_version", "draft_version", "generated_topic_version", "kind", "official_version", "part", "reconsideration"];
 export type ArtifactImpactRead = {
-  draft_version: number; official_version: number; generated_topic_version: number; current_topic_version: number;
+  kind: string; draft_version: number; official_version: number; generated_topic_version: number; current_topic_version: number;
   part: string | null; reconsideration: { number: number; status: "open" | "no_change_needed" | "reofficialized" } | null; cause: string; change_topic_version: number | null;
 };
 /** The listed impacts of draft `number` on the open S-10, one list item each. */
@@ -1829,7 +1869,7 @@ export const importedImpacts = (page: Page, version: number) => impactChange(pag
 export const impactLines = (impact: ArtifactImpactRead) => ({
   part: `Affected part: ${impact.part ?? "undetermined"}`,
   cause: `Cause: ${impact.cause}`,
-  versions: `Draft v${impact.draft_version} · based on official v${impact.official_version} · generated at Topic v${impact.generated_topic_version} · current Topic v${impact.current_topic_version}`,
+  versions: `${impact.kind} draft v${impact.draft_version} · based on official v${impact.official_version} · generated at Topic v${impact.generated_topic_version} · current Topic v${impact.current_topic_version}`,
 });
 export const impactReviewHeading = "Artifact impact review";
 export const noDraftImpacts = "No recorded impacts for this draft.";
@@ -1852,14 +1892,14 @@ export const artifactStatus = {
 /** The sentence beside every draft's status and above the mark form. */
 export const markBoundary = "Official-marked artifact is a member's artifact label, not an S-08 official decision, agreement, or fact verification.";
 /** The mark form's confirmation of the exact version on screen. */
-export const markConfirm = (version: number) => `I reviewed PRD draft v${version} as shown and mark this exact version`;
+export const markConfirm = (version: number, label = "PRD") => `I reviewed ${label} draft v${version} as shown and mark this exact version`;
 /** The recorded mark of a draft. */
 export const markFact = (handle: string, topicVersion: number) => `Marked as an official artifact by ${handle} at Topic v${topicVersion}.`;
 /** The line of a retained update or mark request beside its recovery. */
-export const reviewedRequest = (version: number) => `Your retained request is for PRD draft v${version} as you reviewed it.`;
+export const reviewedRequest = (version: number, label = "PRD") => `Your retained request is for ${label} draft v${version} as you reviewed it.`;
 /** The request bodies the S-10 update and mark forms send. */
-export type UpdateRequest = { command_id: string; topic_id: string; base_version: number; topic_version: number; official_version: number; generated_version: number };
-export type MarkRequest = { command_id: string; topic_id: string; version: number; topic_version: number; official_version: number; generated_version: number };
+export type UpdateRequest = { command_id: string; topic_id: string; kind: string; base_version: number; topic_version: number; official_version: number; generated_version: number };
+export type MarkRequest = { command_id: string; topic_id: string; kind: string; version: number; topic_version: number; official_version: number; generated_version: number };
 /** What decides a draft's status badges. */
 export type ArtifactStatusRead = { status: "draft" | "official_marked"; superseded: boolean; standing: "current" | "review_needed" | "source_unavailable"; pending?: { undetermined: boolean }; impacts?: unknown[] };
 /** The status badges of draft `number` on the open S-10, in order. */
@@ -1874,33 +1914,34 @@ export function artifactBadgeTexts(draft: ArtifactStatusRead): string[] {
   ];
 }
 
-/** Opens the closed update form and presses the update of newest draft `version`, without waiting for the response. */
-export async function submitUpdate(page: Page, version: number) {
+/** Opens the closed update form and presses the update of newest draft `version` of `kind`, without waiting for the response. */
+export async function submitUpdate(page: Page, version: number, kind: ArtifactKind = "prd") {
   const updating = await form(artifactPanel(page), artifactUpdateForm);
-  await updating.getByRole("button", { name: `Update PRD draft v${version}`, exact: true }).click();
+  await updating.getByRole("button", { name: `Update ${artifactKinds[kind].label} draft v${version}`, exact: true }).click();
 }
 
-/** Updates newest draft `version` through S-10; returns the browser's request body and the server response, whatever it is. */
-export async function updateDraft(page: Page, version: number) {
+/** Updates newest draft `version` of `kind` through S-10; returns the browser's request body and the server response, whatever it is. */
+export async function updateDraft(page: Page, version: number, kind: ArtifactKind = "prd") {
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("update_artifact")),
-    submitUpdate(page, version),
+    submitUpdate(page, version, kind),
   ]);
   return { response, request: response.request(), payload: response.request().postDataJSON() as { request: UpdateRequest } };
 }
 
-/** Opens the closed mark form, confirms the review of `version` and presses its mark, without waiting for the response. */
-export async function submitMark(page: Page, version: number) {
+/** Opens the closed mark form, confirms the review of `version` of `kind` and presses its mark, without waiting for the response. */
+export async function submitMark(page: Page, version: number, kind: ArtifactKind = "prd") {
   const marking = await form(artifactPanel(page), artifactMarkForm);
-  await marking.getByRole("checkbox", { name: markConfirm(version), exact: true }).check();
-  await marking.getByRole("button", { name: `Mark PRD draft v${version} as an official artifact`, exact: true }).click();
+  const { label } = artifactKinds[kind];
+  await marking.getByRole("checkbox", { name: markConfirm(version, label), exact: true }).check();
+  await marking.getByRole("button", { name: `Mark ${label} draft v${version} as an official artifact`, exact: true }).click();
 }
 
-/** Marks newest draft `version` through S-10; returns the browser's request body and the server response, whatever it is. */
-export async function markDraft(page: Page, version: number) {
+/** Marks newest draft `version` of `kind` through S-10; returns the browser's request body and the server response, whatever it is. */
+export async function markDraft(page: Page, version: number, kind: ArtifactKind = "prd") {
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("mark_artifact")),
-    submitMark(page, version),
+    submitMark(page, version, kind),
   ]);
   return { response, request: response.request(), payload: response.request().postDataJSON() as { request: MarkRequest } };
 }

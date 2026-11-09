@@ -294,6 +294,13 @@ fn the_stream_is_the_topics_own_and_apart_from_every_other_namespace() {
 fn enum_tags_and_sections_are_frozen_and_ordered() {
     for (actual, expected) in [
         (encode_hex(&GeneratedArtifactKind::Prd), "Prd"),
+        (encode_hex(&GeneratedArtifactKind::Ux), "Ux"),
+        (
+            encode_hex(&GeneratedArtifactKind::Architecture),
+            "Architecture",
+        ),
+        (encode_hex(&GeneratedArtifactKind::Epic), "Epic"),
+        (encode_hex(&GeneratedArtifactKind::Story), "Story"),
         (encode_hex(&DraftSection::OpenDissent), "OpenDissent"),
         (encode_hex(&LineageSource::Evidence), "Evidence"),
         (encode_hex(&OmissionKind::PremiseChain), "PremiseChain"),
@@ -825,8 +832,13 @@ fn a_mark_needs_a_related_member_the_newest_version_and_is_recorded_once() {
     .unwrap();
     assert_eq!(state.version, before + 1, "the mark is a stream event");
     assert_eq!(state.drafts.len(), 2, "the mark is not a version");
-    assert_eq!(state.mark_of(2).map(|m| m.marked_by), Some(MEMBER));
-    assert!(state.mark_of(1).is_none());
+    assert_eq!(
+        state
+            .mark_of(GeneratedArtifactKind::Prd, 2)
+            .map(|m| m.marked_by),
+        Some(MEMBER)
+    );
+    assert!(state.mark_of(GeneratedArtifactKind::Prd, 1).is_none());
     assert_eq!(
         decide_mark(&state, &related_facts(), mark(2, MEMBER)),
         Err(GeneratedArtifactError::AlreadyMarked)
@@ -879,8 +891,12 @@ fn a_mark_needs_a_related_member_the_newest_version_and_is_recorded_once() {
         &GeneratedArtifactEvent::DraftPartsRegenerated(regenerated_golden()),
     )
     .unwrap();
-    assert!(marked_then_updated.mark_of(1).is_some());
-    assert!(marked_then_updated.mark_of(2).is_none());
+    assert!(marked_then_updated
+        .mark_of(GeneratedArtifactKind::Prd, 1)
+        .is_some());
+    assert!(marked_then_updated
+        .mark_of(GeneratedArtifactKind::Prd, 2)
+        .is_none());
     assert_eq!(marked_then_updated.version, 3);
 }
 
@@ -1019,4 +1035,237 @@ fn a_regeneration_beyond_the_lineage_or_cause_budget_is_refused_by_decide_and_th
         command(regenerated_golden().parts, vec![cause; MAX_PART_CAUSES])
     )
     .is_ok());
+}
+
+const NEW_KINDS: [GeneratedArtifactKind; 4] = [
+    GeneratedArtifactKind::Ux,
+    GeneratedArtifactKind::Architecture,
+    GeneratedArtifactKind::Epic,
+    GeneratedArtifactKind::Story,
+];
+
+fn of_kind(kind: GeneratedArtifactKind) -> DraftGenerated {
+    DraftGenerated { kind, ..golden() }
+}
+
+#[test]
+fn each_new_kind_replays_its_own_golden_and_the_prd_golden_stays() {
+    let goldens = [
+        include_str!("golden/artifact_draft_generated_ux.canonical.hex"),
+        include_str!("golden/artifact_draft_generated_architecture.canonical.hex"),
+        include_str!("golden/artifact_draft_generated_epic.canonical.hex"),
+        include_str!("golden/artifact_draft_generated_story.canonical.hex"),
+    ];
+    for (kind, golden_hex) in NEW_KINDS.into_iter().zip(goldens) {
+        let event =
+            DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(of_kind(kind)));
+        assert_eq!(
+            encode_hex(&event),
+            golden_hex.trim(),
+            "canonical golden mismatch for {kind:?}"
+        );
+        assert_ne!(
+            golden_hex.trim(),
+            include_str!("golden/artifact_draft_generated.canonical.hex").trim(),
+            "{kind:?} is not the PRD bytes"
+        );
+    }
+    // A kind is the only difference to the PRD draft: the string tag, not an ordinal.
+    let prd = encode_hex(&DomainEvent::GeneratedArtifact(
+        GeneratedArtifactEvent::DraftGenerated(golden()),
+    ));
+    assert_eq!(
+        prd,
+        include_str!("golden/artifact_draft_generated.canonical.hex").trim(),
+        "the PRD golden is unchanged"
+    );
+}
+
+#[test]
+fn every_kind_round_trips_for_a_draft_an_update_and_a_mark() {
+    for kind in GENERATED_ARTIFACT_KINDS {
+        let mut state = GeneratedArtifactState::default();
+        let events = [
+            GeneratedArtifactEvent::DraftGenerated(of_kind(kind)),
+            GeneratedArtifactEvent::DraftPartsRegenerated(DraftPartsRegenerated {
+                kind,
+                ..regenerated_golden()
+            }),
+            GeneratedArtifactEvent::ArtifactVersionOfficialMarked(ArtifactVersionOfficialMarked {
+                kind,
+                ..marked_golden()
+            }),
+        ];
+        for (index, event) in events.iter().enumerate() {
+            let json = serde_json::to_string(event).expect("serialize");
+            let back: GeneratedArtifactEvent = serde_json::from_str(&json).expect("decode");
+            assert_eq!(&back, event, "{kind:?} event {index}");
+            evolve(&mut state, id(300 + index as u128), &back).expect("fold");
+        }
+        assert_eq!(state.drafts.len(), 2);
+        assert!(state.drafts.iter().all(|d| d.generated.kind == kind));
+        assert_eq!(state.mark_of(kind, 2).map(|m| m.kind), Some(kind));
+    }
+    // Draft tags are the names the earlier PRD events already use.
+    assert_eq!(
+        serde_json::to_string(&GeneratedArtifactKind::Prd).unwrap(),
+        "\"Prd\""
+    );
+    assert_eq!(
+        serde_json::from_str::<GeneratedArtifactKind>("\"Architecture\"").unwrap(),
+        GeneratedArtifactKind::Architecture
+    );
+}
+
+#[test]
+fn kinds_count_their_versions_apart_and_a_same_number_is_another_draft() {
+    let mut state = generated_state();
+    // A UX draft is its own number 1 on the same stream.
+    let ux = decide_generate(
+        &state,
+        &facts(),
+        GenerateDraft {
+            kind: GeneratedArtifactKind::Ux,
+            ..command(lineage())
+        },
+    )
+    .expect("ux v1 beside prd v1");
+    assert_eq!((ux.kind, ux.version), (GeneratedArtifactKind::Ux, 1));
+    evolve(
+        &mut state,
+        id(210),
+        &GeneratedArtifactEvent::DraftGenerated(ux),
+    )
+    .unwrap();
+    assert_eq!(state.version, 2, "the stream counts events");
+    assert_eq!(state.next_version(GeneratedArtifactKind::Prd), Some(2));
+    assert_eq!(state.next_version(GeneratedArtifactKind::Ux), Some(2));
+    assert_eq!(state.next_version(GeneratedArtifactKind::Story), Some(1));
+    assert_eq!(
+        state
+            .draft(GeneratedArtifactKind::Ux, 1)
+            .map(|d| d.event_id),
+        Some(id(210))
+    );
+    assert_eq!(
+        state
+            .draft(GeneratedArtifactKind::Prd, 1)
+            .map(|d| d.event_id),
+        Some(id(200))
+    );
+    assert!(state.draft(GeneratedArtifactKind::Epic, 1).is_none());
+    // A number out of order is judged within its own kind.
+    let snapshot = state.clone();
+    assert_eq!(
+        evolve(
+            &mut state,
+            id(211),
+            &GeneratedArtifactEvent::DraftGenerated(DraftGenerated {
+                version: 3,
+                ..of_kind(GeneratedArtifactKind::Ux)
+            })
+        ),
+        Err(GeneratedArtifactError::OutOfOrder)
+    );
+    assert_eq!(state, snapshot);
+    // The newest of each kind is its own.
+    assert_eq!(
+        state
+            .latest(GeneratedArtifactKind::Ux)
+            .map(|d| d.generated.kind),
+        Some(GeneratedArtifactKind::Ux)
+    );
+}
+
+#[test]
+fn a_new_draft_of_one_kind_never_supersedes_a_mark_or_an_update_of_another() {
+    let mut state = generated_state();
+    // Mark PRD v1, then add UX v1: UX v1 is a different draft and may be marked.
+    let prd_mark = decide_mark(
+        &state,
+        &related_facts(),
+        MarkVersion {
+            topic_id: TOPIC,
+            marked_by: MEMBER,
+            kind: GeneratedArtifactKind::Prd,
+            version: 1,
+            marked_topic_version: 13,
+        },
+    )
+    .expect("prd v1 mark");
+    evolve(
+        &mut state,
+        id(220),
+        &GeneratedArtifactEvent::ArtifactVersionOfficialMarked(prd_mark),
+    )
+    .unwrap();
+    evolve(
+        &mut state,
+        id(221),
+        &GeneratedArtifactEvent::DraftGenerated(of_kind(GeneratedArtifactKind::Ux)),
+    )
+    .unwrap();
+    assert!(state.mark_of(GeneratedArtifactKind::Prd, 1).is_some());
+    assert!(
+        state.mark_of(GeneratedArtifactKind::Ux, 1).is_none(),
+        "the PRD mark of the same number is not the UX draft's"
+    );
+    let mark_ux = |state: &GeneratedArtifactState| {
+        decide_mark(
+            state,
+            &related_facts(),
+            MarkVersion {
+                topic_id: TOPIC,
+                marked_by: MEMBER,
+                kind: GeneratedArtifactKind::Ux,
+                version: 1,
+                marked_topic_version: 14,
+            },
+        )
+    };
+    let ux_mark = mark_ux(&state).expect("ux v1 is not already marked by the PRD v1 mark");
+    evolve(
+        &mut state,
+        id(222),
+        &GeneratedArtifactEvent::ArtifactVersionOfficialMarked(ux_mark),
+    )
+    .unwrap();
+    assert_eq!(
+        mark_ux(&state),
+        Err(GeneratedArtifactError::AlreadyMarked),
+        "each kind's version is marked once"
+    );
+    // An update of PRD v1 leaves UX v1 the newest UX draft and marked.
+    evolve(
+        &mut state,
+        id(223),
+        &GeneratedArtifactEvent::DraftPartsRegenerated(regenerated_golden()),
+    )
+    .unwrap();
+    assert_eq!(
+        state
+            .latest(GeneratedArtifactKind::Ux)
+            .map(|d| d.generated.version),
+        Some(1)
+    );
+    assert!(state.mark_of(GeneratedArtifactKind::Ux, 1).is_some());
+    assert!(state.mark_of(GeneratedArtifactKind::Prd, 2).is_none());
+    // A regeneration of UX names its own kind's base.
+    assert_eq!(
+        decide_regenerate(
+            &state,
+            &facts(),
+            RegenerateParts {
+                topic_id: TOPIC,
+                regenerated_by: MEMBER,
+                kind: GeneratedArtifactKind::Story,
+                base_version: 1,
+                generated_topic_version: 12,
+                body: r(40, 1),
+                parts: regenerated_golden().parts,
+                causes: regenerated_golden().causes,
+            }
+        ),
+        Err(GeneratedArtifactError::NoSuchVersion)
+    );
 }

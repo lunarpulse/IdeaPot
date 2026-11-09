@@ -65,7 +65,7 @@ pub struct ImpactChange {
     pub official: Option<ImpactOfficialWire>,
     pub executions: Vec<ImpactExecutionWire>,
     pub artifacts: Vec<ImpactArtifactWire>,
-    /// The generated PRD draft parts this change reaches, derived on read
+    /// The generated draft parts (of any kind) this change reaches, derived on read
     /// from the drafts' generation-time lineage.
     pub generated_drafts: Vec<ArtifactImpactWire>,
     pub people: Vec<ImpactPersonWire>,

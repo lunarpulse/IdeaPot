@@ -70,7 +70,7 @@ const NO_OFFICIAL: &str = "Official content is required before generating a PRD 
 const NOT_PERSON: &str = "Only a person can generate an artifact draft.";
 const KIND_EMPTY: &str = "Choose the kind of artifact to generate.";
 const KIND_CONTROL: &str = "Remove control characters from the artifact kind.";
-const KIND_UNSUPPORTED: &str = "Only a PRD draft can be generated.";
+const KIND_UNSUPPORTED: &str = "Choose PRD, UX, Architecture, Epic or Story.";
 
 const WORDING: &str = "Adopt a written-decision pilot";
 const CONDITIONS: &str = "Only reversible steps";
@@ -1208,9 +1208,12 @@ async fn raw_kind_and_principal_are_refused_before_any_port_call() {
         ("pr\u{0}d", KIND_CONTROL),
         ("prd\u{85}", KIND_CONTROL),
         ("PRD", KIND_UNSUPPORTED),
-        ("ux", KIND_UNSUPPORTED),
-        ("architecture", KIND_UNSUPPORTED),
+        ("Ux", KIND_UNSUPPORTED),
+        ("design", KIND_UNSUPPORTED),
+        ("stories", KIND_UNSUPPORTED),
         ("prd prd", KIND_UNSUPPORTED),
+        ("ux\u{7f}", KIND_CONTROL),
+        ("epic\r", KIND_CONTROL),
     ];
     for (kind, message) in cases {
         let mut attempt = request.clone();
@@ -2496,12 +2499,32 @@ impl Fixture {
         self.store.content(&record.generated.body).expect("a body")
     }
 
+    /// The text of draft `version` of `kind`.
+    fn body_of_kind(
+        &self,
+        kind: ideapot_application::GeneratedArtifactKind,
+        version: u64,
+    ) -> String {
+        let state = self.folded();
+        let record = state.draft(kind, version).expect("the draft exists");
+        self.store.content(&record.generated.body).expect("a body")
+    }
+
     async fn update_request(&self) -> UpdateArtifactRequest {
+        self.update_request_of("PRD").await
+    }
+
+    /// The update request of a member who just read the newest draft of the
+    /// kind the label names.
+    async fn update_request_of(&self, label: &str) -> UpdateArtifactRequest {
         let read = self.read(OWNER).await;
         UpdateArtifactRequest {
             topic_id: self.topic,
             command_id: self.command(),
-            base_version: read.drafts.first().map_or(0, |draft| draft.version),
+            kind: ideapot_wire::artifact::artifact_kind_value(label)
+                .expect("a kind label")
+                .into(),
+            base_version: newest_of(&read, label),
             topic_version: read.topic_version,
             official_version: read.official_stream_version,
             generated_version: read.generated_version,
@@ -2524,12 +2547,28 @@ impl Fixture {
         self.update(who, request).await
     }
 
+    async fn update_kind(
+        &self,
+        who: u128,
+        label: &str,
+    ) -> Result<ideapot_application::UpdateArtifactReceipt, WorkbenchError> {
+        let request = self.update_request_of(label).await;
+        self.update(who, request).await
+    }
+
     async fn mark_request(&self) -> MarkArtifactRequest {
+        self.mark_request_of("PRD").await
+    }
+
+    async fn mark_request_of(&self, label: &str) -> MarkArtifactRequest {
         let read = self.read(OWNER).await;
         MarkArtifactRequest {
             topic_id: self.topic,
             command_id: self.command(),
-            version: read.drafts.first().map_or(0, |draft| draft.version),
+            kind: ideapot_wire::artifact::artifact_kind_value(label)
+                .expect("a kind label")
+                .into(),
+            version: newest_of(&read, label),
             topic_version: read.topic_version,
             official_version: read.official_stream_version,
             generated_version: read.generated_version,
@@ -2549,6 +2588,15 @@ impl Fixture {
         who: u128,
     ) -> Result<ideapot_application::MarkArtifactReceipt, WorkbenchError> {
         let request = self.mark_request().await;
+        self.mark(who, request).await
+    }
+
+    async fn mark_kind(
+        &self,
+        who: u128,
+        label: &str,
+    ) -> Result<ideapot_application::MarkArtifactReceipt, WorkbenchError> {
+        let request = self.mark_request_of(label).await;
         self.mark(who, request).await
     }
 
@@ -2572,6 +2620,14 @@ impl Fixture {
 }
 
 /// The section texts of a PRD body, by splitting at the template headings.
+/// The number of the newest draft of the kind `label` names in `read`.
+fn newest_of(read: &ArtifactsWire, label: &str) -> u64 {
+    read.drafts
+        .iter()
+        .find(|draft| draft.kind == label && !draft.superseded)
+        .map_or(0, |draft| draft.version)
+}
+
 fn section_texts(body: &str) -> Vec<String> {
     let rest = body.strip_prefix(HEADER).expect("the fixed preamble");
     let mut sections: Vec<String> = Vec::new();
@@ -3189,7 +3245,12 @@ async fn only_a_current_related_member_marks_the_newest_unchanged_version() {
         (3, 2),
         "the mark is no version"
     );
-    assert_eq!(state.mark_of(2).map(|mark| mark.marked_by), Some(id(A)));
+    assert_eq!(
+        state
+            .mark_of(ideapot_application::GeneratedArtifactKind::Prd, 2)
+            .map(|mark| mark.marked_by),
+        Some(id(A))
+    );
     // The same command id replays; another command id is a clear no-op.
     assert_eq!(f.mark(A, request.clone()).await.unwrap(), receipt);
     assert_eq!(f.store.event_count(), events + 1);
@@ -3673,4 +3734,673 @@ async fn a_withdrawn_input_only_the_base_cited_hides_the_comparison_not_the_new_
         assert!(base.sections.is_empty());
         assert!(!has_uuid(&text), "uuid {text}");
     }
+}
+
+// ---- Templates: PRD, UX, Architecture, Epic and Story on one stream ----
+
+use ideapot_application::{GeneratedArtifactKind as Kind, GENERATED_ARTIFACT_KINDS};
+
+const LABELS: [&str; 5] = ["PRD", "UX", "Architecture", "Epic", "Story"];
+const REQUESTS: [&str; 5] = ["prd", "ux", "architecture", "epic", "story"];
+/// The purpose items of each kind's `Unconfirmed` part, written out here
+/// independently of the renderer.
+const PURPOSE: [[&str; 3]; 5] = [
+    ["Product requirements", "Scope", "Success measures"],
+    [
+        "Users and context of use",
+        "Journeys and interactions",
+        "Accessibility",
+    ],
+    [
+        "System boundaries and components",
+        "Interfaces and data flows",
+        "Quality attributes and constraints",
+    ],
+    [
+        "Goals and scope",
+        "Outcomes and success criteria",
+        "Dependencies",
+    ],
+    [
+        "Users and needs",
+        "Behavior and scope",
+        "Acceptance criteria",
+    ],
+];
+
+impl Fixture {
+    /// Generates one draft of each kind, in order, as `who`.
+    async fn generate_all(&self, who: u128) {
+        for request in REQUESTS {
+            let request = self.request(request).await;
+            self.generate(who, request).await.expect("generated");
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_selection_generates_exactly_that_kind_and_numbers_count_per_kind() {
+    let f = Fixture::officialized().await;
+    let mut events = f.store.event_count();
+    for (index, request) in REQUESTS.into_iter().enumerate() {
+        let receipt = f.generate(A, f.request(request).await).await.unwrap();
+        assert_eq!(receipt.version, 1, "{request} is its own number 1");
+        events += 1;
+        assert_eq!(f.store.event_count(), events, "one event per selection");
+        let drafts = drafts_of(&f);
+        assert_eq!(drafts.len(), index + 1, "only the requested kind is added");
+        let draft = drafts.last().unwrap();
+        assert_eq!(
+            (draft.kind, draft.version),
+            (GENERATED_ARTIFACT_KINDS[index], 1)
+        );
+        assert_eq!(draft.generated_by, id(A));
+    }
+    let kinds: Vec<_> = drafts_of(&f).iter().map(|draft| draft.kind).collect();
+    assert_eq!(kinds, GENERATED_ARTIFACT_KINDS);
+    // The stream counts events; the kinds count their own drafts.
+    let read = f.read(OWNER).await;
+    assert_eq!(read.generated_version, 5);
+    assert_eq!(
+        read.drafts
+            .iter()
+            .map(|draft| (draft.kind.as_str(), draft.version, draft.superseded))
+            .collect::<Vec<_>>(),
+        [
+            ("Story", 1, false),
+            ("Epic", 1, false),
+            ("Architecture", 1, false),
+            ("UX", 1, false),
+            ("PRD", 1, false)
+        ],
+        "five v1 drafts, none superseding another"
+    );
+    // A second draft of one kind supersedes only that kind's v1.
+    assert_eq!(
+        f.generate(B, f.request("ux").await).await.unwrap().version,
+        2
+    );
+    let read = f.read(OWNER).await;
+    assert_eq!(
+        read.drafts
+            .iter()
+            .map(|draft| (draft.kind.as_str(), draft.version, draft.superseded))
+            .collect::<Vec<_>>(),
+        [
+            ("UX", 2, false),
+            ("Story", 1, false),
+            ("Epic", 1, false),
+            ("Architecture", 1, false),
+            ("UX", 1, true),
+            ("PRD", 1, false)
+        ]
+    );
+    assert!(read
+        .drafts
+        .iter()
+        .filter(|draft| !draft.superseded)
+        .all(|draft| draft.standing == DraftStandingWire::Current && draft.pending.is_none()));
+}
+
+#[tokio::test]
+async fn every_kind_has_its_own_template_over_the_same_official_input_and_lineage() {
+    let f = Fixture::officialized().await;
+    f.generate_all(A).await;
+    let drafts = drafts_of(&f);
+    let prd_body = f.body_of_kind(Kind::Prd, 1);
+    for (index, draft) in drafts.iter().enumerate() {
+        let body = f.store.content(&draft.body).unwrap();
+        let (label, purpose) = (LABELS[index], PURPOSE[index]);
+        assert!(
+            body.starts_with(&format!("# {label} draft\n\nDraft — not official content.")),
+            "{label}: {body}"
+        );
+        // Official wording, its conditions and uncertainty, the premise chain
+        // with its conditions and evidence, and the open points are in every
+        // kind.
+        for expected in [
+            "## Official decision",
+            &format!("> {WORDING}"),
+            &format!("- Official conditions:\n  > {CONDITIONS}"),
+            &format!("- Official uncertainty:\n  > {UNCERTAINTY}"),
+            &format!("- Condition [{CONDITIONAL}]:\n  > {P_TEXT}\n  Stated condition:\n  > {P_CONDITION}"),
+            &format!("  - Evidence: {MATERIAL_TITLE} (version 1)"),
+            &format!("- Dependency (depth 1) [{UNCERTAIN}]:\n  > {Q_TEXT}"),
+            &format!("- Conditional claim [{IF_PREMISE}]:\n  > {U_TEXT}"),
+            &format!("- Dispute [Unresolved]:\n  > {U_TEXT}\n  Disputes:\n  > {P_TEXT}"),
+        ] {
+            assert!(body.contains(expected), "{label} lacks {expected:?}");
+        }
+        // The purpose items are all `Unconfirmed`: nothing was classified or
+        // promoted into a requirement, a design, a task or an acceptance
+        // statement.
+        let tail = body.split("## Unconfirmed\n\n").nth(1).expect("the part");
+        assert_eq!(
+            tail,
+            format!(
+                "- {}: Unconfirmed\n- {}: Unconfirmed\n- {}: Unconfirmed\n",
+                purpose[0], purpose[1], purpose[2]
+            ),
+            "{label}"
+        );
+        // Only the title and the purpose items differ from the PRD.
+        let sections = |text: &str| -> Vec<String> {
+            text.split("\n## ").skip(1).map(str::to_owned).collect()
+        };
+        assert_eq!(
+            sections(&body)[..4],
+            sections(&prd_body)[..4],
+            "{label} shares the four input parts"
+        );
+        // The same inputs give the same lineage, entry for entry.
+        assert_eq!(draft.lineage, drafts[0].lineage, "{label}");
+        assert!(!has_uuid(&body));
+    }
+    let bodies: BTreeSet<String> = drafts
+        .iter()
+        .map(|draft| f.store.content(&draft.body).unwrap())
+        .collect();
+    assert_eq!(bodies.len(), 5, "five different texts");
+    // The wire carries the label and the per-section lineage of each kind.
+    let read = f.read(C).await;
+    for draft in &read.drafts {
+        let index = LABELS
+            .iter()
+            .position(|label| *label == draft.kind)
+            .unwrap();
+        assert_eq!(
+            draft.body.as_deref(),
+            Some(f.body_of_kind(GENERATED_ARTIFACT_KINDS[index], 1).as_str())
+        );
+        assert_eq!(draft.sections.len(), 5);
+        assert_eq!(
+            draft.sections[4].lineage.len(),
+            0,
+            "{}: the purpose items have no input to name",
+            draft.kind
+        );
+    }
+    assert!(!has_uuid(&json(&read)));
+}
+
+#[tokio::test]
+async fn a_kind_is_generated_again_deterministically_and_a_replay_belongs_to_its_kind() {
+    let f = Fixture::officialized().await;
+    // The same kind twice on the same input gives the same bytes.
+    f.generate(A, f.request("architecture").await)
+        .await
+        .unwrap();
+    f.generate(B, f.request("architecture").await)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.body_of_kind(Kind::Architecture, 1),
+        f.body_of_kind(Kind::Architecture, 2)
+    );
+    // A replay of one kind's command returns its receipt; the same command id
+    // for another kind is a different request.
+    let request = f.request("epic").await;
+    let receipt = f.generate(A, request.clone()).await.unwrap();
+    let events = f.store.event_count();
+    assert_eq!(f.generate(A, request.clone()).await.unwrap(), receipt);
+    assert_eq!(f.store.event_count(), events);
+    let mut other = request.clone();
+    other.kind = "story".into();
+    assert_eq!(f.generate(A, other).await, Err(WorkbenchError::Conflict));
+    assert_eq!(f.store.event_count(), events);
+    // A stale view of the stream conflicts whatever the kind: the expected
+    // version is the stream's, so another kind's write counts.
+    let stale = f.request("story").await;
+    f.generate(B, f.request("ux").await).await.unwrap();
+    assert_eq!(f.generate(A, stale).await, Err(WorkbenchError::Conflict));
+    assert_eq!(
+        f.generate(A, f.request("story").await)
+            .await
+            .unwrap()
+            .version,
+        1
+    );
+}
+
+#[tokio::test]
+async fn protected_inputs_leave_no_trace_in_any_kind() {
+    let (f, [hidden, shared]) = officialized_with_protected_inputs().await;
+    f.generate_all(A).await;
+    let reference = json(&normalized(f.read(OWNER).await));
+    for viewer in [A, B, C] {
+        assert_eq!(json(&normalized(f.read(viewer).await)), reference);
+    }
+    assert!(!reference.contains("Private notes") && !reference.contains("Shared notes"));
+    assert!(!has_uuid(&reference));
+    for draft in drafts_of(&f) {
+        let body = f.store.content(&draft.body).unwrap();
+        for text in [body.as_str(), json(&draft.lineage).as_str()] {
+            assert!(!text.contains("Private notes") && !text.contains("Shared notes"));
+            assert!(!text.contains(&hidden.to_string()) && !text.contains(&shared.to_string()));
+        }
+        assert!(draft
+            .lineage
+            .iter()
+            .all(|entry| entry.source_id != Some(hidden) && entry.source_id != Some(shared)));
+        assert!(body.contains("> Backed by private notes\n  - Evidence: Unconfirmed\n"));
+    }
+}
+
+#[tokio::test]
+async fn a_withdrawn_source_blocks_every_kind_with_no_body_and_no_count() {
+    let f = Fixture::officialized().await;
+    f.generate_all(A).await;
+    f.workbench(
+        OWNER,
+        WorkbenchActionWire::WithdrawMaterial {
+            material_id: f.material,
+            reason: "Wrong file".into(),
+        },
+    )
+    .await
+    .unwrap();
+    for viewer in [OWNER, A, C] {
+        let read = f.read(viewer).await;
+        assert_eq!(read.drafts.len(), 5);
+        for draft in &read.drafts {
+            assert_eq!(draft.standing, DraftStandingWire::SourceUnavailable);
+            assert!(draft.body.is_none() && draft.sections.is_empty());
+            assert!(draft.pending.is_none() && draft.impacts.is_empty() && draft.update.is_none());
+        }
+        let text = json(&read);
+        assert!(!text.contains(MATERIAL_TITLE));
+        assert!(!has_uuid(&text));
+    }
+    // An update or a mark of any kind is refused with the same safe line and
+    // writes nothing; so is a mark by a related member.
+    let events = f.store.event_count();
+    for label in LABELS {
+        assert_eq!(
+            f.update_kind(A, label).await,
+            Err(invalid(SOURCE_UNAVAILABLE)),
+            "{label}"
+        );
+        assert_eq!(
+            f.mark_kind(A, label).await,
+            Err(invalid(SOURCE_UNAVAILABLE)),
+            "{label}"
+        );
+    }
+    assert_eq!(f.store.event_count(), events);
+}
+
+#[tokio::test]
+async fn an_update_acts_on_its_own_kind_and_leaves_the_other_kinds_alone() {
+    let f = Fixture::officialized().await;
+    f.generate_all(A).await;
+    let before: Vec<String> = GENERATED_ARTIFACT_KINDS
+        .iter()
+        .map(|kind| f.body_of_kind(*kind, 1))
+        .collect();
+    f.raise_objection(C, f.p).await;
+    let read = f.read(OWNER).await;
+    // Every kind consumed the open points, so every kind asks for the same part.
+    for draft in &read.drafts {
+        assert_eq!(
+            draft.standing,
+            DraftStandingWire::ReviewNeeded,
+            "{}",
+            draft.kind
+        );
+        let pending = draft.pending.as_ref().expect("pending");
+        assert_eq!(
+            pending
+                .parts
+                .iter()
+                .map(|part| part.heading.as_str())
+                .collect::<Vec<_>>(),
+            ["Open dissent and unresolved points"],
+            "{}",
+            draft.kind
+        );
+    }
+    // Updating UX renders only UX's open points.
+    let events = f.store.event_count();
+    let receipt = f.update_kind(C, "UX").await.expect("update ux");
+    assert_eq!(receipt.version, 2, "UX's own next number");
+    assert_eq!(f.store.event_count(), events + 1);
+    let state = f.folded();
+    assert_eq!(
+        GENERATED_ARTIFACT_KINDS
+            .iter()
+            .map(|kind| state.latest(*kind).unwrap().generated.version)
+            .collect::<Vec<_>>(),
+        [1, 2, 1, 1, 1]
+    );
+    let (old, new) = (
+        section_texts_of("UX", &before[1]),
+        section_texts_of("UX", &f.body_of_kind(Kind::Ux, 2)),
+    );
+    assert_eq!(new[..3], old[..3]);
+    assert_eq!(new[4], old[4]);
+    assert_ne!(new[3], old[3]);
+    assert!(new[3].contains("- Objection [Under review] to the claim:\n  > Most decisions"));
+    for (index, kind) in GENERATED_ARTIFACT_KINDS.iter().enumerate() {
+        assert_eq!(
+            f.body_of_kind(*kind, 1),
+            before[index],
+            "v1 is never rewritten"
+        );
+    }
+    let read = f.read(OWNER).await;
+    let standing = |label: &str| {
+        read.drafts
+            .iter()
+            .find(|draft| draft.kind == label && !draft.superseded)
+            .map(|draft| (draft.version, draft.standing, draft.pending.is_some()))
+            .unwrap()
+    };
+    assert_eq!(standing("UX"), (2, DraftStandingWire::Current, false));
+    for label in ["PRD", "Architecture", "Epic", "Story"] {
+        assert_eq!(
+            standing(label),
+            (1, DraftStandingWire::ReviewNeeded, true),
+            "{label}"
+        );
+    }
+    let update = read
+        .drafts
+        .iter()
+        .find(|draft| draft.kind == "UX" && draft.version == 2)
+        .and_then(|draft| draft.update.as_ref())
+        .expect("the comparison of UX v2");
+    assert_eq!((update.base_version, update.diff_hidden), (1, false));
+    assert_eq!(update.parts[3].before.as_deref(), Some(old[3].as_str()));
+    assert_eq!(update.parts[3].after.as_deref(), Some(new[3].as_str()));
+    // The base of UX v2 is UX v1, not the PRD v1 of the same number.
+    // A request naming the wrong kind or an older number of its kind is refused.
+    let mut wrong = f.update_request_of("PRD").await;
+    wrong.kind = "ux".into();
+    assert_eq!(f.update(A, wrong).await, Err(WorkbenchError::Conflict));
+    let mut missing = f.update_request_of("Epic").await;
+    missing.kind = "story".into();
+    missing.base_version = 2;
+    assert_eq!(
+        f.update(A, missing).await,
+        Err(invalid("No such artifact version."))
+    );
+    assert_eq!(
+        f.update_kind(A, "UX").await,
+        Err(invalid(NOTHING_TO_UPDATE_UX))
+    );
+    // The other kinds are updated by their own requests, each to its own v2.
+    for label in ["PRD", "Architecture", "Epic", "Story"] {
+        assert_eq!(f.update_kind(B, label).await.expect(label).version, 2);
+    }
+}
+
+const NOTHING_TO_UPDATE_UX: &str =
+    "The UX draft already reflects the current topic input; there is nothing to update.";
+
+/// Splits a stored draft of the kind `label` into its five parts.
+fn section_texts_of(label: &str, body: &str) -> Vec<String> {
+    let rest = body
+        .strip_prefix(&HEADER.replacen("PRD", label, 1))
+        .expect("the kind's fixed preamble");
+    let mut sections: Vec<String> = Vec::new();
+    for line in rest.split_inclusive('\n') {
+        if line.starts_with("## ") {
+            sections.push(String::new());
+        }
+        sections.last_mut().expect("heading first").push_str(line);
+    }
+    assert_eq!(sections.len(), 5);
+    sections
+}
+
+#[tokio::test]
+async fn an_official_mark_is_per_kind_and_the_same_number_of_two_kinds_is_two_drafts() {
+    let f = Fixture::officialized().await;
+    f.generate(A, f.request("prd").await).await.unwrap();
+    f.generate(A, f.request("ux").await).await.unwrap();
+    f.raise_objection(C, f.p).await;
+    f.update_kind(A, "PRD").await.unwrap();
+    f.update_kind(A, "UX").await.unwrap();
+    // PRD v2 and UX v2 are two drafts of the same number.
+    let events = f.store.event_count();
+    // An unrelated member, a stale kind and a kind without a draft cannot mark.
+    assert_eq!(f.mark_kind(C, "UX").await, Err(invalid(NOT_RELATED)));
+    let mut old = f.mark_request_of("UX").await;
+    old.version = 1;
+    assert_eq!(f.mark(A, old).await, Err(WorkbenchError::Conflict));
+    let mut none = f.mark_request_of("PRD").await;
+    none.kind = "story".into();
+    assert_eq!(
+        f.mark(A, none).await,
+        Err(invalid("There is no Story draft yet."))
+    );
+    assert_eq!(f.store.event_count(), events);
+    // Marking UX v2 marks that draft only.
+    assert_eq!(f.mark_kind(A, "UX").await.unwrap().version, 2);
+    let state = f.folded();
+    assert!(state.mark_of(Kind::Ux, 2).is_some());
+    assert!(
+        state.mark_of(Kind::Prd, 2).is_none(),
+        "PRD v2 is not marked by it"
+    );
+    let read = f.read(OWNER).await;
+    let status = |label: &str, version: u64| {
+        read.drafts
+            .iter()
+            .find(|draft| draft.kind == label && draft.version == version)
+            .map(|draft| draft.status)
+            .unwrap()
+    };
+    assert_eq!(status("UX", 2), ArtifactStatusWire::OfficialMarked);
+    assert_eq!(status("PRD", 2), ArtifactStatusWire::Draft);
+    assert_eq!(status("UX", 1), ArtifactStatusWire::Draft);
+    // PRD v2 of the same number is then marked on its own and not refused as
+    // already marked.
+    assert_eq!(f.mark_kind(B, "PRD").await.unwrap().version, 2);
+    // Each kind's version is marked once.
+    assert_eq!(f.mark_kind(A, "UX").await, Err(invalid(ALREADY_MARKED)));
+    assert_eq!(f.mark_kind(A, "PRD").await, Err(invalid(ALREADY_MARKED)));
+    let read = f.read(A).await;
+    for (label, by) in [("UX", "zara"), ("PRD", "mina")] {
+        let draft = read
+            .drafts
+            .iter()
+            .find(|draft| draft.kind == label && draft.version == 2)
+            .unwrap();
+        assert_eq!(draft.status, ArtifactStatusWire::OfficialMarked);
+        assert_eq!(draft.mark.as_ref().unwrap().marked_by, by);
+    }
+    // The decision and the agreement are untouched.
+    let official = f
+        .store
+        .events()
+        .into_iter()
+        .filter(|recorded| matches!(recorded.event, DomainEvent::DecisionOfficialized(_)))
+        .count();
+    assert_eq!(official, 1);
+}
+
+#[tokio::test]
+async fn a_marked_version_of_one_kind_is_kept_when_another_kind_gets_a_new_version() {
+    let f = Fixture::officialized().await;
+    f.generate(A, f.request("story").await).await.unwrap();
+    assert_eq!(f.mark_kind(A, "Story").await.unwrap().version, 1);
+    // A new draft of every other kind and an update of PRD change nothing
+    // about the Story mark or its currency.
+    f.generate(A, f.request("prd").await).await.unwrap();
+    f.generate(A, f.request("epic").await).await.unwrap();
+    f.raise_objection(C, f.p).await;
+    f.update_kind(A, "PRD").await.unwrap();
+    let read = f.read(OWNER).await;
+    let story = read
+        .drafts
+        .iter()
+        .find(|draft| draft.kind == "Story")
+        .unwrap();
+    assert_eq!(story.status, ArtifactStatusWire::OfficialMarked);
+    assert!(!story.superseded, "a PRD update supersedes no Story");
+    assert_eq!(
+        story.standing,
+        DraftStandingWire::ReviewNeeded,
+        "its own input changed"
+    );
+    assert!(story.pending.is_some());
+    // The review-needed Story is refused a second mark and update-then-mark
+    // needs its own update first.
+    assert_eq!(f.mark_kind(A, "Story").await, Err(invalid(ALREADY_MARKED)));
+    assert_eq!(f.update_kind(A, "Story").await.unwrap().version, 2);
+    assert_eq!(
+        f.folded().mark_of(Kind::Story, 2).map(|mark| mark.version),
+        None,
+        "the new version is a draft, not a mark"
+    );
+    assert!(
+        f.folded().mark_of(Kind::Story, 1).is_some(),
+        "the past mark stays a fact"
+    );
+}
+
+#[tokio::test]
+async fn a_recorded_change_reaches_each_kind_with_its_own_kind_and_number_on_both_screens() {
+    let f = Fixture::officialized().await;
+    let first = f.propose_invariant(INVARIANT_ONE).await;
+    f.generate(A, f.request("prd").await).await.unwrap();
+    f.generate(A, f.request("ux").await).await.unwrap();
+    // Revised after both drafts listed it.
+    f.revise_invariant(first, 1, "Keep a tested rollback path")
+        .await;
+    let read = f.read(OWNER).await;
+    for label in ["PRD", "UX"] {
+        let draft = read
+            .drafts
+            .iter()
+            .find(|draft| draft.kind == label)
+            .unwrap();
+        assert_eq!(draft.version, 1, "{label}");
+        assert_eq!(draft.standing, DraftStandingWire::ReviewNeeded, "{label}");
+        let [impact] = draft.impacts.as_slice() else {
+            panic!("{label}: {:?}", draft.impacts)
+        };
+        assert_eq!((impact.kind.as_str(), impact.draft_version), (label, 1));
+        assert_eq!(impact.part.as_deref(), Some("Premises and evidence"));
+        assert_eq!(
+            draft.pending.as_ref().map(|pending| pending
+                .parts
+                .iter()
+                .map(|part| part.heading.as_str())
+                .collect::<Vec<_>>()),
+            Some(vec!["Premises and evidence"]),
+            "{label}"
+        );
+    }
+    // S-09 lists one row per kind on the same change row.
+    let review = f.impact_read(C).await;
+    let rows: Vec<_> = review
+        .changes
+        .iter()
+        .flat_map(|change| &change.generated_drafts)
+        .map(|impact| (impact.kind.as_str(), impact.draft_version))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.contains(&("PRD", 1)) && rows.contains(&("UX", 1)),
+        "{rows:?}"
+    );
+    // Updating UX settles UX's v2 only: PRD v1 keeps its review and its impact.
+    assert_eq!(f.update_kind(A, "UX").await.unwrap().version, 2);
+    let read = f.read(OWNER).await;
+    let ux2 = read
+        .drafts
+        .iter()
+        .find(|draft| draft.kind == "UX" && draft.version == 2)
+        .unwrap();
+    assert_eq!(ux2.standing, DraftStandingWire::Current);
+    assert!(ux2.impacts.is_empty() && ux2.pending.is_none());
+    let prd1 = read
+        .drafts
+        .iter()
+        .find(|draft| draft.kind == "PRD" && draft.version == 1)
+        .unwrap();
+    assert_eq!(prd1.standing, DraftStandingWire::ReviewNeeded);
+    assert_eq!(prd1.impacts.len(), 1);
+    assert!(prd1.pending.is_some());
+    let ux1 = read
+        .drafts
+        .iter()
+        .find(|draft| draft.kind == "UX" && draft.version == 1)
+        .unwrap();
+    assert!(ux1.superseded, "UX v1 is superseded by UX v2 only");
+    assert!(!prd1.superseded);
+    assert!(!has_uuid(&json(&read)));
+    // The mark of PRD v1 is refused until PRD itself is updated.
+    assert_eq!(f.mark_kind(A, "PRD").await, Err(invalid(REVIEW_NEEDED)));
+    assert_eq!(f.mark_kind(A, "UX").await.unwrap().version, 2);
+}
+
+#[tokio::test]
+async fn the_kind_of_an_update_or_a_mark_is_checked_before_any_port_call_and_binds_its_replay() {
+    let f = Fixture::officialized().await;
+    f.generate(A, f.request("prd").await).await.unwrap();
+    f.generate(A, f.request("ux").await).await.unwrap();
+    f.raise_objection(C, f.p).await;
+    let recording = Recording::new(&f);
+    let ports = ArtifactPorts {
+        commit: &recording,
+        reads: &recording,
+        content: f.store.as_ref(),
+        ids: &f.ids,
+        clock: f.clock.as_ref(),
+    };
+    let update = f.update_request_of("UX").await;
+    let mark = f.mark_request_of("UX").await;
+    for (kind, message) in [
+        ("", KIND_EMPTY),
+        ("prd\n", KIND_CONTROL),
+        ("\u{7f}ux", KIND_CONTROL),
+        ("PRD", KIND_UNSUPPORTED),
+        ("design", KIND_UNSUPPORTED),
+        ("ux ux", KIND_UNSUPPORTED),
+    ] {
+        let mut changed = update.clone();
+        changed.kind = kind.into();
+        assert_eq!(
+            update_artifact(&ports, &human(A), changed).await,
+            Err(invalid(message)),
+            "update {kind:?}"
+        );
+        let mut changed = mark.clone();
+        changed.kind = kind.into();
+        assert_eq!(
+            mark_artifact_official(&ports, &human(A), changed).await,
+            Err(invalid(message)),
+            "mark {kind:?}"
+        );
+    }
+    assert_eq!(recording.calls(), 0, "no port was touched");
+    // The kind is part of the request: the same command id for another kind
+    // is a different request, never the first one's receipt.
+    let events = f.store.event_count();
+    let receipt = f.update(A, update.clone()).await.expect("ux update");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(f.update(A, update.clone()).await.unwrap(), receipt);
+    assert_eq!(f.store.event_count(), events + 1, "a replay writes nothing");
+    let mut other_kind = update.clone();
+    other_kind.kind = "prd".into();
+    assert_eq!(f.update(A, other_kind).await, Err(WorkbenchError::Conflict));
+    assert_eq!(f.store.event_count(), events + 1);
+    // A request naming a kind the topic has no draft of is refused in its own words.
+    let mut story = f.update_request_of("PRD").await;
+    story.kind = "story".into();
+    story.base_version = 1;
+    assert_eq!(
+        f.update(A, story).await,
+        Err(invalid("There is no Story draft yet."))
+    );
+    let mut epic = f.mark_request_of("PRD").await;
+    epic.kind = "epic".into();
+    assert_eq!(
+        f.mark(A, epic).await,
+        Err(invalid("There is no Epic draft yet."))
+    );
+    assert_eq!(f.store.event_count(), events + 1);
 }

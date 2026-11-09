@@ -605,11 +605,11 @@ pub(super) async fn artifact_generated(
     let request = commands.request(COMMAND, &owner_before).await;
     let batches = observed.count();
     let mut bad = request.clone();
-    bad.kind = "ux".into();
+    bad.kind = "design".into();
     assert_eq!(
         commands.generate(None, member, bad).await,
         Err(WorkbenchError::Invalid(
-            "Only a PRD draft can be generated.".into()
+            "Choose PRD, UX, Architecture, Epic or Story.".into()
         ))
     );
     let mut missing = request.clone();
@@ -1581,6 +1581,7 @@ impl Commands<'_> {
         UpdateArtifactRequest {
             topic_id: TOPIC,
             command_id: fixture_uuid(command),
+            kind: "prd".into(),
             base_version: read.drafts.first().map_or(0, |draft| draft.version),
             topic_version: read.topic_version,
             official_version: read.official_stream_version,
@@ -1592,6 +1593,7 @@ impl Commands<'_> {
         MarkArtifactRequest {
             topic_id: TOPIC,
             command_id: fixture_uuid(command),
+            kind: "prd".into(),
             version: read.drafts.first().map_or(0, |draft| draft.version),
             topic_version: read.topic_version,
             official_version: read.official_stream_version,
@@ -2363,4 +2365,487 @@ pub(super) async fn artifact_update(
             "{UPDATE_LABEL}: mark {mark} fault_{stage:?} rolled_back recovered\n"
         ));
     }
+}
+
+const TEMPLATES_LABEL: &str = "artifact_templates";
+const TEMPLATES_COMMAND: u128 = 0x7A761;
+/// Request text, label and the first purpose item of each kind's
+/// `Unconfirmed` part, written out independently of the renderer.
+const KINDS: [(&str, &str, &str); 5] = [
+    ("prd", "PRD", "Product requirements"),
+    ("ux", "UX", "Users and context of use"),
+    (
+        "architecture",
+        "Architecture",
+        "System boundaries and components",
+    ),
+    ("epic", "Epic", "Goals and scope"),
+    ("story", "Story", "Users and needs"),
+];
+
+impl Commands<'_> {
+    fn request_of(
+        &self,
+        command: u128,
+        read: &ArtifactsWire,
+        kind: &str,
+    ) -> GenerateArtifactRequest {
+        GenerateArtifactRequest {
+            topic_id: TOPIC,
+            command_id: fixture_uuid(command),
+            kind: kind.into(),
+            topic_version: read.topic_version,
+            official_version: read.official_stream_version,
+            generated_version: read.generated_version,
+        }
+    }
+
+    /// The update request of a member who read the newest draft of `label`.
+    fn update_request_for(
+        &self,
+        command: u128,
+        read: &ArtifactsWire,
+        kind: &str,
+        label: &str,
+    ) -> UpdateArtifactRequest {
+        UpdateArtifactRequest {
+            kind: kind.into(),
+            base_version: newest_version(read, label),
+            ..self.update_request(command, read)
+        }
+    }
+
+    fn mark_request_for(
+        &self,
+        command: u128,
+        read: &ArtifactsWire,
+        kind: &str,
+        label: &str,
+    ) -> MarkArtifactRequest {
+        MarkArtifactRequest {
+            kind: kind.into(),
+            version: newest_version(read, label),
+            ..self.mark_request(command, read)
+        }
+    }
+}
+
+/// The number of the newest draft of the kind `label` names.
+fn newest_version(read: &ArtifactsWire, label: &str) -> u64 {
+    read.drafts
+        .iter()
+        .find(|draft| draft.kind == label && !draft.superseded)
+        .map_or(0, |draft| draft.version)
+}
+
+/// The sections of a stored draft body, split at its fixed headings.
+fn sections_of(body: &str) -> Vec<String> {
+    body.split("\n## ").skip(1).map(str::to_owned).collect()
+}
+
+/// Independent oracle of the update and mark digest bytes of a kind: a PRD
+/// hashes the earlier layout, any other kind appends its request text.
+fn kind_command_digest(version_label: &str, numbers: [u64; 4], kind: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    lp(&mut hasher, version_label);
+    hasher.update(TOPIC.as_bytes());
+    for number in numbers {
+        hasher.update(number.to_be_bytes());
+    }
+    if kind != "prd" {
+        lp(&mut hasher, kind);
+    }
+    hasher.finalize().into()
+}
+
+/// Epic 7 entry 4 over every backend: PRD, UX, Architecture, Epic and Story
+/// drafts of one topic share the generated stream and are identified by
+/// `(kind, version)`. Each selection writes only its own kind; the numbers
+/// count per kind; a replay, a digest, an update, a mark and a conflict
+/// belong to their kind; other kinds' writes only conflict through the
+/// stream's expected version; a withdrawn input and a removed member behave
+/// for every kind.
+pub(super) async fn artifact_templates(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+    transcript: &mut String,
+) {
+    let generated = generated_artifact_stream_id(TOPIC);
+    let clock = Arc::new(FakeClock::new(NOW_MILLIS));
+    let ids = FakeId::new(0x7AC00, 0x7AC00);
+    let p = fixture(h, owner, member).await;
+    let observed = ObservedCommit::new(p.commit.clone(), false);
+    let commands = Commands {
+        p: &p,
+        commit: &observed,
+        ids: &ids,
+        clock: &clock,
+        owner,
+        member,
+    };
+
+    // One selection writes one event of that kind and nothing else.
+    let mut bodies = Vec::new();
+    for (index, (kind, label, purpose)) in KINDS.into_iter().enumerate() {
+        let read = commands.read(member, TOPIC).await.unwrap();
+        assert_eq!(read.generated_version, index as u64);
+        let request = commands.request_of(TEMPLATES_COMMAND + index as u128, &read, kind);
+        let before = replay(&p, TEMPLATES_LABEL).await;
+        let receipt = commands
+            .generate(None, member, request.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{TEMPLATES_LABEL}: {kind}: {error:?}"));
+        assert_eq!(receipt.version, 1, "{kind} is its own number 1");
+        let candidate = observed.last();
+        assert_eq!(candidate.events.len(), 1);
+        assert_eq!(candidate.content_writes.len(), 1);
+        let recorded = &candidate.events[0];
+        assert_eq!(recorded.header.stream_id, generated);
+        assert_eq!(workbench_topic_of(&recorded.event), Some(TOPIC));
+        let draft = draft_of(recorded);
+        assert_eq!(
+            (draft.kind, draft.version),
+            (crate::GENERATED_ARTIFACT_KINDS[index], 1)
+        );
+        assert_eq!(
+            candidate.idempotency.request_digest,
+            {
+                let mut hasher = Sha256::new();
+                lp(&mut hasher, "artifact-generate-v1");
+                hasher.update(TOPIC.as_bytes());
+                lp(&mut hasher, kind);
+                hasher.update(4_u64.to_be_bytes());
+                hasher.update(1_u64.to_be_bytes());
+                hasher.update((index as u64).to_be_bytes());
+                let digest: [u8; 32] = hasher.finalize().into();
+                digest
+            },
+            "{kind}: the kind is part of the digest"
+        );
+        let declared: BTreeMap<Uuid, u64> = candidate
+            .expected_versions
+            .iter()
+            .map(|expected| (expected.stream_id, expected.version))
+            .collect();
+        assert_eq!(
+            declared.get(&generated),
+            Some(&(index as u64)),
+            "the expected version is the stream's event count, whatever the kind"
+        );
+        let after = replay(&p, TEMPLATES_LABEL).await;
+        assert_eq!(after.events.len(), before.events.len() + 1);
+        let body = p
+            .content
+            .get(&draft.body)
+            .await
+            .unwrap()
+            .expect("the stored body");
+        assert!(body.starts_with(&format!("# {label} draft\n\n")), "{kind}");
+        assert!(
+            body.contains(&format!("- {purpose}: Unconfirmed\n")),
+            "{kind}"
+        );
+        assert!(body.contains(&format!("> {WORDING}")));
+        assert!(!contains_uuid(&body));
+        bodies.push(body);
+    }
+    assert_eq!(
+        bodies
+            .iter()
+            .map(|body| body.lines().next().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "# PRD draft",
+            "# UX draft",
+            "# Architecture draft",
+            "# Epic draft",
+            "# Story draft"
+        ]
+    );
+    for body in &bodies[1..] {
+        assert_eq!(sections_of(body)[..4], sections_of(&bodies[0])[..4]);
+    }
+
+    // Both members read the same five drafts, none superseding another.
+    let owner_read = commands.read(owner, TOPIC).await.unwrap();
+    let member_read = commands.read(member, TOPIC).await.unwrap();
+    assert_eq!(owner_read, member_read);
+    assert_eq!(owner_read.generated_version, 5);
+    assert_eq!(
+        owner_read
+            .drafts
+            .iter()
+            .map(|draft| (
+                draft.kind.as_str(),
+                draft.version,
+                draft.superseded,
+                draft.standing
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("Story", 1, false, DraftStandingWire::Current),
+            ("Epic", 1, false, DraftStandingWire::Current),
+            ("Architecture", 1, false, DraftStandingWire::Current),
+            ("UX", 1, false, DraftStandingWire::Current),
+            ("PRD", 1, false, DraftStandingWire::Current),
+        ]
+    );
+    let json = serde_json::to_string(&owner_read).unwrap();
+    assert!(!contains_uuid(&json));
+    transcript.push_str(&format!("{TEMPLATES_LABEL}: five kinds {json}\n"));
+
+    // A replay belongs to its kind: the same command id for another kind is a
+    // different digest. Another kind's write moves the stream, so a stale
+    // view conflicts whatever the kind of the writer.
+    // The request the member sent when the stream held one event.
+    let mut ux_request = commands.request_of(TEMPLATES_COMMAND + 1, &owner_read, "ux");
+    ux_request.generated_version = 1;
+    let batches = observed.count();
+    assert_eq!(
+        commands
+            .generate(None, member, ux_request.clone())
+            .await
+            .unwrap()
+            .version,
+        1
+    );
+    assert_eq!(observed.count(), batches, "a replay commits nothing");
+    let mut other_kind = ux_request;
+    other_kind.kind = "story".into();
+    assert_eq!(
+        commands.generate(None, member, other_kind).await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(observed.count(), batches);
+    let stale = commands.request_of(TEMPLATES_COMMAND + 20, &owner_read, "epic");
+    assert_eq!(
+        commands
+            .generate(
+                None,
+                owner,
+                commands.request_of(TEMPLATES_COMMAND + 21, &owner_read, "story")
+            )
+            .await
+            .unwrap()
+            .version,
+        2,
+        "a second Story is Story's own number 2"
+    );
+    let ledger = replay(&p, TEMPLATES_LABEL).await;
+    assert_eq!(
+        commands.generate(None, member, stale).await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(replay(&p, TEMPLATES_LABEL).await.events, ledger.events);
+
+    // A public objection reaches the open points of every kind's newest
+    // draft. Updating one kind renders only that kind's part and leaves the
+    // others; marking is per kind, so the same number of two kinds is two
+    // drafts.
+    compete(&p, owner, member, Competing::NewObjection).await;
+    let read = commands.read(member, TOPIC).await.unwrap();
+    for draft in read.drafts.iter().filter(|draft| !draft.superseded) {
+        assert_eq!(
+            draft.standing,
+            DraftStandingWire::ReviewNeeded,
+            "{}",
+            draft.kind
+        );
+        assert_eq!(
+            draft.pending.as_ref().map(|pending| pending
+                .parts
+                .iter()
+                .map(|part| part.heading.as_str())
+                .collect::<Vec<_>>()),
+            Some(vec!["Open dissent and unresolved points"]),
+            "{}",
+            draft.kind
+        );
+    }
+    let ux_before = bodies[1].clone();
+    let update = commands.update_request_for(TEMPLATES_COMMAND + 30, &read, "ux", "UX");
+    let ux2 = commands
+        .update(None, member, update.clone())
+        .await
+        .expect("ux update");
+    assert_eq!(ux2.version, 2);
+    let candidate = observed.last();
+    let regenerated = regenerated_of(&candidate.events[0]);
+    assert_eq!(
+        (
+            regenerated.kind,
+            regenerated.version,
+            regenerated.base_version
+        ),
+        (crate::GeneratedArtifactKind::Ux, 2, 1)
+    );
+    assert_eq!(candidate.idempotency.key.command_type, "UpdateArtifact");
+    assert_eq!(
+        candidate.idempotency.request_digest,
+        kind_command_digest(
+            "artifact-update-v1",
+            [
+                1,
+                read.topic_version,
+                read.official_stream_version,
+                read.generated_version
+            ],
+            "ux"
+        )
+    );
+    let ux_after = p.content.get(&regenerated.body).await.unwrap().unwrap();
+    assert!(ux_after.starts_with("# UX draft\n\n"));
+    assert_eq!(sections_of(&ux_after)[..3], sections_of(&ux_before)[..3]);
+    assert_eq!(sections_of(&ux_after)[4], sections_of(&ux_before)[4]);
+    assert_ne!(sections_of(&ux_after)[3], sections_of(&ux_before)[3]);
+    let read = commands.read(member, TOPIC).await.unwrap();
+    assert_eq!(
+        read.drafts
+            .iter()
+            .filter(|draft| !draft.superseded)
+            .map(|draft| (draft.kind.as_str(), draft.version, draft.standing))
+            .collect::<Vec<_>>(),
+        [
+            ("UX", 2, DraftStandingWire::Current),
+            ("Story", 2, DraftStandingWire::ReviewNeeded),
+            ("Epic", 1, DraftStandingWire::ReviewNeeded),
+            ("Architecture", 1, DraftStandingWire::ReviewNeeded),
+            ("PRD", 1, DraftStandingWire::ReviewNeeded),
+        ]
+    );
+    let mark_ux = commands.mark_request_for(TEMPLATES_COMMAND + 31, &read, "ux", "UX");
+    assert_eq!(
+        commands.mark(None, member, mark_ux).await.unwrap().version,
+        2
+    );
+    assert_eq!(
+        observed.last().idempotency.request_digest,
+        kind_command_digest(
+            "artifact-mark-v1",
+            [
+                2,
+                read.topic_version,
+                read.official_stream_version,
+                read.generated_version
+            ],
+            "ux"
+        )
+    );
+    // PRD v1 is updated to its own v2 and marked: the number 2 is free for PRD.
+    let read = commands.read(member, TOPIC).await.unwrap();
+    let prd_update = commands.update_request_for(TEMPLATES_COMMAND + 32, &read, "prd", "PRD");
+    assert_eq!(
+        commands
+            .update(None, member, prd_update)
+            .await
+            .unwrap()
+            .version,
+        2
+    );
+    let read = commands.read(member, TOPIC).await.unwrap();
+    let mark_prd = commands.mark_request_for(TEMPLATES_COMMAND + 33, &read, "prd", "PRD");
+    assert_eq!(
+        commands.mark(None, member, mark_prd).await.unwrap().version,
+        2
+    );
+    let read = commands.read(owner, TOPIC).await.unwrap();
+    let marked: Vec<_> = read
+        .drafts
+        .iter()
+        .filter(|draft| draft.status == ArtifactStatusWire::OfficialMarked)
+        .map(|draft| (draft.kind.as_str(), draft.version))
+        .collect();
+    assert_eq!(marked, [("PRD", 2), ("UX", 2)]);
+    // Each kind's version is marked once; another kind's mark is not it.
+    let again = commands.mark_request_for(TEMPLATES_COMMAND + 34, &read, "ux", "UX");
+    assert!(matches!(
+        commands.mark(None, member, again).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    let epic_pending = commands.mark_request_for(TEMPLATES_COMMAND + 35, &read, "epic", "Epic");
+    assert!(matches!(
+        commands.mark(None, member, epic_pending).await,
+        Err(WorkbenchError::Invalid(_))
+    ));
+    let mut state = crate::GeneratedArtifactState::default();
+    for recorded in p.reader.load_events(generated).await.unwrap() {
+        let DomainEvent::GeneratedArtifact(event) = &recorded.event else {
+            panic!("{TEMPLATES_LABEL}: not a generated event")
+        };
+        ideapot_domain::artifact::generated::evolve(&mut state, recorded.header.event_id, event)
+            .expect("the stream folds");
+    }
+    assert_eq!(state.drafts.len(), 8);
+    assert!(state.mark_of(crate::GeneratedArtifactKind::Ux, 2).is_some());
+    assert!(state
+        .mark_of(crate::GeneratedArtifactKind::Prd, 2)
+        .is_some());
+    assert!(state
+        .mark_of(crate::GeneratedArtifactKind::Story, 2)
+        .is_none());
+    assert!(state
+        .mark_of(crate::GeneratedArtifactKind::Epic, 1)
+        .is_none());
+    transcript.push_str(&format!(
+        "{TEMPLATES_LABEL}: updates and marks per kind drafts {} marks {}\n",
+        state.drafts.len(),
+        state.marks.len()
+    ));
+
+    // A withdrawn input makes every kind's drafts unavailable with no body,
+    // and an update or a mark of any kind is refused with no write.
+    compete(&p, owner, member, Competing::MaterialWithdrawal).await;
+    for viewer in [owner, member] {
+        let read = commands.read(viewer, TOPIC).await.unwrap();
+        assert_eq!(read.drafts.len(), 8);
+        for draft in &read.drafts {
+            assert_eq!(
+                draft.standing,
+                DraftStandingWire::SourceUnavailable,
+                "{} v{}",
+                draft.kind,
+                draft.version
+            );
+            assert!(draft.body.is_none() && draft.sections.is_empty() && draft.update.is_none());
+        }
+        let json = serde_json::to_string(&read).unwrap();
+        assert!(!contains_uuid(&json) && !json.contains(MATERIAL_TITLE));
+    }
+    let ledger = replay(&p, TEMPLATES_LABEL).await;
+    let read = commands.read(member, TOPIC).await.unwrap();
+    for (index, (kind, label, _)) in KINDS.into_iter().enumerate() {
+        let update =
+            commands.update_request_for(TEMPLATES_COMMAND + 40 + index as u128, &read, kind, label);
+        assert!(
+            matches!(
+                commands.update(None, member, update).await,
+                Err(WorkbenchError::Invalid(_))
+            ),
+            "{kind}"
+        );
+        let mark =
+            commands.mark_request_for(TEMPLATES_COMMAND + 50 + index as u128, &read, kind, label);
+        assert!(
+            matches!(
+                commands.mark(None, member, mark).await,
+                Err(WorkbenchError::Invalid(_))
+            ),
+            "{kind}"
+        );
+    }
+    assert_eq!(replay(&p, TEMPLATES_LABEL).await.events, ledger.events);
+
+    // A removed member's replay of any kind and read are not found.
+    compete(&p, owner, member, Competing::MemberRemoval).await;
+    let replayed = commands.request_of(TEMPLATES_COMMAND + 2, &owner_read, "architecture");
+    assert_eq!(
+        commands.generate(None, member, replayed).await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(
+        commands.read(member, TOPIC).await,
+        Err(WorkbenchError::NotFound)
+    );
+    transcript.push_str(&format!("{TEMPLATES_LABEL}: withdrawn removed ok\n"));
 }

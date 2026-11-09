@@ -37,9 +37,14 @@ fn basis(rendered_version: u64) -> ArtifactPartBasisWire {
 }
 
 fn draft(version: u64, standing: DraftStandingWire) -> ArtifactDraftWire {
+    draft_of("PRD", version, standing)
+}
+
+/// A draft of the kind `label` names; the number alone does not name it.
+fn draft_of(label: &str, version: u64, standing: DraftStandingWire) -> ArtifactDraftWire {
     let unavailable = standing == DraftStandingWire::SourceUnavailable;
     ArtifactDraftWire {
-        kind: "PRD".into(),
+        kind: label.into(),
         version,
         generated_topic_version: 6,
         official_version: 1,
@@ -52,7 +57,7 @@ fn draft(version: u64, standing: DraftStandingWire) -> ArtifactDraftWire {
         mark: None,
         update: None,
         pending: None,
-        body: (!unavailable).then(|| format!("# PRD draft\n\nBody {version}")),
+        body: (!unavailable).then(|| format!("# {label} draft\n\nBody {version}")),
         sections: if unavailable {
             vec![]
         } else {
@@ -219,7 +224,7 @@ fn the_screen_has_its_own_route_and_wakes_only_on_the_kinds_that_change_it() {
         "/topics/00000000-0000-0000-0000-000000000007/artifacts"
     );
     assert_eq!(
-        ARTIFACT_KINDS,
+        WAKE_KINDS,
         &[
             ChangeKind::Topic,
             ChangeKind::Agreement,
@@ -237,7 +242,7 @@ fn the_screen_has_its_own_route_and_wakes_only_on_the_kinds_that_change_it() {
 }
 
 #[test]
-fn the_request_declares_exactly_the_versions_that_were_read_and_only_prd_is_valid() {
+fn the_request_declares_exactly_the_versions_that_were_read_and_only_the_five_kinds_are_valid() {
     let data = artifacts(Some(official()), vec![draft(1, DraftStandingWire::Current)]);
     let source = source_of(&data);
     assert_eq!(
@@ -284,9 +289,21 @@ fn the_request_declares_exactly_the_versions_that_were_read_and_only_prd_is_vali
             has_official: false
         }
     );
-    let chosen = Fields::from([(KIND.to_owned(), "prd".to_owned())]);
-    assert_eq!(validate_kind(&chosen), Ok("prd".to_owned()));
-    for other in ["", "PRD", "ux", "prd "] {
+    for (value, _) in ARTIFACT_KINDS {
+        let chosen = Fields::from([(KIND.to_owned(), value.to_owned())]);
+        assert_eq!(validate_kind(&chosen), Ok(value.to_owned()));
+    }
+    assert_eq!(
+        kind_options(),
+        [
+            ("prd".to_owned(), "PRD".to_owned()),
+            ("ux".to_owned(), "UX".to_owned()),
+            ("architecture".to_owned(), "Architecture".to_owned()),
+            ("epic".to_owned(), "Epic".to_owned()),
+            ("story".to_owned(), "Story".to_owned()),
+        ]
+    );
+    for other in ["", "PRD", "UX", "prd ", "design", "ux,prd"] {
         let fields = Fields::from([(KIND.to_owned(), other.to_owned())]);
         assert_eq!(
             validate_kind(&fields).map_err(|errors| errors[KIND].clone()),
@@ -299,7 +316,20 @@ fn the_request_declares_exactly_the_versions_that_were_read_and_only_prd_is_vali
 
 #[test]
 fn the_fixed_labels_are_exact() {
-    assert_eq!(generated_text(&result(3)), "PRD draft v3 generated.");
+    assert_eq!(generated_text("prd", &result(3)), "PRD draft v3 generated.");
+    assert_eq!(generated_text("ux", &result(1)), "UX draft v1 generated.");
+    assert_eq!(
+        generated_text("architecture", &result(2)),
+        "Architecture draft v2 generated."
+    );
+    assert_eq!(
+        generated_text("epic", &result(2)),
+        "Epic draft v2 generated."
+    );
+    assert_eq!(
+        generated_text("story", &result(4)),
+        "Story draft v4 generated."
+    );
     assert_eq!(HEADING, "Artifacts (S-10)");
     assert_eq!(
         BOUNDARY,
@@ -317,7 +347,7 @@ fn the_fixed_labels_are_exact() {
     );
     assert_eq!(
         NO_OFFICIAL_REASON,
-        "Official content is required before generating a PRD draft."
+        "Official content is required before generating an artifact draft."
     );
     assert_eq!(standing_line(DraftStandingWire::Current), None);
     assert_eq!(
@@ -347,7 +377,14 @@ fn the_fixed_labels_are_exact() {
         source_text(&draft(2, DraftStandingWire::Current)),
         "Official version 1 · Decision wording v2 · Official at topic v5 · Generated at topic v6 by owner"
     );
-    assert_eq!(RECOVERY.label, "Retry PRD generation to confirm");
+    assert_eq!(
+        generate_wording("prd").recovery.label,
+        "Retry PRD generation to confirm"
+    );
+    assert_eq!(
+        generate_wording("ux").recovery.label,
+        "Retry UX generation to confirm"
+    );
 }
 
 #[test]
@@ -360,9 +397,10 @@ fn failures_map_to_the_conflict_line_the_server_wording_or_the_recovery() {
     );
     assert_eq!(
         failure_text(&failure(&ServerFnError::new(
-            "Official content is required before generating a PRD draft."
+            "Official content is required before generating a UX draft."
         ))),
-        Some(NO_OFFICIAL_REASON.to_owned())
+        Some("Official content is required before generating a UX draft.".to_owned()),
+        "the server's own kind-specific wording is passed on"
     );
     assert_eq!(
         failure_text(&failure(&ServerFnError::new("not found"))),
@@ -378,13 +416,13 @@ fn without_official_content_the_reason_shows_and_generation_is_disabled() {
         &[
             "<h2 id=\"artifact-official-heading\"",
             "No official content yet",
-            "Official content is required before generating a PRD draft.",
+            "Official content is required before generating an artifact draft.",
             "Open the official content (S-02)",
             "<details",
-            "<summary>Generate a PRD draft</summary>",
-            "<p id=\"artifact-generate-disabled\">Official content is required before generating a PRD draft.</p>",
+            "<summary>Generate an artifact draft</summary>",
+            "<p id=\"artifact-generate-disabled\">Official content is required before generating an artifact draft.</p>",
             "disabled",
-            "No PRD drafts yet",
+            "No artifact drafts yet",
         ],
     );
     assert!(
@@ -437,7 +475,7 @@ fn official_content_and_drafts_show_under_separate_labels_with_their_lineage() {
             "not the current decision",
         ],
     );
-    assert!(!html.contains("No PRD drafts yet"), "{html}");
+    assert!(!html.contains("No artifact drafts yet"), "{html}");
     assert!(!html.contains("<article"), "{html}");
     // A current draft carries no standing line; the review-needed one does.
     assert_eq!(
@@ -496,8 +534,14 @@ fn an_unknown_generation_shows_only_its_recovery_and_live_reads_and_a_reload_kee
         &html,
         &[
             "<h2 id=\"artifact-generate-heading\"",
-            &format!("<p id=\"artifact-generate-error\" role=\"alert\" class=\"mt-4\">{UNKNOWN_TEXT}</p>"),
-            &format!("<p id=\"artifact-generate-recovery-reason\">{}</p>", RECOVERY.reason),
+            &format!(
+                "<p id=\"artifact-generate-error\" role=\"alert\" class=\"mt-4\">{}</p>",
+                generate_wording("prd").unknown
+            ),
+            &format!(
+                "<p id=\"artifact-generate-recovery-reason\">{}</p>",
+                generate_wording("prd").recovery.reason
+            ),
             "<button id=\"artifact-generate-recovery\" type=\"button\"",
             "aria-describedby=\"artifact-generate-recovery-reason\"",
             "Retry PRD generation to confirm</button>",
@@ -508,7 +552,7 @@ fn an_unknown_generation_shows_only_its_recovery_and_live_reads_and_a_reload_kee
         .split_once("<section id=\"artifact-panel\"")
         .expect("the drafts stay mounted")
         .0;
-    for absent in ["<form", "<details", "Generate PRD draft"] {
+    for absent in ["<form", "<details", "Generate draft"] {
         assert!(!form_html.contains(absent), "{absent}: {html}");
     }
     // The lost request was committed: a live read shows the draft and new
@@ -582,7 +626,7 @@ fn an_unknown_generation_shows_only_its_recovery_and_live_reads_and_a_reload_kee
     );
     assert!(!html.contains("artifact-generate-recovery"), "{html}");
     assert!(
-        html.contains("<summary>Generate a PRD draft</summary>"),
+        html.contains("<summary>Generate an artifact draft</summary>"),
         "{html}"
     );
 }
@@ -653,6 +697,7 @@ fn impact(
     reconsideration: Option<ArtifactImpactReconsiderationWire>,
 ) -> ArtifactImpactWire {
     ArtifactImpactWire {
+        kind: "PRD".into(),
         draft_version: draft,
         official_version: 1,
         generated_topic_version: 6,
@@ -700,7 +745,7 @@ fn recorded_impacts_show_their_part_cause_versions_and_the_row_link() {
             "Affected part: Premises and evidence",
             "Cause: Invariant 1 was revised: version 1 → 2.",
             "Reconsideration 3 (open)",
-            "Draft v2 · based on official v1 · generated at Topic v6 · current Topic v9",
+            "PRD draft v2 · based on official v1 · generated at Topic v6 · current Topic v9",
             "href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v8\"",
             "Open recorded change (S-09)",
             "Affected part: undetermined",
@@ -742,7 +787,14 @@ fn the_impact_labels_are_exact_and_carry_no_identifier() {
     assert_eq!(impact_cause_text(&reached), "Cause: Cause text");
     assert_eq!(
         impact_versions_text(&reached),
-        "Draft v3 · based on official v1 · generated at Topic v6 · current Topic v9"
+        "PRD draft v3 · based on official v1 · generated at Topic v6 · current Topic v9"
+    );
+    assert_eq!(
+        impact_versions_text(&ArtifactImpactWire {
+            kind: "UX".into(),
+            ..reached.clone()
+        }),
+        "UX draft v3 · based on official v1 · generated at Topic v6 · current Topic v9"
     );
     assert_eq!(
         change_href(topic(), 5),
@@ -847,24 +899,26 @@ fn diff(heading: &str, regenerated: bool, changed: bool) -> ArtifactPartDiffWire
 fn update_and_mark_requests_declare_exactly_the_versions_read_and_the_reviewed_draft() {
     let data = artifacts(Some(official()), vec![draft(3, DraftStandingWire::Current)]);
     let source = source_of(&data);
-    let update = update_request(topic(), source, 3);
+    let update = update_request(topic(), source, "ux".into(), 3);
     assert_eq!(
         update,
         UpdateArtifactWire {
             command_id: Uuid::nil(),
             topic_id: topic(),
+            kind: "ux".into(),
             base_version: 3,
             topic_version: 6,
             official_version: 1,
             generated_version: 1,
         }
     );
-    let mark = mark_request(topic(), source, 3);
+    let mark = mark_request(topic(), source, "story".into(), 3);
     assert_eq!(
         mark,
         MarkArtifactWire {
             command_id: Uuid::nil(),
             topic_id: topic(),
+            kind: "story".into(),
             version: 3,
             topic_version: 6,
             official_version: 1,
@@ -883,6 +937,7 @@ fn update_and_mark_requests_declare_exactly_the_versions_read_and_the_reviewed_d
         for key in [
             "command_id",
             "generated_version",
+            "kind",
             named,
             "official_version",
             "topic_id",
@@ -890,41 +945,121 @@ fn update_and_mark_requests_declare_exactly_the_versions_read_and_the_reviewed_d
         ] {
             assert!(json.contains(&format!("\"{key}\":")), "{key}: {json}");
         }
-        assert_eq!(json.matches("\":").count(), 6, "{json}");
+        assert_eq!(json.matches("\":").count(), 7, "{json}");
     }
-    // The newest draft is the first one that is not superseded.
+    // The newest draft of each kind is the one of it that is not superseded:
+    // a newer draft of another kind supersedes none.
     let listed = artifacts(
         Some(official()),
-        vec![draft(2, DraftStandingWire::Current), superseded(1)],
+        vec![
+            draft_of("UX", 2, DraftStandingWire::Current),
+            draft(2, DraftStandingWire::Current),
+            ArtifactDraftWire {
+                superseded: true,
+                ..draft_of("UX", 1, DraftStandingWire::Current)
+            },
+            superseded(1),
+        ],
     );
-    assert_eq!(newest_draft(&listed).map(|draft| draft.version), Some(2));
+    assert_eq!(
+        newest_drafts(&listed)
+            .iter()
+            .map(|draft| (draft.kind.as_str(), draft.version))
+            .collect::<Vec<_>>(),
+        [("UX", 2), ("PRD", 2)]
+    );
+    assert_eq!(
+        newest_drafts(&listed)
+            .iter()
+            .map(kind_of)
+            .collect::<Vec<_>>(),
+        ["ux", "prd"]
+    );
     let none = artifacts(Some(official()), vec![superseded(1)]);
-    assert_eq!(newest_draft(&none), None);
-    assert_eq!(newest_draft(&artifacts(Some(official()), vec![])), None);
+    assert!(newest_drafts(&none).is_empty());
+    assert!(newest_drafts(&artifacts(Some(official()), vec![])).is_empty());
+    // A label no choice names is never aimed at another kind.
+    let odd = artifacts(
+        Some(official()),
+        vec![draft_of("Task", 1, DraftStandingWire::Current)],
+    );
+    assert!(newest_drafts(&odd).is_empty());
+    assert_eq!(kind_of(&odd.drafts[0]), "");
 }
 
 #[test]
 fn the_mark_needs_the_confirmation_of_the_exact_version_on_screen() {
     assert_eq!(
-        validate_confirm(&Fields::new(), 2).map_err(|errors| errors[MARK_CONFIRM].clone()),
+        validate_confirm(&Fields::new(), "prd", 2)
+            .map_err(|errors| errors[&confirm_key("prd")].clone()),
         Err(MARK_CONFIRM_MISSING.to_owned())
     );
-    let confirmed = Fields::from([(MARK_CONFIRM.to_owned(), "2".to_owned())]);
-    assert_eq!(validate_confirm(&confirmed, 2), Ok(()));
+    let confirmed = Fields::from([(confirm_key("prd"), "2".to_owned())]);
+    assert_eq!(validate_confirm(&confirmed, "prd", 2), Ok(()));
     // A confirmation given for an earlier newest draft does not carry over.
-    assert!(validate_confirm(&confirmed, 3).is_err());
+    assert!(validate_confirm(&confirmed, "prd", 3).is_err());
+    // The same number of another kind is another draft: it is not confirmed.
+    assert!(validate_confirm(&confirmed, "ux", 2).is_err());
+    assert_ne!(confirm_key("prd"), confirm_key("ux"));
     assert_eq!(
-        confirm_label(2),
+        confirm_label("PRD", 2),
         "I reviewed PRD draft v2 as shown and mark this exact version"
     );
-    assert_eq!(mark_button(2), "Mark PRD draft v2 as an official artifact");
-    assert_eq!(update_button(2), "Update PRD draft v2");
+    assert_eq!(
+        confirm_label("Architecture", 1),
+        "I reviewed Architecture draft v1 as shown and mark this exact version"
+    );
+    assert_eq!(
+        mark_button("PRD", 2),
+        "Mark PRD draft v2 as an official artifact"
+    );
+    assert_eq!(
+        mark_button("Story", 2),
+        "Mark Story draft v2 as an official artifact"
+    );
+    assert_eq!(update_button("PRD", 2), "Update PRD draft v2");
+    assert_eq!(update_button("Epic", 3), "Update Epic draft v3");
     assert_eq!(MARK_FORM, "Mark as official artifact");
     assert_eq!(UPDATE_FORM, "Update affected parts");
-    assert_eq!(UPDATE_RECOVERY.label, "Retry artifact update to confirm");
     assert_eq!(
-        MARK_RECOVERY.label,
-        "Retry artifact official mark to confirm"
+        update_wording("prd").recovery.label,
+        "Retry PRD update to confirm"
+    );
+    assert_eq!(
+        update_wording("epic").unknown,
+        "Outcome unknown. Retry Epic update to confirm it before updating again."
+    );
+    assert_eq!(
+        mark_wording("prd").recovery.label,
+        "Retry PRD official mark to confirm"
+    );
+    assert_eq!(
+        mark_wording("architecture").recovery.busy,
+        "Confirming Architecture official mark…"
+    );
+    assert_eq!(
+        generate_wording("story").unknown,
+        "Outcome unknown. Retry Story generation to confirm it before generating another draft."
+    );
+    assert_eq!(
+        updated_text(
+            "ux",
+            &UpdateArtifactResultWire {
+                version: 2,
+                cursor: "c".into()
+            }
+        ),
+        "UX draft v2 created by the update."
+    );
+    assert_eq!(
+        marked_text(
+            "story",
+            &MarkArtifactResultWire {
+                version: 1,
+                cursor: "c".into()
+            }
+        ),
+        "Story draft v1 marked as an official artifact."
     );
 }
 
@@ -1196,7 +1331,7 @@ fn an_unknown_update_keeps_its_byte_identical_request_and_reviewed_baseline_thro
         let sent = submit_reviewed(
             update,
             reviewed,
-            update_request(topic(), source_of(&data), 1),
+            update_request(topic(), source_of(&data), "prd".into(), 1),
             &first,
         )
         .expect("sent");
@@ -1211,6 +1346,7 @@ fn an_unknown_update_keeps_its_byte_identical_request_and_reviewed_baseline_thro
     let bytes = serde_json::to_string(&sent).expect("serializes");
     let baseline = Reviewed {
         command_id: sent.command_id,
+        kind: "PRD".into(),
         version: 1,
         parts: vec![ArtifactPendingPartWire {
             heading: DISSENT.into(),
@@ -1229,9 +1365,12 @@ fn an_unknown_update_keeps_its_byte_identical_request_and_reviewed_baseline_thro
             "Your retained request is for PRD draft v1 as you reviewed it.",
             "Affected part: Open dissent and unresolved points",
             "Cause: Objection 1 was raised.",
-            &format!("<p id=\"artifact-update-error\" role=\"alert\" class=\"mt-4\">{UPDATE_UNKNOWN}</p>"),
+            &format!(
+                "<p id=\"artifact-update-error\" role=\"alert\" class=\"mt-4\">{}</p>",
+                update_wording("prd").unknown
+            ),
             "<button id=\"artifact-update-recovery\" type=\"button\"",
-            "Retry artifact update to confirm</button>",
+            "Retry PRD update to confirm</button>",
             "<h2 id=\"artifact-mark-heading\"",
         ],
     );
@@ -1264,7 +1403,7 @@ fn an_unknown_update_keeps_its_byte_identical_request_and_reviewed_baseline_thro
         &[
             "Your retained request is for PRD draft v1 as you reviewed it.",
             "Cause: Objection 1 was raised.",
-            "Retry artifact update to confirm</button>",
+            "Retry PRD update to confirm</button>",
             "<section id=\"artifact-draft-2-pending\"",
             "Affected part: Premises and evidence",
             "Cause: Material 2 was registered.",
@@ -1286,7 +1425,7 @@ fn an_unknown_update_keeps_its_byte_identical_request_and_reviewed_baseline_thro
             submit_reviewed(
                 update,
                 reviewed,
-                update_request(topic(), source_of(&next), 2),
+                update_request(topic(), source_of(&next), "prd".into(), 2),
                 &second
             ),
             None
@@ -1301,10 +1440,7 @@ fn an_unknown_update_keeps_its_byte_identical_request_and_reviewed_baseline_thro
     });
     settle_dom(&mut dom);
     let html = dioxus_ssr::render(&dom);
-    assert!(
-        html.contains("Confirming artifact update…</button>"),
-        "{html}"
-    );
+    assert!(html.contains("Confirming PRD update…</button>"), "{html}");
     assert!(
         html.contains("Your retained request is for PRD draft v1"),
         "{html}"
@@ -1335,7 +1471,7 @@ fn an_unknown_update_keeps_its_byte_identical_request_and_reviewed_baseline_thro
         let renewed = submit_reviewed(
             update,
             reviewed,
-            update_request(topic(), source_of(&next), 2),
+            update_request(topic(), source_of(&next), "prd".into(), 2),
             &second,
         )
         .expect("a new command");
@@ -1384,7 +1520,7 @@ fn an_unknown_mark_keeps_its_recovery_when_access_is_lost_and_shows_no_protected
         let sent = submit_reviewed(
             mark,
             reviewed,
-            mark_request(topic(), source_of(&data), 2),
+            mark_request(topic(), source_of(&data), "prd".into(), 2),
             &newest,
         )
         .expect("sent");
@@ -1405,9 +1541,10 @@ fn an_unknown_mark_keeps_its_recovery_when_access_is_lost_and_shows_no_protected
             "<section id=\"artifact-mark-reviewed\"",
             "Your retained request is for PRD draft v2 as you reviewed it.",
             &format!(
-                "<p id=\"artifact-mark-error\" role=\"alert\" class=\"mt-4\">{MARK_UNKNOWN}</p>"
+                "<p id=\"artifact-mark-error\" role=\"alert\" class=\"mt-4\">{}</p>",
+                mark_wording("prd").unknown
             ),
-            "Retry artifact official mark to confirm</button>",
+            "Retry PRD official mark to confirm</button>",
         ],
     );
     assert!(
@@ -1426,7 +1563,7 @@ fn an_unknown_mark_keeps_its_recovery_when_access_is_lost_and_shows_no_protected
         html.contains("<button id=\"artifact-mark-recovery\" type=\"button\""),
         "{html}"
     );
-    assert!(html.contains(MARK_UNKNOWN), "{html}");
+    assert!(html.contains(mark_wording("prd").unknown), "{html}");
     for absent in [
         "Body 2",
         "PRD draft v",
@@ -1481,7 +1618,7 @@ fn update_and_mark_failures_keep_the_servers_refusals_and_their_own_conflict_lin
         let first = submit_reviewed(
             mark,
             reviewed,
-            mark_request(topic(), source_of(&data), 1),
+            mark_request(topic(), source_of(&data), "prd".into(), 1),
             &newest,
         )
         .expect("sent");
@@ -1496,7 +1633,7 @@ fn update_and_mark_failures_keep_the_servers_refusals_and_their_own_conflict_lin
         let again = submit_reviewed(
             mark,
             reviewed,
-            mark_request(topic(), source_of(&data), 1),
+            mark_request(topic(), source_of(&data), "prd".into(), 1),
             &newest,
         )
         .expect("sent");
@@ -1526,17 +1663,23 @@ fn update_and_mark_failures_keep_the_servers_refusals_and_their_own_conflict_lin
         "Not updated: the topic, its official content or the drafts changed. Reload the artifacts and review the newest draft again."
     );
     assert_eq!(
-        updated_text(&UpdateArtifactResultWire {
-            version: 4,
-            cursor: "c".into()
-        }),
+        updated_text(
+            "prd",
+            &UpdateArtifactResultWire {
+                version: 4,
+                cursor: "c".into()
+            }
+        ),
         "PRD draft v4 created by the update."
     );
     assert_eq!(
-        marked_text(&MarkArtifactResultWire {
-            version: 4,
-            cursor: "c".into()
-        }),
+        marked_text(
+            "prd",
+            &MarkArtifactResultWire {
+                version: 4,
+                cursor: "c".into()
+            }
+        ),
         "PRD draft v4 marked as an official artifact."
     );
 }
@@ -1556,7 +1699,7 @@ fn a_retained_baseline_shows_nothing_protected_once_its_draft_is_unavailable() {
         let sent = submit_reviewed(
             update,
             reviewed,
-            update_request(topic(), source_of(&data), 1),
+            update_request(topic(), source_of(&data), "prd".into(), 1),
             &first,
         )
         .expect("sent");
@@ -1597,7 +1740,7 @@ fn a_retained_baseline_shows_nothing_protected_once_its_draft_is_unavailable() {
         "{html}"
     );
     assert!(
-        html.contains("Retry artifact update to confirm</button>"),
+        html.contains("Retry PRD update to confirm</button>"),
         "{html}"
     );
     // The request and its baseline are still kept for the exact retry.
@@ -1659,4 +1802,396 @@ fn a_topic_without_a_draft_says_so_instead_of_naming_a_newest_draft() {
         html.contains(UPDATE_NONE) && !html.contains(NO_DRAFT),
         "{html}"
     );
+}
+
+// ── Templates: five kinds on one screen ────────────────────────────────────
+
+fn asking(label: &str, version: u64) -> ArtifactDraftWire {
+    let mut newest = draft_of(label, version, DraftStandingWire::ReviewNeeded);
+    newest.pending = Some(asks(&[(DISSENT, "A new objection")], false));
+    newest
+}
+
+#[test]
+fn the_generation_form_offers_exactly_the_five_kinds_and_no_default_choice() {
+    let html = render(artifacts(Some(official()), vec![]));
+    assert_in_order(
+        &html,
+        &[
+            "<summary>Generate an artifact draft</summary>",
+            "Draft kind",
+            "<option value=\"\">Choose explicitly</option>",
+            "<option value=\"prd\">PRD</option>",
+            "<option value=\"ux\">UX</option>",
+            "<option value=\"architecture\">Architecture</option>",
+            "<option value=\"epic\">Epic</option>",
+            "<option value=\"story\">Story</option>",
+            "Generate draft</button>",
+        ],
+    );
+    assert_eq!(html.matches("<option").count(), 6, "{html}");
+    assert!(!html.contains("selected"), "{html}");
+    assert!(html.contains(FORM_HELP), "{html}");
+    assert!(SCOPE.starts_with("PRD, UX, Architecture, Epic and Story drafts"));
+}
+
+#[test]
+fn drafts_of_the_same_number_have_their_own_kind_ids_labels_and_status() {
+    let mut marked_ux = draft_of("UX", 2, DraftStandingWire::Current);
+    marked_ux.status = ArtifactStatusWire::OfficialMarked;
+    marked_ux.mark = Some(ArtifactMarkWire {
+        marked_by: "observer".into(),
+        marked_topic_version: 8,
+    });
+    let html = render(artifacts(
+        Some(official()),
+        vec![
+            draft_of("Story", 1, DraftStandingWire::Current),
+            marked_ux,
+            draft(2, DraftStandingWire::Current),
+            draft_of("Architecture", 1, DraftStandingWire::Current),
+            ArtifactDraftWire {
+                superseded: true,
+                ..draft_of("UX", 1, DraftStandingWire::Current)
+            },
+            superseded(1),
+        ],
+    ));
+    // The PRD keeps its earlier anchors; every other kind has its own.
+    for id in [
+        "artifact-draft-1",
+        "artifact-draft-2",
+        "artifact-draft-story-1",
+        "artifact-draft-ux-1",
+        "artifact-draft-ux-2",
+        "artifact-draft-architecture-1",
+    ] {
+        assert_eq!(
+            html.matches(&format!("<li id=\"{id}\"")).count(),
+            1,
+            "{id}: {html}"
+        );
+        assert_eq!(
+            html.matches(&format!("<ul id=\"{id}-status\"")).count(),
+            1,
+            "{id}: {html}"
+        );
+    }
+    assert_eq!(html.matches("data-draft-kind=").count(), 6);
+    assert_in_order(
+        &html,
+        &[
+            "Story draft v1",
+            "UX draft v2",
+            "Marked as an official artifact by observer at Topic v8.",
+            "PRD draft v2",
+            "Architecture draft v1",
+            "UX draft v1",
+            "PRD draft v1",
+        ],
+    );
+    // The mark is UX v2's alone: PRD v2 of the same number is unmarked.
+    assert_eq!(html.matches("data-record-kind=\"draft_mark\"").count(), 1);
+    assert!(html.contains("id=\"artifact-draft-ux-2-mark\""), "{html}");
+    assert!(!html.contains("id=\"artifact-draft-2-mark\""), "{html}");
+    // Each newest draft is its own, and a superseded one is only its kind's.
+    assert_eq!(html.matches("data-badge=\"superseded\"").count(), 2);
+    assert_eq!(html.matches("data-draft-standing=\"current\"").count(), 6);
+    // Two forms of the same name would be one: the newest drafts share the
+    // closed mark form and each names its own kind and number.
+    assert_eq!(
+        html.matches("<summary>Mark as official artifact</summary>")
+            .count(),
+        1
+    );
+    for label in [
+        "I reviewed Story draft v1 as shown and mark this exact version",
+        "I reviewed PRD draft v2 as shown and mark this exact version",
+        "I reviewed Architecture draft v1 as shown and mark this exact version",
+        "Mark Story draft v1 as an official artifact</button>",
+        "Mark PRD draft v2 as an official artifact</button>",
+        "Mark Architecture draft v1 as an official artifact</button>",
+    ] {
+        assert!(html.contains(label), "{label}: {html}");
+    }
+    assert!(
+        !html.contains("I reviewed UX draft"),
+        "a marked version is not offered: {html}"
+    );
+    // The same number of two kinds does not share a checkbox name.
+    assert!(html.contains("name=\"Confirm review:prd\""), "{html}");
+    assert!(html.contains("name=\"Confirm review:story\""), "{html}");
+}
+
+#[test]
+fn the_update_form_has_one_button_per_kind_with_something_to_update() {
+    let html = render(artifacts(
+        Some(official()),
+        vec![
+            asking("UX", 2),
+            draft_of("Epic", 1, DraftStandingWire::Current),
+            asking("PRD", 2),
+            ArtifactDraftWire {
+                superseded: true,
+                ..draft_of("UX", 1, DraftStandingWire::Current)
+            },
+            superseded(1),
+        ],
+    ));
+    assert_eq!(
+        html.matches("<summary>Update affected parts</summary>")
+            .count(),
+        1
+    );
+    assert_in_order(
+        &html,
+        &[
+            "<form aria-label=\"Update affected parts\"",
+            "Update UX draft v2</button>",
+            "Update PRD draft v2</button>",
+        ],
+    );
+    assert!(!html.contains("Update Epic draft"), "{html}");
+    assert!(!html.contains("Update UX draft v1"), "{html}");
+    assert!(!html.contains("Update PRD draft v1"), "{html}");
+    // What each kind's current input asks stays with its own draft.
+    assert_eq!(
+        html.matches("id=\"artifact-draft-ux-2-pending\"").count(),
+        1
+    );
+    assert_eq!(html.matches("id=\"artifact-draft-2-pending\"").count(), 1);
+    assert!(!html.contains("id=\"artifact-draft-epic-1-pending\""));
+}
+
+#[test]
+fn a_confirmation_of_one_kind_never_confirms_the_same_number_of_another() {
+    let data = artifacts(
+        Some(official()),
+        vec![
+            draft_of("UX", 2, DraftStandingWire::Current),
+            draft(2, DraftStandingWire::Current),
+        ],
+    );
+    let mut dom = dom_of(data);
+    let probe = probe(&mut dom);
+    let mark = dom.in_runtime(|| *probe.mark.peek()).expect("mounted");
+    dom.in_runtime(|| {
+        let mut fields = mark.fields;
+        fields.write().insert(confirm_key("prd"), "2".into());
+    });
+    settle_dom(&mut dom);
+    let html = dioxus_ssr::render(&dom);
+    let ux = html
+        .split_once("data-mark-kind=\"ux\"")
+        .expect("the UX block")
+        .1;
+    let prd = html
+        .split_once("data-mark-kind=\"prd\"")
+        .expect("the PRD block")
+        .1;
+    let checked = |block: &str| {
+        block
+            .split_once("</label>")
+            .map(|(label, _)| label.contains("checked"))
+            .unwrap()
+    };
+    assert!(checked(prd), "{html}");
+    assert!(!checked(ux), "{html}");
+    dom.in_runtime(|| {
+        let fields = mark.fields.read();
+        assert!(validate_confirm(&fields, "prd", 2).is_ok());
+        assert!(validate_confirm(&fields, "ux", 2).is_err());
+    });
+}
+
+#[test]
+fn an_unknown_ux_update_keeps_its_exact_kind_through_live_reads_and_names_it_in_every_line() {
+    let ux = asking("UX", 1);
+    let prd = asking("PRD", 1);
+    let data = artifacts(Some(official()), vec![ux.clone(), prd.clone()]);
+    let mut dom = dom_of(data.clone());
+    let probe = probe(&mut dom);
+    let update = dom.in_runtime(|| *probe.update.peek()).expect("mounted");
+    let reviewed = dom
+        .in_runtime(|| *probe.update_reviewed.peek())
+        .expect("mounted");
+    let sent = dom.in_runtime(|| {
+        let sent = submit_reviewed(
+            update,
+            reviewed,
+            update_request(topic(), source_of(&data), "ux".into(), 1),
+            &ux,
+        )
+        .expect("sent");
+        update.sending();
+        assert_eq!(
+            update.settle::<UpdateArtifactResultWire>(Err(offline()), UPDATE_CONFLICT),
+            None
+        );
+        sent
+    });
+    assert_eq!(sent.kind, "ux");
+    let bytes = serde_json::to_string(&sent).expect("serializes");
+    assert!(bytes.contains("\"kind\":\"ux\""), "{bytes}");
+    settle_dom(&mut dom);
+    let html = dioxus_ssr::render(&dom);
+    assert_in_order(
+        &html,
+        &[
+            "Your retained request is for UX draft v1 as you reviewed it.",
+            &format!(
+                "<p id=\"artifact-update-error\" role=\"alert\" class=\"mt-4\">{}</p>",
+                update_wording("ux").unknown
+            ),
+            "Retry UX update to confirm</button>",
+        ],
+    );
+    // The PRD's update is not offered while another request is unknown.
+    assert!(!html.contains("Update PRD draft v1"), "{html}");
+    assert!(
+        !html.contains("<summary>Update affected parts</summary>"),
+        "{html}"
+    );
+    // A live read and a reload keep the exact request and its baseline.
+    dom.in_runtime(|| {
+        let mut live = probe.live;
+        let mut next = artifacts(
+            Some(official()),
+            vec![
+                draft_of("UX", 2, DraftStandingWire::Current),
+                ArtifactDraftWire {
+                    superseded: true,
+                    ..ux.clone()
+                },
+                prd.clone(),
+            ],
+        );
+        next.topic_version = 9;
+        live.set(Some(next));
+        let mut reload = probe.reload;
+        reload += 1;
+    });
+    settle_dom(&mut dom);
+    dom.in_runtime(|| {
+        assert_eq!(update.retry.read().request.as_ref(), Some(&sent));
+        assert_eq!(
+            serde_json::to_string(&update.recover().expect("retained")).unwrap(),
+            bytes,
+            "byte-identical, kind included"
+        );
+        assert_eq!(
+            reviewed.read().as_ref().map(|r| r.kind.as_str()),
+            Some("UX")
+        );
+    });
+    // Access is lost: no protected text, the recovery still names its kind.
+    dom.in_runtime(|| {
+        let mut denied = probe.denied;
+        denied.set(true);
+    });
+    settle_dom(&mut dom);
+    let html = dioxus_ssr::render(&dom);
+    assert!(
+        html.contains("Confirming UX update…") || html.contains("Retry UX update to confirm"),
+        "{html}"
+    );
+    assert!(!html.contains("PRD"), "{html}");
+    assert!(!html.contains("Official decision"), "{html}");
+}
+
+#[test]
+fn every_command_names_the_kind_of_its_retained_request_when_the_outcome_is_unknown() {
+    let data = artifacts(Some(official()), vec![]);
+    let mut dom = dom_of(data.clone());
+    let probe = probe(&mut dom);
+    let generate = dom.in_runtime(|| *probe.generate.peek()).expect("mounted");
+    dom.in_runtime(|| {
+        let mut retry = generate.retry;
+        retry
+            .write()
+            .submit(0, |_| request("architecture", source_of(&data)))
+            .expect("sent");
+        generate.sending();
+        assert_eq!(
+            generate.settle::<GenerateArtifactResultWire>(Err(offline()), CONFLICT_TEXT),
+            None
+        );
+    });
+    settle_dom(&mut dom);
+    let html = dioxus_ssr::render(&dom);
+    assert_in_order(
+        &html,
+        &[
+            "Outcome unknown. Retry Architecture generation to confirm it before generating another draft.",
+            "Retry Architecture generation to confirm sends your earlier request unchanged; it cannot generate a second draft.",
+            "Retry Architecture generation to confirm</button>",
+        ],
+    );
+    assert!(!html.contains("Retry PRD"), "{html}");
+    // A different kind is a different request, and none can be built while
+    // this outcome is unknown.
+    dom.in_runtime(|| {
+        let mut retry = generate.retry;
+        assert_eq!(
+            retry
+                .write()
+                .submit(0, |_| request("prd", source_of(&data))),
+            None
+        );
+        assert_eq!(
+            generate.recover().map(|request| request.kind),
+            Some("architecture".to_owned())
+        );
+    });
+    settle_dom(&mut dom);
+    assert!(dioxus_ssr::render(&dom).contains("Confirming Architecture generation…</button>"));
+}
+
+#[test]
+fn another_kind_after_a_confirmed_result_is_a_new_command() {
+    let data = artifacts(Some(official()), vec![]);
+    let mut dom = dom_of(data.clone());
+    let probe = probe(&mut dom);
+    let generate = dom.in_runtime(|| *probe.generate.peek()).expect("mounted");
+    dom.in_runtime(|| {
+        let mut retry = generate.retry;
+        let ux = retry
+            .write()
+            .submit(0, |_| request("ux", source_of(&data)))
+            .expect("sent");
+        // A conflict keeps the exact request for the same input and kind.
+        assert_eq!(
+            generate.settle::<GenerateArtifactResultWire>(
+                Err(ServerFnError::new(crate::command::CONFLICT)),
+                CONFLICT_TEXT
+            ),
+            None
+        );
+        let again = retry
+            .write()
+            .submit(0, |_| request("ux", source_of(&data)))
+            .expect("sent");
+        assert_eq!(again, ux);
+        assert_eq!(
+            generate.settle::<GenerateArtifactResultWire>(Ok(result(1)), CONFLICT_TEXT),
+            Some(result(1))
+        );
+        let story = retry
+            .write()
+            .submit(0, |_| request("story", source_of(&data)))
+            .expect("sent");
+        assert_ne!(story.command_id, ux.command_id);
+        assert_eq!(story.kind, "story");
+    });
+}
+
+#[test]
+fn the_kind_slug_keeps_the_earlier_prd_links_and_gives_every_other_kind_its_own() {
+    assert_eq!(draft_id("PRD", 3), "artifact-draft-3");
+    assert_eq!(draft_id("UX", 3), "artifact-draft-ux-3");
+    assert_eq!(draft_id("Architecture", 1), "artifact-draft-architecture-1");
+    assert_eq!(draft_id("Epic", 12), "artifact-draft-epic-12");
+    assert_eq!(draft_id("Story", 1), "artifact-draft-story-1");
+    assert_eq!(draft_slug("PRD", 2), "2");
+    assert_eq!(draft_slug("UX", 2), "ux-2");
 }

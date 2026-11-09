@@ -1,6 +1,9 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! The two commands after a draft exists (entry 3): updating the newest PRD
-//! draft and marking one reviewed version as an official artifact.
+//! The two commands after a draft exists: updating the newest draft of a kind
+//! and marking one reviewed version of a kind as an official artifact. A draft
+//! is addressed by its kind and its number; the newest-version rule, the
+//! already-marked rule and the part judgement never look at another kind's
+//! draft of the same number.
 //!
 //! Both follow the generation's order: person check, pure validation, the
 //! topic command key and request digest, one `member_snapshot` (`not found`
@@ -19,13 +22,14 @@ use super::super::reconsideration::fold_reconsiderations;
 use super::super::topic_command::{member_snapshot, person, topic_command_key};
 use super::super::workbench::WorkbenchError;
 use super::super::{context_reason, observe, premise};
-use super::commands::{cannot_compose, generated_error, load_bodies, stored_receipt};
+use super::commands::{cannot_compose, checked_kind, generated_error, load_bodies, stored_receipt};
 use super::context::{collect, Collected};
 use super::digest::{mark_digest, update_digest};
 use super::impact::derive;
 use super::judge::{judge, Judgement};
+use super::kind::{label, with_article};
 use super::read::readable_body;
-use super::render::{render_section, split_prd, Bodies, PREAMBLE};
+use super::render::{preamble, render_section, split_draft, Bodies};
 use super::{
     fold_generated, ArtifactPorts, MarkArtifactReceipt, MarkArtifactRequest, StoredReceipt,
     UpdateArtifactReceipt, UpdateArtifactRequest, MARK_COMMAND_TYPE, SERVICE, UPDATE_COMMAND_TYPE,
@@ -43,24 +47,48 @@ use std::collections::BTreeMap;
 
 const NOT_HUMAN_UPDATE: &str = "Only a person can update an artifact draft.";
 const NOT_HUMAN_MARK: &str = "Only a person can mark an artifact version.";
-const NO_DRAFT: &str = "There is no PRD draft yet.";
-const NO_OFFICIAL: &str = "Official content is required for a PRD draft.";
 pub(super) const SOURCE_UNAVAILABLE: &str = "Source unavailable; draft cannot be displayed.";
 const UPDATE_UNDETERMINED: &str =
     "Affected part: undetermined. The draft cannot be updated until the affected part is known.";
 const MARK_UNDETERMINED: &str = "Affected part: undetermined. This version cannot be marked as an \
      official artifact until the affected part is known.";
-const BAD_BOUNDARIES: &str =
-    "The stored PRD draft text no longer has the template's section boundaries; generate a new PRD draft instead.";
-const LINEAGE_LIMIT: &str =
-    "The updated PRD draft would exceed the lineage limit; generate a new PRD draft instead.";
-const NOTHING_TO_UPDATE: &str =
-    "The PRD draft already reflects the current topic input; there is nothing to update.";
 const REVIEW_NEEDED: &str =
     "Review needed: update the draft before marking it as an official artifact.";
 
 fn invalid(text: &str) -> WorkbenchError {
     WorkbenchError::Invalid(text.into())
+}
+
+fn no_draft(kind: GeneratedArtifactKind) -> WorkbenchError {
+    WorkbenchError::Invalid(format!("There is no {} draft yet.", label(kind)))
+}
+
+fn no_official(kind: GeneratedArtifactKind) -> WorkbenchError {
+    WorkbenchError::Invalid(format!(
+        "Official content is required for {} draft.",
+        with_article(kind)
+    ))
+}
+
+fn bad_boundaries(kind: GeneratedArtifactKind) -> WorkbenchError {
+    let label = label(kind);
+    WorkbenchError::Invalid(format!(
+        "The stored {label} draft text no longer has the template's section boundaries; generate a new {label} draft instead."
+    ))
+}
+
+fn lineage_limit(kind: GeneratedArtifactKind) -> WorkbenchError {
+    let label = label(kind);
+    WorkbenchError::Invalid(format!(
+        "The updated {label} draft would exceed the lineage limit; generate a new {label} draft instead."
+    ))
+}
+
+fn nothing_to_update(kind: GeneratedArtifactKind) -> WorkbenchError {
+    WorkbenchError::Invalid(format!(
+        "The {} draft already reflects the current topic input; there is nothing to update.",
+        label(kind)
+    ))
 }
 
 /// A missing body is a source that can no longer be shown; any other failure
@@ -83,20 +111,21 @@ struct Judged<'a> {
 }
 
 /// The checks both commands share, on the snapshot they hold: the official
-/// record, the three expected versions, the newest draft, its readable
-/// source and the part judgement. `named` is the draft number the member
-/// read (the update's base or the mark's version): a lower number than the
-/// newest is a `Conflict`.
+/// record, the three expected versions, the newest draft of `kind`, its
+/// readable source and the part judgement. `named` is the draft number the
+/// member read (the update's base or the mark's version): a lower number than
+/// the newest of `kind` is a `Conflict`.
 async fn judge_latest<'a>(
     ports: &ArtifactPorts<'_>,
     snapshot: &WorkbenchSnapshot,
     generated: &'a GeneratedArtifactState,
     viewer: Uuid,
+    kind: GeneratedArtifactKind,
     expected: [u64; 3],
     named: u64,
 ) -> Result<Judged<'a>, WorkbenchError> {
     let facts = &snapshot.access.facts;
-    let current = current_official(snapshot)?.ok_or_else(|| invalid(NO_OFFICIAL))?;
+    let current = current_official(snapshot)?.ok_or_else(|| no_official(kind))?;
     let [topic_version, official_version, generated_version] = expected;
     if topic_version != facts.version
         || official_version != current.official_stream_version
@@ -104,14 +133,12 @@ async fn judge_latest<'a>(
     {
         return Err(WorkbenchError::Conflict);
     }
-    let latest = generated
-        .latest(GeneratedArtifactKind::Prd)
-        .ok_or_else(|| invalid(NO_DRAFT))?;
+    let latest = generated.latest(kind).ok_or_else(|| no_draft(kind))?;
     if named != latest.generated.version {
         return Err(if named < latest.generated.version {
             WorkbenchError::Conflict
         } else {
-            generated_error(GeneratedArtifactError::NoSuchVersion)
+            generated_error(kind, GeneratedArtifactError::NoSuchVersion)
         });
     }
     let collected = collect(snapshot, viewer, &current)?;
@@ -201,8 +228,8 @@ fn recorded(
     }
 }
 
-/// Updates the newest PRD draft: renders again only the parts the current
-/// input reaches (judged on the same snapshot as every other check) and keeps
+/// Updates the newest draft of the requested kind: renders again only the
+/// parts the current input reaches (judged on the same snapshot as every other check) and keeps
 /// the other parts' bytes, lineage and basis. `Affected part: undetermined`,
 /// an unreadable source and nothing to update are definite refusals with no
 /// write; a stale expected version or base is a `Conflict`.
@@ -227,6 +254,7 @@ async fn update_inner(
     request: UpdateArtifactRequest,
 ) -> Result<(UpdateArtifactReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN_UPDATE)?;
+    let kind = checked_kind(&request.kind)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(
         principal_id,
@@ -234,7 +262,7 @@ async fn update_inner(
         topic_id,
         request.command_id,
     );
-    let digest = update_digest(&request);
+    let digest = update_digest(&request, kind);
     let (_guard, snapshot) =
         member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
     // Authorized above, so a replay is served only to a current member.
@@ -249,6 +277,7 @@ async fn update_inner(
         &snapshot,
         &generated,
         principal_id,
+        kind,
         [
             request.topic_version,
             request.official_version,
@@ -261,9 +290,9 @@ async fn update_inner(
         return Err(invalid(UPDATE_UNDETERMINED));
     }
     if judged.judgement.affected.is_empty() {
-        return Err(invalid(NOTHING_TO_UPDATE));
+        return Err(nothing_to_update(kind));
     }
-    let split = split_prd(&judged.text).map_err(|_| invalid(BAD_BOUNDARIES))?;
+    let split = split_draft(kind, &judged.text).map_err(|_| bad_boundaries(kind))?;
 
     // Only the parts the input reaches are rendered, from only the bodies
     // they read; every other part's bytes come from the stored text.
@@ -275,8 +304,8 @@ async fn update_inner(
         .await
         .map_err(source_gap)?;
     let new_version = generated
-        .next_version(GeneratedArtifactKind::Prd)
-        .ok_or_else(cannot_compose)?;
+        .next_version(kind)
+        .ok_or_else(|| cannot_compose(kind))?;
     let basis = PartBasis {
         rendered_version: new_version,
         topic_version: facts.version,
@@ -285,17 +314,17 @@ async fn update_inner(
         wording_version: judged.current.record.wording_version,
         official_topic_version: judged.current.record.topic_version,
     };
-    let mut text = String::from(PREAMBLE);
+    let mut text = preamble(kind);
     let mut parts: Vec<DraftPart> = Vec::with_capacity(DRAFT_SECTIONS.len());
     for (index, section) in DRAFT_SECTIONS.iter().enumerate() {
         let kept = judged
             .latest
             .part(*section)
-            .ok_or_else(cannot_compose)?
+            .ok_or_else(|| cannot_compose(kind))?
             .clone();
         if judged.judgement.affected.contains_key(section) {
             text.push_str(
-                &render_section(*section, &judged.collected, &bodies)
+                &render_section(kind, *section, &judged.collected, &bodies)
                     .map_err(|_| source_gap(WorkbenchError::Unavailable))?,
             );
             parts.push(DraftPart {
@@ -312,7 +341,7 @@ async fn update_inner(
     if parts.iter().map(|part| part.lineage.len()).sum::<usize>() > crate::MAX_LINEAGE_ENTRIES
         || causes.len() > crate::MAX_PART_CAUSES
     {
-        return Err(invalid(LINEAGE_LIMIT));
+        return Err(lineage_limit(kind));
     }
     let body = ContentRef {
         content_id: ports.ids.next_uuid(),
@@ -324,7 +353,7 @@ async fn update_inner(
         RegenerateParts {
             topic_id,
             regenerated_by: principal_id,
-            kind: GeneratedArtifactKind::Prd,
+            kind,
             base_version: request.base_version,
             generated_topic_version: facts.version,
             body: body.clone(),
@@ -332,7 +361,7 @@ async fn update_inner(
             causes,
         },
     )
-    .map_err(generated_error)?;
+    .map_err(|error| generated_error(kind, error))?;
     let version = event.version;
     let result_bytes =
         serde_json::to_vec(&StoredReceipt { version }).map_err(|_| WorkbenchError::Unavailable)?;
@@ -365,7 +394,7 @@ async fn update_inner(
     Ok((UpdateArtifactReceipt { version, cursor }, false))
 }
 
-/// Marks one exact PRD draft version as an official artifact. Only a current
+/// Marks one exact draft (a kind and a version) as an official artifact. Only a current
 /// related member may, and only for the newest version whose source is
 /// readable and which the current input does not reach; an older version, a
 /// version that changed or an undetermined scope is refused with no write,
@@ -392,6 +421,7 @@ async fn mark_inner(
     request: MarkArtifactRequest,
 ) -> Result<(MarkArtifactReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN_MARK)?;
+    let kind = checked_kind(&request.kind)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(
         principal_id,
@@ -399,11 +429,11 @@ async fn mark_inner(
         topic_id,
         request.command_id,
     );
-    let digest = mark_digest(&request);
+    let digest = mark_digest(&request, kind);
     let (_guard, snapshot) =
         member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
     if !snapshot.access.facts.related.contains(&principal_id) {
-        return Err(generated_error(GeneratedArtifactError::NotRelated));
+        return Err(generated_error(kind, GeneratedArtifactError::NotRelated));
     }
     // Authorized above, so a replay is served only to a current related member.
     if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
@@ -417,6 +447,7 @@ async fn mark_inner(
         &snapshot,
         &generated,
         principal_id,
+        kind,
         [
             request.topic_version,
             request.official_version,
@@ -425,8 +456,8 @@ async fn mark_inner(
         request.version,
     )
     .await?;
-    if generated.mark_of(request.version).is_some() {
-        return Err(generated_error(GeneratedArtifactError::AlreadyMarked));
+    if generated.mark_of(kind, request.version).is_some() {
+        return Err(generated_error(kind, GeneratedArtifactError::AlreadyMarked));
     }
     if judged.judgement.undetermined {
         return Err(invalid(MARK_UNDETERMINED));
@@ -436,7 +467,7 @@ async fn mark_inner(
     }
     // The text must still have the template's boundaries and every input the
     // draft consumed must still be readable, as an update requires.
-    split_prd(&judged.text).map_err(|_| invalid(BAD_BOUNDARIES))?;
+    split_draft(kind, &judged.text).map_err(|_| bad_boundaries(kind))?;
     load_bodies(
         ports.content,
         &judged.collected.content_refs(),
@@ -450,12 +481,12 @@ async fn mark_inner(
         MarkVersion {
             topic_id,
             marked_by: principal_id,
-            kind: GeneratedArtifactKind::Prd,
+            kind,
             version: request.version,
             marked_topic_version: facts.version,
         },
     )
-    .map_err(generated_error)?;
+    .map_err(|error| generated_error(kind, error))?;
     let version = event.version;
     let result_bytes =
         serde_json::to_vec(&StoredReceipt { version }).map_err(|_| WorkbenchError::Unavailable)?;

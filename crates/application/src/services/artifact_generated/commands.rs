@@ -5,7 +5,8 @@ use super::super::workbench::WorkbenchError;
 use super::super::{observe, one_line, LineProblem};
 use super::context::collect;
 use super::digest::generate_digest;
-use super::render::{render_prd, Bodies};
+use super::kind::{parse, with_article, with_article_capitalized};
+use super::render::{render_draft, Bodies};
 use super::{
     fold_generated, ArtifactPorts, GenerateArtifactReceipt, GenerateArtifactRequest, StoredReceipt,
     COMMAND_TYPE, KIND_MESSAGES, NOT_HUMAN, SERVICE,
@@ -21,22 +22,28 @@ use ideapot_kernel::hashchain::EventHeader;
 use std::collections::BTreeMap;
 
 /// The kind a request names: control characters are refused on the raw text
-/// before trimming, then exactly `prd`.
-fn checked_kind(kind: &str) -> Result<GeneratedArtifactKind, WorkbenchError> {
+/// before trimming, then exactly one of `prd`, `ux`, `architecture`, `epic`
+/// and `story`.
+pub(super) fn checked_kind(kind: &str) -> Result<GeneratedArtifactKind, WorkbenchError> {
     if ideapot_wire::client_text_has_controls(kind, false) {
         return Err(line_problem_error(LineProblem::Control, KIND_MESSAGES));
     }
-    match one_line(kind, 16).map_err(|found| line_problem_error(found, KIND_MESSAGES))? {
-        "prd" => Ok(GeneratedArtifactKind::Prd),
-        _ => Err(WorkbenchError::Invalid(KIND_MESSAGES[2].into())),
-    }
+    let text = one_line(kind, 16).map_err(|found| line_problem_error(found, KIND_MESSAGES))?;
+    parse(text).ok_or_else(|| WorkbenchError::Invalid(KIND_MESSAGES[2].into()))
 }
 
-pub(super) fn generated_error(error: GeneratedArtifactError) -> WorkbenchError {
+/// The domain refusal of a command on a draft of `kind`, in the kind's words.
+pub(super) fn generated_error(
+    kind: GeneratedArtifactKind,
+    error: GeneratedArtifactError,
+) -> WorkbenchError {
     match error {
         GeneratedArtifactError::NotMember => WorkbenchError::NotFound,
-        GeneratedArtifactError::NoOfficial
-        | GeneratedArtifactError::NotRelated
+        GeneratedArtifactError::NoOfficial => WorkbenchError::Invalid(format!(
+            "Official content is required before generating {} draft.",
+            with_article(kind)
+        )),
+        GeneratedArtifactError::NotRelated
         | GeneratedArtifactError::NoSuchVersion
         | GeneratedArtifactError::AlreadyMarked => WorkbenchError::Invalid(error.to_string()),
         // The newest draft moved on since the member read: reload and review.
@@ -45,13 +52,16 @@ pub(super) fn generated_error(error: GeneratedArtifactError) -> WorkbenchError {
         // unknown outcome a retry could confirm.
         GeneratedArtifactError::OutOfOrder
         | GeneratedArtifactError::InvalidReference
-        | GeneratedArtifactError::InvalidLineage => cannot_compose(),
+        | GeneratedArtifactError::InvalidLineage => cannot_compose(kind),
     }
 }
 
 /// The one safe sentence for a draft the current topic input cannot produce.
-pub(super) fn cannot_compose() -> WorkbenchError {
-    WorkbenchError::Invalid("A PRD draft cannot be composed from the current topic input.".into())
+pub(super) fn cannot_compose(kind: GeneratedArtifactKind) -> WorkbenchError {
+    WorkbenchError::Invalid(format!(
+        "{} draft cannot be composed from the current topic input.",
+        with_article_capitalized(kind)
+    ))
 }
 
 /// The stored receipt's version and the commit's newest cursor token.
@@ -95,10 +105,11 @@ pub(super) async fn load_bodies(
     Ok(bodies)
 }
 
-/// Generates one PRD draft from the topic's current official content.
+/// Generates one draft of the requested kind from the topic's current
+/// official content.
 ///
 /// Order: person check, pure validation of the raw kind (control characters
-/// before trimming, exactly `prd`; no port call), `topic_command_key` and the
+/// before trimming, exactly one of the five request texts; no port call), `topic_command_key` and the
 /// request digest, command guard with one member snapshot (`not found` for a
 /// non-member or missing topic), and only then an idempotent replay, so a
 /// retry by a removed member is refused and a current member gets the
@@ -143,7 +154,7 @@ async fn generate_inner(
     let facts = &snapshot.access.facts;
     let generated = fold_generated(&snapshot)?;
     let current = current_official(&snapshot)?
-        .ok_or_else(|| generated_error(GeneratedArtifactError::NoOfficial))?;
+        .ok_or_else(|| generated_error(kind, GeneratedArtifactError::NoOfficial))?;
     if request.topic_version != facts.version
         || request.official_version != current.official_stream_version
         || request.generated_version != generated.version
@@ -156,7 +167,7 @@ async fn generate_inner(
         .records
         .first()
         .filter(|record| record.event_id == current.event_id)
-        .ok_or_else(cannot_compose)?;
+        .ok_or_else(|| cannot_compose(kind))?;
     let mut known = Bodies::default();
     known.insert(&record.wording_ref, record.wording.clone());
     if let (Some(reference), Some(text)) = (&record.conditions_ref, &record.conditions) {
@@ -166,7 +177,7 @@ async fn generate_inner(
         known.insert(reference, text.clone());
     }
     let bodies = load_bodies(ports.content, &collected.content_refs(), known).await?;
-    let text = render_prd(&collected, &bodies).map_err(|_| cannot_compose())?;
+    let text = render_draft(kind, &collected, &bodies).map_err(|_| cannot_compose(kind))?;
 
     let body = ContentRef {
         content_id: ports.ids.next_uuid(),
@@ -190,7 +201,7 @@ async fn generate_inner(
             lineage: collected.lineage(),
         },
     )
-    .map_err(generated_error)?;
+    .map_err(|error| generated_error(kind, error))?;
     let version = draft.version;
 
     let generated_stream = crate::generated_artifact_stream_id(topic_id);
@@ -252,29 +263,88 @@ async fn generate_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GENERATED_ARTIFACT_KINDS;
 
     #[test]
     fn deterministic_failures_are_definite_and_carry_no_detail() {
+        let prd = GeneratedArtifactKind::Prd;
         for error in [
             GeneratedArtifactError::OutOfOrder,
             GeneratedArtifactError::InvalidReference,
             GeneratedArtifactError::InvalidLineage,
         ] {
-            assert_eq!(generated_error(error), cannot_compose());
+            assert_eq!(generated_error(prd, error), cannot_compose(prd));
         }
         assert_eq!(
-            generated_error(GeneratedArtifactError::NotMember),
+            generated_error(prd, GeneratedArtifactError::NotMember),
             WorkbenchError::NotFound
         );
         assert_eq!(
-            generated_error(GeneratedArtifactError::NoOfficial),
+            generated_error(prd, GeneratedArtifactError::NoOfficial),
             WorkbenchError::Invalid(
                 "Official content is required before generating a PRD draft.".into()
             )
         );
         assert_eq!(
-            cannot_compose().to_string(),
+            cannot_compose(prd).to_string(),
             "A PRD draft cannot be composed from the current topic input."
         );
+    }
+
+    #[test]
+    fn every_kind_names_itself_in_its_own_refusals() {
+        let words = [
+            ("a PRD", "A PRD"),
+            ("a UX", "A UX"),
+            ("an Architecture", "An Architecture"),
+            ("an Epic", "An Epic"),
+            ("a Story", "A Story"),
+        ];
+        for (kind, (lower, upper)) in GENERATED_ARTIFACT_KINDS.into_iter().zip(words) {
+            assert_eq!(
+                generated_error(kind, GeneratedArtifactError::NoOfficial),
+                WorkbenchError::Invalid(format!(
+                    "Official content is required before generating {lower} draft."
+                ))
+            );
+            assert_eq!(
+                cannot_compose(kind),
+                WorkbenchError::Invalid(format!(
+                    "{upper} draft cannot be composed from the current topic input."
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn the_kind_is_checked_on_the_raw_text_and_is_exactly_one_of_five() {
+        for (text, kind) in [
+            ("prd", GeneratedArtifactKind::Prd),
+            (" ux ", GeneratedArtifactKind::Ux),
+            ("architecture", GeneratedArtifactKind::Architecture),
+            ("epic", GeneratedArtifactKind::Epic),
+            ("story", GeneratedArtifactKind::Story),
+        ] {
+            assert_eq!(checked_kind(text), Ok(kind), "{text:?}");
+        }
+        assert_eq!(
+            checked_kind(""),
+            Err(WorkbenchError::Invalid(KIND_MESSAGES[0].into()))
+        );
+        for text in ["PRD", "Ux", "design", "prd ux", "stories", "tasks"] {
+            assert_eq!(
+                checked_kind(text),
+                Err(WorkbenchError::Invalid(KIND_MESSAGES[2].into())),
+                "{text:?}"
+            );
+        }
+        // A control character is refused before trimming can hide it.
+        for text in ["prd\n", "\tux", "epic\u{7f}", "story\0"] {
+            assert_eq!(
+                checked_kind(text),
+                Err(WorkbenchError::Invalid(KIND_MESSAGES[1].into())),
+                "{text:?}"
+            );
+        }
     }
 }

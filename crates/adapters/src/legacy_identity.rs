@@ -1171,4 +1171,37 @@ mod tests {
         .unwrap();
         assert_eq!(payload, draft);
     }
+    #[test]
+    fn a_generated_artifact_of_every_kind_carries_no_legacy_event_reference() {
+        for kind in ["Prd", "Ux", "Architecture", "Epic", "Story"] {
+            let draft = json!({ "GeneratedArtifact": { "DraftGenerated": {
+                "topic_id": Uuid::from_u128(90),
+                "version": 1,
+                "kind": kind,
+                "generated_by": Uuid::from_u128(91),
+                "generated_topic_version": 9,
+                "official_event_id": Uuid::from_u128(92),
+                "official_version": 1,
+                "wording_version": 1,
+                "official_topic_version": 7,
+                "body": { "content_id": Uuid::from_u128(93), "version": 1 },
+                "lineage": []
+            }}});
+            let mark = json!({ "GeneratedArtifact": { "ArtifactVersionOfficialMarked": {
+                "topic_id": Uuid::from_u128(90),
+                "kind": kind,
+                "version": 2,
+                "marked_by": Uuid::from_u128(91),
+                "marked_topic_version": 13
+            }}});
+            for original in [draft, mark] {
+                let mut payload = original.clone();
+                rewrite_references(&mut payload, &mut |legacy| {
+                    Err(format!("unexpected legacy reference {legacy}"))
+                })
+                .unwrap();
+                assert_eq!(payload, original, "{kind}");
+            }
+        }
+    }
 }

@@ -2624,13 +2624,11 @@ fn generated_artifact_update_and_mark_roundtrip_through_the_wire_and_the_payload
     );
 }
 
-#[test]
-fn generated_artifact_draft_roundtrips_with_exact_payload_keys_and_golden_bytes() {
-    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+/// The draft of the static `artifact_draft_generated` golden (a PRD).
+fn golden_generated_draft() -> ideapot_application::DraftGenerated {
     use ideapot_application::{
-        generated_artifact_stream_id, ContentRef, DraftGenerated, DraftSection, EpistemicState,
-        GeneratedArtifactEvent, GeneratedArtifactKind, LineageEntry, LineageSource, LineageState,
-        ObjectionStatus, OmissionKind,
+        ContentRef, DraftGenerated, DraftSection, EpistemicState, GeneratedArtifactKind,
+        LineageEntry, LineageSource, LineageState, ObjectionStatus, OmissionKind,
     };
     let id = Uuid::from_u128;
     let r = |n: u128, version: u64| ContentRef {
@@ -2649,7 +2647,7 @@ fn generated_artifact_draft_roundtrips_with_exact_payload_keys_and_golden_bytes(
         member: None,
         statement: None,
     };
-    let draft = DraftGenerated {
+    DraftGenerated {
         topic_id: id(1),
         version: 1,
         kind: GeneratedArtifactKind::Prd,
@@ -2711,7 +2709,15 @@ fn generated_artifact_draft_roundtrips_with_exact_payload_keys_and_golden_bytes(
                 ..entry(DraftSection::Unconfirmed, LineageSource::OfficialConditions)
             },
         ],
-    };
+    }
+}
+
+#[test]
+fn generated_artifact_draft_roundtrips_with_exact_payload_keys_and_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{generated_artifact_stream_id, GeneratedArtifactEvent};
+    let id = Uuid::from_u128;
+    let draft = golden_generated_draft();
     let domain = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft));
     let recorded = record_of(&domain, generated_artifact_stream_id(id(1)));
     assert_eq!(
@@ -2786,4 +2792,172 @@ fn generated_artifact_draft_roundtrips_with_exact_payload_keys_and_golden_bytes(
     assert_eq!(rebuilt, domain);
     verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
         .expect("canonical payload preserved");
+}
+
+#[test]
+fn generated_artifact_kinds_roundtrip_for_draft_update_and_mark_and_the_new_goldens_replay() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        generated_artifact_stream_id, ArtifactVersionOfficialMarked, ContentRef, DraftGenerated,
+        DraftPart, DraftPartsRegenerated, DraftSection, GeneratedArtifactEvent,
+        GeneratedArtifactKind, LineageEntry, LineageSource, LineageState, PartBasis, PartCause,
+        PartCauseKind, DRAFT_SECTIONS, GENERATED_ARTIFACT_KINDS,
+    };
+    let id = Uuid::from_u128;
+    let r = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let entry = |section, source| LineageEntry {
+        section,
+        source,
+        event_id: id(100),
+        content: None,
+        source_id: None,
+        related_id: None,
+        version: None,
+        state: None,
+        member: None,
+        statement: None,
+    };
+    let basis = |rendered_version: u64| PartBasis {
+        rendered_version,
+        topic_version: 9 + rendered_version,
+        official_event_id: id(100),
+        official_version: 1,
+        wording_version: 1,
+        official_topic_version: 7,
+    };
+    let part = |section: DraftSection, rendered_version: u64| DraftPart {
+        section,
+        basis: basis(rendered_version),
+        lineage: vec![LineageEntry {
+            content: Some(r(21)),
+            version: Some(1),
+            state: (section == DraftSection::Unconfirmed).then_some(LineageState::Unconfirmed),
+            ..entry(section, LineageSource::OfficialWording)
+        }],
+    };
+    let tags = ["Prd", "Ux", "Architecture", "Epic", "Story"];
+    for (kind, tag) in GENERATED_ARTIFACT_KINDS.into_iter().zip(tags) {
+        let draft = DraftGenerated {
+            topic_id: id(1),
+            version: 1,
+            kind,
+            generated_by: id(11),
+            generated_topic_version: 9,
+            official_event_id: id(100),
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 7,
+            body: r(20),
+            lineage: vec![LineageEntry {
+                content: Some(r(21)),
+                ..entry(
+                    DraftSection::OfficialDecision,
+                    LineageSource::OfficialWording,
+                )
+            }],
+        };
+        let regenerated = DraftPartsRegenerated {
+            topic_id: id(1),
+            version: 2,
+            base_version: 1,
+            kind,
+            regenerated_by: id(11),
+            generated_topic_version: 11,
+            body: r(26),
+            parts: DRAFT_SECTIONS
+                .iter()
+                .map(|section| {
+                    part(
+                        *section,
+                        if *section == DraftSection::OpenDissent {
+                            2
+                        } else {
+                            1
+                        },
+                    )
+                })
+                .collect(),
+            causes: vec![PartCause {
+                section: DraftSection::OpenDissent,
+                event_id: None,
+                kind: PartCauseKind::InputsChanged,
+            }],
+        };
+        let marked = ArtifactVersionOfficialMarked {
+            topic_id: id(1),
+            kind,
+            version: 2,
+            marked_by: id(11),
+            marked_topic_version: 13,
+        };
+        for (event, name) in [
+            (
+                GeneratedArtifactEvent::DraftGenerated(draft),
+                "DraftGenerated",
+            ),
+            (
+                GeneratedArtifactEvent::DraftPartsRegenerated(regenerated),
+                "DraftPartsRegenerated",
+            ),
+            (
+                GeneratedArtifactEvent::ArtifactVersionOfficialMarked(marked),
+                "ArtifactVersionOfficialMarked",
+            ),
+        ] {
+            let domain = DomainEvent::GeneratedArtifact(event);
+            let recorded = record_of(&domain, generated_artifact_stream_id(id(1)));
+            assert_eq!(
+                recorded.header.payload,
+                ideapot_application::canonicalize(&domain)
+            );
+            let wire = recorded_event_to_wire(&recorded).expect("generated artifact wire");
+            assert_eq!(wire.payload[name]["kind"].as_str(), Some(tag), "{name}");
+            let metadata = serde_json::json!({ "event": wire.payload });
+            let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("codec decodes");
+            assert_eq!(rebuilt, domain, "{kind:?} {name}");
+            verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+                .expect("canonical payload preserved");
+        }
+    }
+    // The four new kinds replay their own goldens, which differ from the PRD
+    // golden only in the kind's tag; the PRD golden is the one test above.
+    let goldens = [
+        (
+            GeneratedArtifactKind::Ux,
+            include_str!("../../domain/tests/golden/artifact_draft_generated_ux.canonical.hex"),
+        ),
+        (
+            GeneratedArtifactKind::Architecture,
+            include_str!(
+                "../../domain/tests/golden/artifact_draft_generated_architecture.canonical.hex"
+            ),
+        ),
+        (
+            GeneratedArtifactKind::Epic,
+            include_str!("../../domain/tests/golden/artifact_draft_generated_epic.canonical.hex"),
+        ),
+        (
+            GeneratedArtifactKind::Story,
+            include_str!("../../domain/tests/golden/artifact_draft_generated_story.canonical.hex"),
+        ),
+    ];
+    for (kind, hex) in goldens {
+        let domain = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(
+            DraftGenerated {
+                kind,
+                ..golden_generated_draft()
+            },
+        ));
+        let recorded = record_of(&domain, generated_artifact_stream_id(id(1)));
+        assert_eq!(recorded.header.payload, golden_bytes(hex), "{kind:?}");
+        let wire = recorded_event_to_wire(&recorded).expect("wire");
+        let metadata = serde_json::json!({ "event": wire.payload });
+        assert_eq!(
+            reconstruct_event(&wire.kind, &metadata).expect("decodes"),
+            domain
+        );
+    }
 }

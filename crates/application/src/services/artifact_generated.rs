@@ -1,10 +1,13 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Generated artifacts (S-10, entry 1): any current topic member generates a
-//! PRD draft from the topic's current official content and reads the drafts
-//! with their per-section lineage. A draft is never official content, an
-//! agreement or a verification.
+//! Generated artifacts (S-10): any current topic member generates one draft
+//! of a chosen kind (PRD, UX, Architecture, Epic or Story) from the topic's
+//! current official content and reads the drafts with their per-section
+//! lineage. A draft is never official content, an agreement or a
+//! verification.
 //!
-//! Each topic has one generated-artifact stream. The command is judged on one
+//! Each topic has one generated-artifact stream shared by every kind; a draft
+//! is identified by `(kind, version)` and the versions count per kind, so the
+//! number alone never names a draft. The command is judged on one
 //! `workbench_snapshot` (the official record, its premise chain, the
 //! common-visible evidence and the open points all come from it), renders a
 //! deterministic template and commits, in one batch, the body (`ContentWrite`),
@@ -20,6 +23,7 @@ mod context;
 mod digest;
 mod impact;
 mod judge;
+mod kind;
 mod read;
 mod render;
 mod revise;
@@ -50,7 +54,7 @@ const NOT_HUMAN: &str = "Only a person can generate an artifact draft.";
 const KIND_MESSAGES: [&str; 3] = [
     "Choose the kind of artifact to generate.",
     "Remove control characters from the artifact kind.",
-    "Only a PRD draft can be generated.",
+    "Choose PRD, UX, Architecture, Epic or Story.",
 ];
 
 /// The ports a generation commits and reads through: the topic command ports
@@ -64,7 +68,8 @@ pub struct ArtifactPorts<'a> {
     pub clock: &'a dyn ClockPort,
 }
 
-/// Generates one PRD draft from the current official content. `topic_version`,
+/// Generates one draft of `kind` (`prd`, `ux`, `architecture`, `epic` or
+/// `story`) from the current official content. `topic_version`,
 /// `official_version` and `generated_version` are the versions the member read
 /// (`ArtifactsWire::topic_version`, `official_stream_version` and
 /// `generated_version`); a stale one is a `Conflict`.
@@ -86,15 +91,16 @@ pub struct GenerateArtifactReceipt {
     pub cursor: String,
 }
 
-/// Updates the newest PRD draft: the parts the current input reaches are
-/// rendered again and every other part is kept byte for byte. The request
+/// Updates the newest draft of `kind`: the parts the current input reaches
+/// are rendered again and every other part is kept byte for byte. The request
 /// names neither parts nor causes; the server judges them on its snapshot.
-/// `base_version` is the newest draft the member read and the other three
-/// versions are the ones a generation declares.
+/// `base_version` is the newest draft of `kind` the member read and the other
+/// three versions are the ones a generation declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateArtifactRequest {
     pub topic_id: Uuid,
     pub command_id: Uuid,
+    pub kind: String,
     pub base_version: u64,
     pub topic_version: u64,
     pub official_version: u64,
@@ -108,13 +114,14 @@ pub struct UpdateArtifactReceipt {
     pub cursor: String,
 }
 
-/// Marks one exact draft version as an official artifact. A current related
-/// member who reviewed `version` says so; the mark is not a decision, an
-/// agreement or a verification.
+/// Marks one exact draft (`kind` and `version`) as an official artifact. A
+/// current related member who reviewed it says so; the mark is not a
+/// decision, an agreement or a verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkArtifactRequest {
     pub topic_id: Uuid,
     pub command_id: Uuid,
+    pub kind: String,
     pub version: u64,
     pub topic_version: u64,
     pub official_version: u64,

@@ -35,7 +35,7 @@ pub struct ImpactReviewWire {
     pub reconsiderations: Vec<ReconsiderationWire>,
     /// The participation scope and its objections; always present.
     pub scope: ParticipationScopeWire,
-    /// Set when the generated PRD drafts' impacts could not be assessed for
+    /// Set when the generated drafts' impacts could not be assessed for
     /// this read: S-09 then says so instead of listing none. Omitted when
     /// false, so a read without it keeps its earlier bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -111,7 +111,7 @@ pub struct ImpactChangeWire {
     /// otherwise so other rows keep their earlier bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_review: Option<ImpactClientReviewWire>,
-    /// The generated PRD drafts parts this change reaches (S-10), derived on
+    /// The generated drafts (of any kind) parts this change reaches (S-10), derived on
     /// read; omitted when none so other rows keep their earlier bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generated_drafts: Vec<ArtifactImpactWire>,

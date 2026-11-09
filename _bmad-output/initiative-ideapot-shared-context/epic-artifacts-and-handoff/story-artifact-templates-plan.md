@@ -3,13 +3,13 @@ title: '선택 가능한 UX·아키텍처·에픽·스토리 템플릿'
 type: 'feature'
 ticket: '4'
 created: '2026-11-07'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'd451960f5e83b290aee5854419f7b1f027cd7f2c'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -88,9 +88,32 @@ deferred: []
 
 ## Implementation Notes
 
+- 선행 이름 재확인(계획은 7.2/7.3 이전에 작성됨): 실제 7.1~7.3 코드를 기준으로 구현했다. `GeneratedArtifactState::{next_version,latest,draft}(kind, …)`와 `DraftGenerated`/`DraftPartsRegenerated`/`ArtifactVersionOfficialMarked`가 이미 `kind`를 가지므로 **새 이벤트·새 persisted variant는 없다**(domain canonical·`event_wire`·`ledger_codec`·PG/Turso topic_store·memory `belongs`·알림·SSE 위치는 variant 추가가 없어 변경 불필요; 종류는 serde 열거형 이름 `Ux/Architecture/Epic/Story`와 canonical `encode_enum_tag`로만 추가된다). 부분 기준은 `PartBasis`/`DraftPart`/`DraftRecord.parts`, 영향은 `DraftImpact`/`derive`(impact.rs)+`judge.rs`+`revise.rs`였고, 경계 판정은 `split_prd`였다.
+- **종류 독립성 결함 수정(핵심)**: 7.3 코드는 이벤트에는 kind가 있었지만 판정 일부가 버전 숫자만 키로 썼다. 같은 번호의 두 종류가 공존하면 오판하므로 모두 `(kind, version)`으로 바꿨다. (1) `MarkRecord.kind` 추가와 `GeneratedArtifactState::mark_of(kind, version)`; `evolve`·`decide_mark`·`mark_artifact_official`의 "이미 표시됨" 판정이 종류를 구분한다(전에는 PRD v2 표시가 UX v2 표시를 거부했다). (2) `DraftImpact.draft_kind`와 `DraftKey=(kind, version)`로 `Found.map`·정렬·`tag`·`wire_rows`·`for_review`·`judge`의 필터를 바꿨다. (3) `read.rs`의 `standings`·`impacts`·`bodies`·`pending` 지도를 `(kind, version)` 키로 바꾸고, `newest`/`superseded`/`pending`을 종류별 최신으로 판정한다(다른 종류의 새 버전은 어떤 것도 supersede하지 않는다). (4) 갱신/표시 요청이 정확한 kind를 명시한다.
+- 종류와 호환: `GeneratedArtifactKind`에 `Ux, Architecture, Epic, Story`를 추가(`Ord` 파생은 map 키 전용, `GENERATED_ARTIFACT_KINDS`). 요청 문자열 `prd|ux|architecture|epic|story`(원문 제어문자 검사 → 앞뒤 공백 제거 → 정확히 일치; 잘못된 종류 문구는 `Choose PRD, UX, Architecture, Epic or Story.`). 새 **canonical golden 4개**(`artifact_draft_generated_{ux,architecture,epic,story}.canonical.hex`)는 기존 PRD golden에서 kind 값 인코딩(길이 접두 포함)만 바꿔 Python으로 독립 계산했고 구현 출력과 일치한다. 기존 `.hex` 8개는 수정하지 않았다. 갱신/표시 이벤트의 종류별 round-trip은 `event_wire`/domain serde/legacy identity 테스트로 고정했다.
+- 식별·digest: `UpdateArtifactRequest`/`MarkArtifactRequest`/`UpdateArtifactWire`/`MarkArtifactWire`에 필수 `kind`(serde default 없음 — 누락은 `missing field`, 무엇으로도 추론하지 않음)를 추가했다. 갱신/표시 digest는 PRD이면 7.3과 **동일 바이트**(기존 receipt 재생 유지), 다른 종류이면 길이 접두 kind 문자열을 끝에 덧붙인다(`generate_digest`는 이미 kind 포함). kind별 최신성(`NotLatest`/`Conflict`)과 전체 stream expected(다른 종류 쓰기도 stale view를 Conflict로 만든다)를 분리해 테스트했다. `ArtifactImpactWire.kind`(라벨)를 추가해 S-09와 S-10 영향 행이 종류를 말한다. S-09/S-10 앵커는 PRD가 기존 `#artifact-draft-{n}`을 유지하고 다른 종류는 `#artifact-draft-{ux|architecture|epic|story}-{n}`이다.
+- 템플릿(`render.rs`, `kind.rs`): 다섯 부분·순서·인용·계보 수집(`collect`)은 종류와 무관한 그대로다(실제 사용 입력만 계보). 달라지는 것은 제목(`# {label} draft`, `preamble(kind)`)과 `Unconfirmed` 부분의 목적별 3개 항목(UX: 사용자·사용 맥락, 여정·상호작용, 접근성 / Architecture: 시스템 경계·구성요소, 인터페이스·데이터 흐름, 품질 속성·제약 / Epic: 목표·범위, 결과·성공 기준, 의존성 / Story: 사용자·필요, 행동·범위, 수용 기준; 영문 문구는 `kind.rs`)이며 모두 `Unconfirmed`다. PRD 바이트는 변하지 않는다. `split_prd`는 `split_draft(kind, body)`로 일반화해 해당 종류의 정확한 preamble을 요구한다(다른 종류 본문은 경계 불일치로 거절). 갱신은 `render_section(kind, …)`로 영향 부분만 재렌더하고 나머지 바이트·계보·기준을 유지한다.
+- 문구: 서버 거절은 종류 문구를 쓴다(`generated_error(kind, …)`, `cannot_compose(kind)`, `no_draft`/`nothing_to_update`/`bad_boundaries`/`lineage_limit(kind)`; PRD 문구는 기존과 동일 바이트). 도메인 `NoOfficial`의 정적 문구는 종류 중립(`…before generating a draft.`)으로 바꿨고 응용 계층이 종류별 문장으로 덮어쓴다. 클라이언트의 공식 없음 문구는 선택 전이므로 `Official content is required before generating an artifact draft.`다.
+- S-10/web(`crates/web/src/artifacts.rs`, `impact.rs`): 생성 폼은 `Generate an artifact draft`(선택 없음 기본 `Choose explicitly`, 다섯 선택, 버튼 `Generate draft`); 갱신/표시는 **하나의 닫힌 폼**에 종류별 최신 draft마다 버튼을 둔다(`Update {Label} draft v{n}`, `Mark {Label} draft v{n} as an official artifact`; 갱신 대상은 입력이 요구하는 종류만, 표시 대상은 미표시·표시 가능한 종류만). 확인 체크박스 상태는 종류별 키(`Confirm review:{kind}`)이고 라벨이 종류·번호를 말한다(같은 번호의 다른 종류를 확인하지 않는다). `ArtifactRecords`의 안정 controller는 요청에 kind가 들어 있어 응답 유실 복구가 바이트 동일 요청을 재전송하고, 복구 문구도 보존 요청의 종류를 말한다(`Retry {Label} generation to confirm` 등; 단일 정적 `RecoveryWording`은 종류별 const 표로 대체). 검토 기준(`Reviewed`)은 kind를 포함한다. 로컬 `ARTIFACT_KINDS`(ChangeKind 목록)는 wire의 새 `ARTIFACT_KINDS`와 충돌해 `WAKE_KINDS`로 바꿨다.
+- 보수적 선택: (1) 종류 선택은 명시 선택만(기본 없음), 요청 한 번에 한 종류만 생성한다. (2) 갱신/표시 요청에 kind를 필수로 했고 PRD 암묵 기본값은 없다(구 클라이언트의 kind 없는 요청은 decode 오류). (3) 새 종류의 `Unconfirmed` 항목은 구조화된 입력이 없으므로 전부 `Unconfirmed`이며 공식 문구를 분류하지 않는다. (4) 한 문서에서 표시되는 PRD 갱신 recovery 문구 등 기존 PRD 문구가 `artifact`→`PRD`로 바뀌어 기존 e2e를 문구에 맞춰 갱신했다(계획이 허용).
+- 테스트(추가): domain `generated_artifact` +4(golden 4종·종류별 round-trip·종류별 번호/fold·종류별 표시/갱신 독립) + 태그 테스트 확장, 응용 단위 `kind` +2·`commands` +2·`digest` +1·`render` +3, 통합 `artifact_generated` +11(종류별 선택·번호, 종류별 템플릿/계보 동일성, 재생성 결정성·replay 종류 귀속, 비공개 입력, 철회, 종류별 갱신, 종류별 표시, 다른 종류 새 버전 후 표시 유지, 종류별 영향 두 화면, 갱신·표시 종류 검증), 공용 conformance `artifact_templates` +1(memory·PG·Turso 공용: 다섯 종류 공존·digest·expected stream·종류별 갱신/표시·철회·제거), wire +2(kind 필수/키 순서, 선택 목록), adapters `event_wire` +1·`legacy_identity` +1, server `artifact_access` 확장(다섯 종류 공존·비구성원·종류별 표시/갱신), web 단위 +8(다섯 선택, 같은 번호 id, 종류별 버튼, 종류별 확인, UX 미확정 갱신, 종류별 복구 문구, 새 identity, 앵커), e2e `artifact-templates.spec.ts` 4 tests.
+- e2e 문서: `e2e/playwright.config.ts` 등록과 README 갱신(선택·종류별 미확인·보안·갱신/표시 구분, 7.3 52/137 → **53 전체 / 52 existing / stack당 141 tests**). 실제 README의 7.3 수치는 52 spec files·137 tests·51 baseline이었다. `partsOf`/`decisionText`는 `support.ts`로 옮겨 update spec과 공유한다.
+
 ## Plan Change Log
 
+- 2026-11-09: 계획이 "7.3 이벤트의 kind 표현 확인"을 요구했으나 실제 7.3은 이미 모든 이벤트에 kind가 있어 새 이벤트가 필요 없었다. 대신 숫자 키였던 판정(`mark_of`, impact/read 지도)을 `(kind, version)`으로 바꾸는 호환 수정을 포함했다(저장 바이트 불변).
+- 2026-11-09: 갱신/표시 요청·wire에 필수 `kind`를 추가했다(계획의 "kind 포함하도록 호환 확장"). digest는 PRD 바이트를 유지하고 다른 종류만 kind를 덧붙인다.
+- 2026-11-09: 계획의 "네 종류 새 golden"은 DraftGenerated 4개로 고정하고 갱신·표시는 같은 kind 인코딩이라 round-trip 테스트로 고정했다(golden 추가 없음, 기존 hex 불변).
+- 2026-11-09: 갱신/표시 UI는 종류마다 폼을 나누지 않고 단일 닫힌 폼의 종류별 버튼으로 구현했다(접근성 이름과 `form()` 규약 유지). 확인 체크박스 키는 종류별이다.
+- 2026-11-09: 바뀐 PRD UI 문구(생성 폼 이름·버튼·복구 문구·빈 상태·잘못된 종류 문구)에 맞춰 `artifact-prd`/`artifact-update`/`artifact-impact` e2e와 `support.ts`를 갱신했고 `ArtifactImpactWire`에 `kind`를 추가했다.
+
 ## Review Triage Log
+
+- `bmad-code-review`(구현자 sonnet-5.5와 다른 모델): quick 렌즈를 haiku-5.5·gpt-6.1-terra·glm-5.3-flash 세 경량 모델에, edge-case-hunter를 gpt-6.1-sol에 병렬로 돌렸다. 수정할 결함은 없었다.
+  - 기각: `kind` 필수화가 배포 전 PRD 클라이언트의 보존 요청 재전송을 깨뜨린다는 지적(배포된 클라이언트가 없고 새로고침이 새 번들을 받는다), 새 테스트의 `serde_json::json!` 사용(기존 `event_wire` harness 관례이며 Rust production 타입이 아니다).
+  - 수용: 갱신·표시 form의 Enter 암묵 제출 없음(종류를 모호하게 제출하지 않으려는 선택이며 버튼 포커스 후 Enter·Space는 동작한다).
+  - 보류(`deferred-work.md`): Architecture·Epic·Story의 갱신·표시 성공 경로가 shared conformance에 없음, 7.3에서 온 e2e 타입 오류.
+- 게이트: PG e2e 첫 실행에서 `invariant-impact.spec.ts:28`이 `page.goto` 15초 시간 초과로 1회 실패했고(부하), `e2e_pg` 단계 재실행에서 통과했다.
 
 ## Design Notes
 
@@ -109,3 +132,11 @@ deferred: []
 4. 공통 가시성·철회 차단, 정확한 영향과 미확정 처리, 무관 부분 바이트 보존 및 관련 구성원의 명시 공식 표시에는 7.1–7.3 계약을 그대로 적용한다.
 5. 7.1의 문자열 kind canonical을 확장하고 기존 PRD golden은 바꾸지 않으며 네 종류의 새 golden만 추가한다.
 6. 신규 browser spec 4건을 더해 7.3 목표 대비 전체 53 specs / existing 52 specs / backend stack당 141 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `d451960`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2336 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 141 passed(첫 실행 1회 부하 flake 후 재실행), Turso 141 passed. README 기준 53 spec files / 52 `existing` / 141 tests per stack.
+- 새 이벤트 변형 없음(7.3 이벤트가 `kind`를 가진다). 새 golden 4개(`artifact_draft_generated_{ux,architecture,epic,story}`), 기존 golden 변경 없음. 7.3 코드의 종류 비독립 결함(mark·impact·read 맵의 version-only 키)을 `(kind, version)`으로 수정했다.
+- 리뷰: 경량 3개(haiku-5.5, gpt-6.1-terra, glm-5.3-flash)와 gpt-6.1-sol edge-case. 보류 항목은 `deferred-work.md`.

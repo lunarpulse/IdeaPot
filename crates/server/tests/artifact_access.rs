@@ -112,11 +112,31 @@ async fn mark(
         .map_err(|error| error.to_string())
 }
 
+/// The request text of the kind of a draft's label.
+fn kind_text(label: &str) -> String {
+    ideapot_wire::artifact::artifact_kind_value(label)
+        .expect("a kind label")
+        .into()
+}
+
+/// The newest draft of the kind `label` names.
+fn newest<'a>(read: &'a ArtifactsWire, label: &str) -> &'a ideapot_wire::ArtifactDraftWire {
+    read.drafts
+        .iter()
+        .find(|draft| draft.kind == label && !draft.superseded)
+        .expect("a newest draft of the kind")
+}
+
 fn update_request(topic: Uuid, read: &ArtifactsWire) -> UpdateArtifactWire {
+    update_request_of(topic, read, "PRD")
+}
+
+fn update_request_of(topic: Uuid, read: &ArtifactsWire, label: &str) -> UpdateArtifactWire {
     UpdateArtifactWire {
         command_id: Uuid::now_v7(),
         topic_id: topic,
-        base_version: read.drafts[0].version,
+        kind: kind_text(label),
+        base_version: newest(read, label).version,
         topic_version: read.topic_version,
         official_version: read.official_stream_version,
         generated_version: read.generated_version,
@@ -124,10 +144,15 @@ fn update_request(topic: Uuid, read: &ArtifactsWire) -> UpdateArtifactWire {
 }
 
 fn mark_request(topic: Uuid, read: &ArtifactsWire) -> MarkArtifactWire {
+    mark_request_of(topic, read, "PRD")
+}
+
+fn mark_request_of(topic: Uuid, read: &ArtifactsWire, label: &str) -> MarkArtifactWire {
     MarkArtifactWire {
         command_id: Uuid::now_v7(),
         topic_id: topic,
-        version: read.drafts[0].version,
+        kind: kind_text(label),
+        version: newest(read, label).version,
         topic_version: read.topic_version,
         official_version: read.official_stream_version,
         generated_version: read.generated_version,
@@ -406,7 +431,8 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
             "prd\u{7}",
             "Remove control characters from the artifact kind.",
         ),
-        ("ux", "Only a PRD draft can be generated."),
+        ("design", "Choose PRD, UX, Architecture, Epic or Story."),
+        ("Ux", "Choose PRD, UX, Architecture, Epic or Story."),
     ] {
         assert_eq!(
             generate(Some(observer), request(topic, kind, &start)).await,
@@ -608,6 +634,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
             "current_topic_version",
             "draft_version",
             "generated_topic_version",
+            "kind",
             "official_version",
             "part",
             "reconsideration"
@@ -725,6 +752,147 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
         "another topic stays untouched"
     );
 
+    // The other four kinds coexist with the PRD on the same stream: each
+    // selection is its own number 1, a kind a member did not pick is never
+    // generated, and updates and marks name their kind.
+    let mut current = read(Some(owner), topic.to_string()).await.unwrap();
+    let mut numbers = Vec::new();
+    for kind in ["ux", "architecture", "epic", "story"] {
+        let made = generate(Some(observer), request(topic, kind, &current))
+            .await
+            .unwrap_or_else(|error| panic!("{kind}: {error}"));
+        assert_eq!(keys_of(&made), ["cursor", "version"]);
+        numbers.push((kind, made.version));
+        current = read(Some(owner), topic.to_string()).await.unwrap();
+    }
+    assert_eq!(
+        numbers,
+        [("ux", 1), ("architecture", 1), ("epic", 1), ("story", 1)]
+    );
+    assert_eq!(current.generated_version, 3 + 4 + 1, "events of the stream");
+    assert_eq!(
+        current
+            .drafts
+            .iter()
+            .map(|draft| (draft.kind.as_str(), draft.version, draft.superseded))
+            .collect::<Vec<_>>(),
+        [
+            ("Story", 1, false),
+            ("Epic", 1, false),
+            ("Architecture", 1, false),
+            ("UX", 1, false),
+            ("PRD", 3, false),
+            ("PRD", 2, true),
+            ("PRD", 1, true),
+        ]
+    );
+    let kinds_json = serde_json::to_string(&current).unwrap();
+    assert!(!contains_uuid(&kinds_json));
+    for secret in [
+        PRIVATE_TITLE,
+        "SECRET_ALIGNMENT_ANSWER",
+        "SECRET_STATEMENT_REASON",
+    ] {
+        assert!(!kinds_json.contains(secret), "{secret}");
+    }
+    for draft in current.drafts.iter().filter(|draft| !draft.superseded) {
+        assert!(
+            draft
+                .body
+                .as_deref()
+                .is_some_and(|body| body.starts_with(&format!("# {} draft\n\n", draft.kind))),
+            "{}",
+            draft.kind
+        );
+    }
+    // Outsiders and strangers learn nothing of any kind and write nothing.
+    let before = store.event_count();
+    for label in ["UX", "Story"] {
+        for stranger in [Some(outsider), None] {
+            assert_eq!(
+                update(stranger, update_request_of(topic, &current, label)).await,
+                Err(not_found.clone())
+            );
+            assert_eq!(
+                mark(stranger, mark_request_of(topic, &current, label)).await,
+                Err(not_found.clone())
+            );
+            assert_eq!(
+                generate(stranger, request(topic, "ux", &current)).await,
+                Err(not_found.clone())
+            );
+        }
+    }
+    assert_eq!(store.event_count(), before);
+    // The marked PRD v3 does not mark UX v1; UX v1 is marked on its own by a
+    // related member and nobody else, and each kind's refusal names it.
+    assert_eq!(
+        mark(Some(observer), mark_request_of(topic, &current, "UX")).await,
+        Err(refusal(
+            "Only related members can mark an artifact version as official."
+        ))
+    );
+    let ux_mark = mark(Some(related), mark_request_of(topic, &current, "UX"))
+        .await
+        .expect("UX v1 is not marked by the PRD's mark");
+    assert_eq!(ux_mark.version, 1);
+    assert_eq!(
+        mark(
+            Some(related),
+            mark_request_of(
+                topic,
+                &read(Some(owner), topic.to_string()).await.unwrap(),
+                "UX"
+            )
+        )
+        .await,
+        Err(refusal(
+            "This artifact version is already marked as an official artifact."
+        ))
+    );
+    assert_eq!(
+        update(
+            Some(owner),
+            update_request_of(
+                topic,
+                &read(Some(owner), topic.to_string()).await.unwrap(),
+                "Story"
+            )
+        )
+        .await,
+        Err(refusal(
+            "The Story draft already reflects the current topic input; there is nothing to update."
+        ))
+    );
+    let after = read(Some(owner), topic.to_string()).await.unwrap();
+    let marked: Vec<_> = after
+        .drafts
+        .iter()
+        .filter(|draft| draft.mark.is_some())
+        .map(|draft| (draft.kind.as_str(), draft.version))
+        .collect();
+    assert_eq!(marked, [("UX", 1), ("PRD", 3)]);
+    for who in [owner, related, observer] {
+        assert_eq!(
+            shared(read(Some(who), topic.to_string()).await.unwrap()),
+            shared(after.clone())
+        );
+    }
+    // A request that names a kind with no draft is refused in its words.
+    assert_eq!(
+        update(
+            Some(owner),
+            UpdateArtifactWire {
+                kind: "story".into(),
+                base_version: 5,
+                ..update_request_of(topic, &after, "Story")
+            }
+        )
+        .await,
+        Err(refusal("No such artifact version."))
+    );
+    let shown = read(Some(owner), topic.to_string()).await.unwrap();
+
     // A removed member is refused like a stranger, replay included.
     membership
         .apply(topic, observer, MembershipAction::Remove)
@@ -734,12 +902,14 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
         Err(not_found.clone())
     );
     assert_eq!(generate(Some(observer), ask).await, Err(not_found.clone()));
-    assert_eq!(
-        update(Some(observer), update_request(topic, &shown)).await,
-        Err(not_found.clone())
-    );
-    assert_eq!(
-        mark(Some(observer), mark_request(topic, &shown)).await,
-        Err(not_found)
-    );
+    for label in ["PRD", "UX", "Epic"] {
+        assert_eq!(
+            update(Some(observer), update_request_of(topic, &shown, label)).await,
+            Err(not_found.clone())
+        );
+        assert_eq!(
+            mark(Some(observer), mark_request_of(topic, &shown, label)).await,
+            Err(not_found.clone())
+        );
+    }
 }

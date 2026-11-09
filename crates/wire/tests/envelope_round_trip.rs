@@ -6207,6 +6207,7 @@ fn artifact_impacts_are_omitted_when_empty_and_keep_a_fixed_key_set_when_present
         "an earlier body without the key still reads"
     );
     let impact = ArtifactImpactWire {
+        kind: "UX".into(),
         draft_version: 2,
         official_version: 1,
         generated_topic_version: 6,
@@ -6225,6 +6226,7 @@ fn artifact_impacts_are_omitted_when_empty_and_keep_a_fixed_key_set_when_present
         "current_topic_version",
         "draft_version",
         "generated_topic_version",
+        "kind",
         "official_version",
         "part",
         "reconsideration",
@@ -6237,7 +6239,7 @@ fn artifact_impacts_are_omitted_when_empty_and_keep_a_fixed_key_set_when_present
     let text = serde_json::to_string(&with).unwrap();
     assert!(
         text.contains(
-            r#""impacts":[{"draft_version":2,"official_version":1,"generated_topic_version":6,"current_topic_version":9,"part":null,"reconsideration":{"number":1,"status":"no_change_needed"},"cause":"Invariant 1 was revised: version 1 → 2.","change_topic_version":null}]"#
+            r#""impacts":[{"kind":"UX","draft_version":2,"official_version":1,"generated_topic_version":6,"current_topic_version":9,"part":null,"reconsideration":{"number":1,"status":"no_change_needed"},"cause":"Invariant 1 was revised: version 1 → 2.","change_topic_version":null}]"#
         ),
         "{text}"
     );
@@ -6270,7 +6272,7 @@ fn artifact_impacts_are_omitted_when_empty_and_keep_a_fixed_key_set_when_present
     row.generated_drafts = vec![impact];
     let text = serde_json::to_string(&row).unwrap();
     assert!(
-        text.contains(r#""generated_drafts":[{"draft_version":2"#),
+        text.contains(r#""generated_drafts":[{"kind":"UX","draft_version":2"#),
         "{text}"
     );
     assert_eq!(
@@ -6287,6 +6289,7 @@ fn artifact_update_and_mark_requests_and_results_round_trip_with_exact_keys() {
     let update = UpdateArtifactWire {
         command_id: Uuid::from_u128(1),
         topic_id: Uuid::from_u128(2),
+        kind: "architecture".into(),
         base_version: 3,
         topic_version: 9,
         official_version: 2,
@@ -6298,6 +6301,7 @@ fn artifact_update_and_mark_requests_and_results_round_trip_with_exact_keys() {
             "base_version",
             "command_id",
             "generated_version",
+            "kind",
             "official_version",
             "topic_id",
             "topic_version"
@@ -6306,7 +6310,7 @@ fn artifact_update_and_mark_requests_and_results_round_trip_with_exact_keys() {
     let text = serde_json::to_string(&update).unwrap();
     assert_eq!(
         text,
-        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","base_version":3,"topic_version":9,"official_version":2,"generated_version":4}"#
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","kind":"architecture","base_version":3,"topic_version":9,"official_version":2,"generated_version":4}"#
     );
     assert_eq!(
         serde_json::from_str::<UpdateArtifactWire>(&text).unwrap(),
@@ -6315,6 +6319,7 @@ fn artifact_update_and_mark_requests_and_results_round_trip_with_exact_keys() {
     let mark = MarkArtifactWire {
         command_id: Uuid::from_u128(1),
         topic_id: Uuid::from_u128(2),
+        kind: "story".into(),
         version: 3,
         topic_version: 9,
         official_version: 2,
@@ -6325,6 +6330,7 @@ fn artifact_update_and_mark_requests_and_results_round_trip_with_exact_keys() {
         [
             "command_id",
             "generated_version",
+            "kind",
             "official_version",
             "topic_id",
             "topic_version",
@@ -6334,7 +6340,7 @@ fn artifact_update_and_mark_requests_and_results_round_trip_with_exact_keys() {
     let text = serde_json::to_string(&mark).unwrap();
     assert_eq!(
         text,
-        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","version":3,"topic_version":9,"official_version":2,"generated_version":4}"#
+        r#"{"command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","kind":"story","version":3,"topic_version":9,"official_version":2,"generated_version":4}"#
     );
     assert_eq!(
         serde_json::from_str::<MarkArtifactWire>(&text).unwrap(),
@@ -6368,8 +6374,8 @@ fn artifact_update_and_mark_requests_and_results_round_trip_with_exact_keys() {
 #[test]
 fn artifact_update_and_mark_requests_reject_any_unknown_key_such_as_a_part_or_a_cause() {
     use ideapot_wire::artifact::{MarkArtifactWire, UpdateArtifactWire};
-    let update = r#""command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","base_version":3,"topic_version":9,"official_version":2,"generated_version":4"#;
-    let mark = r#""command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","version":3,"topic_version":9,"official_version":2,"generated_version":4"#;
+    let update = r#""command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","kind":"ux","base_version":3,"topic_version":9,"official_version":2,"generated_version":4"#;
+    let mark = r#""command_id":"00000000-0000-0000-0000-000000000001","topic_id":"00000000-0000-0000-0000-000000000002","kind":"epic","version":3,"topic_version":9,"official_version":2,"generated_version":4"#;
     let exact = format!("{{{update}}}");
     let parsed = serde_json::from_str::<UpdateArtifactWire>(&exact).unwrap();
     assert_eq!(serde_json::to_string(&parsed).unwrap(), exact);
@@ -6381,7 +6387,7 @@ fn artifact_update_and_mark_requests_reject_any_unknown_key_such_as_a_part_or_a_
         r#""causes":["Injected cause"]"#,
         r#""body":"Injected text""#,
         r#""status":"official_marked""#,
-        r#""kind":"prd""#,
+        r#""draft_kind":"prd""#,
     ] {
         for (base, name) in [(update, "update"), (mark, "mark")] {
             let text = format!("{{{base},{extra}}}");
@@ -6396,6 +6402,19 @@ fn artifact_update_and_mark_requests_reject_any_unknown_key_such_as_a_part_or_a_
                 "{name}: {error}"
             );
         }
+    }
+    // The kind is required and nothing infers it: a PRD request is not a
+    // request without a kind.
+    let update_text = format!("{{{}}}", update.replace("\"kind\":\"ux\",", ""));
+    let mark_text = format!("{{{}}}", mark.replace("\"kind\":\"epic\",", ""));
+    for error in [
+        serde_json::from_str::<UpdateArtifactWire>(&update_text).unwrap_err(),
+        serde_json::from_str::<MarkArtifactWire>(&mark_text).unwrap_err(),
+    ] {
+        assert!(
+            error.to_string().contains("missing field `kind`"),
+            "{error}"
+        );
     }
     // The update names its base and the mark its version: neither reads the other's.
     assert!(serde_json::from_str::<UpdateArtifactWire>(&format!("{{{mark}}}")).is_err());
@@ -6570,5 +6589,28 @@ fn artifact_status_mark_update_and_pending_have_fixed_keys_and_are_omitted_when_
             serde_json::from_str::<ArtifactStatusWire>(wire).unwrap(),
             status
         );
+    }
+}
+
+#[test]
+fn the_artifact_kind_choices_are_exactly_five_in_screen_order_and_labels_map_back() {
+    use ideapot_wire::artifact::{artifact_kind_label, artifact_kind_value, ARTIFACT_KINDS};
+    assert_eq!(
+        ARTIFACT_KINDS,
+        [
+            ("prd", "PRD"),
+            ("ux", "UX"),
+            ("architecture", "Architecture"),
+            ("epic", "Epic"),
+            ("story", "Story"),
+        ]
+    );
+    for (value, label) in ARTIFACT_KINDS {
+        assert_eq!(artifact_kind_value(label), Some(value));
+        assert_eq!(artifact_kind_label(value), Some(label));
+    }
+    assert_eq!(artifact_kind_label("PRD"), None);
+    for other in ["prd", "Ux", "", "Design"] {
+        assert_eq!(artifact_kind_value(other), None, "{other:?}");
     }
 }

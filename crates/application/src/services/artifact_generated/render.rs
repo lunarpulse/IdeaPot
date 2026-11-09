@@ -1,6 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! The pure PRD template: the same [`Collected`] inputs and bodies always give
-//! the same UTF-8, LF-only text. No clock, id, hash-map iteration, generator
+//! The pure draft templates: the same kind, [`Collected`] inputs and bodies
+//! always give the same UTF-8, LF-only text. Every kind has the same five
+//! sections in the same order and differs only in its title and in the
+//! purpose-specific items of its `Unconfirmed` section. No clock, id, hash-map iteration, generator
 //! value or model is read here, and no id, handle or member name is written:
 //! people appear only in lineage and are shown by their handle at read time.
 //!
@@ -8,8 +10,12 @@
 //! forge a heading or a list item. A value that is empty or missing is written
 //! as `Unconfirmed`; nothing is promoted to an agreement or a verification.
 use super::context::{CitationItem, Collected, PointKind, PremiseItem};
+use super::kind::{label, unconfirmed_items};
 use super::read::section_heading;
-use crate::{ContentRef, DraftSection, EpistemicState, ObjectionStatus, Uuid, DRAFT_SECTIONS};
+use crate::{
+    ContentRef, DraftSection, EpistemicState, GeneratedArtifactKind, ObjectionStatus, Uuid,
+    DRAFT_SECTIONS,
+};
 use std::collections::BTreeMap;
 
 use super::super::workbench::state_label;
@@ -128,10 +134,16 @@ fn cited(out: &mut String, indent: &str, items: &[CitationItem]) {
     }
 }
 
-/// The fixed text every PRD draft opens with, before its first section.
-pub(super) const PREAMBLE: &str = "# PRD draft\n\nDraft — not official content. Composed by a \
-     fixed template from the official decision content and the inputs every topic member \
-     may see; generation is not agreement or fact verification.\n\n";
+/// The fixed text every draft of `kind` opens with, before its first
+/// section: its own title, then the sentence every kind shares.
+pub(super) fn preamble(kind: GeneratedArtifactKind) -> String {
+    format!(
+        "# {} draft\n\nDraft — not official content. Composed by a fixed template from the \
+         official decision content and the inputs every topic member may see; generation is \
+         not agreement or fact verification.\n\n",
+        label(kind)
+    )
+}
 
 /// The text of one section, from its `## ` heading through its last line
 /// (and the blank line that separates it from the next section, except for
@@ -139,6 +151,7 @@ pub(super) const PREAMBLE: &str = "# PRD draft\n\nDraft — not official content
 /// continuation, so no line of a section but its own heading starts with
 /// `## `: a section ends exactly where the next heading starts.
 pub(super) fn render_section(
+    kind: GeneratedArtifactKind,
     section: DraftSection,
     input: &Collected,
     bodies: &Bodies,
@@ -149,23 +162,27 @@ pub(super) fn render_section(
         DraftSection::ConditionsAndUncertainty => conditions(&mut out, input, bodies)?,
         DraftSection::PremisesAndEvidence => premises(&mut out, input, bodies)?,
         DraftSection::OpenDissent => open_dissent(&mut out, input, bodies)?,
-        DraftSection::Unconfirmed => unconfirmed(&mut out),
+        DraftSection::Unconfirmed => unconfirmed(&mut out, kind),
     }
     Ok(out)
 }
 
-/// The PRD draft text of `input`: the preamble and every section.
-pub(super) fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, MissingBody> {
-    let mut out = String::from(PREAMBLE);
+/// The draft text of `kind` for `input`: its preamble and every section.
+pub(super) fn render_draft(
+    kind: GeneratedArtifactKind,
+    input: &Collected,
+    bodies: &Bodies,
+) -> Result<String, MissingBody> {
+    let mut out = preamble(kind);
     for section in DRAFT_SECTIONS {
-        out.push_str(&render_section(section, input, bodies)?);
+        out.push_str(&render_section(kind, section, input, bodies)?);
     }
     Ok(out)
 }
 
-/// A rendered PRD split at its fixed template boundaries.
+/// A rendered draft split at its fixed template boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SplitPrd<'a> {
+pub(super) struct SplitDraft<'a> {
     /// The text of each section in template order, heading included.
     pub(super) sections: [&'a str; 5],
 }
@@ -174,13 +191,18 @@ pub(super) struct SplitPrd<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BadBoundaries;
 
-/// Splits a stored PRD body at the fixed template's boundaries. The preamble
-/// must be the template's exactly and the five `## ` headings must each
+/// Splits a stored draft body of `kind` at the fixed template's boundaries.
+/// The preamble must be the kind's own exactly and the five `## ` headings must each
 /// occur once, in order, at the start of a line, with no other line starting
 /// with `## `; anything else (a missing, repeated or reordered section, a
 /// different preamble) is refused rather than guessed at.
-pub(super) fn split_prd(body: &str) -> Result<SplitPrd<'_>, BadBoundaries> {
-    let rest = body.strip_prefix(PREAMBLE).ok_or(BadBoundaries)?;
+pub(super) fn split_draft(
+    kind: GeneratedArtifactKind,
+    body: &str,
+) -> Result<SplitDraft<'_>, BadBoundaries> {
+    let rest = body
+        .strip_prefix(preamble(kind).as_str())
+        .ok_or(BadBoundaries)?;
     let mut starts = Vec::new();
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
@@ -203,7 +225,7 @@ pub(super) fn split_prd(body: &str) -> Result<SplitPrd<'_>, BadBoundaries> {
         }
         sections[index] = text;
     }
-    Ok(SplitPrd { sections })
+    Ok(SplitDraft { sections })
 }
 
 fn official_decision(
@@ -352,9 +374,9 @@ fn open_dissent(out: &mut String, input: &Collected, bodies: &Bodies) -> Result<
     Ok(())
 }
 
-fn unconfirmed(out: &mut String) {
+fn unconfirmed(out: &mut String, kind: GeneratedArtifactKind) {
     out.push_str("## Unconfirmed\n\n");
-    for item in ["Product requirements", "Scope", "Success measures"] {
+    for item in unconfirmed_items(kind) {
         out.push_str(&format!("- {item}: {UNCONFIRMED}\n"));
     }
 }
@@ -364,6 +386,16 @@ mod tests {
     use super::super::context::{EvidenceItem, OfficialInput, PointItem};
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
+
+    const PRD: GeneratedArtifactKind = GeneratedArtifactKind::Prd;
+
+    fn render_prd(input: &Collected, bodies: &Bodies) -> Result<String, MissingBody> {
+        render_draft(PRD, input, bodies)
+    }
+
+    fn split_prd(body: &str) -> Result<SplitDraft<'_>, BadBoundaries> {
+        split_draft(PRD, body)
+    }
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
@@ -778,7 +810,7 @@ mod tests {
         .unwrap();
         let split = split_prd(&text).expect("the template's own boundaries");
         assert_eq!(
-            format!("{PREAMBLE}{}", split.sections.concat()),
+            format!("{HEADER}{}", split.sections.concat()),
             text,
             "the parts are exact byte ranges"
         );
@@ -786,6 +818,7 @@ mod tests {
             assert!(slice.starts_with(&format!("## {}\n\n", section_heading(*section))));
             assert_eq!(
                 render_section(
+                    PRD,
                     *section,
                     &input,
                     &bodies(&[
@@ -819,10 +852,10 @@ mod tests {
             Err(BadBoundaries)
         );
         assert_eq!(split_prd(""), Err(BadBoundaries));
-        assert_eq!(split_prd(PREAMBLE), Err(BadBoundaries));
+        assert_eq!(split_prd(HEADER), Err(BadBoundaries));
         let split = split_prd(&text).unwrap();
         let join = |order: &[usize]| {
-            let mut body = String::from(PREAMBLE);
+            let mut body = String::from(HEADER);
             for index in order {
                 body.push_str(split.sections[*index]);
             }
@@ -842,8 +875,228 @@ mod tests {
             Err(BadBoundaries)
         );
         assert_eq!(
-            split_prd(&format!("{PREAMBLE}stray\n{}", split.sections.concat())),
+            split_prd(&format!("{HEADER}stray\n{}", split.sections.concat())),
             Err(BadBoundaries)
         );
+    }
+
+    /// One topic's whole common-visible input: official conditions and
+    /// uncertainty, an if-premise chain, an uncertainty claim, a claim with
+    /// several evidence entries, an objection, a dispute, a quoted heading
+    /// and the cuts a partial view names.
+    fn full_input() -> (Collected, Bodies) {
+        use super::super::context::InvariantItem;
+        let mut input = collected(official());
+        input.invariants = vec![InvariantItem {
+            number: 1,
+            invariant: id(30),
+            version: 2,
+            statement: reference(31),
+            event_id: id(32),
+        }];
+        let mut conditional = premise(10, 0, EpistemicState::ConditionalAssumption);
+        conditional.condition = Some(reference(13));
+        let mut verified = premise(12, 0, EpistemicState::VerifiedFact);
+        verified.evidence = vec![
+            EvidenceItem {
+                material: id(40),
+                version: 2,
+                title: reference(41),
+                event_id: id(540),
+            },
+            EvidenceItem {
+                material: id(42),
+                version: 1,
+                title: reference(43),
+                event_id: id(542),
+            },
+        ];
+        input.premises = vec![
+            conditional,
+            premise(11, 1, EpistemicState::IfPremise),
+            premise(14, 0, EpistemicState::Uncertainty),
+            verified,
+        ];
+        input.points = vec![
+            PointItem {
+                kind: PointKind::Objection {
+                    objection: id(21),
+                    objector: id(22),
+                    status: ObjectionStatus::Unresolved,
+                },
+                claim: id(20),
+                body: reference(20),
+                version: Some(1),
+                event_id: id(520),
+                citations: Vec::new(),
+            },
+            PointItem {
+                kind: PointKind::Dispute {
+                    related: id(27),
+                    related_body: reference(27),
+                },
+                claim: id(26),
+                body: reference(26),
+                version: Some(1),
+                event_id: id(526),
+                citations: Vec::new(),
+            },
+        ];
+        input.points_omitted = 2;
+        input.evidence_omitted = 1;
+        let supplied = bodies(&[
+            (1, "Ship the export.\n## Unconfirmed"),
+            (2, "Only for paid plans"),
+            (3, "Volume is unknown"),
+            (10, "Users export weekly"),
+            (11, "Legal approves"),
+            (12, "The API exists"),
+            (13, "Plan stays paid"),
+            (14, "Might change"),
+            (20, "Export is too slow"),
+            (26, "Weekly is too rare"),
+            (27, "Daily is needed"),
+            (31, "Keep audit"),
+            (41, "Interview notes"),
+            (43, "Survey\nresults"),
+        ]);
+        (input, supplied)
+    }
+
+    /// The sections every kind shares for `full_input`, up to `Unconfirmed`.
+    const FULL_SHARED: &str = "## Official decision\n\n\
+         Official version 2, wording version 3, agreed at topic version 14.\n\n\
+         > Ship the export.\n\
+         > ## Unconfirmed\n\n\
+         ## Conditions and uncertainty\n\n\
+         - Official conditions:\n  > Only for paid plans\n\
+         - Official uncertainty:\n  > Volume is unknown\n\
+         - Condition [Conditional assumption]:\n  > Users export weekly\n  Stated condition:\n  > Plan stays paid\n\
+         - Condition [If premise]:\n  > Legal approves\n\
+         - Uncertainty [Uncertainty]:\n  > Might change\n\n\
+         ## Premises and evidence\n\n\
+         - Invariant 1 (version 2):\n  > Keep audit\n\
+         - Premise [Conditional assumption]:\n  > Users export weekly\n  - Evidence: Unconfirmed\n\
+         - Dependency (depth 1) [If premise]:\n  > Legal approves\n  - Evidence: Unconfirmed\n\
+         - Premise [Uncertainty]:\n  > Might change\n  - Evidence: Unconfirmed\n\
+         - Premise [Verified fact]:\n  > The API exists\n  - Evidence: Interview notes (version 2)\n  - Evidence: Survey results (version 1)\n\
+         - Partial perspectives omitted: premise evidence (1 not listed).\n\n\
+         ## Open dissent and unresolved points\n\n\
+         - Objection [Unresolved] to the claim:\n  > Export is too slow\n\
+         - Dispute [Unresolved]:\n  > Weekly is too rare\n  Disputes:\n  > Daily is needed\n\
+         - Partial perspectives omitted: open points (2 not listed).\n\n";
+
+    #[test]
+    fn every_kind_has_its_own_title_and_purpose_items_over_the_same_shared_sections() {
+        let (input, supplied) = full_input();
+        let cases: [(GeneratedArtifactKind, &str, [&str; 3]); 5] = [
+            (
+                GeneratedArtifactKind::Prd,
+                "PRD",
+                ["Product requirements", "Scope", "Success measures"],
+            ),
+            (
+                GeneratedArtifactKind::Ux,
+                "UX",
+                [
+                    "Users and context of use",
+                    "Journeys and interactions",
+                    "Accessibility",
+                ],
+            ),
+            (
+                GeneratedArtifactKind::Architecture,
+                "Architecture",
+                [
+                    "System boundaries and components",
+                    "Interfaces and data flows",
+                    "Quality attributes and constraints",
+                ],
+            ),
+            (
+                GeneratedArtifactKind::Epic,
+                "Epic",
+                [
+                    "Goals and scope",
+                    "Outcomes and success criteria",
+                    "Dependencies",
+                ],
+            ),
+            (
+                GeneratedArtifactKind::Story,
+                "Story",
+                [
+                    "Users and needs",
+                    "Behavior and scope",
+                    "Acceptance criteria",
+                ],
+            ),
+        ];
+        for (kind, title, items) in cases {
+            let expected = format!(
+                "# {title} draft\n\nDraft — not official content. Composed by a fixed template \
+                 from the official decision content and the inputs every topic member may see; \
+                 generation is not agreement or fact verification.\n\n\
+                 {FULL_SHARED}## Unconfirmed\n\n- {}: Unconfirmed\n- {}: Unconfirmed\n- {}: Unconfirmed\n",
+                items[0], items[1], items[2]
+            );
+            let text = render_draft(kind, &input, &supplied).unwrap();
+            assert_eq!(text, expected, "{kind:?}");
+            assert_eq!(text, render_draft(kind, &input, &supplied).unwrap());
+            // The purpose items are never promoted to a requirement, a
+            // design, a task or an acceptance statement.
+            assert_eq!(text.matches(": Unconfirmed\n").count(), 3 + 3, "{kind:?}");
+            // The quoted heading is no boundary, in any kind.
+            let split = split_draft(kind, &text).expect("own boundaries");
+            assert_eq!(
+                format!("{}{}", preamble(kind), split.sections.concat()),
+                text
+            );
+            assert!(split.sections[0].contains("> ## Unconfirmed\n"));
+            assert_eq!(
+                split_draft(
+                    kind,
+                    &text.replacen(&format!("# {title} draft"), "# X draft", 1)
+                ),
+                Err(BadBoundaries)
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_of_one_kind_is_not_split_as_another_kind() {
+        let (input, supplied) = full_input();
+        for kind in crate::GENERATED_ARTIFACT_KINDS {
+            let text = render_draft(kind, &input, &supplied).unwrap();
+            for other in crate::GENERATED_ARTIFACT_KINDS {
+                assert_eq!(
+                    split_draft(other, &text).is_ok(),
+                    other == kind,
+                    "{kind:?} split as {other:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_unconfirmed_section_and_the_title_differ_between_kinds() {
+        let (input, supplied) = full_input();
+        let prd = render_draft(PRD, &input, &supplied).unwrap();
+        for kind in crate::GENERATED_ARTIFACT_KINDS {
+            let text = render_draft(kind, &input, &supplied).unwrap();
+            for section in [
+                DraftSection::OfficialDecision,
+                DraftSection::ConditionsAndUncertainty,
+                DraftSection::PremisesAndEvidence,
+                DraftSection::OpenDissent,
+            ] {
+                assert_eq!(
+                    render_section(kind, section, &input, &supplied),
+                    render_section(PRD, section, &input, &supplied),
+                    "{kind:?} {section:?}"
+                );
+            }
+            assert_eq!(kind == PRD, text == prd);
+        }
     }
 }

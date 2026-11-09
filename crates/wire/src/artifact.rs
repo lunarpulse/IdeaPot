@@ -1,15 +1,43 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! S-10 artifacts: PRD drafts a topic member generates from the topic's
-//! current official content, newest first, each with its per-section lineage.
+//! S-10 artifacts: PRD, UX, Architecture, Epic and Story drafts a topic member
+//! generates from the topic's current official content, newest first, each
+//! with its per-section lineage.
 //!
 //! Every current topic member reads the same drafts; there is no per-viewer
 //! field. The only identifiers are the request's `command_id` and `topic_id`.
-//! Drafts are addressed by their per-topic draft number; people appear as
+//! Drafts are addressed by their kind and their per-topic, per-kind draft
+//! number (`PRD` v1 and `UX` v1 are two drafts); people appear as
 //! handles (a former member as `a former member`); a source event, content,
 //! claim, material, member or statement id never leaves the server. Optional
 //! fields always serialize (as `null`) so the key set of every type is fixed.
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
+
+/// The draft kinds a member can choose, in screen order: the request text a
+/// command carries and the label every draft shows.
+pub const ARTIFACT_KINDS: [(&str, &str); 5] = [
+    ("prd", "PRD"),
+    ("ux", "UX"),
+    ("architecture", "Architecture"),
+    ("epic", "Epic"),
+    ("story", "Story"),
+];
+
+/// The request text of the kind a draft's label names (`PRD` is `prd`).
+pub fn artifact_kind_value(label: &str) -> Option<&'static str> {
+    ARTIFACT_KINDS
+        .iter()
+        .find(|(_, kind_label)| *kind_label == label)
+        .map(|(value, _)| *value)
+}
+
+/// The label of the kind a request text names (`prd` is `PRD`).
+pub fn artifact_kind_label(value: &str) -> Option<&'static str> {
+    ARTIFACT_KINDS
+        .iter()
+        .find(|(kind_value, _)| *kind_value == value)
+        .map(|(_, label)| *label)
+}
 
 /// Generate one draft of `kind` from the current official content. The
 /// request carries no body: the draft is composed from the topic.
@@ -22,7 +50,7 @@ use serde::{Deserialize, Serialize};
 pub struct GenerateArtifactWire {
     pub command_id: Uuid,
     pub topic_id: Uuid,
-    /// Exactly `prd`.
+    /// Exactly one of `prd`, `ux`, `architecture`, `epic` and `story`.
     pub kind: String,
     pub topic_version: u64,
     pub official_version: u64,
@@ -36,11 +64,12 @@ pub struct GenerateArtifactResultWire {
     pub cursor: String,
 }
 
-/// Update the newest PRD draft: render again the parts the topic's current
-/// input reaches and keep every other part byte for byte. The request names
-/// neither a part nor a cause: the server judges them on its own snapshot.
+/// Update the newest draft of `kind`: render again the parts the topic's
+/// current input reaches and keep every other part byte for byte. The request
+/// names neither a part nor a cause: the server judges them on its own
+/// snapshot.
 ///
-/// `base_version` is the newest draft the member read; the three versions are
+/// `base_version` is the newest draft of `kind` the member read; the three versions are
 /// `ArtifactsWire::topic_version`, `official_stream_version` and
 /// `generated_version`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +77,8 @@ pub struct GenerateArtifactResultWire {
 pub struct UpdateArtifactWire {
     pub command_id: Uuid,
     pub topic_id: Uuid,
+    /// The request text of the draft's kind, as a generation names it.
+    pub kind: String,
     pub base_version: u64,
     pub topic_version: u64,
     pub official_version: u64,
@@ -61,14 +92,16 @@ pub struct UpdateArtifactResultWire {
     pub cursor: String,
 }
 
-/// Mark one reviewed draft version as an official artifact. The member names
-/// the exact version; the mark is that member's label, not an official
+/// Mark one reviewed draft version of `kind` as an official artifact. The
+/// member names the exact kind and version; the mark is that member's label, not an official
 /// decision, an agreement or a fact verification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarkArtifactWire {
     pub command_id: Uuid,
     pub topic_id: Uuid,
+    /// The request text of the draft's kind, as a generation names it.
+    pub kind: String,
     pub version: u64,
     pub topic_version: u64,
     pub official_version: u64,
@@ -195,9 +228,9 @@ pub struct ArtifactPendingPartWire {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactDraftWire {
-    /// Always `PRD` in entry 1.
+    /// The kind's label: `PRD`, `UX`, `Architecture`, `Epic` or `Story`.
     pub kind: String,
-    /// The draft's number among the topic's PRD drafts, from 1.
+    /// The draft's number among the topic's drafts of this kind, from 1.
     pub version: u64,
     /// The topic version the draft was judged on.
     pub generated_topic_version: u64,
@@ -266,6 +299,8 @@ pub struct ArtifactImpactReconsiderationWire {
 /// reconsiderations are addressed by number, the cause by its safe sentence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactImpactWire {
+    /// The draft's kind label; `draft_version` counts per kind.
+    pub kind: String,
     pub draft_version: u64,
     /// The official record version the draft was composed from.
     pub official_version: u64,

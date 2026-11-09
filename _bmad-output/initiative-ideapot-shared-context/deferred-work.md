@@ -273,3 +273,9 @@
 - `revise.rs::batch`가 `commands.rs`의 생성 expected-version 조립을 복제한다. 생성 선언에 source stream이 추가될 때 한쪽만 바뀔 위험이 있어 7.12 sweep에서 공통 helper로 합친다.
 - 7.3은 갱신 전 After 텍스트 미리보기가 없다(계획의 읽기 2: 갱신된 버전에서 Before/After 비교). 사전 미리보기가 필요하면 별도 결정이다.
 - 동일 응답 유실 + 철회를 한 장면으로 묶은 e2e와, 혼합 basis 초안에서 재논의 원인이 부분에 귀속되지 않는 end-to-end 시나리오, 구성원이 related 상태만 잃는 시나리오(멤버십에 Admit/Remove/Relate만 있어 구성 불가)는 단위·application 테스트로만 덮는다.
+
+## Deferred from: epic-artifacts-and-handoff 7.4 review (2026-11-09)
+
+- 7.4의 공유 conformance `artifact_templates`는 Architecture·Epic·Story에 대해 생성·영향·철회 거절까지만 확인하고, 부분 갱신과 공식 표시의 성공 경로는 UX·PRD로만 세 backend에서 확인한다. 갱신·표시 코드는 종류에 독립이고 application 통합 테스트가 종류별로 확인하지만, 세 종류의 성공 경로를 conformance에 더하면 종류별 키 누락 회귀를 backend 전체에서 잡는다.
+- 갱신·표시 form은 종류별 버튼이 하나의 닫힌 form에 있어 Enter 암묵 제출이 없다(종류를 모호하게 제출하지 않기 위한 선택). 버튼 포커스 후 Enter·Space는 동작한다. 암묵 제출을 되살릴 필요가 생기면 종류 선택을 먼저 두어야 한다.
+- 7.4 e2e의 타입 오류(`artifact-update.spec.ts` ~236 `official_version`)는 7.3에서 온 기존 오류로 실행에는 영향이 없다. 7.12 sweep에서 정리한다.

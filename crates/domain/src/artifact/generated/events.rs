@@ -18,16 +18,36 @@ pub fn generated_artifact_stream_id(topic_id: Uuid) -> Uuid {
     Uuid::new_v5(&GENERATED_ARTIFACT_NAMESPACE, topic_id.as_bytes())
 }
 
-/// What a generated draft is. Entry 1 generates PRDs only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What a generated draft is. Each kind has its own template and its own
+/// draft numbers on the topic's one generated-artifact stream: a draft is
+/// identified by `(kind, version)`, never by the number alone. `Ord` is only
+/// the order of the declaration, for stable map keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum GeneratedArtifactKind {
     Prd,
+    Ux,
+    Architecture,
+    Epic,
+    Story,
 }
+
+/// Every kind, in declaration order.
+pub const GENERATED_ARTIFACT_KINDS: [GeneratedArtifactKind; 5] = [
+    GeneratedArtifactKind::Prd,
+    GeneratedArtifactKind::Ux,
+    GeneratedArtifactKind::Architecture,
+    GeneratedArtifactKind::Epic,
+    GeneratedArtifactKind::Story,
+];
 
 impl CanonicalEncode for GeneratedArtifactKind {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.encode_enum_tag(match self {
             Self::Prd => "Prd",
+            Self::Ux => "Ux",
+            Self::Architecture => "Architecture",
+            Self::Epic => "Epic",
+            Self::Story => "Story",
         });
     }
 }
