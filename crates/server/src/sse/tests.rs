@@ -2877,6 +2877,201 @@ fn concept_change_kind_is_snake_case_on_the_wire() {
     );
 }
 
+/// Topic 100's delivery stream: an export and the delivery statement about
+/// it, then the topic 101 fence at position 3. Nothing a notification could
+/// carry (the target, the purpose, the bundle, a digest, a date, who) is in
+/// the envelope.
+fn delivery_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        delivery_stream_id, DeliveryEvent, ExportInput, ExportedItem, ExportedMeaning,
+        HandoffDeliveryConfirmed, HandoffExported,
+    };
+    let topic = Uuid::from_u128(100);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let sha = "b28f5d30a1c94e7766d0f3c82e1b45a9d7f06c3e8a512b94c0d7e3f1a6b8e1d6";
+    let events = [
+        DeliveryEvent::HandoffExported(HandoffExported {
+            export: 1,
+            topic_id: topic,
+            exported_by: Uuid::from_u128(3),
+            topic_version: 2,
+            schema_version: 1,
+            bundle_sha256: sha.to_owned(),
+            bundle: reference(3_001),
+            target: reference(3_002),
+            purpose: reference(3_003),
+            items: vec![ExportedItem::Concept {
+                concept: 1,
+                meanings: vec![ExportedMeaning {
+                    meaning: 1,
+                    version: 1,
+                }],
+            }],
+            inputs: vec![ExportInput {
+                event_id: Uuid::from_u128(3_004),
+                content: Some(reference(3_005)),
+            }],
+        }),
+        DeliveryEvent::HandoffDeliveryConfirmed(HandoffDeliveryConfirmed {
+            delivery: 1,
+            export: 1,
+            export_event_id: Uuid::from_u128(1),
+            topic_id: topic,
+            bundle_sha256: sha.to_owned(),
+            confirmed_by: Uuid::from_u128(2),
+            delivered_on_micros: 86_400_000_000,
+            topic_version: 2,
+        }),
+    ];
+    let mut page: Vec<SequencedEvent> = events
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let version = index as u64 + 1;
+            let mut sequenced = material(version, false);
+            sequenced.stream_version = version;
+            sequenced.recorded.header.stream_id = delivery_stream_id(topic);
+            sequenced.recorded.event = DomainEvent::Delivery(event);
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect();
+    page.push(other_topic_sentinel(3));
+    page
+}
+
+/// Topic 100: members 1, 2 and 3 (3 exported); topic 101: members 1 to 4.
+/// Member 3 leaves topic 100 when `removed`.
+fn delivery_fixture(
+    viewer: u128,
+    removed: bool,
+    head: u64,
+) -> (
+    Arc<SseState>,
+    Arc<ScriptedRealtimeEventReader>,
+    Arc<NotificationReads>,
+) {
+    let (state, reader, reads) = fixture_as(delivery_page(), head, viewer);
+    reads
+        .topics
+        .lock()
+        .get_mut(&Uuid::from_u128(100))
+        .unwrap()
+        .access
+        .facts
+        .members
+        .insert(Uuid::from_u128(3));
+    set_artifact_membership(&reads, removed);
+    (state, reader, reads)
+}
+
+#[tokio::test]
+async fn delivery_replays_a_content_free_notification_to_current_members_only() {
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let (state, _, _) = delivery_fixture(viewer, removed, 3);
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None)
+            );
+            // The exporter (3) hears nothing of their own export once removed.
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=2 {
+                    // Exactly the four existing envelope fields are accepted.
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Delivery,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            // A positive fence proves outsiders and removed members heard no
+            // delivery notification, not just that a timeout happened.
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(3),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn delivery_live_delivery_is_judged_on_the_membership_at_delivery() {
+    for removed in [false, true] {
+        for viewer in [1, 3, 4] {
+            let (state, reader, reads) = delivery_fixture(viewer, false, 0);
+            let mut body = subscribe(Extension(state), HeaderMap::new())
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            assert_eq!(
+                next_exact_notification(&mut body).await.kind,
+                ChangeKind::Resync
+            );
+            // Membership changes after the subscription and before the commit
+            // is delivered: the live decision reads the current facts.
+            set_artifact_membership(&reads, removed);
+            reader.set_watermark(3);
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                for position in 1..=2 {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (
+                            LedgerPosition(position),
+                            ChangeKind::Delivery,
+                            Some(Uuid::from_u128(100))
+                        ),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                }
+            }
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(3),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn delivery_change_kind_is_snake_case_on_the_wire() {
+    assert_eq!(
+        serde_json::to_string(&ChangeKind::Delivery).unwrap(),
+        r#""delivery""#
+    );
+}
+
 /// Topic 100's concept stream: the six relation and link events, then the
 /// topic 101 fence at position 7. Nothing a notification could carry (a
 /// condition, a reason, a target, a source) is in the envelope.

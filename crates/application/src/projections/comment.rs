@@ -115,6 +115,7 @@ fn fold_inner(
             | DomainEvent::ClientRelay(_)
             | DomainEvent::GeneratedArtifact(_)
             | DomainEvent::Concept(_)
+            | DomainEvent::Delivery(_)
             | DomainEvent::DataProcessingApproved(_)
             | DomainEvent::SharingAdminDesignated(_)
             | DomainEvent::SharingAdminRevoked(_)

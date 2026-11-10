@@ -32,6 +32,7 @@ mod client_relay_review;
 mod client_relay_support;
 mod concept;
 mod delivery;
+mod delivery_export;
 mod execution;
 mod officialization;
 mod scope_objection;
@@ -49,6 +50,7 @@ use client_relay_result_review::client_relay_result_review;
 use client_relay_review::client_relay_review;
 use concept::{concept, concept_correction, concept_relations};
 use delivery::delivery;
+use delivery_export::delivery_export;
 use execution::{execution_freeze, execution_records};
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
@@ -1175,6 +1177,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     ))
     .await;
     Box::pin(delivery(h, owner, second_principal, &mut transcript)).await;
+    Box::pin(delivery_export(h, owner, second_principal, &mut transcript)).await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,

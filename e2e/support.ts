@@ -2300,3 +2300,15 @@ export async function handoffPreview<P>(page: Page): Promise<{ payload: { reques
   ]);
   return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), response, text: await response.text() };
 }
+
+/** The handoff screen's export and delivery records (7.9), the same for every current member. */
+export const handoffRecords = (page: Page) => handoffPanel(page).locator('section#handoff-records[data-component="handoff-records"]');
+
+/** Presses "Export bundle" under the shown preview and returns the request body the browser sent and the server's answer, whatever it is. */
+export async function handoffExport<P>(page: Page): Promise<{ payload: { request: P }; request: Request; response: Response; text: string }> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("export_handoff")),
+    handoffPanel(page).locator("button#handoff-export-button").click(),
+  ]);
+  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), response, text: await response.text() };
+}

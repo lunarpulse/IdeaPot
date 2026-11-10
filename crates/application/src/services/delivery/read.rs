@@ -3,21 +3,28 @@ use super::bundle::{assemble, encode, TopicHeader};
 use super::items::{
     concept_title, draft_title, official_title, relation_title, Context, Evaluated, Part,
 };
-use super::{purpose, selection_changed, selections, target, Selection};
+use super::records::records;
+use super::{purpose, selections, target, Refusal, Selection};
 use crate::services::artifact_generated::{DraftStanding, GeneratedInputs};
 use crate::services::impact::CachedContent;
 use crate::services::workbench::WorkbenchError;
 use crate::{
-    AccessReadPort, AccessService, ClockPort, ContentStorePort, LedgerPosition, Uuid,
+    AccessReadPort, AccessService, ClockPort, ContentRef, ContentStorePort, LedgerPosition, Uuid,
     WorkbenchReadPort, WorkbenchSnapshot, GENERATED_ARTIFACT_KINDS,
 };
 use ideapot_domain::access::ExternalShareDecision;
-use ideapot_domain::delivery::{HandoffExclusion, HandoffItemKey, LineageNeed, StaleKind};
+use ideapot_domain::artifact::generated::GeneratedArtifactEvent;
+use ideapot_domain::client_relay::client_relay_stream_id;
+use ideapot_domain::concept::{concept_stream_id, ConceptEvent};
+use ideapot_domain::delivery::{
+    ExportInput, ExportedItem, HandoffExclusion, HandoffItemKey, LineageNeed, StaleKind,
+};
+use ideapot_domain::DomainEvent;
 use ideapot_wire::{
     HandoffCandidateWire, HandoffCandidatesWire, HandoffExcludedWire, HandoffIncludedWire,
     HandoffItemWire, HandoffMeaningWire, HandoffPreviewRequestWire, HandoffPreviewWire,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const REVIEW_NEEDED_NOTE: &str = "Review needed";
@@ -237,6 +244,7 @@ impl HandoffService {
             });
         }
         let topic_version = snapshot.access.facts.version;
+        let records = records(&snapshot, self.content.as_ref()).await?;
         self.recheck(viewer, &snapshot).await?;
         Ok((
             HandoffCandidatesWire {
@@ -244,6 +252,9 @@ impl HandoffService {
                 topic_version,
                 read_at_micros: self.clock.now_micros(),
                 items,
+                records: records.rows,
+                records_total: records.total,
+                records_unavailable: records.unavailable,
             },
             snapshot.access.authorization_position,
         ))
@@ -277,12 +288,13 @@ impl HandoffService {
     /// Previews the bundle of the chosen and confirmed items. Order: the
     /// raw input checks, one full snapshot, the membership decision (a
     /// non-member, a missing topic and an unparseable one are the same `not
-    /// found`), each item's judgement, the bundle, one light access recheck.
-    /// Nothing is written. A request that names an item resting on a source
-    /// not written for every member is the same `Invalid` as one naming
-    /// nothing. The bundle bytes and hash do not depend on the viewer or on
-    /// the order the items were chosen in; only the rows naming the viewer's
-    /// own non-shared sources can differ between viewers.
+    /// found`), the one shared judgement ([`judge_handoff`]: each item's
+    /// judgement and the bundle), one light access recheck. Nothing is
+    /// written. A request that names an item resting on a source not written
+    /// for every member is the same `Invalid` as one naming nothing. The
+    /// bundle bytes and hash do not depend on the viewer or on the order the
+    /// items were chosen in; only the rows naming the viewer's own non-shared
+    /// sources can differ between viewers.
     pub async fn preview(
         &self,
         viewer: Uuid,
@@ -292,86 +304,32 @@ impl HandoffService {
         let purpose = purpose(&request.purpose)?;
         let selections = selections(&request.items)?;
         let snapshot = self.member_snapshot(viewer, request.topic_id).await?;
-        let cache = CachedContent::new(self.content.as_ref());
-        let context = Context::of(viewer, &snapshot, &cache)?;
-        let index = context.index().await?;
-        let mut evaluated = Vec::with_capacity(selections.len());
-        for Selection { item, confirmed } in &selections {
-            evaluated.push(context.evaluate(&index, item, *confirmed).await?);
-        }
-        evaluated.sort_by_key(|item| item.key);
-        if evaluated.iter().any(|item| !item.facts.common_visible) {
-            return Err(selection_changed());
-        }
-        let decisions = decide(viewer, &snapshot, &mut evaluated)?;
-
-        let mut included = Vec::new();
-        let mut excluded = Vec::new();
-        let mut parts = Vec::new();
-        for (item, decision) in evaluated.into_iter().zip(decisions) {
-            match decision {
-                ExternalShareDecision::Allow => {
-                    included.push(HandoffIncludedWire {
-                        title: item.title.clone(),
-                    });
-                    parts.push(item.part);
-                }
-                ExternalShareDecision::Excluded(exclusion) => excluded.push(HandoffExcludedWire {
-                    reason: reason(exclusion, &item.title),
-                    title: item.title,
-                }),
-                ExternalShareDecision::NotFound => return Err(WorkbenchError::NotFound),
-            }
-        }
-        // The viewer's own materials that keep a concept or relation out of
-        // every handoff, each once, titled by the source itself.
-        for title in &index.own_private {
-            excluded.push(HandoffExcludedWire {
-                reason: private_source_reason(title),
-                title: title.clone(),
-            });
-        }
-
-        let topic_version = snapshot.access.facts.version;
-        let bundle = if parts.iter().any(|part| !matches!(part, Part::Missing)) {
-            let header = TopicHeader {
-                title: self.topic_text(&cache, context.fold.title_ref()).await?,
-                purpose: self.topic_text(&cache, context.fold.purpose_ref()).await?,
-                context_version: topic_version,
-            };
-            assemble(target, purpose, header, parts, &context.inputs)
-        } else {
-            None
-        };
-        let encoded = bundle.as_ref().map(encode).transpose()?;
+        let judged = judge_handoff(
+            viewer,
+            &snapshot,
+            self.content.as_ref(),
+            target,
+            purpose,
+            &selections,
+        )
+        .await
+        .map_err(Refusal::into_read_error)?;
         self.recheck(viewer, &snapshot).await?;
-        let (bundle_json, bundle_sha256) = match encoded {
-            Some((json, sha)) => (Some(json), Some(sha)),
+        let exportable = judged.all_allowed && judged.bundle.is_some();
+        let (bundle_json, bundle_sha256) = match judged.bundle {
+            Some(bundle) => (Some(bundle.json), Some(bundle.sha256)),
             None => (None, None),
         };
         Ok(HandoffPreviewWire {
             schema_version: 1,
-            topic_version,
+            topic_version: judged.topic_version,
             read_at_micros: self.clock.now_micros(),
-            included,
-            excluded,
+            included: judged.included,
+            excluded: judged.excluded,
             bundle_json,
             bundle_sha256,
+            exportable,
         })
-    }
-
-    /// The topic's title or purpose text; a topic whose own text is missing
-    /// is a storage fault and fails the preview, never an empty header.
-    async fn topic_text(
-        &self,
-        content: &dyn ContentStorePort,
-        reference: Option<&crate::ContentRef>,
-    ) -> Result<String, WorkbenchError> {
-        let reference = reference.ok_or(WorkbenchError::Unavailable)?;
-        content
-            .get(reference)
-            .await?
-            .ok_or(WorkbenchError::Unavailable)
     }
 }
 
@@ -404,4 +362,257 @@ fn decide(
         return Err(WorkbenchError::NotFound);
     }
     Ok(decisions)
+}
+
+/// The bundle of one judgement: its exact text and the SHA-256 of its bytes.
+pub(super) struct Bundled {
+    pub json: String,
+    pub sha256: String,
+}
+
+/// What the one judgement of a handoff request found on one snapshot: the
+/// preview's rows, the bundle, and what an export would record of it.
+pub(super) struct Judgement {
+    pub topic_version: u64,
+    pub included: Vec<HandoffIncludedWire>,
+    pub excluded: Vec<HandoffExcludedWire>,
+    /// Every chosen item was allowed.
+    pub all_allowed: bool,
+    pub bundle: Option<Bundled>,
+    /// The items the bundle carries, in the bundle's order.
+    pub items: Vec<ExportedItem>,
+    /// The recorded inputs of the bundle's texts, ordered and each once.
+    pub inputs: Vec<ExportInput>,
+    /// The versions, on the snapshot, of every stream other than the topic's
+    /// own the judgement read.
+    pub streams: BTreeMap<Uuid, u64>,
+}
+
+/// The one judgement of a handoff request, shared by the preview and the
+/// export so the two can never disagree: every chosen item is judged on the
+/// one `snapshot` with the one external-sharing decision, and the bundle is
+/// assembled from the allowed items only. It reads no port but the content
+/// store and writes nothing; the caller owns the final freshness check (a
+/// light access recheck for a read, the topic-wide snapshot guard for a
+/// commit).
+pub(super) async fn judge_handoff(
+    viewer: Uuid,
+    snapshot: &WorkbenchSnapshot,
+    store: &dyn ContentStorePort,
+    target: String,
+    purpose: String,
+    selections: &[Selection],
+) -> Result<Judgement, Refusal> {
+    let cache = CachedContent::new(store);
+    let context = Context::of(viewer, snapshot, &cache)?;
+    let index = context.index().await?;
+    let mut evaluated = Vec::with_capacity(selections.len());
+    for Selection { item, confirmed } in selections {
+        evaluated.push(context.evaluate(&index, item, *confirmed).await?);
+    }
+    evaluated.sort_by_key(|item| item.key);
+    if evaluated.iter().any(|item| !item.facts.common_visible) {
+        return Err(Refusal::SelectionChanged);
+    }
+    let decisions = decide(viewer, snapshot, &mut evaluated)?;
+
+    let mut included = Vec::new();
+    let mut excluded = Vec::new();
+    let mut parts = Vec::new();
+    let mut items = Vec::new();
+    let mut inputs = Vec::new();
+    let mut all_allowed = true;
+    for (item, decision) in evaluated.into_iter().zip(decisions) {
+        match decision {
+            ExternalShareDecision::Allow => {
+                included.push(HandoffIncludedWire {
+                    title: item.title.clone(),
+                });
+                parts.push(item.part);
+                items.extend(item.exported);
+                inputs.extend(item.inputs);
+            }
+            ExternalShareDecision::Excluded(exclusion) => {
+                all_allowed = false;
+                excluded.push(HandoffExcludedWire {
+                    reason: reason(exclusion, &item.title),
+                    title: item.title,
+                });
+            }
+            ExternalShareDecision::NotFound => return Err(WorkbenchError::NotFound.into()),
+        }
+    }
+    // The viewer's own materials that keep a concept or relation out of
+    // every handoff, each once, titled by the source itself.
+    for title in &index.own_private {
+        excluded.push(HandoffExcludedWire {
+            reason: private_source_reason(title),
+            title: title.clone(),
+        });
+    }
+
+    let topic_version = snapshot.access.facts.version;
+    let topic_id = snapshot.access.facts.topic_id;
+    let bundle = if parts.iter().any(|part| !matches!(part, Part::Missing)) {
+        let title = context.fold.title_ref();
+        let purpose_ref = context.fold.purpose_ref();
+        let header = TopicHeader {
+            title: topic_text(&cache, title).await?,
+            purpose: topic_text(&cache, purpose_ref).await?,
+            context_version: topic_version,
+        };
+        inputs.extend(topic_inputs(snapshot, title, purpose_ref));
+        assemble(target, purpose, header, parts, &context.inputs)
+    } else {
+        None
+    };
+    let bundled = bundle
+        .as_ref()
+        .map(encode)
+        .transpose()?
+        .map(|(json, sha256)| Bundled { json, sha256 });
+    if bundled.is_none() {
+        items.clear();
+        inputs.clear();
+    }
+    let mut inputs = attributed(snapshot, inputs);
+    inputs.sort_by_key(ExportInput::sort_key);
+    inputs.dedup();
+
+    let mut streams = context.inputs.streams(topic_id);
+    streams.insert(concept_stream_id(topic_id), context.concepts.version);
+    streams.insert(client_relay_stream_id(topic_id), context.relay.version);
+    Ok(Judgement {
+        topic_version,
+        included,
+        excluded,
+        all_allowed,
+        bundle: bundled,
+        items,
+        inputs,
+        streams,
+    })
+}
+
+/// The topic's title or purpose text; a topic whose own text is missing is a
+/// storage fault and fails the judgement, never an empty header.
+async fn topic_text(
+    content: &dyn ContentStorePort,
+    reference: Option<&crate::ContentRef>,
+) -> Result<String, WorkbenchError> {
+    let reference = reference.ok_or(WorkbenchError::Unavailable)?;
+    content
+        .get(reference)
+        .await?
+        .ok_or(WorkbenchError::Unavailable)
+}
+
+/// The events the bundle's topic title and purpose come from, with those
+/// texts.
+fn topic_inputs(
+    snapshot: &WorkbenchSnapshot,
+    title: Option<&crate::ContentRef>,
+    purpose: Option<&crate::ContentRef>,
+) -> Vec<ExportInput> {
+    let mut inputs = Vec::new();
+    for recorded in &snapshot.events {
+        let carried = match &recorded.event {
+            DomainEvent::TopicOpened(opened) => [Some(&opened.title), Some(&opened.purpose)],
+            DomainEvent::TopicPurposeRevised(revised) => [Some(&revised.purpose), None],
+            _ => continue,
+        };
+        for reference in carried.into_iter().flatten() {
+            if Some(reference) == title || Some(reference) == purpose {
+                inputs.push(ExportInput {
+                    event_id: recorded.header.event_id,
+                    content: Some(reference.clone()),
+                });
+            }
+        }
+    }
+    inputs
+}
+
+/// The content references an event writes that a bundle can carry.
+fn written(event: &DomainEvent) -> Vec<&ContentRef> {
+    match event {
+        DomainEvent::TopicOpened(event) => vec![&event.title, &event.purpose],
+        DomainEvent::TopicPurposeRevised(event) => vec![&event.purpose],
+        DomainEvent::TopicInvariantProposed(event) => vec![&event.statement],
+        DomainEvent::TopicInvariantRevised(event) => vec![&event.statement],
+        DomainEvent::MaterialRegistered(event) => vec![&event.title, &event.body],
+        DomainEvent::MaterialRevised(event) => vec![&event.body],
+        DomainEvent::ClaimRecorded(event) => std::iter::once(&event.body)
+            .chain(event.condition.iter())
+            .collect(),
+        DomainEvent::ClaimReviewed(event) => event.condition.iter().collect(),
+        DomainEvent::ObjectionRaised(event) => vec![&event.reason],
+        DomainEvent::DecisionOfficialized(event) => std::iter::once(&event.wording)
+            .chain(event.conditions.iter())
+            .chain(event.uncertainty.iter())
+            .collect(),
+        DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(event)) => {
+            vec![&event.body]
+        }
+        DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftPartsRegenerated(event)) => {
+            vec![&event.body]
+        }
+        DomainEvent::Concept(ConceptEvent::ConceptCreated(event)) => vec![&event.term, &event.text],
+        DomainEvent::Concept(ConceptEvent::MeaningAdded(event)) => vec![&event.text],
+        DomainEvent::Concept(ConceptEvent::MeaningCorrected(event)) => vec![&event.text],
+        DomainEvent::Concept(ConceptEvent::RelationRecorded(event)) => {
+            event.condition.iter().collect()
+        }
+        DomainEvent::Concept(ConceptEvent::RelationCorrected(event)) => {
+            event.condition.iter().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Every recorded input with a text names the event that wrote that text.
+/// The judgement lists an input under the event its lineage comes from (a
+/// dispute under its relation, a material title under the citing meaning,
+/// evidence under the material's latest revision); when that event does not
+/// itself write the text, the input names the first event of the snapshot
+/// that does, and the lineage event stays as an input without a text. A text
+/// no event of the snapshot writes keeps its lineage event.
+fn attributed(snapshot: &WorkbenchSnapshot, inputs: Vec<ExportInput>) -> Vec<ExportInput> {
+    if inputs.is_empty() {
+        return inputs;
+    }
+    let mut writers: BTreeMap<(Uuid, u64), Uuid> = BTreeMap::new();
+    let mut writes: BTreeSet<(Uuid, (Uuid, u64))> = BTreeSet::new();
+    for recorded in &snapshot.events {
+        for reference in written(&recorded.event) {
+            let key = (reference.content_id, reference.version);
+            writers.entry(key).or_insert(recorded.header.event_id);
+            writes.insert((recorded.header.event_id, key));
+        }
+    }
+    let mut attributed = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let Some(key) = input
+            .content
+            .as_ref()
+            .map(|content| (content.content_id, content.version))
+        else {
+            attributed.push(input);
+            continue;
+        };
+        match writers.get(&key) {
+            Some(writer) if !writes.contains(&(input.event_id, key)) => {
+                attributed.push(ExportInput {
+                    event_id: *writer,
+                    content: input.content,
+                });
+                attributed.push(ExportInput {
+                    event_id: input.event_id,
+                    content: None,
+                });
+            }
+            _ => attributed.push(input),
+        }
+    }
+    attributed
 }

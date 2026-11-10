@@ -3438,3 +3438,200 @@ fn relation_and_link_events_roundtrip_with_exact_payload_keys_and_the_six_golden
         serde_json::json!({ "Statement": { "statement": 3, "version": 2 } })
     );
 }
+
+#[test]
+fn delivery_events_roundtrip_with_exact_payload_keys_and_the_two_golden_bytes() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        delivery_stream_id, DeliveryEvent, ExportInput, ExportedItem, ExportedMeaning,
+        GeneratedArtifactKind, HandoffDeliveryConfirmed, HandoffExported,
+    };
+    let id = Uuid::from_u128;
+    let reference = |n: u128| ideapot_application::ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let sha = "b28f5d30a1c94e7766d0f3c82e1b45a9d7f06c3e8a512b94c0d7e3f1a6b8e1d6";
+    // The fixtures of the static domain goldens.
+    let exported = HandoffExported {
+        export: 1,
+        topic_id: id(1),
+        exported_by: id(11),
+        topic_version: 9,
+        schema_version: 1,
+        bundle_sha256: sha.to_owned(),
+        bundle: reference(20),
+        target: reference(21),
+        purpose: reference(22),
+        items: vec![
+            ExportedItem::OfficialRecord {
+                official_version: 2,
+                official_event_id: id(100),
+            },
+            ExportedItem::ArtifactDraft {
+                kind: GeneratedArtifactKind::Prd,
+                version: 3,
+                draft_event_id: id(101),
+            },
+            ExportedItem::Concept {
+                concept: 4,
+                meanings: vec![
+                    ExportedMeaning {
+                        meaning: 5,
+                        version: 1,
+                    },
+                    ExportedMeaning {
+                        meaning: 7,
+                        version: 2,
+                    },
+                ],
+            },
+            ExportedItem::Relation {
+                relation: 6,
+                version: 1,
+            },
+        ],
+        inputs: vec![
+            ExportInput {
+                event_id: id(100),
+                content: Some(reference(30)),
+            },
+            ExportInput {
+                event_id: id(101),
+                content: None,
+            },
+        ],
+    };
+    let confirmed = HandoffDeliveryConfirmed {
+        delivery: 1,
+        export: 1,
+        export_event_id: id(200),
+        topic_id: id(1),
+        bundle_sha256: sha.to_owned(),
+        confirmed_by: id(12),
+        delivered_on_micros: 1_719_360_000_000_000,
+        topic_version: 9,
+    };
+    let cases = [
+        (
+            DeliveryEvent::HandoffExported(exported.clone()),
+            "HandoffExported",
+            include_str!("../../domain/tests/golden/handoff_exported.canonical.hex"),
+            vec![
+                "bundle",
+                "bundle_sha256",
+                "export",
+                "exported_by",
+                "inputs",
+                "items",
+                "purpose",
+                "schema_version",
+                "target",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+        (
+            DeliveryEvent::HandoffDeliveryConfirmed(confirmed.clone()),
+            "HandoffDeliveryConfirmed",
+            include_str!("../../domain/tests/golden/handoff_delivery_confirmed.canonical.hex"),
+            vec![
+                "bundle_sha256",
+                "confirmed_by",
+                "delivered_on_micros",
+                "delivery",
+                "export",
+                "export_event_id",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
+    ];
+    for (event, name, golden, expected_keys) in cases {
+        let domain = DomainEvent::Delivery(event);
+        let recorded = record_of(&domain, delivery_stream_id(id(1)));
+        assert_eq!(recorded.header.payload, golden_bytes(golden), "{name}");
+        let wire = recorded_event_to_wire(&recorded).expect("delivery wire");
+        assert_eq!(wire.kind, "Delivery");
+        let outer = wire.payload.as_object().expect("externally tagged event");
+        assert_eq!(outer.len(), 1);
+        let fields = outer[name].as_object().expect("event fields");
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys, "{name}");
+        // A digest, numbers, references and internal ids only: no text.
+        assert_eq!(fields["bundle_sha256"], sha, "{name}");
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
+        assert_eq!(rebuilt, domain, "{name}");
+        verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+            .expect("canonical payload preserved");
+    }
+
+    // Items and inputs are tagged internal references with their versions.
+    let wire = recorded_event_to_wire(&record_of(
+        &DomainEvent::Delivery(DeliveryEvent::HandoffExported(exported.clone())),
+        delivery_stream_id(id(1)),
+    ))
+    .expect("delivery wire");
+    let fields = &wire.payload["HandoffExported"];
+    assert_eq!(
+        fields["items"],
+        serde_json::json!([
+            { "OfficialRecord": { "official_version": 2, "official_event_id": id(100) } },
+            { "ArtifactDraft": { "kind": "Prd", "version": 3, "draft_event_id": id(101) } },
+            { "Concept": { "concept": 4, "meanings": [
+                { "meaning": 5, "version": 1 },
+                { "meaning": 7, "version": 2 },
+            ] } },
+            { "Relation": { "relation": 6, "version": 1 } },
+        ])
+    );
+    assert_eq!(
+        fields["inputs"],
+        serde_json::json!([
+            { "event_id": id(100), "content": { "content_id": id(30), "version": 1 } },
+            { "event_id": id(101), "content": null },
+        ])
+    );
+    assert_eq!(fields["target"]["content_id"], id(21).to_string());
+
+    // An unknown variant, a missing field or a wrong type is an error, never
+    // a skipped event.
+    let mut missing = serde_json::to_value(&confirmed).expect("serializes");
+    missing
+        .as_object_mut()
+        .expect("fields")
+        .remove("export_event_id")
+        .expect("the field was present");
+    let mut wrong_type = serde_json::to_value(&confirmed).expect("serializes");
+    wrong_type["delivery"] = serde_json::json!("one");
+    for malformed in [
+        serde_json::json!({ "event": { "HandoffSent": serde_json::to_value(&confirmed).unwrap() } }),
+        serde_json::json!({ "event": { "HandoffDeliveryConfirmed": missing } }),
+        serde_json::json!({ "event": { "HandoffDeliveryConfirmed": wrong_type } }),
+        serde_json::json!({ "event": "HandoffExported" }),
+        serde_json::json!({ "not_event": {} }),
+    ] {
+        assert!(
+            reconstruct_event("Delivery", &malformed).is_err(),
+            "{malformed}"
+        );
+    }
+    // The concept codec does not accept a delivery payload.
+    let metadata = serde_json::json!({ "event": wire.payload });
+    assert!(reconstruct_event("Concept", &metadata).is_err());
+    // Metadata that diverges from the stored bytes of the same export is
+    // refused.
+    let stored = record_of(
+        &DomainEvent::Delivery(DeliveryEvent::HandoffExported(exported.clone())),
+        delivery_stream_id(id(1)),
+    );
+    let altered = DomainEvent::Delivery(DeliveryEvent::HandoffExported(HandoffExported {
+        topic_version: 10,
+        ..exported
+    }));
+    assert!(
+        verify_reconstructed_event_payload("Delivery", &altered, &stored.header.payload).is_err()
+    );
+}

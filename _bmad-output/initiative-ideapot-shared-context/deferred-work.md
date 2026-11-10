@@ -316,3 +316,9 @@
 - 요청마다 전체 fold를 두 번(`Context::of`와 `collect`) 수행하고, 허용될 수 없는 항목의 본문도 읽는다. `text()` helper가 둘이고 11개 거절 문장이 application과 web에 따로 있다(wire로 올리기), `citable_materials`가 `material_common_visible`의 조건을 중복한다, 테스트 전용 `read_handoff_candidates`가 production에 노출된다(7.12).
 - 이동한 공식·초안 버전의 e2e와 서버 함수 경유의 전체 요청 Conflict e2e가 없다(application·web 테스트가 다룸). 자유 텍스트(목적·대상·본문)는 구조적 식별자만 제거하며 UUID·handle·시각 문자열이 본문에 들어 있는지는 검사하지 않는다.
 - `cargo test -p ideapot-server`의 SSE lib 테스트가 한 번 1500초 hang했고 같은 테스트가 곧 5초에 통과했다. 원인 미확인.
+
+## Deferred from: epic-artifacts-and-handoff 7.9 review (2026-11-13)
+
+- 리뷰가 "모든 SSE 재연결의 첫 `AccessRecheck`가 `ProtectedRoutes { key: epoch }` 하위 트리를 unmount한다"고 지적했으나, 구현자는 같은 분기(`classify_notification(None)` → reset → `epoch += 1`)를 실제 EventSource로 재현했을 때 `[data-component=handoff]` DOM 노드와 미해결 복구가 유지됨을 확인했다(5초 오프라인 재연결 포함). 7.9는 미해결 요청을 방어적으로 epoch 경계 위로 올렸지만, `routes.rs`의 기존 reset 보장(재인가 중 보호 상태 숨김)이 실제로 동작하는지는 별도로 조사해야 한다.
+- `records()`가 content를 순차로 읽고(캐시·배치 없음) recheck보다 먼저 실행된다. `handoff_access.rs`는 HTTP 인증 경계가 아니라 서버 함수를 직접 호출한다. 일반 HTTP e2e origin에서는 Clipboard API가 없어 실제 복사 성공은 stub 테스트로만 확인한다.
+- 기록 행의 개념 이름은 계획대로 `Concept {n} ({m} meanings)`이며 후보 목록처럼 용어를 쓰지 않는다.

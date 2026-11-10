@@ -308,6 +308,12 @@ pub fn reconstruct_event(
                     .map_err(|e| format!("Concept deserialize: {e}"))?;
             Ok(DomainEvent::Concept(event))
         }
+        "Delivery" => {
+            let event: ideapot_application::DeliveryEvent =
+                serde_json::from_value(event_json.clone())
+                    .map_err(|e| format!("Delivery deserialize: {e}"))?;
+            Ok(DomainEvent::Delivery(event))
+        }
         "AnchorReceiptRecorded" => Ok(DomainEvent::AnchorReceiptRecorded(
             anchor_receipt_recorded_from_json(event_json)?,
         )),

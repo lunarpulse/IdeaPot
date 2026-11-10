@@ -16,12 +16,16 @@ use crate::{
     ContentRef, ContentStorePort, DraftRecord, EpistemicState, GeneratedArtifactKind,
     GeneratedArtifactState, LineageSource, ObjectionStatus, Uuid, WorkbenchSnapshot,
 };
+use ideapot_domain::agreement::official_stream_id;
+use ideapot_domain::artifact::generated::generated_artifact_stream_id;
+use ideapot_domain::delivery::ExportInput;
 use ideapot_wire::{
     BundleAgreementV1, BundleArtifactKindV1, BundleArtifactV1, BundleClaimStateV1,
     BundleClientReviewV1, BundleEvidenceV1, BundleInvariantV1, BundleLineageV1, BundleMarkingV1,
     BundleOfficialV1, BundleOmissionKindV1, BundleOmissionV1, BundlePointKindV1,
     BundlePointStateV1, BundlePointV1, BundlePremiseV1,
 };
+use std::collections::BTreeMap;
 
 /// Where one stored draft stands for a handoff.
 pub(crate) enum DraftStanding {
@@ -324,6 +328,86 @@ impl GeneratedInputs {
             premises,
             open_points,
         }))
+    }
+
+    /// The recorded inputs of the official content a bundle carries: every
+    /// lineage entry of the recomputed collection (the event it comes from
+    /// and its text), without the impact marker, and the disputed claim's
+    /// text a dispute carries next to its own (the lineage entry names only
+    /// the disputing claim's text).
+    pub(crate) fn official_inputs(&self) -> Vec<ExportInput> {
+        let Some(collected) = &self.collected else {
+            return Vec::new();
+        };
+        let mut inputs: Vec<ExportInput> = collected
+            .lineage()
+            .into_iter()
+            .filter(|entry| entry.source != LineageSource::ImpactBasis)
+            .map(|entry| ExportInput {
+                event_id: entry.event_id,
+                content: entry.content,
+            })
+            .collect();
+        for point in &collected.points {
+            if let PointKind::Dispute { related_body, .. } = &point.kind {
+                inputs.push(ExportInput {
+                    event_id: point.event_id,
+                    content: Some(related_body.clone()),
+                });
+            }
+        }
+        inputs
+    }
+
+    /// The recorded inputs of a draft a bundle carries: its recorded lineage
+    /// (without the impact marker), the draft itself with its body and the
+    /// official record it is based on.
+    pub(crate) fn draft_inputs(record: &DraftRecord) -> Vec<ExportInput> {
+        let draft = &record.generated;
+        let mut inputs = vec![
+            ExportInput {
+                event_id: record.event_id,
+                content: Some(draft.body.clone()),
+            },
+            ExportInput {
+                event_id: draft.official_event_id,
+                content: None,
+            },
+        ];
+        inputs.extend(
+            draft
+                .lineage
+                .iter()
+                .filter(|entry| entry.source != LineageSource::ImpactBasis)
+                .map(|entry| ExportInput {
+                    event_id: entry.event_id,
+                    content: entry.content.clone(),
+                }),
+        );
+        inputs
+    }
+
+    /// The streams this judgement read, with their versions on the snapshot:
+    /// the generated and official streams and every source stream the
+    /// collection used.
+    pub(crate) fn streams(&self, topic_id: Uuid) -> BTreeMap<Uuid, u64> {
+        let mut streams = BTreeMap::new();
+        streams.insert(
+            generated_artifact_stream_id(topic_id),
+            self.generated.version,
+        );
+        if let Some(current) = &self.current {
+            streams.insert(
+                official_stream_id(topic_id),
+                current.official_stream_version,
+            );
+        }
+        if let Some(collected) = &self.collected {
+            for (stream, version) in &collected.streams {
+                streams.entry(*stream).or_insert(*version);
+            }
+        }
+        streams
     }
 
     /// What the existing limits left out of the official content: the kind and

@@ -20,7 +20,7 @@ type Item =
   | { kind: "concept"; concept: number; meanings: Meaning[] }
   | { kind: "relation"; relation: number; version: number };
 type Candidate = { item: Item; title: string; lineage: string; note: string | null };
-type Candidates = { schema_version: number; topic_version: number; read_at_micros: number; items: Candidate[] };
+type Candidates = { schema_version: number; topic_version: number; read_at_micros: number; items: Candidate[]; records: unknown[]; records_total: number };
 type PreviewRequest = { topic_id: string; target: string; purpose: string; items: { item: Item; confirmed: boolean }[] };
 type End = { concept: number; meaning: number; recorded_meaning_version: number; current_meaning_version: number };
 type Bundle = {
@@ -39,7 +39,7 @@ type Bundle = {
 };
 type Preview = {
   schema_version: number; topic_version: number; read_at_micros: number; included: { title: string }[]; excluded: { title: string; reason: string }[];
-  bundle: Bundle | null; bundle_json: string | null; bundle_sha256: string | null;
+  bundle: Bundle | null; bundle_json: string | null; bundle_sha256: string | null; exportable: boolean;
 };
 type ArtifactsRead = { topic_version: number; official: { wording: string; conditions: string | null; uncertainty: string | null } | null; drafts: { version: number; standing: string; body: string | null }[] };
 type Sent = { payload: { request: PreviewRequest }; response: Response; text: string };
@@ -64,9 +64,9 @@ const notice = "Read-only context for the stated purpose. It grants no permissio
 const statesNotice = "Each item keeps its recorded state. Conditional assumptions, if premises and uncertainty are not facts; drafts are not official content; team agreement is not client acceptance.";
 const reachedResult = "Meaning corrected. Linked decision context changed.";
 // Fixed key sets; the bundle's keys are in declaration order, which is its JSON order.
-const candidatesKeys = ["items", "read_at_micros", "schema_version", "topic_version"];
+const candidatesKeys = ["items", "read_at_micros", "records", "records_total", "schema_version", "topic_version"];
 const candidateKeys = ["item", "lineage", "note", "title"];
-const previewKeys = ["bundle_json", "bundle_sha256", "excluded", "included", "read_at_micros", "schema_version", "topic_version"];
+const previewKeys = ["bundle_json", "bundle_sha256", "excluded", "exportable", "included", "read_at_micros", "schema_version", "topic_version"];
 const bundleKeys = ["schema_version", "format", "handoff", "topic", "allowed_scope", "states_notice", "official_record", "artifacts", "concepts", "relations", "omissions"];
 
 const result = (page: Page) => handoffPanel(page).locator("section#handoff-result");

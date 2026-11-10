@@ -3,8 +3,10 @@
 //! a purpose and the items an external agent would receive, confirms external
 //! sharing item by item, and previews the deterministic JSON bundle with what
 //! is included and why the rest is not. A preview is a read: nothing is
-//! exported, sent or recorded, so there is no command, no retained request
-//! and no recovery; a lost response is answered by previewing again.
+//! recorded, and a lost response is answered by previewing again. Exporting
+//! the shown preview and stating a delivery are the two recording commands
+//! (`export`, `records`); each keeps its exact retained request in this
+//! route component until the server settles it (`attempt`).
 //!
 //! Items are named by their public handles and versions only. A concept
 //! carries the `(meaning, version)` list of the read it was chosen or
@@ -12,19 +14,32 @@
 //! meanings moved on, the confirmation is withdrawn and the member confirms
 //! again (which takes the current list) or the server reports it stale.
 //!
-//! Retained state never outlives access: a "not found" from either read
-//! drops the candidates, the selection and the result at once, and a read
-//! that fails to refresh shows no candidate as if current and drops the
-//! selection and the result too. A preview result belongs to exactly the
-//! request that produced it: a response that arrives after an edit or after
-//! a newer preview started is discarded, and any edit removes the result. A
-//! live change after the result only marks it with a banner.
+//! Retained state never outlives access: a "not found" from any read or
+//! command drops the candidates, the selection, the result, the export
+//! records, the exported bytes and every retained request at once, and a
+//! read that fails to refresh shows no candidate or record as if current
+//! and drops the selection, the result and the exported bytes too. A preview
+//! result belongs to exactly the request that produced it: a response that
+//! arrives after an edit or after a newer preview started is discarded, and
+//! any edit removes the result. A live change after the result only marks it
+//! with a banner.
+mod attempt;
+mod export;
+mod records;
+
 use crate::command::CONFLICT;
 use crate::workbench::utc;
+pub(crate) use attempt::use_handoff_commands_provider;
+use attempt::{read_state, visible, HandoffCommands, ReadState, Recovery, Settled};
 use dioxus::prelude::*;
+use export::{
+    export_gate, ExportArea, ExportOutcome, ExportOutcomeView, ExportState, EXPORT_UNKNOWN,
+    RETRY_EXPORT,
+};
 use ideapot_kernel::Uuid;
 use ideapot_wire::delivery::*;
-use ideapot_wire::ChangeKind;
+use ideapot_wire::{ChangeKind, ChangeNotificationWire};
+use records::{DeliveryState, RecordsSection, DELIVERY_UNKNOWN, RETRY_DELIVERY};
 use std::collections::BTreeMap;
 
 /// `Topic` moves the topic version and removes members; `Agreement` changes
@@ -42,6 +57,29 @@ const HANDOFF_KINDS: &[ChangeKind] = &[
     ChangeKind::Artifact,
     ChangeKind::Concept,
 ];
+
+/// What the candidate and record read is read again for: everything that
+/// can change a candidate (`HANDOFF_KINDS`) and `Delivery`, which changes
+/// only the records. A delivery never marks a preview stale.
+const REFRESH_KINDS: &[ChangeKind] = &[
+    ChangeKind::Topic,
+    ChangeKind::Agreement,
+    ChangeKind::Claim,
+    ChangeKind::Material,
+    ChangeKind::Share,
+    ChangeKind::ClientRelay,
+    ChangeKind::Artifact,
+    ChangeKind::Concept,
+    ChangeKind::Delivery,
+];
+
+/// A notification of this topic of one of `kinds`.
+fn relevant(notification: &ChangeNotificationWire, topic_id: &str, kinds: &[ChangeKind]) -> bool {
+    notification
+        .topic_id
+        .is_some_and(|id| id.to_string() == topic_id)
+        && kinds.contains(&notification.kind)
+}
 
 #[cfg(feature = "server")]
 fn service() -> Result<ideapot_application::HandoffService, ServerFnError> {
@@ -103,6 +141,88 @@ pub async fn preview_handoff(
         .preview(viewer, request)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
+#[cfg(feature = "server")]
+fn handoff_ports() -> Result<ideapot_application::HandoffPorts<'static>, ServerFnError> {
+    let state = crate::app_state::app_state();
+    Ok(ideapot_application::HandoffPorts {
+        commit: state
+            .topic_commit
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        reads: state
+            .workbench_read
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        access: state
+            .topic_access
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        content: state
+            .topic_content
+            .as_deref()
+            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+        ids: state.id_port.as_ref(),
+        clock: state.clock_port.as_ref(),
+    })
+}
+
+/// Records an export of the previewed bundle and returns its bytes. A
+/// missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn export_handoff(
+    request: HandoffExportRequestWire,
+) -> Result<HandoffExportReceiptWire, ServerFnError> {
+    let principal = crate::workbench::principal().await?;
+    let receipt = ideapot_application::export_handoff(
+        &handoff_ports()?,
+        &principal,
+        ideapot_application::ExportHandoffRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            target: request.target,
+            purpose: request.purpose,
+            items: request.items,
+            bundle_sha256: request.bundle_sha256,
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(HandoffExportReceiptWire {
+        export: receipt.export,
+        bundle_sha256: receipt.bundle_sha256,
+        bundle_json: receipt.bundle_json,
+        cursor: receipt.cursor,
+    })
+}
+
+/// Records a member's statement that an exported file was delivered. A
+/// missing principal is "not found"; the service's error is passed on in its
+/// own wording.
+#[server]
+pub async fn confirm_handoff_delivery(
+    request: HandoffDeliveryRequestWire,
+) -> Result<HandoffDeliveryReceiptWire, ServerFnError> {
+    let principal = crate::workbench::principal().await?;
+    let receipt = ideapot_application::confirm_handoff_delivery(
+        &handoff_ports()?,
+        &principal,
+        ideapot_application::ConfirmHandoffDeliveryRequest {
+            topic_id: request.topic_id,
+            command_id: request.command_id,
+            export: request.export,
+            delivered_on_micros: request.delivered_on_micros,
+            acknowledged: request.acknowledged,
+        },
+    )
+    .await
+    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    Ok(HandoffDeliveryReceiptWire {
+        delivery: receipt.delivery,
+        cursor: receipt.cursor,
+    })
 }
 
 // ── Wording ────────────────────────────────────────────────────────────────
@@ -412,12 +532,15 @@ fn read_denied(error: &ServerFnError) -> bool {
 
 // ── Components ─────────────────────────────────────────────────────────────
 
-/// A result and the cursor of the last relevant change of this topic seen when
-/// its preview was started: a later relevant change (never a global resync or
-/// access recheck, which change nothing it was judged on) marks it stale.
+/// A result, the exact request it answers (an export sends exactly that
+/// request with the result's digest) and the cursor of the last relevant
+/// change of this topic seen when its preview was started: a later relevant
+/// change (never a global resync, an access recheck or a delivery, which
+/// change nothing it was judged on) marks it stale.
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
     preview: HandoffPreviewWire,
+    request: HandoffPreviewRequestWire,
     under: Option<String>,
 }
 
@@ -465,11 +588,13 @@ impl Draft {
     }
 }
 
-/// The handoff route, under S-10. Mounted only while the route is open.
+/// The handoff route, under S-10. Mounted only while the route is open; it
+/// owns both commands' retained requests, so no reload, refetch or live
+/// update below it can drop or change them.
 #[component]
 pub fn Handoff(topic_id: String) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
-    let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), HANDOFF_KINDS);
+    let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), REFRESH_KINDS);
     let mut reload = use_signal(|| 0_u64);
     let mut hydrated = use_signal(|| false);
     use_effect(move || hydrated.set(true));
@@ -483,8 +608,29 @@ pub fn Handoff(topic_id: String) -> Element {
         sequence: use_signal(|| 0_u64),
         pending: use_signal(|| false),
     };
-    // Set by a preview that found the topic gone; it holds until the route
-    // is opened again.
+    let topic = Uuid::parse_str(&topic_id).ok();
+    // The unresolved requests live above the remounting route subtree too:
+    // a remount restores them (a request on its way when the previous screen
+    // went is unknown now), and every change is kept there at once.
+    let commands = use_context::<HandoffCommands>();
+    let mut restored_delivery = None;
+    let mut export = use_signal(|| {
+        let restored = commands.restore(topic);
+        restored_delivery = Some(restored.delivery);
+        ExportState {
+            attempt: restored.export,
+            outcome: None,
+        }
+    });
+    let mut delivery = use_signal(|| DeliveryState {
+        attempt: restored_delivery.take().unwrap_or_default(),
+        refusal: None,
+    });
+    let keep = move || {
+        commands.keep(topic, &export.peek().attempt, &delivery.peek().attempt);
+    };
+    // Set by a preview or a command that found the topic gone; it holds
+    // until the route is opened again.
     let mut lost = use_signal(|| false);
     // The cursor of the newest notification of this topic whose kind can
     // change what a preview is judged on.
@@ -494,16 +640,17 @@ pub fn Handoff(topic_id: String) -> Element {
         use_effect(move || {
             let notification = live.notification.read().clone();
             if let Some(notification) = notification {
-                let ours = notification
-                    .topic_id
-                    .is_some_and(|id| id.to_string() == topic_id);
-                if ours && HANDOFF_KINDS.contains(&notification.kind) {
+                if relevant(&notification, &topic_id, HANDOFF_KINDS) {
                     last_relevant.set(Some(notification.cursor));
+                    // The exported bytes are shown only until something they
+                    // were judged on may have changed.
+                    if export.peek().shows_bytes() {
+                        export.write().topic_changed();
+                    }
                 }
             }
         });
     }
-    let topic = Uuid::parse_str(&topic_id).ok();
     let mut resource = use_resource(use_reactive!(|topic_id| {
         let _ = reload();
         let minimum = minimum();
@@ -528,8 +675,9 @@ pub fn Handoff(topic_id: String) -> Element {
         }
     }));
     let response = resource.read();
-    let denied = lost() || matches!(&*response, Some(Err(error)) if read_denied(error));
-    let failed = !denied && matches!(&*response, Some(Err(_)));
+    let read = read_state(lost(), (*response).as_ref());
+    let denied = read == ReadState::Denied;
+    let failed = read == ReadState::Failed;
     if denied || failed {
         if snapshot.peek().is_some() {
             snapshot.set(None);
@@ -546,10 +694,52 @@ pub fn Handoff(topic_id: String) -> Element {
         }
     }
     drop(response);
+    // A read never changes a retained request; lost access drops it, and a
+    // failed read removes the exported bytes from the screen.
+    if export.peek().affected_by(read) {
+        export.write().after_read(read);
+        keep();
+    }
+    if delivery.peek().affected_by(read) {
+        delivery.write().after_read(read);
+        keep();
+    }
+    let loaded = visible(read, snapshot());
+    // "Exported is not delivered" goes once the records hold a statement.
+    let delivered = {
+        let state = export.peek();
+        match (&state.outcome, &loaded) {
+            (Some(ExportOutcome::Exported { export: number, .. }), Some((data, _))) => data
+                .records
+                .iter()
+                .any(|record| record.export == *number && record.delivery.is_some()),
+            _ => false,
+        }
+    };
     let shown = (draft.shown)();
     let stale = shown
         .as_ref()
         .is_some_and(|shown| shown.under != last_relevant());
+    let guidance = shown
+        .as_ref()
+        .and_then(|shown| export_gate(Some(&shown.preview)).err());
+    let (export_pending, export_unknown, export_outcome) = {
+        let state = export.read();
+        (
+            state.attempt.pending,
+            state.attempt.unknown,
+            state.outcome.clone(),
+        )
+    };
+    let (delivery_busy, delivery_pending, delivery_unknown, delivery_refusal) = {
+        let state = delivery.read();
+        (
+            state.attempt.busy(),
+            state.attempt.pending,
+            state.attempt.unknown,
+            state.refusal,
+        )
+    };
     let onpreview = move |()| {
         let Some(topic) = topic else {
             return;
@@ -576,21 +766,83 @@ pub fn Handoff(topic_id: String) -> Element {
         draft.pending.set(true);
         let under = last_relevant.peek().clone();
         let request = preview_request(topic, target, purpose, items);
+        let sent = request.clone();
         spawn(async move {
-            let result = preview_handoff(request).await;
+            let result = preview_handoff(sent).await;
             // Only the newest request of an unchanged form shows its answer.
             if *draft.sequence.peek() != mine {
                 return;
             }
             draft.pending.set(false);
             match result {
-                Ok(preview) => draft.shown.set(Some(Shown { preview, under })),
+                Ok(preview) => draft.shown.set(Some(Shown {
+                    preview,
+                    request,
+                    under,
+                })),
                 Err(error) => match preview_failure(&error) {
                     PreviewFailure::Lost => lost.set(true),
                     PreviewFailure::Text(text) => draft.error.set(Some(text)),
                 },
             }
         });
+    };
+    // A new export and its outcome-unknown recovery share this path, spawned
+    // from this stable scope; recovery supplies the exact retained request.
+    let send_export = move |(request, generation): (HandoffExportRequestWire, u64)| {
+        spawn(async move {
+            let result = export_handoff(request).await;
+            let settled = export.write().settle(generation, result);
+            keep();
+            match settled {
+                Settled::Lost => lost.set(true),
+                Settled::Definite { refresh: true } => resource.restart(),
+                Settled::Ignored | Settled::Unknown | Settled::Definite { refresh: false } => {}
+            }
+        });
+    };
+    let onexport = move |()| {
+        let started = export.write().start(draft.shown.peek().as_ref());
+        keep();
+        if let Some(sent) = started {
+            send_export(sent);
+        }
+    };
+    let onretry_export = move |()| {
+        let recovered = export.write().recover();
+        keep();
+        if let Some(sent) = recovered {
+            send_export(sent);
+        }
+    };
+    let send_delivery = move |(request, generation): (HandoffDeliveryRequestWire, u64)| {
+        spawn(async move {
+            let result = confirm_handoff_delivery(request).await;
+            let settled = delivery.write().settle(generation, result);
+            keep();
+            match settled {
+                Settled::Lost => lost.set(true),
+                Settled::Definite { refresh: true } => resource.restart(),
+                Settled::Ignored | Settled::Unknown | Settled::Definite { refresh: false } => {}
+            }
+        });
+    };
+    let ondeliver = move |(number, day): (u64, i64)| {
+        let Some(topic) = topic else {
+            return;
+        };
+        let started = delivery.write().start(topic, number, day);
+        keep();
+        if let Some(sent) = started {
+            send_delivery(sent);
+        }
+    };
+    let onretry_delivery = move |()| {
+        let recovered = delivery.write().recover();
+        keep();
+        if let Some(sent) = recovered {
+            send_delivery(sent);
+        }
     };
     rsx! {
         main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
@@ -603,10 +855,18 @@ pub fn Handoff(topic_id: String) -> Element {
                     p { id: "handoff-preview-only", "{PREVIEW_ONLY}" }
                     if denied {
                         p { id: "handoff-error", role: "alert", "{UNAVAILABLE}" }
-                    } else if let Some((data, cursor)) = snapshot() {
+                    } else if let Some((data, cursor)) = loaded {
                         div { "data-reflected-cursor": "{cursor}",
                             p { "Topic v{data.topic_version} · Read at {utc(data.read_at_micros)}" }
-                            button { r#type: "button", class: "mt-2 rounded border border-rule px-3 py-2", onclick: move |_| reload += 1, "{RELOAD}" }
+                            button { r#type: "button", class: "mt-2 rounded border border-rule px-3 py-2",
+                                onclick: move |_| {
+                                    reload += 1;
+                                    if export.peek().shows_bytes() {
+                                        export.write().topic_changed();
+                                    }
+                                },
+                                "{RELOAD}"
+                            }
                         }
                         if data.items.is_empty() {
                             p { id: "handoff-empty", class: "mt-3", "{EMPTY}" }
@@ -617,15 +877,44 @@ pub fn Handoff(topic_id: String) -> Element {
                         }
                         if let Some(shown) = shown {
                             ResultView { preview: shown.preview, stale }
+                            ExportArea { guidance, pending: export_pending, blocked: export_unknown, onexport }
                         }
+                        if let Some(outcome) = export_outcome {
+                            ExportOutcomeView { outcome, delivered }
+                        }
+                        Recoveries { export_unknown, export_pending, delivery_unknown, delivery_pending, onretry_export, onretry_delivery }
+                        RecordsSection { records: data.records.clone(), total: data.records_total, unavailable: data.records_unavailable, busy: delivery_busy, refusal: delivery_refusal, ondeliver }
                     } else if failed {
                         p { id: "handoff-load-error", role: "alert", "{LOAD_FAILED}" }
                         button { r#type: "button", onclick: move |_| resource.restart(), "{RETRY}" }
+                        Recoveries { export_unknown, export_pending, delivery_unknown, delivery_pending, onretry_export, onretry_delivery }
                     } else {
                         p { role: "status", "{LOADING}" }
+                        Recoveries { export_unknown, export_pending, delivery_unknown, delivery_pending, onretry_export, onretry_delivery }
                     }
                 }
             }
+        }
+    }
+}
+
+/// The outcome-unknown recoveries of both commands, outside every form and
+/// disclosure; whichever branch of the screen shows, they stay.
+#[component]
+fn Recoveries(
+    export_unknown: bool,
+    export_pending: bool,
+    delivery_unknown: bool,
+    delivery_pending: bool,
+    onretry_export: EventHandler<()>,
+    onretry_delivery: EventHandler<()>,
+) -> Element {
+    rsx! {
+        if export_unknown {
+            Recovery { id: "handoff-export-recovery", text: EXPORT_UNKNOWN, label: RETRY_EXPORT, pending: export_pending, onretry: onretry_export }
+        }
+        if delivery_unknown {
+            Recovery { id: "handoff-delivery-recovery", text: DELIVERY_UNKNOWN, label: RETRY_DELIVERY, pending: delivery_pending, onretry: onretry_delivery }
         }
     }
 }
@@ -773,5 +1062,7 @@ fn ResultView(preview: HandoffPreviewWire, stale: bool) -> Element {
     }
 }
 
+#[cfg(test)]
+mod delivery_tests;
 #[cfg(test)]
 mod tests;

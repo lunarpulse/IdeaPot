@@ -1582,6 +1582,8 @@ fn AppLayout() -> Element {
         epoch,
         applied,
     });
+    // Unresolved handoff requests outlive the epoch-keyed protected subtree.
+    crate::artifacts::handoff::use_handoff_commands_provider();
     let route = use_route::<Route>();
     let commands = use_signal(Vec::<_>::new);
     let registry = CommandRegistry::new(commands);

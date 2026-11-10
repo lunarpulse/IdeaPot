@@ -97,6 +97,7 @@ fn mutant_event_bytes(event: &DomainEvent) -> Vec<u8> {
         | DomainEvent::ClientRelay(_)
         | DomainEvent::GeneratedArtifact(_)
         | DomainEvent::Concept(_)
+        | DomainEvent::Delivery(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
         | DomainEvent::AnchorReceiptRecorded(_)

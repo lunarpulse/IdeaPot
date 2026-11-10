@@ -536,6 +536,8 @@ fn preview(included: &[&str], excluded: &[(&str, &str)], bundle: bool) -> Handof
             .collect(),
         bundle_json: bundle.then(|| "{\n  schema_version: 1\n}".into()),
         bundle_sha256: bundle.then(|| "ab".repeat(32)),
+        // The server's rule: every chosen item included and a bundle built.
+        exportable: bundle && excluded.is_empty(),
     }
 }
 

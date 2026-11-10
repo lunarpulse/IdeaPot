@@ -3,13 +3,13 @@ title: 'S-10 전달 시점 권한 재판정과 내보낸 버전·전달 사실 �
 type: 'feature'
 ticket: '9'
 created: '2026-11-08'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '39595a34dfee55f7d27edd93c9138fed27b53042'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -106,9 +106,51 @@ deferred: []
 
 ## Implementation Notes
 
+구현 완료(7.1–7.8 커밋 `39595a3` 기준). 보안·행동 계약(`<intent-contract>`)은 그대로 보존했고, 선행 이름은 실제 코드로 다시 확인했다. 두 신규 이벤트는 7.1(`GeneratedArtifact`)·7.5(`Concept`)와 같은 체크리스트로 모든 exhaustive match에 반영했다.
+
+**계층별 변경**
+- domain: `delivery/{events,state,decide}.rs`(+`mod.rs`): `DELIVERY_NAMESPACE`·`delivery_stream_id`, `DeliveryEvent::{HandoffExported, HandoffDeliveryConfirmed}`, `ExportedItem`/`ExportedMeaning`/`ExportInput`, `DeliveryState`/`evolve`, `decide_export`/`decide_confirm_delivery`, 공용 검증 `check_exported`(결정과 fold가 같은 검증을 쓴다). `DomainEvent::Delivery`와 canonical `"Delivery"`, `comment`·`constitution`·`substrate`·`artifact/mod.rs` no-op, `round_opened_golden`, `access.rs`(`NotificationDecision::Delivery`, `notification_topic`, 단위 테스트). 새 golden은 정확히 두 개(`handoff_exported.canonical.hex`, `handoff_delivery_confirmed.canonical.hex`).
+- application: `services/delivery.rs`(`HandoffPorts`, 요청·영수증 타입, `fold_delivery`, 거부 문장 상수)와 `delivery/{commands,digest,records}.rs`; `read.rs`의 preview 판정·조립을 `judge_handoff`(snapshot을 받는 free fn)로 추출해 preview·export·replay가 공유(preview 동작·바이트 무변화); `items.rs`는 `Evaluated.exported`/`inputs`를 채우고, `artifact_generated/handoff.rs`에 `official_inputs`·`draft_inputs`·`streams`; `lib.rs` re-export, `ports/persistence.rs::workbench_topic_of`, projections 세 파일·`anchoring`·`round_opening` 두 곳, `testkit/commit_memory.rs::belongs`.
+- adapters: `event_wire`(type `"Delivery"`+payload), `ledger_codec::reconstruct_event`, PG/Turso `apply_topic_projection` no-op, `legacy_identity` 테스트.
+- wire: `delivery.rs`에 요청/영수증/기록 DTO와 `HANDOFF_MAX_RECORDS`, `HandoffCandidatesWire.records`·`records_total`, `HandoffPreviewWire.exportable`; `ChangeKind::Delivery`. server: `sse/mod.rs` 매핑.
+- web: `artifacts/handoff.rs`(server fn `export_handoff`·`confirm_handoff_delivery`, 라이브 종류 분리), `handoff/{attempt,export,records}.rs`, `Cargo.toml` web-sys feature 6개.
+- 테스트: domain `delivery_events`(golden)·`delivery_decide`, application `tests/delivery_export.rs`(16)·`digest.rs` 단위(5, 독립 오라클)·conformance `persistence/delivery_export.rs`(memory·PG·Turso), wire `handoff_delivery_wire`, adapters `event_wire`·`legacy_identity`, server `handoff_access`·`sse/tests`, web `handoff/delivery_tests.rs`(24), e2e `handoff-delivery.spec.ts`(3 tests).
+
+**실제 이름·구조로 다시 잡은 것(계획 전용 이름과의 차이)**
+- e2e 수치: 계획의 60 / 59 / 156이 아니라 7.8 이후 실제 README 기준 **58 spec files / 57 existing / stack당 157 tests**(+1 spec, +4 tests; 리뷰 반영으로 4번째 test 추가). README 본문과 `playwright.config.ts`가 같은 수치다. README의 "55 baseline specifications" 문구는 7.8이 갱신하지 않은 채여서 57로 바로잡았다.
+- `judge_handoff`의 반환은 계획의 `HandoffJudgement{rows,…}`가 아니라 실제 `Judgement{topic_version, included, excluded, all_allowed, bundle, items, inputs, streams}`이고 `delivery/read.rs`에 있다(7.8의 `HandoffIncludedWire`/`HandoffExcludedWire` 분리를 따른다). 후보 읽기는 실제 이름 `HandoffService::candidates_reflected`이며 같은 snapshot의 `records`(최신 20건)·`records_total`을 함께 돌려준다(후보 1+1 읽기 규칙 유지; 기록 행당 content 2회).
+- **한 판정 core**: export는 7.8 preview와 같은 `judge_handoff`를 자기 `member_snapshot`에 대해 1회 돌린다(출처 폐쇄 적격성 포함: 비공통 출처 항목은 누구에게나 후보가 아니며 export에서도 `NotAllIncluded`). 판정이 `The selection changed…`로 거부하는 경우(없는 항목·비공통 출처 항목)도 export에서는 같은 `NotAllIncluded` 문장으로 통일했다(둘을 구분하는 oracle 없음).
+- **마지막 freshness**: 7.8 preview는 최종 light recheck(구성원+topic version+전역 head `authorization_position`)를 유지한다. export는 recheck 대신 `TopicSnapshotGuard::for_topic`(All) + 선언된 expected version(topic, delivery, 생성·공식·concept·client relay stream과 `collected.streams`)으로 commit 시점에 보호한다. 포트가 stream별 버전을 노출하지 않아도 guard가 topic에 귀속된 모든 후속 이벤트를 잡는다.
+- **replay**: 저장 receipt는 `{export, bundle_sha256}`/`{delivery}`뿐이다. 인가 뒤 replay에서 같은 snapshot의 같은 `judge_handoff`가 전부 `Allow`이고 재계산 해시가 기록 해시와 같을 때만 `bundle_json`을 돌려주고, 판정이 `Invalid`(선택이 바뀜·크기 초과)면 `None`, 읽기 실패(`Unavailable`)는 `None`으로 숨기지 않고 전파한다.
+- **이벤트 모양**: 계획의 필드에 더해 domain 검증 오류 `InvalidDate`·`InvalidReference`·`InvalidSchema`·`OutOfOrder`를 추가했다(ContentRef version 1·세 본문 id 서로 다름·스키마 1·항목 번들 순서 엄격 오름차순·입력 `sort_key` 엄격 오름차순). 저장된 잘못된 delivery 이벤트(번호 어긋남, 다른 stream/사안, 확인 먼저, 두 번째 확인, 해시·event id 불일치)는 `Unavailable`이며 건너뛰지 않는다. `ExportInput`: 공식 기록 = 재계산한 lineage(`ImpactBasis` 제외), 초안 = 본문+기반 공식 event+저장 lineage, concept = concept·의미 event와 term/text + 공통 가시 자료 제목 ref(인용한 의미 event id로), relation = 현재 version event + condition + 제목 ref, topic 제목·목적을 낸 event. 정렬·중복 제거 뒤 2048 초과는 `The bundle is too large. Choose fewer items.`.
+- **요청 digest**: `handoff-export-v1`/`handoff-delivery-v1` 접두 길이-prefixed 필드, 항목은 요청 순서(순서가 다르면 다른 요청), 대상·목적은 trim 후. 각 명령에 독립 오라클(손으로 쓴 바이트 배치) 단위 테스트가 있고, 같은 key·다른 입력은 `Conflict`.
+- **확인 날짜**: `delivered_on_micros ≤ 0` 또는 UTC 자정이 아니면 `Enter the delivery date.`(웹은 빈 값을 사전 검사로 같은 문구). 미래 판정은 기존 `SOURCE_TIME_LEEWAY_MICROS`(24h)를 쓴다.
+- **테스트 파일 위치**: 7.8의 `tests/delivery.rs`(2.5k줄)와 conformance `delivery.rs`를 건드리지 않고 `application/tests/delivery_export.rs`, `testkit/conformance/persistence/delivery_export.rs`를 새로 두었다. 두 개를 별도 파일로 둔 것은 계획과의 위치 차이다. 같은 key·다른 사안은 key에 topic이 들어 있어 Conflict가 아니라 `not found`다(테스트가 실제 동작을 고정).
+- **웹**: 내보낸 바이트는 미리보기 `pre#handoff-bundle-json`을 재사용하지 않고 `pre#handoff-export-json`에 따로 둔다(미리보기가 편집으로 사라져도 Copy 실패 시 선택할 대상이 필요). 내보내기 영역은 미리보기 결과가 보일 때만 나타난다(그래서 `Preview the bundle before exporting.`은 그 사이 미리보기가 사라진 뒤 눌렀을 때만 보인다). 확인 체크박스는 네이티브 `required` 대신 `aria-required`(사전 검사 문구를 보이기 위해). 전달 확인의 `Conflict`는 계획에 문장이 없어 `The export changed. Reload the handoff.`로 매핑. 비웹(서버 렌더) 빌드에는 시계가 없으므로 `local_today`가 `9999-12-31`을 돌려주고 서버가 자기 시계로 판정한다(`SystemTime` 사용 금지 lint). 응답 유실 계열은 Retry 외에 새 시도를 막는다. 접근 상실(`not found`) 시 retained request·내보낸 바이트·기록·후보를 모두 버린다.
+- 기록 행의 concept label은 계획 문구 그대로 `Concept {n} ({m} meanings)`다(m=1이어도). 기록의 handle이 없는 구성원은 UUID 대신 `a former member`.
+- e2e: Copy는 `isSecureContext`일 때만 clipboard 권한 부여 후 `readText`를 비교하고, e2e 기본 URL(`http://app-e2e:8080`, 비보안)에서는 실패 문구와 선택된 텍스트를 확인한다. 한 번 실패 후 Retry 사례(테스트 3)는 candidate 읽기와 SSE를 막아 접근 상실을 관찰하지 못하게 한 뒤 제거하고 Retry를 보낸다.
+- 보류: 요청당 중복 fold·`judge_handoff`의 전 항목 읽기(7.8에서 이어지는 항목), 기록 목록의 개수 문장은 `records_total`만 사용.
+
+**검증(메인 에이전트 직접 실행, 모두 통과)**: `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso`; `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings`; `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings`; `cargo fmt --check`; `cargo test -p ideapot-domain -p ideapot-wire`, `-p ideapot-application --lib --test delivery_export --test persistence_conformance`, `-p ideapot-adapters --test event_wire --lib`, `-p ideapot-server`(모든 target, `handoff_access`·SSE 포함), `-p ideapot-web --features server`(485); Turso·PG persistence conformance; e2e(PG compose): `handoff-delivery`(3)·`handoff-preview`(3) 6 passed, `artifact-prd`·`concept-meanings`·`topic-workbench`·`consensus`·`artifact-impact`·`invariant-impact` 14 passed. 미검증: Turso backend e2e와 전체 suite, 라이선스 gate.
+
 ## Plan Change Log
 
+- 2026-11-10: 7.2–7.8 구현 이후 실제 코드(`delivery/{read,items,bundle}.rs`, `artifact_generated/handoff.rs`, `wire/delivery.rs`, `web/artifacts/handoff.rs`, README 수치)로 선행 이름을 다시 확인했다. 의도 계약(`<intent-contract>`)은 바꾸지 않았다.
+- 2026-11-10: e2e 수치 목표를 60 / 59 / 156에서 **58 / 57 / 156**으로 정정(실제 7.8 이후 README: 57 spec files, 153 tests; 이 이야기는 spec 1개·test 3개 추가).
+- 2026-11-10: 7.8 출처 폐쇄 적격성과 전역 head recheck를 반영: export는 같은 `judge_handoff`를 재사용하고 commit 보호는 사안 전체 guard + expected stream version으로 한다(위 노트). 판정 `Invalid(selection changed)`도 export에서는 `NotAllIncluded`로 통일.
+- 2026-11-10: domain 오류에 `InvalidDate`·`InvalidReference`·`InvalidSchema`·`OutOfOrder` 추가, 테스트·conformance 파일을 새 이름(`delivery_export.rs`)으로 분리, 웹의 `pre#handoff-export-json` 분리와 `aria-required`, `local_today` 비웹 처리: 위 노트에 이유를 적었다.
+- 2026-11-10 (리뷰 반영): e2e test 3개 -> 4개(58 / 57 / **157**). `HandoffPorts`에 `access`(replay 최종 recheck), `DeliveryError::MissingField`·`check_confirmed`, `HandoffCandidatesWire.records_unavailable`(false면 생략), 내보낸 바이트는 다음 관련 live 변경·Reload·읽기 실패에서 'Recorded as export {n} earlier' 상태로 교체, 미해결 명령 요청 저장소(`HandoffCommands`)를 route epoch 경계 위로 이동, 전달 날짜 '오늘'은 브라우저 UTC 날짜, `who()`: 현재 구성원 핸들 없음 = `a member`·구성원 아님 = `a former member`, 입력의 content/event 귀속을 실제 작성 event로 정정(분쟁 대상 본문·자료 제목).
+- 리뷰 주장 반박(증거): P2 "SSE 재연결 AccessRecheck가 route subtree를 언마운트해 재시도 요청을 파괴한다"는 e2e에서 재현되지 않았다. 앱의 EventSource에 파싱 불가 `change` 프레임(reset과 같은 분기)을 직접 전달하면 핸들러는 실행됐지만(카운터 1) `[data-component=handoff]` DOM 노드가 그대로였고 미리보기·복구 UI가 유지됐다. 그래도 요청 저장소는 epoch 경계 위에 두었다(방어적; 단위 테스트 있음). `key: epoch`가 실제로 하위 트리를 교체하는지는 기존 코드의 별도 확인 항목이다.
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review` thorough, 두 청크; 구현자 sonnet-5.5와 다른 gpt-6.1-sol: edge-case-hunter(A,B)·intent-alignment, glm-5.3: blind-hunter(A,B)·verification-gap).
+  - 수정(P1): 내보내기 성공 뒤 출처 철회·권한 변경이 성공한 읽기로 반영되어도 화면에 JSON과 다운로드·복사가 남던 결함 — 관련 live 변경·Reload·읽기 실패 때 bytes를 "Recorded as export n earlier" 상태로 바꾼다(기록과 unknown-outcome 요청은 유지).
+  - 수정(P2): 내보내기 replay가 최종 권한·위치 recheck 없이 bytes를 돌려주던 결함(recheck 추가, 변경 시 bytes 보류하고 영수증만), 공식 기록의 dispute 대상 본문이 `inputs`에 빠지던 결함과 material 제목 입력의 잘못된 event 귀속, domain 검증이 application보다 약하던 곳(의미 수 상한·ContentRef 버전·날짜·topic_version·nil id·topic 일치·`MissingField`), 기록 텍스트 누락 시 `Unavailable`과 후보 목록의 독립 로드(`records_unavailable`), replay 판정 실패 시 영수증만 반환, 문자열 비교 remap을 typed marker로, 현재 구성원 표시('a member'), 날짜 UTC 기준, 전달됨 안내 갱신, 다운로드·복사 보강, 비식별 문구, e2e 4번째 테스트(복사 stub·replay without bytes·확정 거절·실패한 읽기·자신의 알림 배너 없음).
+  - 반증: SSE 재연결의 `AccessRecheck`가 `key: epoch` 하위 트리를 unmount한다는 지적(실제 EventSource로 같은 분기를 재현해도 DOM 노드와 복구가 유지됨; 방어적으로 미해결 요청을 epoch 경계 위로 올리고 e2e로 byte-identical 재시도 확인). 기존 reset 보장의 동작 여부는 `deferred-work.md`에 별도 조사로 기록.
+  - 유지: 기록 행의 개념 이름 형식(계획의 문구).
+  - 보류(`deferred-work.md`): 순차 content 읽기, 서버 함수 직접 호출 auth 테스트, HTTP 원본에서 클립보드 e2e.
+- 게이트: 모두 통과(첫 실행).
 
 ## Design Notes
 
@@ -133,3 +175,11 @@ deferred: []
 7. SSE는 내용 없는 새 `ChangeKind::Delivery`를 현재 구성원에게만 보내고 handoff 기록만 재조회한다. attention·외부 알림은 없다(7.11 범위).
 8. 한도: 항목 32(7.8), 계보 입력 2048, 묶음 2 MiB(7.8), 기록 표시 20.
 9. 신규 browser spec 1개 3 tests로 7.8 기준 59 / 58 / 153에서 60 spec / 59 existing / backend stack당 156 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `39595a3`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2757 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 157 passed, Turso 157 passed. README 기준 58 spec files / 57 `existing` / 157 tests per stack.
+- 새 이벤트 2개(`HandoffExported`, `HandoffDeliveryConfirmed`), 새 golden 2개(`handoff_exported`, `handoff_delivery_confirmed`), 기존 golden 변경 없음.
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3의 `bmad-code-review` thorough. 보류 항목은 `deferred-work.md`.

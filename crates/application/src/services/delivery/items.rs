@@ -3,7 +3,7 @@
 //! snapshot of a request: what the item is now, whether it still equals what
 //! the member chose, whether every text it needs can be read, and the bundle
 //! part it would contribute. Only common-visible inputs are ever read here.
-use super::selection_changed;
+use super::Refusal;
 use crate::services::artifact_generated::{DraftStanding, GeneratedInputs};
 use crate::services::client_relay::{fold_client_relay, official_client_review};
 use crate::services::concept::fold_concepts;
@@ -17,7 +17,10 @@ use crate::{
 use ideapot_domain::access::ExternalShareFacts;
 use ideapot_domain::client_relay::ClientRelayState;
 use ideapot_domain::concept::{ConceptSource, ConceptState, RelationType};
-use ideapot_domain::delivery::{HandoffItemKey, HandoffItemRef, LineageNeed, StaleKind};
+use ideapot_domain::delivery::{
+    ExportInput, ExportedItem, ExportedMeaning, HandoffItemKey, HandoffItemRef, LineageNeed,
+    StaleKind,
+};
 use ideapot_wire::{
     BundleAgreementStateV1, BundleAgreementV1, BundleArtifactV1, BundleClientReviewStateV1,
     BundleClientReviewV1, BundleConceptV1, BundleEndV1, BundleMeaningV1, BundleOfficialV1,
@@ -60,6 +63,11 @@ pub(super) struct Evaluated {
     /// What the item needs in the same bundle, when anything.
     pub lineage_need: Option<LineageNeed>,
     pub needs: Vec<HandoffItemKey>,
+    /// What the bundle carries of this item, for the export record; set only
+    /// with its part.
+    pub exported: Option<ExportedItem>,
+    /// The recorded inputs of the texts this item adds to the bundle.
+    pub inputs: Vec<ExportInput>,
 }
 
 impl Evaluated {
@@ -78,6 +86,8 @@ impl Evaluated {
             part: Part::Missing,
             lineage_need: None,
             needs: Vec::new(),
+            exported: None,
+            inputs: Vec::new(),
         }
     }
 }
@@ -198,6 +208,8 @@ pub(super) struct ConceptLineage {
     pub moved: bool,
     /// The sources every member can see, per current meaning, in meaning order.
     pub meanings: Vec<Vec<BundleSourceV1>>,
+    /// The title references of those shared material sources, per meaning.
+    pub titles: Vec<Vec<ContentRef>>,
 }
 
 /// The lineage of one relation: what it cites itself and its end concepts.
@@ -205,6 +217,8 @@ pub(super) struct RelationLineage {
     pub private: bool,
     pub unavailable: bool,
     pub moved: bool,
+    /// The title references of the relation's shared material sources.
+    pub titles: Vec<ContentRef>,
 }
 
 /// Every concept's and relation's lineage on the snapshot, judged once and
@@ -222,6 +236,7 @@ struct Cited {
     private: bool,
     unavailable: bool,
     moved: bool,
+    titles: Vec<ContentRef>,
 }
 
 impl<'a> Context<'a> {
@@ -258,6 +273,7 @@ impl<'a> Context<'a> {
             private: false,
             unavailable: false,
             moved: false,
+            titles: Vec::new(),
         };
         let topic = self.snapshot.access.facts.topic_id;
         for source in sources {
@@ -301,6 +317,7 @@ impl<'a> Context<'a> {
                                     title,
                                     version: *version,
                                 });
+                                cited.titles.push(registration.title.clone());
                             }
                             None => cited.unavailable = true,
                         }
@@ -336,6 +353,7 @@ impl<'a> Context<'a> {
                 unavailable: false,
                 moved: false,
                 meanings: Vec::new(),
+                titles: Vec::new(),
             };
             for meaning in &record.meanings {
                 let cited = self
@@ -345,6 +363,7 @@ impl<'a> Context<'a> {
                 lineage.unavailable |= cited.unavailable;
                 lineage.moved |= cited.moved;
                 lineage.meanings.push(cited.shared);
+                lineage.titles.push(cited.titles);
             }
             concepts.insert(record.concept, lineage);
         }
@@ -366,6 +385,7 @@ impl<'a> Context<'a> {
                     private: cited.private || ends_private,
                     unavailable: cited.unavailable,
                     moved: cited.moved,
+                    titles: cited.titles,
                 },
             );
         }
@@ -384,7 +404,7 @@ impl<'a> Context<'a> {
         index: &Index,
         item: &HandoffItemRef,
         confirmed: bool,
-    ) -> Result<Evaluated, WorkbenchError> {
+    ) -> Result<Evaluated, Refusal> {
         let mut evaluated = match item {
             HandoffItemRef::OfficialRecord { official_version } => {
                 self.official(*official_version, confirmed).await?
@@ -403,11 +423,11 @@ impl<'a> Context<'a> {
         Ok(evaluated)
     }
 
-    async fn official(&self, version: u64, confirmed: bool) -> Result<Evaluated, WorkbenchError> {
-        let current = self.inputs.current().ok_or_else(selection_changed)?;
+    async fn official(&self, version: u64, confirmed: bool) -> Result<Evaluated, Refusal> {
+        let current = self.inputs.current().ok_or(Refusal::SelectionChanged)?;
         let now = current.record.official_version;
         if version == 0 || version > now {
-            return Err(selection_changed());
+            return Err(Refusal::SelectionChanged);
         }
         let mut evaluated = Evaluated::new(
             HandoffItemKey::OfficialRecord,
@@ -425,7 +445,14 @@ impl<'a> Context<'a> {
             )
             .await?;
         match bundle {
-            Some(bundle) => evaluated.part = Part::Official(Box::new(bundle)),
+            Some(bundle) => {
+                evaluated.exported = Some(ExportedItem::OfficialRecord {
+                    official_version: now,
+                    official_event_id: current.event_id,
+                });
+                evaluated.inputs = self.inputs.official_inputs();
+                evaluated.part = Part::Official(Box::new(bundle));
+            }
             None => evaluated.facts.readable = false,
         }
         Ok(evaluated)
@@ -436,11 +463,11 @@ impl<'a> Context<'a> {
         kind: GeneratedArtifactKind,
         version: u64,
         confirmed: bool,
-    ) -> Result<Evaluated, WorkbenchError> {
+    ) -> Result<Evaluated, Refusal> {
         let generated = self.inputs.generated();
         let record = generated
             .draft(kind, version)
-            .ok_or_else(selection_changed)?;
+            .ok_or(Refusal::SelectionChanged)?;
         let mut evaluated = Evaluated::new(
             HandoffItemKey::ArtifactDraft(kind),
             draft_title(kind, version),
@@ -462,6 +489,12 @@ impl<'a> Context<'a> {
             }
             DraftStanding::Current(body) => {
                 evaluated.facts.stale = (!newest).then_some(StaleKind::ChangedSinceChosen);
+                evaluated.exported = Some(ExportedItem::ArtifactDraft {
+                    kind,
+                    version,
+                    draft_event_id: record.event_id,
+                });
+                evaluated.inputs = GeneratedInputs::draft_inputs(record);
                 evaluated.part = Part::Draft(Box::new(self.inputs.draft_bundle(record, body)));
             }
         }
@@ -474,11 +507,11 @@ impl<'a> Context<'a> {
         number: u64,
         meanings: &[(u64, u64)],
         confirmed: bool,
-    ) -> Result<Evaluated, WorkbenchError> {
+    ) -> Result<Evaluated, Refusal> {
         let record = self
             .concepts
             .concept(number)
-            .ok_or_else(selection_changed)?;
+            .ok_or(Refusal::SelectionChanged)?;
         let lineage = index
             .concepts
             .get(&number)
@@ -488,9 +521,9 @@ impl<'a> Context<'a> {
                 .meanings
                 .iter()
                 .find(|candidate| candidate.meaning == *meaning)
-                .ok_or_else(selection_changed)?;
+                .ok_or(Refusal::SelectionChanged)?;
             if *version == 0 || *version > found.current.version {
-                return Err(selection_changed());
+                return Err(Refusal::SelectionChanged);
             }
         }
         let same = meanings.len() == record.meanings.len()
@@ -525,6 +558,31 @@ impl<'a> Context<'a> {
         }
         evaluated.facts.readable = readable;
         if let (true, true, Some(term)) = (readable, !lineage.private, term) {
+            let mut inputs = vec![ExportInput {
+                event_id: record.event_id,
+                content: Some(record.term.clone()),
+            }];
+            let mut carried = Vec::with_capacity(record.meanings.len());
+            for (meaning, titles) in record.meanings.iter().zip(&lineage.titles) {
+                carried.push(ExportedMeaning {
+                    meaning: meaning.meaning,
+                    version: meaning.current.version,
+                });
+                inputs.push(ExportInput {
+                    event_id: meaning.current.event_id,
+                    content: Some(meaning.current.text.clone()),
+                });
+                inputs.extend(titles.iter().map(|title| ExportInput {
+                    event_id: meaning.current.event_id,
+                    content: Some(title.clone()),
+                }));
+            }
+            carried.sort_by_key(|meaning| meaning.meaning);
+            evaluated.exported = Some(ExportedItem::Concept {
+                concept: number,
+                meanings: carried,
+            });
+            evaluated.inputs = inputs;
             evaluated.part = Part::Concept(Box::new(BundleConceptV1 {
                 concept: number,
                 term,
@@ -560,14 +618,14 @@ impl<'a> Context<'a> {
         number: u64,
         version: u64,
         confirmed: bool,
-    ) -> Result<Evaluated, WorkbenchError> {
+    ) -> Result<Evaluated, Refusal> {
         let record = self
             .concepts
             .relation(number)
-            .ok_or_else(selection_changed)?;
+            .ok_or(Refusal::SelectionChanged)?;
         let current = &record.current;
         if version == 0 || version > current.version {
-            return Err(selection_changed());
+            return Err(Refusal::SelectionChanged);
         }
         let from = self.end(&current.from)?;
         let to = self.end(&current.to)?;
@@ -596,6 +654,19 @@ impl<'a> Context<'a> {
         };
         match (condition, lineage) {
             (Some(condition), Some(lineage)) if !lineage.unavailable => {
+                evaluated.exported = Some(ExportedItem::Relation {
+                    relation: number,
+                    version: current.version,
+                });
+                let mut inputs = vec![ExportInput {
+                    event_id: current.event_id,
+                    content: current.condition.clone(),
+                }];
+                inputs.extend(lineage.titles.iter().map(|title| ExportInput {
+                    event_id: current.event_id,
+                    content: Some(title.clone()),
+                }));
+                evaluated.inputs = inputs;
                 evaluated.part = Part::Relation(Box::new(BundleRelationV1 {
                     relation: number,
                     version: current.version,

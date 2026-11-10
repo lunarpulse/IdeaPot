@@ -8,12 +8,20 @@
 //! an Only-me meaning source is named to its owner only and leaves no trace
 //! for anyone else; and neither read writes anything.
 //!
+//! Exports and delivery statements (7.9): an export rebuilds exactly the
+//! previewed bytes and records them once, a retry of the same command returns
+//! the same receipt (with the bytes only while the topic still builds them),
+//! the same command with another input is a conflict, a removed member's
+//! retry is `not found` rather than a replay, every refusal is its fixed
+//! sentence and writes nothing, and every current member reads the same
+//! records, which carry handles but no identifier.
+//!
 //! The server keeps one global application state, so the scenarios run in one
 //! test over one store, each in its own named step.
 #![cfg(feature = "server")]
 
 use ideapot_application::{
-    handle_membership, handle_open_topic,
+    delivery_stream_id, handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
     testkit::{
         acquisition_stub::AcquisitionStub,
@@ -23,7 +31,7 @@ use ideapot_application::{
         inspection::{contains_uuid, json_keys as keys},
         render_stub::StubContentRenderPort,
     },
-    MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
+    DeliveryEvent, DomainEvent, MembershipAction, MembershipRequest, OpenTopicRequest, Principal,
 };
 use ideapot_kernel::{
     hashchain::{Actor, ActorKind},
@@ -34,7 +42,9 @@ use ideapot_web::{
     agreement::{read_topic_agreement, submit_agreement},
     app_state::{init_app_state, AppState},
     artifacts::{
-        generate_artifact, preview_handoff, read_artifacts, read_handoff_candidates,
+        generate_artifact,
+        handoff::{confirm_handoff_delivery, export_handoff},
+        preview_handoff, read_artifacts, read_handoff_candidates,
         read_handoff_candidates_reflected,
     },
     concept::{correct_meaning, create_concept, read_concepts, record_relation},
@@ -53,10 +63,12 @@ use ideapot_wire::{
     BundleOmissionKindV1, BundleOmissionV1, BundlePointKindV1, BundlePointStateV1,
     BundleRelationKindV1, BundleSourceV1, ConceptSourceChoiceWire, ConceptSourceKindWire,
     ConceptsWire, CorrectMeaningWire, CreateConceptWire, GenerateArtifactWire, HandoffBundleV1,
-    HandoffCandidatesWire, HandoffExcludedWire, HandoffItemWire, HandoffMeaningWire,
-    HandoffPreviewRequestWire, HandoffPreviewWire, HandoffSelectionWire, MeaningEndWire,
-    RecordRelationWire, ReflectedReadWire, RelationTypeWire, HANDOFF_BUNDLE_FORMAT,
-    HANDOFF_BUNDLE_SCHEMA_VERSION, HANDOFF_SCOPE_NOTICE, HANDOFF_STATES_NOTICE,
+    HandoffCandidatesWire, HandoffDeliveryReceiptWire, HandoffDeliveryRecordWire,
+    HandoffDeliveryRequestWire, HandoffExcludedWire, HandoffExportReceiptWire,
+    HandoffExportRequestWire, HandoffItemWire, HandoffMeaningWire, HandoffPreviewRequestWire,
+    HandoffPreviewWire, HandoffSelectionWire, MeaningEndWire, RecordRelationWire,
+    ReflectedReadWire, RelationTypeWire, HANDOFF_BUNDLE_FORMAT, HANDOFF_BUNDLE_SCHEMA_VERSION,
+    HANDOFF_SCOPE_NOTICE, HANDOFF_STATES_NOTICE,
 };
 use std::sync::Arc;
 
@@ -86,6 +98,29 @@ const NEED_OFFICIAL: &str =
     "Not included: also select and confirm the official record it is based on.";
 const NEED_CONCEPTS: &str = "Not included: also select and confirm both related concepts.";
 const SELECTION_CHANGED: &str = "The selection changed. Reload the handoff and choose again.";
+
+const PREVIEW_AGAIN: &str = "Preview the bundle again before exporting.";
+const CONFIRM_EVERY_ITEM: &str = "Confirm external sharing of every chosen item before exporting.";
+const NOT_ALL_INCLUDED: &str =
+    "Not exported: some chosen items can no longer be included. Preview again to see why.";
+const BUNDLE_CHANGED: &str =
+    "Not exported: the bundle changed since your preview. Preview again before exporting.";
+const ENTER_DELIVERY_DATE: &str = "Enter the delivery date.";
+const DELIVERED_IN_FUTURE: &str = "The delivery date cannot be later than today.";
+const DELIVERED_BEFORE_EXPORT: &str =
+    "The delivery date cannot be earlier than the day of the export.";
+const CONFIRM_FILE: &str = "Confirm that you gave exactly this file to the recipient.";
+const ALREADY_DELIVERED: &str = "This export is already recorded as delivered.";
+const EXPORT_CHANGED: &str = "The export changed. Reload the handoff.";
+const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+
+/// One UTC day in microseconds.
+const DAY: i64 = 86_400_000_000;
+/// The frozen test clock (1_700_000_000_000 ms) in microseconds: every
+/// export and delivery is recorded at this time.
+const NOW_MICROS: i64 = 1_700_000_000_000_000;
+/// The UTC midnight that starts the clock's day (2023-11-14).
+const TODAY: i64 = 1_699_920_000_000_000;
 
 /// Every account handle of the fixture; none may reach a candidate or a
 /// bundle.
@@ -162,6 +197,62 @@ fn request(topic: Uuid, items: Vec<HandoffSelectionWire>) -> HandoffPreviewReque
         purpose: PURPOSE.into(),
         items,
     }
+}
+
+async fn export(
+    who: Option<Uuid>,
+    request: HandoffExportRequestWire,
+) -> Result<HandoffExportReceiptWire, String> {
+    with_request_principal(who.map(actor), export_handoff(request))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn confirm(
+    who: Option<Uuid>,
+    request: HandoffDeliveryRequestWire,
+) -> Result<HandoffDeliveryReceiptWire, String> {
+    with_request_principal(who.map(actor), confirm_handoff_delivery(request))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// An export of `items` under a new command id, naming the previewed digest.
+fn export_request(
+    topic: Uuid,
+    items: Vec<HandoffSelectionWire>,
+    sha: &str,
+) -> HandoffExportRequestWire {
+    HandoffExportRequestWire {
+        topic_id: topic,
+        command_id: Uuid::now_v7(),
+        target: TARGET.into(),
+        purpose: PURPOSE.into(),
+        items,
+        bundle_sha256: sha.into(),
+    }
+}
+
+/// A delivery statement under a new command id.
+fn delivery_request(topic: Uuid, export: u64, day: i64) -> HandoffDeliveryRequestWire {
+    HandoffDeliveryRequestWire {
+        topic_id: topic,
+        command_id: Uuid::now_v7(),
+        export,
+        delivered_on_micros: day,
+        acknowledged: true,
+    }
+}
+
+/// A receipt's JSON without its opaque cursor, for identifier scans.
+fn receipt_text<T: serde::Serialize>(receipt: &T) -> String {
+    let mut value = serde_json::to_value(receipt).expect("receipt DTO");
+    value
+        .as_object_mut()
+        .expect("a receipt object")
+        .remove("cursor")
+        .expect("a cursor");
+    value.to_string()
 }
 
 fn yes(item: HandoffItemWire) -> HandoffSelectionWire {
@@ -632,8 +723,20 @@ async fn every_member_reads_the_same_identifier_free_candidates(
         .expect("owner candidates");
     assert_eq!(
         keys_of(&reference),
-        ["items", "read_at_micros", "schema_version", "topic_version"]
+        [
+            "items",
+            "read_at_micros",
+            "records",
+            "records_total",
+            "schema_version",
+            "topic_version"
+        ]
     );
+    assert!(reference.records.is_empty(), "nothing is exported yet");
+    assert_eq!(reference.records_total, 0);
+    assert!(serde_json::to_string(&reference)
+        .unwrap()
+        .contains("\"records\":[],\"records_total\":0"));
     assert_eq!(reference.schema_version, 1);
     assert_eq!(
         reference
@@ -735,12 +838,14 @@ async fn every_member_previews_the_same_bundle_bytes_with_an_independent_sha(
             "bundle_json",
             "bundle_sha256",
             "excluded",
+            "exportable",
             "included",
             "read_at_micros",
             "schema_version",
             "topic_version"
         ]
     );
+    assert!(first.exportable, "every chosen item is included");
     assert_eq!(first.schema_version, 1);
     assert_eq!(first.topic_version, reference.topic_version);
     assert_eq!(
@@ -1076,6 +1181,10 @@ async fn each_left_out_item_carries_its_fixed_reason(w: &World, reference: &Hand
     .await
     .expect("preview with one unconfirmed item");
     assert_eq!(included(&read), [OFFICIAL_TITLE, PRD_TITLE, ACCOUNT_TITLE]);
+    assert!(
+        !read.exportable,
+        "a bundle exists but not every chosen item is in it"
+    );
     assert_eq!(
         titles(&read.excluded),
         [
@@ -1098,6 +1207,7 @@ async fn each_left_out_item_carries_its_fixed_reason(w: &World, reference: &Hand
         .await
         .expect("draft-only preview");
     assert!(read.included.is_empty());
+    assert!(!read.exportable);
     assert_eq!(titles(&read.excluded), [(PRD_TITLE, NEED_OFFICIAL)]);
     let text = serde_json::to_string(&read).unwrap();
     assert_eq!(
@@ -1136,6 +1246,7 @@ async fn each_left_out_item_carries_its_fixed_reason(w: &World, reference: &Hand
     assert!(read.included.is_empty());
     assert_eq!(titles(&read.excluded), [(RELATION_TITLE, NEED_CONCEPTS)]);
     assert!(read.bundle_sha256.is_none());
+    assert!(!read.exportable);
 
     // The official record alone is a complete bundle.
     let read = preview(Some(w.b), request(w.topic, vec![yes(item(0))]))
@@ -1144,6 +1255,7 @@ async fn each_left_out_item_carries_its_fixed_reason(w: &World, reference: &Hand
     assert_eq!(included(&read), [OFFICIAL_TITLE]);
     assert!(read.excluded.is_empty());
     assert!(read.bundle_json.is_some());
+    assert!(read.exportable, "the one chosen item is included");
     assert_eq!(w.store.event_count(), before);
 }
 
@@ -1517,8 +1629,593 @@ async fn a_removed_member_gets_the_same_not_found(w: &World, reference: &Handoff
     assert!(candidates(Some(w.b), w.topic.to_string()).await.is_ok());
 }
 
+/// What the first export leaves for the later steps.
+struct Exported {
+    /// `b`'s export request, retried later as a lost response.
+    request: HandoffExportRequestWire,
+    receipt: HandoffExportReceiptWire,
+    /// The header event id of export 1.
+    event_id: Uuid,
+    /// The topic version export 1 was judged on.
+    context_version: u64,
+}
+
+/// What every member can export once the PRD needs review: the official
+/// record, both concepts (the customer at its corrected version) and their
+/// relation.
+fn exportable_selection(read: &HandoffCandidatesWire) -> Vec<HandoffSelectionWire> {
+    [
+        OFFICIAL_TITLE,
+        ACCOUNT_TITLE,
+        CUSTOMER_TITLE,
+        RELATION_TITLE,
+    ]
+    .into_iter()
+    .map(|title| yes(item_titled(read, title)))
+    .collect()
+}
+
+/// The latest recorded event: a delivery event on the topic's delivery
+/// stream, with its header event id.
+fn last_delivery_event(w: &World) -> (Uuid, DeliveryEvent) {
+    let events = w.store.events();
+    let recorded = events.last().expect("an event");
+    assert_eq!(recorded.header.stream_id, delivery_stream_id(w.topic));
+    assert_eq!(recorded.header.recorded_at, NOW_MICROS);
+    let DomainEvent::Delivery(event) = &recorded.event else {
+        panic!("the latest event is not a delivery event");
+    };
+    (recorded.header.event_id, event.clone())
+}
+
+/// Every member in `members` reads the same records (candidates, re-read and
+/// reflected alike); the read carries handles but no UUID, no bundle text and
+/// nothing private.
+async fn every_member_reads_the_same_records(w: &World, members: &[Uuid]) -> HandoffCandidatesWire {
+    let reference = candidates(Some(members[0]), w.topic.to_string())
+        .await
+        .expect("member candidates");
+    let wire = shared_candidates(reference.clone());
+    for &who in members {
+        for read in [
+            candidates(Some(who), w.topic.to_string()).await,
+            reflected(Some(who), w.topic.to_string()).await,
+        ] {
+            let read = read.expect("member candidates");
+            let text = serde_json::to_string(&read).unwrap();
+            assert!(!contains_uuid(&text), "no UUID: {text}");
+            assert!(!text.contains("SECRET_"), "{text}");
+            assert!(!text.contains(PRIVATE_TITLE), "{text}");
+            assert!(
+                !text.contains(HANDOFF_SCOPE_NOTICE),
+                "no bundle text: {text}"
+            );
+            assert!(!text.contains("bundle_json"), "{text}");
+            assert_eq!(shared_candidates(read), wire);
+        }
+    }
+    reference
+}
+
+/// `b` previews, exports and gets exactly the previewed bytes; one event on
+/// the delivery stream records the digest of those bytes and the three texts
+/// are stored; a retry of the same command (a lost response) returns the same
+/// receipt and records nothing; the same command with another input is a
+/// conflict.
+async fn an_export_records_the_previewed_bytes_once_and_a_retry_replays_them(
+    w: &World,
+) -> Exported {
+    let fresh = candidates(Some(w.b), w.topic.to_string())
+        .await
+        .expect("fresh candidates");
+    assert_eq!(fresh.records_total, 0);
+    let selection = exportable_selection(&fresh);
+    let previewed = preview(Some(w.b), request(w.topic, selection.clone()))
+        .await
+        .expect("b's preview");
+    assert!(previewed.exportable);
+    assert!(previewed.excluded.is_empty(), "{:?}", previewed.excluded);
+    let json = previewed.bundle_json.clone().expect("bundle bytes");
+    let sha = previewed.bundle_sha256.clone().expect("bundle hash");
+    assert_eq!(sha, sha_hex(json.as_bytes()));
+    // A bundle that leaves a chosen item out exists but is not exportable.
+    let with_draft = preview(
+        Some(w.b),
+        request(
+            w.topic,
+            vec![
+                yes(item_titled(&fresh, OFFICIAL_TITLE)),
+                yes(item_titled(&fresh, PRD_TITLE)),
+            ],
+        ),
+    )
+    .await
+    .expect("preview with the draft");
+    assert!(with_draft.bundle_json.is_some());
+    assert!(!with_draft.exportable);
+
+    let before = w.store.event_count();
+    let asked = export_request(w.topic, selection, &sha);
+    let receipt = export(Some(w.b), asked.clone()).await.expect("b exports");
+    assert_eq!(
+        keys_of(&receipt),
+        ["bundle_json", "bundle_sha256", "cursor", "export"]
+    );
+    assert_eq!(receipt.export, 1);
+    assert_eq!(receipt.bundle_sha256, sha);
+    let bytes = receipt.bundle_json.clone().expect("the exported bytes");
+    assert_eq!(
+        bytes, json,
+        "the export returns exactly the previewed bytes"
+    );
+    assert_eq!(
+        sha_hex(bytes.as_bytes()),
+        receipt.bundle_sha256,
+        "the digest names the returned bytes"
+    );
+    assert!(!receipt.cursor.is_empty());
+    assert_no_identity(&receipt_text(&receipt));
+    assert_eq!(w.store.event_count(), before + 1, "one event");
+
+    let (event_id, event) = last_delivery_event(w);
+    let DeliveryEvent::HandoffExported(exported) = event else {
+        panic!("an export event");
+    };
+    assert_eq!(
+        (
+            exported.export,
+            exported.exported_by,
+            exported.schema_version
+        ),
+        (1, w.b, 1)
+    );
+    assert_eq!(exported.topic_id, w.topic);
+    assert_eq!(exported.topic_version, fresh.topic_version);
+    assert_eq!(exported.bundle_sha256, sha);
+    assert_eq!(exported.items.len(), 4);
+    assert!(!exported.inputs.is_empty());
+    let stored = w.store.content(&exported.bundle).expect("the bundle text");
+    assert_eq!(stored, json);
+    assert_eq!(
+        sha_hex(stored.as_bytes()),
+        exported.bundle_sha256,
+        "the recorded digest names the recorded text"
+    );
+    assert_eq!(w.store.content(&exported.target).as_deref(), Some(TARGET));
+    assert_eq!(w.store.content(&exported.purpose).as_deref(), Some(PURPOSE));
+
+    // The response was lost: the same command returns the same receipt,
+    // bytes included, and records nothing.
+    for _ in 0..2 {
+        assert_eq!(export(Some(w.b), asked.clone()).await, Ok(receipt.clone()));
+    }
+    assert_eq!(w.store.event_count(), before + 1);
+    // The same command with another input is a conflict.
+    let mut other_target = asked.clone();
+    other_target.target = "Review agent".into();
+    let mut fewer = asked.clone();
+    fewer.items.truncate(1);
+    let mut other_sha = asked.clone();
+    other_sha.bundle_sha256 = "0".repeat(64);
+    let mut other_purpose = asked.clone();
+    other_purpose.purpose = "Review the first slice".into();
+    for changed in [other_target, fewer, other_sha, other_purpose] {
+        assert_eq!(export(Some(w.b), changed).await, Err(refusal(CONFLICT)));
+    }
+    assert_eq!(w.store.event_count(), before + 1);
+    Exported {
+        request: asked,
+        receipt,
+        event_id,
+        context_version: fresh.topic_version,
+    }
+}
+
+/// Every current member reads the same one record: numbers, the target and
+/// purpose, item labels, the digest and the exporter's handle.
+async fn the_export_is_listed_the_same_for_every_member(w: &World, exported: &Exported) {
+    let read = every_member_reads_the_same_records(w, &w.members()).await;
+    assert_eq!(read.records_total, 1);
+    assert_eq!(read.records.len(), 1);
+    let record = &read.records[0];
+    assert_eq!(
+        keys_of(record),
+        [
+            "bundle_sha256",
+            "context_version",
+            "delivery",
+            "export",
+            "exported_at_micros",
+            "exported_by",
+            "item_count",
+            "items",
+            "purpose",
+            "target"
+        ]
+    );
+    assert_eq!(
+        (record.export, record.context_version, record.item_count),
+        (1, exported.context_version, 4)
+    );
+    assert_eq!(record.exported_by, "seoyeon");
+    assert_eq!(record.exported_at_micros, NOW_MICROS);
+    assert_eq!(
+        (record.target.as_str(), record.purpose.as_str()),
+        (TARGET, PURPOSE)
+    );
+    assert_eq!(
+        record.items,
+        [
+            "Official record v1",
+            "Concept 1 (1 meanings)",
+            "Concept 2 (1 meanings)",
+            "Relation 1 v1"
+        ]
+    );
+    assert_eq!(record.bundle_sha256, exported.receipt.bundle_sha256);
+    assert_eq!(record.delivery, None);
+    assert!(serde_json::to_string(record)
+        .unwrap()
+        .contains("\"delivery\":null"));
+}
+
+/// Every refusal of an export is its fixed sentence, carries no identifier
+/// and records nothing (asked by `b`, whose choice is otherwise exportable).
+async fn export_refusals_are_fixed_sentences_and_write_nothing(w: &World, exported: &Exported) {
+    let fresh = candidates(Some(w.b), w.topic.to_string())
+        .await
+        .expect("fresh candidates");
+    let selection = exportable_selection(&fresh);
+    let sha = exported.receipt.bundle_sha256.clone();
+    assert_ne!(sha.to_uppercase(), sha, "the digest has letters to change");
+    let official = item_titled(&fresh, OFFICIAL_TITLE);
+    let with = |change: &dyn Fn(&mut HandoffExportRequestWire)| {
+        let mut asked = export_request(w.topic, selection.clone(), &sha);
+        change(&mut asked);
+        asked
+    };
+    let cases: Vec<(HandoffExportRequestWire, &str)> = vec![
+        (
+            with(&|r| r.target = String::new()),
+            "Enter the external target.",
+        ),
+        (with(&|r| r.purpose = String::new()), "Enter the purpose."),
+        (with(&|r| r.items.clear()), "Choose at least one item."),
+        (with(&|r| r.bundle_sha256 = String::new()), PREVIEW_AGAIN),
+        (with(&|r| r.bundle_sha256.truncate(63)), PREVIEW_AGAIN),
+        (with(&|r| r.bundle_sha256.push('0')), PREVIEW_AGAIN),
+        (
+            with(&|r| r.bundle_sha256 = r.bundle_sha256.to_uppercase()),
+            PREVIEW_AGAIN,
+        ),
+        (
+            with(&|r| {
+                r.bundle_sha256.pop();
+                r.bundle_sha256.push('g');
+            }),
+            PREVIEW_AGAIN,
+        ),
+        (with(&|r| r.items[1].confirmed = false), CONFIRM_EVERY_ITEM),
+        // The digest's shape is checked before the confirmations.
+        (
+            with(&|r| {
+                r.items[1].confirmed = false;
+                r.bundle_sha256 = String::new();
+            }),
+            PREVIEW_AGAIN,
+        ),
+        (with(&|r| r.bundle_sha256 = "0".repeat(64)), BUNDLE_CHANGED),
+        (
+            with(&|r| r.items = vec![yes(official.clone()), yes(item_titled(&fresh, PRD_TITLE))]),
+            NOT_ALL_INCLUDED,
+        ),
+        (
+            with(&|r| r.items = vec![yes(item_titled(&fresh, PRD_TITLE))]),
+            NOT_ALL_INCLUDED,
+        ),
+        (
+            with(&|r| r.items = vec![yes(official.clone()), yes(concept_item(2, &[(2, 1)]))]),
+            NOT_ALL_INCLUDED,
+        ),
+        (
+            with(&|r| r.items = vec![yes(official.clone()), yes(concept_item(9, &[(9, 1)]))]),
+            NOT_ALL_INCLUDED,
+        ),
+    ];
+    let before = w.store.event_count();
+    for (asked, message) in cases {
+        let refused = export(Some(w.b), asked).await;
+        assert_eq!(refused, Err(refusal(message)));
+        assert!(!contains_uuid(&refused.unwrap_err()));
+    }
+    assert_eq!(w.store.event_count(), before, "refusals write nothing");
+    let read = candidates(Some(w.b), w.topic.to_string())
+        .await
+        .expect("candidates");
+    assert_eq!(read.records_total, 1, "no refused export is listed");
+}
+
+/// An outsider, an unknown topic and a missing principal get the same `not
+/// found` for both commands, even when they send `b`'s exact command; unknown
+/// request fields never reach a server function.
+async fn strangers_cannot_export_confirm_or_replay(w: &World, exported: &Exported) {
+    let not_found = refusal("not found");
+    let before = w.store.event_count();
+    let unknown = Uuid::now_v7();
+    let mut results = Vec::new();
+    for (who, topic) in [
+        (Some(w.outsider), w.topic),
+        (Some(w.outsider), unknown),
+        (Some(w.a), unknown),
+        (None, w.topic),
+    ] {
+        let mut asked = exported.request.clone();
+        asked.topic_id = topic;
+        results.push(export(who, asked).await.map(|_| ()));
+        results.push(
+            confirm(who, delivery_request(topic, 1, TODAY))
+                .await
+                .map(|_| ()),
+        );
+    }
+    // `b`'s exact command (same command id) is not `b`'s receipt for anyone
+    // else.
+    results.push(
+        export(Some(w.outsider), exported.request.clone())
+            .await
+            .map(|_| ()),
+    );
+    results.push(export(None, exported.request.clone()).await.map(|_| ()));
+    for result in results {
+        assert_eq!(result, Err(not_found.clone()));
+    }
+    assert_eq!(w.store.event_count(), before, "refusals write nothing");
+
+    let export_text = serde_json::to_string(&exported.request).unwrap();
+    assert!(serde_json::from_str::<HandoffExportRequestWire>(&export_text).is_ok());
+    let delivery_text = serde_json::to_string(&delivery_request(w.topic, 1, TODAY)).unwrap();
+    assert!(serde_json::from_str::<HandoffDeliveryRequestWire>(&delivery_text).is_ok());
+    let smuggled = format!("\"exported_by\":\"{}\",", w.b);
+    for field in [smuggled.as_str(), "\"extra\":1,"] {
+        let altered = export_text.replacen('{', &format!("{{{field}"), 1);
+        assert!(
+            serde_json::from_str::<HandoffExportRequestWire>(&altered).is_err(),
+            "{altered}"
+        );
+    }
+    let smuggled = format!("\"confirmed_by\":\"{}\",", w.a);
+    for field in [
+        smuggled.as_str(),
+        "\"bundle_sha256\":\"x\",",
+        "\"extra\":1,",
+    ] {
+        let altered = delivery_text.replacen('{', &format!("{{{field}"), 1);
+        assert!(
+            serde_json::from_str::<HandoffDeliveryRequestWire>(&altered).is_err(),
+            "{altered}"
+        );
+    }
+}
+
+/// `a` states that export 1 was delivered today: every refusal (the raw
+/// checks first, then the export, the leeway and the export's day) is its
+/// fixed sentence; the one event repeats the export's event id and digest; a
+/// retry replays, another input is a conflict, a second statement is
+/// refused; every member reads the delivery under `a`'s handle.
+async fn a_delivery_statement_is_recorded_once_with_its_day_rules(w: &World, exported: &Exported) {
+    let before = w.store.event_count();
+    let cases = [
+        (0, TODAY, true, EXPORT_CHANGED),
+        (0, TODAY + 1, false, EXPORT_CHANGED),
+        (1, TODAY + 1, true, ENTER_DELIVERY_DATE),
+        (1, TODAY - 1, true, ENTER_DELIVERY_DATE),
+        (1, 0, true, ENTER_DELIVERY_DATE),
+        (1, -DAY, true, ENTER_DELIVERY_DATE),
+        (99, TODAY + 1, true, ENTER_DELIVERY_DATE),
+        (1, TODAY + 1, false, ENTER_DELIVERY_DATE),
+        (1, TODAY, false, CONFIRM_FILE),
+        (99, TODAY, false, CONFIRM_FILE),
+        (2, TODAY, true, EXPORT_CHANGED),
+        (99, TODAY, true, EXPORT_CHANGED),
+        (1, TODAY + 2 * DAY, true, DELIVERED_IN_FUTURE),
+        (1, TODAY + 30 * DAY, true, DELIVERED_IN_FUTURE),
+        (1, TODAY - DAY, true, DELIVERED_BEFORE_EXPORT),
+    ];
+    for (export, day, acknowledged, message) in cases {
+        let mut asked = delivery_request(w.topic, export, day);
+        asked.acknowledged = acknowledged;
+        let refused = confirm(Some(w.a), asked).await;
+        assert_eq!(
+            refused,
+            Err(refusal(message)),
+            "export {export}, day {day}, acknowledged {acknowledged}"
+        );
+        assert!(!contains_uuid(&refused.unwrap_err()));
+    }
+    assert_eq!(w.store.event_count(), before, "refusals write nothing");
+
+    let asked = delivery_request(w.topic, 1, TODAY);
+    let receipt = confirm(Some(w.a), asked.clone()).await.expect("a confirms");
+    assert_eq!(keys_of(&receipt), ["cursor", "delivery"]);
+    assert_eq!(receipt.delivery, 1);
+    assert!(!receipt.cursor.is_empty());
+    assert_no_identity(&receipt_text(&receipt));
+    assert_eq!(w.store.event_count(), before + 1, "one event");
+    let (_, event) = last_delivery_event(w);
+    let DeliveryEvent::HandoffDeliveryConfirmed(confirmed) = event else {
+        panic!("a delivery statement");
+    };
+    assert_eq!(
+        (
+            confirmed.delivery,
+            confirmed.export,
+            confirmed.export_event_id,
+            confirmed.topic_id,
+            confirmed.confirmed_by,
+            confirmed.delivered_on_micros,
+        ),
+        (1, 1, exported.event_id, w.topic, w.a, TODAY)
+    );
+    assert_eq!(confirmed.bundle_sha256, exported.receipt.bundle_sha256);
+    assert_eq!(confirmed.topic_version, exported.context_version);
+
+    // A lost response: the same command returns the same receipt.
+    for _ in 0..2 {
+        assert_eq!(confirm(Some(w.a), asked.clone()).await, Ok(receipt.clone()));
+    }
+    // The same command with another export or day is a conflict.
+    let mut other_day = asked.clone();
+    other_day.delivered_on_micros = TODAY + DAY;
+    let mut other_export = asked.clone();
+    other_export.export = 2;
+    for changed in [other_day, other_export] {
+        assert_eq!(confirm(Some(w.a), changed).await, Err(refusal(CONFLICT)));
+    }
+    // A new statement about the same export, by anyone, is refused.
+    for who in [w.a, w.b] {
+        assert_eq!(
+            confirm(Some(who), delivery_request(w.topic, 1, TODAY)).await,
+            Err(refusal(ALREADY_DELIVERED))
+        );
+    }
+    assert_eq!(w.store.event_count(), before + 1);
+
+    let read = every_member_reads_the_same_records(w, &w.members()).await;
+    let delivery = read.records[0].delivery.clone().expect("the delivery");
+    assert_eq!(
+        keys_of(&delivery),
+        ["confirmed_by", "delivered_on_micros", "delivery"]
+    );
+    assert_eq!(
+        delivery,
+        HandoffDeliveryRecordWire {
+            delivery: 1,
+            confirmed_by: "jimin".into(),
+            delivered_on_micros: TODAY,
+        }
+    );
+}
+
+/// `c`, a member who is not related, exports the same choice (the same bytes,
+/// whoever exports) and states a delivery dated tomorrow, which the one-day
+/// leeway allows. Returns `c`'s two requests for the retries after the
+/// removal.
+async fn a_second_member_exports_the_same_bytes_and_may_date_tomorrow(
+    w: &World,
+    exported: &Exported,
+) -> (HandoffExportRequestWire, HandoffDeliveryRequestWire) {
+    let fresh = candidates(Some(w.c), w.topic.to_string())
+        .await
+        .expect("c's candidates");
+    let selection = exportable_selection(&fresh);
+    let previewed = preview(Some(w.c), request(w.topic, selection.clone()))
+        .await
+        .expect("c's preview");
+    assert_eq!(
+        previewed.bundle_sha256.as_deref(),
+        Some(exported.receipt.bundle_sha256.as_str()),
+        "the bytes do not depend on who asks"
+    );
+    let asked = export_request(w.topic, selection, &exported.receipt.bundle_sha256);
+    let receipt = export(Some(w.c), asked.clone()).await.expect("c exports");
+    assert_eq!(receipt.export, 2);
+    assert_eq!(receipt.bundle_json, exported.receipt.bundle_json);
+    assert_ne!(receipt.cursor, exported.receipt.cursor);
+    let stated = delivery_request(w.topic, 2, TODAY + DAY);
+    let delivered = confirm(Some(w.c), stated.clone())
+        .await
+        .expect("tomorrow is within the leeway");
+    assert_eq!(delivered.delivery, 2);
+
+    let read = every_member_reads_the_same_records(w, &w.members()).await;
+    assert_eq!(read.records_total, 2);
+    assert_eq!(
+        read.records
+            .iter()
+            .map(|record| record.export)
+            .collect::<Vec<_>>(),
+        [2, 1],
+        "newest first"
+    );
+    assert_eq!(read.records[0].exported_by, "dohyun");
+    assert_eq!(
+        read.records[0].delivery,
+        Some(HandoffDeliveryRecordWire {
+            delivery: 2,
+            confirmed_by: "dohyun".into(),
+            delivered_on_micros: TODAY + DAY,
+        })
+    );
+    assert_eq!(
+        read.records[1]
+            .delivery
+            .as_ref()
+            .map(|delivery| delivery.confirmed_by.as_str()),
+        Some("jimin")
+    );
+    (asked, stated)
+}
+
+/// After `c` is removed, retrying `c`'s own commands (a lost response) is
+/// `not found`, never a replay of the stored receipts, and a new statement is
+/// refused the same way; what `c` recorded stays listed for the current
+/// members.
+async fn a_removed_member_cannot_replay_or_record(
+    w: &World,
+    c_export: HandoffExportRequestWire,
+    c_delivery: HandoffDeliveryRequestWire,
+) {
+    let not_found = refusal("not found");
+    let before = w.store.event_count();
+    assert_eq!(export(Some(w.c), c_export).await, Err(not_found.clone()));
+    assert_eq!(confirm(Some(w.c), c_delivery).await, Err(not_found.clone()));
+    assert_eq!(
+        confirm(Some(w.c), delivery_request(w.topic, 1, TODAY)).await,
+        Err(not_found)
+    );
+    assert_eq!(w.store.event_count(), before);
+    let read = every_member_reads_the_same_records(w, &[w.owner, w.a, w.b]).await;
+    assert_eq!(read.records_total, 2);
+    assert_eq!(read.records[0].exported_by, "a former member");
+}
+
+/// Once the topic no longer builds the exported bytes, a retry of the export
+/// still returns its number and digest but no bytes, and a new export of the
+/// same choice is refused.
+async fn a_retry_after_the_topic_changed_returns_no_bytes(w: &World, exported: &Exported) {
+    correct(w.owner, w.topic, (1, 1, 1)).await;
+    let before = w.store.event_count();
+    let again = export(Some(w.b), exported.request.clone())
+        .await
+        .expect("the replay");
+    assert_eq!(
+        (
+            again.export,
+            again.bundle_sha256.as_str(),
+            again.cursor.as_str()
+        ),
+        (
+            exported.receipt.export,
+            exported.receipt.bundle_sha256.as_str(),
+            exported.receipt.cursor.as_str()
+        )
+    );
+    assert_eq!(again.bundle_json, None);
+    assert!(serde_json::to_string(&again)
+        .unwrap()
+        .contains("\"bundle_json\":null"));
+    let mut fresh = exported.request.clone();
+    fresh.command_id = Uuid::now_v7();
+    assert_eq!(
+        export(Some(w.b), fresh).await,
+        Err(refusal(NOT_ALL_INCLUDED))
+    );
+    assert_eq!(w.store.event_count(), before);
+}
+
 #[tokio::test]
-async fn handoff_reads_and_previews_are_member_only_identical_private_safe_and_write_nothing() {
+async fn handoff_reads_previews_exports_and_deliveries_are_member_only_identical_and_private_safe()
+{
     let owner = Uuid::from_u128(90);
     let a = Uuid::from_u128(91);
     let b = Uuid::from_u128(92);
@@ -1631,6 +2328,16 @@ async fn handoff_reads_and_previews_are_member_only_identical_private_safe_and_w
     an_only_me_source_keeps_its_concept_out_and_is_named_to_its_owner_only(&world).await;
     a_corrected_meaning_makes_the_earlier_choice_stale(&world, &reference).await;
     a_draft_whose_sources_changed_needs_review(&world, &reference).await;
+    let exported =
+        an_export_records_the_previewed_bytes_once_and_a_retry_replays_them(&world).await;
+    the_export_is_listed_the_same_for_every_member(&world, &exported).await;
+    export_refusals_are_fixed_sentences_and_write_nothing(&world, &exported).await;
+    strangers_cannot_export_confirm_or_replay(&world, &exported).await;
+    a_delivery_statement_is_recorded_once_with_its_day_rules(&world, &exported).await;
+    let (c_export, c_delivery) =
+        a_second_member_exports_the_same_bytes_and_may_date_tomorrow(&world, &exported).await;
     membership.apply(topic, c, MembershipAction::Remove).await;
     a_removed_member_gets_the_same_not_found(&world, &reference).await;
+    a_removed_member_cannot_replay_or_record(&world, c_export, c_delivery).await;
+    a_retry_after_the_topic_changed_returns_no_bytes(&world, &exported).await;
 }

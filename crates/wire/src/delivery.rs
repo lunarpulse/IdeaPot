@@ -103,6 +103,18 @@ pub struct HandoffCandidatesWire {
     pub topic_version: u64,
     pub read_at_micros: i64,
     pub items: Vec<HandoffCandidateWire>,
+    /// The newest export records (at most [`HANDOFF_MAX_RECORDS`]), newest
+    /// first, the same for every current member. Read on the same snapshot as
+    /// the candidates.
+    pub records: Vec<HandoffExportRecordWire>,
+    /// How many exports the topic holds in all.
+    pub records_total: u64,
+    /// Set when a recorded target or purpose text can no longer be read: the
+    /// records list is then empty and the screen says the records are
+    /// unavailable rather than "none"; the candidates still load. Omitted
+    /// when false, so a read without it keeps its key set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub records_unavailable: bool,
 }
 
 /// An item the bundle includes.
@@ -132,6 +144,84 @@ pub struct HandoffPreviewWire {
     pub excluded: Vec<HandoffExcludedWire>,
     pub bundle_json: Option<String>,
     pub bundle_sha256: Option<String>,
+    /// Every chosen item is included and a bundle exists: the one condition
+    /// under which the same selection can be exported. It says nothing about
+    /// what may change before an export.
+    pub exportable: bool,
+}
+
+/// Most export records one read lists.
+pub const HANDOFF_MAX_RECORDS: usize = 20;
+
+/// Export a previewed bundle: the same target, purpose, chosen and confirmed
+/// items as the preview and its `bundle_sha256`. The export is recorded only
+/// when the bundle the server rebuilds now has exactly these bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffExportRequestWire {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub target: String,
+    pub purpose: String,
+    pub items: Vec<HandoffSelectionWire>,
+    pub bundle_sha256: String,
+}
+
+/// What an export returned: its number and the digest. `bundle_json` is the
+/// exact exported bytes; it is `null` only when a retry of an earlier
+/// export finds that the current topic no longer builds those bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffExportReceiptWire {
+    pub export: u64,
+    pub bundle_sha256: String,
+    pub bundle_json: Option<String>,
+    pub cursor: String,
+}
+
+/// State that the exported file was given to its recipient, on a day (the UTC
+/// midnight that starts it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffDeliveryRequestWire {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub export: u64,
+    pub delivered_on_micros: i64,
+    pub acknowledged: bool,
+}
+
+/// The recorded delivery statement's number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffDeliveryReceiptWire {
+    pub delivery: u64,
+    pub cursor: String,
+}
+
+/// The one delivery statement about an export, with who stated it (a handle,
+/// never an account id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffDeliveryRecordWire {
+    pub delivery: u64,
+    pub confirmed_by: String,
+    pub delivered_on_micros: i64,
+}
+
+/// One recorded export as every current member reads it: numbers, the
+/// target and the purpose the exporter wrote, item labels (never a text), the
+/// digest and who exported when. No bundle text, no member, event or content
+/// id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffExportRecordWire {
+    pub export: u64,
+    pub context_version: u64,
+    pub item_count: u64,
+    pub exported_by: String,
+    pub exported_at_micros: i64,
+    pub target: String,
+    pub purpose: String,
+    pub items: Vec<String>,
+    pub bundle_sha256: String,
+    pub delivery: Option<HandoffDeliveryRecordWire>,
 }
 
 /// The bundle an external agent would receive (schema version 1).

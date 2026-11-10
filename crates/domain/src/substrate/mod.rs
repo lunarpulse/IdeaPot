@@ -132,6 +132,7 @@ pub fn evolve(state: &mut CommentThreadState, event: &DomainEvent) {
         | DomainEvent::ClientRelay(_)
         | DomainEvent::GeneratedArtifact(_)
         | DomainEvent::Concept(_)
+        | DomainEvent::Delivery(_)
         | DomainEvent::TopicKeyQuestionPosed(_)
         | DomainEvent::DataProcessingApproved(_)
         | DomainEvent::AnchorReceiptRecorded(_)

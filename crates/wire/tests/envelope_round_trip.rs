@@ -6856,6 +6856,40 @@ fn the_concept_change_kind_is_snake_case_and_the_limits_are_the_plans() {
 }
 
 #[test]
+fn the_delivery_change_kind_is_snake_case_and_distinct_from_the_concept_kind() {
+    use ideapot_wire::{ChangeKind, ChangeNotificationWire};
+    assert_eq!(
+        serde_json::to_string(&ChangeKind::Delivery).unwrap(),
+        r#""delivery""#
+    );
+    assert_eq!(
+        serde_json::from_str::<ChangeKind>(r#""delivery""#).unwrap(),
+        ChangeKind::Delivery
+    );
+    assert_ne!(ChangeKind::Delivery, ChangeKind::Concept);
+    assert_ne!(ChangeKind::Delivery, ChangeKind::Unknown);
+    // Other spellings are unknown kinds, never the delivery kind.
+    for other in [r#""Delivery""#, r#""handoff""#, r#""deliveries""#] {
+        assert_eq!(
+            serde_json::from_str::<ChangeKind>(other).unwrap(),
+            ChangeKind::Unknown,
+            "{other}"
+        );
+    }
+    let notification: ChangeNotificationWire = serde_json::from_value(serde_json::json!({
+        "schema_version": 1, "kind": "delivery",
+        "topic_id": Uuid::from_u128(2), "cursor": "opaque"
+    }))
+    .unwrap();
+    assert_eq!(notification.kind, ChangeKind::Delivery);
+    assert_eq!(notification.topic_id, Some(Uuid::from_u128(2)));
+    assert_eq!(
+        keys(&notification),
+        ["cursor", "kind", "schema_version", "topic_id"]
+    );
+}
+
+#[test]
 fn the_relation_and_link_wires_have_fixed_key_sets_deny_unknown_fields_and_carry_no_ids() {
     use ideapot_wire::concept::{
         ConceptSourceChoiceWire, ConceptSourceKindWire, CorrectLinkWire, CorrectRelationWire,

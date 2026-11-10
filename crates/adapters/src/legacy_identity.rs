@@ -1353,4 +1353,81 @@ mod tests {
             assert_eq!(payload, original);
         }
     }
+    #[test]
+    fn a_handoff_export_and_delivery_carry_no_legacy_event_reference() {
+        use ideapot_application::{
+            ContentRef, DeliveryEvent, ExportInput, ExportedItem, ExportedMeaning,
+            GeneratedArtifactKind, HandoffDeliveryConfirmed, HandoffExported,
+        };
+        let reference = |n: u128| ContentRef {
+            content_id: Uuid::from_u128(n),
+            version: 1,
+        };
+        let sha = "b28f5d30a1c94e7766d0f3c82e1b45a9d7f06c3e8a512b94c0d7e3f1a6b8e1d6";
+        // Item and input event ids, the export's header event id, numbers,
+        // versions, a digest, a UTC date and content references: none of them
+        // is a legacy event reference.
+        let exported = DeliveryEvent::HandoffExported(HandoffExported {
+            export: 1,
+            topic_id: Uuid::from_u128(90),
+            exported_by: Uuid::from_u128(93),
+            topic_version: 4,
+            schema_version: 1,
+            bundle_sha256: sha.to_owned(),
+            bundle: reference(91),
+            target: reference(92),
+            purpose: reference(94),
+            items: vec![
+                ExportedItem::OfficialRecord {
+                    official_version: 2,
+                    official_event_id: Uuid::from_u128(95),
+                },
+                ExportedItem::ArtifactDraft {
+                    kind: GeneratedArtifactKind::Story,
+                    version: 3,
+                    draft_event_id: Uuid::from_u128(96),
+                },
+                ExportedItem::Concept {
+                    concept: 4,
+                    meanings: vec![ExportedMeaning {
+                        meaning: 5,
+                        version: 1,
+                    }],
+                },
+                ExportedItem::Relation {
+                    relation: 6,
+                    version: 1,
+                },
+            ],
+            inputs: vec![
+                ExportInput {
+                    event_id: Uuid::from_u128(95),
+                    content: Some(reference(97)),
+                },
+                ExportInput {
+                    event_id: Uuid::from_u128(96),
+                    content: None,
+                },
+            ],
+        });
+        let delivered = DeliveryEvent::HandoffDeliveryConfirmed(HandoffDeliveryConfirmed {
+            delivery: 1,
+            export: 1,
+            export_event_id: Uuid::from_u128(98),
+            topic_id: Uuid::from_u128(90),
+            bundle_sha256: sha.to_owned(),
+            confirmed_by: Uuid::from_u128(99),
+            delivered_on_micros: 1_719_360_000_000_000,
+            topic_version: 4,
+        });
+        for event in [exported, delivered] {
+            let original = json!({ "Delivery": serde_json::to_value(&event).unwrap() });
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, original);
+        }
+    }
 }

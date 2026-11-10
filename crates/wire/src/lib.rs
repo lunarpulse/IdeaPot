@@ -475,6 +475,9 @@ pub enum ChangeKind {
     Artifact,
     /// Concepts and meanings of one topic; wakes S-06 only.
     Concept,
+    /// Export and delivery records of one topic; wakes the S-10 handoff
+    /// records only.
+    Delivery,
     #[serde(other)]
     Unknown,
 }

@@ -867,7 +867,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 57 spec files and 153 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 58 spec files and 157 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -912,6 +912,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation and correction responses recovered by the byte-identical request through live updates, Reload and a changed candidate set, and a removed member's replay refused), `concept-relations.spec.ts` (S-06 relations and links, three tests: a conditional directed **Depends on** relation between two independent meanings, its reverse as a separate relation, a correction and a retraction with their reasons, and links to a claim, the decision wording, the official record and a client statement whose target moves on while the recorded version, state and text stay; an Only-me source seen only by its owner, hidden activity that moves nobody else's numbers, a non-member's and a removed member's `not found`; and a lost response to each of the six commands recovered by the byte-identical request),
 `concept-correction.spec.ts` (S-06 correction impact, three tests: a meaning linked to the official premise, its premise-chain dependency and the official record corrected in one commit that advances the topic once, opens reconsideration 1 and halts the irreversible execution while the completed execution and another topic stay, shown as **Correction impact** on S-06 with each linked claim's **Claim state** and **Condition** at the linked version, the `concept_corrected` row with its **Concept correction** block on S-09, the S-08 cause, the S-02 claim lines and the contributor's attention items, both S-09 and S-02 opening the corrected meaning's `#meaning-{m}` on S-06, cleared by relinking and retracting (S-06 then drops **Review needed**) while the recorded change stays; links to a claim outside the premise chain and a client statement recording nothing beyond the concept stream (no topic advance, no S-09 row), with the claim's S-02 line and attention item, **Review needed** only on the S-10 part that names the claim, appearing live on an S-10 tab opened before the correction, a meaning without links reading **No recorded links reach claims or decisions; other dependence is not known.**, and a claim review clearing the need; and an Only-me link source seen only by its owner while every member reads the same identifier-free impact, a non-member's and a removed member's `not found`, and a lost reacting correction recovered by the byte-identical retry with exactly one reaction),
 `handoff-preview.spec.ts` (S-10 external handoff at `/topics/{topic}/handoff`, three tests: choosing and confirming an official record, a PRD draft, two concepts and a relation with one item left unconfirmed, the included and excluded wording, the JSON states, the SHA-256 recomputed from the shown bytes, no UUID and no recorded change from previewing and a lost response recovered by previewing again; an Only-me meaning source kept out of every bundle while only its owner reads the reason, identical bytes for every other member, `not found` for a non-member, and a draft without its official record or with a withdrawn source left out; and only a stale banner after another member's meaning correction reopens the official record, the changed concept left out as stale with the reconsideration state kept, and a removed member's retained result dropped),
+`handoff-delivery.spec.ts` (S-10 handoff export and delivery, four tests: an exported official record, PRD draft, two concepts and relation whose downloaded file `ideapot-handoff-export-1.json`, copied text, shown bytes and SHA-256 are exactly the preview's, one export recorded without moving the topic and shown live to the other member as **Not recorded as delivered.**, and a lost export and a lost delivery statement each surviving an event-stream reconnect's access recheck and confirmed by the byte-identical retry with one record and identical rows for both members; refusals without a record for an unconfirmed item, a meaning correction that changed the bundle after the preview and a withdrawn source, impossible delivery dates refused in the browser without a request, and a source withdrawn after an export replacing the shown bytes with the record's number; a member removed while their export's outcome is unknown getting **Topic unavailable** from **Retry export** with no second record, while a removed member and a never-member see no record, target or purpose and the remaining member still does; and a successful copy, no stale banner from the member's own `delivery` notification, a racing delivery statement refused on its row, both unknown requests kept through failed reads that drop the exported bytes, and a lost export the topic no longer builds confirmed by its number alone),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -920,7 +921,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 55 baseline specifications first;
+The `existing` Playwright project runs the 57 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -2728,10 +2729,11 @@ for each item that it and the lineage listed with it may be shared outside, and
 reads **Preview bundle**: which items the bundle would include, why every other
 item is left out and the bundle itself. **A preview is a read: nothing is
 exported, sent or recorded** — no ledger event, content, receipt, attention
-item or notification, no download, copy or send button, no credential and no
-external endpoint. A handoff grants no permission to write to or execute
-anything in IdeaPot, and copies given outside cannot be recalled. Recording an
-export is a later story that resubmits the same choices and the bundle SHA-256.
+item or notification, no credential and no external endpoint. A handoff grants
+no permission to write to or execute anything in IdeaPot, and copies given
+outside cannot be recalled. Only **Export bundle** under a shown preview
+records anything (see [S-10 handoff export and delivery](#s-10-handoff-export-and-delivery));
+there is never a send button.
 
 The items are a closed set of four: the current **Official record v{n}**, the
 newest **{PRD, UX, Architecture, Epic, Story} draft v{n}** of each kind, a
@@ -2836,6 +2838,122 @@ passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/handoff-preview.spec.ts
+```
+
+### S-10 handoff export and delivery
+
+Under a shown preview, **External handoff (S-10)** reads **Exporting records the
+target, purpose, items and SHA-256 of this bundle for every topic member to see.
+IdeaPot never sends it anywhere; you give it to the recipient yourself.** and
+offers **Export bundle**. It is disabled with **Confirm every chosen item and
+preview again before exporting.** while the shown preview leaves a chosen item
+out. Pressing it sends exactly the request the preview was made with plus the
+bundle SHA-256 shown, under a fresh command id. **The server judges the choice
+again at the time of export**, on its own snapshot and with the same judgement
+as the preview, and records nothing unless every chosen item is still included
+and the rebuilt bytes have exactly the previewed SHA-256: otherwise **Not
+exported: some chosen items can no longer be included. Preview again to see
+why.** (for example after a source was withdrawn), **Not exported: the bundle
+changed since your preview. Preview again before exporting.** (for example after
+another member corrected a meaning) or, when the topic moved while exporting,
+**Not exported: the topic changed while exporting. Preview again.**
+
+An export records one `Delivery` ledger event on the topic's own delivery stream:
+the export number, the topic version the bundle was judged on, the schema
+version, the bundle SHA-256, the target, the purpose and the bundle text, the
+carried items with their versions and the inputs they were built from. It does
+not move the topic version, and every current member's stream gets one
+content-free `delivery` notification. The answer shows **Exported**, **Exported
+as export {n}. Bundle SHA-256: {hex}**, the exported bytes and **Download JSON**
+(the exact bytes as `ideapot-handoff-export-{n}.json`, no byte-order mark or
+added line break) and **Copy JSON** (**Copied.**, or, without a usable
+clipboard such as on a plain-HTTP origin, **Copy failed. The JSON is selected;
+copy it with your keyboard.**, or **Copy failed. Select the JSON and copy it
+with your keyboard.** when the browser could not select it either).
+**Downloading and copying are not recorded**, and **Exported is not delivered.
+After you give this file to the recipient, record the delivery below.** until a
+delivery statement for that export is recorded. The bytes are shown only right
+after the answer: a later change of the topic that can alter what was judged
+(not a `delivery` notification), **Reload handoff** or a failed read replaces them with
+**Recorded as export {n} earlier. The topic has changed since, so the bundle is
+not shown again. Preview again to export the current version.**
+
+**Exports and deliveries** lists the newest 20 exports first (**Showing the
+latest {shown} of {total} exports.** when there are more; **Records are
+unavailable. Reload the handoff.** instead of the empty state when the read
+could not read them) and **the records are
+visible to every current topic member**, read on the same snapshot as the
+candidates and refreshed live (debounced) on `delivery` notifications, which
+never mark a preview stale. A row reads **Export {n} — Topic v{v} — {k} items —
+exported by {handle} at {YYYY-MM-DD HH:MM} UTC**, **Target:**, **Purpose:**,
+**Items:** (**Official record v{n}**, **{kind} draft v{n}**, **Concept {n} ({m}
+meanings)**, **Relation {n} v{v}**), **SHA-256:** and **Not recorded as
+delivered.** or **Delivered on {YYYY-MM-DD} (recorded by {handle} as delivery
+{d}).** Above the rows: **A delivered bundle grants no permission to write to or
+execute anything in this product, and delivered copies cannot be recalled.** —
+**no permission and no recall**. A non-member, a removed member and a missing
+topic get the same `not found` and see no record, target or purpose.
+
+An undelivered export's closed **Record the delivery of export {n}** form takes
+**Delivered on** (a date) and **I gave exactly this exported file (SHA-256
+{first 12 hex}…) to the recipient named in its target.**, with **IdeaPot
+records only what you state. It does not send, track or confirm delivery
+itself.** **The product neither sends the file nor confirms its delivery**: it
+records only the member's statement, as a second `Delivery` event with the day
+(UTC midnight) and who stated it, without judging the items again. The browser
+refuses before sending, in the server's words and comparing UTC days (today is
+the UTC date of the browser's clock), **Enter the delivery date.**,
+**The delivery date cannot be later than today.**, **The delivery date cannot be
+earlier than the day of the export.** and **Confirm that you gave exactly this
+file to the recipient.**; the server checks the same and decides (today with one
+day of leeway). An export has at most one delivery statement: **This export is already
+recorded as delivered.** **A recorded delivery cannot be corrected or
+revoked.**
+
+Both commands keep their exact request until the server settles it. A lost
+response shows **The export may or may not have been recorded.** with **Retry
+export**, or **The delivery may or may not have been recorded.** with **Retry
+recording the delivery**, outside every form. **Reload handoff**, live updates
+and the access-recheck frame an event-stream reconnect starts with do not clear
+an unresolved request (it is also kept above the route's access reset); a full page reload does.
+The retry sends the byte-identical request and
+returns the original record. A retried export whose bytes today's topic no
+longer builds answers **Recorded as export {n} earlier. The topic has changed
+since, so the bundle is not shown again. Preview again to export the current
+version.** Losing access drops the retained requests, the exported bytes and the
+records at once and shows **Topic unavailable**.
+
+`handoff-delivery.spec.ts` is a configured Playwright specification with four
+tests. The first two seed an officialized topic with `tracer_owner` and
+`tracer_observer` as related members and `tracer_consultant` as a member who is
+not related; the last two seed a topic with `tracer_owner` and `tracer_observer`
+where `tracer_consultant` is no member. The first exports a previewed official
+record, PRD draft, two concepts and relation whose export response is lost,
+survives an event-stream reconnect's access recheck and is confirmed by
+**Retry export**, and checks that the downloaded file and its name, the copied
+text, the shown bytes and the SHA-256 (recomputed in the test) are the
+preview's, that one export is recorded without moving the topic and appears
+live on the other member's screen, and that a lost delivery statement, after
+another reconnect, is confirmed by **Retry recording the delivery** with the
+byte-identical request and gives both members the same row; the second refuses
+an unconfirmed item, a bundle changed by another member's meaning correction and
+an item left out by a withdrawn source without any record, refuses impossible
+delivery dates in the browser without a request, and replaces the shown bytes
+with the record's number when a source is withdrawn after an export; the third
+removes the exporting member while the export's outcome is unknown, so **Retry
+export** reaches the server and gets **Topic unavailable** with no second
+record, and shows the removed member and a never-member no record, target or
+purpose while the remaining member still reads them; the fourth copies through
+a clipboard that accepts (**Copied.** with the exact JSON), shows that the
+member's own `delivery` notification never marks the preview stale, refuses a
+delivery statement that another member's statement already recorded on its row,
+keeps both unknown requests through failed reads that drop the exported bytes,
+and confirms a lost export the topic no longer builds by its number alone. Set
+all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/handoff-delivery.spec.ts
 ```
 
 ### S-06 concepts and meanings
