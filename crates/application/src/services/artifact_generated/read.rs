@@ -1,4 +1,5 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use super::super::concept::impact::ConceptImpact;
 use super::super::official::current_official;
 use super::super::reconsideration::fold_reconsiderations;
 use super::super::workbench::{objection_status_label, state_label, WorkbenchError};
@@ -368,7 +369,8 @@ impl ArtifactService {
         let (_, reconsiderations) = fold_reconsiderations(snapshot)?;
         let premises = premise::recorded_changes(snapshot);
         let causes = context_reason::causes_since(viewer, snapshot, &premises, 0, None);
-        let found: Vec<_> = derive(snapshot, generated, &reconsiderations, &causes)
+        let concept = ConceptImpact::of(snapshot)?;
+        let found: Vec<_> = derive(snapshot, generated, &reconsiderations, &causes, &concept)
             .into_iter()
             .filter(|impact| shown(impact.key()))
             .collect();

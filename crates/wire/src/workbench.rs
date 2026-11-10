@@ -228,6 +228,9 @@ pub enum ClaimReviewNeedWire {
     /// A client statement the claim interprets was corrected after it was
     /// cited, or superseded without the claim citing the latest statement.
     CitedClientStatementChanged,
+    /// A concept meaning the claim is linked to was corrected after the link
+    /// was recorded, and the claim was not reviewed since.
+    LinkedMeaningCorrected,
 }
 impl TopicWorkbenchWire {
     /// A cited material moved past the cited version, except where the move is
@@ -286,9 +289,14 @@ impl TopicWorkbenchWire {
                 })
         })
     }
+    /// A concept meaning the claim is linked to was corrected since the link
+    /// and the claim was not reviewed after that.
+    pub fn claim_linked_meaning_corrected(&self, claim: &ClaimWire) -> bool {
+        !claim.meaning_corrections.is_empty()
+    }
     /// The first applicable reason, in the order private revision, cited
-    /// evidence change, unavailable evidence, cited client statement change;
-    /// `None` when the claim is current.
+    /// evidence change, unavailable evidence, cited client statement change,
+    /// linked meaning correction; `None` when the claim is current.
     pub fn claim_review_need(&self, claim: &ClaimWire) -> Option<ClaimReviewNeedWire> {
         if self.claim_private_material_revised(claim) {
             Some(ClaimReviewNeedWire::PrivateMaterialRevised)
@@ -298,6 +306,8 @@ impl TopicWorkbenchWire {
             Some(ClaimReviewNeedWire::EvidenceUnavailable)
         } else if self.claim_cited_client_statement_changed(claim) {
             Some(ClaimReviewNeedWire::CitedClientStatementChanged)
+        } else if self.claim_linked_meaning_corrected(claim) {
+            Some(ClaimReviewNeedWire::LinkedMeaningCorrected)
         } else {
             None
         }
@@ -470,6 +480,23 @@ pub struct ClaimWire {
     /// number in ascending order; omitted when it interprets none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interprets: Vec<ClientStatementCitationWire>,
+    /// The concept meanings whose earlier version this claim is linked to
+    /// and that were corrected since, with no review of the claim after the
+    /// correction, in `(concept, meaning)` order; omitted when none. The
+    /// same for every current member: links are shared topic content.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meaning_corrections: Vec<ClaimMeaningCorrectionWire>,
+}
+/// One concept meaning a claim is linked to at an earlier version than the
+/// meaning has now, public numbers only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimMeaningCorrectionWire {
+    pub concept: u64,
+    pub meaning: u64,
+    /// The meaning version the claim's link recorded.
+    pub linked_version: u64,
+    /// The meaning's current version.
+    pub current_version: u64,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectionWire {
@@ -545,13 +572,33 @@ pub struct ChangeCauseWire {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeTargetWire {
-    Material { id: Uuid },
-    Claim { id: Uuid },
-    Invariant { id: Uuid },
-    Decision { id: Uuid },
-    ScopeObjection { id: Uuid },
-    ClientStatement { id: Uuid },
-    ClientReview { id: Uuid },
+    Material {
+        id: Uuid,
+    },
+    Claim {
+        id: Uuid,
+    },
+    Invariant {
+        id: Uuid,
+    },
+    Decision {
+        id: Uuid,
+    },
+    ScopeObjection {
+        id: Uuid,
+    },
+    ClientStatement {
+        id: Uuid,
+    },
+    ClientReview {
+        id: Uuid,
+    },
+    /// The corrected concept meaning, by its public concept and meaning
+    /// numbers.
+    ConceptMeaning {
+        concept: u64,
+        meaning: u64,
+    },
 }
 
 #[cfg(test)]
@@ -611,6 +658,7 @@ mod tests {
             private_material_revisions: Vec::new(),
             objections: Vec::new(),
             interprets: Vec::new(),
+            meaning_corrections: Vec::new(),
         }
     }
 
@@ -647,6 +695,36 @@ mod tests {
                 event_id: Uuid::from_u128(900),
             },
         }
+    }
+
+    #[test]
+    fn a_linked_meaning_correction_is_the_last_ranked_review_need() {
+        let data = workbench(vec![material(10, 1)]);
+        let mut claim = claim(&[(10, 1)]);
+        assert_eq!(data.claim_review_need(&claim), None);
+        claim.meaning_corrections = vec![ClaimMeaningCorrectionWire {
+            concept: 1,
+            meaning: 2,
+            linked_version: 1,
+            current_version: 2,
+        }];
+        assert!(data.claim_linked_meaning_corrected(&claim));
+        assert_eq!(
+            data.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::LinkedMeaningCorrected)
+        );
+        // Every earlier reason outranks it.
+        let moved = workbench(vec![material(10, 2)]);
+        assert_eq!(
+            moved.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::CitedEvidenceChanged)
+        );
+        claim.evidence_unavailable_count = 1;
+        let current = workbench(vec![material(10, 1)]);
+        assert_eq!(
+            current.claim_review_need(&claim),
+            Some(ClaimReviewNeedWire::EvidenceUnavailable)
+        );
     }
 
     #[test]

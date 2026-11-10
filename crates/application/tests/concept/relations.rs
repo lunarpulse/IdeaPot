@@ -56,7 +56,7 @@ fn choice(kind: LinkTargetKindWire, handle: u64, version: u64) -> LinkTargetChoi
 }
 
 impl Fixture {
-    fn relation_request(
+    pub(super) fn relation_request(
         &self,
         from: MeaningEndWire,
         to: MeaningEndWire,
@@ -74,7 +74,7 @@ impl Fixture {
         }
     }
 
-    async fn relate(
+    pub(super) async fn relate(
         &self,
         who: u128,
         from: MeaningEndWire,
@@ -90,7 +90,7 @@ impl Fixture {
         .expect("relation recorded")
     }
 
-    fn correct_relation_request(
+    pub(super) fn correct_relation_request(
         &self,
         relation: u64,
         version: u64,
@@ -114,7 +114,7 @@ impl Fixture {
         }
     }
 
-    fn retract_relation_request(
+    pub(super) fn retract_relation_request(
         &self,
         relation: u64,
         version: u64,
@@ -129,7 +129,7 @@ impl Fixture {
         }
     }
 
-    fn link_request(
+    pub(super) fn link_request(
         &self,
         read: &ConceptsWire,
         meaning: MeaningEndWire,
@@ -147,7 +147,7 @@ impl Fixture {
         }
     }
 
-    fn correct_link_request(
+    pub(super) fn correct_link_request(
         &self,
         read: &ConceptsWire,
         link: u64,
@@ -172,7 +172,7 @@ impl Fixture {
         }
     }
 
-    fn retract_link_request(
+    pub(super) fn retract_link_request(
         &self,
         read: &ConceptsWire,
         link: u64,
@@ -190,7 +190,7 @@ impl Fixture {
     }
 
     /// The target of `kind` the read offers; a claim by its text.
-    fn offered(
+    pub(super) fn offered(
         &self,
         read: &ConceptsWire,
         kind: LinkTargetKindWire,
@@ -206,7 +206,7 @@ impl Fixture {
         choice(kind, candidate.handle, candidate.version)
     }
 
-    async fn link(
+    pub(super) async fn link(
         &self,
         who: u128,
         meaning: MeaningEndWire,
@@ -224,7 +224,7 @@ impl Fixture {
         .expect("link recorded")
     }
 
-    async fn topic_version(&self) -> u64 {
+    pub(super) async fn topic_version(&self) -> u64 {
         self.store
             .workbench_snapshot(self.topic)
             .await
@@ -235,7 +235,13 @@ impl Fixture {
             .version
     }
 
-    async fn claim(&self, who: u128, body: &str, state: &str, condition: Option<&str>) -> Uuid {
+    pub(super) async fn claim(
+        &self,
+        who: u128,
+        body: &str,
+        state: &str,
+        condition: Option<&str>,
+    ) -> Uuid {
         self.workbench(
             who,
             WorkbenchActionWire::RecordClaim {
@@ -252,7 +258,7 @@ impl Fixture {
         .await
     }
 
-    fn events_on(&self, stream: Uuid) -> Vec<RecordedDomainEvent> {
+    pub(super) fn events_on(&self, stream: Uuid) -> Vec<RecordedDomainEvent> {
         self.store
             .events()
             .into_iter()
@@ -260,7 +266,7 @@ impl Fixture {
             .collect()
     }
 
-    fn claim_version(&self, claim: Uuid) -> u64 {
+    pub(super) fn claim_version(&self, claim: Uuid) -> u64 {
         self.events_on(claim)
             .iter()
             .filter(|recorded| {
@@ -272,7 +278,7 @@ impl Fixture {
             .count() as u64
     }
 
-    async fn review(&self, who: u128, claim: Uuid, state: &str) {
+    pub(super) async fn review(&self, who: u128, claim: Uuid, state: &str) {
         self.workbench(
             who,
             WorkbenchActionWire::ReviewClaim {
@@ -288,7 +294,7 @@ impl Fixture {
         .await;
     }
 
-    fn wording_version(&self) -> u64 {
+    pub(super) fn wording_version(&self) -> u64 {
         self.events_on(decision_stream_id(self.topic))
             .iter()
             .filter(|recorded| {
@@ -300,7 +306,7 @@ impl Fixture {
             .count() as u64
     }
 
-    async fn understand(&self, who: u128, action: UnderstandingActionWire) -> Uuid {
+    pub(super) async fn understand(&self, who: u128, action: UnderstandingActionWire) -> Uuid {
         handle_understanding(
             self.store.as_ref(),
             UnderstandingReads {
@@ -322,7 +328,7 @@ impl Fixture {
         .target_id
     }
 
-    async fn agreement(&self, who: u128, action: AgreementActionWire) {
+    pub(super) async fn agreement(&self, who: u128, action: AgreementActionWire) {
         handle_agreement(
             self.store.as_ref(),
             self.store.clone(),
@@ -343,7 +349,19 @@ impl Fixture {
     /// The owner and `mina` are related; `mina` proposes the decision wording
     /// v1; both check their understanding and agree; `mina` makes it
     /// official as version 1.
-    async fn decided_and_official(&self) {
+    pub(super) async fn decided_and_official(&self) {
+        self.decided_and_official_with(Vec::new()).await;
+    }
+
+    /// [`Self::decided_and_official`] with the decision wording's `premises`.
+    pub(super) async fn decided_and_official_with(&self, premises: Vec<Uuid>) {
+        let question = self.proposed_decision(premises).await;
+        self.agree_and_officialize(question).await;
+    }
+
+    /// The owner and `mina` are related; `mina` proposes the decision wording
+    /// v1 with `premises`; the owner poses the key question.
+    pub(super) async fn proposed_decision(&self, premises: Vec<Uuid>) -> Uuid {
         for member in [OWNER, B] {
             self.member(
                 member,
@@ -366,9 +384,15 @@ impl Fixture {
             wording: WORDING.into(),
             conditions: "Only reversible steps".into(),
             uncertainty: "Staffing is unknown".into(),
-            premises: Vec::new(),
+            premises,
         };
         self.agreement(B, action).await;
+        question
+    }
+
+    /// Both related members check their understanding and agree to wording
+    /// v1; `mina` makes it official as version 1.
+    pub(super) async fn agree_and_officialize(&self, question: Uuid) {
         for member in [OWNER, B] {
             self.understand(
                 member,
@@ -398,7 +422,7 @@ impl Fixture {
         self.officialize(B).await.expect("official");
     }
 
-    async fn officialize(&self, who: u128) -> Result<u64, WorkbenchError> {
+    pub(super) async fn officialize(&self, who: u128) -> Result<u64, WorkbenchError> {
         officialize_decision(
             &self.ports(),
             &human(who),
@@ -413,7 +437,7 @@ impl Fixture {
         .map(|receipt| receipt.official_version)
     }
 
-    async fn revise_decision(&self) {
+    pub(super) async fn revise_decision(&self) {
         let action = AgreementActionWire::ReviseDecision {
             topic_version: self.topic_version().await,
             wording_version: self.wording_version(),
@@ -431,7 +455,10 @@ impl Fixture {
     }
 }
 
-fn recording_ports<'a>(f: &'a Fixture, recording: &'a Recording) -> TopicCommandPorts<'a> {
+pub(super) fn recording_ports<'a>(
+    f: &'a Fixture,
+    recording: &'a Recording,
+) -> TopicCommandPorts<'a> {
     TopicCommandPorts {
         commit: recording,
         reads: recording,
@@ -2714,7 +2741,7 @@ fn the_domain_and_wire_limits_agree_for_relations_and_links() {
 
 /// Appends a link event to the concept stream whose target tuple the target's
 /// own history does not hold (a persisted fault the fold's domain cannot see).
-async fn inject_link(f: &Fixture, target: LinkTarget, link: u128) {
+pub(super) async fn inject_link(f: &Fixture, target: LinkTarget, link: u128) {
     let template = f.concept_events().pop().expect("a concept event");
     let stream = concept_stream_id(f.topic);
     let version = f.concept_events().len() as u64;

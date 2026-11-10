@@ -17,14 +17,15 @@
 //! path, is an `undetermined` part. Only changes after the draft's own
 //! ledger position count; the draft is never rewritten and the lack of an
 //! old lineage is never filled in.
+use super::super::concept::impact::ConceptImpact;
 use super::super::context_reason::{self, ContextCause};
 use super::super::workbench::WorkbenchError;
 use super::read::{readable_body, section_heading};
 use super::{context::collect, fold_generated};
 use crate::{
-    ChangeTarget, ContentStorePort, DomainEvent, DraftOrigin, DraftPart, DraftRecord, DraftSection,
-    GeneratedArtifactKind, GeneratedArtifactState, LineageSource, PartCauseKind,
-    RecordedPremiseChange, Uuid, WorkbenchSnapshot,
+    ChangeCause, ChangeTarget, ContentStorePort, DomainEvent, DraftOrigin, DraftPart, DraftRecord,
+    DraftSection, GeneratedArtifactKind, GeneratedArtifactState, LineageEntry, LineageSource,
+    PartCauseKind, RecordedPremiseChange, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::agreement::reconsideration::{Closure, ReconsiderationState};
 use ideapot_domain::client_relay::{client_relay_stream_id, ClientRelayEvent};
@@ -91,6 +92,14 @@ pub(super) fn cause_sentence(kind: PartCauseKind) -> String {
         PartCauseKind::ReconsiderationChange { number } => {
             format!("A recorded change reached this part during reconsideration {number}.")
         }
+        PartCauseKind::ConceptCorrected {
+            concept,
+            meaning,
+            from_version,
+            to_version,
+        } => format!(
+            "Concept {concept}, meaning {meaning} corrected (v{from_version} → v{to_version})."
+        ),
     }
 }
 
@@ -215,13 +224,35 @@ pub(super) fn part_marked(
     })
 }
 
-/// The parts of `draft` whose lineage names the claim or material `id`.
-/// A draft with a part from before the impact lineage (no `ImpactBasis`
-/// marker) never gets a part from identifiers: it stays undetermined.
+/// Whether a lineage entry names the claim `id`: a claim of a part's
+/// premises, conditions, assumptions or disputes, or the claim an objection
+/// or a dispute is about (in `related_id`).
+fn names_claim(entry: &LineageEntry, id: Uuid) -> bool {
+    (matches!(
+        entry.source,
+        LineageSource::PremiseClaim
+            | LineageSource::ClaimCondition
+            | LineageSource::ConditionalClaim
+            | LineageSource::Dispute
+    ) && entry.source_id == Some(id))
+        // An objection names its claim, a dispute the claim it disputes, in
+        // `related_id`.
+        || (matches!(
+            entry.source,
+            LineageSource::Objection | LineageSource::Dispute
+        ) && entry.related_id == Some(id))
+}
+
+/// The parts of `draft` whose lineage names what `cause` changed: the claim
+/// or material `id`, the invariant or client statement, or the claims an
+/// active link tied to the corrected concept meaning. A draft with a part
+/// from before the impact lineage (no `ImpactBasis` marker) never gets a
+/// part from identifiers: it stays undetermined.
 fn lineage_parts(
     generated: &GeneratedArtifactState,
     draft: &DraftRecord,
-    target: ChangeTarget,
+    cause: &ChangeCause,
+    concept: &ConceptImpact,
 ) -> BTreeSet<DraftSection> {
     if !draft
         .parts
@@ -234,22 +265,8 @@ fn lineage_parts(
         .parts
         .iter()
         .flat_map(|part| part.lineage.iter())
-        .filter(|entry| match target {
-            ChangeTarget::Claim { id } => {
-                (matches!(
-                    entry.source,
-                    LineageSource::PremiseClaim
-                        | LineageSource::ClaimCondition
-                        | LineageSource::ConditionalClaim
-                        | LineageSource::Dispute
-                ) && entry.source_id == Some(id))
-                    // An objection names its claim, a dispute the claim it
-                    // disputes, in `related_id`.
-                    || (matches!(
-                        entry.source,
-                        LineageSource::Objection | LineageSource::Dispute
-                    ) && entry.related_id == Some(id))
-            }
+        .filter(|entry| match cause.target {
+            ChangeTarget::Claim { id } => names_claim(entry, id),
             ChangeTarget::Material { id } => {
                 entry.source == LineageSource::Evidence && entry.source_id == Some(id)
             }
@@ -261,7 +278,24 @@ fn lineage_parts(
             ChangeTarget::ClientStatement { id } => {
                 entry.source == LineageSource::ClientCitation && entry.source_id == Some(id)
             }
-            _ => false,
+            // The claims the recorded links reached just before the
+            // correction (the cause names the correction's event).
+            ChangeTarget::ConceptMeaning { .. } => {
+                concept
+                    .correction(cause.event_id)
+                    .is_some_and(|correction| {
+                        correction
+                            .reach
+                            .claims
+                            .iter()
+                            .any(|(claim, _)| names_claim(entry, *claim))
+                    })
+            }
+            // Neither a decision, a participation objection nor a client
+            // review response names a part by an identifier.
+            ChangeTarget::Decision { .. }
+            | ChangeTarget::ScopeObjection { .. }
+            | ChangeTarget::ClientReview { .. } => false,
         })
         .map(|entry| entry.section)
         .collect()
@@ -294,6 +328,7 @@ pub(crate) fn derive(
     generated: &GeneratedArtifactState,
     reconsiderations: &ReconsiderationState,
     causes: &[ContextCause],
+    concept: &ConceptImpact,
 ) -> Vec<DraftImpact> {
     let topic = snapshot.access.facts.topic_id;
     let relay_stream = client_relay_stream_id(topic);
@@ -503,6 +538,58 @@ pub(crate) fn derive(
             }
         }
 
+        // Concept meaning corrections after the part was rendered: a part
+        // whose lineage names a claim an active link tied to the earlier
+        // meaning is reached; a link to the decision wording or the official
+        // record the draft was rendered from reaches the draft without
+        // naming a part. A draft with a part from before the impact lineage
+        // is already undetermined as a whole and names no part from here.
+        let all_marked = record
+            .parts
+            .iter()
+            .all(|part| part_marked(generated, record, part));
+        for correction in &concept.corrections {
+            let cause = || {
+                fixed(PartCauseKind::ConceptCorrected {
+                    concept: correction.concept,
+                    meaning: correction.meaning,
+                    from_version: correction.previous_version,
+                    to_version: correction.version,
+                })
+            };
+            if all_marked {
+                for part in &record.parts {
+                    let Some(drafted_at) = rendered_at(part) else {
+                        continue;
+                    };
+                    if correction.position > drafted_at
+                        && part.lineage.iter().any(|entry| {
+                            correction
+                                .reach
+                                .claims
+                                .iter()
+                                .any(|(claim, _)| names_claim(entry, *claim))
+                        })
+                    {
+                        found.add(key, Some(part.section), correction.event_id, cause(), None);
+                    }
+                }
+            }
+            if record.parts.iter().any(|part| {
+                rendered_at(part).is_some_and(|drafted_at| correction.position > drafted_at)
+                    && (correction
+                        .reach
+                        .officials
+                        .contains(&part.basis.official_version)
+                        || correction
+                            .reach
+                            .wordings
+                            .contains(&part.basis.wording_version))
+            }) {
+                found.add(key, None, correction.event_id, cause(), None);
+            }
+        }
+
         // Recorded reconsiderations of an official record a part used.
         for reconsideration in reconsiderations
             .reconsiderations
@@ -558,7 +645,7 @@ pub(crate) fn derive(
                 if found.tag(key, event_id, tag) {
                     continue;
                 }
-                let named = lineage_parts(generated, record, cause.cause().target);
+                let named = lineage_parts(generated, record, cause.cause(), concept);
                 let text = (
                     CauseText::Context(index),
                     PartCauseKind::ReconsiderationChange { number },
@@ -671,6 +758,7 @@ pub(crate) async fn for_review(
     content: &dyn ContentStorePort,
     premises: &[RecordedPremiseChange],
     reconsiderations: &ReconsiderationState,
+    concept: &ConceptImpact,
 ) -> ReviewDrafts {
     let unavailable = ReviewDrafts {
         rows: Vec::new(),
@@ -683,7 +771,7 @@ pub(crate) async fn for_review(
         return ReviewDrafts::default();
     }
     let causes = context_reason::causes_since(viewer, snapshot, premises, 0, None);
-    let impacts = derive(snapshot, &generated, reconsiderations, &causes);
+    let impacts = derive(snapshot, &generated, reconsiderations, &causes, concept);
     if impacts.is_empty() {
         return ReviewDrafts::default();
     }
@@ -954,7 +1042,13 @@ mod tests {
         reconsiderations: &ReconsiderationState,
     ) -> Vec<DraftImpact> {
         let causes = context_reason::causes_since(id(VIEWER), snapshot, &[], 0, None);
-        derive(snapshot, &state_of(snapshot), reconsiderations, &causes)
+        derive(
+            snapshot,
+            &state_of(snapshot),
+            reconsiderations,
+            &causes,
+            &ConceptImpact::default(),
+        )
     }
 
     fn texts(impacts: &[DraftImpact]) -> Vec<(Option<DraftSection>, String)> {
@@ -1410,7 +1504,16 @@ mod tests {
     }
 
     fn lineage_parts_of(record: &DraftRecord, target: ChangeTarget) -> BTreeSet<DraftSection> {
-        lineage_parts(&GeneratedArtifactState::default(), record, target)
+        lineage_parts(
+            &GeneratedArtifactState::default(),
+            record,
+            &ChangeCause {
+                kind: crate::ChangeCauseKind::ClaimCorrected,
+                target,
+                event_id: id(999),
+            },
+            &ConceptImpact::default(),
+        )
     }
 
     #[test]

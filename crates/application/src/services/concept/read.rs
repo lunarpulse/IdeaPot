@@ -1,9 +1,12 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-use super::fold_concepts;
+use super::impact::{ConceptImpact, CorrectionReach, DecisionReach};
 use super::sources::Candidates;
 use super::targets::{Targets, VisibleLinks};
 use crate::services::client_relay::fold_client_relay;
-use crate::services::impact::CachedContent;
+use crate::services::context_reason::{self, excerpt};
+use crate::services::impact::{change_row_anchor, reconsideration_join, CachedContent};
+use crate::services::premise;
+use crate::services::reconsideration::{fold_reconsiderations, reconsideration_views};
 use crate::services::workbench::{Fold, WorkbenchError};
 use crate::services::{member_name, recheck_topic_access};
 use crate::{
@@ -16,10 +19,13 @@ use ideapot_domain::concept::{
 };
 use ideapot_wire::{
     ConceptMaterialCandidateWire, ConceptSourceKindWire, ConceptSourceWire,
-    ConceptStatementCandidateWire, ConceptWire, ConceptsWire, LinkVersionWire, MeaningEndWire,
+    ConceptStatementCandidateWire, ConceptWire, ConceptsWire, CorrectionClaimWire,
+    CorrectionDecisionWire, CorrectionDependentWire, CorrectionImpactWire, CorrectionStatementWire,
+    ImpactClaimReviewWire, ImpactReconsiderationWire, LinkVersionWire, MeaningEndWire,
     MeaningLinkWire, MeaningVersionWire, MeaningWire, RelationTypeWire, RelationVersionWire,
     RelationWire, RetractionWire,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub struct ConceptService {
@@ -80,12 +86,20 @@ impl ConceptService {
         if !AccessService::<dyn AccessReadPort>::topic_decision(viewer, &snapshot.access).allowed {
             return Err(WorkbenchError::NotFound);
         }
-        let state = fold_concepts(&snapshot)?;
+        let impact = ConceptImpact::of(&snapshot)?;
+        let state = &impact.state;
         let fold = Fold::from_snapshot(&snapshot);
         let relay = fold_client_relay(&snapshot)?;
         let candidates = Candidates::of(viewer, &snapshot, &fold, &relay);
         let cache = CachedContent::new(self.content.as_ref());
         let content: &dyn ContentStorePort = &cache;
+        let targets = Targets::of(&snapshot, &fold, &relay)?;
+        // The assessment's future is large: boxed, it sits on the heap, not in
+        // this read's stack frame (a debug build nests many reads deep).
+        let corrections = Box::pin(Corrections::of(
+            viewer, &snapshot, content, &impact, &targets,
+        ))
+        .await?;
 
         let mut concepts = Vec::with_capacity(state.concepts.len());
         for record in &state.concepts {
@@ -94,7 +108,15 @@ impl ConceptService {
                 let mut previous = Vec::with_capacity(meaning.earlier.len());
                 for version in meaning.earlier.iter().rev() {
                     previous.push(
-                        version_wire(content, &snapshot, &candidates, &relay, version).await?,
+                        version_wire(
+                            content,
+                            &snapshot,
+                            &candidates,
+                            &relay,
+                            version,
+                            corrections.get(record.concept, meaning.meaning, version.version),
+                        )
+                        .await?,
                     );
                 }
                 meanings.push(MeaningWire {
@@ -105,6 +127,7 @@ impl ConceptService {
                         &candidates,
                         &relay,
                         &meaning.current,
+                        corrections.get(record.concept, meaning.meaning, meaning.current.version),
                     )
                     .await?,
                     previous,
@@ -117,12 +140,11 @@ impl ConceptService {
                 meanings,
             });
         }
-        let targets = Targets::of(&snapshot, &fold, &relay)?;
         let mut relations = Vec::with_capacity(state.relations.len());
         for record in &state.relations {
             relations.push(relation_wire(content, &snapshot, &candidates, &relay, record).await?);
         }
-        let visible = VisibleLinks::of(&state, &targets)?;
+        let visible = VisibleLinks::of(state, &targets)?;
         let mut links = Vec::with_capacity(visible.rows.len());
         for (handle, record) in &visible.rows {
             links.push(
@@ -240,6 +262,7 @@ async fn version_wire(
     candidates: &Candidates<'_>,
     relay: &ideapot_domain::client_relay::ClientRelayState,
     version: &MeaningVersion,
+    correction_impact: Option<CorrectionImpactWire>,
 ) -> Result<MeaningVersionWire, WorkbenchError> {
     Ok(MeaningVersionWire {
         version: version.version,
@@ -247,6 +270,181 @@ async fn version_wire(
         recorded_by: member_name(snapshot, version.author),
         reason: optional_body(content, version.reason.as_ref()).await?,
         sources: visible_sources(content, candidates, relay, &version.sources).await?,
+        correction_impact,
+    })
+}
+
+/// What every correction of the topic reached, as the viewer reads it, built
+/// once per read from the one snapshot: the claims by this read's numbers,
+/// the generated draft parts, the recorded change (S-09 row) and the
+/// reconsideration of each correction. A correction's assessment that cannot
+/// be made fails the read; it is never shown as "no impact".
+struct Corrections {
+    by_version: BTreeMap<(u64, u64, u64), CorrectionImpactWire>,
+}
+
+impl Corrections {
+    async fn of(
+        viewer: Uuid,
+        snapshot: &WorkbenchSnapshot,
+        content: &dyn ContentStorePort,
+        impact: &ConceptImpact,
+        targets: &Targets<'_>,
+    ) -> Result<Self, WorkbenchError> {
+        let mut by_version = BTreeMap::new();
+        if impact.corrections.is_empty() {
+            return Ok(Self { by_version });
+        }
+        let premises = premise::recorded_changes(snapshot);
+        let mut rows: BTreeMap<Uuid, u64> = BTreeMap::new();
+        for cause in context_reason::causes_since(viewer, snapshot, &premises, 0, None)
+            .into_iter()
+            .filter(|cause| cause.valid())
+        {
+            rows.entry(cause.event_id())
+                .and_modify(|first| *first = (*first).min(cause.topic_version))
+                .or_insert(cause.topic_version);
+        }
+        let (_, reconsiderations) = fold_reconsiderations(snapshot)?;
+        let views = if impact
+            .corrections
+            .iter()
+            .any(|correction| rows.contains_key(&correction.event_id))
+        {
+            Box::pin(reconsideration_views(
+                viewer,
+                snapshot,
+                content,
+                &reconsiderations,
+            ))
+            .await?
+        } else {
+            Vec::new()
+        };
+        // Only a correction whose links reach a claim, the decision wording or
+        // the official record can reach a generated draft part; a topic with
+        // none asks the generated stream nothing.
+        let drafts = if impact
+            .corrections
+            .iter()
+            .any(|correction| correction.reach.links_decision_context())
+        {
+            Box::pin(crate::services::artifact_generated::for_review(
+                viewer,
+                snapshot,
+                content,
+                &premises,
+                &reconsiderations,
+                impact,
+            ))
+            .await
+        } else {
+            crate::services::artifact_generated::ReviewDrafts::default()
+        };
+        for correction in &impact.corrections {
+            let wire =
+                correction_wire(content, impact, targets, correction, &rows, &views, &drafts)
+                    .await?;
+            by_version.insert(
+                (correction.concept, correction.meaning, correction.version),
+                wire,
+            );
+        }
+        Ok(Self { by_version })
+    }
+
+    fn get(&self, concept: u64, meaning: u64, version: u64) -> Option<CorrectionImpactWire> {
+        self.by_version.get(&(concept, meaning, version)).cloned()
+    }
+}
+
+async fn correction_wire(
+    content: &dyn ContentStorePort,
+    impact: &ConceptImpact,
+    targets: &Targets<'_>,
+    correction: &CorrectionReach,
+    rows: &BTreeMap<Uuid, u64>,
+    views: &[crate::services::reconsideration::ReconsiderationView],
+    drafts: &crate::services::artifact_generated::ReviewDrafts,
+) -> Result<CorrectionImpactWire, WorkbenchError> {
+    let reach = &correction.reach;
+    let mut claims = Vec::with_capacity(reach.claims.len());
+    for (claim_id, linked_version) in &reach.claims {
+        // A claim a link names that this snapshot cannot find is a storage
+        // fault, never a hidden row.
+        let candidate = targets
+            .claim(*claim_id)
+            .ok_or(WorkbenchError::Unavailable)?;
+        let linked = targets
+            .linked(
+                content,
+                &ideapot_domain::concept::LinkTarget::Claim {
+                    claim_id: *claim_id,
+                    version: *linked_version,
+                },
+            )
+            .await?;
+        // The review the correction asked of the claim: done by a review
+        // after it, still open while a link to an earlier version stands,
+        // and not asked at all once the link was relinked or retracted.
+        let review = if impact.reviewed_since(*claim_id, correction.position) {
+            ImpactClaimReviewWire::ReviewedSince
+        } else if impact.link_pending(
+            *claim_id,
+            (correction.concept, correction.meaning),
+            correction.version,
+        ) {
+            ImpactClaimReviewWire::ReviewNeeded
+        } else {
+            ImpactClaimReviewWire::NotApplicable
+        };
+        claims.push(CorrectionClaimWire {
+            claim: candidate.handle,
+            linked_version: *linked_version,
+            text: excerpt(&body(content, &candidate.refs.current.body).await?),
+            epistemic_state: linked.epistemic_state,
+            condition: linked.condition,
+            review,
+        });
+    }
+    claims.sort_by_key(|claim| claim.claim);
+    let row = rows.get(&correction.event_id).copied();
+    Ok(CorrectionImpactWire {
+        decision: match correction.reach.decision {
+            DecisionReach::Reached { .. } => CorrectionDecisionWire::Reached,
+            DecisionReach::Undetermined => CorrectionDecisionWire::Undetermined,
+            DecisionReach::None => CorrectionDecisionWire::NotReached,
+        },
+        claims,
+        wordings: reach.wordings.clone(),
+        officials: reach.officials.clone(),
+        statements: reach
+            .statements
+            .iter()
+            .map(|(statement, version)| CorrectionStatementWire {
+                statement: *statement,
+                version: *version,
+            })
+            .collect(),
+        dependent_meanings: reach
+            .dependents
+            .iter()
+            .map(|(concept, meaning)| CorrectionDependentWire {
+                concept: *concept,
+                meaning: *meaning,
+            })
+            .collect(),
+        generated_drafts: drafts
+            .rows
+            .iter()
+            .filter(|(event_id, _)| *event_id == correction.event_id)
+            .map(|(_, wire)| wire.clone())
+            .collect(),
+        generated_drafts_unavailable: drafts.unavailable,
+        reconsideration: row.and_then(|_| -> Option<ImpactReconsiderationWire> {
+            reconsideration_join(views, correction.event_id)
+        }),
+        change_anchor: row.map(change_row_anchor),
     })
 }
 

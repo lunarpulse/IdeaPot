@@ -918,6 +918,7 @@ impl TopicWorkbenchService {
         let fold = Fold::from_snapshot(&snapshot);
         let allowed = allowed_materials(principal, &snapshot, &fold);
         let relay = super::client_relay::fold_client_relay(&snapshot)?;
+        let concept = super::concept::impact::ConceptImpact::of(&snapshot)?;
         let purpose = fold.purpose.as_ref().ok_or(WorkbenchError::Unavailable)?;
         let mut view = TopicWorkbenchWire {
             schema_version: 1,
@@ -1071,6 +1072,16 @@ impl TopicWorkbenchService {
                 scope: self.optional_body(current.scope.as_ref()).await?,
                 review_history,
                 objections: Vec::new(),
+                meaning_corrections: concept
+                    .stale_for(*id)
+                    .iter()
+                    .map(|stale| ClaimMeaningCorrectionWire {
+                        concept: stale.concept,
+                        meaning: stale.meaning,
+                        linked_version: stale.linked_version,
+                        current_version: stale.current_version,
+                    })
+                    .collect(),
             });
         }
         for model in objection_models(&snapshot, &allowed) {
@@ -3198,6 +3209,7 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             K::ParticipationScopeAccepted => "ParticipationScopeAccepted",
             K::ClientStatementRecorded => "ClientStatementRecorded",
             K::ClientReviewRecorded => "ClientReviewRecorded",
+            K::ConceptCorrected => "ConceptCorrected",
         }
         .into(),
         target: match cause.target {
@@ -3212,6 +3224,9 @@ pub(crate) fn cause_wire(cause: &ideapot_domain::cause::ChangeCause) -> ChangeCa
             T::ClientStatement { id } => ChangeTargetWire::ClientStatement { id },
             // So does a client-review carrier.
             T::ClientReview { id } => ChangeTargetWire::ClientReview { id },
+            T::ConceptMeaning { concept, meaning } => {
+                ChangeTargetWire::ConceptMeaning { concept, meaning }
+            }
         },
         event_id: cause.event_id,
     }

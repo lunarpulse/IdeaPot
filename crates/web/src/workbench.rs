@@ -206,20 +206,22 @@ fn digest_prefix(digest: &str) -> &str {
 }
 
 /// `Topic`, `Material`, `Claim` and `Share` change the records; `ClientRelay`
-/// changes the client statements a claim can cite and the citations' links.
+/// changes the client statements a claim can cite and the citations' links;
+/// `Concept` corrects the concept meanings a claim is linked to.
 const WORKBENCH_KINDS: &[ideapot_wire::ChangeKind] = &[
     ideapot_wire::ChangeKind::Topic,
     ideapot_wire::ChangeKind::Material,
     ideapot_wire::ChangeKind::Claim,
     ideapot_wire::ChangeKind::Share,
     ideapot_wire::ChangeKind::ClientRelay,
+    ideapot_wire::ChangeKind::Concept,
 ];
 
-/// Whether a read was woken by a new client relay change: the latest
-/// notification is a client relay one and its cursor is the read's new
-/// minimum. Only that read waits briefly, so a burst of relay records
-/// reaches the server once; reloads, commits and the other kinds read at
-/// once. The S-02 topic workbench and official view share this rule.
+/// Whether a read was woken by a new client relay or concept change: the
+/// latest notification is of one of those kinds and its cursor is the read's
+/// new minimum. Only that read waits briefly, so a burst of relay or concept
+/// records reaches the server once; reloads, commits and the other kinds
+/// read at once. The S-02 topic workbench and official view share this rule.
 pub(crate) fn relay_woke(
     previous: Option<&str>,
     minimum: Option<&str>,
@@ -228,8 +230,10 @@ pub(crate) fn relay_woke(
     minimum.is_some()
         && minimum != previous
         && notification.is_some_and(|notification| {
-            notification.kind == ideapot_wire::ChangeKind::ClientRelay
-                && Some(notification.cursor.as_str()) == minimum
+            matches!(
+                notification.kind,
+                ideapot_wire::ChangeKind::ClientRelay | ideapot_wire::ChangeKind::Concept
+            ) && Some(notification.cursor.as_str()) == minimum
         })
 }
 
@@ -421,6 +425,9 @@ pub fn TopicWorkbench(
                                 if data.claim_evidence_unavailable(claim) { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
                                 if data.claim_cited_client_statement_changed(claim) {
                                     {client_statement_review(data, claim)}
+                                }
+                                if data.claim_linked_meaning_corrected(claim) {
+                                    {meaning_correction_review(data.topic_id, claim)}
                                 }
                                 if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
                                 details { id: "claim-history-{claim.claim_id}",
@@ -1493,6 +1500,30 @@ fn client_statement_review(data: &TopicWorkbenchWire, claim: &ClaimWire) -> Elem
                 }
             }
         }
+    }
+}
+
+const MEANING_CORRECTED: &str = "A concept meaning this claim is linked to was corrected.";
+
+/// The review line of a claim linked to an earlier version of a concept
+/// meaning that was corrected since, each such meaning by its public numbers,
+/// then a link to the first such meaning on S-06.
+fn meaning_correction_review(topic_id: Uuid, claim: &ClaimWire) -> Element {
+    let id = format!("claim-{}", claim.claim_id);
+    let open = match claim.meaning_corrections.first() {
+        Some(first) => crate::concept::meaning_href(topic_id, first.meaning),
+        None => crate::concept::concepts_href(topic_id),
+    };
+    rsx! {
+        p { id: "{id}-meaning-corrected", "{MEANING_CORRECTED}" }
+        ul { id: "{id}-meaning-corrections",
+            for correction in claim.meaning_corrections.iter() {
+                li { key: "{correction.concept}-{correction.meaning}",
+                    "Concept {correction.concept}, meaning {correction.meaning}: linked v{correction.linked_version} (now v{correction.current_version})"
+                }
+            }
+        }
+        a { id: "{id}-meaning-corrected-open", class: "block underline", href: "{open}", "{crate::concept::OPEN_CONCEPT}" }
     }
 }
 
@@ -3430,6 +3461,7 @@ mod tests {
             private_material_revisions: Vec::new(),
             objections: Vec::new(),
             interprets: Vec::new(),
+            meaning_corrections: Vec::new(),
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -3492,6 +3524,7 @@ mod tests {
             private_material_revisions: Vec::new(),
             objections: Vec::new(),
             interprets: Vec::new(),
+            meaning_corrections: Vec::new(),
             condition: None,
             scope: None,
             review_history: Vec::new(),
@@ -3621,6 +3654,7 @@ mod objection_tests {
             evidence_unavailable_count: 0,
             private_material_revisions: vec![],
             interprets: vec![],
+            meaning_corrections: vec![],
             objections: vec![ObjectionWire {
                 objection_id: Uuid::from_u128(2),
                 version: 3,
@@ -3864,6 +3898,7 @@ mod interpretation_tests {
             private_material_revisions: vec![],
             objections: vec![],
             interprets,
+            meaning_corrections: vec![],
         }
     }
 
@@ -4390,6 +4425,51 @@ mod interpretation_tests {
         assert_eq!(cited_statement_text(5, &[]), "Client statement 5");
     }
 
+    #[component]
+    fn MeaningReviewHarness(claim: ClaimWire) -> Element {
+        meaning_correction_review(Uuid::from_u128(TOPIC), &claim)
+    }
+
+    #[test]
+    fn a_claim_linked_to_a_corrected_meaning_says_so_and_links_to_s06() {
+        let mut linked = claim(vec![]);
+        let data = relay_workbench(vec![]);
+        assert!(!data.claim_linked_meaning_corrected(&linked));
+        assert_eq!(data.claim_review_need(&linked), None);
+        linked.meaning_corrections = vec![
+            ideapot_wire::ClaimMeaningCorrectionWire {
+                concept: 1,
+                meaning: 2,
+                linked_version: 1,
+                current_version: 3,
+            },
+            ideapot_wire::ClaimMeaningCorrectionWire {
+                concept: 4,
+                meaning: 5,
+                linked_version: 2,
+                current_version: 3,
+            },
+        ];
+        assert!(data.claim_linked_meaning_corrected(&linked));
+        assert_eq!(
+            data.claim_review_need(&linked),
+            Some(ideapot_wire::ClaimReviewNeedWire::LinkedMeaningCorrected)
+        );
+        let mut vdom = VirtualDom::new_with_props(
+            MeaningReviewHarness,
+            MeaningReviewHarnessProps { claim: linked },
+        );
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        let id = "claim-00000000-0000-0000-0000-000000000001";
+        assert_eq!(
+            html,
+            format!(
+                "<p id=\"{id}-meaning-corrected\">A concept meaning this claim is linked to was corrected.</p><ul id=\"{id}-meaning-corrections\"><li>Concept 1, meaning 2: linked v1 (now v3)</li><li>Concept 4, meaning 5: linked v2 (now v3)</li></ul><a id=\"{id}-meaning-corrected-open\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000003/concepts#meaning-2\">Open concept (S-06)</a>"
+            )
+        );
+    }
+
     #[test]
     fn only_a_new_client_relay_change_waits_before_the_workbench_reads_again() {
         let note = |kind, cursor: &str| ideapot_wire::ChangeNotificationWire {
@@ -4401,6 +4481,12 @@ mod interpretation_tests {
         let relay = note(ChangeKind::ClientRelay, "c2");
         assert!(relay_woke(None, Some("c2"), Some(&relay)));
         assert!(relay_woke(Some("c1"), Some("c2"), Some(&relay)));
+        // A burst of concept records waits the same way.
+        assert!(relay_woke(
+            Some("c1"),
+            Some("c2"),
+            Some(&note(ChangeKind::Concept, "c2"))
+        ));
         // A reload, a commit or a retry at the same minimum reads at once.
         assert!(!relay_woke(Some("c2"), Some("c2"), Some(&relay)));
         assert!(!relay_woke(None, None, None));
@@ -4429,6 +4515,7 @@ mod interpretation_tests {
                 ChangeKind::Claim,
                 ChangeKind::Share,
                 ChangeKind::ClientRelay,
+                ChangeKind::Concept,
             ]
         );
     }

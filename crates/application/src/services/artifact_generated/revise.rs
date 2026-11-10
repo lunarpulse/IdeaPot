@@ -17,6 +17,7 @@
 //! generated and every used source stream and the topic-wide snapshot guard,
 //! so a source, a share or a member change after the judgement is a
 //! `Conflict` and nothing is written.
+use super::super::concept::impact::ConceptImpact;
 use super::super::official::{current_official, CurrentOfficial};
 use super::super::reconsideration::fold_reconsiderations;
 use super::super::topic_command::{member_snapshot, person, topic_command_key};
@@ -148,7 +149,8 @@ async fn judge_latest<'a>(
     let (_, reconsiderations) = fold_reconsiderations(snapshot)?;
     let premises = premise::recorded_changes(snapshot);
     let causes = context_reason::causes_since(viewer, snapshot, &premises, 0, None);
-    let impacts = derive(snapshot, generated, &reconsiderations, &causes);
+    let concept = ConceptImpact::of(snapshot)?;
+    let impacts = derive(snapshot, generated, &reconsiderations, &causes, &concept);
     let judgement = judge(
         generated,
         latest,

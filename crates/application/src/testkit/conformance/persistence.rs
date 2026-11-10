@@ -46,7 +46,7 @@ use client_relay_interpretation::client_relay_interpretation;
 use client_relay_record::client_relay_record;
 use client_relay_result_review::client_relay_result_review;
 use client_relay_review::client_relay_review;
-use concept::{concept, concept_relations};
+use concept::{concept, concept_correction, concept_relations};
 use execution::{execution_freeze, execution_records};
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
@@ -1155,8 +1155,17 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     artifact_impact(h, owner, second_principal, &mut transcript).await;
     artifact_update(h, owner, second_principal, &mut transcript).await;
     artifact_templates(h, owner, second_principal, &mut transcript).await;
-    concept(h, owner, second_principal, &mut transcript).await;
+    // The scenario's own frame is large and the S-06 read nests deeply: boxed,
+    // it sits on the heap (a debug build overflows a test thread's stack).
+    Box::pin(concept(h, owner, second_principal, &mut transcript)).await;
     Box::pin(concept_relations(
+        h,
+        owner,
+        second_principal,
+        &mut transcript,
+    ))
+    .await;
+    Box::pin(concept_correction(
         h,
         owner,
         second_principal,

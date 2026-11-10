@@ -13,8 +13,9 @@ use ideapot_wire::impact::*;
 use ideapot_wire::{ChangeKind, JudgmentRequestEffectWire, RoundStatusWire};
 
 /// Only these change a cause, an affected record or the viewer's own check.
-/// `ClientRelay` carries the statement corrections and supersessions and
-/// `Artifact` the generated drafts a row's generated-draft parts derive from.
+/// `ClientRelay` carries the statement corrections and supersessions,
+/// `Artifact` the generated drafts a row's generated-draft parts derive from
+/// and `Concept` the meaning corrections that are a row's cause.
 const IMPACT_KINDS: &[ChangeKind] = &[
     ChangeKind::Topic,
     ChangeKind::Claim,
@@ -24,6 +25,7 @@ const IMPACT_KINDS: &[ChangeKind] = &[
     ChangeKind::ParticipationScope,
     ChangeKind::ClientRelay,
     ChangeKind::Artifact,
+    ChangeKind::Concept,
 ];
 
 /// The minimum of the next read and whether it came from a live change: a
@@ -129,6 +131,7 @@ fn kind_attr(kind: ImpactCauseKindWire) -> &'static str {
         ImpactCauseKindWire::ParticipationScopeAccepted => "participation_scope_accepted",
         ImpactCauseKindWire::ClientStatementRecorded => "client_statement_recorded",
         ImpactCauseKindWire::ClientReviewRecorded => "client_review_recorded",
+        ImpactCauseKindWire::ConceptCorrected => "concept_corrected",
         ImpactCauseKindWire::Unverified => "unverified",
     }
 }
@@ -236,6 +239,10 @@ fn claim_text(claim: &ImpactClaimWire) -> String {
             "“{}” — {}. Marked as changed by the client's review response.",
             claim.claim, claim.state
         ),
+        ImpactClaimRoleWire::LinkedToCorrectedMeaning => format!(
+            "“{}” — {}. Linked to the corrected meaning.",
+            claim.claim, claim.state
+        ),
     };
     match claim.review {
         ImpactClaimReviewWire::ReviewNeeded => format!("{role} Review needed."),
@@ -254,6 +261,7 @@ fn role_attr(role: ImpactClaimRoleWire) -> &'static str {
         ImpactClaimRoleWire::ChangedByClientStatement => "changed_by_client_statement",
         ImpactClaimRoleWire::InterpretsClientStatement => "interprets_client_statement",
         ImpactClaimRoleWire::ChangedByClientReview => "changed_by_client_review",
+        ImpactClaimRoleWire::LinkedToCorrectedMeaning => "linked_to_corrected_meaning",
     }
 }
 
@@ -633,6 +641,27 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                     a { class: "block underline", href: "{crate::client_relay::client_relay_href(topic_id)}#client-review-{review.review}", "Open the client response (S-11)" }
                 }
             }
+            if let Some(correction) = &change.concept_correction {
+                div { id: "{id}-concept-correction",
+                    p { "Concept correction" }
+                    p { id: "{id}-concept-correction-meaning", "Concept {correction.concept}, meaning {correction.meaning}: v{correction.previous_version} → v{correction.version}" }
+                    if !correction.statements.is_empty() {
+                        ul { id: "{id}-concept-correction-statements",
+                            for statement in correction.statements.iter() {
+                                li { key: "{statement.statement}-{statement.version}", "Client statement {statement.statement} v{statement.version}" }
+                            }
+                        }
+                    }
+                    if !correction.dependent_meanings.is_empty() {
+                        ul { id: "{id}-concept-correction-dependents",
+                            for dependent in correction.dependent_meanings.iter() {
+                                li { key: "{dependent.concept}-{dependent.meaning}", "Dependent meaning {dependent.concept}.{dependent.meaning}" }
+                            }
+                        }
+                    }
+                    a { id: "{id}-concept-correction-open", class: "block underline", href: "{crate::concept::meaning_href(topic_id, correction.meaning)}", "{crate::concept::OPEN_CONCEPT}" }
+                }
+            }
             if !change.claims.is_empty() {
                 h3 { class: "mt-3 font-semibold", "Affected claims" }
                 ul { id: "{id}-claims",
@@ -722,21 +751,36 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
             }
             if !change.generated_drafts.is_empty() {
                 h3 { class: "mt-3 font-semibold", "{GENERATED_DRAFTS}" }
-                ul { id: "{id}-generated-drafts",
-                    for (index, draft) in change.generated_drafts.iter().enumerate() {
-                        li { key: "{index}", id: "{id}-generated-draft-{crate::artifacts::draft_slug(&draft.kind, draft.draft_version)}-{crate::artifacts::part_slug(draft.part.as_deref())}", "data-impact-part": if draft.part.is_some() { "determined" } else { "undetermined" },
-                            p { "{draft.kind} draft v{draft.draft_version}" }
-                            p { "{crate::artifacts::impact_part_text(draft)}" }
-                            p { "{crate::artifacts::impact_cause_text(draft)}" }
-                            a { class: "underline", href: "/topics/{topic_id}/artifacts#{crate::artifacts::draft_id(&draft.kind, draft.draft_version)}", "{OPEN_DRAFT}" }
-                        }
-                    }
-                }
+                GeneratedDraftList { topic_id, id: id.clone(), drafts: change.generated_drafts.clone() }
             }
             if !change.people.is_empty() {
                 h3 { class: "mt-3 font-semibold", "Affected people" }
                 ul { id: "{id}-people",
                     for person in change.people.iter() { li { key: "{person.handle}", "{person_text(person, t)}" } }
+                }
+            }
+        }
+    }
+}
+
+/// The generated draft parts a recorded change reaches, each with its draft,
+/// its part (or `Affected part: undetermined`), its cause and a link to the
+/// draft on S-10. S-09 rows and S-06 correction impacts share it; `id` names
+/// the list (`{id}-generated-drafts`) and each part.
+#[component]
+pub(crate) fn GeneratedDraftList(
+    topic_id: Uuid,
+    id: String,
+    drafts: Vec<ideapot_wire::ArtifactImpactWire>,
+) -> Element {
+    rsx! {
+        ul { id: "{id}-generated-drafts",
+            for (index, draft) in drafts.iter().enumerate() {
+                li { key: "{index}", id: "{id}-generated-draft-{crate::artifacts::draft_slug(&draft.kind, draft.draft_version)}-{crate::artifacts::part_slug(draft.part.as_deref())}", "data-impact-part": if draft.part.is_some() { "determined" } else { "undetermined" },
+                    p { "{draft.kind} draft v{draft.draft_version}" }
+                    p { "{crate::artifacts::impact_part_text(draft)}" }
+                    p { "{crate::artifacts::impact_cause_text(draft)}" }
+                    a { class: "underline", href: "/topics/{topic_id}/artifacts#{crate::artifacts::draft_id(&draft.kind, draft.draft_version)}", "{OPEN_DRAFT}" }
                 }
             }
         }
@@ -795,6 +839,7 @@ mod tests {
             scope_objection: None,
             client_statement: None,
             client_review: None,
+            concept_correction: None,
         }
     }
 
@@ -1479,6 +1524,7 @@ mod tests {
                 ImpactCauseKindWire::ClientReviewRecorded,
                 "client_review_recorded",
             ),
+            (ImpactCauseKindWire::ConceptCorrected, "concept_corrected"),
             (ImpactCauseKindWire::Unverified, "unverified"),
         ];
         let causes = [
@@ -1491,6 +1537,7 @@ mod tests {
             "consultant became a related member after participation objection 1 was accepted by every required party.",
             "Client statement 1 (an answer to question 1) changes the existing context.",
             "Client review response 2 (the client requested changes to official version 1, relay 1) changes the existing context.",
+            "Concept 1, meaning 2 was corrected from v1 to v2.",
             "The topic context changed at Topic v1.",
         ];
         let changes = kinds
@@ -2188,6 +2235,110 @@ mod tests {
     #[test]
     fn participation_objections_wake_the_impact_review() {
         assert!(IMPACT_KINDS.contains(&ChangeKind::ParticipationScope));
+    }
+
+    #[test]
+    fn concept_corrections_wake_the_impact_review() {
+        assert!(IMPACT_KINDS.contains(&ChangeKind::Concept));
+    }
+
+    /// A correction of concept 1, meaning 2 from v1 to v2 whose earlier
+    /// version was linked to claim 10 (review needed) and client statement 3,
+    /// with meaning 4.5 depending on it.
+    fn concept_correction_row(topic_version: u64) -> ImpactChangeWire {
+        let mut change = bare(
+            topic_version,
+            ImpactCauseKindWire::ConceptCorrected,
+            "Concept 1, meaning 2 was corrected from v1 to v2.",
+        );
+        change.reason = Some("The first wording missed invoices".into());
+        change.changed_by = Some("observer".into());
+        change.concept_correction = Some(ImpactConceptCorrectionWire {
+            concept: 1,
+            meaning: 2,
+            previous_version: 1,
+            version: 2,
+            statements: vec![ImpactCorrectedStatementWire {
+                statement: 3,
+                version: 1,
+            }],
+            dependent_meanings: vec![ImpactDependentMeaningWire {
+                concept: 4,
+                meaning: 5,
+            }],
+        });
+        change.claims = vec![claim(
+            10,
+            ImpactClaimRoleWire::LinkedToCorrectedMeaning,
+            ImpactClaimReviewWire::ReviewNeeded,
+        )];
+        change
+    }
+
+    #[test]
+    fn a_concept_correction_row_shows_the_meaning_versions_what_it_reached_and_links_to_s06() {
+        let html = render(review(Some(current(true)), vec![concept_correction_row(6)]));
+        let row = "impact-change-v6";
+        assert_in_order(
+            &html,
+            &[
+                &format!("<li id=\"{row}\" data-change-kinds=\"concept_corrected\""),
+                &format!("<ul id=\"{row}-causes\"><li>Concept 1, meaning 2 was corrected from v1 to v2.</li></ul>"),
+                &format!("<p id=\"{row}-reason\" class=\"whitespace-pre-wrap\">Reason: The first wording missed invoices</p>"),
+                &format!("<p id=\"{row}-by\">Changed by observer · "),
+                &format!("<div id=\"{row}-concept-correction\"><p>Concept correction</p>"),
+                &format!("<p id=\"{row}-concept-correction-meaning\">Concept 1, meaning 2: v1 → v2</p>"),
+                &format!("<ul id=\"{row}-concept-correction-statements\"><li>Client statement 3 v1</li></ul>"),
+                &format!("<ul id=\"{row}-concept-correction-dependents\"><li>Dependent meaning 4.5</li></ul>"),
+                &format!("<a id=\"{row}-concept-correction-open\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/concepts#meaning-2\">Open concept (S-06)</a></div>"),
+                "Affected claims",
+                "data-claim-role=\"linked_to_corrected_meaning\"",
+                "“Claim 10” — Verified fact. Linked to the corrected meaning. Review needed. ",
+            ],
+        );
+        assert_eq!(html.matches("Open concept (S-06)").count(), 1);
+        // The only identifiers are the topic's and the linked claim's.
+        let allowed: Vec<String> = [TOPIC, 10]
+            .into_iter()
+            .map(|id| Uuid::from_u128(id).to_string())
+            .collect();
+        let mut rest = html.clone();
+        for id in &allowed {
+            rest = rest.replace(id.as_str(), "");
+        }
+        assert!(
+            !rest.contains("00000000-0000-0000-0000-"),
+            "an unexpected identifier: {rest}"
+        );
+        assert_eq!(
+            claim_text(&claim(
+                10,
+                ImpactClaimRoleWire::LinkedToCorrectedMeaning,
+                ImpactClaimReviewWire::NotApplicable
+            )),
+            "“Claim 10” — Verified fact. Linked to the corrected meaning."
+        );
+        assert_eq!(
+            role_attr(ImpactClaimRoleWire::LinkedToCorrectedMeaning),
+            "linked_to_corrected_meaning"
+        );
+        // Without statements or dependent meanings only the versions and the
+        // link show; other rows have no correction block.
+        let mut plain = concept_correction_row(7);
+        if let Some(correction) = &mut plain.concept_correction {
+            correction.statements.clear();
+            correction.dependent_meanings.clear();
+        }
+        let html = render(review(Some(current(true)), vec![plain]));
+        assert!(!html.contains("-concept-correction-statements"), "{html}");
+        assert!(!html.contains("-concept-correction-dependents"), "{html}");
+        assert!(html.contains("Concept 1, meaning 2: v1 → v2"), "{html}");
+        let other = render(review(
+            Some(current(false)),
+            vec![bare(3, ImpactCauseKindWire::Unverified, "Changed.")],
+        ));
+        assert!(!other.contains("Concept correction"), "{other}");
+        assert!(!other.contains("Open concept (S-06)"), "{other}");
     }
 
     #[test]

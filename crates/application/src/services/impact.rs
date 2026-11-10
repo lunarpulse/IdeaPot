@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::{
+    concept::impact::{ConceptImpact, DecisionReach},
     context_reason::{self, ClientStatementSource, ContextCause},
     member_name, premise, recheck_topic_access,
     workbench::{objection_models, state_label, WorkbenchError},
@@ -58,6 +59,7 @@ pub struct ImpactChange {
     pub scope_objection: Option<u64>,
     pub client_statement: Option<ImpactClientStatementWire>,
     pub client_review: Option<ImpactClientReviewWire>,
+    pub concept_correction: Option<ImpactConceptCorrectionWire>,
     pub claims: Vec<ImpactClaimWire>,
     pub objections: Vec<ImpactObjectionWire>,
     pub my_understanding: Option<ImpactUnderstandingWire>,
@@ -85,6 +87,7 @@ impl From<ImpactChange> for ImpactChangeWire {
             scope_objection: change.scope_objection,
             client_statement: change.client_statement,
             client_review: change.client_review,
+            concept_correction: change.concept_correction,
             claims: change.claims,
             objections: change.objections,
             my_understanding: change.my_understanding,
@@ -133,11 +136,20 @@ impl ImpactReviewService {
         if !AccessService::<dyn AccessReadPort>::topic_decision(viewer, &snapshot.access).allowed {
             return Err(WorkbenchError::NotFound);
         }
-        let facts = collect(viewer, &snapshot)?;
+        let concept = ConceptImpact::of(&snapshot)?;
+        let facts = collect(viewer, &snapshot, &concept)?;
         let premises = facts.premises.clone();
         let content = CachedContent::new(self.content.as_ref());
         let (_, reconsideration) = super::reconsideration::fold_reconsiderations(&snapshot)?;
-        let mut review = resolve(viewer, &snapshot, facts, &content, &reconsideration).await?;
+        let mut review = resolve(
+            viewer,
+            &snapshot,
+            facts,
+            &content,
+            &reconsideration,
+            &concept,
+        )
+        .await?;
         review.reconsiderations = super::reconsideration::reconsideration_views(
             viewer,
             &snapshot,
@@ -152,6 +164,7 @@ impl ImpactReviewService {
             &content,
             &premises,
             &reconsideration,
+            &concept,
         )
         .await;
         review.generated_drafts_unavailable = drafts.unavailable;
@@ -199,26 +212,36 @@ impl ImpactReviewService {
     }
 }
 
+/// The reconsideration that has `source_event_id` among its causes, by
+/// number, and whether that cause opened it. The join uses event ids that
+/// never leave the application; S-09 rows and S-06 corrections share it.
+pub(crate) fn reconsideration_join(
+    reconsiderations: &[super::reconsideration::ReconsiderationView],
+    source_event_id: Uuid,
+) -> Option<ImpactReconsiderationWire> {
+    reconsiderations.iter().find_map(|view| {
+        let mut causes = view
+            .causes
+            .iter()
+            .filter(|cause| cause.event_id == source_event_id)
+            .peekable();
+        causes.peek()?;
+        Some(ImpactReconsiderationWire {
+            reconsideration: view.number,
+            opened_by_this_change: causes.any(|cause| cause.opened),
+        })
+    })
+}
+
 /// Marks each row whose source is a cause of a reconsideration, by number
-/// and whether that cause opened it. The join uses event ids that never
-/// leave the application.
+/// and whether that cause opened it.
 fn join_reconsiderations(review: &mut ImpactReview) {
     for change in &mut review.changes {
         let Some(official) = change.official.as_mut() else {
             continue;
         };
-        official.reconsideration = review.reconsiderations.iter().find_map(|view| {
-            let mut causes = view
-                .causes
-                .iter()
-                .filter(|cause| cause.event_id == change.source_event_id)
-                .peekable();
-            causes.peek()?;
-            Some(ImpactReconsiderationWire {
-                reconsideration: view.number,
-                opened_by_this_change: causes.any(|cause| cause.opened),
-            })
-        });
+        official.reconsideration =
+            reconsideration_join(&review.reconsiderations, change.source_event_id);
     }
 }
 
@@ -234,7 +257,12 @@ pub(crate) fn change_anchor(
         .filter(|cause| cause.event_id() == source_event_id)
         .map(|cause| cause.topic_version)
         .min()
-        .map(|version| format!("impact-change-v{version}"))
+        .map(change_row_anchor)
+}
+
+/// The DOM anchor of the S-09 row whose first topic version is `version`.
+pub(crate) fn change_row_anchor(version: u64) -> String {
+    format!("impact-change-v{version}")
 }
 
 struct ClaimFact<'a> {
@@ -309,7 +337,11 @@ fn agreement_wire(
 }
 
 /// Collects structural facts without reading any body or any other member's check.
-fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>, WorkbenchError> {
+fn collect<'a>(
+    viewer: Uuid,
+    snapshot: &'a WorkbenchSnapshot,
+    concept: &ConceptImpact,
+) -> Result<ImpactFacts<'a>, WorkbenchError> {
     let topic = snapshot.access.facts.topic_id;
     let premises = premise::recorded_changes(snapshot);
     let mut grouped = BTreeMap::<Uuid, ChangeFacts<'_>>::new();
@@ -460,6 +492,21 @@ fn collect(viewer: Uuid, snapshot: &WorkbenchSnapshot) -> Result<ImpactFacts<'_>
                         }
                     }
                     ChangeCauseKind::ParticipationScopeAccepted => {}
+                    ChangeCauseKind::ConceptCorrected => {
+                        // The claims an active link tied to the earlier
+                        // version of the corrected meaning; the correction
+                        // changes no claim, invariant or decision itself.
+                        if let Some(correction) = concept.correction(cause.cause().event_id) {
+                            for (id, _) in &correction.reach.claims {
+                                if claims.contains_key(id) {
+                                    group.claims.entry(*id).or_insert((
+                                        ImpactClaimRoleWire::LinkedToCorrectedMeaning,
+                                        None,
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     ChangeCauseKind::ClientStatementRecorded => {
                         // The claims the recorder marked now; the claims that
                         // interpret a corrected or superseded statement join
@@ -978,6 +1025,7 @@ async fn resolve(
     facts: ImpactFacts<'_>,
     content: &dyn ContentStorePort,
     reconsiderations: &agreement::reconsideration::ReconsiderationState,
+    concept: &ConceptImpact,
 ) -> Result<ImpactReview, WorkbenchError> {
     let topic = snapshot.access.facts.topic_id;
     let scope = super::scope_objection::participation_scope_view(viewer, snapshot, content).await?;
@@ -1068,6 +1116,7 @@ async fn resolve(
             scope_objection: None,
             client_statement: None,
             client_review: None,
+            concept_correction: None,
             claims: Vec::new(),
             objections: Vec::new(),
             my_understanding: None,
@@ -1176,6 +1225,51 @@ async fn resolve(
                             kind = ImpactCauseKindWire::ParticipationScopeAccepted;
                             change.reason = Some(body(content, &raised.reason).await?);
                             change.scope_objection = Some(raised.objection);
+                        }
+                    }
+                    ChangeCauseKind::ConceptCorrected => {
+                        if let (Some((corrected, _)), Some(correction)) = (
+                            context_reason::concept_correction_source(
+                                viewer,
+                                snapshot,
+                                cause.cause(),
+                            ),
+                            concept.correction(cause.cause().event_id),
+                        ) {
+                            description = Some(format!(
+                                "Concept {}, meaning {} was corrected from v{} to v{}.",
+                                corrected.concept,
+                                corrected.meaning,
+                                corrected.previous_version,
+                                corrected.version
+                            ));
+                            kind = ImpactCauseKindWire::ConceptCorrected;
+                            change.reason = Some(body(content, &corrected.reason).await?);
+                            change.changed_by = Some(member_name(snapshot, corrected.author));
+                            change.concept_correction = Some(ImpactConceptCorrectionWire {
+                                concept: corrected.concept,
+                                meaning: corrected.meaning,
+                                previous_version: corrected.previous_version,
+                                version: corrected.version,
+                                statements: correction
+                                    .reach
+                                    .statements
+                                    .iter()
+                                    .map(|(statement, version)| ImpactCorrectedStatementWire {
+                                        statement: *statement,
+                                        version: *version,
+                                    })
+                                    .collect(),
+                                dependent_meanings: correction
+                                    .reach
+                                    .dependents
+                                    .iter()
+                                    .map(|(concept, meaning)| ImpactDependentMeaningWire {
+                                        concept: *concept,
+                                        meaning: *meaning,
+                                    })
+                                    .collect(),
+                            });
                         }
                     }
                     ChangeCauseKind::ClientStatementRecorded => {
@@ -1327,13 +1421,31 @@ async fn resolve(
                     .find(|premise| premise.cause.event_id == source_event_id)
             })
             .flatten();
+        // A concept correction reaches the decision through the recorded links
+        // that were active just before it, never through a premise change.
+        let concept_reach = group
+            .causes
+            .iter()
+            .filter(|cause| {
+                cause.valid() && cause.cause().kind == ChangeCauseKind::ConceptCorrected
+            })
+            .find_map(|cause| concept.correction(cause.event_id()))
+            .and_then(|correction| match &correction.reach.decision {
+                DecisionReach::Reached {
+                    wording_versions,
+                    official_versions,
+                    ..
+                } => Some((wording_versions, official_versions)),
+                DecisionReach::Undetermined | DecisionReach::None => None,
+            });
         if let Some(before) = group.before {
             let determined = premise.is_some_and(|premise| {
                 premise
                     .hit
                     .wording_versions
                     .contains(&before.wording_version)
-            });
+            }) || concept_reach
+                .is_some_and(|(wordings, _)| wordings.contains(&before.wording_version));
             let mut chain = Vec::new();
             let mut premise_changes = Vec::new();
             if determined {
@@ -1377,6 +1489,9 @@ async fn resolve(
                         .hit
                         .wording_versions
                         .contains(&official.wording_version)
+                }) || concept_reach.is_some_and(|(wordings, officials)| {
+                    officials.contains(&official.official_version)
+                        || wordings.contains(&official.wording_version)
                 }),
                 // Joined after resolution, from the same snapshot.
                 reconsideration: None,
@@ -1590,7 +1705,7 @@ mod client_statement_tests {
     #[test]
     fn only_marked_claims_join_the_row_as_changed_by_the_client_statement() {
         let snapshot = snapshot();
-        let facts = collect(id(2), &snapshot).unwrap();
+        let facts = collect(id(2), &snapshot, &ConceptImpact::default()).unwrap();
         assert_eq!(facts.groups.len(), 1);
         let group = &facts.groups[0];
         assert_eq!(group.causes[0].topic_version, 1);
@@ -1608,7 +1723,7 @@ mod client_statement_tests {
             )]
         );
         // A viewer who is not a current member keeps only the public carrier row.
-        let outsider = collect(id(99), &snapshot).unwrap();
+        let outsider = collect(id(99), &snapshot, &ConceptImpact::default()).unwrap();
         assert_eq!(outsider.groups.len(), 1);
         assert!(outsider.groups[0].source.is_none());
         assert!(outsider.groups[0].claims.is_empty());
@@ -1811,12 +1926,20 @@ mod client_statement_tests {
                 bodies.insert((id(content_id), 1), Some(body.to_owned()));
             }
         }
-        let facts = collect(viewer, snapshot).unwrap();
+        let concept = ConceptImpact::of(snapshot).unwrap();
+        let facts = collect(viewer, snapshot, &concept).unwrap();
         let (_, reconsiderations) =
             super::super::reconsideration::fold_reconsiderations(snapshot).unwrap();
-        resolve(viewer, snapshot, facts, &content, &reconsiderations)
-            .await
-            .unwrap()
+        resolve(
+            viewer,
+            snapshot,
+            facts,
+            &content,
+            &reconsiderations,
+            &concept,
+        )
+        .await
+        .unwrap()
     }
 
     fn roles(change: &ImpactChange) -> Vec<(Uuid, ImpactClaimRoleWire, ImpactClaimReviewWire)> {
@@ -2017,7 +2140,7 @@ mod client_statement_tests {
     #[test]
     fn a_viewer_who_is_not_a_current_member_keeps_only_the_public_carrier_rows() {
         let snapshot = revisions(true);
-        let outsider = collect(id(99), &snapshot).unwrap();
+        let outsider = collect(id(99), &snapshot, &ConceptImpact::default()).unwrap();
         assert_eq!(outsider.groups.len(), 2);
         for group in &outsider.groups {
             assert!(group.source.is_none());

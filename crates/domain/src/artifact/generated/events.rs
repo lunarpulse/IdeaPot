@@ -408,6 +408,15 @@ pub enum PartCauseKind {
     /// A recorded change reached the part while a reconsideration of the
     /// official record it used was recorded.
     ReconsiderationChange { number: u64 },
+    /// A concept meaning an active link tied to a claim the part's lineage
+    /// names was corrected after the part was rendered (public concept and
+    /// meaning numbers and the versions it moved between).
+    ConceptCorrected {
+        concept: u64,
+        meaning: u64,
+        from_version: u64,
+        to_version: u64,
+    },
 }
 
 impl CanonicalEncode for PartCauseKind {
@@ -446,6 +455,18 @@ impl CanonicalEncode for PartCauseKind {
             Self::ReconsiderationChange { number } => {
                 enc.field("kind", "ReconsiderationChange");
                 enc.field("number", number);
+            }
+            Self::ConceptCorrected {
+                concept,
+                meaning,
+                from_version,
+                to_version,
+            } => {
+                enc.field("concept", concept);
+                enc.field("from_version", from_version);
+                enc.field("kind", "ConceptCorrected");
+                enc.field("meaning", meaning);
+                enc.field("to_version", to_version);
             }
         }
         enc.finish_map();

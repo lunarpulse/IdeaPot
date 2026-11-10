@@ -12,6 +12,7 @@ use ideapot_domain::client_relay::{
     ClientRelayState, ClientReviewRecorded, ClientStatementCorrected, ClientStatementRecorded,
     StatementRecord,
 };
+use ideapot_domain::concept::{concept_stream_id, ConceptEvent, MeaningCorrected};
 
 pub(crate) const GENERIC_REASON: &str = "Topic context changed — review your understanding again.";
 
@@ -454,6 +455,40 @@ pub(crate) fn client_review_source<'a>(
     }
 }
 
+/// A concept-correction cause names, on this topic's concept stream, the
+/// `MeaningCorrected` event of the cause's `(concept, meaning)` with the
+/// cause's event id. Only current members get its reason; anyone else, and
+/// any forged carrier, gets the generic sentence.
+pub(crate) fn concept_correction_source<'a>(
+    viewer: Uuid,
+    snapshot: &'a WorkbenchSnapshot,
+    cause: &ChangeCause,
+) -> Option<(&'a MeaningCorrected, &'a crate::RecordedDomainEvent)> {
+    if cause.kind != ChangeCauseKind::ConceptCorrected
+        || !snapshot.access.facts.members.contains(&viewer)
+    {
+        return None;
+    }
+    let ChangeTarget::ConceptMeaning { concept, meaning } = cause.target else {
+        return None;
+    };
+    let topic_id = snapshot.access.facts.topic_id;
+    let stream_id = concept_stream_id(topic_id);
+    let record = snapshot.events.iter().find(|record| {
+        record.header.event_id == cause.event_id && record.header.stream_id == stream_id
+    })?;
+    match &record.event {
+        DomainEvent::Concept(ConceptEvent::MeaningCorrected(corrected))
+            if corrected.topic_id == topic_id
+                && corrected.concept == concept
+                && corrected.meaning == meaning =>
+        {
+            Some((corrected, record))
+        }
+        _ => None,
+    }
+}
+
 /// The reason sentence of a verified client-statement cause that changed the
 /// context at `topic_version`: statement numbers, wording versions and
 /// handles only. The quote and a correction's reason stay on S-11/S-09; a
@@ -551,6 +586,11 @@ pub(crate) fn valid_cause(
             material_id.is_none()
                 && material_version.is_none()
                 && client_review_source(viewer, snapshot, cause).is_some()
+        }
+        ChangeCauseKind::ConceptCorrected => {
+            material_id.is_none()
+                && material_version.is_none()
+                && concept_correction_source(viewer, snapshot, cause).is_some()
         }
         ChangeCauseKind::PremiseChanged => premise_change(
             viewer,
@@ -769,6 +809,16 @@ async fn resolve(
                 super::member_name(snapshot, recorded.recorder),
                 context.topic_version
             )))
+        }
+        ChangeCauseKind::ConceptCorrected => {
+            // Numbers only: the meaning's text and the correction's reason
+            // stay on S-06.
+            Ok(concept_correction_source(viewer, snapshot, cause).map(|(corrected, _)| {
+                format!(
+                    "Concept {}, meaning {} was corrected from v{} to v{}; recorded links to it may depend on the earlier meaning.",
+                    corrected.concept, corrected.meaning, corrected.previous_version, corrected.version
+                )
+            }))
         }
         ChangeCauseKind::PremiseChanged => match &context.premise {
             Some(change) => super::premise::change_text(viewer, snapshot, content, change).await,

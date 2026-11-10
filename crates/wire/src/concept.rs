@@ -143,6 +143,86 @@ pub struct MeaningVersionWire {
     /// Why this version corrected the one before; `null` for version 1.
     pub reason: Option<String>,
     pub sources: Vec<ConceptSourceWire>,
+    /// What the correction that recorded this version reached, derived on
+    /// every read from the recorded links that were active just before it;
+    /// omitted for version 1, which corrects nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction_impact: Option<CorrectionImpactWire>,
+}
+
+/// Whether a correction reaches the decision (the current decision wording,
+/// the current official record or a premise chain claim of either).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CorrectionDecisionWire {
+    /// A recorded link reaches the decision; the context change is on S-09.
+    Reached,
+    /// A linked claim is outside a premise chain that was cut short, so
+    /// whether it reaches the decision is not known.
+    Undetermined,
+    /// No recorded link reaches the decision; other dependence is not known.
+    NotReached,
+}
+
+/// A claim an active link tied to the corrected meaning's earlier version,
+/// named by the claim number of this read's `target_snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionClaimWire {
+    pub claim: u64,
+    /// The claim version the link recorded.
+    pub linked_version: u64,
+    /// An excerpt of the claim's text.
+    pub text: String,
+    /// The claim's epistemic state at the version the link recorded; `null`
+    /// when its history cannot give one. A conditional assumption or an if
+    /// premise is never shown as an unqualified statement.
+    pub epistemic_state: Option<String>,
+    /// The claim's condition at that version, if it had one.
+    pub condition: Option<String>,
+    pub review: crate::ImpactClaimReviewWire,
+}
+
+/// A client statement an active link reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionStatementWire {
+    pub statement: u64,
+    pub version: u64,
+}
+
+/// A meaning that depends on the corrected one (one step, information only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionDependentWire {
+    pub concept: u64,
+    pub meaning: u64,
+}
+
+/// What one meaning correction reached: only the targets of the links (and
+/// the one-step `DependsOn` relations) that were active just before it.
+/// Nothing is inferred; a correction that reaches no link is shown as such,
+/// never as "no impact".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionImpactWire {
+    pub decision: CorrectionDecisionWire,
+    pub claims: Vec<CorrectionClaimWire>,
+    /// Decision wording versions the active links named, ascending.
+    pub wordings: Vec<u64>,
+    /// Official versions the active links named, ascending.
+    pub officials: Vec<u64>,
+    pub statements: Vec<CorrectionStatementWire>,
+    pub dependent_meanings: Vec<CorrectionDependentWire>,
+    /// The generated draft parts this correction reaches; omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated_drafts: Vec<crate::ArtifactImpactWire>,
+    /// The drafts' parts could not be assessed; never read as "none".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_drafts_unavailable: bool,
+    /// The reconsideration this correction opened or joined (by number).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconsideration: Option<crate::ImpactReconsiderationWire>,
+    /// The anchor of this correction's recorded change on S-09
+    /// (`impact-change-v{n}`), only when the viewer has that row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_anchor: Option<String>,
 }
 
 /// One meaning: its current version and every earlier one, newest first.

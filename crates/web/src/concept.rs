@@ -35,8 +35,8 @@
 //! the `relations` submodule, a section mounted beside the concept records
 //! the same way, sharing the source choices and their pins.
 use crate::command::{
-    check, use_controller, Command, Controller, OutcomeLine, Recovery, RecoveryWording, Retry,
-    Wording,
+    check, use_controller, Command, Controller, Outcome, OutcomeLine, Recovery, RecoveryWording,
+    Retry, Wording,
 };
 use crate::impact::read_minimum;
 use crate::workbench::{utc, Fields, TextField};
@@ -408,6 +408,31 @@ const CORRECT: &str = "Correct meaning";
 const CREATED: &str = "Concept recorded.";
 const ADDED: &str = "Meaning added.";
 const CORRECTED: &str = "Meaning corrected.";
+/// The status of a confirmed correction once the re-read shows that its
+/// recorded links reach the decision and S-09 has its recorded change.
+const CORRECTED_DECISION: &str = "Meaning corrected. Linked decision context changed.";
+
+/// The S-06 screen of a topic; other screens link here.
+pub(crate) fn concepts_href(topic_id: impl std::fmt::Display) -> String {
+    format!("/topics/{topic_id}/concepts")
+}
+/// One meaning on S-06 (`li#meaning-{n}`), by its topic-wide public number.
+pub(crate) fn meaning_href(topic_id: impl std::fmt::Display, meaning: u64) -> String {
+    format!("{}#meaning-{meaning}", concepts_href(topic_id))
+}
+pub(crate) const OPEN_CONCEPT: &str = "Open concept (S-06)";
+
+const IMPACT_HEADING: &str = "Correction impact";
+const IMPACT_NO_LINKS: &str =
+    "No recorded links reach claims or decisions; other dependence is not known.";
+const IMPACT_LINKS: &str = "Recorded links at the earlier meaning";
+const IMPACT_GENERATED: &str = "Generated artifact drafts";
+const IMPACT_GENERATED_UNAVAILABLE: &str = "Generated artifact drafts could not be assessed.";
+const OPEN_CHANGE: &str = "Open recorded change (S-09)";
+/// The labels of a linked claim's state and condition, here and on S-06
+/// links: written as read, never as a verified fact.
+const CLAIM_STATE: &str = "Claim state";
+const CONDITION_FACT: &str = "Condition";
 
 const TERM: &str = "Term";
 const MEANING: &str = "Meaning";
@@ -692,7 +717,9 @@ struct SourcePick {
 /// source title, no candidate, until a read succeeds. Terms, meanings,
 /// relations, links, conditions, reasons, the statements' numbers and the
 /// shared link target candidates stay; the material sources of every meaning,
-/// relation and link version go.
+/// relation and link version go, and so do the generated draft parts a
+/// correction reached (the viewer may have lost those drafts): a correction
+/// that listed some says they could not be assessed instead.
 fn without_sources(data: &ConceptsWire) -> ConceptsWire {
     let statements_only = |sources: &mut Vec<ConceptSourceWire>| {
         sources.retain(|source| source.kind == ConceptSourceKindWire::Statement)
@@ -705,6 +732,12 @@ fn without_sources(data: &ConceptsWire) -> ConceptsWire {
             for version in std::iter::once(&mut meaning.current).chain(meaning.previous.iter_mut())
             {
                 statements_only(&mut version.sources);
+                if let Some(impact) = &mut version.correction_impact {
+                    if !impact.generated_drafts.is_empty() {
+                        impact.generated_drafts.clear();
+                        impact.generated_drafts_unavailable = true;
+                    }
+                }
             }
         }
     }
@@ -1259,6 +1292,9 @@ fn ConceptBody(
 
 /// The correction controller of one meaning, keyed by the meaning's number.
 /// It keeps the version and the source selection its draft started from.
+/// After a confirmed correction it keeps the recorded version with the
+/// status it reported, so the re-read that shows the version's impact can
+/// say that the linked decision context changed.
 #[component]
 fn MeaningItem(
     topic_id: Uuid,
@@ -1270,9 +1306,30 @@ fn MeaningItem(
 ) -> Element {
     let controller = use_controller::<CorrectMeaningWire>(reload_generation);
     let pick = use_signal(|| None::<SourcePick>);
+    // The version the last confirmed correction recorded and the sequence
+    // number of the status it reported.
+    let recorded = use_signal(|| None::<(Target, u64)>);
     use_pick_reset(controller.retry, pick);
+    use_effect(use_reactive!(|meaning| {
+        let Some((target, seq)) = recorded() else {
+            return;
+        };
+        let mut outcome = controller.outcome;
+        let shown = outcome.peek().clone();
+        if let Some(shown) = shown.filter(|shown| shown.success && shown.seq == seq) {
+            let text = corrected_text(&meaning, concept, target);
+            if shown.text != text {
+                outcome.set(Some(Outcome {
+                    text: text.to_owned(),
+                    ..shown
+                }));
+            }
+        }
+    }));
     let send = move |request: CorrectMeaningWire| {
         controller.sending();
+        let mut recorded = recorded;
+        recorded.set(None);
         spawn(async move {
             if let Some(result) = controller
                 .settle::<ConceptResultWire>(correct_meaning(request).await, CONFLICT_TEXT)
@@ -1280,6 +1337,15 @@ fn MeaningItem(
                 let mut pick = pick;
                 pick.set(None);
                 controller.report(true, CORRECTED.into());
+                let seq = controller.outcome.peek().as_ref().map(|shown| shown.seq);
+                recorded.set(seq.map(|seq| {
+                    let target = Target {
+                        concept: result.concept,
+                        meaning: result.meaning,
+                        version: result.version,
+                    };
+                    (target, seq)
+                }));
                 oncommitted.call(result.cursor);
             }
         });
@@ -1291,6 +1357,27 @@ fn MeaningItem(
     };
     rsx! {
         MeaningBody { topic_id, concept, meaning, candidates, controller, pick, oncorrect: send, onrecover: recover }
+    }
+}
+
+/// The status of a confirmed correction: it says that the linked decision
+/// context changed only when the read shows the exact version the command
+/// recorded with an impact that reaches the decision and a recorded change
+/// on S-09.
+fn corrected_text(meaning: &MeaningWire, concept: u64, recorded: Target) -> &'static str {
+    let reached = recorded.concept == concept
+        && recorded.meaning == meaning.meaning
+        && std::iter::once(&meaning.current)
+            .chain(meaning.previous.iter())
+            .filter(|version| version.version == recorded.version)
+            .filter_map(|version| version.correction_impact.as_ref())
+            .any(|impact| {
+                impact.decision == CorrectionDecisionWire::Reached && impact.change_anchor.is_some()
+            });
+    if reached {
+        CORRECTED_DECISION
+    } else {
+        CORRECTED
     }
 }
 
@@ -1335,6 +1422,9 @@ fn MeaningBody(
         li { id: "meaning-{number}", class: "rounded border border-rule p-4",
             h4 { class: "font-semibold", "Meaning {number}" }
             VersionView { id: format!("meaning-{number}-current"), version: meaning.current.clone() }
+            if let Some(impact) = meaning.current.correction_impact.clone() {
+                CorrectionImpact { topic_id, id: format!("meaning-{number}-v{version}-impact"), impact }
+            }
             if !meaning.previous.is_empty() {
                 section { id: "meaning-{number}-previous-section", "aria-labelledby": "meaning-{number}-previous-heading", class: "mt-3",
                     h5 { id: "meaning-{number}-previous-heading", class: "font-semibold", "{PREVIOUS}" }
@@ -1342,6 +1432,9 @@ fn MeaningBody(
                         for earlier in meaning.previous.iter() {
                             li { key: "{earlier.version}", id: "meaning-{number}-v{earlier.version}", class: "rounded border border-rule p-3",
                                 VersionView { id: format!("meaning-{number}-v{}-record", earlier.version), version: earlier.clone() }
+                                if let Some(impact) = earlier.correction_impact.clone() {
+                                    CorrectionImpact { topic_id, id: format!("meaning-{number}-v{}-impact", earlier.version), impact }
+                                }
                             }
                         }
                     }
@@ -1375,6 +1468,130 @@ fn MeaningBody(
                 Recovery { unknown: CORRECT_UNKNOWN, id: scope.clone(), wording: CORRECT_RECOVERY, pending, onretry: move |_| onrecover.call(()) }
             }
             OutcomeLine { id: scope, slot: outcome }
+        }
+    }
+}
+
+/// Whether a correction's recorded links reached a claim, the decision
+/// wording, the official record or a client statement.
+fn impact_has_links(impact: &CorrectionImpactWire) -> bool {
+    !(impact.claims.is_empty()
+        && impact.wordings.is_empty()
+        && impact.officials.is_empty()
+        && impact.statements.is_empty())
+}
+
+fn decision_attr(decision: CorrectionDecisionWire) -> &'static str {
+    match decision {
+        CorrectionDecisionWire::Reached => "reached",
+        CorrectionDecisionWire::Undetermined => "undetermined",
+        CorrectionDecisionWire::NotReached => "not_reached",
+    }
+}
+
+/// The decision line of a correction whose recorded links reached
+/// something; a correction without links says so in its own sentence.
+fn decision_text(decision: CorrectionDecisionWire) -> &'static str {
+    match decision {
+        CorrectionDecisionWire::Reached => "Decision impact: reached",
+        CorrectionDecisionWire::Undetermined => "Decision impact: undetermined",
+        CorrectionDecisionWire::NotReached => {
+            "Decision impact: not reached by recorded links; other dependence is not known."
+        }
+    }
+}
+
+fn claim_review_attr(review: ideapot_wire::ImpactClaimReviewWire) -> &'static str {
+    match review {
+        ideapot_wire::ImpactClaimReviewWire::ReviewNeeded => "review_needed",
+        ideapot_wire::ImpactClaimReviewWire::ReviewedSince => "reviewed_since",
+        ideapot_wire::ImpactClaimReviewWire::NotApplicable => "not_applicable",
+    }
+}
+
+fn claim_review_text(review: ideapot_wire::ImpactClaimReviewWire) -> Option<&'static str> {
+    match review {
+        ideapot_wire::ImpactClaimReviewWire::ReviewNeeded => Some("Review needed"),
+        ideapot_wire::ImpactClaimReviewWire::ReviewedSince => Some("Reviewed since"),
+        ideapot_wire::ImpactClaimReviewWire::NotApplicable => None,
+    }
+}
+
+fn impact_reconsideration_text(reconsideration: ideapot_wire::ImpactReconsiderationWire) -> String {
+    let number = reconsideration.reconsideration;
+    if reconsideration.opened_by_this_change {
+        format!("Opened reconsideration {number}")
+    } else {
+        format!("Joined open reconsideration {number}")
+    }
+}
+
+/// What the correction that recorded one version reached: the targets of the
+/// links that were active just before it (claims by the claim numbers of
+/// this read), or the sentence that none did, the meanings that depend on
+/// it, whether it reaches the decision, its reconsideration, its recorded
+/// change on S-09 and the generated draft parts it reaches. Nothing is named
+/// by an id.
+#[component]
+fn CorrectionImpact(topic_id: Uuid, id: String, impact: CorrectionImpactWire) -> Element {
+    let linked = impact_has_links(&impact);
+    rsx! {
+        section { id: "{id}", "data-correction-decision": decision_attr(impact.decision), "aria-labelledby": "{id}-heading", class: "mt-2 rounded border border-rule p-3",
+            p { id: "{id}-heading", class: "font-semibold", "{IMPACT_HEADING}" }
+            if linked {
+                p { id: "{id}-links-label", "{IMPACT_LINKS}" }
+                ul { id: "{id}-links", class: "list-disc pl-5",
+                    for claim in impact.claims.iter() {
+                        li { key: "claim-{claim.claim}", id: "{id}-claim-{claim.claim}", "data-claim-review": claim_review_attr(claim.review),
+                            p { "Linked claim {claim.claim} v{claim.linked_version}" }
+                            p { class: "whitespace-pre-wrap", "{claim.text}" }
+                            if let Some(state) = &claim.epistemic_state {
+                                p { "{CLAIM_STATE}: {state}" }
+                            }
+                            if let Some(condition) = &claim.condition {
+                                p { class: "whitespace-pre-wrap", "{CONDITION_FACT}: {condition}" }
+                            }
+                            if let Some(text) = claim_review_text(claim.review) {
+                                p { "{text}" }
+                            }
+                        }
+                    }
+                    for wording in impact.wordings.iter() {
+                        li { key: "wording-{wording}", "Decision wording v{wording}" }
+                    }
+                    for official in impact.officials.iter() {
+                        li { key: "official-{official}", "Official record v{official}" }
+                    }
+                    for statement in impact.statements.iter() {
+                        li { key: "statement-{statement.statement}-{statement.version}", "Client statement {statement.statement} v{statement.version}" }
+                    }
+                }
+            } else {
+                p { id: "{id}-none", "{IMPACT_NO_LINKS}" }
+            }
+            if !impact.dependent_meanings.is_empty() {
+                ul { id: "{id}-dependents", class: "list-disc pl-5",
+                    for dependent in impact.dependent_meanings.iter() {
+                        li { key: "{dependent.concept}-{dependent.meaning}", "Dependent meaning {dependent.concept}.{dependent.meaning}" }
+                    }
+                }
+            }
+            if linked {
+                p { id: "{id}-decision", "{decision_text(impact.decision)}" }
+            }
+            if let Some(reconsideration) = impact.reconsideration {
+                p { id: "{id}-reconsideration", "{impact_reconsideration_text(reconsideration)}" }
+            }
+            if let Some(anchor) = &impact.change_anchor {
+                a { id: "{id}-change", class: "block underline", href: "{crate::impact::impact_href(topic_id)}#{anchor}", "{OPEN_CHANGE}" }
+            }
+            if !impact.generated_drafts.is_empty() {
+                p { class: "mt-2 font-semibold", "{IMPACT_GENERATED}" }
+                crate::impact::GeneratedDraftList { topic_id, id: id.clone(), drafts: impact.generated_drafts.clone() }
+            }
+            if impact.generated_drafts_unavailable {
+                p { id: "{id}-generated-drafts-unavailable", role: "status", "{IMPACT_GENERATED_UNAVAILABLE}" }
+            }
         }
     }
 }

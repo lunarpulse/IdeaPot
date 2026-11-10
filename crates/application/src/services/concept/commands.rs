@@ -1,5 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use super::digest::{add_digest, correct_digest, create_digest};
+use super::impact::{DecisionReach, Reach};
 use super::sources::{check_choices, resolve, Candidates, Resolved};
 use super::{
     block, fold_concepts, line, AddMeaningRequest, ConceptReceipt, CorrectMeaningRequest,
@@ -8,19 +9,23 @@ use super::{
     RETRACTED, SELF_RELATION, SERVICE, TERM_MESSAGES,
 };
 use crate::services::client_relay::fold_client_relay;
+use crate::services::context_change::{caused_advance, ContextAdvance};
 use crate::services::observe;
+use crate::services::premise::{premise_declarations, premise_graph};
+use crate::services::reconsideration::fold_reconsiderations;
 use crate::services::topic_command::{
     member_snapshot, person, topic_command_key, TopicCommandPorts,
 };
 use crate::services::workbench::{Fold, WorkbenchError};
 use crate::{
-    CommitBatch, CommitReceipt, ContentRef, ContentWrite, DomainEvent, ExpectedStreamVersion,
-    IdempotencyKey, IdempotencyRecord, Principal, RecordedDomainEvent, TopicSnapshotGuard, Uuid,
-    WorkbenchSnapshot,
+    ChangeCause, ChangeCauseKind, ChangeTarget, CommitBatch, CommitReceipt, ContentRef,
+    ContentWrite, DomainEvent, ExpectedStreamVersion, IdempotencyKey, IdempotencyRecord, Principal,
+    RecordedDomainEvent, TopicSnapshotGuard, Uuid, WorkbenchSnapshot,
 };
+use ideapot_domain::agreement::official_stream_id;
 use ideapot_domain::concept::{
     self, concept_stream_id, AddMeaning, ConceptError, ConceptEvent, ConceptState, CorrectMeaning,
-    CreateConcept,
+    CreateConcept, MeaningCorrected,
 };
 use ideapot_kernel::hashchain::EventHeader;
 use ideapot_wire::{
@@ -141,6 +146,16 @@ pub(super) fn stored_bytes<T: serde::Serialize>(stored: &T) -> Result<Vec<u8>, W
     serde_json::to_vec(stored).map_err(|_| WorkbenchError::Unavailable)
 }
 
+/// What a correction declares and writes beyond its own event.
+pub(super) struct Followup {
+    /// The decision, premise-chain claim and official streams the command
+    /// judged, declared at their judged versions.
+    pub declared: Vec<ExpectedStreamVersion>,
+    /// The caused context advance, only for a correction that reaches the
+    /// decision.
+    pub reaction: Option<ContextAdvance>,
+}
+
 pub(super) async fn commit_judged(
     ports: &TopicCommandPorts<'_>,
     principal: &Principal,
@@ -150,6 +165,51 @@ pub(super) async fn commit_judged(
     state: &ConceptState,
     judged: Judged,
 ) -> Result<CommitReceipt, WorkbenchError> {
+    commit_with(
+        ports,
+        principal,
+        key,
+        digest,
+        snapshot,
+        state,
+        (judged, None),
+    )
+    .await
+}
+
+/// Commits the judged event and, for a correction that reaches the decision
+/// context, the events it caused, in one atomic batch with one recording
+/// time. The caused events name the judged event as their cause and carry
+/// the command id as correlation.
+pub(super) async fn commit_with(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    key: IdempotencyKey,
+    digest: [u8; 32],
+    snapshot: &WorkbenchSnapshot,
+    state: &ConceptState,
+    judged: (Judged, Option<(Uuid, Followup)>),
+) -> Result<CommitReceipt, WorkbenchError> {
+    // The batch is assembled in a plain function: the events are large and
+    // their copies must not sit in this future's frame (a debug build nests
+    // many frames deep under the persistence backends).
+    let batch = assemble(ports, principal, key, digest, snapshot, state, judged);
+    ports
+        .commit
+        .commit(batch)
+        .await
+        .map_err(WorkbenchError::from)
+}
+
+fn assemble(
+    ports: &TopicCommandPorts<'_>,
+    principal: &Principal,
+    key: IdempotencyKey,
+    digest: [u8; 32],
+    snapshot: &WorkbenchSnapshot,
+    state: &ConceptState,
+    (judged, followup): (Judged, Option<(Uuid, Followup)>),
+) -> CommitBatch {
     let facts = &snapshot.access.facts;
     let topic_id = facts.topic_id;
     let stream_id = concept_stream_id(topic_id);
@@ -159,42 +219,141 @@ pub(super) async fn commit_judged(
     for (stream, version) in judged.cited {
         expected.entry(stream).or_insert(version);
     }
+    let (event_id, followup) = match followup {
+        Some((event_id, followup)) => (event_id, Some(followup)),
+        None => (ports.ids.next_event_id(), None),
+    };
+    let recorded_at = ports.clock.now_micros();
     let event = DomainEvent::Concept(judged.event);
-    let recorded = RecordedDomainEvent {
+    let mut events = vec![RecordedDomainEvent {
         header: EventHeader {
             schema_version: 1,
-            event_id: ports.ids.next_event_id(),
+            event_id,
             causation_id: key.key,
             correlation_id: key.key,
             actor: principal.actor.clone(),
-            recorded_at: ports.clock.now_micros(),
+            recorded_at,
             stream_id,
             payload: crate::canonicalize(&event),
         },
         event,
+    }];
+    if let Some(followup) = followup {
+        for declared in followup.declared {
+            expected
+                .entry(declared.stream_id)
+                .or_insert(declared.version);
+        }
+        if let Some(reaction) = followup.reaction {
+            for declared in reaction.expected {
+                expected
+                    .entry(declared.stream_id)
+                    .or_insert(declared.version);
+            }
+            for pending in reaction.events {
+                events.push(RecordedDomainEvent {
+                    header: EventHeader {
+                        schema_version: 1,
+                        event_id: pending.event_id,
+                        causation_id: pending.causation_id,
+                        correlation_id: key.key,
+                        actor: principal.actor.clone(),
+                        recorded_at,
+                        stream_id: pending.stream_id,
+                        payload: crate::canonicalize(&pending.event),
+                    },
+                    event: pending.event,
+                });
+            }
+        }
+    }
+    CommitBatch {
+        topic_guard: judged.guarded.then(|| {
+            TopicSnapshotGuard::for_topic(topic_id, snapshot.access.authorization_position)
+        }),
+        expected_versions: expected
+            .into_iter()
+            .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+            .collect(),
+        events,
+        content_writes: judged.content_writes,
+        attachment_writes: Vec::new(),
+        reservation_judged_at_micros: None,
+        idempotency: IdempotencyRecord {
+            key,
+            request_digest: digest,
+            result_bytes: judged.result,
+        },
+    }
+}
+
+/// What correcting `corrected` reaches in the decision context, judged on
+/// the command's one snapshot just before the correction: whether it
+/// declares the decision, premise-chain claim and official streams (some
+/// active link reaches the decision wording, the official record or a
+/// claim), and, only when a link reaches the decision, the same-batch
+/// `ConceptCorrected` context advance with the reconsideration reaction.
+/// Statement, relation-only and chain-outside links write nothing beyond the
+/// concept stream.
+fn follow_correction(
+    ports: &TopicCommandPorts<'_>,
+    snapshot: &WorkbenchSnapshot,
+    state: &ConceptState,
+    corrected: &MeaningCorrected,
+    event_id: Uuid,
+    principal_id: Uuid,
+) -> Result<Option<Followup>, WorkbenchError> {
+    let graph = premise_graph(snapshot);
+    let reach = Reach::of(
+        state,
+        &graph,
+        corrected.concept,
+        corrected.meaning,
+        corrected.previous_version,
+    );
+    if !reach.has_links() {
+        return Ok(None);
+    }
+    // The links the reach follows must be whole before anything is written.
+    super::impact::validate_links(snapshot, state)?;
+    let topic_id = snapshot.access.facts.topic_id;
+    let fold = Fold::from_snapshot(snapshot);
+    let mut declared: Vec<ExpectedStreamVersion> =
+        premise_declarations(topic_id, &graph.target_claims(), &fold.versions)
+            .into_iter()
+            .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+            .collect();
+    let (official, _) = fold_reconsiderations(snapshot)?;
+    declared.push(ExpectedStreamVersion {
+        stream_id: official_stream_id(topic_id),
+        version: official.version,
+    });
+    if !matches!(reach.decision, DecisionReach::Reached { .. }) {
+        return Ok(Some(Followup {
+            declared,
+            reaction: None,
+        }));
+    }
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::ConceptCorrected,
+        target: ChangeTarget::ConceptMeaning {
+            concept: corrected.concept,
+            meaning: corrected.meaning,
+        },
+        event_id,
     };
-    ports
-        .commit
-        .commit(CommitBatch {
-            topic_guard: judged.guarded.then(|| {
-                TopicSnapshotGuard::for_topic(topic_id, snapshot.access.authorization_position)
-            }),
-            expected_versions: expected
-                .into_iter()
-                .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
-                .collect(),
-            events: vec![recorded],
-            content_writes: judged.content_writes,
-            attachment_writes: Vec::new(),
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
-                key,
-                request_digest: digest,
-                result_bytes: judged.result,
-            },
-        })
-        .await
-        .map_err(WorkbenchError::from)
+    let advance = caused_advance(
+        ports,
+        snapshot,
+        cause,
+        event_id,
+        declared.clone(),
+        principal_id,
+    )?;
+    Ok(Some(Followup {
+        declared,
+        reaction: Some(advance),
+    }))
 }
 
 /// Creates a concept and its first meaning.
@@ -440,20 +599,25 @@ async fn correct_inner(
         meaning: corrected.meaning,
         version: corrected.version,
     };
-    let committed = commit_judged(
+    let event_id = ports.ids.next_event_id();
+    let followup = follow_correction(ports, &snapshot, &state, &corrected, event_id, principal_id)?;
+    let committed = commit_with(
         ports,
         principal,
         key,
         digest,
         &snapshot,
         &state,
-        Judged {
-            event: ConceptEvent::MeaningCorrected(corrected),
-            content_writes: writes,
-            result: stored_bytes(&stored)?,
-            guarded: !chosen.streams.is_empty(),
-            cited: chosen.streams,
-        },
+        (
+            Judged {
+                event: ConceptEvent::MeaningCorrected(corrected),
+                content_writes: writes,
+                result: stored_bytes(&stored)?,
+                guarded: !chosen.streams.is_empty(),
+                cited: chosen.streams,
+            },
+            followup.map(|followup| (event_id, followup)),
+        ),
     )
     .await?;
     Ok((

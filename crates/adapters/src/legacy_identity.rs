@@ -665,6 +665,56 @@ mod tests {
     }
 
     #[test]
+    fn concept_correction_numbers_do_not_acquire_legacy_rewrites() {
+        // The cause names a concept and a meaning by number, an event by its
+        // header id; the reconsideration and the regenerated part carry the
+        // same numbers. None of them is a legacy event reference.
+        let cause = json!({
+            "kind": "ConceptCorrected",
+            "target": { "ConceptMeaning": { "concept": 3, "meaning": 5 } },
+            "event_id": Uuid::from_u128(99)
+        });
+        let advanced = json!({
+            "schema_version": 1,
+            "topic_id": Uuid::from_u128(90),
+            "cause": cause,
+            "advanced_by": Uuid::from_u128(95)
+        });
+        let opened = json!({ "ReconsiderationOpened": {
+            "reconsideration": 1,
+            "topic_id": Uuid::from_u128(90),
+            "decision_id": Uuid::from_u128(97),
+            "official_version": 1,
+            "official_event_id": Uuid::from_u128(96),
+            "agreed_topic_version": 6,
+            "topic_version": 7,
+            "causes": [cause]
+        }});
+        let regenerated_cause = json!({
+            "section": "OpenDissent",
+            "event_id": Uuid::from_u128(99),
+            "kind": { "ConceptCorrected": {
+                "concept": 3,
+                "meaning": 5,
+                "from_version": 1,
+                "to_version": 2
+            } }
+        });
+        for original in [
+            advanced,
+            json!({ "Reconsideration": opened }),
+            regenerated_cause,
+        ] {
+            let mut payload = original.clone();
+            rewrite_references(&mut payload, &mut |legacy| {
+                Err(format!("unexpected legacy reference {legacy}"))
+            })
+            .unwrap();
+            assert_eq!(payload, original);
+        }
+    }
+
+    #[test]
     fn client_relay_references_do_not_acquire_legacy_rewrites() {
         let body = json!({ "content_id": Uuid::from_u128(97), "version": 1 });
         let quote = json!({ "content_id": Uuid::from_u128(98), "version": 1 });

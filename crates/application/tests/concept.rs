@@ -577,6 +577,8 @@ fn event_of(recorded: &RecordedDomainEvent) -> &ConceptEvent {
     }
 }
 
+#[path = "concept/correction.rs"]
+mod correction;
 #[path = "concept/relations.rs"]
 mod relations;
 

@@ -341,18 +341,6 @@ impl<'s> ContextRecords<'s> {
     }
 }
 
-/// The same-batch reaction of a statement that changes the context.
-pub(super) struct ContextReaction {
-    /// The streams the command read to judge the reaction (marked claim
-    /// streams, the decision stream when marked, claims citing a revised
-    /// statement), then every stream the reconsideration reaction declares.
-    pub(super) expected: Vec<ExpectedStreamVersion>,
-    /// The caused topic context advance, then every reconsideration event.
-    pub(super) events: Vec<Pending>,
-    /// The topic version the advance moves the topic to.
-    pub(super) topic_version: u64,
-}
-
 /// The reacting facts of a marked statement, all caused by the statement
 /// event `statement_event_id`: the topic context advances with the
 /// `ClientStatementRecorded` cause (topic +1), and the reconsideration
@@ -369,12 +357,12 @@ pub(super) fn context_reaction(
     recorded: &ClientStatementRecorded,
     statement_event_id: Uuid,
     principal_id: Uuid,
-) -> Result<Option<ContextReaction>, WorkbenchError> {
+) -> Result<Option<ContextAdvance>, WorkbenchError> {
     let Some(cause) = context_cause(statement_event_id, recorded) else {
         return Ok(None);
     };
     let declared = records.declared(recorded.changes.as_deref().unwrap_or_default())?;
-    caused_reaction(
+    caused_advance(
         ports,
         snapshot,
         cause,
@@ -383,74 +371,6 @@ pub(super) fn context_reaction(
         principal_id,
     )
     .map(Some)
-}
-
-/// The topic context advance with `cause`, caused by the relay event
-/// `source_event_id` (topic +1, no material), and the reconsideration
-/// reaction's every declared stream and event unchanged, judged on the
-/// command's one snapshot. `declared` are the streams the command judged
-/// beyond the topic and relay streams, declared before the reaction's.
-pub(super) fn caused_reaction(
-    ports: &TopicCommandPorts<'_>,
-    snapshot: &WorkbenchSnapshot,
-    cause: ChangeCause,
-    source_event_id: Uuid,
-    declared: Vec<ExpectedStreamVersion>,
-    principal_id: Uuid,
-) -> Result<ContextReaction, WorkbenchError> {
-    let facts = &snapshot.access.facts;
-    let topic_id = facts.topic_id;
-    let mut topic_state = TopicWorkbenchState::default();
-    for event in snapshot
-        .events
-        .iter()
-        .filter(|event| event.header.stream_id == topic_id)
-    {
-        topic::evolve_workbench(&mut topic_state, &event.event);
-    }
-    let advanced = topic::decide_advance_context(
-        &topic_state,
-        AdvanceTopicContext {
-            topic_id,
-            material_id: None,
-            material_version: None,
-            cause: Some(cause.clone()),
-            advanced_by: principal_id,
-        },
-    )
-    .map_err(|_| WorkbenchError::Unavailable)?;
-    let topic_version = facts
-        .version
-        .checked_add(1)
-        .ok_or(WorkbenchError::Conflict)?;
-    let reaction = react(ReconsiderationReactionInput {
-        snapshot,
-        topic_id,
-        topic_version,
-        causes: vec![cause],
-    })?;
-    let mut expected = declared;
-    expected.extend(reaction.expected);
-    let mut events = Vec::with_capacity(1 + reaction.events.len());
-    events.push(Pending {
-        event_id: ports.ids.next_event_id(),
-        stream_id: topic_id,
-        causation_id: source_event_id,
-        event: DomainEvent::TopicContextAdvanced(advanced),
-    });
-    for (stream_id, event) in reaction.events {
-        events.push(Pending {
-            event_id: ports.ids.next_event_id(),
-            stream_id,
-            causation_id: source_event_id,
-            event,
-        });
-    }
-    Ok(ContextReaction {
-        expected,
-        events,
-        topic_version,
-    })
 }
 
 /// `declared` followed by each claim stream citing the revised statement at

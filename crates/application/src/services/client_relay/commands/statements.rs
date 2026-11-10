@@ -352,7 +352,7 @@ async fn correct_inner(
     .map_err(relay_error)?;
     let revision = ContextRecords::of(&snapshot).revision_facts(statement_id);
     let reaction = if client_relay::revision_advances(&revision) {
-        Some(caused_reaction(
+        Some(caused_advance(
             ports,
             &snapshot,
             client_relay::revision_cause(event_id, statement_id),
@@ -509,7 +509,7 @@ async fn supersede_inner(
     // and the superseded statement's relation give one carrier.
     let reaction = if recorded.changes.is_some() || client_relay::revision_advances(&revision) {
         let marked = records.declared(recorded.changes.as_deref().unwrap_or_default())?;
-        Some(caused_reaction(
+        Some(caused_advance(
             ports,
             &snapshot,
             client_relay::revision_cause(event_id, recorded.statement_id),

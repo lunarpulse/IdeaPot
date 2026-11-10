@@ -3,13 +3,13 @@ title: '개념 정정에서 주장·결정·산출물 영향 찾기'
 type: 'feature'
 ticket: '7'
 created: '2026-11-08'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'c9849f5eee8436559c6ba1a2ca17f01184942828'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -115,9 +115,37 @@ deferred: []
 
 ## Implementation Notes
 
+- 선행 이름 재확인(계획은 7.2–7.6 이전에 작성됨): 실제 커밋된 코드 기준으로 구현했다. domain `crates/domain/src/concept/`(`ConceptState.{links,relations}`, `LinkRecord.current.{meaning,target}`, `LinkTarget::{Claim,Decision,Official,Statement}`, `MeaningEnd`, `RelationType::DependsOn`), 응용 `services/concept/{commands,links,relations,targets,read}.rs`, `premise::{premise_graph,premise_declarations}`+`PremiseGraph::{targets,claim_hit,chain,official}`, `reconsideration::react`, 6.5 `client_relay/context.rs::caused_reaction`, `context_reason::{causes_since,valid_cause,resolve}`, `impact.rs::{collect,resolve}`, `artifact_generated/{impact,judge,read,revise}.rs`, wire `ClaimWire`/`ClaimReviewNeedWire`/`ImpactChangeWire`/`MeaningVersionWire`. 링크는 내부 `link_id: Uuid`를 갖고 DTO에는 7.6의 viewer snapshot handle만 나간다(이 계획의 새 DTO에도 UUID 없음).
+- 도달 판정: `services/concept/impact.rs`의 `ConceptImpact::of(snapshot)`이 ledger를 **한 번** 순회하며 concept 상태와 `PremiseGraph`를 함께 접고, 각 `MeaningCorrected`를 적용하기 **직전**에 `Reach::of(state, graph, concept, meaning, previous_version)`로 판정한다(활성 링크 중 연결 version ≤ p의 대상 claim/wording/official/statement, 활성 `DependsOn` 관계의 한 단계 출발 의미, 결정 도달 `DecisionReach::{Reached,Undetermined,None}`). 계획의 `reached() -> BTreeMap`·`decision_reach(&ReachedTargets,&PremiseGraph,&OfficialState)`는 정정 위치(원장 index)가 필요해 `ConceptImpact{corrections: Vec<CorrectionReach>, by_event, stale}`+`Reach::of`로 바꿨고 현재 공식 기록은 `PremiseGraph::official()`로 읽는다(동치). 정정 명령은 같은 `Reach::of`를 정정 직전 snapshot의 최종 concept 상태로 호출하고, 모든 읽기는 같은 ledger 순회 결과를 쓴다(E 뒤 링크·관계·정정은 E의 도달을 바꾸지 않음, 시험으로 고정).
+- 결정 도달: 현재 문안·현재 공식 기록의 문안이 링크된 wording, 현재 공식 version 링크, `claim_hit`인 링크 claim. chain이 잘렸고 링크 claim이 hit되지 않으면 `Undetermined`(반응 없음, S-06 `Decision impact: undetermined`). 반응 요건은 `links_decision_context()`(claim·wording·official 링크가 하나라도 있음)이며, 이때만 `premise_declarations`(decision stream·target chain claim streams)와 official stream을 s1 version으로 선언한다. 통계/관계만 닿은 정정은 선언도 추가하지 않는다(보수적: 판정이 그래프에 의존하지 않으므로 불필요한 Conflict 방지).
+- 기록된 사실: 정정 명령은 같은 batch에 `context_change::caused_advance`(6.5 `caused_reaction`의 **이동**: `ContextAdvance`, `Pending` 공용화, 바이트·순서 불변, client_relay 호출부 3곳 교체)로 `TopicContextAdvanced(ConceptCorrected/ConceptMeaning{concept,meaning})`+`react`의 이벤트를 더한다. 반응 이벤트 header `causation_id`=E 이벤트 id, `correlation_id`=command id. E 이벤트 id는 반응 이벤트 id보다 먼저 발급한다. receipt·digest 바이트 불변(독립 oracle `correct_digest`로 conformance에서 단정). 배치 조립은 동기 함수 `assemble`로 분리해 debug 스택 사용을 줄였다.
+- 새 원인: `ChangeCauseKind::ConceptCorrected`, `ChangeTarget::ConceptMeaning{concept,meaning}`(map 필드 이름순, `valid_context_change`는 두 번호 > 0이고 material·version 없음). 새 golden은 `topic_context_advanced_concept_corrected`·`agreement_reconsideration_opened_concept_corrected` 2개뿐이고 기존 `.hex`는 건드리지 않았다. 전체 kind×target 행렬·수작업 canonical oracle·serde 모양 시험(`domain/tests/concept_correction.rs`).
+- 파생 읽기: S-06 `MeaningVersionWire.correction_impact`(v1에는 없음; `CorrectionImpactWire`: decision/claims(7.6 번호)/wordings/officials/statements/dependents/generated_drafts/reconsideration/change_anchor), S-09 `concept_correction`+역할 `LinkedToCorrectedMeaning`+`determined` 판정, S-02 `ClaimWire.meaning_corrections`+`ClaimReviewNeedWire::LinkedMeaningCorrected`(마지막 순위), attention `claim_review_items` 새 arm(S-09 행이 있을 때만 링크), S-07/S-08/5.8 문장은 `context_reason::concept_correction_source`+`valid_cause`/`resolve`(숫자만). 새 필드는 모두 비어 있으면 생략(S-09 `concept_correction`, S-02 `meaning_corrections`)하거나 v≥2에만 존재(S-06)해 기존 키 집합을 지킨다. 영향 없음 단정은 없다(링크 없음 문장·`not_reached`·`undetermined`). 해소: claim 검토·링크를 현재 version으로 정정·철회, 과거 정정/S-09 행은 유지.
+- 산출물: `artifact_generated/impact.rs::derive`에 개념 정정 입력(`ConceptImpact`)을 더했다. 초안 부분 렌더 위치 뒤의 E만, 도달 claim id가 lineage 항목(`names_claim`, 기존 claim 규칙과 공용)에 있으면 그 부분, 링크가 초안의 official version/wording version과 같으면 `Affected part: undetermined`. `lineage_parts`는 `ChangeCause`를 받아 `ConceptMeaning`을 명시 처리한다(`_ => false` 제거, 전 arm 명시). 고정 문장 `Concept {c}, meaning {m} corrected (v{p} → v{n}).`.
+- **영속 형식 편차(검토 요청)**: `update_artifact`가 impact의 `PartCauseKind`를 `DraftPartsRegenerated.causes`에 기록하므로 `PartCauseKind::ConceptCorrected{concept,meaning,from_version,to_version}` 변형을 추가했다(새 이벤트 타입은 아님, 번호만). 계획의 "새 golden 2개만"을 지키려고 이 변형의 canonical 바이트는 새 `.hex` 파일 없이 수작업 oracle(domain 시험)과 `event_wire`·legacy identity 왕복 시험으로 고정했다. `InputsChanged`를 재사용하는 안은 S-10 이력 문장이 계획의 고정 문장과 달라져 채택하지 않았다.
+- 시험 위치 편차: 계획의 `crates/application/tests/concept_correction.rs`는 Fixture를 공유하려고 `tests/concept/correction.rs`(기존 `tests/concept.rs`의 하위 모듈, 18 tests)로, conformance는 `persistence/concept/correction.rs`(7.5 `concept.rs`의 private `Commands`/seed를 쓰는 하위 모듈)로 만들었다. 추가 단위 시험 `concept/impact/tests.rs`(10), S-10 시험 3(`tests/artifact_generated.rs`), 서버 접근 `tests/concept_correction_access.rs`(1)·SSE(`concept_correction_batch…`)·wire 3·domain 6·event_wire 1(+PartCause 케이스)·legacy identity 1, attention `claim_review_items…` 확장(LinkedMeaningCorrected).
+- 디버그 스택: Turso conformance가 2 MiB 기본 스택에서 `concept` 시나리오 중 넘쳐(커밋 경로 프레임 증가), `commit_with`의 배치 조립을 동기 `assemble`로 분리하고 `concept`·`concept_correction` 시나리오를 boxed로 호출하며 S-06의 초안 평가는 초안에 닿을 수 있는 링크가 있을 때만 하도록 했다(결과 동일).
+- web: `correction_impact` 블록(`section#meaning-{m}-v{n}-impact`), S-09 `Concept correction` 블록·역할 문장, S-02 사유·`Open concept (S-06)`, S-06/S-02/S-09/attention 라이브 `Concept` 종류(기존 debounce), 정정 결과 문장 `Meaning corrected. Linked decision context changed.`(재조회에서 결정 도달 + 기록된 변경이 확인될 때). 새 웹 명령은 없어서 새 lost-response 복구 코드는 없고, 기존 정정 controller의 복구를 반응 batch에 대해 e2e 3으로 검증한다.
+- e2e: `e2e/concept-correction.spec.ts`(정확히 3 tests)를 `existing`에 등록했고 README 수치는 실제 README로 재계산해 56 spec files / 150 tests / existing 55로 바꿨다. 기존 `concept-meanings.spec.ts`는 v2 버전 객체의 키 집합에 `correction_impact`가 늘어 그 단정만 갱신했다. `settledTopicText`는 새 always-rendered 섹션이 없어 확장하지 않았다.
+- 검증(이 구현자): PG compose(repo 밖 override)에서 새 spec 3 tests와 `concept-meanings`·`concept-relations`·`client-relay-correction`·`client-relay-context`·`reconsideration`·`topic-workbench`·`impact-review`·`artifact-impact`·`execution-freeze`·`ai-stale`·`private-revision`·`invariant-impact`·`consensus`·`premise-links` 37 tests 통과; memory/PG/Turso persistence conformance, 대상 crate 시험(ideapot-domain/wire/application/server/web)·fmt·clippy(pg,turso)·wasm clippy 통과. 미실행: Turso stack e2e와 전체 e2e(두 stack). 선행 7.5 이전(이 계획 이전)의 정정은 소급 반응을 기록하지 않고 파생 표시만 한다(S-06에 `Decision impact: reached`가 보여도 `change_anchor`·S-09 행이 없을 수 있다).
+- 리뷰 반영(7.7 review 1): (1) `ConceptImpact::of`와 정정 명령(`follow_correction`)이 도달하는 링크가 있으면 7.6 `Targets::validate`로 모든 링크 version의 대상 튜플(claim version 범위, official wording/topic version 일치 등)을 검증하고 어긋나면 `Unavailable`(명령은 아무것도 commit하지 않음; 명령·S-06/S-02/S-09 시험). (2) `CorrectionClaimWire`에 링크 version의 `epistemic_state`·`condition`을 싣고 S-06이 `Claim state`/`Condition`으로 표시한다. (3) S-10 WAKE_KINDS에 `Concept` 추가, e2e 2가 열린 S-10 페이지가 reload 없이 갱신됨을 단정한다. (4) 새로고침 실패 시 `without_sources`가 `generated_drafts`를 비우고 평가 불가 notice(`role="status"`)를 보인다. (5) 링크가 하나라도 있는 의미의 정정은 도달 여부와 무관하게 decision·chain claim·official stream을 선언한다(승인된 기본값 8, 통계만 링크된 경우 포함; conformance 기대 갱신, 이전 구현의 "statement-only는 선언 없음" 해석을 철회). (6) S-06 연결 claim의 S-02 이동은 S-02 앵커가 `claim-{uuid}`라 handle로 만들 수 없어 구현하지 않는다(UUID가 S-06에 나가면 안 됨); 대신 S-09·S-02의 S-06 링크는 `#meaning-{m}` deep anchor, 평가 불가 notice에 `role="status"`. (7) `ClaimReviewed` 불일치는 `Unavailable`, concept 이벤트가 없으면 premise graph를 접지 않음, `Corrections::of`는 `cause.valid()`만 쓰고 claim은 handle 순 정렬. (8) S-06 claim 검토 표시는 S-02/attention과 같은 해소 판정(`link_pending`): 검토 뒤 `ReviewedSince`, 열려 있으면 `ReviewNeeded`, 링크를 현재 version으로 정정·철회하면 `NotApplicable`. (9) 새 golden `artifact_draft_parts_regenerated_concept_corrected.canonical.hex`(새 파일만) 추가, wire의 무의미한 자기비교 단정 제거. (10) README·doc comment 정정(과거 정정은 파생 표시만, ATTENTION_KINDS 주석).
+- 리뷰 반영 시험(11): wording/official 링크만 있을 때 선언 stream, 도달 불가 draft 평가의 `generated_drafts_unavailable`(생성 stream이 fold되지 않음), 이전 빌드가 기록한 반응 없는 정정(legacy 모양: `reached`·`change_anchor` 없음·S-09 행 없음), claim+official 혼합 도달(이름 붙은 부분+undetermined 한 행), 서버 접근의 링크 없는 claim·도달 없는 정정 키 집합. `undetermined`/`joined` 상태는 응용 통합 시험이 실제 read로 이미 검증한다(서버/e2e 경로는 추가하지 않음).
+
 ## Plan Change Log
 
+- 2026-11-09: 선행 이름을 실제 커밋된 7.2–7.6 코드로 재확인해 `reached`/`decision_reach`/`ReachedTargets`를 `ConceptImpact`·`Reach`·`CorrectionReach`로 구체화했다(정정 원장 위치가 필요하고 premise graph를 같은 순회에서 접기 위함). 현재 공식 기록은 `OfficialState` 대신 `PremiseGraph::official()`로 읽는다.
+- 2026-11-09: 반응 명령 선언은 claim·wording·official 링크가 있는 정정에만 decision/chain claim/official stream을 더한다(계획의 "링크가 있는 의미"를 이렇게 해석, 통계·관계만 닿은 정정은 선언 없음).
+- 2026-11-09: `PartCauseKind::ConceptCorrected` 변형을 추가했다(영속 형식 확장, 새 이벤트 타입 아님). 새 golden 파일은 계획대로 2개만 두고 이 변형은 수작업 oracle 시험으로 고정했다.
+- 2026-11-09: 시험 파일 위치를 `tests/concept/correction.rs`(기존 통합 시험의 하위 모듈), `persistence/concept/correction.rs`로 바꿨다. S-06 정정 영향은 별도 read가 아니라 기존 `ConceptsWire`의 `MeaningVersionWire.correction_impact`로 실었다(읽기 1회 규칙). S-09도 `ChangeKind::Concept`로 라이브 재조회한다.
+- 2026-11-09: debug 스택 초과를 피하려고 배치 조립을 동기 함수로 분리하고 conformance 시나리오를 boxed로 호출했다. S-06 초안 평가는 초안에 닿을 수 있는 링크가 있을 때만 수행한다.
+- 2026-11-09: 리뷰 반영으로 링크가 있는 의미의 정정은 항상 decision·chain claim·official stream을 선언한다(승인 기본값 8 복원). 도달하는 링크의 대상 튜플은 정정 명령과 모든 파생 읽기에서 검증한다. S-06 연결 claim의 S-02 이동은 UUID 앵커 때문에 구현하지 않았다.
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review` thorough, 두 청크; 구현자 sonnet-5.5와 다른 gpt-6.1-sol: edge-case-hunter(A,B)·intent-alignment, glm-5.3: blind-hunter(A,B)·verification-gap).
+  - 수정: 영구 저장된 대상 tuple 전체 검증(`Targets::validate`)을 정정 명령과 `ConceptImpact::of`에 적용(비정상 tuple은 `Unavailable`, 아무것도 commit하지 않음), 연결 claim의 인식 상태·조건 표시, S-10의 `Concept` live wake와 열린 S-10 e2e, 읽기 실패 뒤 S-06의 초안 영향 행 제거, 승인된 기본안대로 연결이 있으면 결정·전제 사슬 claim·공식 stream 항상 선언, S-02/S-09의 `#meaning-{m}` anchor와 `role="status"`, `ClaimReviewed` 불일치의 `Unavailable`, 개념이 없는 사안의 premise graph 생략, `Corrections::of`의 `cause.valid()` 필터, claim handle 정렬, S-06 claim 검토 표시를 S-02·attention과 같은 해소 규칙으로(relink·retract 포함), `PartCauseKind::ConceptCorrected`를 고정하는 새 golden, 문서 정정, 선언 stream·초안 평가 불가·legacy 형태·혼합 도달·S-02 부정 사례 테스트.
+  - 보류(`deferred-work.md`): 이중 선언 정리, `relay_woke` 이름, 원인 문장 접두 중복, attention의 최근 정정 재계산, e2e helper 중복, S-02의 기존 snapshot 두 번, S-06 claim → S-02 이동(UUID anchor 때문에 handle 해석 경로가 필요).
+- 게이트: 모두 통과(첫 실행).
 
 ## Design Notes
 
@@ -159,3 +187,11 @@ MeaningCorrected(E) ─reached(E)→ {claims, wordings, officials, statements, d
 10. 6.5 `caused_reaction`은 공용 `context_change::caused_advance`로 옮겨 client_relay와 concept가 함께 쓴다(바이트 불변).
 11. 7.5/7.6 기간의 과거 정정에는 반응을 소급 기록하지 않고 파생 표시만 한다.
 12. 신규 browser spec 3건으로 전체 56 spec files / existing 55 / backend stack당 150 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `c9849f5`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2571 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 150 passed, Turso 150 passed. README 기준 56 spec files / 55 `existing` / 150 tests per stack.
+- 새 이벤트 종류 없음. 새 persisted 변형 `PartCauseKind::ConceptCorrected`와 `ChangeCauseKind::ConceptCorrected`; 새 golden 3개(`topic_context_advanced_concept_corrected`, `agreement_reconsideration_opened_concept_corrected`, `artifact_draft_parts_regenerated_concept_corrected`), 기존 golden 변경 없음.
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3의 `bmad-code-review` thorough. 보류 항목은 `deferred-work.md`.

@@ -40,7 +40,8 @@ use ideapot_wire::ChangeKind;
 /// the inputs a draft's sources are judged by; `Share` changes which of them
 /// every member can see; `ClientRelay` records the client statement
 /// corrections and supersessions a draft's cited statements are judged by;
-/// `Artifact` changes the drafts.
+/// `Concept` records the meaning corrections whose recorded changes mark a
+/// draft's parts `Review needed`; `Artifact` changes the drafts.
 const WAKE_KINDS: &[ChangeKind] = &[
     ChangeKind::Topic,
     ChangeKind::Agreement,
@@ -48,6 +49,7 @@ const WAKE_KINDS: &[ChangeKind] = &[
     ChangeKind::Material,
     ChangeKind::Share,
     ChangeKind::ClientRelay,
+    ChangeKind::Concept,
     ChangeKind::Artifact,
 ];
 

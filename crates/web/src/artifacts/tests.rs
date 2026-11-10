@@ -223,6 +223,8 @@ fn the_screen_has_its_own_route_and_wakes_only_on_the_kinds_that_change_it() {
         route.to_string(),
         "/topics/00000000-0000-0000-0000-000000000007/artifacts"
     );
+    // A meaning correction records a change that marks a draft's parts, so
+    // `Concept` wakes the screen too.
     assert_eq!(
         WAKE_KINDS,
         &[
@@ -232,6 +234,7 @@ fn the_screen_has_its_own_route_and_wakes_only_on_the_kinds_that_change_it() {
             ChangeKind::Material,
             ChangeKind::Share,
             ChangeKind::ClientRelay,
+            ChangeKind::Concept,
             ChangeKind::Artifact
         ]
     );

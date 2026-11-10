@@ -4404,3 +4404,406 @@ async fn the_kind_of_an_update_or_a_mark_is_checked_before_any_port_call_and_bin
     );
     assert_eq!(f.store.event_count(), events + 1);
 }
+
+// ── concept meaning corrections (epic 7 entry 7) ─────────────────────────
+
+impl Fixture {
+    fn topic_ports(&self) -> ideapot_application::TopicCommandPorts<'_> {
+        ideapot_application::TopicCommandPorts {
+            commit: self.store.as_ref(),
+            reads: self.store.as_ref(),
+            ids: &self.ids,
+            clock: self.clock.as_ref(),
+        }
+    }
+
+    /// `who` creates concept 1 with one meaning and links it to the target
+    /// `kind` (a claim by its `text`), all at version 1.
+    async fn linked_concept(
+        &self,
+        who: u128,
+        kind: ideapot_wire::LinkTargetKindWire,
+        text: Option<&str>,
+    ) {
+        let ports = self.topic_ports();
+        ideapot_application::create_concept(
+            &ports,
+            &human(who),
+            ideapot_application::CreateConceptRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                term: "Account".into(),
+                text: "A billing entity".into(),
+                candidate_snapshot: 0,
+                sources: Vec::new(),
+            },
+        )
+        .await
+        .expect("concept created");
+        self.link_meaning(who, kind, text).await;
+    }
+
+    /// `who` links meaning 1 of concept 1 (at version 1) to the target `kind`.
+    async fn link_meaning(
+        &self,
+        who: u128,
+        kind: ideapot_wire::LinkTargetKindWire,
+        text: Option<&str>,
+    ) {
+        let ports = self.topic_ports();
+        let read = ideapot_application::ConceptService::new(
+            self.store.clone(),
+            self.store.clone(),
+            self.store.clone(),
+            self.clock.clone(),
+        )
+        .read_reflected(id(who), self.topic)
+        .await
+        .expect("concept read")
+        .0;
+        let target = read
+            .target_candidates
+            .iter()
+            .find(|candidate| {
+                candidate.kind == kind && (text.is_none() || candidate.text.as_deref() == text)
+            })
+            .expect("a link target");
+        ideapot_application::record_link(
+            &ports,
+            &human(who),
+            ideapot_application::RecordLinkRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                meaning: ideapot_wire::MeaningEndWire {
+                    concept: 1,
+                    meaning: 1,
+                    version: 1,
+                },
+                target: ideapot_wire::LinkTargetChoiceWire {
+                    kind: target.kind,
+                    handle: target.handle,
+                    version: target.version,
+                },
+                target_snapshot: read.target_snapshot,
+                condition: String::new(),
+                candidate_snapshot: 0,
+                sources: Vec::new(),
+            },
+        )
+        .await
+        .expect("link recorded");
+    }
+
+    /// `who` corrects meaning 1 of concept 1 from version `version`.
+    async fn correct_concept(&self, who: u128, version: u64) {
+        ideapot_application::correct_meaning(
+            &self.topic_ports(),
+            &human(who),
+            ideapot_application::CorrectMeaningRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                concept: 1,
+                meaning: 1,
+                version,
+                text: format!("A paying organisation v{}", version + 1),
+                reason: "Billing is per customer".into(),
+                candidate_snapshot: 0,
+                sources: Vec::new(),
+            },
+        )
+        .await
+        .expect("meaning corrected");
+    }
+
+    fn topic_version_now(&self) -> u64 {
+        self.store
+            .events()
+            .iter()
+            .filter(|recorded| recorded.header.stream_id == self.topic)
+            .count() as u64
+    }
+}
+
+const CONCEPT_CAUSE: &str = "Concept 1, meaning 1 corrected (v1 → v2).";
+
+#[tokio::test]
+async fn a_concept_correction_reaching_the_premise_reaches_the_parts_that_use_the_claim_on_both_screens(
+) {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.linked_concept(B, ideapot_wire::LinkTargetKindWire::Claim, Some(P_TEXT))
+        .await;
+    assert!(f.read(OWNER).await.drafts[0].impacts.is_empty());
+    let topic = f.topic_version_now();
+    f.correct_concept(B, 1).await;
+    assert!(
+        f.topic_version_now() > topic,
+        "the premise is a decision reach"
+    );
+
+    let mut reads = Vec::new();
+    for viewer in [OWNER, A, B, C] {
+        reads.push(f.read(viewer).await);
+    }
+    for read in &reads {
+        assert_eq!(read.drafts, reads[0].drafts, "every member reads the same");
+    }
+    let draft = &reads[0].drafts[0];
+    // Its inputs are unchanged, but the recorded change reaches parts of it:
+    // they are what an update would render again.
+    let pending = draft.pending.as_ref().expect("the parts to update");
+    assert!(!pending.undetermined);
+    assert!(!draft.impacts.is_empty());
+    let sections: BTreeSet<_> = draft
+        .impacts
+        .iter()
+        .map(|impact| impact.part.clone().expect("a named part"))
+        .collect();
+    assert!(
+        sections.contains("Premises and evidence"),
+        "the premise's part: {sections:?}"
+    );
+    for impact in &draft.impacts {
+        assert_eq!(impact.cause, CONCEPT_CAUSE);
+        assert_eq!(impact.draft_version, 1);
+        // The correction is a recorded change with its own S-09 row, and the
+        // reconsideration of the official record the draft used is open.
+        assert!(impact.change_topic_version.is_some());
+        assert_eq!(
+            impact.reconsideration.as_ref().map(|row| row.number),
+            Some(1)
+        );
+    }
+    assert!(!has_uuid(&json(&reads[0])), "no identifier on the wire");
+
+    // S-09 lists the same parts on the row the S-10 link names.
+    let review = f.impact_read(C).await;
+    let row = review
+        .changes
+        .iter()
+        .find(|change| change.concept_correction.is_some())
+        .expect("the concept correction row");
+    assert_eq!(
+        Some(row.topic_version),
+        draft.impacts[0].change_topic_version
+    );
+    assert_eq!(row.generated_drafts, draft.impacts);
+
+    // Updating renders the reached parts again and clears the impact of the
+    // new draft; the base keeps its fact.
+    let events = f.store.event_count();
+    let receipt = f.update_as(C).await.expect("update");
+    assert_eq!(receipt.version, 2);
+    assert_eq!(f.store.event_count(), events + 1);
+    let after = f.read(OWNER).await;
+    assert!(
+        after.drafts[0].impacts.is_empty(),
+        "the new draft is current"
+    );
+    assert_eq!(after.drafts[0].standing, DraftStandingWire::Current);
+    assert_eq!(after.drafts[1].impacts.len(), draft.impacts.len());
+}
+
+#[tokio::test]
+async fn a_correction_that_reaches_no_decision_marks_only_the_part_and_makes_no_row() {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    // U disputes P but is no premise or dependency: outside every premise chain.
+    f.linked_concept(B, ideapot_wire::LinkTargetKindWire::Claim, Some(U_TEXT))
+        .await;
+    let topic = f.topic_version_now();
+    let events = f.store.event_count();
+    f.correct_concept(B, 1).await;
+    assert_eq!(f.topic_version_now(), topic, "no context advance");
+    assert_eq!(f.store.event_count(), events + 1, "the concept stream only");
+    for viewer in [OWNER, C] {
+        let read = f.read(viewer).await;
+        let draft = &read.drafts[0];
+        let pending = draft.pending.as_ref().expect("the part to update");
+        assert_eq!(
+            pending
+                .parts
+                .iter()
+                .map(|part| part.heading.as_str())
+                .collect::<Vec<_>>(),
+            ["Open dissent and unresolved points"]
+        );
+        assert!(!pending.undetermined);
+        let [impact] = draft.impacts.as_slice() else {
+            panic!("one part: {:?}", draft.impacts)
+        };
+        assert_eq!(impact.cause, CONCEPT_CAUSE);
+        assert_eq!(
+            impact.part.as_deref(),
+            Some("Open dissent and unresolved points")
+        );
+        assert_eq!(impact.change_topic_version, None, "no S-09 row");
+        assert_eq!(impact.reconsideration, None);
+        assert!(!has_uuid(&json(&read)));
+    }
+    let review = f.impact_read(OWNER).await;
+    assert!(review.changes.is_empty(), "no row, no reconsideration");
+    // The update renders only the reached part.
+    let first = f.body_of(1);
+    f.update_as(C).await.expect("update");
+    let (old, new) = (section_texts(&first), section_texts(&f.body_of(2)));
+    assert_eq!(new[..3], old[..3]);
+    assert_eq!(new[4], old[4]);
+    let read = f.read(OWNER).await;
+    assert!(read.drafts[0].impacts.is_empty());
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+}
+
+#[tokio::test]
+async fn a_link_to_the_official_record_names_no_part_and_a_correction_before_the_draft_is_no_impact(
+) {
+    // Corrected before the draft was generated: nothing to reach.
+    let f = Fixture::officialized().await;
+    f.linked_concept(B, ideapot_wire::LinkTargetKindWire::Claim, Some(P_TEXT))
+        .await;
+    f.correct_concept(B, 1).await;
+    f.generate_prd(A).await;
+    let read = f.read(OWNER).await;
+    assert!(read.drafts[0].impacts.is_empty());
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+
+    // The official record the draft was rendered from is linked: the draft is
+    // reached without a part.
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.linked_concept(B, ideapot_wire::LinkTargetKindWire::Official, None)
+        .await;
+    f.correct_concept(B, 1).await;
+    let read = f.read(OWNER).await;
+    let draft = &read.drafts[0];
+    assert!(draft
+        .pending
+        .as_ref()
+        .is_some_and(|pending| pending.undetermined));
+    assert!(
+        draft
+            .impacts
+            .iter()
+            .all(|impact| impact.part.is_none() && impact.cause == CONCEPT_CAUSE),
+        "{:?}",
+        draft.impacts
+    );
+    assert!(!draft.impacts.is_empty());
+    // An undetermined scope is never updated.
+    let events = f.store.event_count();
+    assert!(f.update_as(A).await.is_err());
+    assert_eq!(f.store.event_count(), events);
+}
+
+#[tokio::test]
+async fn a_claim_and_the_official_record_linked_together_name_the_part_and_leave_the_draft_undetermined(
+) {
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.linked_concept(B, ideapot_wire::LinkTargetKindWire::Claim, Some(P_TEXT))
+        .await;
+    f.link_meaning(B, ideapot_wire::LinkTargetKindWire::Official, None)
+        .await;
+    f.correct_concept(B, 1).await;
+    let read = f.read(OWNER).await;
+    let draft = &read.drafts[0];
+    // The claim names its parts; the official record the draft was rendered
+    // from reaches the draft as a whole, so one undetermined row stands
+    // beside them (an undetermined scope is never updated).
+    assert!(draft.impacts.iter().any(|impact| impact.part.is_some()));
+    assert_eq!(
+        draft
+            .impacts
+            .iter()
+            .filter(|impact| impact.part.is_none())
+            .count(),
+        1
+    );
+    assert!(draft
+        .impacts
+        .iter()
+        .all(|impact| impact.cause == CONCEPT_CAUSE));
+    assert!(draft
+        .pending
+        .as_ref()
+        .is_some_and(|pending| pending.undetermined && !pending.parts.is_empty()));
+    assert!(f.update_as(A).await.is_err());
+}
+
+#[tokio::test]
+async fn a_generated_stream_that_cannot_be_folded_makes_the_assessment_unavailable_never_none() {
+    use ideapot_application::{
+        canonicalize, ArtifactVersionOfficialMarked, EventHeader, ExpectedStreamVersion,
+        GeneratedArtifactKind, IdPort, IdempotencyRecord,
+    };
+    let f = Fixture::officialized().await;
+    f.generate_prd(A).await;
+    f.linked_concept(B, ideapot_wire::LinkTargetKindWire::Claim, Some(P_TEXT))
+        .await;
+    f.correct_concept(B, 1).await;
+    // A mark of a version no draft has: the stored stream no longer folds.
+    let event = DomainEvent::GeneratedArtifact(
+        GeneratedArtifactEvent::ArtifactVersionOfficialMarked(ArtifactVersionOfficialMarked {
+            topic_id: f.topic,
+            kind: GeneratedArtifactKind::Prd,
+            version: 9,
+            marked_by: id(A),
+            marked_topic_version: 1,
+        }),
+    );
+    let key = f.command();
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: f.generated_stream(),
+                version: f.stream_len(f.generated_stream()),
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.ids.next_event_id(),
+                    causation_id: key,
+                    correlation_id: key,
+                    actor: human(A).actor,
+                    recorded_at: 1,
+                    stream_id: f.generated_stream(),
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: Vec::new(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(A),
+                    command_type: "SeedRawMark".into(),
+                    scope_marker: f.topic.to_string(),
+                    key,
+                },
+                request_digest: [8; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("the raw mark commits");
+    let read = ideapot_application::ConceptService::new(
+        f.store.clone(),
+        f.store.clone(),
+        f.store.clone(),
+        f.clock.clone(),
+    )
+    .read_reflected(id(OWNER), f.topic)
+    .await
+    .expect("S-06 still reads")
+    .0;
+    let impact = read.concepts[0].meanings[0]
+        .current
+        .correction_impact
+        .as_ref()
+        .expect("the correction impact");
+    assert!(impact.generated_drafts_unavailable, "never read as none");
+    assert!(impact.generated_drafts.is_empty());
+    assert_eq!(impact.claims.len(), 1, "the reach itself is still derived");
+}

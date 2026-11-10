@@ -70,16 +70,17 @@ pub use commands::{
     record_client_no_response, record_client_opinion, record_client_question_relayed,
     record_client_review, record_result_review_relay, supersede_client_statement,
 };
-use context::{caused_reaction, context_reaction, with_citing_claims, ContextRecords};
+use context::{context_reaction, with_citing_claims, ContextRecords};
 use digest::{
     correct_digest, no_response_digest, opinion_digest, pose_digest, record_digest, relay_digest,
     result_relay_digest, review_digest, supersede_digest,
 };
 
+use super::context_change::{caused_advance, ContextAdvance, Pending};
 use super::context_reason::excerpt;
 use super::impact::CachedContent;
 use super::official::{agreement_wire, current_official, official_record, CurrentOfficial};
-use super::reconsideration::{react, OfficialAgreementState, ReconsiderationReactionInput};
+use super::reconsideration::OfficialAgreementState;
 use super::topic_command::{
     length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
     TopicCommandPorts,
@@ -106,7 +107,7 @@ use ideapot_domain::{
         RecordResultReviewRelay, RelayedOfficialStanding, ResultRelayCurrency, ReviewEvidenceFacts,
         ReviewRecord,
     },
-    topic::{self, AdvanceTopicContext, TopicContextAdvanced, TopicWorkbenchState},
+    topic::TopicContextAdvanced,
 };
 use ideapot_kernel::{
     hashchain::EventHeader,
@@ -899,14 +900,6 @@ fn relay_expected(topic_id: Uuid, state: &ClientRelayState) -> ExpectedStreamVer
         stream_id: client_relay_stream_id(topic_id),
         version: state.version,
     }
-}
-
-/// One event of a judged batch with its header identity.
-struct Pending {
-    event_id: Uuid,
-    stream_id: Uuid,
-    causation_id: Uuid,
-    event: DomainEvent,
 }
 
 /// One judged batch, ready to commit; every header carries `recorded_at`.

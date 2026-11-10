@@ -414,8 +414,20 @@ async fn concepts_are_member_recorded_shared_identifier_free_and_hidden_from_out
     assert_eq!(concept.recorded_by, "junho");
     let meaning = &concept.meanings[0];
     assert_eq!(keys_of(meaning), ["current", "meaning", "previous"]);
+    // A corrected version also carries what the correction reached.
     assert_eq!(
         keys_of(&meaning.current),
+        [
+            "correction_impact",
+            "reason",
+            "recorded_by",
+            "sources",
+            "text",
+            "version"
+        ]
+    );
+    assert_eq!(
+        keys_of(&meaning.previous[0]),
         ["reason", "recorded_by", "sources", "text", "version"]
     );
     assert_eq!(meaning.current.recorded_by, "observer");

@@ -2195,6 +2195,102 @@ fn client_review_context_change_carrier_roundtrips_with_canonical_payload_keys()
 }
 
 #[test]
+fn concept_correction_carriers_roundtrip_with_canonical_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        official_stream_id, ChangeCause, ChangeCauseKind, ChangeTarget, ReconsiderationEvent,
+        ReconsiderationOpened, TopicContextAdvanced,
+    };
+    let id = Uuid::from_u128;
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::ConceptCorrected,
+        target: ChangeTarget::ConceptMeaning {
+            concept: 3,
+            meaning: 5,
+        },
+        event_id: id(40),
+    };
+    let wire_cause = serde_json::json!({
+        "kind": "ConceptCorrected",
+        "target": { "ConceptMeaning": { "concept": 3, "meaning": 5 } },
+        "event_id": id(40),
+    });
+    // The topic context advance the correction causes: the domain golden.
+    let advanced = DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: None,
+        material_version: None,
+        cause: Some(cause.clone()),
+        advanced_by: id(3),
+    });
+    let recorded = record_of(&advanced, id(1));
+    assert_eq!(
+        recorded.header.payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/topic_context_advanced_concept_corrected.canonical.hex"
+        ))
+    );
+    let wire = recorded_event_to_wire(&recorded).expect("concept correction carrier wire");
+    assert_eq!(wire.kind, "TopicContextAdvanced");
+    let fields = wire.payload.as_object().expect("payload fields");
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["advanced_by", "cause", "schema_version", "topic_id"]);
+    assert_eq!(fields["cause"], wire_cause);
+    let stored = recorded.header.payload.as_bytes();
+    for needle in [
+        "ConceptCorrected",
+        "ConceptMeaning",
+        "concept",
+        "meaning",
+        "event_id",
+        "kind",
+        "target",
+    ] {
+        assert!(contains(stored, needle.as_bytes()), "canonical {needle}");
+    }
+    assert!(!contains(stored, b"material_id"));
+    let rebuilt = reconstruct_event(&wire.kind, &serde_json::json!({ "event": wire.payload }))
+        .expect("carrier codec decodes");
+    assert_eq!(rebuilt, advanced);
+    verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+        .expect("canonical payload preserved");
+
+    // The reconsideration opening the same cause records: the second golden.
+    let opened = DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+        ReconsiderationOpened {
+            reconsideration: 1,
+            topic_id: id(1),
+            decision_id: id(2),
+            official_version: 1,
+            official_event_id: id(3),
+            agreed_topic_version: 8,
+            topic_version: 10,
+            causes: vec![cause],
+        },
+    ));
+    let recorded = record_of(&opened, official_stream_id(id(1)));
+    assert_eq!(
+        recorded.header.payload,
+        golden_bytes(include_str!(
+            "../../domain/tests/golden/agreement_reconsideration_opened_concept_corrected.canonical.hex"
+        ))
+    );
+    let wire = recorded_event_to_wire(&recorded).expect("opening wire");
+    assert_eq!(wire.kind, "Reconsideration");
+    let opened_fields = wire.payload["ReconsiderationOpened"]
+        .as_object()
+        .expect("opening fields");
+    assert_eq!(opened_fields["causes"], serde_json::json!([wire_cause]));
+    let rebuilt = reconstruct_event(&wire.kind, &serde_json::json!({ "event": wire.payload }))
+        .expect("opening codec decodes");
+    assert_eq!(rebuilt, opened);
+    verify_reconstructed_event_payload(&wire.kind, &rebuilt, &recorded.header.payload)
+        .expect("canonical payload preserved");
+}
+
+#[test]
 fn client_opinion_and_claim_interpretations_roundtrip_with_canonical_payload_keys() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{
@@ -2567,6 +2663,16 @@ fn generated_artifact_update_and_mark_roundtrip_through_the_wire_and_the_payload
                 kind: PartCauseKind::StatementSuperseded {
                     number: 1,
                     replacement: 2,
+                },
+            },
+            PartCause {
+                section: DraftSection::OpenDissent,
+                event_id: Some(id(122)),
+                kind: PartCauseKind::ConceptCorrected {
+                    concept: 3,
+                    meaning: 5,
+                    from_version: 1,
+                    to_version: 2,
                 },
             },
         ],

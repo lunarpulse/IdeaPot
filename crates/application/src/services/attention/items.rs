@@ -380,6 +380,7 @@ pub(super) fn claim_review_items(
             ClaimReviewNeedWire::CitedClientStatementChanged => {
                 cited_statement_change(read, claim, refs.current.interprets.as_deref())
             }
+            ClaimReviewNeedWire::LinkedMeaningCorrected => linked_meaning_change(read, claim),
             ClaimReviewNeedWire::CitedEvidenceChanged
             | ClaimReviewNeedWire::EvidenceUnavailable
             | ClaimReviewNeedWire::PrivateMaterialRevised => {
@@ -433,6 +434,9 @@ pub(super) fn claim_review_items(
             ClaimReviewNeedWire::CitedClientStatementChanged => {
                 "A client statement your claim interprets was corrected or superseded."
             }
+            ClaimReviewNeedWire::LinkedMeaningCorrected => {
+                "A concept meaning your claim is linked to was corrected."
+            }
         };
         let mut item = read.draft(
             "claim_review_needed",
@@ -458,6 +462,31 @@ pub(super) fn claim_review_items(
         items.push(item);
     }
     items
+}
+
+/// The newest correction of a concept meaning the claim is still linked to
+/// at an earlier version (the S-02 `meaning_corrections` of the claim), on
+/// this topic's concept stream: `(event id, recorded at)` keying a
+/// `LinkedMeaningCorrected` item. Computed from `s0` only.
+fn linked_meaning_change(read: &TopicRead<'_>, claim: &ClaimWire) -> Option<(Uuid, i64)> {
+    let stream_id = ideapot_domain::concept::concept_stream_id(read.topic_id);
+    read.s0.events.iter().rev().find_map(|record| {
+        if record.header.stream_id != stream_id {
+            return None;
+        }
+        match &record.event {
+            DomainEvent::Concept(ideapot_domain::concept::ConceptEvent::MeaningCorrected(
+                event,
+            )) if event.topic_id == read.topic_id
+                && claim.meaning_corrections.iter().any(|linked| {
+                    linked.concept == event.concept && linked.meaning == event.meaning
+                }) =>
+            {
+                Some((record.header.event_id, record.header.recorded_at))
+            }
+            _ => None,
+        }
+    })
 }
 
 /// The last correction of, or later client statement superseding, a client

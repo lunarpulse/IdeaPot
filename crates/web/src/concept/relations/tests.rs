@@ -45,6 +45,7 @@ fn meaning(number: u64, version: u64) -> MeaningWire {
             recorded_by: "owner".into(),
             reason: None,
             sources: vec![],
+            correction_impact: None,
         },
         previous: vec![],
     }

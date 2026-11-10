@@ -276,7 +276,9 @@ test("two members record independent meanings of the same spelling and an indepe
     expect(account.meanings.map(entry => [entry.meaning, entry.current.version, entry.current.recorded_by, entry.previous.length])).toEqual([[1, 2, OBSERVER, 1], [2, 1, OBSERVER, 0]]);
     const [current] = account.meanings;
     const sourceOf = (title: string | null, kind: ConceptSourceRead["kind"] = "material") => ({ kind, handle: kind === "statement" ? 1 : candidate(ownerRead, title!).handle, title, version: 1, current_version: 1 });
-    expect(current.current).toEqual({ version: 2, text: textA2, recorded_by: OBSERVER, reason, sources: [sourceOf(interview), sourceOf(callLog), sourceOf(null, "statement")].sort((a, b) => (a.kind === b.kind ? a.handle - b.handle : a.kind === "material" ? -1 : 1)) });
+    // A correction no recorded link reaches still says what it reached (nothing linked), never "no impact" (7.7).
+    const noLinks = { decision: "not_reached", claims: [], wordings: [], officials: [], statements: [], dependent_meanings: [] };
+    expect(current.current).toEqual({ version: 2, text: textA2, recorded_by: OBSERVER, reason, correction_impact: noLinks, sources: [sourceOf(interview), sourceOf(callLog), sourceOf(null, "statement")].sort((a, b) => (a.kind === b.kind ? a.handle - b.handle : a.kind === "material" ? -1 : 1)) });
     expect(current.previous).toEqual([{ version: 1, text: textA, recorded_by: OWNER, reason: null, sources: firstRead.concepts[0].meanings[0].current.sources }]);
     expect(account.meanings[1].current).toMatchObject({ version: 1, text: textB, recorded_by: OBSERVER, reason: null });
     expect(ledger).toMatchObject({ concept: 2, term: "Account", recorded_by: OBSERVER });

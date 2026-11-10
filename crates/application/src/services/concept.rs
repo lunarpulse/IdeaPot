@@ -25,6 +25,13 @@
 //! topic change between the judgement and the commit is a `Conflict`; a source
 //! the viewer cannot use is one fixed `Invalid`.
 //!
+//! A correction of a meaning that an active link ties to the current decision
+//! wording, the current official record or a claim of a premise chain also
+//! writes, in the same atomic batch, the `ConceptCorrected` topic context
+//! advance and the reconsideration reaction (see [`impact`]); a correction
+//! that reaches nothing there writes nothing beyond the concept stream, and
+//! the receipt and the request digest are the same either way.
+//!
 //! The read takes one snapshot (concepts, candidates and the visibility of
 //! every cited source come from it) and one light access recheck. A source
 //! the viewer cannot use now (a private material of someone else, a
@@ -32,6 +39,7 @@
 //! never listed: no placeholder, no count, no position.
 mod commands;
 mod digest;
+pub(crate) mod impact;
 mod links;
 mod read;
 mod relations;

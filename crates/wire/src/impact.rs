@@ -111,10 +111,46 @@ pub struct ImpactChangeWire {
     /// otherwise so other rows keep their earlier bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_review: Option<ImpactClientReviewWire>,
+    /// The concept meaning correction that is this row's cause; omitted
+    /// otherwise so other rows keep their earlier bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept_correction: Option<ImpactConceptCorrectionWire>,
     /// The generated drafts (of any kind) parts this change reaches (S-10), derived on
     /// read; omitted when none so other rows keep their earlier bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generated_drafts: Vec<ArtifactImpactWire>,
+}
+
+/// The concept meaning correction that is a row's cause: the meaning's public
+/// numbers and the versions it moved between, and what the recorded links
+/// that were active just before it reached besides claims (the row's own
+/// `claims` list the linked claims). The linked decision wording and official
+/// versions, the linked claims' states and the meaning's text stay on S-06.
+/// Addressed by numbers only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactConceptCorrectionWire {
+    pub concept: u64,
+    pub meaning: u64,
+    pub previous_version: u64,
+    pub version: u64,
+    /// The client statements the recorded links reached, `(number, version)`
+    /// ascending.
+    pub statements: Vec<ImpactCorrectedStatementWire>,
+    /// The meanings that depend on the corrected one (one step, shown for
+    /// information only), `(concept, meaning)` ascending.
+    pub dependent_meanings: Vec<ImpactDependentMeaningWire>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactCorrectedStatementWire {
+    pub statement: u64,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactDependentMeaningWire {
+    pub concept: u64,
+    pub meaning: u64,
 }
 
 /// The client review response that is a row's cause: what the client said
@@ -205,6 +241,9 @@ pub enum ImpactCauseKindWire {
     ParticipationScopeAccepted,
     ClientStatementRecorded,
     ClientReviewRecorded,
+    /// A concept meaning that a recorded link ties to the decision context
+    /// was corrected.
+    ConceptCorrected,
     /// A cause the viewer cannot verify; it carries no detail.
     Unverified,
 }
@@ -235,6 +274,9 @@ pub enum ImpactClaimRoleWire {
     /// A claim the client review response of the row was marked as
     /// changing.
     ChangedByClientReview,
+    /// A claim an active link tied to the earlier version of the concept
+    /// meaning the row's correction changed.
+    LinkedToCorrectedMeaning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

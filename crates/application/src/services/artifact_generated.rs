@@ -29,7 +29,7 @@ mod render;
 mod revise;
 
 pub use commands::generate_artifact;
-pub(crate) use impact::for_review;
+pub(crate) use impact::{for_review, ReviewDrafts};
 pub use read::ArtifactService;
 pub use revise::{mark_artifact_official, update_artifact};
 

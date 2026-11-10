@@ -139,7 +139,7 @@ impl<'a> Targets<'a> {
         })
     }
 
-    fn claim(&self, claim_id: Uuid) -> Option<&ClaimCandidate<'a>> {
+    pub(super) fn claim(&self, claim_id: Uuid) -> Option<&ClaimCandidate<'a>> {
         self.claims
             .iter()
             .find(|candidate| candidate.claim_id == claim_id)

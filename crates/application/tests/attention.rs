@@ -83,6 +83,7 @@ const PRIVATE_REVISED: &str = "Your Only-me material cited here was revised.";
 const STATEMENT_CHANGED: &str =
     "A client statement your claim interprets was corrected or superseded.";
 const INVALID_KEYS: &str = "Choose an item to mark as read";
+const MEANING_CORRECTED: &str = "A concept meaning your claim is linked to was corrected.";
 const IMPACT_LINK: &str = "Review the impact (S-09)";
 
 fn impact_anchor(topic_version: u64) -> String {
@@ -3119,6 +3120,12 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
         .await
         .expect("a cited statement advances the context");
     assert!(corrected_at > withdrawn_at);
+    // The owner links a concept meaning to the bystander's claim and then
+    // corrects that meaning. The claim is outside every decision, so the
+    // correction advances no topic version: the claim's contributor gets an
+    // item without an S-09 link.
+    w.link_claim_then_correct_meaning(OWNER, B, "SECRET-LINKED-CLAIM")
+        .await;
 
     let workbench = TopicWorkbenchService::new(
         w.store.clone(),
@@ -3160,6 +3167,8 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
                         ClaimReviewNeedWire::CitedClientStatementChanged => {
                             (STATEMENT_CHANGED, Some(impact_anchor(corrected_at)))
                         }
+                        // The correction reached no decision: no S-09 row.
+                        ClaimReviewNeedWire::LinkedMeaningCorrected => (MEANING_CORRECTED, None),
                     };
                     assert_eq!(items[0].reason, reason);
                     let links: Vec<(&str, &str, Screen)> = items[0]
@@ -3187,6 +3196,7 @@ async fn claim_review_items_agree_with_the_s02_claim_review_need_for_own_claims_
         ClaimReviewNeedWire::EvidenceUnavailable,
         ClaimReviewNeedWire::PrivateMaterialRevised,
         ClaimReviewNeedWire::CitedClientStatementChanged,
+        ClaimReviewNeedWire::LinkedMeaningCorrected,
     ] {
         assert!(needs.contains(&need), "{need:?} exercised");
     }
@@ -3308,6 +3318,87 @@ fn statement_citations(statements: &[(u64, u64)]) -> Vec<ClientStatementCitation
 }
 
 impl World {
+    /// `who` records concept 1 with one meaning, links that meaning to the
+    /// new claim `body` of `claim_owner` and corrects the meaning.
+    async fn link_claim_then_correct_meaning(&self, who: u128, claim_owner: u128, body: &str) {
+        self.claim(claim_owner, "Uncertainty", body, None, Vec::new())
+            .await;
+        let ports = self.scope_ports();
+        ideapot_application::create_concept(
+            &ports,
+            &human(who),
+            ideapot_application::CreateConceptRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                term: "Account".into(),
+                text: "A billing entity".into(),
+                candidate_snapshot: 0,
+                sources: Vec::new(),
+            },
+        )
+        .await
+        .expect("concept created");
+        let read = ideapot_application::ConceptService::new(
+            self.store.clone(),
+            self.store.clone(),
+            self.store.clone(),
+            self.clock.clone(),
+        )
+        .read_reflected(id(who), self.topic)
+        .await
+        .expect("concept read")
+        .0;
+        let target = read
+            .target_candidates
+            .iter()
+            .find(|candidate| {
+                candidate.kind == ideapot_wire::LinkTargetKindWire::Claim
+                    && candidate.text.as_deref() == Some(body)
+            })
+            .expect("the claim is a link target");
+        ideapot_application::record_link(
+            &ports,
+            &human(who),
+            ideapot_application::RecordLinkRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                meaning: ideapot_wire::MeaningEndWire {
+                    concept: 1,
+                    meaning: 1,
+                    version: 1,
+                },
+                target: ideapot_wire::LinkTargetChoiceWire {
+                    kind: target.kind,
+                    handle: target.handle,
+                    version: target.version,
+                },
+                target_snapshot: read.target_snapshot,
+                condition: String::new(),
+                candidate_snapshot: 0,
+                sources: Vec::new(),
+            },
+        )
+        .await
+        .expect("link recorded");
+        ideapot_application::correct_meaning(
+            &ports,
+            &human(who),
+            ideapot_application::CorrectMeaningRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                concept: 1,
+                meaning: 1,
+                version: 1,
+                text: "A paying organisation".into(),
+                reason: "SECRET-CONCEPT-REASON".into(),
+                candidate_snapshot: 0,
+                sources: Vec::new(),
+            },
+        )
+        .await
+        .expect("meaning corrected");
+    }
+
     /// `who` keeps client question 1.
     async fn client_question(&self, who: u128) {
         pose_client_question(

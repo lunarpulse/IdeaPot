@@ -28,7 +28,7 @@
 use super::{
     check_raw, pin_draft, preselected_sources, selected_of, snapshot_of, source_error, source_text,
     sources_of, text_of, toggled, use_pick_reset, Candidates, Pick, SourceChoices, SourcePick,
-    PREVIOUS, RECORDED_BY, SOURCES, VERSION,
+    CLAIM_STATE, CONDITION_FACT, PREVIOUS, RECORDED_BY, SOURCES, VERSION,
 };
 use crate::command::{
     use_controller, Command, Controller, OutcomeLine, Recovery, RecoveryWording, Retry, Wording,
@@ -84,9 +84,7 @@ const CURRENT_VERSION: &str = "Current version";
 const RETRACTED: &str = "Retracted";
 const CHANGED: &str = "Changed";
 const SUPERSEDED: &str = "Superseded";
-const CONDITION_FACT: &str = "Condition";
 const TARGET_TEXT: &str = "Target text";
-const CLAIM_STATE: &str = "Claim state";
 const UNCERTAINTY: &str = "Uncertainty";
 const STANDING: &str = "Standing";
 

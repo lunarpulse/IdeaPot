@@ -17,6 +17,7 @@ pub mod command_handler;
 pub mod comment_handler;
 pub mod concept;
 pub mod context_assembler;
+mod context_change;
 mod context_reason;
 pub mod execution;
 pub mod expert_exchange;

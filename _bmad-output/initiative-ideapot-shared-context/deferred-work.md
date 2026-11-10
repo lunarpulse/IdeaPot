@@ -297,3 +297,13 @@
 - 중복 정리 후보(7.12): web `ChoiceSelect`와 공유 `Choice` select, `RelationList`/`LinkList`의 행별 `data` 깊은 복제, web `SERVER_UNAVAILABLE`가 application 고정 문장을 문자열로 재선언(wire로 올리기), SSE fixture가 쓰는 `set_artifact_membership` 이름, `optional_block`의 제어문자 이중 검사.
 - 성능 후보: S-06 읽기가 같은 대상 본문을 후보와 연결 버전마다 다시 읽고(읽기당 메모화 없음), `Targets::of`가 결정 stream을 `Fold`와 별도로 다시 접으며, 철회가 판단에 쓰지 않는 전체 대상 fold를 만든다.
 - `LinkReceipt`가 연결·대상 정보를 담지 않아 재시도 receipt만으로 의도한 연결이 기록되었는지 구별할 수 없고, 연결 id 충돌이 "개념을 기록할 수 없다" 문장으로 표시된다(id 충돌은 `next_uuid` 결함에서만 가능).
+
+## Deferred from: epic-artifacts-and-handoff 7.7 review (2026-11-11)
+
+- `Followup.declared`와 `reaction.expected`가 같은 선언을 이중으로 담아 `assemble`의 keep-first 규칙이 두 목록의 불일치를 가릴 수 있다(`caused_advance`가 이미 확장). 반응이 없는 경로에만 `declared`를 넘기도록 정리한다(7.12).
+- `relay_woke`는 이제 `ClientRelay | Concept`를 다루므로 이름이 맞지 않는다(`burst_woke` 등으로 변경, 7.12).
+- 개념 정정 원인 문장의 앞부분("Concept c, meaning m was corrected from vP to vN")이 `context_reason::resolve`와 `impact.rs::resolve`에서 따로 만들어져 S-07/S-08 이유와 S-09 행 문구가 어긋날 수 있다. 공통 helper로 합친다(7.12).
+- attention의 `linked_meaning_change`가 "가장 최근 정정"을 `ConceptImpact`와 별도로 재계산한다(`ClaimMeaningCorrectionWire`가 event id를 싣지 못해서). `ConceptImpact`를 재사용하면 한 구현만 남는다.
+- e2e `targetCandidate`(support.ts)와 `concept-relations.spec.ts`의 `candidateOf`/`keyOf`가 같은 일을 한다.
+- S-02의 workbench 읽기는 이 스토리와 무관하게 이미 전체 snapshot 두 번을 잡아 "읽기당 전체 snapshot 1 + 가벼운 recheck 1" 예산을 넘는다. 새 테스트는 정정이 snapshot을 더하지 않음만 확인한다.
+- S-06의 연결 claim에서 S-02로 가는 이동은 만들지 않았다: S-02 anchor가 `claim-{uuid}`라 UUID가 S-06 DTO로 나가면 안 된다. handle로 S-02 anchor를 해석하는 경로를 만들어야 한다.

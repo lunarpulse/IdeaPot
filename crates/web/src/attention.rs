@@ -37,6 +37,11 @@ const ATTENTION_KINDS: &[ChangeKind] = &[
     // statement that does not advance the context, change only the client
     // relay records; marked ones also change `Topic` and `Agreement`.
     ChangeKind::ClientRelay,
+    // Every concept record (a concept, meaning, relation or link recorded,
+    // corrected or retracted) wakes the list; only a meaning correction that
+    // reaches a claim or the decision context can create review and impact
+    // items.
+    ChangeKind::Concept,
 ];
 
 #[cfg(feature = "server")]
@@ -1144,6 +1149,11 @@ mod tests {
     #[test]
     fn a_participation_objection_refreshes_the_list() {
         assert!(ATTENTION_KINDS.contains(&ChangeKind::ParticipationScope));
+    }
+
+    #[test]
+    fn a_concept_meaning_correction_refreshes_the_list() {
+        assert!(ATTENTION_KINDS.contains(&ChangeKind::Concept));
     }
 
     #[test]

@@ -40,6 +40,7 @@ fn version_of(
         recorded_by: by.into(),
         reason: reason.map(Into::into),
         sources,
+        correction_impact: None,
     }
 }
 
@@ -1680,4 +1681,372 @@ fn a_confirmed_correction_starts_the_next_form_again_from_the_current_sources() 
     let html = dioxus_ssr::render(&dom);
     let form = between(&html, "<summary>Correct meaning</summary>", "</details>");
     assert_eq!(form.matches("checked").count(), 2, "{form}");
+}
+
+// ── Correction impact ──────────────────────────────────────────────────────
+
+fn draft_part(part: Option<&str>) -> ideapot_wire::ArtifactImpactWire {
+    ideapot_wire::ArtifactImpactWire {
+        kind: "PRD".into(),
+        draft_version: 2,
+        official_version: 1,
+        generated_topic_version: 3,
+        current_topic_version: 6,
+        part: part.map(Into::into),
+        reconsideration: None,
+        cause: "Concept 1, meaning 1 was corrected: version 1 → 2.".into(),
+        change_topic_version: Some(5),
+    }
+}
+
+fn linked_claim(claim: u64, review: ideapot_wire::ImpactClaimReviewWire) -> CorrectionClaimWire {
+    CorrectionClaimWire {
+        claim,
+        linked_version: 1,
+        text: format!("Claim {claim} excerpt"),
+        epistemic_state: None,
+        condition: None,
+        review,
+    }
+}
+
+/// Claim 1 at the linked version: a conditional assumption with its
+/// condition.
+fn conditional_claim() -> CorrectionClaimWire {
+    CorrectionClaimWire {
+        epistemic_state: Some("Conditional assumption".into()),
+        condition: Some("If invoices are monthly".into()),
+        ..linked_claim(1, ideapot_wire::ImpactClaimReviewWire::ReviewNeeded)
+    }
+}
+
+/// What correcting v1 to v2 reached: three claims, a decision wording, an
+/// official record, a client statement and a dependent meaning; it reached
+/// the decision, opened reconsideration 1 and has its row on S-09.
+fn reached_impact() -> CorrectionImpactWire {
+    CorrectionImpactWire {
+        decision: CorrectionDecisionWire::Reached,
+        claims: vec![
+            conditional_claim(),
+            linked_claim(2, ideapot_wire::ImpactClaimReviewWire::ReviewedSince),
+            linked_claim(3, ideapot_wire::ImpactClaimReviewWire::NotApplicable),
+        ],
+        wordings: vec![2],
+        officials: vec![1],
+        statements: vec![CorrectionStatementWire {
+            statement: 3,
+            version: 1,
+        }],
+        dependent_meanings: vec![CorrectionDependentWire {
+            concept: 2,
+            meaning: 3,
+        }],
+        generated_drafts: vec![draft_part(Some("Premises and evidence")), draft_part(None)],
+        generated_drafts_unavailable: false,
+        reconsideration: Some(ideapot_wire::ImpactReconsiderationWire {
+            reconsideration: 1,
+            opened_by_this_change: true,
+        }),
+        change_anchor: Some("impact-change-v5".into()),
+    }
+}
+
+/// What correcting v2 to v3 reached: no recorded link, one dependent
+/// meaning; it joined reconsideration 1 and its drafts could not be
+/// assessed.
+fn unlinked_impact() -> CorrectionImpactWire {
+    CorrectionImpactWire {
+        decision: CorrectionDecisionWire::NotReached,
+        claims: vec![],
+        wordings: vec![],
+        officials: vec![],
+        statements: vec![],
+        dependent_meanings: vec![CorrectionDependentWire {
+            concept: 2,
+            meaning: 3,
+        }],
+        generated_drafts: vec![],
+        generated_drafts_unavailable: true,
+        reconsideration: Some(ideapot_wire::ImpactReconsiderationWire {
+            reconsideration: 1,
+            opened_by_this_change: false,
+        }),
+        change_anchor: None,
+    }
+}
+
+/// Meaning 1 of concept 1 at v3 (impact without links) with v2 (impact that
+/// reached the decision) and v1 (no impact) before it.
+fn corrected_meaning(current: CorrectionImpactWire, earlier: CorrectionImpactWire) -> MeaningWire {
+    let mut third = version_of(3, "Third", "owner", Some("Why 3"), vec![]);
+    third.correction_impact = Some(current);
+    let mut second = version_of(2, "Second", "observer", Some("Why 2"), vec![]);
+    second.correction_impact = Some(earlier);
+    meaning_of(
+        1,
+        third,
+        vec![second, version_of(1, "First", "owner", None, vec![])],
+    )
+}
+
+fn impact_topic(meaning: MeaningWire) -> ConceptsWire {
+    concepts(
+        vec![concept_of(1, "Account", "owner", vec![meaning])],
+        vec![],
+        vec![],
+    )
+}
+
+#[test]
+fn every_corrected_version_shows_what_its_recorded_links_reached() {
+    let html = render_list(impact_topic(corrected_meaning(
+        unlinked_impact(),
+        reached_impact(),
+    )));
+    let routes = "/topics/00000000-0000-0000-0000-000000000007";
+    // The current version: no link reached anything; the dependent meaning is
+    // still listed, and no decision line claims more than the sentence.
+    let current = between(&html, "<section id=\"meaning-1-v3-impact\"", "</section>");
+    assert_in_order(
+        current,
+        &[
+            "data-correction-decision=\"not_reached\" aria-labelledby=\"meaning-1-v3-impact-heading\"",
+            "<p id=\"meaning-1-v3-impact-heading\" class=\"font-semibold\">Correction impact</p>",
+            "<p id=\"meaning-1-v3-impact-none\">No recorded links reach claims or decisions; other dependence is not known.</p>",
+            "<ul id=\"meaning-1-v3-impact-dependents\" class=\"list-disc pl-5\"><li>Dependent meaning 2.3</li></ul>",
+            "<p id=\"meaning-1-v3-impact-reconsideration\">Joined open reconsideration 1</p>",
+            "<p id=\"meaning-1-v3-impact-generated-drafts-unavailable\" role=\"status\">Generated artifact drafts could not be assessed.</p>",
+        ],
+    );
+    for absent in [
+        "Recorded links at the earlier meaning",
+        "Decision impact",
+        "Open recorded change (S-09)",
+        "-generated-drafts\"",
+    ] {
+        assert!(!current.contains(absent), "{absent}: {current}");
+    }
+    // The previous version, in the earlier versions list after its facts.
+    assert_in_order(
+        &html,
+        &[
+            "<li id=\"meaning-1-v2\"",
+            "<dl id=\"meaning-1-v2-record\"",
+            "<section id=\"meaning-1-v2-impact\" data-correction-decision=\"reached\"",
+        ],
+    );
+    let earlier = between(&html, "<section id=\"meaning-1-v2-impact\"", "</section>");
+    assert_in_order(
+        earlier,
+        &[
+            "Correction impact</p>",
+            "<p id=\"meaning-1-v2-impact-links-label\">Recorded links at the earlier meaning</p>",
+            "<li id=\"meaning-1-v2-impact-claim-1\" data-claim-review=\"review_needed\"><p>Linked claim 1 v1</p><p class=\"whitespace-pre-wrap\">Claim 1 excerpt</p><p>Claim state: Conditional assumption</p><p class=\"whitespace-pre-wrap\">Condition: If invoices are monthly</p><p>Review needed</p></li>",
+            "<li id=\"meaning-1-v2-impact-claim-2\" data-claim-review=\"reviewed_since\"><p>Linked claim 2 v1</p><p class=\"whitespace-pre-wrap\">Claim 2 excerpt</p><p>Reviewed since</p></li>",
+            "<li id=\"meaning-1-v2-impact-claim-3\" data-claim-review=\"not_applicable\"><p>Linked claim 3 v1</p><p class=\"whitespace-pre-wrap\">Claim 3 excerpt</p>",
+            "<li>Decision wording v2</li>",
+            "<li>Official record v1</li>",
+            "<li>Client statement 3 v1</li>",
+            "<ul id=\"meaning-1-v2-impact-dependents\" class=\"list-disc pl-5\"><li>Dependent meaning 2.3</li></ul>",
+            "<p id=\"meaning-1-v2-impact-decision\">Decision impact: reached</p>",
+            "<p id=\"meaning-1-v2-impact-reconsideration\">Opened reconsideration 1</p>",
+            &format!("<a id=\"meaning-1-v2-impact-change\" class=\"block underline\" href=\"{routes}/impact#impact-change-v5\">Open recorded change (S-09)</a>"),
+            "Generated artifact drafts</p>",
+            "<ul id=\"meaning-1-v2-impact-generated-drafts\">",
+            "<li id=\"meaning-1-v2-impact-generated-draft-2-premises-and-evidence\" data-impact-part=\"determined\">",
+            "Affected part: Premises and evidence",
+            &format!("href=\"{routes}/artifacts#artifact-draft-2\""),
+            "<li id=\"meaning-1-v2-impact-generated-draft-2-undetermined\" data-impact-part=\"undetermined\">",
+            "Affected part: undetermined",
+        ],
+    );
+    let third = between(earlier, "<li id=\"meaning-1-v2-impact-claim-3\"", "</li>");
+    assert!(!third.contains("Review"), "{third}");
+    assert!(!earlier.contains("No recorded links reach"), "{earlier}");
+    assert!(!earlier.contains("could not be assessed"), "{earlier}");
+    // The first version corrects nothing and has no impact block.
+    let first = between(&html, "<li id=\"meaning-1-v1\"", "</li>");
+    assert!(!first.contains("Correction impact"), "{first}");
+    assert_eq!(html.matches("Correction impact</p>").count(), 2, "{html}");
+    // Only the topic's routes carry an identifier.
+    let without_routes = html.replace(&topic().to_string(), "");
+    assert!(!has_uuid(&without_routes), "{without_routes}");
+}
+
+/// A failed refresh shows no generated draft part a correction reached (the
+/// viewer may have lost the draft since); the correction says its drafts
+/// could not be assessed instead, and every other impact fact stays.
+#[test]
+fn a_failed_refresh_shows_no_generated_draft_part_and_says_the_drafts_could_not_be_assessed() {
+    // v3 listed two draft parts; v2 listed none and was assessed.
+    let mut none = unlinked_impact();
+    none.generated_drafts_unavailable = false;
+    let read = impact_topic(corrected_meaning(reached_impact(), none));
+    let fresh = render_list(read.clone());
+    assert!(
+        fresh.contains("Affected part: Premises and evidence"),
+        "{fresh}"
+    );
+    let shown = without_sources(&read);
+    let meaning = &shown.concepts[0].meanings[0];
+    let reached = meaning.current.correction_impact.as_ref().expect("v3");
+    assert!(reached.generated_drafts.is_empty());
+    assert!(reached.generated_drafts_unavailable);
+    // A correction that listed no draft part still lists none.
+    let earlier = meaning.previous[0].correction_impact.as_ref().expect("v2");
+    assert!(earlier.generated_drafts.is_empty());
+    assert!(!earlier.generated_drafts_unavailable);
+    let html = render_list(shown);
+    let section = between(&html, "<section id=\"meaning-1-v3-impact\"", "</section>");
+    for absent in [
+        "Generated artifact drafts</p>",
+        "Affected part",
+        "artifact-draft-",
+    ] {
+        assert!(!section.contains(absent), "{absent}: {section}");
+    }
+    assert_in_order(
+        section,
+        &[
+            "<li id=\"meaning-1-v3-impact-claim-1\" data-claim-review=\"review_needed\">",
+            "Claim state: Conditional assumption",
+            "<p id=\"meaning-1-v3-impact-decision\">Decision impact: reached</p>",
+            "<p id=\"meaning-1-v3-impact-generated-drafts-unavailable\" role=\"status\">Generated artifact drafts could not be assessed.</p>",
+        ],
+    );
+    let earlier = between(&html, "<section id=\"meaning-1-v2-impact\"", "</section>");
+    assert!(!earlier.contains("could not be assessed"), "{earlier}");
+}
+
+#[test]
+fn the_decision_line_follows_the_recorded_links() {
+    assert_eq!(
+        decision_text(CorrectionDecisionWire::Reached),
+        "Decision impact: reached"
+    );
+    assert_eq!(
+        decision_text(CorrectionDecisionWire::Undetermined),
+        "Decision impact: undetermined"
+    );
+    assert_eq!(
+        decision_text(CorrectionDecisionWire::NotReached),
+        "Decision impact: not reached by recorded links; other dependence is not known."
+    );
+    // Links that do not reach the decision say so, with no reconsideration,
+    // recorded change or draft lines.
+    let mut not_reached = reached_impact();
+    not_reached.decision = CorrectionDecisionWire::NotReached;
+    not_reached.claims.clear();
+    not_reached.wordings.clear();
+    not_reached.officials.clear();
+    not_reached.dependent_meanings.clear();
+    not_reached.generated_drafts.clear();
+    not_reached.reconsideration = None;
+    not_reached.change_anchor = None;
+    let mut undetermined = reached_impact();
+    undetermined.decision = CorrectionDecisionWire::Undetermined;
+    undetermined.change_anchor = None;
+    let html = render_list(impact_topic(corrected_meaning(not_reached, undetermined)));
+    let current = between(&html, "<section id=\"meaning-1-v3-impact\"", "</section>");
+    assert_in_order(
+        current,
+        &[
+            "Recorded links at the earlier meaning",
+            "<li>Client statement 3 v1</li>",
+            "<p id=\"meaning-1-v3-impact-decision\">Decision impact: not reached by recorded links; other dependence is not known.</p>",
+        ],
+    );
+    for absent in [
+        "No recorded links reach",
+        "Dependent meaning",
+        "reconsideration",
+        "Open recorded change (S-09)",
+        "Generated artifact drafts",
+    ] {
+        assert!(!current.contains(absent), "{absent}: {current}");
+    }
+    let earlier = between(&html, "<section id=\"meaning-1-v2-impact\"", "</section>");
+    assert!(
+        earlier
+            .contains("<p id=\"meaning-1-v2-impact-decision\">Decision impact: undetermined</p>"),
+        "{earlier}"
+    );
+    assert!(
+        !earlier.contains("Open recorded change (S-09)"),
+        "{earlier}"
+    );
+}
+
+#[test]
+fn a_confirmed_correction_says_the_decision_context_changed_only_when_the_read_shows_it() {
+    assert_eq!(OPEN_CONCEPT, "Open concept (S-06)");
+    assert_eq!(
+        concepts_href(topic()),
+        crate::Route::Concepts {
+            topic_id: topic().to_string()
+        }
+        .to_string()
+    );
+    let recorded = |version| Target {
+        concept: 1,
+        meaning: 1,
+        version,
+    };
+    // The current version v3 reached the decision and has its S-09 row.
+    let reached = corrected_meaning(reached_impact(), unlinked_impact());
+    assert_eq!(
+        corrected_text(&reached, 1, recorded(3)),
+        "Meaning corrected. Linked decision context changed."
+    );
+    // Another version, meaning or concept, or a read that does not show the
+    // recorded version yet, keeps the plain status.
+    assert_eq!(corrected_text(&reached, 1, recorded(2)), CORRECTED);
+    assert_eq!(corrected_text(&reached, 1, recorded(4)), CORRECTED);
+    assert_eq!(corrected_text(&reached, 2, recorded(3)), CORRECTED);
+    let other_meaning = Target {
+        meaning: 2,
+        ..recorded(3)
+    };
+    assert_eq!(corrected_text(&reached, 1, other_meaning), CORRECTED);
+    // Reaching the decision without a recorded change on S-09, or a recorded
+    // change that does not reach the decision, keeps the plain status.
+    let mut no_row = reached_impact();
+    no_row.change_anchor = None;
+    assert_eq!(
+        corrected_text(
+            &corrected_meaning(no_row, unlinked_impact()),
+            1,
+            recorded(3)
+        ),
+        CORRECTED
+    );
+    for decision in [
+        CorrectionDecisionWire::Undetermined,
+        CorrectionDecisionWire::NotReached,
+    ] {
+        let mut impact = reached_impact();
+        impact.decision = decision;
+        assert_eq!(
+            corrected_text(
+                &corrected_meaning(impact, unlinked_impact()),
+                1,
+                recorded(3)
+            ),
+            CORRECTED,
+            "{decision:?}"
+        );
+    }
+    // A version shown among the earlier ones counts too (a later correction
+    // was read before this status settled).
+    assert_eq!(
+        corrected_text(
+            &corrected_meaning(unlinked_impact(), reached_impact()),
+            1,
+            recorded(2)
+        ),
+        "Meaning corrected. Linked decision context changed."
+    );
+    let mut without = corrected_meaning(reached_impact(), reached_impact());
+    without.current.correction_impact = None;
+    assert_eq!(corrected_text(&without, 1, recorded(3)), CORRECTED);
 }

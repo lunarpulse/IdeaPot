@@ -2493,6 +2493,7 @@ fn sparse_impact_change() -> ideapot_wire::ImpactChangeWire {
         scope_objection: None,
         client_statement: None,
         client_review: None,
+        concept_correction: None,
         generated_drafts: vec![],
     }
 }
@@ -2593,6 +2594,7 @@ fn full_impact_change() -> ideapot_wire::ImpactChangeWire {
         scope_objection: None,
         client_statement: None,
         client_review: None,
+        concept_correction: None,
         generated_drafts: vec![],
     }
 }
@@ -6743,6 +6745,7 @@ fn the_concept_read_has_a_fixed_key_set_with_null_for_what_is_absent_and_no_ids(
         recorded_by: "mina".into(),
         reason: reason.map(Into::into),
         sources,
+        correction_impact: None,
     };
     let read = ConceptsWire {
         schema_version: 1,
@@ -7178,5 +7181,243 @@ fn the_relation_and_link_wires_have_fixed_key_sets_deny_unknown_fields_and_carry
     ] {
         assert!(!text.contains("uuid") && !text.contains("_id"), "{text}");
         assert!(text.contains(":null"), "{text}");
+    }
+}
+
+#[test]
+fn a_concept_correction_row_adds_only_its_key_to_an_impact_change() {
+    use ideapot_wire::{
+        workbench::ChangeTargetWire, ImpactCauseKindWire, ImpactClaimRoleWire,
+        ImpactConceptCorrectionWire, ImpactCorrectedStatementWire, ImpactDependentMeaningWire,
+    };
+    let sparse = sparse_impact_change();
+    let before = keys(&sparse);
+    assert!(!before.contains(&"concept_correction".to_string()));
+    let correction = ImpactConceptCorrectionWire {
+        concept: 1,
+        meaning: 2,
+        previous_version: 1,
+        version: 2,
+        statements: vec![ImpactCorrectedStatementWire {
+            statement: 3,
+            version: 1,
+        }],
+        dependent_meanings: vec![ImpactDependentMeaningWire {
+            concept: 2,
+            meaning: 4,
+        }],
+    };
+    assert_eq!(
+        keys(&correction),
+        [
+            "concept",
+            "dependent_meanings",
+            "meaning",
+            "previous_version",
+            "statements",
+            "version"
+        ]
+    );
+    let row = ideapot_wire::ImpactChangeWire {
+        kinds: vec![ImpactCauseKindWire::ConceptCorrected],
+        concept_correction: Some(correction),
+        ..sparse
+    };
+    let mut expected = before;
+    expected.push("concept_correction".into());
+    expected.sort();
+    assert_eq!(keys(&row), expected);
+    let text = serde_json::to_string(&row).unwrap();
+    assert!(text.contains(r#""kinds":["concept_corrected"]"#), "{text}");
+    assert!(
+        text.contains(r#""concept_correction":{"concept":1,"meaning":2,"previous_version":1,"version":2,"statements":[{"statement":3,"version":1}],"dependent_meanings":[{"concept":2,"meaning":4}]}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ideapot_wire::ImpactChangeWire>(&text).unwrap(),
+        row
+    );
+    assert_eq!(
+        serde_json::to_string(&ImpactClaimRoleWire::LinkedToCorrectedMeaning).unwrap(),
+        r#""linked_to_corrected_meaning""#
+    );
+    let target = ChangeTargetWire::ConceptMeaning {
+        concept: 1,
+        meaning: 2,
+    };
+    let text = serde_json::to_string(&target).unwrap();
+    assert_eq!(text, r#"{"ConceptMeaning":{"concept":1,"meaning":2}}"#);
+    assert_eq!(
+        serde_json::from_str::<ChangeTargetWire>(&text).unwrap(),
+        target
+    );
+}
+
+#[test]
+fn a_claim_with_a_linked_meaning_correction_adds_only_its_key_and_ranks_last() {
+    use ideapot_wire::{ClaimMeaningCorrectionWire, ClaimWire};
+    let claim = ClaimWire {
+        claim_id: Uuid::from_u128(5),
+        version: 1,
+        body: "Accounts are billing entities".into(),
+        form: "Claim".into(),
+        state: "Uncertainty".into(),
+        contributor: "zara".into(),
+        evidence: Vec::new(),
+        inaccessible_evidence_count: 0,
+        condition: None,
+        scope: None,
+        review_history: Vec::new(),
+        evidence_unavailable_count: 0,
+        private_material_revisions: Vec::new(),
+        objections: Vec::new(),
+        interprets: Vec::new(),
+        meaning_corrections: Vec::new(),
+    };
+    let before = keys(&claim);
+    assert!(!before.contains(&"meaning_corrections".to_string()));
+    let corrected = ClaimWire {
+        meaning_corrections: vec![ClaimMeaningCorrectionWire {
+            concept: 1,
+            meaning: 2,
+            linked_version: 1,
+            current_version: 3,
+        }],
+        ..claim
+    };
+    let mut expected = before;
+    expected.push("meaning_corrections".into());
+    expected.sort();
+    assert_eq!(keys(&corrected), expected);
+    let text = serde_json::to_string(&corrected).unwrap();
+    assert!(
+        text.ends_with(r#""meaning_corrections":[{"concept":1,"meaning":2,"linked_version":1,"current_version":3}]}"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<ClaimWire>(&text).unwrap(), corrected);
+}
+
+#[test]
+fn a_corrected_meaning_version_adds_only_its_impact_key_and_a_first_version_keeps_its_bytes() {
+    use ideapot_wire::concept::{
+        CorrectionClaimWire, CorrectionDecisionWire, CorrectionDependentWire, CorrectionImpactWire,
+        CorrectionStatementWire, MeaningVersionWire,
+    };
+    use ideapot_wire::{ArtifactImpactWire, ImpactClaimReviewWire, ImpactReconsiderationWire};
+    let first = MeaningVersionWire {
+        version: 1,
+        text: "A billing entity".into(),
+        recorded_by: "mina".into(),
+        reason: None,
+        sources: Vec::new(),
+        correction_impact: None,
+    };
+    let before = keys(&first);
+    assert_eq!(
+        before,
+        ["reason", "recorded_by", "sources", "text", "version"]
+    );
+    let sparse = CorrectionImpactWire {
+        decision: CorrectionDecisionWire::NotReached,
+        claims: Vec::new(),
+        wordings: Vec::new(),
+        officials: Vec::new(),
+        statements: Vec::new(),
+        dependent_meanings: Vec::new(),
+        generated_drafts: Vec::new(),
+        generated_drafts_unavailable: false,
+        reconsideration: None,
+        change_anchor: None,
+    };
+    // Optional parts that are absent are omitted; the rest is fixed.
+    assert_eq!(
+        keys(&sparse),
+        [
+            "claims",
+            "decision",
+            "dependent_meanings",
+            "officials",
+            "statements",
+            "wordings"
+        ]
+    );
+    let full = CorrectionImpactWire {
+        decision: CorrectionDecisionWire::Reached,
+        claims: vec![CorrectionClaimWire {
+            claim: 2,
+            linked_version: 1,
+            text: "Accounts are billing entities".into(),
+            epistemic_state: Some("Conditional assumption".into()),
+            condition: Some("Only for paying customers".into()),
+            review: ImpactClaimReviewWire::ReviewNeeded,
+        }],
+        wordings: vec![1],
+        officials: vec![1],
+        statements: vec![CorrectionStatementWire {
+            statement: 3,
+            version: 1,
+        }],
+        dependent_meanings: vec![CorrectionDependentWire {
+            concept: 2,
+            meaning: 4,
+        }],
+        generated_drafts: vec![ArtifactImpactWire {
+            kind: "PRD".into(),
+            draft_version: 1,
+            official_version: 1,
+            generated_topic_version: 4,
+            current_topic_version: 9,
+            part: None,
+            reconsideration: None,
+            cause: "Concept 1, meaning 2 corrected (v1 → v2).".into(),
+            change_topic_version: Some(8),
+        }],
+        generated_drafts_unavailable: true,
+        reconsideration: Some(ImpactReconsiderationWire {
+            reconsideration: 1,
+            opened_by_this_change: true,
+        }),
+        change_anchor: Some("impact-change-v8".into()),
+    };
+    assert_eq!(
+        keys(&full),
+        [
+            "change_anchor",
+            "claims",
+            "decision",
+            "dependent_meanings",
+            "generated_drafts",
+            "generated_drafts_unavailable",
+            "officials",
+            "reconsideration",
+            "statements",
+            "wordings"
+        ]
+    );
+    let second = MeaningVersionWire {
+        version: 2,
+        reason: Some("Billing is per customer".into()),
+        correction_impact: Some(sparse),
+        ..first
+    };
+    let mut expected = before;
+    expected.push("correction_impact".into());
+    expected.sort();
+    assert_eq!(keys(&second), expected);
+    let text = serde_json::to_string(&second).unwrap();
+    assert!(
+        text.ends_with(r#""correction_impact":{"decision":"not_reached","claims":[],"wordings":[],"officials":[],"statements":[],"dependent_meanings":[]}}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<MeaningVersionWire>(&text).unwrap(),
+        second
+    );
+    for decision in [
+        (CorrectionDecisionWire::Reached, r#""reached""#),
+        (CorrectionDecisionWire::Undetermined, r#""undetermined""#),
+        (CorrectionDecisionWire::NotReached, r#""not_reached""#),
+    ] {
+        assert_eq!(serde_json::to_string(&decision.0).unwrap(), decision.1);
     }
 }

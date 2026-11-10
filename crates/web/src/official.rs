@@ -403,6 +403,7 @@ mod tests {
             evidence_unavailable_count: 0,
             private_material_revisions: vec![],
             interprets: vec![],
+            meaning_corrections: vec![],
             objections: ["Reviewing", "Unresolved", "Accepted", "Rejected"]
                 .into_iter()
                 .enumerate()

@@ -714,10 +714,11 @@ There are three fixed categories:
   that was saved but not sent.
 - **Changes that affect you** (`Normal`): your understanding check or decision
   statement is no longer current, evidence cited by your claim was revised,
-  withdrawn or became unavailable, another member's objection to your claim
-  is under review, a client statement changed the context for a related member,
-  a response sets the current official version's client review for a related
-  member, or another member recorded the client's answer to your question.
+  withdrawn or became unavailable, a concept meaning your claim is linked to was
+  corrected, another member's objection to your claim is under review, a client
+  statement changed the context for a related member, a response sets the
+  current official version's client review for a related member, or another
+  member recorded the client's answer to your question.
 - **Dissent and conditional premises** (`Important`), for every current member:
   an unresolved objection, a dispute between claims, another member's dissent
   from the current decision wording, a changed conditional premise of a
@@ -866,7 +867,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 55 spec files and 147 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 56 spec files and 150 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -909,6 +910,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related, an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response recovered by **Retry artifact update to confirm** with the byte-identical request after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response recovered once and a removed member's replay refused),
 `artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response recovered with the byte-identical request, each in one of the tests),
 `concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation and correction responses recovered by the byte-identical request through live updates, Reload and a changed candidate set, and a removed member's replay refused), `concept-relations.spec.ts` (S-06 relations and links, three tests: a conditional directed **Depends on** relation between two independent meanings, its reverse as a separate relation, a correction and a retraction with their reasons, and links to a claim, the decision wording, the official record and a client statement whose target moves on while the recorded version, state and text stay; an Only-me source seen only by its owner, hidden activity that moves nobody else's numbers, a non-member's and a removed member's `not found`; and a lost response to each of the six commands recovered by the byte-identical request),
+`concept-correction.spec.ts` (S-06 correction impact, three tests: a meaning linked to the official premise, its premise-chain dependency and the official record corrected in one commit that advances the topic once, opens reconsideration 1 and halts the irreversible execution while the completed execution and another topic stay, shown as **Correction impact** on S-06 with each linked claim's **Claim state** and **Condition** at the linked version, the `concept_corrected` row with its **Concept correction** block on S-09, the S-08 cause, the S-02 claim lines and the contributor's attention items, both S-09 and S-02 opening the corrected meaning's `#meaning-{m}` on S-06, cleared by relinking and retracting (S-06 then drops **Review needed**) while the recorded change stays; links to a claim outside the premise chain and a client statement recording nothing beyond the concept stream (no topic advance, no S-09 row), with the claim's S-02 line and attention item, **Review needed** only on the S-10 part that names the claim, appearing live on an S-10 tab opened before the correction, a meaning without links reading **No recorded links reach claims or decisions; other dependence is not known.**, and a claim review clearing the need; and an Only-me link source seen only by its owner while every member reads the same identifier-free impact, a non-member's and a removed member's `not found`, and a lost reacting correction recovered by the byte-identical retry with exactly one reaction),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -917,7 +919,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 54 baseline specifications first;
+The `existing` Playwright project runs the 55 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1201,6 +1203,19 @@ submitting again after live updates and Reload resends the same request. Recordi
 or reviewing a claim with citations declares the topic's client relay record, so it
 conflicts (and can be retried) when a statement is recorded, corrected or
 superseded at the same moment.
+
+**Claims linked to a corrected concept meaning (S-02).** When an active S-06
+link ties a claim to a meaning version that was corrected since, and the claim
+was not reviewed after that correction, the claim shows **A concept meaning this
+claim is linked to was corrected.** with one line per such meaning (**Concept 1,
+meaning 2: linked v1 (now v2)**) and **Open concept (S-06)**, which opens the
+first such meaning (`/topics/{topic}/concepts#meaning-{m}`); the read's claim
+carries the same public numbers as `meaning_corrections` (omitted when empty).
+Its contributor gets the `claim_review_needed` attention item **A concept meaning
+your claim is linked to was corrected.** with **Open your claim** and, when the
+correction advanced the topic, **Review the impact (S-09)**. Reviewing the claim,
+correcting the link to the current meaning version or retracting the link clears
+both; the correction's recorded facts stay.
 
 **PDF and DOCX originals (S-05).** **Register material** also accepts a `.pdf`
 file that starts with the `%PDF-` signature and a `.docx` file that starts with
@@ -1867,8 +1882,9 @@ material revised, withdrawn or reported without its original location, a claim
 corrected after an accepted objection, an invariant revision, a decision
 premise change, a client answer marked on S-11 as changing the existing
 context, a correction or later statement of a client statement that had
-changed the context or that a claim interprets, and a client review response
-marked on S-11 as changing the existing context. One row is one source event, keyed by its first topic version
+changed the context or that a claim interprets, a client review response
+marked on S-11 as changing the existing context, and a concept meaning
+correction whose recorded links reach the decision. One row is one source event, keyed by its first topic version
 (`#impact-change-v…`); a source that records both its own cause and a premise
 change advances the topic twice and is one row spanning both versions. Topic
 changes without a recorded cause (purpose, key questions, members and
@@ -1930,6 +1946,24 @@ recorded at, **Marked as changed** with the marked records, and **Open the clien
 response (S-11)**, which opens `li#client-review-…` on S-11; the response links
 back to the row with **Review the impact (S-09)**. Claims the response marked are
 listed with **Marked as changed by the client's review response.**
+
+A concept meaning correction (S-06) has a row (`concept_corrected`, cause kind
+`ConceptCorrected`) only when an active link of the corrected meaning version
+reaches the current decision wording, the current official record or a claim in
+the premise chain of either. It says **Concept …, meaning … was corrected from
+v… to v….** with the correction reason and the corrector, a **Concept
+correction** block (`#impact-change-v…-concept-correction`: **Concept …, meaning
+…: v… → v…**, the linked client statements and the meanings that depend on it,
+and **Open concept (S-06)**, which opens the corrected meaning
+(`/topics/{topic}/concepts#meaning-{m}`)), and the linked claims (**Linked to the corrected
+meaning.**, with their review state). The same commit advances the topic and,
+when an official record exists and no reconsideration is open, opens one and
+requests the execution judgments; an open reconsideration is joined instead. S-07
+and S-08 give **Concept …, meaning … was corrected from v… to v…; recorded links
+to it may depend on the earlier meaning.** as the reason. Links that reach only
+other claims, client statements or replaced wording versions record no row and
+leave the topic version unchanged. The row carries only the meaning's public
+numbers; the meaning text stays on S-06.
 
 Every member reads the same rows by handle (removed people are **a former
 member**); the only difference is their own understanding-check line, and other
@@ -2551,8 +2585,8 @@ never drop it: while a lost response leaves the outcome unknown the form is
 hidden and **Retry {kind} generation to confirm** resends the byte-identical
 request (its kind included) and returns the first receipt, with one draft; only a
 definite conflict lets a reload start a new command. Content-free `artifact` notifications (the existing four fields)
-go to current members only, and with topic, agreement, claim, material and share
-notifications refresh an open S-10 after a 300 ms debounce; losing access removes
+go to current members only, and with topic, agreement, claim, material, share,
+client relay and concept notifications refresh an open S-10 after a 300 ms debounce; losing access removes
 the drafts at once.
 
 **Update affected parts** and **Mark as official artifact** act on the newest
@@ -2858,10 +2892,10 @@ link to confirm** and **Retry retracting the link to confirm** resend the
 byte-identical request through live updates, **Reload concepts** and a moved
 target set. The screen refreshes on the same content-free notifications as the
 concepts and also on `claim` and `agreement`, so a target that moved on shows
-**Changed**. Nothing here agrees, verifies, sorts, reopens a discussion,
-registers an execution, raises attention, feeds an AI or leaves the system;
-reading a conditional effect of a corrected meaning on claims and agreements is
-a later story.
+**Changed**. Recording, correcting or retracting a relation or link does not
+agree, verify, sort, reopen a discussion, register an execution, raise
+attention, feed an AI or leave the system; what a later meaning correction
+reaches through the links is described under S-06 correction impact.
 
 `concept-relations.spec.ts` is a configured Playwright specification with three
 tests: two independent meanings get a conditional directed relation (its
@@ -2878,6 +2912,80 @@ Reload and a moved candidate or target set. Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/concept-relations.spec.ts
+```
+
+### S-06 correction impact
+
+Correcting a meaning (**Correct meaning**) follows the links that were active on
+that meaning at the corrected version, by identifier only: nothing is inferred,
+followed transitively or compared by spelling, and a link, relation or
+correction recorded later never changes what an earlier correction reached.
+Every version from 2 on shows a **Correction impact** section
+(`section#meaning-{m}-v{n}-impact`, also on earlier versions under **Previous
+versions**; `correction_impact` in the read, omitted for version 1) with
+`data-correction-decision` `reached`, `undetermined` or `not_reached`. With
+links it lists **Recorded links at the earlier meaning**: each linked claim by
+the read's claim number and the claim version the link recorded (**Linked claim
+… v…**), an excerpt, the claim's state and condition at that linked version
+(**Claim state: …**, **Condition: …**, so a conditional assumption or an if
+premise never reads as an unqualified statement) and **Review needed** or
+**Reviewed since**; a link since corrected to the corrected meaning or
+retracted no longer asks for a review and shows neither
+(`data-claim-review="not_applicable"`). Then come **Decision
+wording v…**, **Official record v…** and **Client statement … v…**, the one-step
+**Dependent meaning …** lines of active **Depends on** relations, and **Decision
+impact: reached**, **Decision impact: undetermined** (a linked claim is outside
+a premise chain that was cut short) or **Decision impact: not reached by
+recorded links; other dependence is not known.** Without links it says **No
+recorded links reach claims or decisions; other dependence is not known.**,
+never "no impact". A correction that reached the decision also shows
+**Opened reconsideration …** or **Joined open reconsideration …** and **Open
+recorded change (S-09)**, and its status line becomes **Meaning corrected.
+Linked decision context changed.** once the re-read shows that change. A
+correction recorded before story 7.7 shows the reach derived from its links
+but no recorded change, no reconsideration and never **Meaning corrected.
+Linked decision context changed.** Generated
+artifact drafts whose part lineage names a linked claim are listed under
+**Generated artifact drafts** with the same lines as S-09 and S-10 (**Affected
+part: …**); **Generated artifact drafts could not be assessed.**
+(`p#meaning-{m}-v{n}-impact-generated-drafts-unavailable`, `role="status"`)
+replaces a list that could not be read, and after a failed refresh replaces
+the list the earlier read showed (the viewer may have lost those drafts). An
+open S-10 refreshes live on concept changes, so a part a correction reaches
+shows **Review needed** without navigation.
+
+The decision is reached when a link names the current decision wording, the
+current official record or a claim in the premise chain of the current wording
+or of the current official wording. Only then does the same atomic commit record
+the `ConceptCorrected` topic context advance and, with an official record and no
+open reconsideration, open a reconsideration with the execution judgment
+requests (5.8, 5.9); an open reconsideration is joined. Every other correction
+writes only the concept stream: the topic version, S-07, S-08 and S-09 stay, while
+a linked claim still asks its author for a review on S-02 and in attention and
+an S-10 draft part that names the claim shows **Review needed**. The impact is
+the same for every member, carries no identifier (claims by number, meanings,
+statements and versions by their public numbers), is derived again on every
+read and never shows a source the viewer may not see.
+
+`concept-correction.spec.ts` is a configured Playwright specification with three
+tests: a meaning linked to the official premise, its premise-chain dependency
+and the official record is corrected in one commit that advances the topic
+once, opens reconsideration 1 and halts the irreversible execution (the
+completed execution and another topic stay), shown on S-06, S-09, S-08, S-02 and
+in the contributor's attention items, and relinking and retracting clear the
+claim reviews (S-06 then shows no **Review needed** on them) while the recorded
+change stays; links to a claim outside the premise chain and a client statement
+record nothing beyond the concept stream, while the claim's S-02 line, attention
+item and the one S-10 part that names it (live on an S-10 tab opened before the
+correction) ask for a review until the claim is reviewed, and a meaning without links says
+so; and an Only-me link source stays its owner's while every member reads the
+same identifier-free impact, a non-member and a removed member get `not found`,
+and a lost reacting correction is confirmed by the byte-identical retry with
+exactly one reaction. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/concept-correction.spec.ts
 ```
 
 ## Live updates

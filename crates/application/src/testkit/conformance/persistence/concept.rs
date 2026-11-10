@@ -30,6 +30,9 @@ use ideapot_wire::{
     MeaningVersionWire, MeaningWire,
 };
 
+mod correction;
+pub(super) use correction::concept_correction;
+
 const TOPIC: Uuid = Uuid::from_u128(0x8A000);
 const OTHER_TOPIC: Uuid = Uuid::from_u128(0x8A001);
 const PUBLIC: Uuid = Uuid::from_u128(0x8A010);
@@ -1135,6 +1138,7 @@ pub(super) async fn concept(
             recorded_by: recorded_by.into(),
             reason: reason.map(Into::into),
             sources,
+            correction_impact: None,
         };
     let expected = |viewer_private: bool| {
         let (public, private) = if viewer_private {
@@ -1175,6 +1179,19 @@ pub(super) async fn concept(
             Vec::new(),
         );
         second.version = 2;
+        // The correction reaches no recorded link: shown as such.
+        second.correction_impact = Some(ideapot_wire::CorrectionImpactWire {
+            decision: ideapot_wire::CorrectionDecisionWire::NotReached,
+            claims: Vec::new(),
+            wordings: Vec::new(),
+            officials: Vec::new(),
+            statements: Vec::new(),
+            dependent_meanings: Vec::new(),
+            generated_drafts: Vec::new(),
+            generated_drafts_unavailable: false,
+            reconsideration: None,
+            change_anchor: None,
+        });
         let mut login = version_of("A login identity", MEMBER_HANDLE, None, Vec::new());
         login.version = 1;
         vec![ConceptWire {
@@ -2209,6 +2226,16 @@ fn target_of(
 /// with its conditions and uncertainty, the owner's agreement and official
 /// version 1.
 async fn seed_relations(p: &PersistencePorts, owner: Uuid, member: Uuid) {
+    seed_relations_with(p, owner, member, None).await;
+}
+
+/// [`seed_relations`] with the premises decision wording v1 links.
+async fn seed_relations_with(
+    p: &PersistencePorts,
+    owner: Uuid,
+    member: Uuid,
+    premises: Option<Vec<Uuid>>,
+) {
     let decision = decision_stream_id(TOPIC);
     let mut seed = batch(
         owner,
@@ -2317,7 +2344,7 @@ async fn seed_relations(p: &PersistencePorts, owner: Uuid, member: Uuid) {
                 conditions: Some(reference(11)),
                 uncertainty: Some(reference(12)),
                 proposed_by: owner,
-                premises: None,
+                premises,
             }),
             DomainEvent::DecisionStatementRecorded(crate::DecisionStatementRecorded {
                 schema_version: 1,

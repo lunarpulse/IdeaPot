@@ -24,6 +24,10 @@ pub enum ChangeCauseKind {
     /// or requested changes and marked the existing claims, invariants or
     /// decision it changes.
     ClientReviewRecorded,
+    /// A member corrected a concept meaning that a recorded link ties to the
+    /// current decision wording, the current official record or a premise
+    /// chain claim.
+    ConceptCorrected,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeTarget {
@@ -53,6 +57,12 @@ pub enum ChangeTarget {
     ClientReview {
         id: Uuid,
     },
+    /// The corrected concept meaning: its concept number and meaning number
+    /// (the `MeaningCorrected` event is the cause's `event_id`).
+    ConceptMeaning {
+        concept: u64,
+        meaning: u64,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCause {
@@ -72,6 +82,7 @@ impl CanonicalEncode for ChangeCauseKind {
             Self::ParticipationScopeAccepted => "ParticipationScopeAccepted",
             Self::ClientStatementRecorded => "ClientStatementRecorded",
             Self::ClientReviewRecorded => "ClientReviewRecorded",
+            Self::ConceptCorrected => "ConceptCorrected",
         });
     }
 }
@@ -86,6 +97,14 @@ impl CanonicalEncode for ChangeTarget {
             Self::ScopeObjection { id } => ("ScopeObjection", id),
             Self::ClientStatement { id } => ("ClientStatement", id),
             Self::ClientReview { id } => ("ClientReview", id),
+            Self::ConceptMeaning { concept, meaning } => {
+                // Map fields in name order: concept, kind, meaning.
+                enc.field("concept", concept);
+                enc.field("kind", "ConceptMeaning");
+                enc.field("meaning", meaning);
+                enc.finish_map();
+                return;
+            }
         };
         enc.field("id", id);
         enc.field("kind", kind);
@@ -150,6 +169,11 @@ pub fn valid_context_change(
                 if cause.kind == ChangeCauseKind::ClientReviewRecorded =>
             {
                 id.is_none() && version.is_none()
+            }
+            ChangeTarget::ConceptMeaning { concept, meaning }
+                if cause.kind == ChangeCauseKind::ConceptCorrected =>
+            {
+                concept != 0 && meaning != 0 && id.is_none() && version.is_none()
             }
             _ => false,
         },

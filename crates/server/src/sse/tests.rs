@@ -3227,6 +3227,189 @@ fn marked_client_answer_page() -> Vec<SequencedEvent> {
         .collect()
 }
 
+/// One reacting meaning correction's batch in topic 100: non-related member 3
+/// corrects meaning 1 of concept 1 on the concept stream, the topic advances
+/// with the concept-correction cause, official version 1 goes under
+/// reconsideration 1 and irreversible execution 993 is halted. Every
+/// reaction is caused by the correction event.
+fn concept_correction_page() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        agreement::decision_stream_id, concept_stream_id, execution_stream_id, official_stream_id,
+        ChangeCause, ChangeCauseKind, ChangeTarget, ConceptEvent, ExecutionEvent,
+        ExecutionJudgmentRequested, JudgmentRequestEffect, MeaningCorrected, ReconsiderationEvent,
+        ReconsiderationOpened, TopicContextAdvanced,
+    };
+    let topic = Uuid::from_u128(100);
+    let command = Uuid::from_u128(979);
+    let correction_event = Uuid::from_u128(980);
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let cause = ChangeCause {
+        kind: ChangeCauseKind::ConceptCorrected,
+        target: ChangeTarget::ConceptMeaning {
+            concept: 1,
+            meaning: 1,
+        },
+        event_id: correction_event,
+    };
+    let events = [
+        (
+            concept_stream_id(topic),
+            correction_event,
+            command,
+            DomainEvent::Concept(ConceptEvent::MeaningCorrected(MeaningCorrected {
+                topic_id: topic,
+                topic_version: 2,
+                concept: 1,
+                meaning: 1,
+                previous_version: 1,
+                version: 2,
+                text: reference(982),
+                reason: reference(983),
+                author: Uuid::from_u128(3),
+                sources: Vec::new(),
+            })),
+        ),
+        (
+            topic,
+            Uuid::from_u128(984),
+            correction_event,
+            DomainEvent::TopicContextAdvanced(TopicContextAdvanced {
+                schema_version: 1,
+                topic_id: topic,
+                material_id: None,
+                material_version: None,
+                cause: Some(cause.clone()),
+                advanced_by: Uuid::from_u128(3),
+            }),
+        ),
+        (
+            official_stream_id(topic),
+            Uuid::from_u128(985),
+            correction_event,
+            DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(
+                ReconsiderationOpened {
+                    reconsideration: 1,
+                    topic_id: topic,
+                    decision_id: decision_stream_id(topic),
+                    official_version: 1,
+                    official_event_id: Uuid::from_u128(986),
+                    agreed_topic_version: 2,
+                    topic_version: 3,
+                    causes: vec![cause],
+                },
+            )),
+        ),
+        (
+            execution_stream_id(topic),
+            Uuid::from_u128(987),
+            correction_event,
+            DomainEvent::Execution(ExecutionEvent::JudgmentRequested(
+                ExecutionJudgmentRequested {
+                    execution_id: Uuid::from_u128(993),
+                    topic_id: topic,
+                    topic_version: 3,
+                    round: 1,
+                    reconsideration: 1,
+                    official_version: 1,
+                    effect: JudgmentRequestEffect::Halted,
+                },
+            )),
+        ),
+    ];
+    events
+        .into_iter()
+        .zip(1u64..)
+        .map(|((stream_id, event_id, causation_id, event), position)| {
+            let mut sequenced = material(position, false);
+            sequenced.stream_version = 1;
+            sequenced.recorded.header.stream_id = stream_id;
+            sequenced.recorded.header.event_id = event_id;
+            sequenced.recorded.header.causation_id = causation_id;
+            sequenced.recorded.header.correlation_id = command;
+            sequenced.recorded.header.actor.id = Uuid::from_u128(3).to_string();
+            sequenced.recorded.event = event;
+            sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+            sequenced
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn concept_correction_batch_replays_the_concept_kind_then_each_existing_kind_to_current_members_only(
+) {
+    // The same fence as the marked client answer batch: topic 100 has related
+    // members 1 and 2 and non-related member 3 (the corrector); principal 4
+    // belongs only to topic 101. The corrector is removed in the second pass:
+    // the replay is judged on the current facts, so they hear none of it.
+    for removed in [false, true] {
+        for viewer in [1, 2, 3, 4] {
+            let mut page = concept_correction_page();
+            page.push(other_topic_sentinel(5));
+            let (state, _, reads) = fixture_as(page, 5, viewer);
+            {
+                let mut topics = reads.topics.lock();
+                let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                facts.members.insert(Uuid::from_u128(3));
+                facts
+                    .related
+                    .extend([Uuid::from_u128(1), Uuid::from_u128(2)]);
+                let mut other = topics[&Uuid::from_u128(100)].clone();
+                other.access.facts.topic_id = Uuid::from_u128(101);
+                other.access.facts.members.insert(Uuid::from_u128(4));
+                topics.insert(Uuid::from_u128(101), other);
+                if removed {
+                    let facts = &mut topics.get_mut(&Uuid::from_u128(100)).unwrap().access.facts;
+                    facts.members.remove(&Uuid::from_u128(3));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let recheck = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (recheck.kind, recheck.topic_id),
+                (ChangeKind::AccessRecheck, None),
+                "viewer {viewer}, removed {removed}"
+            );
+            if !matches!((viewer, removed), (4, _) | (3, true)) {
+                // Every current member hears the batch as the content-free
+                // concept kind, then the existing topic, agreement and
+                // execution kinds, one per event, naming only the topic.
+                for (position, kind) in [
+                    (1, ChangeKind::Concept),
+                    (2, ChangeKind::Topic),
+                    (3, ChangeKind::Agreement),
+                    (4, ChangeKind::Execution),
+                ] {
+                    let change = next_exact_notification(&mut body).await;
+                    assert_eq!(
+                        (decoded(&change), change.kind, change.topic_id),
+                        (LedgerPosition(position), kind, Some(Uuid::from_u128(100))),
+                        "viewer {viewer}, removed {removed}"
+                    );
+                    assert_eq!(change.schema_version, 1);
+                }
+            }
+            let fence = next_exact_notification(&mut body).await;
+            assert_eq!(
+                (decoded(&fence), fence.kind, fence.topic_id),
+                (
+                    LedgerPosition(5),
+                    ChangeKind::Material,
+                    Some(Uuid::from_u128(101))
+                ),
+                "viewer {viewer}, removed {removed}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn marked_client_answer_batch_replays_each_existing_kind_to_current_members_only() {
     // Topic 100: related members 1 and 2 and non-related member 3 (the

@@ -1987,7 +1987,15 @@ export const conceptMaterialChoice = (title: string, version = 1) => `${title} Â
 export const conceptStatementChoice = (statement: number, version = 1) => `Statement ${statement} Â· Source version ${version}`;
 
 export type ConceptSourceRead = { kind: "material" | "statement"; handle: number; title: string | null; version: number; current_version: number };
-export type MeaningVersionRead = { version: number; text: string; recorded_by: string; reason: string | null; sources: ConceptSourceRead[] };
+/** What the correction that recorded a version reached (7.7); omitted for version 1. Claims are numbered as in this read's target candidates, each with its state and condition at the linked version; `not_applicable` once a relink or retraction ended the review need. */
+export type CorrectionImpactRead = {
+  decision: "reached" | "undetermined" | "not_reached";
+  claims: { claim: number; linked_version: number; text: string; epistemic_state: string | null; condition: string | null; review: "review_needed" | "reviewed_since" | "not_applicable" }[];
+  wordings: number[]; officials: number[]; statements: { statement: number; version: number }[]; dependent_meanings: { concept: number; meaning: number }[];
+  generated_drafts?: ArtifactImpactRead[]; generated_drafts_unavailable?: boolean;
+  reconsideration?: { reconsideration: number; opened_by_this_change: boolean }; change_anchor?: string;
+};
+export type MeaningVersionRead = { version: number; text: string; recorded_by: string; reason: string | null; sources: ConceptSourceRead[]; correction_impact?: CorrectionImpactRead };
 export type MeaningRead = { meaning: number; current: MeaningVersionRead; previous: MeaningVersionRead[] };
 export type ConceptRead = { concept: number; term: string; recorded_by: string; meanings: MeaningRead[] };
 export type ConceptsRead = {
@@ -2068,11 +2076,14 @@ export async function addMeaning(page: Page, concept: number, input: { text: str
   return command;
 }
 
-/** Corrects meaning `meaning` through its closed form, with the sources `input.sources` checked in addition to the ones the form starts with, and waits for its focused result line. */
-export async function correctMeaning(page: Page, meaning: number, input: { text: string; reason: string; sources?: string[] }): Promise<ConceptCommand<CorrectMeaningRequest>> {
+/**
+ * Corrects meaning `meaning` through its closed form, with the sources `input.sources` checked in addition to the ones the form starts with, and waits for its
+ * focused result line `result` (a correction whose recorded links reach the decision says so once the re-read shows its recorded change).
+ */
+export async function correctMeaning(page: Page, meaning: number, input: { text: string; reason: string; sources?: string[] }, result = "Meaning corrected."): Promise<ConceptCommand<CorrectMeaningRequest>> {
   const target = await fillConcept(meaningItem(page, meaning), "Correct meaning", input);
   const command = await conceptCommand<CorrectMeaningRequest>(page, target, "Correct meaning", "correct_meaning");
-  await conceptResult(meaningItem(page, meaning).locator(`#meaning-${meaning}-correct-result`), "Meaning corrected.");
+  await conceptResult(meaningItem(page, meaning).locator(`#meaning-${meaning}-correct-result`), result);
   return command;
 }
 
@@ -2103,6 +2114,12 @@ export const linkItem = (page: Page, link: number) => relationsPanel(page).locat
 /** The select values of a meaning at a version, a relation type and a link target, as the forms' options carry them. */
 export const endKey = (concept: number, meaning: number, version: number) => `${concept}-${meaning}-${version}`;
 export const targetKey = (kind: LinkTargetKind, handle: number, version: number) => `${kind}-${handle}-${version}`;
+/** The link target candidate of `kind` in `read` whose text is `text` (any text when omitted), and its select value. */
+export function targetCandidate(read: ConceptsRead, kind: LinkTargetKind, text?: string): TargetCandidateRead & { key: string } {
+  const found = read.target_candidates.find(entry => entry.kind === kind && (text === undefined || entry.text === text));
+  expect(found, `${kind} candidate ${text ?? ""}`).toBeDefined();
+  return { ...found!, key: targetKey(found!.kind, found!.handle, found!.version) };
+}
 
 export type RelationType = "depends_on" | "disputes" | "related_to";
 export type LinkTargetKind = "claim" | "decision" | "official" | "statement";

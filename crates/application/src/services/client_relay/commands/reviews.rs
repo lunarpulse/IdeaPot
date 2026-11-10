@@ -309,7 +309,7 @@ async fn review_inner(
     let reaction = match review_context_cause(event_id, &recorded) {
         Some(cause) => {
             let declared = records.declared(recorded.changes.as_deref().unwrap_or_default())?;
-            Some(caused_reaction(
+            Some(caused_advance(
                 ports,
                 &snapshot,
                 cause,
