@@ -324,7 +324,7 @@ fn line(text: &str, max: usize, messages: [&str; 3]) -> Result<String, Workbench
 
 /// The topic's concept stream folded in ledger order from the snapshot the
 /// caller already took; a stored stream the domain refuses is `Unavailable`.
-fn fold_concepts(snapshot: &WorkbenchSnapshot) -> Result<ConceptState, WorkbenchError> {
+pub(crate) fn fold_concepts(snapshot: &WorkbenchSnapshot) -> Result<ConceptState, WorkbenchError> {
     let topic_id = snapshot.access.facts.topic_id;
     let stream_id = concept_stream_id(topic_id);
     let mut state = ConceptState::default();

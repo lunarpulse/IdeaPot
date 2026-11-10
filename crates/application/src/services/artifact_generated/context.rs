@@ -177,6 +177,12 @@ pub(super) struct Collected {
     /// Every common-visible material of the topic at the snapshot; used only
     /// to decide whether a stored lineage's evidence is still readable.
     pub(super) visible_materials: BTreeSet<Uuid>,
+    /// A listed premise or open point cites a material that is not written for
+    /// every topic member (Registrant, Only me, shared with some members): its
+    /// provenance is not common-visible. Never rendered here (the S-10 draft
+    /// shows the claim without that evidence); an external handoff refuses the
+    /// official content and every draft built on it.
+    pub(super) private_lineage: bool,
     /// The streams the draft used, with their versions at the snapshot.
     pub(super) streams: BTreeMap<Uuid, u64>,
 }
@@ -629,13 +635,15 @@ pub(super) fn collect(
         .materials
         .iter()
         .filter(|(_, material)| {
-            material.registration.audience == MaterialAudience::TopicMembers
-                && !material.excluded()
-                && AccessService::<dyn AccessReadPort>::material_visible(
-                    viewer,
-                    snapshot,
-                    &material.registration,
-                )
+            AccessService::<dyn AccessReadPort>::material_common_visible(
+                snapshot,
+                &material.registration,
+                material.excluded(),
+            ) && AccessService::<dyn AccessReadPort>::material_visible(
+                viewer,
+                snapshot,
+                &material.registration,
+            )
         })
         .map(|(id, _)| *id)
         .collect();
@@ -821,6 +829,24 @@ pub(super) fn collect(
 
     // The draft's lineage stays within the domain limit: evidence is the one
     // input without a fixed bound, so it yields to the rest.
+    let topic = snapshot.access.facts.topic_id;
+    let private_citation = |claim_id: Uuid| {
+        graph.claim(claim_id).is_some_and(|claim| {
+            claim.citations.iter().any(|citation| {
+                fold.materials
+                    .get(&citation.material_id)
+                    .is_none_or(|material| {
+                        material.registration.topic_id != topic
+                            || material.registration.audience != MaterialAudience::TopicMembers
+                    })
+            })
+        })
+    };
+    let private_lineage = premises.iter().any(|premise| private_citation(premise.claim))
+        || points.iter().any(|point| {
+            private_citation(point.claim)
+                || matches!(&point.kind, PointKind::Dispute { related, .. } if private_citation(*related))
+        });
     let mut collected = Collected {
         official,
         invariants,
@@ -832,6 +858,7 @@ pub(super) fn collect(
         points_omitted,
         citations_omitted: 0,
         visible_materials,
+        private_lineage,
         streams: BTreeMap::new(),
     };
     // Citations come first in lineage order, so the cut keeps the earliest.

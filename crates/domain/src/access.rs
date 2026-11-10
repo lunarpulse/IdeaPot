@@ -273,6 +273,79 @@ pub fn derivative_inputs_visible(
         })
 }
 
+/// Whether a material is a common-visible input of the topic: of this topic,
+/// written for every topic member (`TopicMembers`), and neither withdrawn,
+/// access-lost nor an unconfirmed extraction (`excluded`, which the
+/// application folds from the ledger). Registrant, Only-me and partially
+/// shared materials are never common-visible, even to a viewer who may read
+/// them. The same rule decides which inputs a generated draft may use.
+pub fn material_common_visible(
+    topic: &TopicAccessFacts,
+    material: &crate::source::MaterialRegistered,
+    excluded: bool,
+) -> bool {
+    material.topic_id == topic.topic_id
+        && material.audience == crate::source::MaterialAudience::TopicMembers
+        && !excluded
+}
+
+/// What one request-scoped judgement of external sharing needs for one item.
+/// External sharing is never a recorded fact: it is derived from these facts
+/// for the item and the request that confirms it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalShareFacts {
+    /// The requester is a current topic member.
+    pub member: bool,
+    /// The item (and every input of its lineage) is visible to every topic
+    /// member: no Registrant, Only-me, private-session or partially shared
+    /// input.
+    pub common_visible: bool,
+    /// No input is withdrawn or access-lost and every needed text is present.
+    pub readable: bool,
+    /// The item is not the current one the member chose, if so how.
+    pub stale: Option<crate::delivery::StaleKind>,
+    /// What the item needs in the same bundle and the bundle lacks, if any.
+    pub lineage_missing: Option<crate::delivery::LineageNeed>,
+    /// The requester explicitly confirmed this item and its lineage in this
+    /// request.
+    pub confirmed: bool,
+}
+
+/// The outcome of [`external_share_decision`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalShareDecision {
+    /// A non-member learns nothing: the whole request is `not found`.
+    NotFound,
+    Excluded(crate::delivery::HandoffExclusion),
+    Allow,
+}
+
+/// Visible to topic members is necessary, never sufficient. Priority: a
+/// non-member (whole `not found`), not common-visible, unavailable, stale,
+/// lineage missing, not confirmed, otherwise allowed.
+pub fn external_share_decision(facts: ExternalShareFacts) -> ExternalShareDecision {
+    use crate::delivery::HandoffExclusion;
+    if !facts.member {
+        return ExternalShareDecision::NotFound;
+    }
+    if !facts.common_visible {
+        return ExternalShareDecision::Excluded(HandoffExclusion::PrivateSource);
+    }
+    if !facts.readable {
+        return ExternalShareDecision::Excluded(HandoffExclusion::Unavailable);
+    }
+    if let Some(stale) = facts.stale {
+        return ExternalShareDecision::Excluded(HandoffExclusion::Stale(stale));
+    }
+    if let Some(need) = facts.lineage_missing {
+        return ExternalShareDecision::Excluded(HandoffExclusion::LineageMissing(need));
+    }
+    if !facts.confirmed {
+        return ExternalShareDecision::Excluded(HandoffExclusion::NotConfirmed);
+    }
+    ExternalShareDecision::Allow
+}
+
 /// Session facts resolved by the application for a private-session event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionNotificationFacts {
@@ -2287,5 +2360,178 @@ mod tests {
             evolve_topic_access(&mut facts, event, 100);
             assert_eq!((facts.version, facts.related.len()), (7, 2));
         }
+    }
+
+    fn allowed_facts() -> ExternalShareFacts {
+        ExternalShareFacts {
+            member: true,
+            common_visible: true,
+            readable: true,
+            stale: None,
+            lineage_missing: None,
+            confirmed: true,
+        }
+    }
+
+    #[test]
+    fn external_share_priority_is_total_and_never_inferred_from_visibility() {
+        use crate::delivery::{HandoffExclusion as X, LineageNeed, StaleKind};
+        let allow = ExternalShareDecision::Allow;
+        assert_eq!(external_share_decision(allowed_facts()), allow);
+        let excluded = |facts| external_share_decision(facts);
+        // A non-member learns nothing, whatever else is true.
+        for confirmed in [false, true] {
+            for common_visible in [false, true] {
+                assert_eq!(
+                    excluded(ExternalShareFacts {
+                        member: false,
+                        common_visible,
+                        readable: false,
+                        stale: Some(StaleKind::ReviewNeeded),
+                        lineage_missing: Some(LineageNeed::BothConcepts),
+                        confirmed,
+                    }),
+                    ExternalShareDecision::NotFound
+                );
+            }
+        }
+        // Every lower cause is outranked by the one above it.
+        let worst = ExternalShareFacts {
+            member: true,
+            common_visible: false,
+            readable: false,
+            stale: Some(StaleKind::ChangedSinceChosen),
+            lineage_missing: Some(LineageNeed::OfficialRecord),
+            confirmed: false,
+        };
+        let ladder = [
+            (worst, X::PrivateSource),
+            (
+                ExternalShareFacts {
+                    common_visible: true,
+                    ..worst
+                },
+                X::Unavailable,
+            ),
+            (
+                ExternalShareFacts {
+                    common_visible: true,
+                    readable: true,
+                    ..worst
+                },
+                X::Stale(StaleKind::ChangedSinceChosen),
+            ),
+            (
+                ExternalShareFacts {
+                    common_visible: true,
+                    readable: true,
+                    stale: None,
+                    ..worst
+                },
+                X::LineageMissing(LineageNeed::OfficialRecord),
+            ),
+            (
+                ExternalShareFacts {
+                    common_visible: true,
+                    readable: true,
+                    stale: None,
+                    lineage_missing: None,
+                    ..worst
+                },
+                X::NotConfirmed,
+            ),
+        ];
+        for (facts, exclusion) in ladder {
+            assert_eq!(excluded(facts), ExternalShareDecision::Excluded(exclusion));
+        }
+        // Each single cause alone excludes, for the exact reason.
+        for (facts, exclusion) in [
+            (
+                ExternalShareFacts {
+                    common_visible: false,
+                    ..allowed_facts()
+                },
+                X::PrivateSource,
+            ),
+            (
+                ExternalShareFacts {
+                    readable: false,
+                    ..allowed_facts()
+                },
+                X::Unavailable,
+            ),
+            (
+                ExternalShareFacts {
+                    stale: Some(StaleKind::ReviewNeeded),
+                    ..allowed_facts()
+                },
+                X::Stale(StaleKind::ReviewNeeded),
+            ),
+            (
+                ExternalShareFacts {
+                    lineage_missing: Some(LineageNeed::BothConcepts),
+                    ..allowed_facts()
+                },
+                X::LineageMissing(LineageNeed::BothConcepts),
+            ),
+            (
+                ExternalShareFacts {
+                    confirmed: false,
+                    ..allowed_facts()
+                },
+                X::NotConfirmed,
+            ),
+        ] {
+            assert_eq!(excluded(facts), ExternalShareDecision::Excluded(exclusion));
+        }
+    }
+
+    #[test]
+    fn common_visible_materials_are_topic_members_materials_that_are_not_excluded() {
+        use crate::source::{MaterialAudience, MaterialRegistered};
+        let facts = TopicAccessFacts {
+            topic_id: Uuid::from_u128(3),
+            members: BTreeSet::from([Uuid::from_u128(1)]),
+            related: BTreeSet::new(),
+            version: 4,
+        };
+        let reference = crate::topic::ContentRef {
+            content_id: Uuid::from_u128(200),
+            version: 1,
+        };
+        let material = |topic: u128, audience| MaterialRegistered {
+            schema_version: 1,
+            material_id: Uuid::from_u128(50),
+            topic_id: Uuid::from_u128(topic),
+            title: reference.clone(),
+            body: reference.clone(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience,
+            registered_by: Uuid::from_u128(1),
+            attachment: None,
+            offline: None,
+        };
+        assert!(material_common_visible(
+            &facts,
+            &material(3, MaterialAudience::TopicMembers),
+            false
+        ));
+        assert!(!material_common_visible(
+            &facts,
+            &material(3, MaterialAudience::TopicMembers),
+            true
+        ));
+        assert!(!material_common_visible(
+            &facts,
+            &material(3, MaterialAudience::Registrant),
+            false
+        ));
+        assert!(!material_common_visible(
+            &facts,
+            &material(9, MaterialAudience::TopicMembers),
+            false
+        ));
     }
 }

@@ -24,7 +24,7 @@
 
 use dioxus::prelude::*;
 
-use crate::artifacts::Artifacts;
+use crate::artifacts::{Artifacts, Handoff};
 use crate::client_relay::ClientRelay;
 use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
@@ -1559,6 +1559,8 @@ pub enum Route {
     ClientRelay { topic_id: String },
     #[route("/topics/:topic_id/artifacts")]
     Artifacts { topic_id: String },
+    #[route("/topics/:topic_id/handoff")]
+    Handoff { topic_id: String },
     #[route("/topics/:topic_id/concepts")]
     Concepts { topic_id: String },
     #[route("/session/:id")]

@@ -434,6 +434,7 @@ mod tests {
             points: Vec::new(),
             points_omitted: 0,
             visible_materials: BTreeSet::new(),
+            private_lineage: false,
             streams: BTreeMap::new(),
         }
     }

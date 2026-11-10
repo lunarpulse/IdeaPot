@@ -1,0 +1,433 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! S-10 external handoff preview: the items a current topic member chooses and
+//! confirms for an external agent, and the deterministic, versioned JSON
+//! bundle those items would make. A preview is a read: nothing is exported,
+//! sent or recorded.
+//!
+//! Requests carry the topic UUID only (the one identifier a member already
+//! holds); items are named by the public handles and versions the candidate
+//! read showed (`official_version`, `(artifact_kind, version)`, `concept` and
+//! its `(meaning, version)` list, `(relation, version)`). No member, account,
+//! material, claim, event or content id leaves the server, and the bundle
+//! carries no UUID, person handle or time at all: the same snapshot and the
+//! same request give byte-identical JSON and the same SHA-256, whoever asks.
+//! Optional fields always serialize (as `null`), field declaration order is
+//! JSON order and every sequence has a fixed order, so the bytes are stable.
+use ideapot_kernel::Uuid;
+use serde::{Deserialize, Serialize};
+
+/// The bundle layout this module defines.
+pub const HANDOFF_BUNDLE_SCHEMA_VERSION: u32 = 1;
+/// The bundle's `format` text.
+pub const HANDOFF_BUNDLE_FORMAT: &str = "ideapot.handoff-bundle";
+/// Most items one preview takes.
+pub const HANDOFF_MAX_ITEMS: usize = 32;
+/// Longest external target, in characters (one line).
+pub const HANDOFF_MAX_TARGET_CHARS: usize = 200;
+/// Longest purpose, in characters.
+pub const HANDOFF_MAX_PURPOSE_CHARS: usize = 2000;
+/// Largest bundle JSON, in bytes.
+pub const HANDOFF_MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
+/// The bundle's scope notice.
+pub const HANDOFF_SCOPE_NOTICE: &str = "Read-only context for the stated purpose. It grants no permission to write to or execute anything in IdeaPot, and copies cannot be recalled.";
+/// The notice that every item keeps its own recorded state.
+pub const HANDOFF_STATES_NOTICE: &str = "Each item keeps its recorded state. Conditional assumptions, if premises and uncertainty are not facts; drafts are not official content; team agreement is not client acceptance.";
+
+/// One meaning of a chosen concept at the version the member saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffMeaningWire {
+    pub meaning: u64,
+    pub version: u64,
+}
+
+/// What can be handed off, closed to four kinds. `artifact_kind` is one of
+/// the five draft kinds (`prd`, `ux`, `architecture`, `epic`, `story`); any
+/// other spelling cannot be decoded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HandoffItemWire {
+    OfficialRecord {
+        official_version: u64,
+    },
+    ArtifactDraft {
+        artifact_kind: BundleArtifactKindV1,
+        version: u64,
+    },
+    Concept {
+        concept: u64,
+        meanings: Vec<HandoffMeaningWire>,
+    },
+    Relation {
+        relation: u64,
+        version: u64,
+    },
+}
+
+/// One chosen item with the member's explicit confirmation of external sharing
+/// for that item and the lineage listed with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffSelectionWire {
+    pub item: HandoffItemWire,
+    pub confirmed: bool,
+}
+
+/// Preview a bundle. Only the topic UUID and the chosen items travel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffPreviewRequestWire {
+    pub topic_id: Uuid,
+    pub target: String,
+    pub purpose: String,
+    pub items: Vec<HandoffSelectionWire>,
+}
+
+/// One item the member may choose: only items every current member can see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffCandidateWire {
+    pub item: HandoffItemWire,
+    pub title: String,
+    /// The lineage line, counting only inputs every member can see.
+    pub lineage: String,
+    /// `Review needed` or `Source unavailable` for a draft, a concept or a
+    /// relation whose sources changed or can no longer be read; otherwise
+    /// `null`.
+    pub note: Option<String>,
+}
+
+/// The candidate read, the same for every current member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffCandidatesWire {
+    pub schema_version: u32,
+    pub topic_version: u64,
+    pub read_at_micros: i64,
+    pub items: Vec<HandoffCandidateWire>,
+}
+
+/// An item the bundle includes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffIncludedWire {
+    pub title: String,
+}
+
+/// An item (or a source only the viewer can see) the bundle does not include,
+/// with the exact reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffExcludedWire {
+    pub title: String,
+    pub reason: String,
+}
+
+/// The preview result. `bundle_json` and `bundle_sha256` are present
+/// together, and only when something is included; the bundle is exactly the
+/// JSON text. The bytes do not depend on the viewer; only `excluded` can, and
+/// only for a source the viewer alone may see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffPreviewWire {
+    pub schema_version: u32,
+    pub topic_version: u64,
+    pub read_at_micros: i64,
+    pub included: Vec<HandoffIncludedWire>,
+    pub excluded: Vec<HandoffExcludedWire>,
+    pub bundle_json: Option<String>,
+    pub bundle_sha256: Option<String>,
+}
+
+/// The bundle an external agent would receive (schema version 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffBundleV1 {
+    pub schema_version: u32,
+    pub format: String,
+    pub handoff: BundleHandoffV1,
+    pub topic: BundleTopicV1,
+    pub allowed_scope: BundleScopeV1,
+    pub states_notice: String,
+    pub official_record: Option<BundleOfficialV1>,
+    pub artifacts: Vec<BundleArtifactV1>,
+    pub concepts: Vec<BundleConceptV1>,
+    pub relations: Vec<BundleRelationV1>,
+    pub omissions: Vec<BundleOmissionV1>,
+}
+
+impl HandoffBundleV1 {
+    /// The one canonical text of the bundle: pretty JSON in declaration order.
+    pub fn to_pretty_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleHandoffV1 {
+    pub target: String,
+    pub purpose: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleTopicV1 {
+    pub title: String,
+    pub purpose: String,
+    /// The topic version the bundle was judged on.
+    pub context_version: u64,
+}
+
+/// What the bundle includes and what it never grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleScopeV1 {
+    /// `official-record-v{n}`, `{kind}-draft-v{n}`, `concept-{n}`,
+    /// `relation-{n}`, in bundle order.
+    pub included: Vec<String>,
+    pub grants_write: bool,
+    pub grants_execution: bool,
+    pub recallable: bool,
+    pub notice: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleAgreementStateV1 {
+    Current,
+    UnderReconsideration,
+    NotCurrent,
+}
+
+/// Where the team's agreement on the official record stands: a count of
+/// agreeing members, never who.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleAgreementV1 {
+    pub state: BundleAgreementStateV1,
+    pub agreed_members: u64,
+    pub since_topic_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleClientReviewStateV1 {
+    NotRelayed,
+    AwaitingResponse,
+    Accepted,
+    ConditionallyAccepted,
+    NotAccepted,
+    ChangeRequested,
+}
+
+/// The client's review of the official record, kept apart from the team's
+/// agreement. `official_version` is the version a non-current review is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleClientReviewV1 {
+    pub state: BundleClientReviewStateV1,
+    pub official_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleInvariantV1 {
+    pub number: u64,
+    pub version: u64,
+    pub statement: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleClaimStateV1 {
+    VerifiedFact,
+    ConditionalAssumption,
+    IfPremise,
+    Uncertainty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleEvidenceV1 {
+    pub title: String,
+    pub version: u64,
+}
+
+/// One claim of the official wording's premise chain, in chain order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundlePremiseV1 {
+    pub number: u64,
+    pub text: String,
+    pub state: BundleClaimStateV1,
+    pub depth: u64,
+    pub condition: Option<String>,
+    pub evidence: Vec<BundleEvidenceV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundlePointKindV1 {
+    Objection,
+    Dispute,
+    ConditionalClaim,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundlePointStateV1 {
+    Unresolved,
+    UnderReview,
+    ConditionalAssumption,
+    IfPremise,
+    Uncertainty,
+}
+
+/// An open point: a public objection, dispute or conditional claim.
+/// `disputes` is the claim a dispute names; `null` for the other kinds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundlePointV1 {
+    pub kind: BundlePointKindV1,
+    pub text: String,
+    pub state: BundlePointStateV1,
+    pub disputes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleOfficialV1 {
+    pub official_version: u64,
+    pub wording_version: u64,
+    pub agreed_topic_version: u64,
+    pub wording: String,
+    pub conditions: Option<String>,
+    pub uncertainty: Option<String>,
+    pub agreement: BundleAgreementV1,
+    pub client_review: BundleClientReviewV1,
+    pub invariants: Vec<BundleInvariantV1>,
+    pub premises: Vec<BundlePremiseV1>,
+    pub open_points: Vec<BundlePointV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleArtifactKindV1 {
+    Prd,
+    Ux,
+    Architecture,
+    Epic,
+    Story,
+}
+
+impl BundleArtifactKindV1 {
+    /// The kind's request text (`prd`, `ux`, ...), also its key text.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prd => "prd",
+            Self::Ux => "ux",
+            Self::Architecture => "architecture",
+            Self::Epic => "epic",
+            Self::Story => "story",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleMarkingV1 {
+    Draft,
+    OfficialMarked,
+}
+
+/// One input a draft section records, as the draft's own lineage stored it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleLineageV1 {
+    pub section: String,
+    pub source: String,
+    pub state: Option<String>,
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleArtifactV1 {
+    pub kind: BundleArtifactKindV1,
+    pub version: u64,
+    pub marking: BundleMarkingV1,
+    pub based_on_official_version: u64,
+    pub generated_topic_version: u64,
+    pub body: String,
+    pub lineage: Vec<BundleLineageV1>,
+}
+
+/// A source of one meaning that every member can see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BundleSourceV1 {
+    ClientStatement { statement: u64, version: u64 },
+    Material { title: String, version: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleMeaningV1 {
+    pub meaning: u64,
+    pub version: u64,
+    pub text: String,
+    pub sources: Vec<BundleSourceV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleConceptV1 {
+    pub concept: u64,
+    pub term: String,
+    pub meanings: Vec<BundleMeaningV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleRelationKindV1 {
+    DependsOn,
+    Disputes,
+    RelatedTo,
+}
+
+/// One end of a relation: the meaning at the version the relation recorded and
+/// the version that meaning has now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleEndV1 {
+    pub concept: u64,
+    pub meaning: u64,
+    pub recorded_meaning_version: u64,
+    pub current_meaning_version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleRelationV1 {
+    pub relation: u64,
+    pub version: u64,
+    pub kind: BundleRelationKindV1,
+    pub from: BundleEndV1,
+    pub to: BundleEndV1,
+    pub condition: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BundleOmissionKindV1 {
+    Invariants,
+    PremiseChain,
+    Evidence,
+    Citations,
+    OpenPoints,
+}
+
+/// Something left out of the official content by an existing limit; only the
+/// kind and the count of what every member can see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleOmissionV1 {
+    pub kind: BundleOmissionKindV1,
+    pub count: u64,
+}

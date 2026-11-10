@@ -19,6 +19,7 @@ pub mod concept;
 pub mod context_assembler;
 mod context_change;
 mod context_reason;
+pub mod delivery;
 pub mod execution;
 pub mod expert_exchange;
 pub mod expert_request;

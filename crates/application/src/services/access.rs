@@ -408,6 +408,33 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
         )
     }
 
+    /// Whether a material is a common-visible input (see
+    /// `ideapot_domain::access::material_common_visible`); `excluded` is the
+    /// application fold's withdrawn, access-lost or unconfirmed verdict.
+    pub fn material_common_visible(
+        snapshot: &crate::WorkbenchSnapshot,
+        material: &crate::MaterialRegistered,
+        excluded: bool,
+    ) -> bool {
+        ideapot_domain::access::material_common_visible(&snapshot.access.facts, material, excluded)
+    }
+
+    /// The request-scoped external sharing judgement of one item. Membership
+    /// is decided here from the topic access facts; `facts.member` as given
+    /// by the caller is ignored.
+    pub fn external_share(
+        principal: Uuid,
+        topic: &TopicAccessSnapshot,
+        facts: ideapot_domain::access::ExternalShareFacts,
+    ) -> ideapot_domain::access::ExternalShareDecision {
+        ideapot_domain::access::external_share_decision(
+            ideapot_domain::access::ExternalShareFacts {
+                member: Self::topic_decision(principal, topic).allowed,
+                ..facts
+            },
+        )
+    }
+
     /// The single policy for who may read a clarification request; every read,
     /// notification and requester-facing flag calls this with current facts.
     pub fn expert_request_visible(
@@ -544,6 +571,46 @@ mod tests {
         assert_eq!(result.excluded_reason, "private_owner");
         assert_eq!(result.authorization_position, crate::LedgerPosition(19));
     }
+    #[test]
+    fn external_share_takes_membership_from_the_topic_facts_never_from_the_caller() {
+        use ideapot_domain::access::{ExternalShareDecision, ExternalShareFacts};
+        use ideapot_domain::delivery::HandoffExclusion;
+        let member = Uuid::from_u128(1);
+        let outsider = Uuid::from_u128(2);
+        let snapshot = TopicAccessSnapshot {
+            facts: ideapot_domain::access::TopicAccessFacts {
+                topic_id: Uuid::from_u128(3),
+                members: BTreeSet::from([member]),
+                related: BTreeSet::from([outsider]),
+                version: 4,
+            },
+            authorization_position: crate::LedgerPosition(5),
+        };
+        let facts = ExternalShareFacts {
+            // A caller's claim of membership is ignored.
+            member: true,
+            common_visible: true,
+            readable: true,
+            stale: None,
+            lineage_missing: None,
+            confirmed: true,
+        };
+        let judge =
+            |who| AccessService::<dyn AccessReadPort>::external_share(who, &snapshot, facts);
+        assert_eq!(judge(member), ExternalShareDecision::Allow);
+        // Relatedness is not membership; a non-member learns nothing.
+        assert_eq!(judge(outsider), ExternalShareDecision::NotFound);
+        assert_eq!(judge(Uuid::from_u128(9)), ExternalShareDecision::NotFound);
+        let unconfirmed = ExternalShareFacts {
+            confirmed: false,
+            ..facts
+        };
+        assert_eq!(
+            AccessService::<dyn AccessReadPort>::external_share(member, &snapshot, unconfirmed),
+            ExternalShareDecision::Excluded(HandoffExclusion::NotConfirmed)
+        );
+    }
+
     #[test]
     fn shared_evidence_requires_current_membership_for_recipient_and_owner() {
         let recipient = Uuid::from_u128(1);

@@ -275,6 +275,14 @@ pub(crate) struct Fold {
     pub(crate) versions: BTreeMap<Uuid, u64>,
 }
 impl Fold {
+    /// The topic's opening title reference.
+    pub(crate) fn title_ref(&self) -> Option<&ContentRef> {
+        self.title.as_ref()
+    }
+    /// The topic's current purpose reference (the latest revision).
+    pub(crate) fn purpose_ref(&self) -> Option<&ContentRef> {
+        self.purpose.as_ref()
+    }
     pub(crate) fn from_snapshot(snapshot: &WorkbenchSnapshot) -> Self {
         let mut fold = Self {
             title: None,

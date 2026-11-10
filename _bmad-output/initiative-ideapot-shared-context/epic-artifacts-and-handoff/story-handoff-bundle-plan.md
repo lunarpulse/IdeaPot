@@ -3,13 +3,13 @@ title: 'S-10 외부 전달 묶음 선택과 안전한 미리보기'
 type: 'feature'
 ticket: '8'
 created: '2026-11-08'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '6e0b72402065f04c2f101daf3df14c1cbd53cc56'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -105,9 +105,52 @@ deferred: []
 
 ## Implementation Notes
 
+구현 완료(7.1–7.7이 커밋된 HEAD 기준). 계획의 보안·행동 계약은 그대로 보존했고, 선행 이름은 실제 코드로 다시 확인했다. 이벤트·`DomainEvent`·`event_wire`·`ledger_codec`·topic_store·`commit_memory`·sse는 건드리지 않았다(미리보기는 읽기).
+
+**계층별 변경**
+- domain: `crates/domain/src/delivery/{mod,model}.rs`(`HandoffItemRef`, `HandoffItemKey`(정렬 = 묶음 항목 순서), `check_selection`, `SelectionError`, `StaleKind`, `LineageNeed`, `HandoffExclusion`, 한도 상수), `access.rs`(`material_common_visible`, `ExternalShareFacts`, `ExternalShareDecision`, `external_share_decision`; 전 우선순위 표 단위 테스트).
+- application: `services/access.rs`(`AccessService::material_common_visible`·`external_share`: 구성원 여부를 호출자가 준 값이 아닌 topic facts에서 판정), `services/artifact_generated/handoff.rs`(`GeneratedInputs`: 같은 snapshot의 `collect`·초안 standing·공식 묶음 조립을 `artifact_generated` 내부에 두고 `pub(crate)`로만 노출; `collect`는 이제 `material_common_visible`를 쓴다), `read.rs`의 `source_label`/`state_text`를 `pub(super)`로, `workbench.rs` `Fold::{title_ref,purpose_ref}`, `concept.rs` `fold_concepts`를 `pub(crate)`로, `services/delivery.rs`·`delivery/{items,bundle,read}.rs`(`HandoffService::{new,candidates_reflected,preview}`, 포트는 `WorkbenchReadPort`·`AccessReadPort`·`ContentStorePort`·`ClockPort`뿐).
+- wire: `crates/wire/src/delivery.rs`(요청·후보·결과·`HandoffBundleV1` 전체, 한도·고정 고지 문구 상수), `wire/tests/handoff_bundle_wire.rs` + 새 golden `handoff_bundle_v1.json`(손으로 쓴 독립 oracle).
+- web: `crates/web/src/artifacts/handoff.rs`(+`tests.rs`), `artifacts.rs`(링크 하나, section 밖), `routes.rs`(`Handoff`).
+- 테스트: `domain` 표 테스트, `application/tests/delivery.rs`(19), `delivery` 모듈 단위 테스트, `server/tests/handoff_access.rs`, conformance `persistence/delivery.rs`(memory·PG·Turso 동일 `bundle_sha256`, 쓰기 시 panic하는 read-only content 래퍼, 전 ledger·stream 버전 불변), `e2e/handoff-preview.spec.ts`(3 tests).
+
+**실제 이름·구조로 다시 잡은 것(계획 전용 이름과의 차이)**
+- 7.7까지 실제 README 수치는 56 spec files / 150 tests이고 `existing` 55였다. 목표는 계획의 59/58/153이 아니라 **57 spec files / 56 existing / stack당 153 tests**(+1 spec, +3 tests)이다. README 문단과 `playwright.config.ts` 모두 이 수치다.
+- concept/meaning/relation은 실제로 `u64` 공개 번호이고 `ConceptState`(`fold_concepts`)·`RelationRecord`(`is_active`, `current`, `retracted`)를 쓴다. 계획의 `MeaningLink*`는 v1 항목이 아니므로 읽지 않는다.
+- `ExternalShareFacts`는 계획의 `{current, lineage_included, lineage_readable}` 대신 `{member, common_visible, readable, stale: Option<StaleKind>, lineage_missing: Option<LineageNeed>, confirmed}`다(제외 사유가 종류를 실어야 해서). 우선순위는 계획과 같다.
+- 응답 행은 계획의 `HandoffRowWire` 하나 대신 `HandoffIncludedWire{title}`/`HandoffExcludedWire{title,reason}` 두 타입이다.
+- 묶음 `open_points`에 `disputes: Option<String>`을 추가했다(`Disputes` 관계의 상대 claim 본문을 별도 필드로; 한 `text`에 합치면 구분이 사라진다). 새 golden에 포함.
+- `client_review`: 결과 전달이 없으면 `not_relayed`, 전달만 있고 현재 공식 버전의 응답이 없으면 `awaiting_response`, 응답이 있으면 그 결과; 최신 전달이 **다른(이전) 공식 버전**의 것이면 `awaiting_response`가 아니라 `not_relayed`(보수적). 응답의 `currency`가 `Current`가 아니면 그 응답의 `official_version`을 함께 싣는다.
+- 클라이언트 진술 출처는 `{kind: client_statement, statement: <S-11 번호>, version}`만 싣는다(본문 없음). relay가 모르는 번호는 조용히 뺀다(S-06과 같음).
+- 후보 초안은 **kind별 최신 draft 하나**만이다(계획의 "version 오름차순 전부" 대신). 대체된(superseded) 초안을 고르면 `ChangedSinceChosen`, 최신이면서 입력이 바뀐 초안은 `ReviewNeeded`.
+- (리뷰 반영으로 대체됨) 자격은 **출처 폐쇄(provenance-closed)**: concept·relation은 현재 meaning/relation이 인용한 모든 출처가 공통 가시(TopicMembers 자료·S-11 진술)이고 인용 버전이 현재일 때만 후보·포함 가능하다. 비공통 자료(Only-me·Registrant·S-04 공유)를 인용하면 모든 구성원에게 후보가 아니며, 그 항목을 지목한 요청은 존재하지 않는 항목과 같은 고정 Invalid(`The selection changed…`)다. 철회·접근 상실·읽기 불가 출처는 `Unavailable`, 인용 후 개정된 출처는 `ReviewNeeded` 제외. 공식 기록·초안은 나열된 premise/open point claim이 비공통 자료를 인용하면 후보가 아니다(`Collected.private_lineage`). 후보 목록과 개수는 전체 계보 기준으로 모든 구성원이 같다. 유효한 미리보기 뒤 자기 소유 비공통 자료가 무언가를 막고 있을 때만 그 소유자에게 출처 제목으로 된 `Not included: {title} is not shared with every member so it is never shared externally.` 행 한 줄(출처당 1회)을 보인다. relation의 자체 출처와 끝점 concept도 같은 규칙이다.
+- 후보/미리보기 한 요청당 full snapshot 1회 + 반환 직전 light access recheck 1회(호출 계수 테스트). recheck는 구성원·topic version에 더해 ledger position도 비교해 concept 정정·relation 철회 등 판정이 읽은 다른 stream의 쓰기도 `Conflict`로 잡는다(경량 포트에는 stream별 버전이 없어 전역 head로 보수적으로 판정; 무관한 동시 쓰기도 Conflict가 될 수 있으나 창이 ms 단위). 본문 누락은 항목 `Unavailable` 제외, 포트 오류는 `Unavailable`로 전체 실패(제외로 숨기지 않음). 후보의 concept term 누락은 제목 `Concept {n}` + 노트 `Source unavailable`.
+- 요청의 알 수 없는 아이템 `kind` 태그는 전송 계층(serde)에서 거부되고, 지원하지 않는 `artifact_kind` 문자열은 서비스에서 고정 Invalid(`The selection changed…`). 한 concept 항목 안의 중복 meaning도 `Each item can be chosen once.`.
+- web: 후보 확인은 선택 체크박스와 확인 체크박스 두 개(미확인 선택 사례를 만들기 위해). 응답 유실/알 수 없는 오류는 고정 문구 `Not previewed: the preview could not be completed. Preview again.`(계획 목록에 없어 추가). 미리보기 결과는 대상·목적·선택·확인 중 무엇이든 편집하면 즉시 제거(보수적), live 변경은 배너만. 변경된 concept은 기존 meaning 목록을 유지하되 확인은 해제한다.
+- e2e: 계획의 두 helper(`handoffPanel`, `handoffPreview`) 외에 `handoffForm`, `openHandoff`, `handoffRead`를 `support.ts`에 더했다(`openAppliedRead`/`settledRead`가 비공개라 같은 패턴 필요). SSE 연결 직후의 `resync` 알림은 "변경 없음" 판정에서 제외한다.
+
+**검증(메인 에이전트 직접 실행)**
+- `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso`, `cargo clippy --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings`, `cargo clippy -p ideapot-web --features web --target wasm32-unknown-unknown -- -D warnings`, `cargo fmt --check`: 통과.
+- `cargo test -p ideapot-domain -p ideapot-wire`, `-p ideapot-application --test delivery --test artifact_generated --test concept`과 `--lib`, `-p ideapot-web --features server`(459), `-p ideapot-server`(모든 test target, `handoff_access`·`artifact_access`·`concept_access` 포함): 통과.
+- memory·Turso·PG persistence conformance: 통과, 세 백엔드가 같은 `bundle_sha256`을 확인.
+- e2e(PG compose, `/tmp/e2e-override.yml`): 새 `handoff-preview` 3 tests와 영향받는 기존 spec 모두 통과: `artifact-prd`·`artifact-templates`·`concept-meanings`·`topic-workbench`(11 passed) 및 `artifact-impact`·`artifact-update`·`concept-relations`·`consensus` + `handoff-preview`(16 passed). 첫 실행에서 새 spec의 단언 두 개가 틀려 고쳤다(없는 요소에 `not.toContainText` → `toHaveCount(0)`; 연결 직후 `resync` 알림 제외; 자료 등록은 topic version을 올리지 않으므로 울타리 predicate 수정). Turso 백엔드 e2e와 전체 suite는 실행하지 않았다.
+
 ## Plan Change Log
 
+- 2026-11-10: 7.2–7.7 구현 이후 실제 코드(`artifact_generated`, `concept`, `access.rs`, `wire/{artifact,concept}.rs`, `web/src/artifacts.rs`, `e2e/support.ts`, README 수치)로 선행 이름을 다시 확인하고 Implementation Notes의 차이를 반영했다. 의도 계약(`<intent-contract>`)은 바꾸지 않았다.
+- 2026-11-10: e2e 수치 목표를 59 / 58 / 153에서 **57 / 56 / 153**으로 정정(실제 7.7 이후 README: 56 spec files, 150 tests; 7.8은 spec 1개·test 3개 추가).
+- 2026-11-10: 후보 초안을 kind별 최신 하나로 제한, `ExternalShareFacts` 모양, `HandoffIncludedWire`/`HandoffExcludedWire` 분리, `open_points.disputes` 필드, 응답 유실 고정 문구, 선택+확인 체크박스 2개: 위 Implementation Notes에 이유를 적었다.
+
+- 2026-11-10 (리뷰 반영): 위 출처 폐쇄 결정(오케스트레이터 지시, 사용자 기본값 3·계약 '모든 계보 입력'); `HandoffPreviewWire.bundle` 제거(`bundle_json`이 곧 묶음), `HandoffItemWire::ArtifactDraft.artifact_kind`를 `BundleArtifactKindV1`로 타입화, 요청 선택 항목 수·concept 항목 meaning 수(`MAX_ITEM_MEANINGS`=64) 상한을 매핑 전에 검사, draft 본문 읽기 실패는 `Unavailable`로 전파(`standing`), `point_state`의 VerifiedFact는 오류, 후보에서도 relation 끝점 해석 실패는 `Unavailable`, 모르는 자료/진술 id는 `Unavailable`. web: 이동한 official/draft/relation 항목은 선택을 유지하고 확인만 해제(draft는 kind로 키), 확인 체크박스는 선택 전 비활성, 진행 중 Preview 비활성+상태, 오래됨 배너는 이 topic의 관련 kind 알림 cursor로만 판단(Resync/AccessRecheck 무시).
+- 2026-11-10: 위 변경으로 conformance fixture의 번들 바이트는 같고(Tenant가 후보에서 빠져 해시 불변: `b28f5d30…e1d6`) 세 백엔드 모두 통과. 검증된 반박 없음; 보류(오케스트레이터 기록): 요청당 중복 fold, 허용될 수 없는 항목의 읽기, `text()` 중복, 11개 거절 문장의 두 crate 중복, 후보의 죽은 `ok_or`, `citable_materials` 중복, test-only `read_handoff_candidates`, 자유 텍스트 어휘 필터링(구조 식별자만).
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review` thorough, 두 청크; 구현자 sonnet-5.5와 다른 gpt-6.1-sol: edge-case-hunter(A,B)·intent-alignment, glm-5.3: blind-hunter(A,B)·verification-gap). P1 프라이버시 결함이 나왔다.
+  - 수정(P1): 개념·관계가 Only-me/Registrant/S-04 공유 자료를 인용해도 본문이 외부 묶음에 들어가던 결함. 계획 기본안 3과 동결 계약("모든 lineage 입력")에 따라 **출처 폐쇄형 적격성**으로 바꿨다: 항목과 기록된 모든 출처(개념 의미·관계 자체의 출처·초안 근거·공식 기록의 premise/open point 인용)가 공통 가시·읽기 가능·현재 버전이어야 후보가 되며, 후보 목록과 개수는 모든 구성원에게 같고 출처 소유자만 출처 이름의 안내 행을 본다. `common_visible`을 실제 입력에서 도출한다.
+  - 수정: 최종 recheck가 topic 버전만 보던 것을 전역 ledger head(`authorization_position`) 비교로 확장(concept·generated·official·relay 쓰기 포함; 포트가 per-stream 버전을 노출하지 않아 정확한 per-stream은 보류), 초안 본문 포트 오류를 `Unavailable`로 전파, 선택 개수 상한을 매핑 전에 검사, 후보와 미리보기의 비정상 저장 데이터 처리 일치, `point_state`의 조용한 격하를 오류로, 이동한 공식·초안·관계 선택 유지와 서버의 "changed after you chose it" 행 표시, confirm 체크박스 비활성, 미리보기 진행 중 버튼 비활성, stale 배너를 관련 알림 cursor 기준으로, 응답 DTO에서 중복 `bundle` 제거와 `artifact_kind` 타입화, golden 단언 수정, 공식 표시·omissions·읽기 횟수 동일성·ReviewNeeded·recheck 경합 테스트.
+  - 보류(`deferred-work.md`): 이중 fold·불필요한 읽기, helper와 거절 문장의 위치, 테스트 전용 pub fn, 일부 e2e, 자유 텍스트 식별자 검사, 느슨한 출처 처리 대안.
+- 게이트: 모두 통과(첫 실행).
 
 ## Design Notes
 
@@ -152,3 +195,11 @@ BundleRelationV1 { relation, version, kind: depends_on|disputes|related_to, from
 7. 미리보기는 S-10 하위 route `/topics/{topic}/handoff`에 두고 다운로드·복사·전송 버튼은 없다. 미리보기 후 관련 live 변경은 재요청 없이 배너로만 알린다.
 8. 한도: 항목 32개, 대상 한 줄 200자, 목적 2000자, 묶음 2 MiB.
 9. 신규 browser spec 3건으로 7.7 가정 기준 58 / 57 / 150에서 59 spec / 58 existing / backend stack당 153 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `6e0b724`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2638 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG; 같은 `bundle_sha256`, ledger 쓰기 없음), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 153 passed, Turso 153 passed. README 기준 57 spec files / 56 `existing` / 153 tests per stack.
+- 새 이벤트·ledger golden 없음(미리보기는 읽기). 새 golden `crates/wire/tests/golden/handoff_bundle_v1.json`(손으로 쓴 JSON).
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3의 `bmad-code-review` thorough. 보류 항목은 `deferred-work.md`.

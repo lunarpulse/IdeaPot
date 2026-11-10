@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "format": "ideapot.handoff-bundle",
+  "handoff": {
+    "target": "Implementation agent",
+    "purpose": "Plan the first slice.\nNo writes."
+  },
+  "topic": {
+    "title": "Launch plan",
+    "purpose": "Decide the launch scope",
+    "context_version": 12
+  },
+  "allowed_scope": {
+    "included": [
+      "official-record-v2",
+      "prd-draft-v1",
+      "concept-1",
+      "concept-2",
+      "relation-1"
+    ],
+    "grants_write": false,
+    "grants_execution": false,
+    "recallable": false,
+    "notice": "Read-only context for the stated purpose. It grants no permission to write to or execute anything in IdeaPot, and copies cannot be recalled."
+  },
+  "states_notice": "Each item keeps its recorded state. Conditional assumptions, if premises and uncertainty are not facts; drafts are not official content; team agreement is not client acceptance.",
+  "official_record": {
+    "official_version": 2,
+    "wording_version": 3,
+    "agreed_topic_version": 9,
+    "wording": "Launch in two steps.",
+    "conditions": "Only after the pilot.",
+    "uncertainty": null,
+    "agreement": {
+      "state": "under_reconsideration",
+      "agreed_members": 3,
+      "since_topic_version": 11
+    },
+    "client_review": {
+      "state": "conditionally_accepted",
+      "official_version": 1
+    },
+    "invariants": [
+      {
+        "number": 1,
+        "version": 2,
+        "statement": "Never ship without review."
+      }
+    ],
+    "premises": [
+      {
+        "number": 1,
+        "text": "The pilot is complete.",
+        "state": "verified_fact",
+        "depth": 0,
+        "condition": null,
+        "evidence": [
+          {
+            "title": "Pilot notes",
+            "version": 1
+          }
+        ]
+      },
+      {
+        "number": 2,
+        "text": "Budget is available.",
+        "state": "if_premise",
+        "depth": 1,
+        "condition": "If finance confirms.",
+        "evidence": []
+      }
+    ],
+    "open_points": [
+      {
+        "kind": "objection",
+        "text": "Two steps is too slow.",
+        "state": "under_review",
+        "disputes": null
+      },
+      {
+        "kind": "dispute",
+        "text": "One step is enough.",
+        "state": "unresolved",
+        "disputes": "Two steps are needed."
+      },
+      {
+        "kind": "conditional_claim",
+        "text": "Demand will triple.",
+        "state": "conditional_assumption",
+        "disputes": null
+      }
+    ]
+  },
+  "artifacts": [
+    {
+      "kind": "prd",
+      "version": 1,
+      "marking": "official_marked",
+      "based_on_official_version": 2,
+      "generated_topic_version": 10,
+      "body": "# PRD draft\n\n## Official decision\n\n> Launch in two steps.\n",
+      "lineage": [
+        {
+          "section": "Official decision",
+          "source": "Official wording",
+          "state": null,
+          "version": 3
+        },
+        {
+          "section": "Conditions and uncertainty",
+          "source": "Official uncertainty",
+          "state": "Unconfirmed",
+          "version": null
+        }
+      ]
+    }
+  ],
+  "concepts": [
+    {
+      "concept": 1,
+      "term": "Launch",
+      "meanings": [
+        {
+          "meaning": 1,
+          "version": 2,
+          "text": "Public availability.",
+          "sources": [
+            {
+              "kind": "client_statement",
+              "statement": 3,
+              "version": 1
+            },
+            {
+              "kind": "material",
+              "title": "Pilot notes",
+              "version": 1
+            }
+          ]
+        },
+        {
+          "meaning": 2,
+          "version": 1,
+          "text": "Internal rollout.",
+          "sources": []
+        }
+      ]
+    },
+    {
+      "concept": 2,
+      "term": "Beta",
+      "meanings": [
+        {
+          "meaning": 3,
+          "version": 1,
+          "text": "Invited users only.",
+          "sources": []
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "relation": 1,
+      "version": 2,
+      "kind": "depends_on",
+      "from": {
+        "concept": 1,
+        "meaning": 1,
+        "recorded_meaning_version": 1,
+        "current_meaning_version": 2
+      },
+      "to": {
+        "concept": 2,
+        "meaning": 3,
+        "recorded_meaning_version": 1,
+        "current_meaning_version": 1
+      },
+      "condition": null
+    }
+  ],
+  "omissions": [
+    {
+      "kind": "premise_chain",
+      "count": 0
+    },
+    {
+      "kind": "evidence",
+      "count": 2
+    }
+  ]
+}

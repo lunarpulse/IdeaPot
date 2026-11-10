@@ -24,7 +24,7 @@ use crate::{
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::artifact::{ArtifactStatusWire, ArtifactsWire, DraftStandingWire};
 
-const TOPIC: Uuid = Uuid::from_u128(0x7A000);
+pub(super) const TOPIC: Uuid = Uuid::from_u128(0x7A000);
 const OTHER_TOPIC: Uuid = Uuid::from_u128(0x7A001);
 const OWNER_AGREE: Uuid = Uuid::from_u128(0x7A010);
 const MEMBER_AGREE: Uuid = Uuid::from_u128(0x7A011);
@@ -41,12 +41,12 @@ const MATERIAL_TITLE: &str = "Pilot log";
 const P_TEXT: &str = "Most decisions are written down";
 const P_CONDITION: &str = "Confirm with the decision log audit";
 const Q_TEXT: &str = "Teams keep meeting notes";
-const NOW_MILLIS: i64 = 1_762_300_000_000;
-const NOW_MICROS: i64 = NOW_MILLIS * 1_000;
+pub(super) const NOW_MILLIS: i64 = 1_762_300_000_000;
+pub(super) const NOW_MICROS: i64 = NOW_MILLIS * 1_000;
 const COMMAND: u128 = 0x7A731;
 const LABEL: &str = "artifact_generated";
 
-fn human(id: Uuid) -> crate::Principal {
+pub(super) fn human(id: Uuid) -> crate::Principal {
     crate::Principal {
         actor: Actor {
             kind: ActorKind::Human,
@@ -55,14 +55,14 @@ fn human(id: Uuid) -> crate::Principal {
     }
 }
 
-fn reference(counter: u128) -> ContentRef {
+pub(super) fn reference(counter: u128) -> ContentRef {
     ContentRef {
         content_id: Uuid::from_u128(0x7A020 + counter),
         version: 1,
     }
 }
 
-fn write(counter: u128, body: &str) -> ContentWrite {
+pub(super) fn write(counter: u128, body: &str) -> ContentWrite {
     ContentWrite {
         reference: reference(counter),
         body: body.into(),
@@ -534,7 +534,11 @@ fn draft_of(recorded: &RecordedDomainEvent) -> &crate::DraftGenerated {
 }
 
 /// One fresh store with the seed and the commands over it.
-async fn fixture(h: &impl PersistenceHarness, owner: Uuid, member: Uuid) -> PersistencePorts {
+pub(super) async fn fixture(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+) -> PersistencePorts {
     let p = h.fresh().await;
     seed(&p, owner, member).await;
     p

@@ -307,3 +307,12 @@
 - e2e `targetCandidate`(support.ts)와 `concept-relations.spec.ts`의 `candidateOf`/`keyOf`가 같은 일을 한다.
 - S-02의 workbench 읽기는 이 스토리와 무관하게 이미 전체 snapshot 두 번을 잡아 "읽기당 전체 snapshot 1 + 가벼운 recheck 1" 예산을 넘는다. 새 테스트는 정정이 snapshot을 더하지 않음만 확인한다.
 - S-06의 연결 claim에서 S-02로 가는 이동은 만들지 않았다: S-02 anchor가 `claim-{uuid}`라 UUID가 S-06 DTO로 나가면 안 된다. handle로 S-02 anchor를 해석하는 경로를 만들어야 한다.
+
+## Deferred from: epic-artifacts-and-handoff 7.8 review (2026-11-12)
+
+- 외부 전달 적격성은 **출처 폐쇄형**이다(계획 기본안 3 + 동결 계약 "모든 lineage 입력"): 공식 기록·초안·개념·관계는 자신과 기록된 모든 출처가 공통 가시·읽기 가능·인용 버전이 현재일 때만 후보가 된다. 구성원이 자신의 Only-me/Registrant 자료를 premise claim이나 개념 의미에 인용하면 그 항목(공식 기록 전체 포함)은 모든 구성원에게 후보가 아니다. 팀이 자료를 공유하거나 인용을 제거해야 전달할 수 있다. 완화하려면(주장 본문은 팀 기록이므로 비공통 출처만 빼고 포함하고 개수를 `omissions`로 알리는 7.1 방식) 명시적 결정이 필요하다.
+- 비소유자는 내부에서 보이는 개념이 후보에 없다는 사실로 제한된 출처가 있음을 추론할 수 있다(출처의 정체·개수는 알 수 없음). 모든 구성원에게 같은 후보 목록을 주기 위한 선택이다.
+- 최종 recheck는 per-stream 버전이 아니라 전역 ledger head(`authorization_position`)를 비교한다. 포트가 concept stream 버전을 노출하지 않고 두 번째 snapshot은 "전체 snapshot 1 + 가벼운 recheck 1" 계약을 깨기 때문이다. 같은 짧은 구간의 무관한 쓰기도 `Conflict`로 보여 다시 미리보기를 요구할 수 있다. 정확한 per-stream 확인은 포트 변경이 필요하다.
+- 요청마다 전체 fold를 두 번(`Context::of`와 `collect`) 수행하고, 허용될 수 없는 항목의 본문도 읽는다. `text()` helper가 둘이고 11개 거절 문장이 application과 web에 따로 있다(wire로 올리기), `citable_materials`가 `material_common_visible`의 조건을 중복한다, 테스트 전용 `read_handoff_candidates`가 production에 노출된다(7.12).
+- 이동한 공식·초안 버전의 e2e와 서버 함수 경유의 전체 요청 Conflict e2e가 없다(application·web 테스트가 다룸). 자유 텍스트(목적·대상·본문)는 구조적 식별자만 제거하며 UUID·handle·시각 문자열이 본문에 들어 있는지는 검사하지 않는다.
+- `cargo test -p ideapot-server`의 SSE lib 테스트가 한 번 1500초 hang했고 같은 테스트가 곧 5초에 통과했다. 원인 미확인.

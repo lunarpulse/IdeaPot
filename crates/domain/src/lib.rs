@@ -23,6 +23,7 @@ pub mod concept;
 pub mod constitution;
 pub mod data_processing;
 pub mod deliberation;
+pub mod delivery;
 pub mod execution;
 pub mod expert_exchange;
 pub mod notification;

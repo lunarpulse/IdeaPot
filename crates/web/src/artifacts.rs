@@ -34,6 +34,11 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::artifact::*;
 use ideapot_wire::ChangeKind;
 
+pub mod handoff;
+#[cfg(feature = "server")]
+pub use handoff::read_handoff_candidates;
+pub use handoff::{preview_handoff, read_handoff_candidates_reflected, Handoff};
+
 /// `Topic` renames a removed member, moves the topic version the form
 /// declares and carries invariant revisions; `Agreement` changes the
 /// official content and its reconsiderations; `Claim` and `Material` change
@@ -912,6 +917,7 @@ pub fn Artifacts(topic_id: String) -> Element {
         main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
             div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                 Link { to: crate::Route::Topic { id: topic_id.clone() }, class: "text-ui text-ink-soft underline", "← Topic" }
+                Link { to: crate::Route::Handoff { topic_id: topic_id.clone() }, id: "handoff-link", class: "ml-4 text-ui text-ink-soft underline", "{handoff::HANDOFF_LINK}" }
                 section { id: "artifacts", "data-component": "artifacts", "data-hydrated": "{hydrated}", "aria-labelledby": "artifacts-heading", class: "mt-4",
                     h1 { id: "artifacts-heading", class: "text-display", "{HEADING}" }
                     p { id: "artifacts-scope", "{SCOPE}" }

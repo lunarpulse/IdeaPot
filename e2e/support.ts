@@ -2272,3 +2272,31 @@ export async function signInMembers(pages: Page[]) {
     await signIn(page, handle, password);
   }
 }
+
+// External handoff preview (S-10 sub-screen at `/topics/{topic}/handoff`; crates/web/src/artifacts/handoff.rs, crates/wire/src/delivery.rs).
+export const handoffPanel = (page: Page) => page.locator('section[data-component="handoff"]');
+/** The accessible name of the handoff form and the summary of its disclosure. */
+export const handoffForm = "Choose the handoff";
+
+/**
+ * Runs `navigate` (by default a visit to the topic's handoff screen) and returns the candidate read the screen applied, picked by its
+ * `data-reflected-cursor`. `navigate` may instead follow the S-10 link.
+ */
+export async function openHandoff<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/handoff`)): Promise<AppliedRead<T>> {
+  return openAppliedRead<T>(page, handoffPanel(page), "read_handoff_candidates_reflected", topic, navigate);
+}
+
+/** Waits for the open handoff screen's next settled candidate read whose value satisfies `accept`; start it before the action that causes the read. */
+export async function handoffRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<AppliedRead<T>> {
+  return settledRead<T>(page, "read_handoff_candidates_reflected", accept, timeout);
+}
+
+/** Presses "Preview bundle" in the (opened) handoff form and returns the request body the browser sent and the server's answer, whatever it is. */
+export async function handoffPreview<P>(page: Page): Promise<{ payload: { request: P }; request: Request; response: Response; text: string }> {
+  const choose = await form(handoffPanel(page), handoffForm);
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("preview_handoff")),
+    choose.getByRole("button", { name: "Preview bundle", exact: true }).click(),
+  ]);
+  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), response, text: await response.text() };
+}

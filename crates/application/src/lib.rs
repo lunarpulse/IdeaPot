@@ -218,6 +218,7 @@ pub use services::context_assembler::{
     WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
     WORDING_CLARIFICATION_PROMPT_PREFIX,
 };
+pub use services::delivery::HandoffService;
 pub use services::execution::{
     fold_executions, record_execution_progress, register_execution, state_execution_judgment,
     topic_owner, ExecutionReceipt, ExecutionService, ExecutionView, Executions, HeldView,

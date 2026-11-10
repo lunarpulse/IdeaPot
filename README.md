@@ -867,7 +867,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 56 spec files and 150 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 57 spec files and 153 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -911,6 +911,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response recovered with the byte-identical request, each in one of the tests),
 `concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation and correction responses recovered by the byte-identical request through live updates, Reload and a changed candidate set, and a removed member's replay refused), `concept-relations.spec.ts` (S-06 relations and links, three tests: a conditional directed **Depends on** relation between two independent meanings, its reverse as a separate relation, a correction and a retraction with their reasons, and links to a claim, the decision wording, the official record and a client statement whose target moves on while the recorded version, state and text stay; an Only-me source seen only by its owner, hidden activity that moves nobody else's numbers, a non-member's and a removed member's `not found`; and a lost response to each of the six commands recovered by the byte-identical request),
 `concept-correction.spec.ts` (S-06 correction impact, three tests: a meaning linked to the official premise, its premise-chain dependency and the official record corrected in one commit that advances the topic once, opens reconsideration 1 and halts the irreversible execution while the completed execution and another topic stay, shown as **Correction impact** on S-06 with each linked claim's **Claim state** and **Condition** at the linked version, the `concept_corrected` row with its **Concept correction** block on S-09, the S-08 cause, the S-02 claim lines and the contributor's attention items, both S-09 and S-02 opening the corrected meaning's `#meaning-{m}` on S-06, cleared by relinking and retracting (S-06 then drops **Review needed**) while the recorded change stays; links to a claim outside the premise chain and a client statement recording nothing beyond the concept stream (no topic advance, no S-09 row), with the claim's S-02 line and attention item, **Review needed** only on the S-10 part that names the claim, appearing live on an S-10 tab opened before the correction, a meaning without links reading **No recorded links reach claims or decisions; other dependence is not known.**, and a claim review clearing the need; and an Only-me link source seen only by its owner while every member reads the same identifier-free impact, a non-member's and a removed member's `not found`, and a lost reacting correction recovered by the byte-identical retry with exactly one reaction),
+`handoff-preview.spec.ts` (S-10 external handoff at `/topics/{topic}/handoff`, three tests: choosing and confirming an official record, a PRD draft, two concepts and a relation with one item left unconfirmed, the included and excluded wording, the JSON states, the SHA-256 recomputed from the shown bytes, no UUID and no recorded change from previewing and a lost response recovered by previewing again; an Only-me meaning source kept out of every bundle while only its owner reads the reason, identical bytes for every other member, `not found` for a non-member, and a draft without its official record or with a withdrawn source left out; and only a stale banner after another member's meaning correction reopens the official record, the changed concept left out as stale with the reconsideration state kept, and a removed member's retained result dropped),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -2714,6 +2715,127 @@ tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/artifact-prd.spec.ts --repeat-each=2
+```
+
+### S-10 external handoff preview
+
+**External handoff (S-10)** is a screen at `/topics/<topic-uuid>/handoff`, linked
+as **Prepare an external handoff (S-10)** from the **Artifacts (S-10)** page
+beside **← Topic**, outside the artifacts section (whose text is unchanged). A
+current topic member, related or not, chooses an **External target** (one line,
+1–200 characters), a **Purpose** (1–2000 characters) and 1–32 items, confirms
+for each item that it and the lineage listed with it may be shared outside, and
+reads **Preview bundle**: which items the bundle would include, why every other
+item is left out and the bundle itself. **A preview is a read: nothing is
+exported, sent or recorded** — no ledger event, content, receipt, attention
+item or notification, no download, copy or send button, no credential and no
+external endpoint. A handoff grants no permission to write to or execute
+anything in IdeaPot, and copies given outside cannot be recalled. Recording an
+export is a later story that resubmits the same choices and the bundle SHA-256.
+
+The items are a closed set of four: the current **Official record v{n}**, the
+newest **{PRD, UX, Architecture, Epic, Story} draft v{n}** of each kind, a
+**Concept {n}** with all its current meanings, and an active **Relation {n}**.
+Visibility inside the topic is only a necessary condition, never a sufficient
+one: an item is included only when the member confirmed it in this request, it
+is the current version the member chose (a concept's meanings and their
+versions, a relation's version, the official version, the draft number), it is
+neither withdrawn nor unreadable, its lineage is in the same bundle (a draft
+needs the official record it is based on, a relation both related concepts) and
+it, and every recorded input of its lineage, is visible to every topic member
+and still at the version cited. Eligibility is provenance-closed: a concept or
+relation citing any material that is not written for every member (Only-me,
+Registrant's own, shared with some members only by S-04) is not a candidate for
+anyone and a request that names it is the one `The selection changed…`
+refusal, never a partial inclusion with the citation removed; the official
+content (and the drafts built on it) is not offered when a premise or open
+point claim it lists cites such a material. A cited source that was withdrawn
+or can no longer be read leaves the item **Unavailable**; one revised since the
+meaning cited it needs review. The candidate list and counts are the same for
+every member. Private-session inputs and everything derived from them are never
+inputs at all.
+The reasons, in the order the judgement applies them, are fixed:
+**Not included: {title} is private or Only me and is never shared externally.**,
+**a source was withdrawn or can no longer be read.**, **review needed — its
+sources changed since it was generated.** or **it changed after you chose it.
+Check it and confirm again.**, **also select and confirm the official record it
+is based on.** or **both related concepts.**, and **external sharing was not
+confirmed for this item.** A non-member, a removed member and a missing topic
+get the same `not found`. After any valid preview, only the member whose own
+Only-me material keeps something out reads one **Not included: {title} is not
+shared with every member so it is never shared externally.** row per source,
+titled by the source; no other member sees a title, count or placeholder.
+
+An official record that is under reconsideration or no longer current is not
+left out: its state travels with it. Conditional assumptions, **If premise**
+claims, uncertainty, conditions, the draft and **Official-marked artifact**
+marking, the team's agreement (a count of agreeing members, never who) and the
+client's review are separate fields and nothing is inferred from another.
+
+The bundle is typed JSON, schema version 1 (`ideapot.handoff-bundle`), pretty
+printed in field-declaration order with every optional field as `null`: the
+`handoff` (target, purpose), the `topic` (title, current purpose, the context
+version the preview was judged on), the `allowed_scope` (the included item
+keys `official-record-v{n}`, `{kind}-draft-v{n}`, `concept-{n}`, `relation-{n}`,
+`grants_write: false`, `grants_execution: false`, `recallable: false` and the
+notice), the states notice, the `official_record` (wording, conditions,
+uncertainty, agreement, client review, invariants, premises with their evidence
+titles and versions, open points), the `artifacts` (stored body and recorded
+lineage by section and source), the `concepts` (term, every current meaning
+with its text and the sources every member can see) and `relations` (kind, both
+ends with the recorded and the current meaning version, condition), and the
+`omissions` the existing limits caused (kind and count). It holds no UUID, no
+person handle and no time. The same snapshot and the same request give
+byte-identical JSON and the same lower-case hex SHA-256 of those bytes for
+every member and whatever the order the items were chosen in; a bundle over
+2 MiB is refused. A source that is not common-visible is dropped from the
+bundle for everyone; only the member whose own Only-me material a meaning cites
+reads the one **Not included** row naming it, and no other member's response
+or screen has its title, a placeholder or a count.
+
+The preview takes one workbench snapshot and one light access recheck; the
+recheck also compares the ledger position, so a concept correction, a relation
+retraction or any other write landing meanwhile is **Not previewed**. Free text
+members wrote (meanings, claims, bodies) is carried as written: only structural
+identifiers are kept out of a bundle, not words. After a
+result, a relevant live change (topic, agreement, claim, material, share, client
+relay, artifact or concept) only shows **The topic changed after this preview.
+Preview again before relying on it.**; the candidates refresh (debounced) while
+the selection survives by item identity: an item whose official, draft or
+relation version (or a concept's meanings) moved on stays chosen as it was
+chosen but loses its confirmation, so the next preview shows the server's
+**it changed after you chose it** row instead of the choice disappearing; an
+item gone from the candidates is dropped. Only a relevant change of this topic
+marks the result (a reconnect or access recheck does not), the confirm box is
+disabled until the item is chosen, **Preview bundle** is disabled and **Previewing
+the bundle…** shows while a preview is in flight, and any edit removes the
+result it no longer belongs to. A lost response is answered by pressing **Preview
+bundle** again; a topic that advanced while preparing is **Not previewed: the
+topic changed while preparing the preview. Preview again.** Losing access drops
+the candidates, the selection and the result at once and shows **Topic
+unavailable**.
+
+`handoff-preview.spec.ts` is a configured Playwright specification with three
+tests. Each seeds its own topic with `tracer_owner` and `tracer_observer` as
+related members and `tracer_consultant` as a member who is not related. The
+first chooses and confirms an official record (conditions, uncertainty and an
+**If premise** premise), a PRD draft, two concepts and a relation, leaves one
+unconfirmed, and checks the included and excluded wording, the JSON fields and
+states, the SHA-256 recomputed from the exact bytes shown, no UUID in the
+screen, the responses or the JSON, the topic version and the change events
+unchanged by previewing, and a lost response recovered by previewing again; the
+second keeps an Only-me meaning source out of every bundle while only its owner
+reads the reason and every other member gets the same bytes, a non-member gets
+`not found`, and a draft without its official record or with a withdrawn source
+is left out with its reason; the third shows only the stale banner after
+another member's meaning correction reopens the official record, leaves the
+changed concept out as stale on the next preview with the reconsideration state
+kept, and drops a removed member's retained result. Set all three tracer
+passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/handoff-preview.spec.ts
 ```
 
 ### S-06 concepts and meanings

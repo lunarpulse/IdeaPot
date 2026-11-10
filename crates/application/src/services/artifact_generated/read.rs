@@ -36,7 +36,7 @@ pub(super) fn section_heading(section: DraftSection) -> &'static str {
     }
 }
 
-fn source_label(source: LineageSource) -> &'static str {
+pub(super) fn source_label(source: LineageSource) -> &'static str {
     match source {
         LineageSource::OfficialWording => "Official wording",
         LineageSource::OfficialConditions => "Official conditions",
@@ -57,7 +57,7 @@ fn source_label(source: LineageSource) -> &'static str {
     }
 }
 
-fn state_text(state: LineageState) -> String {
+pub(super) fn state_text(state: LineageState) -> String {
     match state {
         LineageState::Epistemic(state) => state_label(state).into(),
         LineageState::Objection(status) => match status {
@@ -120,7 +120,7 @@ fn sections_wire(snapshot: &WorkbenchSnapshot, record: &DraftRecord) -> Vec<Arti
 /// Whether every material a stored lineage names as evidence is still
 /// common-visible: neither withdrawn, access-lost nor no longer shared with
 /// every topic member.
-fn evidence_readable(collected: Option<&Collected>, lineage: &[LineageEntry]) -> bool {
+pub(super) fn evidence_readable(collected: Option<&Collected>, lineage: &[LineageEntry]) -> bool {
     lineage
         .iter()
         .filter(|entry| entry.source == LineageSource::Evidence)
