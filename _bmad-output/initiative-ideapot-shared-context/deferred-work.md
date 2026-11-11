@@ -363,3 +363,9 @@
 - 7.12는 전후 memory conformance 보고서 byte 비교를 하지 못했다(기준 보고서 없음). 기존 conformance·golden·digest oracle이 그대로 통과한 것으로 갈음했다.
 - wire 거절 문장이 자체 한도 상수(32, 200, 2000)를 인용하는지와 재전달 조각의 재조립이 과거 문장과 같은지를 wire에서 고정하는 테스트가 없다(web/e2e 문장 oracle이 다른 곳에서 고정).
 - `has_uuid`가 web(바이트 창)과 wire 테스트(그룹 걷기)에 서로 다른 구현으로 남아 있고 web 쪽은 직접 테스트가 없다. `LoadFailure`는 handoff의 `id`를 지원하지 않아 네 번째 복제가 남았다. `e2e/support.ts`의 `replay`는 최상위 `undefined`를 받으면 본문 없이 보낸다(현재 호출은 모두 JSON).
+
+## Deferred from: epic-artifacts-and-handoff 7.13 review (2026-11-18)
+
+- SSE 프레임에는 본문 텍스트가 없어 프레임에 대한 비공개 문자열 검사는 구성상 실패할 수 없다(UUID 검사와 알림 종류 위치만 의미가 있다). 알림 payload가 내용 없음을 유지한다는 보장은 서버 SSE 테스트가 맡는다.
+- T3 step 4에서 relation 후보 정렬을 제외한 consultant의 제외 목록 DOM 검사는 owner보다 얇다(HTTP 값으로만 확인).
+- 에픽 통합 spec 외에 `handoff-delivery.spec.ts`의 `previewed`/`deliveries`/`changes`, `artifact-attention.spec.ts`의 `previewed`/`mine`에 남은 중복 helper는 별도 정리 대상이다.

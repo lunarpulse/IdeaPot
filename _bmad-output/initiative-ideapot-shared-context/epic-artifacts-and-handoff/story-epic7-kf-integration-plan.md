@@ -3,13 +3,13 @@ title: '에픽 통합 e2e suite: KF-1 산출물·전달과 KF-2·KF-3'
 type: 'feature'
 ticket: '13'
 created: '2026-11-10'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'b3b1d73a0cd56acc8aa81cfce478541167cf6967'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -87,11 +87,11 @@ deferred: []
 
 **Execution:**
 
-- [ ] 착수 확인 — 7.10·7.11·7.12 커밋 여부와 `git log`로 baseline을 정하고 `baseline_revision`을 채운다. (7.10 작업 트리)·(계획 전용) 이름과 문구, 7.11의 실제 수신 규칙·링크 앵커(7.11 계획은 `handoff-export-{n}`이라 적었으나 7.9 실제 li는 `handoff-record-{n}`이다), 7.12의 helper 이동 결과와 README 줄 위치를 확인하고 차이를 Plan Change Log에 적는다. `npx playwright test --list`로 현재 수를 읽어 아래 기대 수를 다시 계산한다.
-- [ ] `e2e/epic-artifacts-handoff.spec.ts` — Design Notes의 T1–T3을 `test.step` 단위로 구현한다. matrix의 음성·거부 경우는 세 테스트 안에 있으며 테스트를 더 늘리지 않는다.
-- [ ] `e2e/support.ts`와 세 handoff spec — helper 정책대로 7.12가 옮기지 않은 handoff 지역 함수만 본문 그대로 옮긴다(옮길 것이 없으면 변경 없음).
-- [ ] `e2e/playwright.config.ts`, `README.md` — 등록, 수, 목록 항목, 새 절(세 시나리오·배역·seed·Only-me·범위 철회·재전달, S-10/S-06/S-11/S-09만 쓰고 새 기능 없음, 세 tracer 비밀번호 필요)과 `npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/epic-artifacts-handoff.spec.ts --repeat-each=2`.
-- [ ] 검증 담당 — 아래 Verification을 순차 실행하고 단계별 시간·실제 결함 여부를 Implementation Notes에 적는다.
+- [x] 착수 확인 — 7.10·7.11·7.12 커밋 여부와 `git log`로 baseline을 정하고 `baseline_revision`을 채운다. (7.10 작업 트리)·(계획 전용) 이름과 문구, 7.11의 실제 수신 규칙·링크 앵커(7.11 계획은 `handoff-export-{n}`이라 적었으나 7.9 실제 li는 `handoff-record-{n}`이다), 7.12의 helper 이동 결과와 README 줄 위치를 확인하고 차이를 Plan Change Log에 적는다. `npx playwright test --list`로 현재 수를 읽어 아래 기대 수를 다시 계산한다.
+- [x] `e2e/epic-artifacts-handoff.spec.ts` — Design Notes의 T1–T3을 `test.step` 단위로 구현한다. matrix의 음성·거부 경우는 세 테스트 안에 있으며 테스트를 더 늘리지 않는다.
+- [x] `e2e/support.ts`와 세 handoff spec — helper 정책대로 7.12가 옮기지 않은 handoff 지역 함수만 본문 그대로 옮긴다(옮길 것이 없으면 변경 없음).
+- [x] `e2e/playwright.config.ts`, `README.md` — 등록, 수, 목록 항목, 새 절(세 시나리오·배역·seed·Only-me·범위 철회·재전달, S-10/S-06/S-11/S-09만 쓰고 새 기능 없음, 세 tracer 비밀번호 필요)과 `npx --prefix e2e playwright test --config=e2e/playwright.config.ts e2e/epic-artifacts-handoff.spec.ts --repeat-each=2`.
+- [x] 검증 담당 — 아래 Verification을 순차 실행하고 단계별 시간·실제 결함 여부를 Implementation Notes에 적는다(targeted까지; 전체 gate와 전체 suite는 Main).
 
 **Acceptance Criteria:**
 
@@ -104,10 +104,10 @@ deferred: []
 
 | envelope Done-when | 소유 엔트리·spec | 7.13 증명 단계 | 공백(정직 기록) |
 |---|---|---|---|
-| 1. 선택 산출물만 생성, 맥락·합의·근거·조건·불확실성 연결, 초안/공식 구분 | 7.1 `artifact-prd`, 7.3 `artifact-update`(표시), 7.4 `artifact-templates` | T1-1(PRD·UX만, 조건·불확실성·전제 상태), T1-5(공식 표시가 S-08 결정 아님), T2-4(Architecture만), T3-2(비공개 입력 제외) | 다섯 종류 전부의 통합 생성은 하지 않는다(PRD·UX·Architecture만; Epic·Story는 7.4 spec 소유). |
-| 2. 새 근거·합의 영향 시 영향 부분·전후 차이만 재검토; 에픽 3 불변 조건 변경의 산출물 영향 사실 소비 | 7.2 `artifact-impact`, 7.3 `artifact-update`, 7.7 `concept-correction` | T1-3(불변 조건 개정 → 부분·원인·S-09), T1-4/5(재공식화 → 요청 부분만 재생성·나머지 바이트 동일), T1-10(개념 정정 → 초안 재검토) | 3.13 `ArtifactImpactRecorded`(가져온 artifact의 기록된 영향)와 고객 진술 정정·대체의 초안 영향은 7.2 spec만 증명한다. 7.13은 생성 초안 경로만 잇는다. |
-| 3. 묶음에 목적·사안·맥락 버전·합의 상태·근거·조건·불확실성·허용 범위; 전달 버전 기록; 쓰기·실행 권한 없음 | 7.8 `handoff-preview`, 7.9 `handoff-delivery`, 7.10 `handoff-redelivery` | T1-7(묶음 필드·상태), T1-8/9(export·전달 기록), T1-10/11(전달 버전 vs 현재·재전달), T3-4~6(비공개 제외·범위 철회 거부) | "쓰기·실행 권한 없음"은 묶음의 `grants_write/grants_execution:false`와 제품에 외부 에이전트용 쓰기 경로가 없다는 사실로만 보인다. 외부 에이전트의 실제 행동은 범위 밖(envelope Boundaries). |
-| 4. 같은 용어의 다른 해석 유지, 개념 정정 영향 탐색 | 7.5 `concept-meanings`, 7.6 `concept-relations`, 7.7 `concept-correction` | T2-1/5(의미 3개·`disputes`·묶음 분리), T1-6(두 의미·연결), T1-10(정정 → 재논의·초안·전달 비교) | S-06 "Correction impact" 블록의 주장별 줄과 S-09 `concept_corrected` 행 세부는 7.7 spec 소유; 7.13은 결과 문장·재논의·S-10 반영만 본다. |
+| 1. 선택 산출물만 생성, 맥락·합의·근거·조건·불확실성 연결, 초안/공식 구분 | 7.1 `artifact-prd`, 7.3 `artifact-update`(표시), 7.4 `artifact-templates` | T1-1(PRD·UX만, 조건·불확실성·전제 상태), T1-5(공식 표시가 S-08 결정 아님), T2-4(Architecture만), T3-2(비공개 입력 제외) | 다섯 종류 전부의 통합 생성은 하지 않는다(PRD·UX·Architecture만; Epic·Story는 7.4 spec 소유). UX 본문은 조건·불확실성 줄과 `Verified fact` 부재만 단정하고 전제 상태 줄은 PRD 본문으로만 확인한다. |
+| 2. 새 근거·합의 영향 시 영향 부분·전후 차이만 재검토; 에픽 3 불변 조건 변경의 산출물 영향 사실 소비 | 7.2 `artifact-impact`, 7.3 `artifact-update`, 7.7 `concept-correction` | T1-3(불변 조건 개정 → 부분·원인·S-09), T1-4/5(재공식화 → 요청 부분만 재생성·나머지 바이트 동일), T1-10(개념 정정 → 초안 재검토) | 3.13 `ArtifactImpactRecorded`(가져온 artifact의 기록된 영향)와 고객 진술 정정·대체의 초안 영향은 7.2 spec만 증명한다. 7.13은 생성 초안 경로만 잇는다. 갱신은 PRD만 한다(UX 갱신은 7.4 spec). T1-10의 "재검토"는 커밋된 모델대로 기록된 영향 + `Review needed` 배지이고 초안 `standing`은 `current`다(Implementation Notes 이탈 참조). |
+| 3. 묶음에 목적·사안·맥락 버전·합의 상태·근거·조건·불확실성·허용 범위; 전달 버전 기록; 쓰기·실행 권한 없음 | 7.8 `handoff-preview`, 7.9 `handoff-delivery`, 7.10 `handoff-redelivery` | T1-7(묶음 필드·상태), T1-8/9(export·전달 기록), T1-10/11(전달 버전 vs 현재·재전달), T3-4~6(비공개 제외·범위 철회 거부) | "쓰기·실행 권한 없음"은 묶음의 `grants_write/grants_execution:false`와 제품에 외부 에이전트용 쓰기 경로가 없다는 사실로만 보인다. 외부 에이전트의 실제 행동은 범위 밖(envelope Boundaries). 구현의 T1은 계획의 1–12와 같은 번호이며 7·8은 한 `test.step`이다. 전달 후 변경 attention은 O·C만 단정하고 R의 항목은 단정하지 않는다. |
+| 4. 같은 용어의 다른 해석 유지, 개념 정정 영향 탐색 | 7.5 `concept-meanings`, 7.6 `concept-relations`, 7.7 `concept-correction` | T2-1/5(의미 3개·`disputes`·묶음 분리), T1-6(두 의미·연결), T1-10(정정 → 재논의·초안·전달 비교) | S-06 "Correction impact" 블록의 주장별 줄과 S-09 `concept_corrected` 행 세부는 7.7 spec 소유; 7.13은 결과 문장·재논의·S-10 반영만 본다. T2의 이의는 지목된 claim과 `under_review` 상태로만 단정한다(사유 본문은 묶음에 없다). |
 
 | tickets 13 verify 구절 | 증명 단계 |
 |---|---|
@@ -122,9 +122,78 @@ deferred: []
 
 ## Implementation Notes
 
+테스트 전용 구현(제품 코드·이벤트·DTO·migration·golden 변경 0). 새 spec `e2e/epic-artifacts-handoff.spec.ts`(테스트 3개)를 `e2e/playwright.config.ts`의 `existing` testMatch에 `artifact-attention.spec.ts` 다음, `sharing-defaults.spec.ts` 이전으로 등록했고 README 수·목록·새 절을 더했다. 실제 결함은 발견하지 못했다.
+
+**착수 재확인(baseline `b3b1d73`, 7.1–7.12 커밋 뒤)**
+- 7.10 이름은 커밋된 코드와 같았다(`li#handoff-record-{n}`, `#handoff-record-{n}-compare`, `-compare-none/-compare-changed`, `p.handoff-chain`, `p.handoff-no-recall`, `p.handoff-copies-kept`, `button` 이름 `Prepare a re-delivery`, `p#handoff-redelivery`, `ul#handoff-redelivery-missing`). 7.11의 attention 앵커는 계획 전용 `handoff-export-{n}`이 아니라 실제 `handoff-record-{n}`이며 문장은 `support.ts`의 `draftReview*`/`pending*`/`deliveredChanged*`와 같다(K-A 링크는 `artifact-draft-1`·`artifact-draft-ux-1`, 두 번째 링크는 `impact-change-v{row}`).
+- 7.12는 `selectBox`·`confirmBox`·`prepareButton`·`handoffRecordPart`·`choose`·`stateDelivery`·`replayText`·`targetCandidate`·알림 설정 helper를 `support.ts`로 옮겼지만 `previewed`·`notified`·`compare`·`changes`는 옮기지 않았다. 이 엔트리가 helper 정책대로 옮겼다(아래).
+- `npx playwright test --list`: **166 tests in 61 files**(README 60 / 163에서 +1 / +3). 두 backend의 기대값과 일치.
+
+**helper (`e2e/support.ts`)**
+- 새 export: `previewedHandoff`(성공 미리보기 + 화면 바이트·SHA-256 재계산), `exportedHandoff`(성공 export의 receipt), `notified`(probe가 기록한 종류·사안별 알림 수), `handoffCompare`·`handoffChanges`(전달 후 비교 블록·행). 모두 T1과 T3 또는 `handoff-redelivery.spec.ts`가 함께 쓴다.
+- `officializedWithPremise`에 네 번째 인자 `{ wording?, uncertainty? }`와 반환값 `agreed`(`agreeOnWording`의 flow)를 더했다. 기존 호출자는 영향이 없다(추가 키만).
+- `handoff-redelivery.spec.ts`: 지역 `notified`·`compare`·`changes`·`previewed`를 지우고 support의 것을 import(`previewed`는 타입 인자만 고정하는 한 줄 래퍼, 단정 본문 불변). 남은 중복(기록만, 이 엔트리가 고치지 않음): `handoff-delivery.spec.ts`의 `previewed`/`deliveries`/`changes`, `artifact-attention.spec.ts`의 `previewed`/`mine`, 여러 spec의 지역 `unavailable`/`Topic unavailable` 알림 locator(저장소 관용구).
+
+**T1 (KF-1 8–10 + KF-3; PG 약 38–46 s)** — `officializedWithPremise`(조건부 P·Q·U, 다중 줄 단서·불확실성, 불변 조건 1 seed) 위에서:
+1. PRD·UX만 선택 생성(세 구성원 read 동일, 초안 label·종류 집합, 다른 세 종류 0, 공식 조건·모든 불확실성 줄·P·`Conditional assumption`·`Invariant 1 (version 1)`, `Verified fact` 없음, S-08 텍스트·헤더 줄·사안 버전 불변).
+2. C가 결과 중계 → 고객 명시 수용 기록(`reviewLine("accepted",1,1,1,today)`가 S-11과 O의 공식 뷰에서 같고, S-08 공식 상태 줄·`Official version 1 (current)`·초안은 그대로).
+3. R이 S-02에서 불변 조건 개정(UI): 두 초안 각각 영향 1(`Premises and evidence`, `Invariant 1 was revised: version 1 → 2.`, 재논의 1 open), 본문·section 바이트 불변, S-08 `openHeading(1,1)`, S-09 생성 초안 2개와 링크, **K-A attention**: O·R만 초안별 문장·impact·action·링크 일치, C는 같은 S-10 standing을 본 뒤 0.
+4. O·R이 이해 확인·재동의 → R이 공식 v2, `closedByOfficial(1,2)`, PRD pending 부분(`Premises and evidence` 포함, `Unconfirmed` 제외, 미확정 아님).
+5. O가 PRD만 갱신(재생성 부분 = pending 부분, 나머지 부분·preamble 바이트 동일, v1 Superseded, UX v1 바이트 불변·Review needed), R이 v2를 공식 표시(`markFact`·`markBoundary`, S-08·공식 뷰 current·사안 버전 불변), **attention**: PRD 항목은 끝나고 UX 항목만 O·R에 남음.
+6. 개념 1(두 작성자의 두 의미 + Pilot log 출처), 개념 2, 조건부 `depends_on` 관계, 의미 1↔P·공식 기록 연결 2개(자동 병합·추가 관계 없음, O·R read 동일).
+7–8. C가 미리보기(후보 read는 세 구성원 동일) → 내보내기: 묶음의 목적·맥락 버전·허용 범위(`grants_*:false`, `recallable:false`)·공식 v2 문구·multi-line 불확실성(`containsJsonString`)·`agreement{current,2}`·`client_review{accepted, official_version:1}`(과거 v1 수용)·불변 조건 v2·전제 상태·열린 점·표시된 PRD v2 본문·두 의미·관계; 선택하지 않은 UX는 묶음에 없음; 기록 행·사안 버전 불변·`delivery` 알림 1; **K-P attention**은 exporter C에게만.
+9. C가 전달 확인: 세 구성원 `Delivered on …`, 비교 `No recorded change…`와 no-recall 고지, 핵심 블록 저장, `delivery` 알림 2, K-P 종료.
+10. R이 연결된 의미 1을 정정: 세 화면의 비교 행이 read와 같은 문구·순서(첫 행 `Official record v2 is under reconsideration.`, PRD v2 `needs review: Concept 1, meaning 1 corrected (v1 → v2).`, `Concept 1 meaning 1 was corrected from v1 to v2.`), 핵심 블록 불변, 기록 1·재전달 연결 없음, `delivery` 알림 증가 0(양성 fence: `concept` 알림), S-08 `openHeading(2,2)`, **K-D attention**: O·C가 같은 한 항목.
+11. C가 재전달: 확인 이월 없음(`Not included: external sharing was not confirmed…` 5행), 다시 확인해 미리보기(`Compared with Export 1` 행 = 변경 1 + 변경 없음 4) → export 2·전달; 두 기록의 chain 문장, Export 1 핵심 블록 불변, Export 1 재전달 버튼 없음, 묶음 2의 의미 1 v2·`under_reconsideration`·과거 v1 수용 그대로, attention 항목 모두 종료.
+12. R의 Holder 이유·이해 답·재확인 문구는 R 화면에서 양성 확인 후 O·C가 본 모든 read·묶음에 없고, UUID는 topic·unique 외 없음.
+
+**T2 (KF-2; PG 약 12 s)** — O·R·C의 의미 3개(작성자 3, 자동 병합 없음)와 R의 `disputes` 관계(조건)를 공식화 전에 기록하고 두 관련 구성원이 동의·공식화. 공식 뷰는 의미 텍스트를 담지 않으며(양성: P 문구 있음), Architecture만 생성되어 조건·불확실성(모든 줄)·P `Conditional assumption`·if 전제·C의 이의(`- Objection [Under review] to the claim:` + U)가 각 부분에 있고 `Verified fact`·의미 텍스트는 없다. R과 C의 같은 선택 미리보기는 바이트·SHA가 같고 의미 3개·`disputes`·전제 상태·열린 점(`objection`/`conditional_claim`)·`agreed_members:2`·`not_relayed`·`architecture`/`draft`를 가진다.
+
+**T3 (비공개 경계; PG 약 18 s)** — R의 Only-me 자료 + 비공개 AI 문답, R이 만든 PRD는 O·C read와 같고 흔적 없음, R의 개념(비공개 출처)은 O·C read에 출처가 없으며 어느 구성원에게도 후보가 아님. R의 미리보기 excluded는 비공개 자료 행 정확히 하나, O·C의 같은 요청은 같은 바이트·SHA와 `excluded:[]`, 숨은 개념 1과 없는 개념 9 지명은 같은 `The selection changed…`. R의 export·전달은 세 구성원에게 같은 행. O가 UI로 공개 자료를 철회하면 R의 후보 note가 live로 `Source unavailable`, 내보내기는 `Not exported: some chosen items can no longer be included…`로 거부되고 기록 1·`delivery` 알림 0. C 제거 뒤 `Topic unavailable`, 미리보기·read replay가 없는 사안과 같은 `not found`(남은 구성원의 같은 요청은 성공하는 양성 대조), 제거 뒤 알림 0.
+
+**계획 대비 이탈(커밋된 동작을 따름)**
+- T1-10: 개념 정정은 PRD v2에 **기록된 영향**(`Concept 1, meaning 1 corrected (v1 → v2).`, S-10 `Review needed` 배지)을 남기지만 초안 자체의 `standing`은 `current`다(`review_needed`는 초안의 입력 source가 움직인 경우). 그래서 재전달 미리보기에서 PRD v2는 `Not included: review needed…`가 아니라 포함되고(비교 행 `Unchanged: PRD draft v2`), 계획의 "PRD v2 standing review_needed" 문구는 `standing:"current"` + `impacts` + 배지로 바꿨다. `review_needed` 초안 제외 사유는 7.8 spec이 소유한다.
+- T2-4/5: 객체 이의는 묶음·Architecture에서 **이의 사유가 아니라 이의가 지목한 claim 문구와 상태 `under_review`**로 나타난다(`BundlePointV1` `kind:"objection"`, `state:"under_review"`; 계획의 "unresolved"·"이의 사유"는 실제 모델과 다름). 이의 사유 본문은 단정하지 않는다.
+- T3-3/6: 개념 2와 범위 철회 대상은 `Pilot log`가 아니라 **전용 공개 자료**(`Pilot brief`)다. `Pilot log`는 공식 기록·PRD의 premise 근거라 철회하면 개념 2만이 아니라 모든 항목이 `Unavailable`이 되어 거부의 원인이 흐려진다. 철회는 S-02 UI(`#material-{id}` `Withdraw material`)로 한다.
+- T3: 사안 밖 계정 조회용 `seedTopicAccounts`는 비공개 AI 질문이 끝난 **뒤**(제거 단계)에서만 호출한다(처리 승인이 마지막 seed로 전역 교체되므로).
+- T3-5: Only-me 소유자는 `official-1`·`prd-1`·`concept-2`를 내보낸다(개념 1은 출처 폐쇄로 후보가 아님: 7.8 Triage 규칙).
+- T1-7/11: 후보 접미어는 `official-2`·`prd-2`(대체된 PRD v1은 후보가 아님, kind별 최신만)이며 UX v1은 후보지만 선택하지 않는다(`ux-1` 체크박스 존재·미선택 단정).
+- 7.11 attention 단정은 T1 3·5·8·9·10·11에만 붙였다(K-D는 O·C, R의 K-D는 단정하지 않음).
+
+**남은 공백(정직 기록)**
+- 다섯 종류 중 Epic·Story의 통합 생성, 고객 진술 정정·대체와 가져온 artifact 영향, 응답 유실 복구, 날짜·제어문자·경합 검증은 각 엔트리 spec 소유라 반복하지 않는다.
+- 후보 접근 제어(비구성원 replay)는 제거된 구성원 + 없는 사안만 증명한다. 한 번도 구성원이 아니었던 계정(`demo`)은 7.8·7.9 spec 소유.
+- DOM UUID 스캔은 handoff 화면의 `innerHTML`로 하고 S-10·S-06 화면은 read JSON `onlyIds`로만 한다. 공식 뷰·S-08 read는 claim·자료 식별자를 정당하게 담으므로(5.x 계약) UUID 스캔에서 제외했다.
+- 응답 유실·SSE 재연결의 `access_recheck` 초기화 시나리오는 7.9 spec이 소유한다. 이 spec의 내보내기·전달 응답은 모두 성공 경로다.
+- T3 4단계에서 제거 전 비구성원(C)의 DOM 단정은 소유자(O)의 것보다 얇다(C의 handoff 화면은 `noLeaks`만, O는 `noLeaks`와 `excluded` 행 0 + `noUuidIn`). 두 구성원의 미리보기 응답 바이트·SHA·excluded가 같다는 단정이 같은 내용을 보장한다.
+- SSE 알림 프레임은 `probe`가 `{id, event, notification{schema_version, kind, topic_id, cursor}}`를 보존하므로 T1(12단계)과 T3(7단계)에서 모든 프레임을 UUID(topic 외)와 비공개 문자열로 스캔한다(각각 `delivery`/`concept`, `material` 프레임이 양성 fence). 프레임은 본문을 싣지 않아 비공개 문자열이 구조상 나올 수 없다는 사실이 이 단정의 한계다.
+- 비공개 값의 양성 fence: 첫 라운드 값(`agreed.observerAnswer`·`observerCheckReason`·`observerReason`)은 T1 setup 직후 R의 S-02에서, 둘째 라운드 값은 12단계에서 R의 S-02(`understanding`·`decisionPanel`)로 확인한다. T3의 `privateBody`는 R이 S-02에서 자료를 열어 읽는 것으로 확인한다.
+
+**검증** (리뷰 반영 후 재실행: tsc 오류 0; PG 새 spec 3/3(T1 38 s, T2 12 s, T3 19 s)과 `--repeat-each=2` 6 passed(2.3 min); PG sibling `artifact-attention`·`handoff-redelivery`·`handoff-delivery`·`handoff-preview`·`topic-workbench` 14 passed(2.4 min); Turso `--repeat-each=2` 6 passed(2.0 min). 아래 줄은 첫 구현의 측정값이다.)
+- 임시 strict 검사(`tsc --noEmit --strict --noUnusedLocals`, e2e 의존 `node` 타입 포함, 파일을 남기지 않음): 오류 0.
+- PG compose(`--project-name ideapot-e7kf-pg`): 새 spec 3/3(T1 38–46 s, T2 12–15 s, T3 18–21 s; 한도 300/180/240 s 이내), `--repeat-each=2` 6 passed(2.3 min), `--list` 166 tests / 61 files. 같은 stack의 epic-7 sibling(`artifact-attention`·`handoff-redelivery`·`handoff-delivery`·`handoff-preview`·`concept-correction`·`artifact-update`·`topic-workbench`) 21 passed(4.0 min).
+- Turso compose(`--project-name ideapot-e7kf-turso`): 새 spec `--repeat-each=2` 6 passed(2.0 min; T1 30–33 s, T2 10–12 s, T3 16–19 s).
+- 이미지는 `COMPOSE_FILE=docker-compose.yml:/tmp/e2e-gate-override.yml:/tmp/e2e-override.yml`(PG, playwright 포함)와 `…:/tmp/e7kf-turso-override.yml`(Turso의 `playwright-turso`용 같은 Dockerfile.e2e 빌드 override)로 만들었다. 전체 suite·전체 gate는 실행하지 않았다.
+
 ## Plan Change Log
 
+- 2026-11-11: 착수 확인 결과를 반영. baseline `b3b1d73`(7.1–7.12 커밋)에서 7.10·7.11·7.12 이름과 문구를 커밋된 코드로 다시 확인했고, attention 링크 앵커는 `handoff-record-{n}`(계획 전용 `handoff-export-{n}` 아님)이다.
+- 2026-11-11: 7.12가 옮기지 않은 `previewed`/`notified`/`compare`/`changes`를 helper 정책대로 `support.ts`로 옮기고(`previewedHandoff`, `notified`, `handoffCompare`, `handoffChanges`), `exportedHandoff`와 `officializedWithPremise`의 `wording`·`agreed`를 더했다(둘 이상의 테스트가 사용).
+- 2026-11-11: T1-10 `standing:"review_needed"` → 커밋된 동작인 `standing:"current"` + 기록된 영향 + `Review needed` 배지, 그래서 재전달에서 PRD v2가 포함됨(근거: S-10 read와 `handoff-redelivery`/`concept-correction`의 영향 모델).
+- 2026-11-11: T2 이의 단정을 `under_review` 상태와 지목된 claim 문구로(근거: `crates/application/src/services/artifact_generated/handoff.rs` `official_bundle`의 `PointKind::Objection`).
+- 2026-11-11: T3 범위 철회 대상을 `Pilot log`에서 전용 공개 자료로 바꾸고 외부 계정 seed를 AI 질문 뒤로 미뤘다.
+- 2026-11-11 (리뷰 반영): `stateHandoffDelivery(…, acknowledged)`는 만들지 않고 7.12의 `stateDelivery(page, n, date)`를 그대로 썼다(확인 해제 경로는 7.9 spec 소유). T3-6은 4단계의 전체 선택을 다시 미리보기한다(`official-1`·`concept-2`만이 아니라 `prd-1` 포함).
+- 2026-11-11 (리뷰 반영): `previewedHandoff`는 handoff-redelivery의 기존 helper보다 강하다(화면 JSON 바이트와 SHA-256 재계산 단정 추가). 그 spec의 `previewed`는 이 helper를 쓰는 한 줄 래퍼이므로 그 spec도 같은 단정을 받는다. 전달 비교 고정 문구 5개와 `topicUnavailable` locator를 `support.ts`로 올려 두 spec의 복사본을 지웠다.
+- 2026-11-11 (리뷰 반영): T1-10의 전달 후 변경 행을 순서·개수·`part`까지 고정(`Official record v2…`, `PRD draft v2 needs review: …`×4(`Conditions and uncertainty`, `Premises and evidence`, `Open dissent…`, `undetermined`), `Concept 1 meaning 1 was corrected…`)하고 attention 라벨도 리터럴로 적는다. 5단계는 재생성된 `Premises and evidence`가 `Invariant 1 (version 2)`와 개정 문구를 포함하고 v1 부분과 다름을 확인한다. 3단계는 K-A 항목의 링크(label·anchor·screen)를 고정한다. 7단계는 포함 행 제목과 `states_notice`(T2·T3 포함)를 고정한다. JSON 본문 누출 검사는 모두 `containsJsonString`/파싱 뒤로 바꿨고 T3 7단계의 `probe(consultant)`는 제거 명령 전에 시작한다(제거가 내보낸 프레임도 관찰; 프레임 없음).
+- 2026-11-11: 테스트 수 166/61은 `playwright test --list`의 값이다(정적 계수는 반복문으로 생성되는 테스트 때문에 부정확).
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review` 변형: 통합 e2e의 vacuous 단언 검증; 구현자 sonnet-5.5와 다른 gpt-6.1-terra·glm-5.3-flash 경량 2개, gpt-6.1-sol edge-case, glm-5.3 blind).
+  - 수정: 갱신된 PRD 부분의 내용 단언(`Invariant 1 (version 2)`·바뀐 문장·v1과 다름), 전달 후 변경 행의 정확한 집합·순서·개수와 리터럴 attention 라벨, 모든 비공개 값의 양성 확인 뒤 부재 검사, `privateBody` 양성 확인, 묶음 `states_notice` 단언, 제거 알림 probe를 제거 명령 앞으로, 포함 행 제목 정확 일치, K-A 링크 정확 일치, JSON 텍스트 검사는 `containsJsonString`, 알림 프레임의 UUID·비밀 검사, 반복 문장 상수·locator를 support.ts로, README 서술 정정, Change Log의 미기록 편차 기록.
+  - 반증: 없음. 테스트 수 166은 `playwright test --list` 기준(정적 선언 수는 루프 생성 테스트 때문에 다름).
+  - 한계(`deferred-work.md`): SSE 프레임에는 본문이 없어 비밀 문자열 검사는 구성상 실패할 수 없다, consultant의 제외 목록 DOM 검사가 owner보다 얇다, 다른 handoff·attention spec의 중복 helper.
+- 게이트: 에픽 종결 전체 게이트. PG 166 passed(첫 실행), Turso는 `topic-workbench.spec.ts:15`(전체 suite 전용으로 기록된 flake)가 첫 실행에서 실패하고 재실행에서 166 passed.
 
 ## Design Notes
 
@@ -227,3 +296,12 @@ seed한 값은 여정 조작이 아니라 "이미 있던 자료·주장·이견"
 7. 7.11 attention 확인은 착수 시 커밋된 7.11 규칙을 따라 T1 3·5·8–11단계에 붙인다. 7.11 계획과 실제가 다르면 실제를 따르고 Plan Change Log에 적는다.
 8. handoff spec 지역 helper는 7.12가 옮기지 않았을 때만 본문 그대로 `support.ts`로 옮기며 복사본을 남기지 않는다.
 9. PG 기준 단계 시간 한도(T1 300 s, T2 180 s, T3 240 s)를 넘으면 한도를 올리지 않고 Main에 보고한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `b3b1d73`.
+- 게이트(에픽 종결): fmt, clippy(workspace, s3, extract), workspace test 2865 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 166 passed, Turso 166 passed. README 기준 61 spec files / 60 `existing` / 166 tests per stack.
+- 테스트 전용: 제품 코드·이벤트·golden 변경 없음.
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol·terra, glm-5.3·flash.
+- 환경: 사용자의 observability 작업(README의 OTel 절 포함)은 커밋에서 제외했다.

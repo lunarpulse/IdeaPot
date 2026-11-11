@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  artifactsRead, choose, cliLive, commandId, confirmBox, correctMeaning, createConcept, endKey, events, expectTopicVersionOf, form, generatePrd, handoffExport, handoffForm,
-  handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecordPart as part, handoffRecords, live, loseNextResponse, noLeaks, officializedWithPremise, openArtifacts, openConcepts, openHandoff, prepareButton, probe,
+  artifactsRead, changedHead, choose, cliLive, commandId, compareHeading, confirmBox, correctMeaning, createConcept, endKey, expectTopicVersionOf, form, generatePrd, handoffChanges as changes, handoffCompare as compare, handoffExport,
+  handoffForm, handoffPanel, handoffRead, handoffRecord, handoffRecordPart as part, handoffRecords, live, loseNextResponse, noChange, noLeaks, noRecall, notified, notRecorded, officializedWithPremise, openArtifacts, openConcepts, openHandoff,
+  prepareButton, previewedHandoff, probe, topicUnavailable as unavailable,
   recordLink, recordRelation, reloadConcepts, retractRelation, run, seedTopicAccounts, selectBox, stateDelivery, targetCandidate, utcDay, workbench,
 } from "./support";
 
@@ -28,11 +29,7 @@ type Receipt = { export: number; bundle_sha256: string; bundle_json: string | nu
 type ArtifactsRead = { drafts: { version: number }[] };
 
 // Exact strings (crates/web/src/artifacts/handoff/{compare,redelivery}.rs; the plan's fixed UI wording).
-const compareHeading = "Delivered version vs current";
 const compareScope = "Only recorded changes to the delivered items are compared.";
-const noChange = "No recorded change to the delivered items since export.";
-const changedHead = "Changed since delivery. The recipient still has the delivered version.";
-const noRecall = "IdeaPot did not notify anyone outside and cannot recall, change or delete copies already given outside. A re-delivery adds a new copy; it does not replace earlier ones.";
 const copiesKept = "Withdrawing or deleting something here does not remove it from copies already given outside. How long records are kept and how they are deleted is not decided yet.";
 const redeliveryNotice = (n: number) => `Re-delivery of Export ${n} to the same external target. Choose and confirm every item again; nothing carries over from the earlier confirmation.`;
 const notConfirmed = "Not included: external sharing was not confirmed for this item.";
@@ -40,7 +37,6 @@ const exportUnknown = "The export may or may not have been recorded.";
 const confirmAndPreview = "Confirm every chosen item and preview again before exporting.";
 const reachedResult = "Meaning corrected. Linked decision context changed.";
 const deliveredLine = (date: string, by: string, d: number) => `Delivered on ${date} (recorded by ${by} as delivery ${d}).`;
-const notRecorded = "Not recorded as delivered.";
 
 const all = ["official-1", "prd-1", "concept-1", "concept-2", "relation-1"];
 const labels = ["Official record v1", "PRD draft v1", "Concept 1 (1 meanings)", "Concept 2 (1 meanings)", "Relation 1 v1"];
@@ -48,23 +44,9 @@ const labels = ["Official record v1", "PRD draft v1", "Concept 1 (1 meanings)", 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const exportButton = (page: Page) => handoffPanel(page).locator("button#handoff-export-button");
 const exportRecovery = (page: Page) => handoffPanel(page).locator("div#handoff-export-recovery");
-const compare = (page: Page, n: number) => handoffRecord(page, n).locator(`#handoff-record-${n}-compare`);
-const changes = (page: Page, n: number) => handoffRecord(page, n).locator(`ul#handoff-record-${n}-changes > li`);
-const unavailable = (page: Page) => page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ });
-
-/** The notifications of `kind` and `topic` the page's independent stream recorded. */
-async function notified(page: Page, topic: string, kind: string): Promise<number> {
-  return (await events(page)).filter(entry => entry.notification.kind === kind && entry.notification.topic_id === topic).length;
-}
 
 /** A successful preview whose shown bytes are exactly the answer's JSON. */
-async function previewed(page: Page) {
-  const sent = await handoffPreview<{ topic_id: string; target: string; purpose: string; items: unknown[]; redelivers?: number }>(page);
-  expect(sent.response.ok(), sent.text).toBe(true);
-  const value = JSON.parse(sent.text) as Preview;
-  await expect(handoffPanel(page).locator("section#handoff-result")).toBeVisible();
-  return { value, request: sent.payload.request };
-}
+const previewed = (page: Page) => previewedHandoff<Preview, { topic_id: string; target: string; purpose: string; items: unknown[]; redelivers?: number }>(page);
 
 /**
  * An official record, a PRD draft, two concepts and a relation, exported (Export 1) and stated delivered by the owner; the observer reads it live.

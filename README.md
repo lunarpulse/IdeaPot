@@ -918,7 +918,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 60 spec files and 163 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 61 spec files and 166 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -966,6 +966,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `handoff-delivery.spec.ts` (S-10 handoff export and delivery, four tests: an exported official record, PRD draft, two concepts and relation whose downloaded file `ideapot-handoff-export-1.json`, copied text, shown bytes and SHA-256 are exactly the preview's, one export recorded without moving the topic and shown live to the other member as **Not recorded as delivered.**, and a lost export and a lost delivery statement each surviving an event-stream reconnect's access recheck and confirmed by the byte-identical retry with one record and identical rows for both members; refusals without a record for an unconfirmed item, a meaning correction that changed the bundle after the preview and a withdrawn source, impossible delivery dates refused in the browser without a request, and a source withdrawn after an export replacing the shown bytes with the record's number; a member removed while their export's outcome is unknown getting **Topic unavailable** from **Retry export** with no second record, while a removed member and a never-member see no record, target or purpose and the remaining member still does; and a successful copy, no stale banner from the member's own `delivery` notification, a racing delivery statement refused on its row, both unknown requests kept through failed reads that drop the exported bytes, and a lost export the topic no longer builds confirmed by its number alone),
 `handoff-redelivery.spec.ts` (S-10 changes since delivery and re-delivery, three tests: a delivered export showing a corrected meaning, a retracted relation, a newer PRD draft with its recorded cause and part and a reopened official record in the exact fixed rows for both members, with the copies notice and no new `delivery` notification, export, delivery or link; a re-delivery opened from the delivered head with its target locked and every confirmation cleared, previewed with **Compared with Export 1**, whose lost export response is confirmed by the byte-identical retry outside the form carrying the earlier export number, then linked both ways (**Re-delivers Export 1.** / **Re-delivered as Export 2.**) while Export 1's own lines stay unchanged and only the latest delivered export offers **Prepare a re-delivery**; and a source withdrawn after delivery showing the withdrawn-sources count and the retention notice with no title, a re-delivery preview leaving the unavailable PRD draft out, and a removed member getting **Topic unavailable**),
 `artifact-attention.spec.ts` (artifact and handoff attention, three tests: a revised invariant a draft listed making the PRD draft an item for the two related members live with the exact sentence, **Open the draft (S-10)** and **Review the impact (S-09)** links and no item for the member the topic does not relate, the batched setting leaving the item unannounced and a newer draft ending it live; an export pending for its exporter alone until a member who is not related records the delivery, a corrected meaning after delivery making one identical changed-delivery item for the related members, the exporter and the confirmer with its handoff-record link scrolled into view and no new notification kind, and a re-delivery pending with its own sentence until its confirmation ends both items; a withdrawn source leaving the draft without an item, the changed-delivery item naming only S-10's own item labels and no title, the S-01 link, and a removed member reading the same `not found` with no item),
+`epic-artifacts-handoff.spec.ts` (the epic 7 integration across the three tracer accounts in three tests: the KF-1 8–10 and KF-3 journey from an officialized topic's selected PRD and UX drafts and a client's separate acceptance through an invariant revision, a re-agreement, a part-only update and an official mark, two authors' meanings of one term with a relation and links, a previewed, exported and delivered bundle, a later meaning correction shown as a change to the delivered version and a separate linked re-delivery; the KF-2 three meanings, conditional dispute, if premise and open objection kept apart in the Architecture draft and the bundle; and an Only-me material and private AI session absent for every other member, a withdrawn source stopping an export and a removed member's `not found`),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -974,7 +975,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 59 baseline specifications first;
+The `existing` Playwright project runs the 60 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -3384,6 +3385,50 @@ exactly one reaction. Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/concept-correction.spec.ts
+```
+
+### Epic 7 integration (KF-1 artifacts and delivery, KF-2, KF-3)
+
+`epic-artifacts-handoff.spec.ts` is the epic's three-member integration suite.
+It uses only the existing screens (S-02, S-06, S-07, S-08, S-09, S-10 and S-11) and no
+new product feature; the three tracer accounts play the owner and a related member
+(O, R) and a member the topic does not relate (C, who relays to the client,
+exports and records the delivery). Only the topic, the accounts, the premise
+claims and one invariant (all tests), the If-premise claim with its
+**Depends on** relation and the consultant's objection (KF-2), the Only-me and a
+public material (privacy), and the removal of a member are seeded through the CLI;
+every step of the journeys is an S-02, S-06, S-07, S-08, S-10 or S-11 form (S-09
+is only read).
+
+- **KF-1 8–10 and KF-3**: an officialized topic with a conditional premise and
+  a multi-line uncertainty yields only the selected PRD and UX drafts; the client's
+  explicit acceptance of the relayed result stays apart from the team's agreement;
+  a revised invariant marks only the **Premises and evidence** part of both drafts
+  and opens a reconsideration; both related members agree again and officialize
+  version 2; an update renders again only the affected parts and a related member
+  marks the reviewed version; two authors' meanings of one term, a conditional
+  relation and links to the premise and the official record are bundled with the
+  marked PRD, exported, stated delivered and read by every member; a later meaning
+  correction shows as a change to the delivered version (exporting, delivering and
+  notifying nothing) and is delivered again as a separate, linked Export 2 that
+  includes the PRD v2 (its recorded impact is not a changed source) beside the
+  corrected concept. The draft, delivery and changed-delivery attention items are
+  asserted where a step already changes the state.
+- **KF-2**: three members' three meanings of one term, a conditional dispute, an
+  if premise and an open objection stay separate meanings, conditions and
+  uncertainty in the bundle (the Architecture draft carries the conditions,
+  uncertainty, premises and the objected claim and none of the meanings); only the
+  two related members' agreement is counted.
+- **Privacy and scope**: an Only-me material and a private AI exchange appear in
+  no draft, concept, candidate, bundle, record, count or error of another member;
+  a source withdrawn after a preview stops the export without a record; a removed
+  member gets the one `not found` and no notification.
+
+Set all three tracer passwords (the stack's `.env`) and run it on either backend:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/epic-artifacts-handoff.spec.ts --repeat-each=2
 ```
 
 ## Live updates

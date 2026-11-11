@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,9 +7,11 @@ import { expect } from "@playwright/test";
 import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
 
 type ProbeNotification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
+/** One frame the independent notification stream (`probe`) recorded. */
+export type ProbeEvent = { id: string; event: string; notification: ProbeNotification };
 declare global {
   interface Window {
-    sseProbeEvents: { id: string; event: string; notification: ProbeNotification }[];
+    sseProbeEvents: ProbeEvent[];
     sseProbeAbort?: AbortController;
   }
 }
@@ -1965,17 +1967,18 @@ export async function markDraft(page: Page, version: number, kind: ArtifactKind 
  */
 export async function officializedWithPremise(
   browser: Browser, label: string, prepare: (directory: string, topic: string, unique: string, claims: PremiseClaims) => void = () => {},
-): Promise<{ fixture: DecisionFixture; claims: PremiseClaims }> {
+  wording: { wording?: string; uncertainty?: string } = {},
+): Promise<{ fixture: DecisionFixture; claims: PremiseClaims; agreed: AgreedWording }> {
   let claims: PremiseClaims | undefined;
   const fixture = await setupDecisionTopic(browser, label, (directory, topic, unique) => {
     claims = seedPremiseClaims(directory, topic, unique);
     prepare(directory, topic, unique, claims);
   });
   try {
-    await agreeOnWording(fixture, "Agree", { premise: { state: "Conditional assumption", claim: claims!.text.p } });
+    const agreed = await agreeOnWording(fixture, "Agree", { ...wording, premise: { state: "Conditional assumption", claim: claims!.text.p } });
     await officializeFrom(fixture.pages[1], 1);
     for (const page of fixture.pages) await expect(page.locator("#decision-official-status")).toContainText("Official version 1 records decision wording v1", { timeout: 30_000 });
-    return { fixture, claims: claims! };
+    return { fixture, claims: claims!, agreed };
   } catch (error) {
     await fixture.close();
     throw error;
@@ -2405,4 +2408,41 @@ export async function stateDelivery(page: Page, n: number, date: string): Promis
   await statement.locator(`input#handoff-delivery-${n}-ack`).check();
   await statement.getByRole("button", { name: "Record delivery", exact: true }).click();
 }
+
+/** A successful preview whose shown bytes are exactly the answer's JSON and whose SHA-256 this helper computes over those bytes; returns the parsed answer and the request the browser sent. */
+export async function previewedHandoff<V extends { bundle_json: string | null; bundle_sha256: string | null }, R = object>(page: Page): Promise<{ value: V; request: R }> {
+  const sent = await handoffPreview<R>(page);
+  expect(sent.response.ok(), sent.text).toBe(true);
+  const value = JSON.parse(sent.text) as V;
+  await expect(handoffPanel(page).locator("section#handoff-result")).toBeVisible();
+  if (value.bundle_json !== null) {
+    expect(await handoffPanel(page).locator("pre#handoff-bundle-json").textContent()).toBe(value.bundle_json);
+    expect(value.bundle_sha256).toBe(createHash("sha256").update(value.bundle_json).digest("hex"));
+  }
+  return { value, request: sent.payload.request };
+}
+
+/** A successful export: the answer's receipt, after the browser sent the request. */
+export async function exportedHandoff<P = object>(page: Page): Promise<{ receipt: { export: number; bundle_sha256: string; bundle_json: string | null }; request: P }> {
+  const sent = await handoffExport<P>(page);
+  expect(sent.response.ok(), sent.text).toBe(true);
+  return { receipt: JSON.parse(sent.text) as { export: number; bundle_sha256: string; bundle_json: string | null }, request: sent.payload.request };
+}
+
+/** The notifications of `kind` and `topic` the page's independent stream (`probe`) recorded. */
+export async function notified(page: Page, topic: string, kind: string): Promise<number> {
+  return (await events(page)).filter(entry => entry.notification.kind === kind && entry.notification.topic_id === topic).length;
+}
+
+/** The comparison block of delivered export `n` (what changed since delivery) and its rows. */
+export const handoffCompare = (page: Page, n: number) => handoffRecord(page, n).locator(`#handoff-record-${n}-compare`);
+export const handoffChanges = (page: Page, n: number) => handoffRecord(page, n).locator(`ul#handoff-record-${n}-changes > li`);
+/** The fixed sentences of a delivered export's record and its comparison block (crates/web/src/artifacts/handoff/{compare,records}.rs). */
+export const notRecorded = "Not recorded as delivered.";
+export const compareHeading = "Delivered version vs current";
+export const noChange = "No recorded change to the delivered items since export.";
+export const changedHead = "Changed since delivery. The recipient still has the delivered version.";
+export const noRecall = "IdeaPot did not notify anyone outside and cannot recall, change or delete copies already given outside. A re-delivery adds a new copy; it does not replace earlier ones.";
+/** The alert a removed member's screen shows instead of the topic. */
+export const topicUnavailable = (page: Page) => page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ });
 
