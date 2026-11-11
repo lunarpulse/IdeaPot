@@ -4,12 +4,14 @@ use super::super::topic_command::{member_snapshot, person, topic_command_key};
 use super::super::workbench::WorkbenchError;
 use super::digest::{delivery_digest, export_digest};
 use super::read::{judge_handoff, Judgement};
+use super::redelivery::{redelivery_error, same_target};
 use super::{
-    fold_delivery, invalid, purpose, selections, target, ConfirmHandoffDeliveryRequest,
-    ExportHandoffRequest, HandoffDeliveryReceipt, HandoffExportReceipt, HandoffPorts, Refusal,
-    ALREADY_DELIVERED, BUNDLE_CHANGED, CONFIRM_EVERY_ITEM, CONFIRM_FILE, DELIVERED_BEFORE_EXPORT,
-    DELIVERED_IN_FUTURE, ENTER_DELIVERY_DATE, EXPORT_CHANGED, NOT_ALL_INCLUDED, NOT_HUMAN_DELIVERY,
-    NOT_HUMAN_EXPORT, PREVIEW_AGAIN, SERVICE, TOO_LARGE,
+    fold_delivery, invalid, purpose, selection_changed, selections, target,
+    ConfirmHandoffDeliveryRequest, ExportHandoffRequest, HandoffDeliveryReceipt,
+    HandoffExportReceipt, HandoffPorts, Refusal, ALREADY_DELIVERED, BUNDLE_CHANGED,
+    CONFIRM_EVERY_ITEM, CONFIRM_FILE, DELIVERED_BEFORE_EXPORT, DELIVERED_IN_FUTURE,
+    ENTER_DELIVERY_DATE, EXPORT_CHANGED, NOT_ALL_INCLUDED, NOT_HUMAN_DELIVERY, NOT_HUMAN_EXPORT,
+    PREVIEW_AGAIN, SERVICE, TOO_LARGE,
 };
 use crate::{
     AccessReadPort, AccessService, CommitBatch, CommitReceipt, ContentRef, ContentWrite,
@@ -18,9 +20,9 @@ use crate::{
 };
 use ideapot_domain::access::TopicAccessFacts;
 use ideapot_domain::delivery::{
-    self, decide_confirm_delivery, decide_export, delivery_stream_id, is_sha256_hex,
-    ConfirmDelivery, DeliveryError, DeliveryEvent, ExportHandoff, MAX_EXPORT_INPUTS,
-    MICROS_PER_DAY,
+    self, decide_confirm_delivery, decide_export, decide_redelivery_link, delivery_stream_id,
+    is_sha256_hex, ConfirmDelivery, DeliveryError, DeliveryEvent, ExportHandoff, LinkRedelivery,
+    RedeliveryError, MAX_EXPORT_INPUTS, MICROS_PER_DAY,
 };
 use ideapot_kernel::hashchain::EventHeader;
 use serde::{Deserialize, Serialize};
@@ -60,7 +62,9 @@ fn export_error(error: DeliveryError) -> WorkbenchError {
     }
 }
 
-fn delivery_error(error: DeliveryError) -> WorkbenchError {
+/// The domain refusal of a delivery statement in the member's words;
+/// `previous` is the export the delivered one re-delivers, when it does.
+fn delivery_error(error: DeliveryError, previous: Option<u64>) -> WorkbenchError {
     match error {
         DeliveryError::NotMember => WorkbenchError::NotFound,
         DeliveryError::UnknownExport => invalid(EXPORT_CHANGED),
@@ -68,7 +72,37 @@ fn delivery_error(error: DeliveryError) -> WorkbenchError {
         DeliveryError::DeliveredInFuture => invalid(DELIVERED_IN_FUTURE),
         DeliveryError::DeliveredBeforeExport => invalid(DELIVERED_BEFORE_EXPORT),
         DeliveryError::InvalidDate => invalid(ENTER_DELIVERY_DATE),
+        DeliveryError::Redelivery(RedeliveryError::AlreadyRedelivered) => previous
+            .map_or(WorkbenchError::Unavailable, |previous| {
+                redelivery_error(previous, error)
+            }),
         _ => WorkbenchError::Unavailable,
+    }
+}
+
+/// One event of the delivery stream, recorded by `principal` at `recorded_at`
+/// under the command's key.
+fn recorded_event(
+    ports: &HandoffPorts<'_>,
+    principal: &Principal,
+    key: Uuid,
+    recorded_at: i64,
+    event: DeliveryEvent,
+) -> RecordedDomainEvent {
+    let stream_id = delivery_stream_id(event.topic_id());
+    let event = DomainEvent::Delivery(event);
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: ports.ids.next_event_id(),
+            causation_id: key,
+            correlation_id: key,
+            actor: principal.actor.clone(),
+            recorded_at,
+            stream_id,
+            payload: crate::canonicalize(&event),
+        },
+        event,
     }
 }
 
@@ -122,7 +156,10 @@ async fn bytes_still_current(
 ///
 /// Order: person check, the raw input checks (target, purpose and items as the
 /// preview words them, then the bundle digest's shape, then the confirmation
-/// of every item; no port call), `topic_command_key` and the request digest,
+/// of every item, then an earlier export number of zero; no port call),
+/// `topic_command_key` and the request digest (extended by the earlier export
+/// number of a re-delivery, so the same command id with another value is a
+/// `Conflict`),
 /// the command guard with the one member snapshot (`not found` for a
 /// non-member, a removed member and a missing topic), and only then an
 /// idempotent replay, so a retry by a removed member is refused. On a replay
@@ -134,9 +171,14 @@ async fn bytes_still_current(
 /// ([`judge_handoff`]): a chosen item that is not allowed or an empty bundle
 /// is `NotAllIncluded` with nothing recorded, a bundle over the limits is the
 /// one `Invalid`, a rebuilt digest unlike the submitted one is `Changed`; then
-/// the domain decision and one atomic batch: the target, the purpose and the
-/// bundle text (`ContentWrite`), one `HandoffExported` on the delivery stream
-/// and the receipt. The batch declares the topic, delivery and every stream
+/// for a re-delivery the target text is read from the earlier export and
+/// compared byte for byte with the request's own (untrimmed) target, then the
+/// domain decisions ([`decide_export`], and [`decide_redelivery_link`]: the
+/// earlier export is delivered, no export linked to it is delivered yet, the
+/// target matches) and one atomic batch: the target, the purpose and the
+/// bundle text (`ContentWrite`), one `HandoffExported` on the delivery stream,
+/// for a re-delivery one `HandoffRedeliveryLinked` right after it, and the
+/// receipt. The batch declares the topic, delivery and every stream
 /// the judgement read, and the topic-wide snapshot guard, so a share, a
 /// withdrawal, a member change or any other record of the topic after the
 /// judgement is a `Conflict` and nothing is recorded or returned.
@@ -170,6 +212,9 @@ async fn export_inner(
     if selections.iter().any(|selection| !selection.confirmed) {
         return Err(invalid(CONFIRM_EVERY_ITEM));
     }
+    if request.redelivers == Some(0) {
+        return Err(selection_changed());
+    }
     let topic_id = request.topic_id;
     let key = topic_command_key(
         principal_id,
@@ -183,6 +228,7 @@ async fn export_inner(
         &purpose,
         &selections,
         &request.bundle_sha256,
+        request.redelivers,
     );
     let (_guard, snapshot) =
         member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
@@ -259,6 +305,10 @@ async fn export_inner(
         content_id: ports.ids.next_uuid(),
         version: 1,
     };
+    let target_matches = match request.redelivers {
+        Some(previous) => same_target(ports.content, &state, previous, &request.target).await?,
+        None => false,
+    };
     let exported = decide_export(
         facts,
         &state,
@@ -276,6 +326,23 @@ async fn export_inner(
     )
     .map_err(export_error)?;
     let number = exported.export;
+    let linked = match request.redelivers {
+        Some(previous) => Some(
+            decide_redelivery_link(
+                facts,
+                &state,
+                LinkRedelivery {
+                    topic_id,
+                    linked_by: principal_id,
+                    previous_export: previous,
+                    export: number,
+                    target_matches,
+                },
+            )
+            .map_err(|error| redelivery_error(previous, error))?,
+        ),
+        None => None,
+    };
 
     let delivery_stream = delivery_stream_id(topic_id);
     let mut expected = BTreeMap::new();
@@ -284,20 +351,25 @@ async fn export_inner(
     for (stream, version) in &judged.streams {
         expected.entry(*stream).or_insert(*version);
     }
-    let event = DomainEvent::Delivery(DeliveryEvent::HandoffExported(exported));
-    let recorded = RecordedDomainEvent {
-        header: EventHeader {
-            schema_version: 1,
-            event_id: ports.ids.next_event_id(),
-            causation_id: key.key,
-            correlation_id: key.key,
-            actor: principal.actor.clone(),
-            recorded_at: ports.clock.now_micros(),
-            stream_id: delivery_stream,
-            payload: crate::canonicalize(&event),
-        },
-        event,
-    };
+    let recorded_at = ports.clock.now_micros();
+    let mut events = vec![recorded_event(
+        ports,
+        principal,
+        key.key,
+        recorded_at,
+        DeliveryEvent::HandoffExported(exported),
+    )];
+    // The link follows its export in the same atomic batch, so an export
+    // that re-delivers can never be recorded without it, or the reverse.
+    if let Some(linked) = linked {
+        events.push(recorded_event(
+            ports,
+            principal,
+            key.key,
+            recorded_at,
+            DeliveryEvent::HandoffRedeliveryLinked(linked),
+        ));
+    }
     let result_bytes = serde_json::to_vec(&StoredExport {
         export: number,
         bundle_sha256: bundle.sha256.clone(),
@@ -314,7 +386,7 @@ async fn export_inner(
                 .into_iter()
                 .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
                 .collect(),
-            events: vec![recorded],
+            events,
             content_writes: vec![
                 ContentWrite {
                     reference: target_ref,
@@ -423,6 +495,9 @@ async fn confirm_inner(
     let facts = &snapshot.access.facts;
     let state = fold_delivery(&snapshot)?;
     let now = ports.clock.now_micros();
+    let earlier = state
+        .export(request.export)
+        .and_then(|record| record.previous_export);
     let confirmed = decide_confirm_delivery(
         facts,
         &state,
@@ -434,7 +509,7 @@ async fn confirm_inner(
             recorded_at_micros: now,
         },
     )
-    .map_err(delivery_error)?;
+    .map_err(|error| delivery_error(error, earlier))?;
     let number = confirmed.delivery;
 
     let delivery_stream = delivery_stream_id(topic_id);

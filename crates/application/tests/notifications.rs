@@ -2688,3 +2688,90 @@ async fn concept_events_notify_current_members_only_with_concept() {
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
 }
+
+#[tokio::test]
+async fn a_redelivery_link_notifies_current_members_only_with_delivery() {
+    use ideapot_application::{delivery_stream_id, DeliveryEvent, HandoffRedeliveryLinked};
+    let owner = Uuid::from_u128(1);
+    let related = Uuid::from_u128(2);
+    let exporter = Uuid::from_u128(3);
+    let outsider = Uuid::from_u128(4);
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let link = |topic_id: Uuid| {
+        DomainEvent::Delivery(DeliveryEvent::HandoffRedeliveryLinked(
+            HandoffRedeliveryLinked {
+                topic_id,
+                topic_version: 4,
+                export: 2,
+                previous_export: 1,
+                previous_bundle_sha256: "a".repeat(64),
+                linked_by: exporter,
+            },
+        ))
+    };
+    let page = vec![sequenced(1, delivery_stream_id(topic), link(topic))];
+    let reads = Arc::new(NotificationReads::default());
+    reads.topics.lock().insert(
+        topic,
+        WorkbenchSnapshot {
+            access: TopicAccessSnapshot {
+                facts: TopicAccessFacts {
+                    topic_id: topic,
+                    members: [owner, related, exporter].into(),
+                    related: [owner].into(),
+                    version: 4,
+                },
+                authorization_position: LedgerPosition(1),
+            },
+            events: page.iter().map(|event| event.recorded.clone()).collect(),
+            handles: BTreeMap::new(),
+            artifact_streams: BTreeMap::new(),
+        },
+    );
+    let access = AccessService::new(reads.clone());
+    // Related or not, every current member is told only that the delivery
+    // records changed: no target, digest, number or person.
+    for member in [owner, related, exporter] {
+        assert_eq!(
+            access.notifications(member, &page).await.unwrap(),
+            vec![Some((N::Delivery, topic))],
+            "{member}"
+        );
+    }
+    assert_eq!(
+        access.notifications(outsider, &page).await.unwrap(),
+        vec![None]
+    );
+    let elsewhere = vec![sequenced(
+        2,
+        delivery_stream_id(other_topic),
+        link(other_topic),
+    )];
+    for member in [owner, related, exporter, outsider] {
+        assert_eq!(
+            access.notifications(member, &elsewhere).await.unwrap(),
+            vec![None],
+            "{member}"
+        );
+    }
+    // Judged on the facts at delivery: a removed exporter hears nothing on
+    // replay, the others still do.
+    reads
+        .topics
+        .lock()
+        .get_mut(&topic)
+        .unwrap()
+        .access
+        .facts
+        .members
+        .remove(&exporter);
+    assert_eq!(
+        access.notifications(exporter, &page).await.unwrap(),
+        vec![None]
+    );
+    assert_eq!(
+        access.notifications(owner, &page).await.unwrap(),
+        vec![Some((N::Delivery, topic))]
+    );
+}

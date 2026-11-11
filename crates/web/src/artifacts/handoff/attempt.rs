@@ -58,12 +58,15 @@ pub(super) fn visible<T>(read: ReadState, snapshot: Option<T>) -> Option<T> {
 }
 
 /// How a command failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CommandFailure {
     /// "not found": the topic is gone for this member.
     Lost,
     /// Definitely not recorded, in the member's words.
     Refused(&'static str),
+    /// Definitely not recorded, in the server's own sentence, which names an
+    /// export number (a re-delivery refusal).
+    Told(String),
     /// The server may or may not have recorded it.
     Unknown,
 }
@@ -158,7 +161,7 @@ impl<R: Clone> Attempt<R> {
 
     /// Settles the answer to the request sent under `generation`: `None` is
     /// a success. Returns `false` for an answer the screen already dropped.
-    pub(super) fn settle(&mut self, generation: u64, failure: Option<CommandFailure>) -> bool {
+    pub(super) fn settle(&mut self, generation: u64, failure: Option<&CommandFailure>) -> bool {
         if generation != self.generation || !self.pending {
             return false;
         }
@@ -168,7 +171,7 @@ impl<R: Clone> Attempt<R> {
                 self.pending = false;
                 self.unknown = true;
             }
-            None | Some(CommandFailure::Refused(_)) => {
+            None | Some(CommandFailure::Refused(_) | CommandFailure::Told(_)) => {
                 self.retained = None;
                 self.pending = false;
                 self.unknown = false;

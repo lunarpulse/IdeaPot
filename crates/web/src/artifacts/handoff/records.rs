@@ -8,6 +8,10 @@
 //! The rows live only as long as the read that returned them: a failed read
 //! shows its error, never "nothing exported", and lost access removes them.
 use super::attempt::{command_failure, known_text, Attempt, CommandFailure, ReadState, Settled};
+use super::compare::{
+    blocked_line, can_redeliver, chain_lines, delivered_sibling, Comparison, PREPARE_REDELIVERY,
+};
+use super::redelivery::is_branch_refusal;
 use crate::workbench::{date_micros, utc};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -169,6 +173,11 @@ pub(super) fn delivery_request(
 /// A definite conflict means the export or the topic moved under the
 /// statement; it is not recorded.
 pub(super) fn delivery_failure(error: &ServerFnError) -> CommandFailure {
+    if let ServerFnError::ServerError { message, .. } = error {
+        if is_branch_refusal(message) {
+            return CommandFailure::Told(message.clone());
+        }
+    }
     command_failure(error, EXPORT_CHANGED, |message| {
         known_text(&DELIVERY_TEXTS, message)
     })
@@ -181,6 +190,9 @@ pub(super) struct DeliveryState {
     pub(super) attempt: Attempt<HandoffDeliveryRequestWire>,
     /// The last definite refusal and the export it was about.
     pub(super) refusal: Option<(u64, &'static str)>,
+    /// The last definite refusal worded by the server (a branch of a chain of
+    /// re-deliveries) and the export it was about.
+    pub(super) told: Option<(u64, String)>,
 }
 
 impl DeliveryState {
@@ -194,6 +206,7 @@ impl DeliveryState {
             return None;
         }
         self.refusal = None;
+        self.told = None;
         self.attempt
             .start(|command_id| delivery_request(topic_id, export, delivered_on_micros, command_id))
     }
@@ -212,7 +225,7 @@ impl DeliveryState {
     ) -> Settled {
         let failure = result.as_ref().err().map(delivery_failure);
         let export = self.attempt.retained.as_ref().map(|request| request.export);
-        if !self.attempt.settle(generation, failure) {
+        if !self.attempt.settle(generation, failure.as_ref()) {
             return Settled::Ignored;
         }
         match failure {
@@ -221,8 +234,13 @@ impl DeliveryState {
                 self.refusal = export.map(|export| (export, text));
                 Settled::Definite { refresh: true }
             }
+            Some(CommandFailure::Told(text)) => {
+                self.told = export.map(|export| (export, text));
+                Settled::Definite { refresh: true }
+            }
             Some(CommandFailure::Lost) => {
                 self.refusal = None;
+                self.told = None;
                 Settled::Lost
             }
             Some(CommandFailure::Unknown) => Settled::Unknown,
@@ -230,7 +248,8 @@ impl DeliveryState {
     }
 
     pub(super) fn affected_by(&self, read: ReadState) -> bool {
-        read == ReadState::Denied && (!self.attempt.is_clear() || self.refusal.is_some())
+        read == ReadState::Denied
+            && (!self.attempt.is_clear() || self.refusal.is_some() || self.told.is_some())
     }
 
     /// Only lost access drops the retained statement.
@@ -238,6 +257,7 @@ impl DeliveryState {
         if read == ReadState::Denied {
             self.attempt.forget();
             self.refusal = None;
+            self.told = None;
         }
     }
 }
@@ -252,9 +272,12 @@ pub(super) fn RecordsSection(
     unavailable: bool,
     busy: bool,
     refusal: Option<(u64, &'static str)>,
+    told: Option<(u64, String)>,
     ondeliver: EventHandler<(u64, i64)>,
+    onprepare: EventHandler<u64>,
 ) -> Element {
     let more = more_note(records.len(), total);
+    let listed = records.clone();
     rsx! {
         section { id: "handoff-records", "data-component": "handoff-records", "aria-labelledby": "handoff-records-heading", class: "mt-8",
             h2 { id: "handoff-records-heading", class: "text-heading", "{RECORDS_HEADING}" }
@@ -270,7 +293,9 @@ pub(super) fn RecordsSection(
                         {
                             let n = record.export;
                             let mine = refusal.filter(|(export, _)| *export == n).map(|(_, text)| text);
-                            rsx! { RecordRow { key: "{n}", record, busy, refusal: mine, ondeliver } }
+                            let told = told.clone().filter(|(export, _)| *export == n).map(|(_, text)| text);
+                            let blocked = delivered_sibling(&record, &listed);
+                            rsx! { RecordRow { key: "{n}", record, busy, refusal: mine, told, blocked, onprepare, ondeliver } }
                         }
                     }
                 }
@@ -287,9 +312,28 @@ fn RecordRow(
     record: HandoffExportRecordWire,
     busy: bool,
     refusal: Option<&'static str>,
+    told: Option<String>,
+    blocked: Option<u64>,
+    onprepare: EventHandler<u64>,
     ondeliver: EventHandler<(u64, i64)>,
 ) -> Element {
     let n = record.export;
+    // One alert per record: the server's refusal of the statement.
+    let alert = refusal.map(str::to_owned).or(told);
+    let chain = chain_lines(&record);
+    let offer = can_redeliver(&record);
+    // A delivered export always carries its comparison; one that is missing
+    // is not assessed, never "no change".
+    let comparison = record.delivery.is_some().then(|| {
+        record
+            .comparison
+            .clone()
+            .unwrap_or_else(|| HandoffComparisonWire {
+                changes: Vec::new(),
+                withdrawn_sources: false,
+                unavailable: true,
+            })
+    });
     rsx! {
         li { id: "handoff-record-{n}", class: "mt-4 rounded border border-rule p-3",
             p { id: "handoff-record-{n}-title", class: "font-semibold", "{record_title(&record)}" }
@@ -298,11 +342,26 @@ fn RecordRow(
             p { id: "handoff-record-{n}-items", "{record_items(&record)}" }
             p { id: "handoff-record-{n}-sha256", "SHA-256: {record.bundle_sha256}" }
             p { id: "handoff-record-{n}-status", "{record_status(&record)}" }
-            if let Some(text) = refusal {
+            for (index, line) in chain.iter().enumerate() {
+                p { key: "{index}", id: "handoff-record-{n}-chain-{index}", class: "handoff-chain", "{line}" }
+            }
+            if let Some(text) = alert {
                 p { id: "handoff-record-{n}-delivery-error", role: "alert", "{text}" }
             }
-            if record.delivery.is_none() {
+            if let (None, Some(other)) = (&record.delivery, blocked) {
+                p { id: "handoff-record-{n}-blocked", class: "handoff-chain", "{blocked_line(other)}" }
+            }
+            if record.delivery.is_none() && blocked.is_none() {
                 DeliveryForm { export: n, exported_at_micros: record.exported_at_micros, bundle_sha256: record.bundle_sha256.clone(), busy, ondeliver }
+            }
+            if let Some(comparison) = comparison {
+                Comparison { export: n, comparison }
+            }
+            if offer {
+                button { id: "handoff-record-{n}-redeliver", r#type: "button", class: "mt-3 rounded border border-rule px-4 py-3",
+                    onclick: move |_| onprepare.call(n),
+                    "{PREPARE_REDELIVERY}"
+                }
             }
         }
     }

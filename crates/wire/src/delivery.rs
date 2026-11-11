@@ -81,6 +81,11 @@ pub struct HandoffPreviewRequestWire {
     pub target: String,
     pub purpose: String,
     pub items: Vec<HandoffSelectionWire>,
+    /// The earlier, delivered export this preview is a re-delivery of; the
+    /// same target, judged on the same snapshot. Omitted when absent, so a
+    /// request without it keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redelivers: Option<u64>,
 }
 
 /// One item the member may choose: only items every current member can see.
@@ -148,6 +153,10 @@ pub struct HandoffPreviewWire {
     /// under which the same selection can be exported. It says nothing about
     /// what may change before an export.
     pub exportable: bool,
+    /// What a re-delivery preview compares with the earlier export; omitted
+    /// for a preview that is not one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redelivery: Option<HandoffRedeliveryPreviewWire>,
 }
 
 /// Most export records one read lists.
@@ -165,6 +174,10 @@ pub struct HandoffExportRequestWire {
     pub purpose: String,
     pub items: Vec<HandoffSelectionWire>,
     pub bundle_sha256: String,
+    /// The earlier, delivered export this export re-delivers. Omitted when
+    /// absent, so an export request without it keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redelivers: Option<u64>,
 }
 
 /// What an export returned: its number and the digest. `bundle_json` is the
@@ -222,6 +235,64 @@ pub struct HandoffExportRecordWire {
     pub items: Vec<String>,
     pub bundle_sha256: String,
     pub delivery: Option<HandoffDeliveryRecordWire>,
+    /// The stable identifiers of the carried items (numbers only), in the
+    /// same order as `items`; only on the delivered export a re-delivery can
+    /// start from (the head of its chain), omitted otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_refs: Vec<HandoffItemWire>,
+    /// The earlier export this export was linked to as a re-delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redelivers: Option<u64>,
+    /// The later exports linked to this one as re-deliveries, in export
+    /// order; omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redelivered_as: Vec<HandoffSuccessorWire>,
+    /// Delivered version against the current state, derived on this read and
+    /// never stored; only for an export with a recorded delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<HandoffComparisonWire>,
+}
+
+/// A later export linked as the re-delivery of the export a record shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffSuccessorWire {
+    pub export: u64,
+    /// Whether that export has a recorded delivery.
+    pub delivered: bool,
+}
+
+/// One recorded change since delivery: the carried item's label, the
+/// sentence, and for a draft that needs review the affected part (a heading
+/// or `undetermined`). Numbers, handles and sentences the viewer may read
+/// only; never a material title, a bundle text, a member or an event id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffChangeWire {
+    pub item_title: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+}
+
+/// The derived comparison of a delivered export with the current topic. When
+/// `unavailable`, it could not be assessed: the screen says so and never
+/// reads it as no change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffComparisonWire {
+    pub changes: Vec<HandoffChangeWire>,
+    /// Some recorded inputs were withdrawn or can no longer be read here.
+    pub withdrawn_sources: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
+}
+
+/// What a re-delivery preview shows against the earlier export: one row per
+/// item that was delivered or is carried now, and whether the bundle is
+/// byte-identical to the earlier one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffRedeliveryPreviewWire {
+    pub previous_export: u64,
+    pub rows: Vec<String>,
+    pub identical: bool,
 }
 
 /// The bundle an external agent would receive (schema version 1).

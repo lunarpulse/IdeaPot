@@ -1,6 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 
-use super::decide::{check_confirmed, check_exported, day_start, DeliveryError};
+use super::decide::{
+    check_confirmed, check_exported, check_linked, day_start, DeliveryError, RedeliveryError,
+};
 use super::events::*;
 use crate::client_relay::SOURCE_TIME_LEEWAY_MICROS;
 use ideapot_kernel::Uuid;
@@ -13,14 +15,19 @@ pub struct DeliveryRecord {
     pub confirmed: HandoffDeliveryConfirmed,
 }
 
-/// One export with its header event id and recording time, and the delivery
-/// statement about it when a member made one.
+/// One export with its header event id and recording time, the delivery
+/// statement about it when a member made one, and the re-delivery links that
+/// name it or that it carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportRecord {
     pub event_id: Uuid,
     pub recorded_at_micros: i64,
     pub exported: HandoffExported,
     pub delivery: Option<DeliveryRecord>,
+    /// The earlier export this one re-delivers, when a link says so.
+    pub previous_export: Option<u64>,
+    /// The later exports whose link names this one, in export order.
+    pub successors: Vec<u64>,
 }
 
 /// The topic's delivery stream folded: exports in export order (numbers from
@@ -31,6 +38,9 @@ pub struct DeliveryState {
     topic_id: Option<Uuid>,
     pub version: u64,
     pub exports: Vec<ExportRecord>,
+    /// The export the last event recorded, when the last event was an export:
+    /// the only export a link may follow.
+    last_export: Option<u64>,
 }
 
 impl DeliveryState {
@@ -65,13 +75,30 @@ impl DeliveryState {
         let index = usize::try_from(export.checked_sub(1)?).ok()?;
         self.exports.get(index)
     }
+
+    /// The export, among those linked to `previous` other than `except`,
+    /// whose delivery is recorded; at most one can be.
+    pub fn delivered_successor(&self, previous: u64, except: Option<u64>) -> Option<u64> {
+        self.export(previous)?
+            .successors
+            .iter()
+            .copied()
+            .filter(|successor| Some(*successor) != except)
+            .find(|successor| {
+                self.export(*successor)
+                    .is_some_and(|record| record.delivery.is_some())
+            })
+    }
 }
 
 /// Applies one delivery event. An event of another topic, a number out of
 /// order, an export that fails the export checks, a delivery of an export
 /// that does not exist, that already has one or whose digest or event id it
-/// does not repeat, or a delivery day that is not a day, is rejected without
-/// changing the state.
+/// does not repeat, a delivery day that is not a day, a link that does not
+/// directly follow the export it names, that names an export that is not
+/// delivered or already re-delivered by a delivered export, or the delivery
+/// of a linked export whose earlier export another linked export already
+/// re-delivered, is rejected without changing the state.
 pub fn evolve(
     state: &mut DeliveryState,
     event_id: Uuid,
@@ -96,7 +123,10 @@ pub fn evolve(
                 recorded_at_micros,
                 exported: exported.clone(),
                 delivery: None,
+                previous_export: None,
+                successors: Vec::new(),
             });
+            state.last_export = Some(exported.export);
         }
         DeliveryEvent::HandoffDeliveryConfirmed(confirmed) => {
             if state.next_delivery() != Some(confirmed.delivery) {
@@ -106,7 +136,7 @@ pub fn evolve(
                 .map_err(|_| DeliveryError::UnknownExport)?;
             let record = state
                 .exports
-                .get_mut(index)
+                .get(index)
                 .filter(|_| confirmed.export >= 1)
                 .ok_or(DeliveryError::UnknownExport)?;
             if record.delivery.is_some() {
@@ -117,6 +147,16 @@ pub fn evolve(
             {
                 return Err(DeliveryError::OutOfOrder);
             }
+            if let Some(previous) = record.previous_export {
+                if state
+                    .delivered_successor(previous, Some(confirmed.export))
+                    .is_some()
+                {
+                    return Err(DeliveryError::Redelivery(
+                        RedeliveryError::AlreadyRedelivered,
+                    ));
+                }
+            }
             check_confirmed(confirmed)?;
             if confirmed.delivered_on_micros
                 > recorded_at_micros.saturating_add(SOURCE_TIME_LEEWAY_MICROS)
@@ -126,11 +166,47 @@ pub fn evolve(
             if confirmed.delivered_on_micros < day_start(record.recorded_at_micros) {
                 return Err(DeliveryError::DeliveredBeforeExport);
             }
-            record.delivery = Some(DeliveryRecord {
+            state.exports[index].delivery = Some(DeliveryRecord {
                 event_id,
                 recorded_at_micros,
                 confirmed: confirmed.clone(),
             });
+            state.last_export = None;
+        }
+        DeliveryEvent::HandoffRedeliveryLinked(linked) => {
+            check_linked(linked)?;
+            if state.last_export != Some(linked.export) {
+                return Err(DeliveryError::InvalidLink);
+            }
+            let latest = state
+                .export(linked.export)
+                .ok_or(DeliveryError::InvalidLink)?;
+            if latest.exported.exported_by != linked.linked_by
+                || latest.exported.topic_version != linked.topic_version
+            {
+                return Err(DeliveryError::InvalidLink);
+            }
+            let previous = state
+                .export(linked.previous_export)
+                .ok_or(DeliveryError::Redelivery(RedeliveryError::Missing))?;
+            if previous.delivery.is_none() {
+                return Err(DeliveryError::Redelivery(RedeliveryError::NotDelivered));
+            }
+            if previous.exported.bundle_sha256 != linked.previous_bundle_sha256 {
+                return Err(DeliveryError::InvalidLink);
+            }
+            if let Some(by) = state.delivered_successor(linked.previous_export, None) {
+                return Err(DeliveryError::Redelivery(RedeliveryError::NotLatest { by }));
+            }
+            let (Ok(later), Ok(earlier)) = (
+                usize::try_from(linked.export - 1),
+                usize::try_from(linked.previous_export - 1),
+            ) else {
+                return Err(DeliveryError::InvalidLink);
+            };
+            state.exports[later].previous_export = Some(linked.previous_export);
+            state.exports[earlier].successors.push(linked.export);
+            state.last_export = None;
         }
     }
     state.topic_id = Some(event.topic_id());

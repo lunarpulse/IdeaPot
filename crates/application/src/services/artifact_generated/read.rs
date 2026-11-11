@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The template heading of a section.
-pub(super) fn section_heading(section: DraftSection) -> &'static str {
+pub(crate) fn section_heading(section: DraftSection) -> &'static str {
     match section {
         DraftSection::OfficialDecision => "Official decision",
         DraftSection::ConditionsAndUncertainty => "Conditions and uncertainty",

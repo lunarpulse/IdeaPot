@@ -877,6 +877,7 @@ impl Fixture {
             target: "Implementation agent".into(),
             purpose: "Plan the first slice".into(),
             items,
+            redelivers: None,
         }
     }
 

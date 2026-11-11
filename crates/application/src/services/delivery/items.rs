@@ -30,7 +30,7 @@ use ideapot_wire::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The request's one snapshot, folded once, and the ports a judgement reads.
-pub(super) struct Context<'a> {
+pub(crate) struct Context<'a> {
     pub viewer: Uuid,
     pub snapshot: &'a WorkbenchSnapshot,
     pub content: &'a dyn ContentStorePort,

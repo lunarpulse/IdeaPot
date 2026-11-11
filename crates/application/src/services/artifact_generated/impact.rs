@@ -68,7 +68,7 @@ pub(crate) struct DraftImpact {
 }
 
 /// The fixed sentence of a cause that is told by numbers only.
-pub(super) fn cause_sentence(kind: PartCauseKind) -> String {
+pub(crate) fn cause_sentence(kind: PartCauseKind) -> String {
     match kind {
         PartCauseKind::InputsChanged => {
             "What this part consumes now differs from what it recorded.".into()
@@ -134,6 +134,12 @@ impl DraftImpact {
     /// The draft this impact reaches: its kind and number.
     pub(crate) fn key(&self) -> DraftKey {
         (self.draft_kind, self.draft)
+    }
+
+    /// The cause event's ledger position on the snapshot it was derived from:
+    /// what a comparison with an earlier ledger position needs.
+    pub(crate) fn position(&self) -> usize {
+        self.position
     }
 }
 

@@ -46,6 +46,12 @@ pub enum DeliveryError {
     /// A recorded topic, person, event id or topic version is missing (nil
     /// or zero).
     MissingField,
+    /// A re-delivery link that is not a valid link: numbers not in order, a
+    /// digest that is not the earlier export's, or a link that does not
+    /// follow the export it names.
+    InvalidLink,
+    /// A re-delivery the stream refuses (see [`RedeliveryError`]).
+    Redelivery(RedeliveryError),
 }
 
 impl core::fmt::Display for DeliveryError {
@@ -65,11 +71,55 @@ impl core::fmt::Display for DeliveryError {
             Self::OutOfOrder => "the delivery stream is out of order",
             Self::Overflow => "a delivery counter would overflow",
             Self::MissingField => "a recorded identifier or version is missing",
+            Self::InvalidLink => "the re-delivery link is not valid",
+            Self::Redelivery(error) => return core::fmt::Display::fmt(error, f),
         })
     }
 }
 
 impl std::error::Error for DeliveryError {}
+
+/// Why a re-delivery link, or the delivery statement of a linked export, is
+/// refused. Each says what the chain of deliveries is, never who did what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedeliveryError {
+    /// The export being re-delivered does not exist in this topic.
+    Missing,
+    /// The export being re-delivered has no recorded delivery.
+    NotDelivered,
+    /// The export being re-delivered was already re-delivered by an export
+    /// whose delivery is recorded (`by`).
+    NotLatest { by: u64 },
+    /// The target of the new export is not byte-identical to the earlier one.
+    TargetDiffers,
+    /// Another export linked to the same earlier export already has its
+    /// delivery recorded.
+    AlreadyRedelivered,
+}
+
+impl core::fmt::Display for RedeliveryError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "there is no such export to re-deliver",
+            Self::NotDelivered => "the export has no recorded delivery",
+            Self::NotLatest { .. } => "the export was already re-delivered",
+            Self::TargetDiffers => "the external target is not the earlier export's",
+            Self::AlreadyRedelivered => "another export already re-delivered the earlier export",
+        })
+    }
+}
+
+/// Link the export about to be recorded (`export`, the next number) to the
+/// earlier export it re-delivers. `target_matches` is the application's
+/// byte comparison of the new target text with the earlier export's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkRedelivery {
+    pub topic_id: Uuid,
+    pub linked_by: Uuid,
+    pub previous_export: u64,
+    pub export: u64,
+    pub target_matches: bool,
+}
 
 /// Export one previewed bundle. Everything the event records comes from the
 /// command; the application has already judged the bundle on its snapshot.
@@ -284,7 +334,9 @@ fn dated_after_recording(delivered_on_micros: i64, recorded_at_micros: i64) -> b
 /// Records one delivery statement: any current topic member may, once per
 /// export, without judging the items again (the bytes left when they were
 /// exported). In order: membership, the stream's own topic, the export, no
-/// earlier delivery of it, a day after the epoch (UTC midnight), the day
+/// earlier delivery of it, for an export linked as a re-delivery that no other
+/// export linked to the same earlier export has a delivery, a day after the
+/// epoch (UTC midnight), the day
 /// against the recording time plus the leeway, the day against the day the
 /// export was recorded, then the next delivery number.
 pub fn decide_confirm_delivery(
@@ -303,6 +355,16 @@ pub fn decide_confirm_delivery(
         .ok_or(DeliveryError::UnknownExport)?;
     if record.delivery.is_some() {
         return Err(DeliveryError::AlreadyDelivered);
+    }
+    if let Some(previous) = record.previous_export {
+        if state
+            .delivered_successor(previous, Some(command.export))
+            .is_some()
+        {
+            return Err(DeliveryError::Redelivery(
+                RedeliveryError::AlreadyRedelivered,
+            ));
+        }
     }
     if command.delivered_on_micros <= 0
         || command.delivered_on_micros.rem_euclid(MICROS_PER_DAY) != 0
@@ -326,4 +388,65 @@ pub fn decide_confirm_delivery(
         delivered_on_micros: command.delivered_on_micros,
         topic_version: facts.version,
     })
+}
+
+/// The checks every recorded link satisfies on its own, in order: numbers
+/// that follow (a later export than the one it re-delivers, which is not the
+/// first), a digest, then a topic, a person and a topic version.
+pub fn check_linked(linked: &HandoffRedeliveryLinked) -> Result<(), DeliveryError> {
+    if linked.previous_export == 0 || linked.previous_export >= linked.export {
+        return Err(DeliveryError::InvalidLink);
+    }
+    if !is_sha256_hex(&linked.previous_bundle_sha256) {
+        return Err(DeliveryError::InvalidDigest);
+    }
+    if linked.topic_id.is_nil() || linked.linked_by.is_nil() || linked.topic_version == 0 {
+        return Err(DeliveryError::MissingField);
+    }
+    Ok(())
+}
+
+/// Records that the export about to be recorded re-delivers an earlier one:
+/// any current topic member may, on the stream as it is before that export.
+/// In order: membership, the stream's own topic, the number the export will
+/// get, the earlier export, its recorded delivery, that no other export
+/// re-delivering it has a recorded delivery (the chain is linear), then the
+/// target. Branches that were exported but never delivered do not block:
+/// only the first delivery statement of a branch wins.
+pub fn decide_redelivery_link(
+    facts: &TopicAccessFacts,
+    state: &DeliveryState,
+    command: LinkRedelivery,
+) -> Result<HandoffRedeliveryLinked, DeliveryError> {
+    if !is_member(facts, command.topic_id, command.linked_by) {
+        return Err(DeliveryError::NotMember);
+    }
+    if other_topic(state, command.topic_id) {
+        return Err(DeliveryError::OutOfOrder);
+    }
+    if state.next_export() != Some(command.export) {
+        return Err(DeliveryError::OutOfOrder);
+    }
+    let previous = state
+        .export(command.previous_export)
+        .ok_or(DeliveryError::Redelivery(RedeliveryError::Missing))?;
+    if previous.delivery.is_none() {
+        return Err(DeliveryError::Redelivery(RedeliveryError::NotDelivered));
+    }
+    if let Some(by) = state.delivered_successor(command.previous_export, None) {
+        return Err(DeliveryError::Redelivery(RedeliveryError::NotLatest { by }));
+    }
+    if !command.target_matches {
+        return Err(DeliveryError::Redelivery(RedeliveryError::TargetDiffers));
+    }
+    let linked = HandoffRedeliveryLinked {
+        topic_id: command.topic_id,
+        topic_version: facts.version,
+        export: command.export,
+        previous_export: command.previous_export,
+        previous_bundle_sha256: previous.exported.bundle_sha256.clone(),
+        linked_by: command.linked_by,
+    };
+    check_linked(&linked)?;
+    Ok(linked)
 }

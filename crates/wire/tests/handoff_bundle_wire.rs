@@ -393,6 +393,7 @@ fn the_request_names_items_by_kind_handles_and_versions_only() {
                 confirmed: true,
             },
         ],
+        redelivers: None,
     };
     let json = serde_json::to_string(&request).unwrap();
     assert_eq!(

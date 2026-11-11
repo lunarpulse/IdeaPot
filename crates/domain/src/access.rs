@@ -2377,7 +2377,7 @@ mod tests {
     fn delivery_notifications_reach_current_members_of_that_topic_only() {
         use crate::delivery::{
             delivery_stream_id, DeliveryEvent, ExportedItem, HandoffDeliveryConfirmed,
-            HandoffExported,
+            HandoffExported, HandoffRedeliveryLinked,
         };
         use crate::topic::ContentRef;
         use crate::DomainEvent;
@@ -2425,13 +2425,23 @@ mod tests {
                 topic_version: 7,
             },
         ));
+        let linked = DomainEvent::Delivery(DeliveryEvent::HandoffRedeliveryLinked(
+            HandoffRedeliveryLinked {
+                topic_id,
+                topic_version: 7,
+                export: 2,
+                previous_export: 1,
+                previous_bundle_sha256: sha.to_owned(),
+                linked_by: member,
+            },
+        ));
         assert_ne!(delivery_stream_id(topic_id), topic_id);
         let mut removed = facts.clone();
         removed.members.remove(&member);
         let mut other_topic = facts.clone();
         other_topic.topic_id = Uuid::from_u128(99);
         let before = facts.clone();
-        for event in [&exported, &delivered] {
+        for event in [&exported, &delivered, &linked] {
             assert_eq!(notification_topic(event), Some(topic_id));
             // Related or not, every current member gets the content-free kind.
             for principal in [owner, related, member] {

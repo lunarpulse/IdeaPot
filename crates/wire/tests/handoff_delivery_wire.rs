@@ -3,11 +3,12 @@
 //! always-present `null`s, the refusal of unknown request fields and the
 //! absence of any UUID outside the two request identifiers.
 use ideapot_wire::{
-    BundleArtifactKindV1, HandoffCandidateWire, HandoffCandidatesWire, HandoffDeliveryReceiptWire,
-    HandoffDeliveryRecordWire, HandoffDeliveryRequestWire, HandoffExcludedWire,
-    HandoffExportReceiptWire, HandoffExportRecordWire, HandoffExportRequestWire,
-    HandoffIncludedWire, HandoffItemWire, HandoffMeaningWire, HandoffPreviewWire,
-    HandoffSelectionWire, HANDOFF_MAX_RECORDS,
+    BundleArtifactKindV1, HandoffCandidateWire, HandoffCandidatesWire, HandoffChangeWire,
+    HandoffComparisonWire, HandoffDeliveryReceiptWire, HandoffDeliveryRecordWire,
+    HandoffDeliveryRequestWire, HandoffExcludedWire, HandoffExportReceiptWire,
+    HandoffExportRecordWire, HandoffExportRequestWire, HandoffIncludedWire, HandoffItemWire,
+    HandoffMeaningWire, HandoffPreviewRequestWire, HandoffPreviewWire,
+    HandoffRedeliveryPreviewWire, HandoffSelectionWire, HandoffSuccessorWire, HANDOFF_MAX_RECORDS,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use uuid::Uuid;
@@ -103,6 +104,7 @@ fn export_request() -> HandoffExportRequestWire {
         purpose: "Plan the first slice.".into(),
         items: selections(),
         bundle_sha256: SHA.into(),
+        redelivers: None,
     }
 }
 
@@ -157,6 +159,10 @@ fn export_record(delivery: Option<HandoffDeliveryRecordWire>) -> HandoffExportRe
         ],
         bundle_sha256: SHA.into(),
         delivery,
+        item_refs: Vec::new(),
+        redelivers: None,
+        redelivered_as: Vec::new(),
+        comparison: None,
     }
 }
 
@@ -198,6 +204,7 @@ fn preview(exportable: bool) -> HandoffPreviewWire {
         bundle_json: Some("{}".into()),
         bundle_sha256: Some(SHA.into()),
         exportable,
+        redelivery: None,
     }
 }
 
@@ -489,4 +496,254 @@ fn the_exact_request_bytes_are_stable() {
         export.ends_with(&format!("],\"bundle_sha256\":\"{SHA}\"}}")),
         "{export}"
     );
+}
+
+fn redelivered_record() -> HandoffExportRecordWire {
+    HandoffExportRecordWire {
+        item_refs: vec![
+            HandoffItemWire::OfficialRecord {
+                official_version: 2,
+            },
+            HandoffItemWire::Relation {
+                relation: 4,
+                version: 5,
+            },
+        ],
+        redelivers: Some(2),
+        redelivered_as: vec![
+            HandoffSuccessorWire {
+                export: 4,
+                delivered: true,
+            },
+            HandoffSuccessorWire {
+                export: 5,
+                delivered: false,
+            },
+        ],
+        comparison: Some(HandoffComparisonWire {
+            changes: vec![
+                HandoffChangeWire {
+                    item_title: "PRD draft v1".into(),
+                    text: "PRD draft v1 needs review: Invariant 1 was revised: version 1 → 2."
+                        .into(),
+                    part: Some("undetermined".into()),
+                },
+                HandoffChangeWire {
+                    item_title: "Official record v2".into(),
+                    text: "Official record v2 is under reconsideration.".into(),
+                    part: None,
+                },
+            ],
+            withdrawn_sources: true,
+            unavailable: false,
+        }),
+        ..export_record(Some(delivery_record()))
+    }
+}
+
+fn redelivery_preview() -> HandoffPreviewWire {
+    HandoffPreviewWire {
+        redelivery: Some(HandoffRedeliveryPreviewWire {
+            previous_export: 2,
+            rows: vec![
+                "Unchanged: Official record v2".into(),
+                "Delivered: PRD draft v1 → Now: PRD draft v2".into(),
+            ],
+            identical: false,
+        }),
+        ..preview(true)
+    }
+}
+
+#[test]
+fn a_request_without_a_redelivery_keeps_its_bytes_and_a_redelivery_extends_them() {
+    // Absent: not serialized, so the bytes of every earlier request hold, and
+    // an earlier client's request still parses.
+    let plain = serde_json::to_string(&export_request()).unwrap();
+    assert!(!plain.contains("redelivers"), "{plain}");
+    let parsed: HandoffExportRequestWire = serde_json::from_str(&plain).unwrap();
+    assert_eq!(parsed.redelivers, None);
+    let request = HandoffExportRequestWire {
+        redelivers: Some(2),
+        ..export_request()
+    };
+    let text = serde_json::to_string(&request).unwrap();
+    assert!(
+        text.ends_with(&format!("\"bundle_sha256\":\"{SHA}\",\"redelivers\":2}}")),
+        "{text}"
+    );
+    round_trip(&request);
+    assert_eq!(
+        keys_of(&request),
+        [
+            "bundle_sha256",
+            "command_id",
+            "items",
+            "purpose",
+            "redelivers",
+            "target",
+            "topic_id"
+        ]
+    );
+    // An unknown field is still refused next to it.
+    let bad = text.replacen("\"redelivers\":2", "\"redelivers\":2,\"extra\":1", 1);
+    assert!(serde_json::from_str::<HandoffExportRequestWire>(&bad).is_err());
+    // A negative, fractional or textual number is not an export number.
+    for bad in ["-1", "1.5", "\"1\"", "null "] {
+        let text = plain.replacen(
+            &format!("\"bundle_sha256\":\"{SHA}\""),
+            &format!("\"bundle_sha256\":\"{SHA}\",\"redelivers\":{bad}"),
+            1,
+        );
+        let parsed = serde_json::from_str::<HandoffExportRequestWire>(&text);
+        if bad == "null " {
+            assert_eq!(parsed.unwrap().redelivers, None);
+        } else {
+            assert!(parsed.is_err(), "{text}");
+        }
+    }
+
+    let preview = HandoffPreviewRequestWire {
+        topic_id: TOPIC,
+        target: "agent".into(),
+        purpose: "plan".into(),
+        items: selections(),
+        redelivers: None,
+    };
+    let plain = serde_json::to_string(&preview).unwrap();
+    assert!(!plain.contains("redelivers"), "{plain}");
+    let with = HandoffPreviewRequestWire {
+        redelivers: Some(1),
+        ..preview
+    };
+    let text = serde_json::to_string(&with).unwrap();
+    assert!(text.ends_with("\"redelivers\":1}"), "{text}");
+    round_trip(&with);
+    let bad = text.replacen("\"redelivers\":1", "\"redelivers\":1,\"extra\":1", 1);
+    assert!(serde_json::from_str::<HandoffPreviewRequestWire>(&bad).is_err());
+    assert_eq!(
+        serde_json::from_str::<HandoffPreviewRequestWire>(&plain)
+            .unwrap()
+            .redelivers,
+        None
+    );
+}
+
+#[test]
+fn a_record_without_a_chain_or_a_comparison_keeps_its_key_set() {
+    let plain = [
+        "bundle_sha256",
+        "context_version",
+        "delivery",
+        "export",
+        "exported_at_micros",
+        "exported_by",
+        "item_count",
+        "items",
+        "purpose",
+        "target",
+    ];
+    assert_eq!(keys_of(&export_record(None)), plain);
+    assert_eq!(keys_of(&export_record(Some(delivery_record()))), plain);
+    let text = serde_json::to_string(&export_record(None)).unwrap();
+    for field in ["item_refs", "redelivers", "redelivered_as", "comparison"] {
+        assert!(!text.contains(field), "{field}: {text}");
+    }
+    // An earlier read without any of them still parses.
+    let read: HandoffExportRecordWire = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, export_record(None));
+    let preview = serde_json::to_string(&preview(true)).unwrap();
+    assert!(!preview.contains("redelivery"), "{preview}");
+}
+
+#[test]
+fn the_chain_and_the_comparison_have_their_exact_key_sets_and_round_trip() {
+    let record = redelivered_record();
+    round_trip(&record);
+    assert_eq!(
+        keys_of(&record),
+        [
+            "bundle_sha256",
+            "comparison",
+            "context_version",
+            "delivery",
+            "export",
+            "exported_at_micros",
+            "exported_by",
+            "item_count",
+            "item_refs",
+            "items",
+            "purpose",
+            "redelivered_as",
+            "redelivers",
+            "target"
+        ]
+    );
+    let comparison = record.comparison.as_ref().unwrap();
+    assert_eq!(
+        keys_of(comparison),
+        ["changes", "withdrawn_sources"],
+        "unavailable is omitted when false"
+    );
+    assert_eq!(
+        keys_of(&comparison.changes[0]),
+        ["item_title", "part", "text"]
+    );
+    assert_eq!(
+        keys_of(&comparison.changes[1]),
+        ["item_title", "text"],
+        "a change without a part has no part key"
+    );
+    assert_eq!(keys_of(&record.redelivered_as[0]), ["delivered", "export"]);
+    // A comparison that could not be assessed says so; it is never empty-and-fine.
+    let unavailable = HandoffComparisonWire {
+        changes: Vec::new(),
+        withdrawn_sources: false,
+        unavailable: true,
+    };
+    round_trip(&unavailable);
+    assert_eq!(
+        keys_of(&unavailable),
+        ["changes", "unavailable", "withdrawn_sources"]
+    );
+    let read: HandoffComparisonWire =
+        serde_json::from_str(r#"{"changes":[],"withdrawn_sources":false}"#).unwrap();
+    assert!(!read.unavailable);
+
+    let preview = redelivery_preview();
+    round_trip(&preview);
+    assert_eq!(
+        keys_of(&preview),
+        [
+            "bundle_json",
+            "bundle_sha256",
+            "excluded",
+            "exportable",
+            "included",
+            "read_at_micros",
+            "redelivery",
+            "schema_version",
+            "topic_version"
+        ]
+    );
+    assert_eq!(
+        keys_of(preview.redelivery.as_ref().unwrap()),
+        ["identical", "previous_export", "rows"]
+    );
+}
+
+#[test]
+fn the_chain_and_the_comparison_carry_no_uuid() {
+    for text in [
+        serde_json::to_string(&redelivered_record()).unwrap(),
+        serde_json::to_string(&redelivery_preview()).unwrap(),
+        serde_json::to_string(&HandoffCandidatesWire {
+            records: vec![redelivered_record()],
+            records_total: 1,
+            ..candidates()
+        })
+        .unwrap(),
+    ] {
+        assert!(!has_uuid(&text), "{text}");
+    }
 }

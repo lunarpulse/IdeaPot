@@ -169,6 +169,7 @@ fn export_oracle(
     purpose: &str,
     items: &[HandoffSelectionWire],
     sha: &str,
+    redelivers: Option<u64>,
 ) -> [u8; 32] {
     let mut bytes = Vec::new();
     put_text(&mut bytes, "handoff-export-v1");
@@ -214,6 +215,12 @@ fn export_oracle(
         bytes.push(u8::from(selection.confirmed));
     }
     put_text(&mut bytes, sha);
+    // A re-delivery appends its field name and the earlier export number; an
+    // export without one hashes exactly what it always did.
+    if let Some(previous) = redelivers {
+        put_text(&mut bytes, "redelivers");
+        put_u64(&mut bytes, previous);
+    }
     Sha256::digest(&bytes).into()
 }
 
@@ -937,6 +944,7 @@ impl Fixture {
                     target: TARGET.into(),
                     purpose: PURPOSE.into(),
                     items,
+                    redelivers: None,
                 },
             )
             .await
@@ -971,6 +979,7 @@ impl Fixture {
             purpose: PURPOSE.into(),
             items,
             bundle_sha256: sha.into(),
+            redelivers: None,
         }
     }
 
@@ -1470,7 +1479,7 @@ async fn an_export_records_exactly_the_previewed_bytes_in_one_atomic_batch() {
     );
     assert_eq!(
         batch.idempotency.request_digest,
-        export_oracle(f.topic, TARGET, PURPOSE, &everything(), &sha)
+        export_oracle(f.topic, TARGET, PURPOSE, &everything(), &sha, None)
     );
     assert_eq!(
         batch.idempotency.result_bytes,
@@ -2096,6 +2105,7 @@ async fn the_same_command_id_with_another_request_conflicts() {
         PURPOSE,
         &everything(),
         &receipt.bundle_sha256,
+        None,
     );
     assert_eq!(f.last_commit().idempotency.request_digest, digest);
     assert_eq!(
@@ -3084,4 +3094,1572 @@ async fn every_text_of_the_bundle_has_an_input_naming_the_event_that_wrote_it() 
     for text in &carried {
         assert!(texts.contains(text), "no input covers {text:?}");
     }
+}
+
+// ── Re-delivery (7.10) ─────────────────────────────────────────────────
+
+const REDELIVERY_NOT_DELIVERED: &str =
+    "Export 1 can't be re-delivered because its delivery was never recorded.";
+const REDELIVERY_LATEST: &str =
+    "Export 1 was already re-delivered as Export 2. Start from the latest delivery.";
+const REDELIVERY_TARGET: &str = "A re-delivery goes to the same external target as Export 1. Start a new handoff for a different target.";
+const REDELIVERY_BRANCH: &str =
+    "Export 1 was already re-delivered by another export. Reload the handoff.";
+const SELECTION_CHANGED: &str = "The selection changed. Reload the handoff and choose again.";
+const COMPARED_SCOPE_OK: &str = "";
+
+impl Fixture {
+    async fn preview_redelivering(
+        &self,
+        viewer: u128,
+        target: &str,
+        items: Vec<HandoffSelectionWire>,
+        previous: Option<u64>,
+    ) -> Result<HandoffPreviewWire, WorkbenchError> {
+        self.handoff()
+            .preview(
+                id(viewer),
+                HandoffPreviewRequestWire {
+                    topic_id: self.topic,
+                    target: target.into(),
+                    purpose: PURPOSE.into(),
+                    items,
+                    redelivers: previous,
+                },
+            )
+            .await
+    }
+
+    /// Export 1 of everything by A, delivered by B on `TODAY`.
+    async fn delivered_first(&self) -> (ExportHandoffRequest, HandoffExportReceipt) {
+        let (request, receipt, _) = self.export_everything(A).await;
+        self.confirm(B, self.confirm_request(receipt.export, TODAY))
+            .await
+            .expect("delivered");
+        (request, receipt)
+    }
+
+    /// A re-delivery of `previous` of `items`: its preview, then the export.
+    async fn redeliver(
+        &self,
+        who: u128,
+        items: Vec<HandoffSelectionWire>,
+        previous: u64,
+    ) -> Result<HandoffExportReceipt, WorkbenchError> {
+        let read = self
+            .preview_redelivering(who, TARGET, items.clone(), Some(previous))
+            .await?;
+        let sha = read.bundle_sha256.expect("a bundle");
+        let mut request = self.export_request(items, &sha);
+        request.redelivers = Some(previous);
+        self.export(who, request).await
+    }
+
+    fn links(
+        &self,
+    ) -> Vec<(
+        RecordedDomainEvent,
+        ideapot_application::HandoffRedeliveryLinked,
+    )> {
+        self.deliveries()
+            .into_iter()
+            .filter_map(|recorded| match &recorded.event {
+                DomainEvent::Delivery(DeliveryEvent::HandoffRedeliveryLinked(linked)) => {
+                    let linked = linked.clone();
+                    Some((recorded, linked))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn add_meaning(&self, concept: u64, text: &str) {
+        ideapot_application::add_meaning(
+            &self.ports(),
+            &human(OWNER),
+            ideapot_application::AddMeaningRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                concept,
+                text: text.into(),
+                candidate_snapshot: 0,
+                sources: Vec::new(),
+            },
+        )
+        .await
+        .expect("meaning added");
+    }
+
+    async fn revise_official(&self) {
+        let action = AgreementActionWire::ReviseDecision {
+            topic_version: self.version().await,
+            wording_version: 1,
+            wording: format!("{WORDING} v2"),
+            conditions: CONDITIONS.into(),
+            uncertainty: UNCERTAINTY.into(),
+            reason: "Scope changed".into(),
+            premises: vec![self.p],
+        };
+        self.agreement(A, action).await;
+    }
+
+    /// The comparison of record `export` of the read `viewer` gets.
+    async fn comparison(&self, viewer: u128, export: u64) -> ideapot_wire::HandoffComparisonWire {
+        self.records(viewer)
+            .await
+            .expect("records")
+            .records
+            .into_iter()
+            .find(|record| record.export == export)
+            .unwrap_or_else(|| panic!("export {export} is listed"))
+            .comparison
+            .unwrap_or_else(|| panic!("export {export} has a comparison"))
+    }
+}
+
+/// The record of `export` as a read lists it, without its chain fields.
+fn core_of(read: &HandoffCandidatesWire, export: u64) -> ideapot_wire::HandoffExportRecordWire {
+    let record = read
+        .records
+        .iter()
+        .find(|record| record.export == export)
+        .unwrap_or_else(|| panic!("export {export} is listed"));
+    ideapot_wire::HandoffExportRecordWire {
+        item_refs: Vec::new(),
+        redelivers: None,
+        redelivered_as: Vec::new(),
+        comparison: None,
+        ..record.clone()
+    }
+}
+
+fn texts(comparison: &ideapot_wire::HandoffComparisonWire) -> Vec<&str> {
+    comparison
+        .changes
+        .iter()
+        .map(|change| change.text.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_redelivery_records_its_export_and_one_link_in_one_batch_and_changes_no_earlier_record() {
+    let f = Fixture::new().await;
+    let (_, first) = f.delivered_first().await;
+    let before = f.records(OWNER).await.unwrap();
+    assert_eq!(before.records[0].redelivered_as, Vec::new());
+
+    // The preview records nothing and compares with the earlier export; the
+    // delivery stream does not move the topic, so the bytes are the same.
+    let mark = f.mark();
+    let preview = f
+        .preview_redelivering(A, TARGET, everything(), Some(1))
+        .await
+        .expect("preview");
+    assert_eq!(f.mark(), mark, "a preview records nothing");
+    let compared = preview.redelivery.expect("a re-delivery preview");
+    assert_eq!(compared.previous_export, 1);
+    assert_eq!(
+        compared.rows,
+        [
+            "Unchanged: Official record v1",
+            "Unchanged: PRD draft v1",
+            "Unchanged: Concept 1 (1 meanings)",
+            "Unchanged: Concept 2 (1 meanings)",
+            "Unchanged: Relation 1 v1",
+        ]
+    );
+    assert!(compared.identical);
+    assert_eq!(
+        preview.bundle_sha256.as_deref(),
+        Some(first.bundle_sha256.as_str())
+    );
+    // A plain preview has no comparison and is byte-identical to it.
+    let plain = f.preview(A, everything()).await.unwrap();
+    assert_eq!(plain.redelivery, None);
+    assert_eq!(plain.bundle_json, preview.bundle_json);
+
+    // The export: one batch of the export and its link, the three texts and
+    // one receipt whose digest is the oracle's, extended by the earlier number.
+    let events = f.deliveries().len();
+    let receipt = f.redeliver(A, everything(), 1).await.expect("re-delivery");
+    assert_eq!(receipt.export, 2);
+    let batch = f.last_commit();
+    assert_eq!(batch.events.len(), 2);
+    let kinds: Vec<_> = batch
+        .events
+        .iter()
+        .map(|recorded| match &recorded.event {
+            DomainEvent::Delivery(DeliveryEvent::HandoffExported(exported)) => {
+                format!("exported {}", exported.export)
+            }
+            DomainEvent::Delivery(DeliveryEvent::HandoffRedeliveryLinked(linked)) => {
+                format!("linked {} -> {}", linked.export, linked.previous_export)
+            }
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["exported 2", "linked 2 -> 1"]);
+    assert_eq!(batch.content_writes.len(), 3);
+    for recorded in &batch.events {
+        assert_eq!(recorded.header.stream_id, delivery_stream_id(f.topic));
+        assert_eq!(recorded.header.actor, human(A).actor);
+    }
+    assert_eq!(
+        batch.events[0].header.recorded_at,
+        batch.events[1].header.recorded_at
+    );
+    assert_ne!(
+        batch.events[0].header.event_id,
+        batch.events[1].header.event_id
+    );
+    assert!(
+        batch
+            .expected_versions
+            .iter()
+            .any(|expected| expected.stream_id == delivery_stream_id(f.topic)
+                && expected.version == 2)
+    );
+    assert_eq!(
+        batch.idempotency.request_digest,
+        export_oracle(
+            f.topic,
+            TARGET,
+            PURPOSE,
+            &everything(),
+            &receipt.bundle_sha256,
+            Some(1)
+        )
+    );
+    assert_eq!(f.deliveries().len(), events + 2);
+    let (link_event, linked) = f.links().pop().expect("one link");
+    assert_eq!(f.links().len(), 1);
+    assert_eq!(
+        linked,
+        ideapot_application::HandoffRedeliveryLinked {
+            topic_id: f.topic,
+            topic_version: f.version().await,
+            export: 2,
+            previous_export: 1,
+            previous_bundle_sha256: first.bundle_sha256.clone(),
+            linked_by: id(A),
+        }
+    );
+    assert_eq!(link_event.header.stream_id, delivery_stream_id(f.topic));
+    assert!(!has_uuid(&format!("{receipt:?}")));
+
+    // The earlier record's own fields are byte-identical; only the chain
+    // sentences are added, to both records.
+    let after = f.records(OWNER).await.unwrap();
+    assert_eq!(core_of(&after, 1), core_of(&before, 1));
+    assert_eq!(
+        after.records[1].redelivered_as,
+        vec![ideapot_wire::HandoffSuccessorWire {
+            export: 2,
+            delivered: false,
+        }]
+    );
+    assert_eq!(after.records[0].redelivers, Some(1));
+    assert_eq!(after.records[0].delivery, None);
+    assert_eq!(
+        after.records[0].comparison, None,
+        "not delivered: not compared"
+    );
+    assert_eq!(after.records[1].delivery, before.records[0].delivery);
+    // Export 1 stays the head until export 2 is delivered.
+    assert!(!after.records[1].item_refs.is_empty());
+    assert!(after.records[0].item_refs.is_empty());
+    f.confirm(B, f.confirm_request(2, TODAY))
+        .await
+        .expect("delivered");
+    let delivered = f.records(OWNER).await.unwrap();
+    assert_eq!(core_of(&delivered, 1), core_of(&before, 1));
+    assert_eq!(
+        delivered.records[1].redelivered_as,
+        vec![ideapot_wire::HandoffSuccessorWire {
+            export: 2,
+            delivered: true,
+        }]
+    );
+    assert!(
+        delivered.records[1].item_refs.is_empty(),
+        "no longer the head"
+    );
+    assert!(!delivered.records[0].item_refs.is_empty());
+    // The bundle schema is still version 1 and names no earlier export.
+    assert!(!batch
+        .content_writes
+        .iter()
+        .any(|write| write.body.contains("redeliver") || write.body.contains("previous")));
+    let _ = COMPARED_SCOPE_OK;
+}
+
+#[tokio::test]
+async fn a_redelivery_is_refused_with_its_own_sentence_and_records_nothing() {
+    let f = Fixture::new().await;
+    f.export_everything(A).await;
+    let mark = f.mark();
+    // Export 1 has no recorded delivery.
+    assert_eq!(
+        f.preview_redelivering(A, TARGET, everything(), Some(1))
+            .await,
+        Err(invalid(REDELIVERY_NOT_DELIVERED))
+    );
+    assert_eq!(
+        f.redeliver(A, everything(), 1).await,
+        Err(invalid(REDELIVERY_NOT_DELIVERED))
+    );
+    assert_eq!(f.mark(), mark);
+
+    f.confirm(B, f.confirm_request(1, TODAY)).await.unwrap();
+    let mark = f.mark();
+    // An export that does not exist, and number zero.
+    for missing in [0, 7] {
+        assert_eq!(
+            f.preview_redelivering(A, TARGET, everything(), Some(missing))
+                .await,
+            Err(invalid(SELECTION_CHANGED)),
+            "export {missing}"
+        );
+        let (_, sha) = f.previewed(A, everything()).await;
+        let mut request = f.export_request(everything(), &sha);
+        request.redelivers = Some(missing);
+        assert_eq!(
+            f.export(A, request).await,
+            Err(invalid(SELECTION_CHANGED)),
+            "export {missing}"
+        );
+    }
+    // Another target.
+    assert_eq!(
+        f.preview_redelivering(A, "Another agent", everything(), Some(1))
+            .await,
+        Err(invalid(REDELIVERY_TARGET))
+    );
+    // The export's own check: the target is part of the bundle, so the digest
+    // of a plain preview to the other target is the one it is submitted with.
+    let other_preview = f
+        .preview_redelivering(A, "Another agent", everything(), None)
+        .await
+        .expect("a plain preview");
+    let mut other = f.export_request(
+        everything(),
+        other_preview.bundle_sha256.as_deref().unwrap(),
+    );
+    other.target = "Another agent".into();
+    other.redelivers = Some(1);
+    assert_eq!(f.export(A, other).await, Err(invalid(REDELIVERY_TARGET)));
+    // The text is compared byte for byte as the exporter wrote it, after
+    // trimming; a different case or an inner space is another target.
+    for target in ["implementation agent", "Implementation  agent"] {
+        assert_eq!(
+            f.preview_redelivering(A, target, everything(), Some(1))
+                .await,
+            Err(invalid(REDELIVERY_TARGET)),
+            "{target}"
+        );
+    }
+    // The request's own text is compared, not its trimmed form.
+    assert_eq!(
+        f.preview_redelivering(A, "  Implementation agent  ", everything(), Some(1))
+            .await,
+        Err(invalid(REDELIVERY_TARGET))
+    );
+    let (_, sha) = f.previewed(A, everything()).await;
+    let mut padded = f.export_request(everything(), &sha);
+    padded.target = "  Implementation agent  ".into();
+    padded.redelivers = Some(1);
+    assert_eq!(f.export(A, padded).await, Err(invalid(REDELIVERY_TARGET)));
+    // Not a member.
+    assert_eq!(
+        f.preview_redelivering(OUTSIDER, TARGET, everything(), Some(1))
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(f.mark(), mark, "every refusal recorded nothing");
+
+    // The chain is linear: once export 2 is delivered, only it can be
+    // re-delivered.
+    f.redeliver(A, everything(), 1).await.expect("export 2");
+    f.confirm(B, f.confirm_request(2, TODAY))
+        .await
+        .expect("delivered");
+    assert_eq!(
+        f.preview_redelivering(A, TARGET, everything(), Some(1))
+            .await,
+        Err(invalid(REDELIVERY_LATEST))
+    );
+    assert_eq!(
+        f.redeliver(A, everything(), 1).await,
+        Err(invalid(REDELIVERY_LATEST))
+    );
+    assert!(f
+        .preview_redelivering(A, TARGET, everything(), Some(2))
+        .await
+        .is_ok());
+    assert_eq!(f.exports().len(), 2);
+    assert_eq!(f.links().len(), 1);
+}
+
+#[tokio::test]
+async fn the_same_command_with_or_without_a_redelivery_is_another_request() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    let (_, sha) = f.previewed(A, everything()).await;
+    let mut plain = f.export_request(everything(), &sha);
+    let mut linked = plain.clone();
+    linked.redelivers = Some(1);
+    let receipt = f.export(A, linked.clone()).await.expect("re-delivery");
+    assert_eq!(receipt.export, 2);
+    // The same command id for a plain export (and the reverse) is a conflict,
+    // never the earlier receipt.
+    plain.command_id = linked.command_id;
+    assert_eq!(
+        f.export(A, plain.clone()).await,
+        Err(WorkbenchError::Conflict)
+    );
+    let events = f.deliveries().len();
+    // The exact request replays: one receipt, one link.
+    assert_eq!(f.export(A, linked.clone()).await.unwrap().export, 2);
+    assert_eq!(f.deliveries().len(), events);
+    assert_eq!(f.links().len(), 1);
+    // A plain export first, then the same command id re-delivering.
+    let mut fresh = plain.clone();
+    fresh.command_id = f.command();
+    let second = f.export(A, fresh.clone()).await.expect("plain export");
+    assert_eq!(second.export, 3);
+    let digest = f.last_commit().idempotency.request_digest;
+    assert_eq!(
+        digest,
+        export_oracle(f.topic, TARGET, PURPOSE, &everything(), &sha, None)
+    );
+    assert_eq!(f.links().len(), 1, "a plain export links nothing");
+    let mut flipped = fresh;
+    flipped.redelivers = Some(1);
+    assert_eq!(f.export(A, flipped).await, Err(WorkbenchError::Conflict));
+}
+
+#[tokio::test]
+async fn a_removed_member_cannot_replay_a_redelivery_and_nothing_is_added() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    let (_, sha) = f.previewed(A, everything()).await;
+    let mut request = f.export_request(everything(), &sha);
+    request.redelivers = Some(1);
+    f.export(C, request.clone()).await.expect("re-delivery");
+    f.member(C, MembershipAction::Remove).await;
+    let mark = f.mark();
+    assert_eq!(
+        f.export(C, request.clone()).await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(f.records(C).await, Err(WorkbenchError::NotFound));
+    assert_eq!(
+        f.preview_redelivering(C, TARGET, everything(), Some(1))
+            .await,
+        Err(WorkbenchError::NotFound)
+    );
+    assert_eq!(f.mark(), mark);
+    assert_eq!(f.links().len(), 1);
+    // A current member reads the chain; the former member is a handle-less
+    // name, never an account id.
+    let read = f.records(A).await.unwrap();
+    assert_eq!(read.records[0].exported_by, "a former member");
+    assert_eq!(read.records[0].redelivers, Some(1));
+    assert!(!has_uuid(&json(&read)));
+}
+
+#[tokio::test]
+async fn a_commit_fault_leaves_neither_the_export_nor_its_link_nor_its_texts() {
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::ProjectionUpdate,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let f = Fixture::new().await;
+        f.delivered_first().await;
+        let (bytes, sha) = f.previewed(A, everything()).await;
+        let mut request = f.export_request(everything(), &sha);
+        request.redelivers = Some(1);
+        let before = f.mark();
+        let before_read = f.records(OWNER).await.unwrap();
+        f.store.fail_next_commit_at(stage);
+        assert_eq!(
+            f.export(A, request.clone()).await,
+            Err(WorkbenchError::Unavailable),
+            "{stage:?}"
+        );
+        assert_eq!(f.mark(), before, "{stage:?}");
+        assert_eq!(f.links().len(), 0, "{stage:?}");
+        assert_eq!(f.exports().len(), 1, "{stage:?}");
+        for write in &f.last_attempt().content_writes {
+            assert_eq!(f.store.content(&write.reference), None, "{stage:?}");
+        }
+        assert!(f.no_receipt(A, "ExportHandoff", request.command_id).await);
+        assert_eq!(f.records(OWNER).await.unwrap(), before_read, "{stage:?}");
+        // The lost response: the retry of the same request records it once.
+        let receipt = f.export(A, request.clone()).await.expect("retry");
+        assert_eq!(receipt.export, 2);
+        assert_eq!(receipt.bundle_json.as_deref(), Some(bytes.as_str()));
+        assert_eq!(f.links().len(), 1, "{stage:?}");
+        assert_eq!(f.exports().len(), 2, "{stage:?}");
+        // And once more: the receipt replays and adds nothing.
+        assert_eq!(f.export(A, request).await.unwrap().export, 2);
+        assert_eq!(f.links().len(), 1, "{stage:?}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_first_delivery_of_exports_linked_to_one_export_is_recorded() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    // Two re-deliveries of export 1 are exported before either is delivered.
+    f.redeliver(A, everything(), 1).await.expect("export 2");
+    f.redeliver(B, everything(), 1).await.expect("export 3");
+    let read = f.records(OWNER).await.unwrap();
+    assert_eq!(
+        read.records[2].redelivered_as,
+        vec![
+            ideapot_wire::HandoffSuccessorWire {
+                export: 2,
+                delivered: false
+            },
+            ideapot_wire::HandoffSuccessorWire {
+                export: 3,
+                delivered: false
+            },
+        ]
+    );
+    assert!(!read.records[2].item_refs.is_empty(), "still the head");
+    f.confirm(B, f.confirm_request(2, TODAY))
+        .await
+        .expect("export 2 delivered");
+    let mark = f.mark();
+    assert_eq!(
+        f.confirm(A, f.confirm_request(3, TODAY)).await,
+        Err(invalid(REDELIVERY_BRANCH))
+    );
+    assert_eq!(f.mark(), mark);
+    assert_eq!(
+        f.confirmations().len(),
+        2,
+        "one delivery of the chain after export 1"
+    );
+    // Export 3 is an export like any other: no delivery of it, and an export
+    // that links nothing is delivered whatever the chain holds.
+    let after = f.records(OWNER).await.unwrap();
+    assert_eq!(after.records[0].delivery, None);
+    assert!(after.records[0].comparison.is_none());
+    f.export_everything(A).await;
+    f.confirm(A, f.confirm_request(4, TODAY))
+        .await
+        .expect("a new cycle");
+}
+
+#[tokio::test]
+async fn a_race_between_two_deliveries_of_one_chain_is_a_conflict_and_records_one() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.redeliver(A, everything(), 1).await.expect("export 2");
+    f.redeliver(B, everything(), 1).await.expect("export 3");
+    let held = f.confirm_request(2, TODAY);
+    let racing = f.confirm_request(3, TODAY);
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let fixture = &f;
+    let racer = async move {
+        hold.wait_held().await;
+        let outcome = fixture.confirm(B, racing).await;
+        hold.release();
+        outcome
+    };
+    let (held_outcome, racing_outcome) = tokio::join!(f.confirm(A, held), racer);
+    // The racer commits first on the same delivery stream version; the held
+    // statement then loses by the expected version.
+    assert_eq!(racing_outcome.expect("recorded").delivery, 2);
+    assert_eq!(held_outcome, Err(WorkbenchError::Conflict));
+    assert_eq!(f.confirmations().len(), 2);
+    // Retried after reloading, it is refused as a branch of the chain.
+    assert_eq!(
+        f.confirm(A, f.confirm_request(2, TODAY)).await,
+        Err(invalid(REDELIVERY_BRANCH))
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_redelivery_link_is_unavailable_never_skipped() {
+    #[derive(Debug, Clone, Copy)]
+    enum Corrupt {
+        LinkWithoutItsExport,
+        LinkToAnUndeliveredExport,
+        LinkWithAnotherDigest,
+        LinkByAnotherPerson,
+        TwoDeliveredBranches,
+        LinkAfterADelivery,
+    }
+    let sha = "a".repeat(64);
+    for corrupt in [
+        Corrupt::LinkWithoutItsExport,
+        Corrupt::LinkToAnUndeliveredExport,
+        Corrupt::LinkWithAnotherDigest,
+        Corrupt::LinkByAnotherPerson,
+        Corrupt::TwoDeliveredBranches,
+        Corrupt::LinkAfterADelivery,
+    ] {
+        let f = Fixture::new().await;
+        let version = f.version().await;
+        let stream = delivery_stream_id(f.topic);
+        let exported = |export: u64, n: u128| {
+            DeliveryEvent::HandoffExported(stored_export(f.topic, export, version, n))
+        };
+        let confirmed = |delivery: u64, export: u64, n: u128| {
+            DeliveryEvent::HandoffDeliveryConfirmed(HandoffDeliveryConfirmed {
+                delivery,
+                export,
+                export_event_id: Uuid::from_u128(0xBAD0_0000 + n),
+                topic_id: f.topic,
+                bundle_sha256: sha.clone(),
+                confirmed_by: id(A),
+                delivered_on_micros: TODAY,
+                topic_version: version,
+            })
+        };
+        let linked = |export: u64, previous: u64, digest: &str, by: u128| {
+            DeliveryEvent::HandoffRedeliveryLinked(ideapot_application::HandoffRedeliveryLinked {
+                topic_id: f.topic,
+                topic_version: version,
+                export,
+                previous_export: previous,
+                previous_bundle_sha256: digest.into(),
+                linked_by: id(by),
+            })
+        };
+        // The control: export 1 delivered, export 2 linked to it.
+        let mut stored = 0_u64;
+        let mut next = |event: DeliveryEvent, n: u128| {
+            let version_now = stored;
+            stored += 1;
+            (version_now, event, n)
+        };
+        let mut script = Vec::new();
+        match corrupt {
+            Corrupt::LinkWithoutItsExport => {
+                script.push(next(exported(1, 1), 1));
+                script.push(next(confirmed(1, 1, 1), 2));
+                script.push(next(linked(2, 1, &sha, A), 3));
+            }
+            Corrupt::LinkToAnUndeliveredExport => {
+                script.push(next(exported(1, 1), 1));
+                script.push(next(exported(2, 2), 2));
+                script.push(next(linked(2, 1, &sha, A), 3));
+            }
+            Corrupt::LinkWithAnotherDigest => {
+                script.push(next(exported(1, 1), 1));
+                script.push(next(confirmed(1, 1, 1), 2));
+                script.push(next(exported(2, 3), 3));
+                script.push(next(linked(2, 1, &"b".repeat(64), A), 4));
+            }
+            Corrupt::LinkByAnotherPerson => {
+                script.push(next(exported(1, 1), 1));
+                script.push(next(confirmed(1, 1, 1), 2));
+                script.push(next(exported(2, 3), 3));
+                script.push(next(linked(2, 1, &sha, B), 4));
+            }
+            Corrupt::TwoDeliveredBranches => {
+                script.push(next(exported(1, 1), 1));
+                script.push(next(confirmed(1, 1, 1), 2));
+                script.push(next(exported(2, 3), 3));
+                script.push(next(linked(2, 1, &sha, A), 4));
+                script.push(next(exported(3, 5), 5));
+                script.push(next(linked(3, 1, &sha, A), 6));
+                script.push(next(confirmed(2, 2, 3), 7));
+                script.push(next(confirmed(3, 3, 5), 8));
+            }
+            Corrupt::LinkAfterADelivery => {
+                script.push(next(exported(1, 1), 1));
+                script.push(next(confirmed(1, 1, 1), 2));
+                script.push(next(exported(2, 3), 3));
+                script.push(next(confirmed(2, 2, 3), 4));
+                script.push(next(linked(2, 1, &sha, A), 5));
+            }
+        }
+        // The first event of every script is well-formed; the control reads.
+        let (first_version, first, first_n) = script.remove(0);
+        f.store_delivery(stream, first_version, first, first_n)
+            .await;
+        assert_eq!(f.records(A).await.unwrap().records_total, 1, "{corrupt:?}");
+        let mut failed_at = None;
+        for (index, (event_version, event, n)) in script.into_iter().enumerate() {
+            f.store_delivery(stream, event_version, event, n).await;
+            if f.records(A).await == Err(WorkbenchError::Unavailable) {
+                failed_at = Some(index);
+                break;
+            }
+        }
+        assert!(failed_at.is_some(), "{corrupt:?} never became unavailable");
+        let before = f.mark();
+        for viewer in [OWNER, A] {
+            assert_eq!(
+                f.records(viewer).await,
+                Err(WorkbenchError::Unavailable),
+                "{corrupt:?}"
+            );
+        }
+        assert_eq!(
+            f.export(B, f.export_request(everything(), &other_sha()))
+                .await,
+            Err(WorkbenchError::Unavailable),
+            "{corrupt:?}"
+        );
+        assert_eq!(
+            f.confirm(B, f.confirm_request(1, TODAY)).await,
+            Err(WorkbenchError::Unavailable),
+            "{corrupt:?}"
+        );
+        assert_eq!(f.mark(), before, "{corrupt:?}");
+    }
+}
+
+// ── The comparison ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn an_unrelated_change_and_a_change_before_the_export_are_no_change() {
+    let f = Fixture::new().await;
+    // A correction recorded before the export is part of what was exported.
+    f.correct(OWNER, (1, 1, 1), "A customer account").await;
+    // (The relation rests on meaning 1 at version 1, so it is not exportable
+    // until it is corrected: it is left out of this export.)
+    let items = vec![
+        yes(official(1)),
+        yes(prd(1)),
+        yes(concept(1, &[(1, 2)])),
+        yes(concept(2, &[(2, 1)])),
+    ];
+    let (_, sha) = f.previewed(A, items.clone()).await;
+    let receipt = f
+        .export(A, f.export_request(items.clone(), &sha))
+        .await
+        .expect("export");
+    f.confirm(B, f.confirm_request(receipt.export, TODAY))
+        .await
+        .expect("delivered");
+    let read = f.records(A).await.unwrap();
+    assert_eq!(
+        read.records[0].comparison,
+        Some(ideapot_wire::HandoffComparisonWire {
+            changes: Vec::new(),
+            withdrawn_sources: false,
+            unavailable: false,
+        })
+    );
+    // A claim that no carried item rests on (it moves the topic and leaves the
+    // PRD draft "review needed" on S-10, which is a standing and not one of the
+    // recorded changes compared) changes nothing in the comparison.
+    f.record_claim(
+        OWNER,
+        "An unrelated remark",
+        "Uncertainty",
+        None,
+        Vec::new(),
+    )
+    .await;
+    let comparison = f.comparison(A, 1).await;
+    assert!(comparison.changes.is_empty());
+    assert!(!comparison.unavailable);
+    assert!(!comparison.withdrawn_sources);
+}
+
+#[tokio::test]
+async fn an_export_without_a_recorded_delivery_is_not_compared() {
+    let f = Fixture::new().await;
+    f.export_everything(A).await;
+    f.correct(OWNER, (1, 1, 1), "A customer account").await;
+    let read = f.records(B).await.unwrap();
+    assert_eq!(read.records[0].comparison, None);
+    assert!(!json(&read).contains("comparison"));
+}
+
+#[tokio::test]
+async fn corrected_added_and_retracted_concepts_and_relations_are_closed_rows() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.correct(OWNER, (1, 1, 1), "A customer account").await;
+    f.add_meaning(2, "A paying person").await;
+    f.retract_relation(1, 1).await;
+    let comparison = f.comparison(A, 1).await;
+    assert_eq!(
+        texts(&comparison),
+        [
+            "Concept 1 meaning 1 was corrected from v1 to v2.",
+            "Concept 2 has a new meaning 3.",
+            "Relation 1 was retracted.",
+        ]
+    );
+    assert!(comparison
+        .changes
+        .iter()
+        .all(|change| change.part.is_none()));
+    assert_eq!(
+        comparison
+            .changes
+            .iter()
+            .map(|change| change.item_title.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Concept 1 (1 meanings)",
+            "Concept 2 (1 meanings)",
+            "Relation 1 v1"
+        ]
+    );
+    assert!(!comparison.withdrawn_sources);
+    // Corrected twice reads one row from the carried version to the current.
+    f.correct(OWNER, (1, 1, 2), "A named account").await;
+    assert_eq!(
+        texts(&f.comparison(A, 1).await)[0],
+        "Concept 1 meaning 1 was corrected from v1 to v3."
+    );
+    // Nothing was exported, delivered or linked by any of it.
+    assert_eq!(f.exports().len(), 1);
+    assert_eq!(f.confirmations().len(), 1);
+    assert_eq!(f.links().len(), 0);
+}
+
+#[tokio::test]
+async fn a_corrected_relation_is_a_row() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    ideapot_application::correct_relation(
+        &f.ports(),
+        &human(OWNER),
+        ideapot_application::CorrectRelationRequest {
+            topic_id: f.topic,
+            command_id: f.command(),
+            relation: 1,
+            version: 1,
+            from: end(1, 1, 1),
+            to: end(2, 2, 1),
+            relation_type: RelationTypeWire::RelatedTo,
+            condition: "Only for invoices".into(),
+            candidate_snapshot: 0,
+            sources: Vec::new(),
+            reason: "More exact".into(),
+        },
+    )
+    .await
+    .expect("relation corrected");
+    assert_eq!(
+        texts(&f.comparison(A, 1).await),
+        ["Relation 1 was corrected from v1 to v2."]
+    );
+}
+
+#[tokio::test]
+async fn a_reconsideration_then_a_new_official_record_are_official_rows() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    // A withdrawn material the premises cite opens a reconsideration.
+    f.withdraw_material(f.material).await;
+    let comparison = f.comparison(B, 1).await;
+    let official: Vec<_> = comparison
+        .changes
+        .iter()
+        .filter(|change| change.text.starts_with("Official record v1 "))
+        .map(|change| change.text.as_str())
+        .collect();
+    assert_eq!(official, ["Official record v1 is under reconsideration."]);
+    assert_eq!(comparison.changes[0].item_title, "Official record v1");
+    assert!(!comparison.unavailable);
+}
+
+#[tokio::test]
+async fn a_new_official_record_replaces_the_delivered_one_in_a_row() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.reofficialize().await;
+    let comparison = f.comparison(B, 1).await;
+    let official: Vec<_> = comparison
+        .changes
+        .iter()
+        .filter(|change| change.text.starts_with("Official record v1 "))
+        .map(|change| change.text.as_str())
+        .collect();
+    assert_eq!(
+        official,
+        ["Official record v1 was replaced by official record v2."]
+    );
+    assert_eq!(comparison.changes[0].item_title, "Official record v1");
+    assert!(!comparison.unavailable);
+}
+
+#[tokio::test]
+async fn a_newer_draft_and_a_marked_draft_are_rows_after_the_official_record() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.generate_prd(OWNER).await;
+    let comparison = f.comparison(A, 1).await;
+    assert_eq!(
+        texts(&comparison),
+        ["PRD draft v1 was followed by draft v2."]
+    );
+    assert_eq!(comparison.changes[0].item_title, "PRD draft v1");
+}
+
+#[tokio::test]
+async fn a_withdrawn_source_is_counted_once_per_item_and_names_no_title() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.withdraw_material(f.material).await;
+    let comparison = f.comparison(A, 1).await;
+    assert!(comparison.withdrawn_sources);
+    let rows = texts(&comparison);
+    assert!(
+        rows.contains(&"PRD draft v1 can no longer be read here."),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(
+            &"Sources used by Official record v1 were withdrawn or can no longer be read here: 1."
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(
+            &"Sources used by PRD draft v1 were withdrawn or can no longer be read here: 1."
+        ),
+        "{rows:?}"
+    );
+    assert!(rows
+        .last()
+        .is_some_and(|row| row.starts_with("Sources used by ")));
+    // Never the title, the body or any id.
+    let read = f.records(A).await.unwrap();
+    let text = json(&read);
+    for private in [MATERIAL_TITLE, P_TEXT, Q_TEXT, U_TEXT] {
+        // The claim texts are in no record or comparison either.
+        assert!(!text.contains(private), "{private}");
+    }
+    assert!(!has_uuid(&text));
+}
+
+#[tokio::test]
+async fn every_current_member_reads_the_same_comparison_and_a_removed_member_none() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.correct(OWNER, (1, 1, 1), "A customer account").await;
+    f.withdraw_material(f.material).await;
+    f.revise_official().await;
+    let reference = f.records(OWNER).await.unwrap();
+    assert!(reference.records[0]
+        .comparison
+        .as_ref()
+        .is_some_and(|c| !c.changes.is_empty()));
+    for viewer in [A, B, C] {
+        assert_eq!(
+            f.records(viewer).await.unwrap(),
+            reference,
+            "viewer {viewer}"
+        );
+    }
+    assert_eq!(f.records(OUTSIDER).await, Err(WorkbenchError::NotFound));
+    f.member(C, MembershipAction::Remove).await;
+    assert_eq!(f.records(C).await, Err(WorkbenchError::NotFound));
+    assert_eq!(
+        f.records(A).await.unwrap().records[0].comparison,
+        reference.records[0].comparison
+    );
+}
+
+#[tokio::test]
+async fn a_comparison_that_cannot_be_assessed_says_so_and_the_rest_still_loads() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    // A claim text a recorded input names: only the comparison reads it.
+    let claim_body = f
+        .store
+        .events()
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            DomainEvent::ClaimRecorded(claim) if claim.claim_id == f.p => Some(claim.body),
+            _ => None,
+        })
+        .expect("claim p");
+    let service = HandoffService::new(
+        f.store.clone(),
+        f.store.clone(),
+        Arc::new(Unreadable {
+            store: f.store.clone(),
+            failing: claim_body,
+        }),
+        f.clock.clone(),
+    );
+    let read = service
+        .candidates_reflected(id(A), f.topic)
+        .await
+        .expect("the read still loads")
+        .0;
+    assert!(!read.records_unavailable);
+    assert_eq!(read.records.len(), 1);
+    assert_eq!(
+        read.records[0].comparison,
+        Some(ideapot_wire::HandoffComparisonWire {
+            changes: Vec::new(),
+            withdrawn_sources: false,
+            unavailable: true,
+        })
+    );
+    assert!(read.records[0].delivery.is_some());
+    assert!(!read.items.is_empty());
+}
+
+#[tokio::test]
+async fn the_records_read_takes_one_snapshot_and_one_recheck_with_comparisons() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.redeliver(A, everything(), 1).await.expect("export 2");
+    f.confirm(B, f.confirm_request(2, TODAY))
+        .await
+        .expect("delivered");
+    f.correct(OWNER, (1, 1, 1), "A customer account").await;
+    f.generate_prd(OWNER).await;
+    let counting = Counting::new(&f.store);
+    let service = HandoffService::new(
+        counting.clone(),
+        counting.clone(),
+        f.store.clone(),
+        f.clock.clone(),
+    );
+    let read = service
+        .candidates_reflected(id(A), f.topic)
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(read.records.len(), 2);
+    assert!(read
+        .records
+        .iter()
+        .all(|record| record.comparison.is_some()));
+    assert_eq!(counting.snapshots(), 1, "one full snapshot");
+    assert_eq!(
+        counting.access.load(Ordering::SeqCst),
+        1,
+        "one access recheck"
+    );
+}
+
+#[tokio::test]
+async fn a_comparison_is_the_same_before_and_after_a_restart_of_the_service() {
+    // Derived on every read: two services over the same ledger agree, and the
+    // ledger holds no fact of any change.
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.correct(OWNER, (1, 1, 1), "A customer account").await;
+    let events = f.store.event_count();
+    let first = f.records(A).await.unwrap();
+    let second = f.records(A).await.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(f.store.event_count(), events, "a read records nothing");
+}
+
+#[tokio::test]
+async fn a_recorded_cause_after_the_export_is_a_needs_review_row_with_its_part() {
+    let f = Fixture::new().await;
+    let invariant = f
+        .workbench(
+            OWNER,
+            WorkbenchActionWire::ProposeInvariant {
+                statement: "Keep a tested rollback path".into(),
+                source: "Safety review".into(),
+                applicability: "Every pilot run".into(),
+            },
+        )
+        .await
+        .target_id;
+    f.generate_prd(OWNER).await;
+    let items = vec![yes(official(1)), yes(prd(2))];
+    let (_, sha) = f.previewed(A, items.clone()).await;
+    let receipt = f
+        .export(A, f.export_request(items, &sha))
+        .await
+        .expect("export");
+    f.confirm(B, f.confirm_request(receipt.export, TODAY))
+        .await
+        .expect("delivered");
+    assert!(f.comparison(A, 1).await.changes.is_empty());
+    f.workbench(
+        OWNER,
+        WorkbenchActionWire::ReviseInvariant {
+            invariant_id: invariant,
+            version: 1,
+            statement: "Keep a tested, documented rollback path".into(),
+            source: "Safety review".into(),
+            applicability: "Every pilot run".into(),
+            reason: "The review changed".into(),
+        },
+    )
+    .await;
+    let comparison = f.comparison(A, 1).await;
+    let review: Vec<_> = comparison
+        .changes
+        .iter()
+        .filter(|change| change.text.starts_with("PRD draft v2 needs review: "))
+        .collect();
+    assert!(!review.is_empty(), "{comparison:?}");
+    assert!(review.iter().any(|change| change
+        .text
+        .contains("Invariant 1 was revised: version 1 → 2.")));
+    for change in &review {
+        assert_eq!(change.item_title, "PRD draft v2");
+        let part = change.part.as_deref().expect("a part or `undetermined`");
+        assert!(!part.is_empty());
+        assert!(!part.contains("Affected part"), "the screen adds the label");
+    }
+    // The same rows for every member, and no event was recorded by it.
+    for viewer in [OWNER, B, C] {
+        assert_eq!(f.comparison(viewer, 1).await, comparison, "viewer {viewer}");
+    }
+    assert_eq!(f.exports().len(), 1);
+    assert_eq!(f.links().len(), 0);
+}
+
+impl Fixture {
+    /// Marks the newest PRD draft as an official-marked artifact (A is a
+    /// related member who may).
+    async fn mark_prd(&self, version: u64) {
+        let read = ArtifactService::new(
+            self.store.clone(),
+            self.store.clone(),
+            self.store.clone(),
+            self.clock.clone(),
+        )
+        .read_reflected(id(A), self.topic)
+        .await
+        .expect("artifact read")
+        .0;
+        ideapot_application::mark_artifact_official(
+            &ArtifactPorts {
+                commit: self.store.as_ref(),
+                reads: self.store.as_ref(),
+                content: self.store.as_ref(),
+                ids: &self.ids,
+                clock: self.clock.as_ref(),
+            },
+            &human(A),
+            ideapot_application::MarkArtifactRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                kind: "prd".into(),
+                version,
+                topic_version: read.topic_version,
+                official_version: read.official_stream_version,
+                generated_version: read.generated_version,
+            },
+        )
+        .await
+        .expect("marked");
+    }
+}
+
+#[tokio::test]
+async fn a_mark_after_the_export_is_a_row_and_a_mark_before_it_is_not() {
+    let f = Fixture::new().await;
+    f.mark_prd(1).await;
+    let (_, receipt, _) = f.export_everything(A).await;
+    f.confirm(B, f.confirm_request(receipt.export, TODAY))
+        .await
+        .expect("delivered");
+    assert!(
+        f.comparison(A, 1).await.changes.is_empty(),
+        "the mark was there when the bundle was judged"
+    );
+    f.generate_prd(OWNER).await;
+    f.mark_prd(2).await;
+    assert_eq!(
+        texts(&f.comparison(A, 1).await),
+        ["PRD draft v1 was followed by draft v2."],
+        "the mark of draft 2 is not about the delivered draft 1"
+    );
+    // A mark of the delivered draft itself, after its delivery.
+    let g = Fixture::new().await;
+    g.delivered_first().await;
+    g.mark_prd(1).await;
+    assert_eq!(
+        texts(&g.comparison(A, 1).await),
+        ["PRD draft v1 was marked as an official-marked artifact after delivery."]
+    );
+}
+
+impl Fixture {
+    /// Meaning 1 of concept 1 linked to the target `kind` (the claim whose
+    /// text is `text`, or the official record).
+    async fn link_meaning(&self, kind: ideapot_wire::LinkTargetKindWire, text: Option<&str>) {
+        let read = ConceptService::new(
+            self.store.clone(),
+            self.store.clone(),
+            self.store.clone(),
+            self.clock.clone(),
+        )
+        .read_reflected(id(OWNER), self.topic)
+        .await
+        .expect("concept read")
+        .0;
+        let target = read
+            .target_candidates
+            .iter()
+            .find(|candidate| {
+                candidate.kind == kind && (text.is_none() || candidate.text.as_deref() == text)
+            })
+            .expect("a link target")
+            .clone();
+        ideapot_application::record_link(
+            &self.ports(),
+            &human(OWNER),
+            ideapot_application::RecordLinkRequest {
+                topic_id: self.topic,
+                command_id: self.command(),
+                meaning: end(1, 1, 1),
+                target: ideapot_wire::LinkTargetChoiceWire {
+                    kind: target.kind,
+                    handle: target.handle,
+                    version: target.version,
+                },
+                target_snapshot: read.target_snapshot,
+                condition: String::new(),
+                candidate_snapshot: 0,
+                sources: Vec::new(),
+            },
+        )
+        .await
+        .expect("link recorded");
+    }
+}
+
+#[tokio::test]
+async fn a_linked_meaning_correction_reaches_the_official_record_and_the_draft() {
+    let f = Fixture::new().await;
+    f.link_meaning(ideapot_wire::LinkTargetKindWire::Claim, Some(P_TEXT))
+        .await;
+    f.link_meaning(ideapot_wire::LinkTargetKindWire::Official, None)
+        .await;
+    f.delivered_first().await;
+    f.correct(OWNER, (1, 1, 1), "A customer account").await;
+    f.generate_prd(OWNER).await;
+    f.retract_relation(1, 1).await;
+    let comparison = f.comparison(A, 1).await;
+    let rows: Vec<_> = comparison
+        .changes
+        .iter()
+        .map(|change| (change.text.as_str(), change.part.as_deref()))
+        .collect();
+    // The fixed order: the official record, the draft (a cause per part in
+    // template order, undetermined last, then the newer draft), the concept,
+    // the relation. The cause sentence is the 7.7 sentence of the same numbers.
+    let cause = "PRD draft v1 needs review: Concept 1, meaning 1 corrected (v1 → v2).";
+    assert_eq!(
+        rows,
+        [
+            ("Official record v1 is under reconsideration.", None),
+            (cause, Some("Conditions and uncertainty")),
+            (cause, Some("Premises and evidence")),
+            (cause, Some("Open dissent and unresolved points")),
+            (cause, Some("undetermined")),
+            ("PRD draft v1 was followed by draft v2.", None),
+            ("Concept 1 meaning 1 was corrected from v1 to v2.", None),
+            ("Relation 1 was retracted.", None),
+        ]
+    );
+    for viewer in [OWNER, B, C] {
+        assert_eq!(f.comparison(viewer, 1).await, comparison, "viewer {viewer}");
+    }
+}
+
+impl Fixture {
+    async fn withdraw_with(&self, material: Uuid, reason: &str) {
+        self.workbench(
+            OWNER,
+            WorkbenchActionWire::WithdrawMaterial {
+                material_id: material,
+                reason: reason.into(),
+            },
+        )
+        .await;
+    }
+
+    /// A concept 3 citing a new shared material `title`, delivered alone.
+    async fn delivered_concept_citing(&self, title: &str) -> Uuid {
+        let material = self.register(OWNER, title, "Topic members").await;
+        let (snapshot, handle) = self.candidate(OWNER, title).await;
+        self.create(
+            OWNER,
+            "Plan",
+            "A subscription",
+            vec![cites(handle)],
+            snapshot,
+        )
+        .await;
+        let items = vec![yes(concept(3, &[(3, 1)]))];
+        let (_, sha) = self.previewed(A, items.clone()).await;
+        let receipt = self
+            .export(A, self.export_request(items, &sha))
+            .await
+            .expect("export");
+        self.confirm(B, self.confirm_request(receipt.export, TODAY))
+            .await
+            .expect("delivered");
+        material
+    }
+}
+
+#[tokio::test]
+async fn a_withdrawn_material_a_delivered_concept_cites_is_a_lost_source_row() {
+    let f = Fixture::new().await;
+    let material = f.delivered_concept_citing("Concept notes").await;
+    assert!(f.comparison(A, 1).await.changes.is_empty());
+    f.withdraw_with(material, "WITHDRAWMARK").await;
+    for viewer in [OWNER, A, B, C] {
+        let comparison = f.comparison(viewer, 1).await;
+        assert_eq!(
+            texts(&comparison),
+            ["Sources used by Concept 3 (1 meanings) were withdrawn or can no longer be read here: 1."],
+            "viewer {viewer}"
+        );
+        assert!(comparison.withdrawn_sources, "the retention notice shows");
+    }
+    let text = json(&f.records(A).await.unwrap());
+    for private in ["Concept notes", "WITHDRAWMARK"] {
+        assert!(!text.contains(private), "{private}");
+    }
+}
+
+#[tokio::test]
+async fn a_withdrawn_material_a_delivered_relation_cites_is_a_lost_source_row() {
+    let f = Fixture::new().await;
+    let material = f.register(OWNER, "Relation notes", "Topic members").await;
+    let (snapshot, handle) = f.candidate(OWNER, "Relation notes").await;
+    record_relation(
+        &f.ports(),
+        &human(OWNER),
+        RecordRelationRequest {
+            topic_id: f.topic,
+            command_id: f.command(),
+            from: end(1, 1, 1),
+            to: end(2, 2, 1),
+            relation_type: RelationTypeWire::RelatedTo,
+            condition: String::new(),
+            candidate_snapshot: snapshot,
+            sources: vec![cites(handle)],
+        },
+    )
+    .await
+    .expect("relation with a source");
+    let items = vec![
+        yes(concept(1, &[(1, 1)])),
+        yes(concept(2, &[(2, 1)])),
+        yes(relation(2, 1)),
+    ];
+    let (_, sha) = f.previewed(A, items.clone()).await;
+    let receipt = f
+        .export(A, f.export_request(items, &sha))
+        .await
+        .expect("export");
+    f.confirm(B, f.confirm_request(receipt.export, TODAY))
+        .await
+        .expect("delivered");
+    assert!(f.comparison(A, 1).await.changes.is_empty());
+    f.withdraw_with(material, "WITHDRAWMARK").await;
+    let comparison = f.comparison(B, 1).await;
+    assert_eq!(
+        texts(&comparison),
+        ["Sources used by Relation 2 v1 were withdrawn or can no longer be read here: 1."]
+    );
+    assert!(comparison.withdrawn_sources);
+    assert_eq!(f.comparison(OWNER, 1).await, comparison);
+}
+
+#[tokio::test]
+async fn a_cause_is_numbers_only_even_when_the_draft_stays_readable_or_is_lost() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    // The premise evidence is withdrawn with a reason carrying a marker: the
+    // reconsideration window opens and the PRD draft's source is lost.
+    f.withdraw_with(f.material, "WITHDRAWMARK").await;
+    let comparison = f.comparison(A, 1).await;
+    let rows = texts(&comparison);
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("PRD draft v1 needs review: ")),
+        "the cause rows are kept next to the unreadable row: {rows:?}"
+    );
+    assert!(
+        rows.contains(&"PRD draft v1 can no longer be read here."),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("A recorded change reached this part during reconsideration")),
+        "{rows:?}"
+    );
+    let text = json(&f.records(A).await.unwrap());
+    for private in [
+        MATERIAL_TITLE,
+        "WITHDRAWMARK",
+        P_TEXT,
+        Q_TEXT,
+        U_TEXT,
+        "Wrong file",
+    ] {
+        assert!(!text.contains(private), "{private}: {text}");
+    }
+    for viewer in [OWNER, B, C] {
+        assert_eq!(f.comparison(viewer, 1).await, comparison);
+    }
+}
+
+#[tokio::test]
+async fn a_private_material_changing_after_delivery_changes_no_row_for_anyone() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    let before = f.comparison(OWNER, 1).await;
+    let private = f.register(OWNER, "Only me notes", "Only me").await;
+    f.withdraw_with(private, "PRIVATEMARK").await;
+    for viewer in [OWNER, A, B, C] {
+        assert_eq!(f.comparison(viewer, 1).await, before, "viewer {viewer}");
+    }
+    assert!(!json(&f.records(A).await.unwrap()).contains("PRIVATEMARK"));
+}
+
+#[tokio::test]
+async fn the_standing_of_the_official_record_follows_the_closed_list() {
+    // A reconsideration already open when the bundle was exported is not a
+    // change since the delivery.
+    let f = Fixture::new().await;
+    f.withdraw_with(f.material, "Wrong file").await;
+    let (_, sha) = f.previewed(A, vec![yes(official(1))]).await;
+    // The official record is under reconsideration: its own export may still
+    // be refused; export what is allowed.
+    let allowed = f.preview(A, vec![yes(official(1))]).await.unwrap();
+    if allowed.exportable {
+        let items = vec![yes(official(1))];
+        let receipt = f
+            .export(A, f.export_request(items, &sha))
+            .await
+            .expect("export");
+        f.confirm(B, f.confirm_request(receipt.export, TODAY))
+            .await
+            .unwrap();
+        let comparison = f.comparison(A, 1).await;
+        assert!(
+            !texts(&comparison)
+                .iter()
+                .any(|row| row.contains("is under reconsideration")),
+            "{comparison:?}"
+        );
+    }
+    // A topic change that records no cause (a member admitted) does not make a
+    // row: the closed list names replacement, reconsideration and a record
+    // that is no longer the current one, and an unrelated change is none of
+    // them (the plan's first edge case).
+    let g = Fixture::new().await;
+    g.delivered_first().await;
+    g.member(LATE, MembershipAction::Admit).await;
+    assert_eq!(texts(&g.comparison(A, 1).await), Vec::<&str>::new());
+}
+
+#[tokio::test]
+async fn a_target_read_failure_is_a_failed_read_never_a_different_target() {
+    let f = Fixture::new().await;
+    let (_, receipt) = f.delivered_first().await;
+    assert_eq!(receipt.export, 1);
+    let target_ref = f.exports()[0].1.target.clone();
+    let service = HandoffService::new(
+        f.store.clone(),
+        f.store.clone(),
+        Arc::new(Unreadable {
+            store: f.store.clone(),
+            failing: target_ref.clone(),
+        }),
+        f.clock.clone(),
+    );
+    assert_eq!(
+        service
+            .preview(
+                id(A),
+                HandoffPreviewRequestWire {
+                    topic_id: f.topic,
+                    target: TARGET.into(),
+                    purpose: PURPOSE.into(),
+                    items: everything(),
+                    redelivers: Some(1),
+                },
+            )
+            .await,
+        Err(WorkbenchError::Unavailable)
+    );
+    let (_, sha) = f.previewed(A, everything()).await;
+    let mut request = f.export_request(everything(), &sha);
+    request.redelivers = Some(1);
+    let ports = HandoffPorts {
+        commit: f.recorder.as_ref(),
+        reads: f.store.as_ref(),
+        access: f.store.as_ref(),
+        content: &Unreadable {
+            store: f.store.clone(),
+            failing: target_ref,
+        },
+        ids: &f.ids,
+        clock: f.clock.as_ref(),
+    };
+    let mark = f.mark();
+    assert_eq!(
+        export_handoff(&ports, &human(A), request).await,
+        Err(WorkbenchError::Unavailable)
+    );
+    assert_eq!(f.mark(), mark);
+}
+
+#[tokio::test]
+async fn two_re_deliveries_racing_on_one_snapshot_record_one_link() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    let (_, sha) = f.previewed(A, everything()).await;
+    let mut held = f.export_request(everything(), &sha);
+    held.redelivers = Some(1);
+    let mut racing = f.export_request(everything(), &sha);
+    racing.redelivers = Some(1);
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let fixture = &f;
+    let racer = async move {
+        hold.wait_held().await;
+        let outcome = fixture.export(B, racing).await;
+        hold.release();
+        outcome
+    };
+    let (held_outcome, racing_outcome) = tokio::join!(f.export(A, held), racer);
+    assert_eq!(racing_outcome.expect("one export").export, 2);
+    assert_eq!(held_outcome, Err(WorkbenchError::Conflict));
+    assert_eq!(f.links().len(), 1);
+    assert_eq!(f.exports().len(), 2);
+}
+
+#[tokio::test]
+async fn a_re_delivery_export_racing_a_branch_delivery_is_a_conflict() {
+    let f = Fixture::new().await;
+    f.delivered_first().await;
+    f.redeliver(A, everything(), 1).await.expect("export 2");
+    let (_, sha) = f.previewed(A, everything()).await;
+    let mut held = f.export_request(everything(), &sha);
+    held.redelivers = Some(1);
+    let confirm = f.confirm_request(2, TODAY);
+    let hold = f.store.hold_next_commit_at(CommitStage::TransactionCommit);
+    let fixture = &f;
+    let racer = async move {
+        hold.wait_held().await;
+        let outcome = fixture.confirm(B, confirm).await;
+        hold.release();
+        outcome
+    };
+    let (held_outcome, racing_outcome) = tokio::join!(f.export(A, held), racer);
+    assert_eq!(racing_outcome.expect("delivered").delivery, 2);
+    assert_eq!(held_outcome, Err(WorkbenchError::Conflict));
+    assert_eq!(f.links().len(), 1, "the loser left no link");
+    assert_eq!(f.exports().len(), 2);
 }

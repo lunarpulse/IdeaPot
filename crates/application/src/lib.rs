@@ -129,9 +129,11 @@ pub use services::impact::{ImpactChange, ImpactCurrent, ImpactReview, ImpactRevi
 // Re-export determinism port traits (adapters and composition root depend on application).
 pub use ideapot_domain::ai_session::{BREADTH_DEPTH_CHECK_PURPOSE, WORDING_CLARIFICATION_PURPOSE};
 pub use ideapot_domain::delivery::{
-    decide_confirm_delivery, decide_export, delivery_stream_id, ConfirmDelivery, DeliveryError,
-    DeliveryEvent, DeliveryState, ExportHandoff, ExportInput, ExportedItem, ExportedMeaning,
-    HandoffDeliveryConfirmed, HandoffExported, DELIVERY_NAMESPACE, MAX_EXPORT_INPUTS,
+    decide_confirm_delivery, decide_export, decide_redelivery_link, delivery_stream_id,
+    ConfirmDelivery, DeliveryError, DeliveryEvent, DeliveryState, ExportHandoff, ExportInput,
+    ExportedItem, ExportedMeaning, HandoffDeliveryConfirmed, HandoffExported,
+    HandoffRedeliveryLinked, LinkRedelivery, RedeliveryError, DELIVERY_NAMESPACE,
+    MAX_EXPORT_INPUTS,
 };
 pub use ports::access::{AccessReadPort, TopicAccessSnapshot};
 pub use ports::acquisition::{

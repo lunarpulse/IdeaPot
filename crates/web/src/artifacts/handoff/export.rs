@@ -6,6 +6,7 @@
 //! bytes, which the member downloads or copies in the browser. Neither is
 //! recorded: exported is not delivered.
 use super::attempt::{command_failure, known_text, Attempt, CommandFailure, ReadState, Settled};
+use super::redelivery::redelivery_message;
 use super::{Shown, SERVER_TEXTS};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -86,10 +87,16 @@ pub(super) fn export_request(
         purpose: preview.purpose.clone(),
         items: preview.items.clone(),
         bundle_sha256: bundle_sha256.to_owned(),
+        redelivers: preview.redelivers,
     }
 }
 
 pub(super) fn export_failure(error: &ServerFnError) -> CommandFailure {
+    if let ServerFnError::ServerError { message, .. } = error {
+        if let Some(text) = redelivery_message(message) {
+            return CommandFailure::Told(text);
+        }
+    }
     command_failure(error, EXPORT_CONFLICT, |message| {
         known_text(&EXPORT_TEXTS, message).or_else(|| known_text(&SERVER_TEXTS, message))
     })
@@ -109,6 +116,9 @@ pub(super) enum ExportOutcome {
         export: u64,
     },
     Refused(&'static str),
+    /// A refusal of a re-delivery, in the server's sentence (it names an
+    /// export number).
+    Declined(String),
 }
 
 /// The export command of the screen, owned by the route component.
@@ -159,7 +169,7 @@ impl ExportState {
         result: Result<HandoffExportReceiptWire, ServerFnError>,
     ) -> Settled {
         let failure = result.as_ref().err().map(export_failure);
-        if !self.attempt.settle(generation, failure) {
+        if !self.attempt.settle(generation, failure.as_ref()) {
             return Settled::Ignored;
         }
         match (result, failure) {
@@ -178,6 +188,10 @@ impl ExportState {
             }
             (Err(_), Some(CommandFailure::Refused(text))) => {
                 self.outcome = Some(ExportOutcome::Refused(text));
+                Settled::Definite { refresh: false }
+            }
+            (Err(_), Some(CommandFailure::Told(text))) => {
+                self.outcome = Some(ExportOutcome::Declined(text));
                 Settled::Definite { refresh: false }
             }
             (Err(_), Some(CommandFailure::Lost)) => {
@@ -279,6 +293,9 @@ pub(super) fn ExportOutcomeView(outcome: ExportOutcome, delivered: bool) -> Elem
             }
         },
         ExportOutcome::Refused(text) => rsx! {
+            p { id: "handoff-export-error", role: "alert", class: "mt-4", "{text}" }
+        },
+        ExportOutcome::Declined(text) => rsx! {
             p { id: "handoff-export-error", role: "alert", class: "mt-4", "{text}" }
         },
     }

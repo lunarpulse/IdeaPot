@@ -4,7 +4,8 @@ use super::items::{
     concept_title, draft_title, official_title, relation_title, Context, Evaluated, Part,
 };
 use super::records::records;
-use super::{purpose, selections, target, Refusal, Selection};
+use super::redelivery::{check, rows as redelivery_rows, same_target};
+use super::{fold_delivery, purpose, selections, target, Refusal, Selection};
 use crate::services::artifact_generated::{DraftStanding, GeneratedInputs};
 use crate::services::impact::CachedContent;
 use crate::services::workbench::WorkbenchError;
@@ -23,6 +24,7 @@ use ideapot_domain::DomainEvent;
 use ideapot_wire::{
     HandoffCandidateWire, HandoffCandidatesWire, HandoffExcludedWire, HandoffIncludedWire,
     HandoffItemWire, HandoffMeaningWire, HandoffPreviewRequestWire, HandoffPreviewWire,
+    HandoffRedeliveryPreviewWire,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -244,7 +246,7 @@ impl HandoffService {
             });
         }
         let topic_version = snapshot.access.facts.version;
-        let records = records(&snapshot, self.content.as_ref()).await?;
+        let records = records(&context, &cache).await?;
         self.recheck(viewer, &snapshot).await?;
         Ok((
             HandoffCandidatesWire {
@@ -304,6 +306,18 @@ impl HandoffService {
         let purpose = purpose(&request.purpose)?;
         let selections = selections(&request.items)?;
         let snapshot = self.member_snapshot(viewer, request.topic_id).await?;
+        // A re-delivery is checked on the same snapshot before anything is
+        // judged: the earlier export, its delivery, the chain and the target.
+        let earlier = match request.redelivers {
+            Some(previous) => {
+                let state = fold_delivery(&snapshot)?;
+                let same =
+                    same_target(self.content.as_ref(), &state, previous, &request.target).await?;
+                check(&snapshot.access.facts, &state, viewer, previous, same)?;
+                Some((previous, state))
+            }
+            None => None,
+        };
         let judged = judge_handoff(
             viewer,
             &snapshot,
@@ -316,6 +330,20 @@ impl HandoffService {
         .map_err(Refusal::into_read_error)?;
         self.recheck(viewer, &snapshot).await?;
         let exportable = judged.all_allowed && judged.bundle.is_some();
+        let redelivery = match &earlier {
+            Some((previous, state)) => {
+                let record = state.export(*previous).ok_or(WorkbenchError::Unavailable)?;
+                Some(HandoffRedeliveryPreviewWire {
+                    previous_export: *previous,
+                    rows: redelivery_rows(&record.exported.items, &judged.items),
+                    identical: judged
+                        .bundle
+                        .as_ref()
+                        .is_some_and(|bundle| bundle.sha256 == record.exported.bundle_sha256),
+                })
+            }
+            None => None,
+        };
         let (bundle_json, bundle_sha256) = match judged.bundle {
             Some(bundle) => (Some(bundle.json), Some(bundle.sha256)),
             None => (None, None),
@@ -329,6 +357,7 @@ impl HandoffService {
             bundle_json,
             bundle_sha256,
             exportable,
+            redelivery,
         })
     }
 }

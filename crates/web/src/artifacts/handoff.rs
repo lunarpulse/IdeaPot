@@ -24,8 +24,10 @@
 //! any edit removes the result. A live change after the result only marks it
 //! with a banner.
 mod attempt;
+mod compare;
 mod export;
 mod records;
+mod redelivery;
 
 use crate::command::CONFLICT;
 use crate::workbench::utc;
@@ -40,6 +42,9 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::delivery::*;
 use ideapot_wire::{ChangeKind, ChangeNotificationWire};
 use records::{DeliveryState, RecordsSection, DELIVERY_UNKNOWN, RETRY_DELIVERY};
+use redelivery::{
+    prepare, redelivery_message, Compared, Redelivery, RedeliveryNotice, PREPARE_STALE,
+};
 use std::collections::BTreeMap;
 
 /// `Topic` moves the topic version and removes members; `Agreement` changes
@@ -186,6 +191,7 @@ pub async fn export_handoff(
             purpose: request.purpose,
             items: request.items,
             bundle_sha256: request.bundle_sha256,
+            redelivers: request.redelivers,
         },
     )
     .await
@@ -486,25 +492,31 @@ fn precheck(
 }
 
 /// The request exactly as typed: the server trims and checks it again.
+/// `redelivers` is the earlier export a re-delivery names.
 fn preview_request(
     topic_id: Uuid,
     target: String,
     purpose: String,
     items: Vec<HandoffSelectionWire>,
+    redelivers: Option<u64>,
 ) -> HandoffPreviewRequestWire {
     HandoffPreviewRequestWire {
         topic_id,
         target,
         purpose,
         items,
+        redelivers,
     }
 }
 
-/// How a preview failed: lost access, or the line the member sees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a preview failed: lost access, or the line the member sees. A
+/// re-delivery refusal names an export number, so it is the server's exact
+/// sentence (accepted only when it is one of the four wordings).
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PreviewFailure {
     Lost,
     Text(&'static str),
+    Redelivery(String),
 }
 
 fn preview_failure(error: &ServerFnError) -> PreviewFailure {
@@ -516,6 +528,9 @@ fn preview_failure(error: &ServerFnError) -> PreviewFailure {
     }
     if message == CONFLICT {
         return PreviewFailure::Text(CONFLICT_TEXT);
+    }
+    if let Some(text) = redelivery_message(message) {
+        return PreviewFailure::Redelivery(text);
     }
     PreviewFailure::Text(
         SERVER_TEXTS
@@ -551,9 +566,11 @@ struct Draft {
     target: Signal<String>,
     purpose: Signal<String>,
     shown: Signal<Option<Shown>>,
-    error: Signal<Option<&'static str>>,
+    error: Signal<Option<String>>,
     sequence: Signal<u64>,
     pending: Signal<bool>,
+    /// Set while the form is a re-delivery of an earlier export.
+    redelivery: Signal<Option<Redelivery>>,
 }
 
 impl Draft {
@@ -582,6 +599,13 @@ impl Draft {
         if !self.picks.peek().is_empty() {
             self.picks.set(Picks::new());
         }
+        // A re-delivery's target and purpose go with it: a later preview must
+        // never turn into an unlinked handoff to the same target unnoticed.
+        if self.redelivery.peek().is_some() {
+            self.redelivery.set(None);
+            self.target.set(String::new());
+            self.purpose.set(String::new());
+        }
         if self.shown.peek().is_some() {
             self.shown.set(None);
         }
@@ -604,9 +628,10 @@ pub fn Handoff(topic_id: String) -> Element {
         target: use_signal(String::new),
         purpose: use_signal(String::new),
         shown: use_signal(|| None::<Shown>),
-        error: use_signal(|| None::<&'static str>),
+        error: use_signal(|| None::<String>),
         sequence: use_signal(|| 0_u64),
         pending: use_signal(|| false),
+        redelivery: use_signal(|| None::<Redelivery>),
     };
     let topic = Uuid::parse_str(&topic_id).ok();
     // The unresolved requests live above the remounting route subtree too:
@@ -625,6 +650,7 @@ pub fn Handoff(topic_id: String) -> Element {
     let mut delivery = use_signal(|| DeliveryState {
         attempt: restored_delivery.take().unwrap_or_default(),
         refusal: None,
+        told: None,
     });
     let keep = move || {
         commands.keep(topic, &export.peek().attempt, &delivery.peek().attempt);
@@ -731,13 +757,14 @@ pub fn Handoff(topic_id: String) -> Element {
             state.outcome.clone(),
         )
     };
-    let (delivery_busy, delivery_pending, delivery_unknown, delivery_refusal) = {
+    let (delivery_busy, delivery_pending, delivery_unknown, delivery_refusal, delivery_told) = {
         let state = delivery.read();
         (
             state.attempt.busy(),
             state.attempt.pending,
             state.attempt.unknown,
             state.refusal,
+            state.told.clone(),
         )
     };
     let onpreview = move |()| {
@@ -759,13 +786,14 @@ pub fn Handoff(topic_id: String) -> Element {
         draft.shown.set(None);
         if let Err(message) = precheck(&target, &purpose, &items) {
             draft.pending.set(false);
-            draft.error.set(Some(message));
+            draft.error.set(Some(message.to_owned()));
             return;
         }
         draft.error.set(None);
         draft.pending.set(true);
         let under = last_relevant.peek().clone();
-        let request = preview_request(topic, target, purpose, items);
+        let redelivers = draft.redelivery.peek().as_ref().map(|mode| mode.previous);
+        let request = preview_request(topic, target, purpose, items, redelivers);
         let sent = request.clone();
         spawn(async move {
             let result = preview_handoff(sent).await;
@@ -782,7 +810,8 @@ pub fn Handoff(topic_id: String) -> Element {
                 })),
                 Err(error) => match preview_failure(&error) {
                     PreviewFailure::Lost => lost.set(true),
-                    PreviewFailure::Text(text) => draft.error.set(Some(text)),
+                    PreviewFailure::Text(text) => draft.error.set(Some(text.to_owned())),
+                    PreviewFailure::Redelivery(text) => draft.error.set(Some(text)),
                 },
             }
         });
@@ -844,6 +873,42 @@ pub fn Handoff(topic_id: String) -> Element {
             send_delivery(sent);
         }
     };
+    // Opens the form as a re-delivery of an earlier, delivered export: the
+    // earlier items that are still candidates are chosen again (at their
+    // current versions, none of them confirmed), the target is the earlier
+    // one and the purpose its earlier text.
+    let onprepare = move |previous: u64| {
+        let mut draft = draft;
+        let prepared = {
+            let read = snapshot.peek();
+            let Some((data, _)) = read.as_ref() else {
+                return;
+            };
+            let Some(record) = data.records.iter().find(|record| record.export == previous) else {
+                draft.error.set(Some(PREPARE_STALE.to_owned()));
+                return;
+            };
+            prepare(record, &data.items)
+        };
+        let Some(prepared) = prepared else {
+            draft.error.set(Some(PREPARE_STALE.to_owned()));
+            return;
+        };
+        draft.picks.set(prepared.picks);
+        draft.target.set(prepared.target);
+        draft.purpose.set(prepared.purpose);
+        draft.redelivery.set(Some(prepared.redelivery));
+        draft.edited();
+    };
+    // Leaves re-delivery mode and clears what it filled in.
+    let oncancel = move |()| {
+        let mut draft = draft;
+        draft.redelivery.set(None);
+        draft.picks.set(Picks::new());
+        draft.target.set(String::new());
+        draft.purpose.set(String::new());
+        draft.edited();
+    };
     rsx! {
         main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
             div { class: "mx-auto w-full max-w-4xl px-4 py-8",
@@ -871,7 +936,7 @@ pub fn Handoff(topic_id: String) -> Element {
                         if data.items.is_empty() {
                             p { id: "handoff-empty", class: "mt-3", "{EMPTY}" }
                         }
-                        HandoffForm { draft, candidates: data.items.clone(), onpreview }
+                        HandoffForm { draft, candidates: data.items.clone(), redelivery: (draft.redelivery)(), onpreview, oncancel }
                         if let Some(text) = (draft.error)() {
                             p { id: "handoff-error", role: "alert", class: "mt-3", "{text}" }
                         }
@@ -883,7 +948,7 @@ pub fn Handoff(topic_id: String) -> Element {
                             ExportOutcomeView { outcome, delivered }
                         }
                         Recoveries { export_unknown, export_pending, delivery_unknown, delivery_pending, onretry_export, onretry_delivery }
-                        RecordsSection { records: data.records.clone(), total: data.records_total, unavailable: data.records_unavailable, busy: delivery_busy, refusal: delivery_refusal, ondeliver }
+                        RecordsSection { records: data.records.clone(), total: data.records_total, unavailable: data.records_unavailable, busy: delivery_busy, refusal: delivery_refusal, told: delivery_told, ondeliver, onprepare }
                     } else if failed {
                         p { id: "handoff-load-error", role: "alert", "{LOAD_FAILED}" }
                         button { r#type: "button", onclick: move |_| resource.restart(), "{RETRY}" }
@@ -920,25 +985,37 @@ fn Recoveries(
 }
 
 /// The closed form: the external target, the purpose and one pair of boxes
-/// per candidate (select, then confirm external sharing).
+/// per candidate (select, then confirm external sharing). As a re-delivery
+/// it is open, its target is the earlier export's and cannot be edited, and
+/// nothing is confirmed until the member confirms it again.
 #[component]
 fn HandoffForm(
     draft: Draft,
     candidates: Vec<HandoffCandidateWire>,
+    redelivery: Option<Redelivery>,
     onpreview: EventHandler<()>,
+    oncancel: EventHandler<()>,
 ) -> Element {
     let target = (draft.target)();
     let purpose = (draft.purpose)();
     let picks = (draft.picks)();
     let pending = (draft.pending)();
+    let locked = redelivery.is_some();
+    let missing = redelivery
+        .as_ref()
+        .map(|mode| mode.missing(&candidates))
+        .unwrap_or_default();
     rsx! {
-        details { class: "mt-4 rounded border border-rule p-4",
+        details { class: "mt-4 rounded border border-rule p-4", open: locked,
             summary { "{FORM}" }
+            if let Some(redelivery) = redelivery {
+                RedeliveryNotice { redelivery, missing, oncancel }
+            }
             form { "aria-label": "{FORM}",
                 onsubmit: move |event| { event.prevent_default(); onpreview.call(()); },
                 label { r#for: "handoff-target", class: "mt-3 block", "{TARGET}" }
                 input { id: "handoff-target", r#type: "text", class: "w-full rounded border border-border-default bg-surface-base p-3",
-                    value: "{target}", "aria-describedby": "handoff-target-help",
+                    value: "{target}", readonly: locked, "aria-describedby": "handoff-target-help",
                     oninput: move |event| { let mut text = draft.target; text.set(event.value()); draft.edited(); }
                 }
                 p { id: "handoff-target-help", class: "text-ink-soft", "{TARGET_HELP}" }
@@ -1053,6 +1130,9 @@ fn ResultView(preview: HandoffPreviewWire, stale: bool) -> Element {
                     }
                 }
             }
+            if let Some(redelivery) = &preview.redelivery {
+                Compared { redelivery: redelivery.clone() }
+            }
             if let (Some(json), Some(sha)) = (&preview.bundle_json, &preview.bundle_sha256) {
                 p { id: "handoff-bundle-sha256", class: "mt-4", "Bundle SHA-256: {sha}" }
                 h2 { id: "handoff-bundle-heading", class: "mt-4 text-heading", "{BUNDLE_JSON}" }
@@ -1064,5 +1144,7 @@ fn ResultView(preview: HandoffPreviewWire, stale: bool) -> Element {
 
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod redelivery_tests;
 #[cfg(test)]
 mod tests;

@@ -196,6 +196,7 @@ fn request(topic: Uuid, items: Vec<HandoffSelectionWire>) -> HandoffPreviewReque
         target: TARGET.into(),
         purpose: PURPOSE.into(),
         items,
+        redelivers: None,
     }
 }
 
@@ -230,6 +231,7 @@ fn export_request(
         purpose: PURPOSE.into(),
         items,
         bundle_sha256: sha.into(),
+        redelivers: None,
     }
 }
 
@@ -2156,6 +2158,237 @@ async fn a_second_member_exports_the_same_bytes_and_may_date_tomorrow(
     (asked, stated)
 }
 
+/// `c` re-delivers export 2 (delivered by `c`) to the same target: a
+/// preview that compares, one export with its link in one batch, every refusal
+/// in its fixed sentence, and the chain and the comparison read the same by
+/// every current member with numbers and handles only. Returns `c`'s request.
+async fn a_redelivery_links_two_exports_and_every_member_reads_the_same_chain(
+    w: &World,
+    exported: &Exported,
+) -> HandoffExportRequestWire {
+    let fresh = candidates(Some(w.c), w.topic.to_string())
+        .await
+        .expect("c's candidates");
+    let selection = exportable_selection(&fresh);
+    let plain = preview(Some(w.c), request(w.topic, selection.clone()))
+        .await
+        .expect("a plain preview");
+    assert_eq!(plain.redelivery, None);
+    assert!(!serde_json::to_string(&plain)
+        .unwrap()
+        .contains("redelivery"));
+    let mut redelivering = request(w.topic, selection.clone());
+    redelivering.redelivers = Some(2);
+    let before = w.store.event_count();
+    let compared = preview(Some(w.c), redelivering.clone())
+        .await
+        .expect("a re-delivery preview");
+    assert_eq!(w.store.event_count(), before, "a preview records nothing");
+    assert_eq!(compared.bundle_json, plain.bundle_json);
+    assert_eq!(
+        keys_of(&compared),
+        [
+            "bundle_json",
+            "bundle_sha256",
+            "excluded",
+            "exportable",
+            "included",
+            "read_at_micros",
+            "redelivery",
+            "schema_version",
+            "topic_version"
+        ]
+    );
+    let redelivery = compared.redelivery.clone().expect("a comparison");
+    assert_eq!(
+        keys_of(&redelivery),
+        ["identical", "previous_export", "rows"]
+    );
+    assert_eq!(redelivery.previous_export, 2);
+    assert_eq!(redelivery.rows.len(), 4);
+    assert!(redelivery
+        .rows
+        .iter()
+        .all(|row| row.starts_with("Unchanged: ")));
+    assert!(
+        redelivery.identical,
+        "the delivery stream does not move the topic"
+    );
+    assert!(!contains_uuid(&serde_json::to_string(&compared).unwrap()));
+    // The same bytes and the same comparison for every member (only the rows
+    // naming a viewer's own non-shared source can differ).
+    for who in [w.owner, w.a, w.b] {
+        let theirs = preview(Some(who), redelivering.clone()).await.unwrap();
+        assert_eq!(theirs.bundle_json, compared.bundle_json, "viewer {who}");
+        assert_eq!(theirs.bundle_sha256, compared.bundle_sha256, "viewer {who}");
+        assert_eq!(theirs.redelivery, compared.redelivery, "viewer {who}");
+    }
+
+    // The refusals, each in its own fixed sentence, record nothing.
+    let sha = compared.bundle_sha256.clone().expect("a digest");
+    let asked = |previous: u64| {
+        let mut asked = export_request(w.topic, selection.clone(), &sha);
+        asked.redelivers = Some(previous);
+        asked
+    };
+    let missing = "The selection changed. Reload the handoff and choose again.";
+    let before = w.store.event_count();
+    // Export 0 and exports that do not exist (3 is not recorded yet).
+    for previous in [0, 3, 99] {
+        assert_eq!(
+            export(Some(w.c), asked(previous)).await,
+            Err(refusal(missing)),
+            "export {previous}"
+        );
+    }
+    let mut other_target = redelivering.clone();
+    other_target.target = "Another agent".into();
+    assert_eq!(
+        preview(Some(w.c), other_target).await,
+        Err(refusal("A re-delivery goes to the same external target as Export 2. Start a new handoff for a different target."))
+    );
+    assert_eq!(
+        preview(Some(w.outsider), redelivering.clone()).await,
+        Err(refusal("not found"))
+    );
+    assert_eq!(
+        export(Some(w.outsider), asked(2)).await,
+        Err(refusal("not found"))
+    );
+    assert_eq!(export(None, asked(2)).await, Err(refusal("not found")));
+    assert_eq!(w.store.event_count(), before);
+
+    // The export: one batch of the export and its link.
+    let request = asked(2);
+    let receipt = export(Some(w.c), request.clone())
+        .await
+        .expect("c re-delivers");
+    assert_eq!(receipt.export, 3);
+    assert_eq!(receipt.bundle_sha256, sha);
+    assert_eq!(
+        keys_of(&receipt),
+        ["bundle_json", "bundle_sha256", "cursor", "export"]
+    );
+    assert_eq!(w.store.event_count(), before + 2, "the export and its link");
+    let events = w.store.events();
+    let batch = &events[events.len() - 2..];
+    let delivery = delivery_stream_id(w.topic);
+    for recorded in batch {
+        assert_eq!(recorded.header.stream_id, delivery);
+        assert_eq!(recorded.header.recorded_at, NOW_MICROS);
+    }
+    let (
+        DomainEvent::Delivery(DeliveryEvent::HandoffExported(exported_event)),
+        DomainEvent::Delivery(DeliveryEvent::HandoffRedeliveryLinked(linked)),
+    ) = (&batch[0].event, &batch[1].event)
+    else {
+        panic!("an export and then its link");
+    };
+    assert_eq!(exported_event.export, 3);
+    assert_eq!(
+        (
+            linked.topic_id,
+            linked.export,
+            linked.previous_export,
+            linked.linked_by
+        ),
+        (w.topic, 3, 2, w.c)
+    );
+    assert_eq!(
+        linked.previous_bundle_sha256, exported.receipt.bundle_sha256,
+        "the link names the exact digest of the export it follows"
+    );
+    // Export 3 exists now but has no recorded delivery: it cannot be
+    // re-delivered yet.
+    let mut third_preview = redelivering.clone();
+    third_preview.redelivers = Some(3);
+    assert_eq!(
+        preview(Some(w.c), third_preview).await,
+        Err(refusal(
+            "Export 3 can't be re-delivered because its delivery was never recorded."
+        ))
+    );
+    // A lost response: the same request returns the same receipt and adds
+    // nothing; the same command naming no earlier export is a conflict.
+    assert_eq!(
+        export(Some(w.c), request.clone()).await,
+        Ok(receipt.clone())
+    );
+    let mut plain_again = request.clone();
+    plain_again.redelivers = None;
+    assert_eq!(export(Some(w.c), plain_again).await, Err(refusal(CONFLICT)));
+    assert_eq!(w.store.event_count(), before + 2);
+
+    // The chain: export 2 is linked to export 3 (not delivered yet), export 1
+    // is untouched; every member reads the same records.
+    let read = every_member_reads_the_same_records(w, &w.members()).await;
+    assert_eq!(read.records_total, 3);
+    let numbers: Vec<_> = read.records.iter().map(|record| record.export).collect();
+    assert_eq!(numbers, [3, 2, 1]);
+    let (third, second, first) = (&read.records[0], &read.records[1], &read.records[2]);
+    assert_eq!(third.redelivers, Some(2));
+    assert_eq!(third.comparison, None, "export 3 has no recorded delivery");
+    assert_eq!(
+        keys_of(third),
+        [
+            "bundle_sha256",
+            "context_version",
+            "delivery",
+            "export",
+            "exported_at_micros",
+            "exported_by",
+            "item_count",
+            "items",
+            "purpose",
+            "redelivers",
+            "target"
+        ]
+    );
+    assert_eq!(
+        second.redelivered_as,
+        vec![ideapot_wire::HandoffSuccessorWire {
+            export: 3,
+            delivered: false
+        }]
+    );
+    let delivered_keys = [
+        "bundle_sha256",
+        "comparison",
+        "context_version",
+        "delivery",
+        "export",
+        "exported_at_micros",
+        "exported_by",
+        "item_count",
+        "item_refs",
+        "items",
+        "purpose",
+        "redelivered_as",
+        "target",
+    ];
+    assert_eq!(keys_of(second), delivered_keys);
+    assert_eq!(
+        first.redelivered_as,
+        Vec::new(),
+        "export 1 was not re-delivered"
+    );
+    let mut first_keys = delivered_keys.to_vec();
+    first_keys.retain(|key| *key != "redelivered_as");
+    assert_eq!(keys_of(first), first_keys);
+    assert_eq!(first.bundle_sha256, exported.receipt.bundle_sha256);
+    let comparison = first.comparison.as_ref().expect("export 1 was delivered");
+    assert_eq!(
+        keys_of(comparison),
+        ["changes", "withdrawn_sources"],
+        "unavailable is omitted when false"
+    );
+    assert!(comparison.changes.is_empty());
+    // No UUID, no member id, no bundle text anywhere in the chain.
+    let text = serde_json::to_string(&read).unwrap();
+    assert!(!contains_uuid(&text), "{text}");
+    request
+}
+
 /// After `c` is removed, retrying `c`'s own commands (a lost response) is
 /// `not found`, never a replay of the stored receipts, and a new statement is
 /// refused the same way; what `c` recorded stays listed for the current
@@ -2164,10 +2397,22 @@ async fn a_removed_member_cannot_replay_or_record(
     w: &World,
     c_export: HandoffExportRequestWire,
     c_delivery: HandoffDeliveryRequestWire,
+    c_redelivery: HandoffExportRequestWire,
 ) {
     let not_found = refusal("not found");
     let before = w.store.event_count();
     assert_eq!(export(Some(w.c), c_export).await, Err(not_found.clone()));
+    assert_eq!(
+        export(Some(w.c), c_redelivery.clone()).await,
+        Err(not_found.clone()),
+        "a removed member cannot replay a re-delivery either"
+    );
+    let mut fresh_redelivery = c_redelivery;
+    fresh_redelivery.command_id = Uuid::now_v7();
+    assert_eq!(
+        export(Some(w.c), fresh_redelivery).await,
+        Err(not_found.clone())
+    );
     assert_eq!(confirm(Some(w.c), c_delivery).await, Err(not_found.clone()));
     assert_eq!(
         confirm(Some(w.c), delivery_request(w.topic, 1, TODAY)).await,
@@ -2175,7 +2420,7 @@ async fn a_removed_member_cannot_replay_or_record(
     );
     assert_eq!(w.store.event_count(), before);
     let read = every_member_reads_the_same_records(w, &[w.owner, w.a, w.b]).await;
-    assert_eq!(read.records_total, 2);
+    assert_eq!(read.records_total, 3);
     assert_eq!(read.records[0].exported_by, "a former member");
 }
 
@@ -2336,8 +2581,11 @@ async fn handoff_reads_previews_exports_and_deliveries_are_member_only_identical
     a_delivery_statement_is_recorded_once_with_its_day_rules(&world, &exported).await;
     let (c_export, c_delivery) =
         a_second_member_exports_the_same_bytes_and_may_date_tomorrow(&world, &exported).await;
+    let c_redelivery =
+        a_redelivery_links_two_exports_and_every_member_reads_the_same_chain(&world, &exported)
+            .await;
     membership.apply(topic, c, MembershipAction::Remove).await;
     a_removed_member_gets_the_same_not_found(&world, &reference).await;
-    a_removed_member_cannot_replay_or_record(&world, c_export, c_delivery).await;
+    a_removed_member_cannot_replay_or_record(&world, c_export, c_delivery, c_redelivery).await;
     a_retry_after_the_topic_changed_returns_no_bytes(&world, &exported).await;
 }

@@ -211,10 +211,45 @@ impl CanonicalEncode for HandoffDeliveryConfirmed {
     }
 }
 
+/// A member linked one export to the earlier, delivered export it re-delivers
+/// (the same external target). Recorded in the same atomic batch as the
+/// export it names and never again: it changes no earlier fact, and which
+/// items changed in between is not stored (it is derived on every read from
+/// the earlier export's recorded items, versions and inputs). It says nothing
+/// about a copy given outside: the earlier delivery stays as stated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffRedeliveryLinked {
+    pub topic_id: Uuid,
+    pub topic_version: u64,
+    /// The export this event follows.
+    pub export: u64,
+    /// The earlier, delivered export it re-delivers.
+    pub previous_export: u64,
+    /// The digest of the earlier export, repeated so the link names the exact
+    /// bytes it follows.
+    pub previous_bundle_sha256: String,
+    pub linked_by: Uuid,
+}
+
+impl CanonicalEncode for HandoffRedeliveryLinked {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("event_type", "HandoffRedeliveryLinked");
+        enc.field("export", &self.export);
+        enc.field("linked_by", &self.linked_by);
+        enc.field("previous_bundle_sha256", &self.previous_bundle_sha256);
+        enc.field("previous_export", &self.previous_export);
+        enc.field("topic_id", &self.topic_id);
+        enc.field("topic_version", &self.topic_version);
+        enc.finish_map();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeliveryEvent {
     HandoffExported(HandoffExported),
     HandoffDeliveryConfirmed(HandoffDeliveryConfirmed),
+    HandoffRedeliveryLinked(HandoffRedeliveryLinked),
 }
 
 impl DeliveryEvent {
@@ -222,6 +257,7 @@ impl DeliveryEvent {
         match self {
             Self::HandoffExported(event) => event.topic_id,
             Self::HandoffDeliveryConfirmed(event) => event.topic_id,
+            Self::HandoffRedeliveryLinked(event) => event.topic_id,
         }
     }
 }
@@ -231,6 +267,7 @@ impl CanonicalEncode for DeliveryEvent {
         match self {
             Self::HandoffExported(event) => event.encode(enc),
             Self::HandoffDeliveryConfirmed(event) => event.encode(enc),
+            Self::HandoffRedeliveryLinked(event) => event.encode(enc),
         }
     }
 }

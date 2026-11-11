@@ -3440,11 +3440,11 @@ fn relation_and_link_events_roundtrip_with_exact_payload_keys_and_the_six_golden
 }
 
 #[test]
-fn delivery_events_roundtrip_with_exact_payload_keys_and_the_two_golden_bytes() {
+fn delivery_events_roundtrip_with_exact_payload_keys_and_the_three_golden_bytes() {
     use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
     use ideapot_application::{
         delivery_stream_id, DeliveryEvent, ExportInput, ExportedItem, ExportedMeaning,
-        GeneratedArtifactKind, HandoffDeliveryConfirmed, HandoffExported,
+        GeneratedArtifactKind, HandoffDeliveryConfirmed, HandoffExported, HandoffRedeliveryLinked,
     };
     let id = Uuid::from_u128;
     let reference = |n: u128| ideapot_application::ContentRef {
@@ -3512,6 +3512,14 @@ fn delivery_events_roundtrip_with_exact_payload_keys_and_the_two_golden_bytes() 
         delivered_on_micros: 1_719_360_000_000_000,
         topic_version: 9,
     };
+    let linked = HandoffRedeliveryLinked {
+        topic_id: id(1),
+        topic_version: 9,
+        export: 2,
+        previous_export: 1,
+        previous_bundle_sha256: sha.to_owned(),
+        linked_by: id(11),
+    };
     let cases = [
         (
             DeliveryEvent::HandoffExported(exported.clone()),
@@ -3546,6 +3554,21 @@ fn delivery_events_roundtrip_with_exact_payload_keys_and_the_two_golden_bytes() 
                 "topic_version",
             ],
         ),
+        (
+            DeliveryEvent::HandoffRedeliveryLinked(linked.clone()),
+            "HandoffRedeliveryLinked",
+            include_str!(
+                "../../domain/tests/golden/delivery_handoff_redelivery_linked.canonical.hex"
+            ),
+            vec![
+                "export",
+                "linked_by",
+                "previous_bundle_sha256",
+                "previous_export",
+                "topic_id",
+                "topic_version",
+            ],
+        ),
     ];
     for (event, name, golden, expected_keys) in cases {
         let domain = DomainEvent::Delivery(event);
@@ -3560,7 +3583,13 @@ fn delivery_events_roundtrip_with_exact_payload_keys_and_the_two_golden_bytes() 
         keys.sort_unstable();
         assert_eq!(keys, expected_keys, "{name}");
         // A digest, numbers, references and internal ids only: no text.
-        assert_eq!(fields["bundle_sha256"], sha, "{name}");
+        assert_eq!(
+            fields
+                .get("bundle_sha256")
+                .or_else(|| fields.get("previous_bundle_sha256")),
+            Some(&serde_json::json!(sha)),
+            "{name}"
+        );
         let metadata = serde_json::json!({ "event": wire.payload });
         let rebuilt = reconstruct_event(&wire.kind, &metadata).expect("carrier codec decodes");
         assert_eq!(rebuilt, domain, "{name}");
@@ -3606,10 +3635,20 @@ fn delivery_events_roundtrip_with_exact_payload_keys_and_the_two_golden_bytes() 
         .expect("the field was present");
     let mut wrong_type = serde_json::to_value(&confirmed).expect("serializes");
     wrong_type["delivery"] = serde_json::json!("one");
+    let mut missing_link = serde_json::to_value(&linked).expect("serializes");
+    missing_link
+        .as_object_mut()
+        .expect("fields")
+        .remove("previous_export")
+        .expect("the field was present");
+    let mut wrong_link = serde_json::to_value(&linked).expect("serializes");
+    wrong_link["export"] = serde_json::json!("two");
     for malformed in [
         serde_json::json!({ "event": { "HandoffSent": serde_json::to_value(&confirmed).unwrap() } }),
         serde_json::json!({ "event": { "HandoffDeliveryConfirmed": missing } }),
         serde_json::json!({ "event": { "HandoffDeliveryConfirmed": wrong_type } }),
+        serde_json::json!({ "event": { "HandoffRedeliveryLinked": missing_link } }),
+        serde_json::json!({ "event": { "HandoffRedeliveryLinked": wrong_link } }),
         serde_json::json!({ "event": "HandoffExported" }),
         serde_json::json!({ "not_event": {} }),
     ] {

@@ -1,14 +1,23 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! The export and delivery records of one topic as every current member reads
 //! them: numbers, the target and purpose the exporter wrote, item labels, the
-//! digest and the handles of who exported and who stated the delivery. The
-//! same for every member; never a bundle text, a member, event or content id.
+//! digest and the handles of who exported and who stated the delivery, the
+//! re-delivery links between exports, and for an export with a recorded
+//! delivery the comparison with the current topic (derived on this read, never
+//! stored). The same for every member; never a bundle text, a member, event or
+//! content id.
+use super::compare::comparisons;
 use super::fold_delivery;
+use super::items::Context;
 use crate::services::artifact_generated::GeneratedInputs;
+use crate::services::impact::CachedContent;
 use crate::services::workbench::WorkbenchError;
 use crate::{ContentRef, ContentStorePort, Uuid, WorkbenchSnapshot};
-use ideapot_domain::delivery::{ExportRecord, ExportedItem};
-use ideapot_wire::{HandoffDeliveryRecordWire, HandoffExportRecordWire, HANDOFF_MAX_RECORDS};
+use ideapot_domain::delivery::{DeliveryState, ExportRecord, ExportedItem};
+use ideapot_wire::{
+    HandoffDeliveryRecordWire, HandoffExportRecordWire, HandoffItemWire, HandoffMeaningWire,
+    HandoffSuccessorWire, HANDOFF_MAX_RECORDS,
+};
 
 /// Shown for an exporter or a confirmer who is no longer a topic member.
 const FORMER_MEMBER: &str = "a former member";
@@ -47,6 +56,35 @@ pub(super) fn item_label(item: &ExportedItem) -> String {
     }
 }
 
+/// A carried item by its stable numbers, as a request names it.
+pub(super) fn item_wire(item: &ExportedItem) -> HandoffItemWire {
+    match item {
+        ExportedItem::OfficialRecord {
+            official_version, ..
+        } => HandoffItemWire::OfficialRecord {
+            official_version: *official_version,
+        },
+        ExportedItem::ArtifactDraft { kind, version, .. } => HandoffItemWire::ArtifactDraft {
+            artifact_kind: GeneratedInputs::kind_wire(*kind),
+            version: *version,
+        },
+        ExportedItem::Concept { concept, meanings } => HandoffItemWire::Concept {
+            concept: *concept,
+            meanings: meanings
+                .iter()
+                .map(|meaning| HandoffMeaningWire {
+                    meaning: meaning.meaning,
+                    version: meaning.version,
+                })
+                .collect(),
+        },
+        ExportedItem::Relation { relation, version } => HandoffItemWire::Relation {
+            relation: *relation,
+            version: *version,
+        },
+    }
+}
+
 /// A recorded text: `None` when the store no longer holds it; a failed read
 /// is the caller's error, never an empty record.
 async fn recorded_text(
@@ -56,10 +94,12 @@ async fn recorded_text(
     Ok(content.get(reference).await?)
 }
 
-/// One row, or `None` when a recorded text is missing.
+/// One row, or `None` when a recorded text is missing. The comparison is
+/// added by the caller.
 async fn row(
     snapshot: &WorkbenchSnapshot,
     content: &dyn ContentStorePort,
+    state: &DeliveryState,
     record: &ExportRecord,
 ) -> Result<Option<HandoffExportRecordWire>, WorkbenchError> {
     let exported = &record.exported;
@@ -69,6 +109,10 @@ async fn row(
     ) else {
         return Ok(None);
     };
+    // The export a re-delivery can start from: delivered, and no export that
+    // re-delivers it has a recorded delivery.
+    let head =
+        record.delivery.is_some() && state.delivered_successor(exported.export, None).is_none();
     Ok(Some(HandoffExportRecordWire {
         export: exported.export,
         context_version: exported.topic_version,
@@ -87,6 +131,23 @@ async fn row(
                 confirmed_by: who(snapshot, delivery.confirmed.confirmed_by),
                 delivered_on_micros: delivery.confirmed.delivered_on_micros,
             }),
+        item_refs: if head {
+            exported.items.iter().map(item_wire).collect()
+        } else {
+            Vec::new()
+        },
+        redelivers: record.previous_export,
+        redelivered_as: record
+            .successors
+            .iter()
+            .map(|successor| HandoffSuccessorWire {
+                export: *successor,
+                delivered: state
+                    .export(*successor)
+                    .is_some_and(|later| later.delivery.is_some()),
+            })
+            .collect(),
+        comparison: None,
     }))
 }
 
@@ -105,16 +166,18 @@ pub(super) struct Records {
 /// The records from the snapshot the caller already holds. A delivery stream
 /// that does not fold is a storage fault of the whole read (`Unavailable`);
 /// a missing recorded text leaves only this section unavailable; a failed
-/// content read fails the read.
+/// content read fails the read. The comparison of each displayed delivered
+/// export is derived from the same snapshot and folds; one that cannot be
+/// assessed says so (`unavailable`), never "no change".
 pub(super) async fn records(
-    snapshot: &WorkbenchSnapshot,
-    content: &dyn ContentStorePort,
+    context: &Context<'_>,
+    cache: &CachedContent<'_>,
 ) -> Result<Records, WorkbenchError> {
-    let state = fold_delivery(snapshot)?;
+    let state = fold_delivery(context.snapshot)?;
     let total = state.exports.len() as u64;
     let mut rows = Vec::with_capacity(state.exports.len().min(HANDOFF_MAX_RECORDS));
     for record in state.exports.iter().rev().take(HANDOFF_MAX_RECORDS) {
-        match row(snapshot, content, record).await? {
+        match row(context.snapshot, cache, &state, record).await? {
             Some(row) => rows.push(row),
             None => {
                 return Ok(Records {
@@ -124,6 +187,11 @@ pub(super) async fn records(
                 })
             }
         }
+    }
+    let shown: Vec<u64> = rows.iter().map(|row| row.export).collect();
+    let mut compared = comparisons(context, cache, &state, &shown).await;
+    for row in &mut rows {
+        row.comparison = compared.remove(&row.export);
     }
     Ok(Records {
         rows,

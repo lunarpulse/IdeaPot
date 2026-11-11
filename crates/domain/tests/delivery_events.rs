@@ -104,6 +104,28 @@ pub fn confirmed() -> HandoffDeliveryConfirmed {
     }
 }
 
+pub fn linked() -> HandoffRedeliveryLinked {
+    HandoffRedeliveryLinked {
+        topic_id: TOPIC,
+        topic_version: 9,
+        export: 2,
+        previous_export: 1,
+        previous_bundle_sha256: SHA.to_owned(),
+        linked_by: EXPORTER,
+    }
+}
+
+#[test]
+fn the_redelivery_link_replays_its_static_canonical_golden() {
+    assert_eq!(
+        encode_hex(&DomainEvent::Delivery(
+            DeliveryEvent::HandoffRedeliveryLinked(linked())
+        )),
+        include_str!("golden/delivery_handoff_redelivery_linked.canonical.hex").trim(),
+        "canonical golden mismatch for delivery_handoff_redelivery_linked"
+    );
+}
+
 #[test]
 fn the_two_events_replay_their_static_canonical_goldens() {
     assert_eq!(
@@ -127,6 +149,7 @@ fn the_domain_event_nests_the_delivery_event_under_its_own_key() {
     for inner in [
         DeliveryEvent::HandoffExported(exported()),
         DeliveryEvent::HandoffDeliveryConfirmed(confirmed()),
+        DeliveryEvent::HandoffRedeliveryLinked(linked()),
     ] {
         let event = DomainEvent::Delivery(inner.clone());
         let mut encoder = CanonicalEncoder::new();
@@ -142,6 +165,7 @@ fn the_events_round_trip_through_serde_and_name_their_topic() {
     let events = [
         DeliveryEvent::HandoffExported(exported()),
         DeliveryEvent::HandoffDeliveryConfirmed(confirmed()),
+        DeliveryEvent::HandoffRedeliveryLinked(linked()),
     ];
     for event in events {
         let json = serde_json::to_string(&event).expect("serializes");

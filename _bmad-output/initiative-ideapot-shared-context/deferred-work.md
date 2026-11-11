@@ -322,3 +322,11 @@
 - 리뷰가 "모든 SSE 재연결의 첫 `AccessRecheck`가 `ProtectedRoutes { key: epoch }` 하위 트리를 unmount한다"고 지적했으나, 구현자는 같은 분기(`classify_notification(None)` → reset → `epoch += 1`)를 실제 EventSource로 재현했을 때 `[data-component=handoff]` DOM 노드와 미해결 복구가 유지됨을 확인했다(5초 오프라인 재연결 포함). 7.9는 미해결 요청을 방어적으로 epoch 경계 위로 올렸지만, `routes.rs`의 기존 reset 보장(재인가 중 보호 상태 숨김)이 실제로 동작하는지는 별도로 조사해야 한다.
 - `records()`가 content를 순차로 읽고(캐시·배치 없음) recheck보다 먼저 실행된다. `handoff_access.rs`는 HTTP 인증 경계가 아니라 서버 함수를 직접 호출한다. 일반 HTTP e2e origin에서는 Clipboard API가 없어 실제 복사 성공은 stub 테스트로만 확인한다.
 - 기록 행의 개념 이름은 계획대로 `Concept {n} ({m} meanings)`이며 후보 목록처럼 용어를 쓰지 않는다.
+
+## Deferred from: epic-artifacts-and-handoff 7.10 review (2026-11-14)
+
+- 7.10 리뷰의 "공식 기록이 `NotCurrent`가 되면 `Official record v{n} is no longer current.` 행을 내야 한다"는 지적은 반증했다: 구성원 추가처럼 원인 없는 topic 변경도 standing을 `NotCurrent`로 만들지만 계획의 첫 edge case(전달 뒤 무관한 변경은 `No recorded change`)와 충돌한다. 계획의 "no longer current" 행은 기록이 더는 현재 공식 기록이 아닐 때다(이미 구현). `the_standing_of_the_official_record_follows_the_closed_list`가 무행 경우를 고정한다.
+- 이미 재전달된 export의 두 번째 전달 확인 거절은 `Invalid`(계획 문장 포함)이고 실제 경합은 `Conflict`다. `WorkbenchError::Conflict`가 고정 `Display`라 계획의 문장을 실을 수 없었다. 계획이 둘을 같은 거절로 취급하므로 브라우저는 둘 다 확정 거절로 다룬다.
+- 전달된 concept·relation의 출처 손실 개수는 application(memory) 테스트만 있고 Turso/PG conformance 시나리오가 없다. registrant 전용 자료가 행 집합을 달리하는 경우는 출처 폐쇄형 적격성 때문에 구성할 수 없어 교집합 규칙과 "비공통 자료 변경은 누구에게도 행을 만들지 않는다" 테스트가 대신한다.
+- 표시 중인 기록 하나의 대상·목적 텍스트가 없으면 records 전체가 unavailable이 되어 모든 비교가 사라진다(비교는 텍스트와 무관하게 평가할 수 있음). 기록 행 단위로 분리할 수 있다.
+- 7.10의 거절 문장(재전달 관련 4개)도 application·web·e2e에 따로 있다(7.12 sweep이 wire로 올린다).

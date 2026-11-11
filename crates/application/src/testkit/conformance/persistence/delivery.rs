@@ -258,6 +258,7 @@ pub(super) async fn delivery(
         target: "Implementation agent".into(),
         purpose: "Plan the first slice".into(),
         items,
+        redelivers: None,
     };
     let everything = || {
         vec![

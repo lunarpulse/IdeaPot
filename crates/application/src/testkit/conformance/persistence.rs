@@ -50,7 +50,7 @@ use client_relay_result_review::client_relay_result_review;
 use client_relay_review::client_relay_review;
 use concept::{concept, concept_correction, concept_relations};
 use delivery::delivery;
-use delivery_export::delivery_export;
+use delivery_export::{delivery_export, delivery_redelivery};
 use execution::{execution_freeze, execution_records};
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
@@ -1178,6 +1178,13 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     .await;
     Box::pin(delivery(h, owner, second_principal, &mut transcript)).await;
     Box::pin(delivery_export(h, owner, second_principal, &mut transcript)).await;
+    Box::pin(delivery_redelivery(
+        h,
+        owner,
+        second_principal,
+        &mut transcript,
+    ))
+    .await;
     transcript.push_str(
         &super::attachment_lifecycle::run(h, &crate::testkit::blob_memory::MemoryBlobStore::new())
             .await,

@@ -1354,10 +1354,11 @@ mod tests {
         }
     }
     #[test]
-    fn a_handoff_export_and_delivery_carry_no_legacy_event_reference() {
+    fn a_handoff_export_delivery_and_link_carry_no_legacy_event_reference() {
         use ideapot_application::{
             ContentRef, DeliveryEvent, ExportInput, ExportedItem, ExportedMeaning,
             GeneratedArtifactKind, HandoffDeliveryConfirmed, HandoffExported,
+            HandoffRedeliveryLinked,
         };
         let reference = |n: u128| ContentRef {
             content_id: Uuid::from_u128(n),
@@ -1420,7 +1421,15 @@ mod tests {
             delivered_on_micros: 1_719_360_000_000_000,
             topic_version: 4,
         });
-        for event in [exported, delivered] {
+        let linked = DeliveryEvent::HandoffRedeliveryLinked(HandoffRedeliveryLinked {
+            topic_id: Uuid::from_u128(90),
+            topic_version: 4,
+            export: 2,
+            previous_export: 1,
+            previous_bundle_sha256: sha.to_owned(),
+            linked_by: Uuid::from_u128(93),
+        });
+        for event in [exported, delivered, linked] {
             let original = json!({ "Delivery": serde_json::to_value(&event).unwrap() });
             let mut payload = original.clone();
             rewrite_references(&mut payload, &mut |legacy| {

@@ -17,6 +17,13 @@
 //! meaning that is not common-visible is dropped from the bundle for everyone
 //! and is named only to the one member whose own private material it is.
 //!
+//! A re-delivery is a new cycle that links an export to the earlier,
+//! delivered export it re-delivers (same target text, byte for byte): the link
+//! is the one extra fact (`HandoffRedeliveryLinked`), written in the export's
+//! own atomic batch. What changed since a delivery is never stored: `compare`
+//! derives it on every read from the export's recorded items, versions and
+//! inputs, the same for every member.
+//!
 //! The service holds the workbench read, access, content and clock ports and
 //! never an AI-session port, so private-session content cannot be read here.
 //! One request takes one full workbench snapshot and one light access recheck
@@ -32,10 +39,12 @@
 //! product never sends a bundle and never learns whether it arrived.
 mod bundle;
 mod commands;
+pub(crate) mod compare;
 mod digest;
 mod items;
 mod read;
 mod records;
+mod redelivery;
 
 pub use commands::{confirm_handoff_delivery, export_handoff};
 pub use read::HandoffService;
@@ -96,6 +105,8 @@ pub struct ExportHandoffRequest {
     pub purpose: String,
     pub items: Vec<HandoffSelectionWire>,
     pub bundle_sha256: String,
+    /// The earlier, delivered export this export re-delivers, when it does.
+    pub redelivers: Option<u64>,
 }
 
 /// Receipt of an export: its number, the digest and the exact bytes. The bytes

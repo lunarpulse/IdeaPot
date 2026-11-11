@@ -241,7 +241,13 @@ fn precheck_reports_the_first_problem_in_the_servers_order() {
 #[test]
 fn the_request_carries_the_text_as_typed_and_the_topic_only() {
     let items = vec![selection(official(2), true)];
-    let request = preview_request(topic(), " agent ".into(), "plan\n".into(), items.clone());
+    let request = preview_request(
+        topic(),
+        " agent ".into(),
+        "plan\n".into(),
+        items.clone(),
+        None,
+    );
     assert_eq!(
         request,
         HandoffPreviewRequestWire {
@@ -249,6 +255,7 @@ fn the_request_carries_the_text_as_typed_and_the_topic_only() {
             target: " agent ".into(),
             purpose: "plan\n".into(),
             items,
+            redelivers: None,
         }
     );
 }
@@ -538,6 +545,7 @@ fn preview(included: &[&str], excluded: &[(&str, &str)], bundle: bool) -> Handof
         bundle_sha256: bundle.then(|| "ab".repeat(32)),
         // The server's rule: every chosen item included and a bundle built.
         exportable: bundle && excluded.is_empty(),
+        redelivery: None,
     }
 }
 

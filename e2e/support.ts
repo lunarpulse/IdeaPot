@@ -2303,6 +2303,8 @@ export async function handoffPreview<P>(page: Page): Promise<{ payload: { reques
 
 /** The handoff screen's export and delivery records (7.9), the same for every current member. */
 export const handoffRecords = (page: Page) => handoffPanel(page).locator('section#handoff-records[data-component="handoff-records"]');
+/** Export `n` of the handoff screen's records (a delivered one also shows its comparison with the topic now and its re-delivery chain, 7.10). */
+export const handoffRecord = (page: Page, n: number) => handoffRecords(page).locator(`ol#handoff-records-list > li#handoff-record-${n}`);
 
 /** Presses "Export bundle" under the shown preview and returns the request body the browser sent and the server's answer, whatever it is. */
 export async function handoffExport<P>(page: Page): Promise<{ payload: { request: P }; request: Request; response: Response; text: string }> {

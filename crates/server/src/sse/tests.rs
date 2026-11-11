@@ -2878,13 +2878,17 @@ fn concept_change_kind_is_snake_case_on_the_wire() {
 }
 
 /// Topic 100's delivery stream: an export and the delivery statement about
-/// it, then the topic 101 fence at position 3. Nothing a notification could
+/// it, the re-delivery link of a later export, then the topic 101 fence at
+/// position 4. Nothing a notification could
 /// carry (the target, the purpose, the bundle, a digest, a date, who) is in
-/// the envelope.
+/// the envelope. The page is a replay of three notification decisions, which
+/// judge only the topic and the current members and never fold the stream, so
+/// the link here names export 2 without the page holding that export's own
+/// event.
 fn delivery_page() -> Vec<SequencedEvent> {
     use ideapot_application::{
         delivery_stream_id, DeliveryEvent, ExportInput, ExportedItem, ExportedMeaning,
-        HandoffDeliveryConfirmed, HandoffExported,
+        HandoffDeliveryConfirmed, HandoffExported, HandoffRedeliveryLinked,
     };
     let topic = Uuid::from_u128(100);
     let reference = |n: u128| ContentRef {
@@ -2925,6 +2929,14 @@ fn delivery_page() -> Vec<SequencedEvent> {
             delivered_on_micros: 86_400_000_000,
             topic_version: 2,
         }),
+        DeliveryEvent::HandoffRedeliveryLinked(HandoffRedeliveryLinked {
+            topic_id: topic,
+            topic_version: 2,
+            export: 2,
+            previous_export: 1,
+            previous_bundle_sha256: sha.to_owned(),
+            linked_by: Uuid::from_u128(3),
+        }),
     ];
     let mut page: Vec<SequencedEvent> = events
         .into_iter()
@@ -2939,7 +2951,7 @@ fn delivery_page() -> Vec<SequencedEvent> {
             sequenced
         })
         .collect();
-    page.push(other_topic_sentinel(3));
+    page.push(other_topic_sentinel(4));
     page
 }
 
@@ -2972,7 +2984,7 @@ fn delivery_fixture(
 async fn delivery_replays_a_content_free_notification_to_current_members_only() {
     for removed in [false, true] {
         for viewer in [1, 2, 3, 4] {
-            let (state, _, _) = delivery_fixture(viewer, removed, 3);
+            let (state, _, _) = delivery_fixture(viewer, removed, 4);
             let mut body = subscribe(Extension(state), resume(0))
                 .await
                 .unwrap()
@@ -2986,7 +2998,7 @@ async fn delivery_replays_a_content_free_notification_to_current_members_only() 
             );
             // The exporter (3) hears nothing of their own export once removed.
             if !matches!((viewer, removed), (4, _) | (3, true)) {
-                for position in 1..=2 {
+                for position in 1..=3 {
                     // Exactly the four existing envelope fields are accepted.
                     let change = next_exact_notification(&mut body).await;
                     assert_eq!(
@@ -3007,7 +3019,7 @@ async fn delivery_replays_a_content_free_notification_to_current_members_only() 
             assert_eq!(
                 (decoded(&fence), fence.kind, fence.topic_id),
                 (
-                    LedgerPosition(3),
+                    LedgerPosition(4),
                     ChangeKind::Material,
                     Some(Uuid::from_u128(101))
                 ),
@@ -3035,9 +3047,9 @@ async fn delivery_live_delivery_is_judged_on_the_membership_at_delivery() {
             // Membership changes after the subscription and before the commit
             // is delivered: the live decision reads the current facts.
             set_artifact_membership(&reads, removed);
-            reader.set_watermark(3);
+            reader.set_watermark(4);
             if !matches!((viewer, removed), (4, _) | (3, true)) {
-                for position in 1..=2 {
+                for position in 1..=3 {
                     let change = next_exact_notification(&mut body).await;
                     assert_eq!(
                         (decoded(&change), change.kind, change.topic_id),
@@ -3054,7 +3066,7 @@ async fn delivery_live_delivery_is_judged_on_the_membership_at_delivery() {
             assert_eq!(
                 (decoded(&fence), fence.kind, fence.topic_id),
                 (
-                    LedgerPosition(3),
+                    LedgerPosition(4),
                     ChangeKind::Material,
                     Some(Uuid::from_u128(101))
                 ),

@@ -18,12 +18,12 @@ use crate::testkit::{
     determinism_fakes::FakeClock, determinism_fakes::FakeId, inspection::contains_uuid,
 };
 use crate::{
-    confirm_handoff_delivery, create_concept, delivery_stream_id, export_handoff,
+    confirm_handoff_delivery, correct_meaning, create_concept, delivery_stream_id, export_handoff,
     generate_artifact, generated_artifact_stream_id, ArtifactPorts, ArtifactService,
-    ConfirmHandoffDeliveryRequest, CreateConceptRequest, DeliveryEvent, ExportHandoffRequest,
-    GenerateArtifactRequest, HandoffDeliveryConfirmed, HandoffDeliveryReceipt,
-    HandoffExportReceipt, HandoffExported, HandoffPorts, HandoffService, TopicCommandPorts,
-    TopicSnapshotGuard,
+    ConfirmHandoffDeliveryRequest, CorrectMeaningRequest, CreateConceptRequest, DeliveryEvent,
+    ExportHandoffRequest, GenerateArtifactRequest, HandoffDeliveryConfirmed,
+    HandoffDeliveryReceipt, HandoffExportReceipt, HandoffExported, HandoffPorts, HandoffService,
+    TopicCommandPorts, TopicSnapshotGuard,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -90,7 +90,13 @@ fn sha_hex(bytes: &[u8]) -> String {
 
 /// Independent oracle of the export request digest bytes (only the item
 /// kinds this scenario sends).
-fn export_digest(topic: Uuid, target: &str, items: &[HandoffSelectionWire], sha: &str) -> [u8; 32] {
+fn export_digest(
+    topic: Uuid,
+    target: &str,
+    items: &[HandoffSelectionWire],
+    sha: &str,
+    redelivers: Option<u64>,
+) -> [u8; 32] {
     let mut hasher = Sha256::new();
     lp(&mut hasher, "handoff-export-v1");
     hasher.update(topic.as_bytes());
@@ -126,6 +132,11 @@ fn export_digest(topic: Uuid, target: &str, items: &[HandoffSelectionWire], sha:
         hasher.update([u8::from(selection.confirmed)]);
     }
     lp(&mut hasher, sha);
+    // A re-delivery appends its field name and the earlier export number.
+    if let Some(previous) = redelivers {
+        lp(&mut hasher, "redelivers");
+        hasher.update(previous.to_be_bytes());
+    }
     hasher.finalize().into()
 }
 
@@ -291,6 +302,7 @@ impl Commands<'_> {
                     target: target.into(),
                     purpose: PURPOSE.into(),
                     items,
+                    redelivers: None,
                 },
             )
             .await
@@ -384,6 +396,7 @@ fn export_request(
         purpose: PURPOSE.into(),
         items,
         bundle_sha256: sha.into(),
+        redelivers: None,
     }
 }
 
@@ -687,7 +700,7 @@ pub(super) async fn delivery_export(
     );
     assert_eq!(
         candidate.idempotency.request_digest,
-        export_digest(TOPIC, TARGET, &selection(), &sha)
+        export_digest(TOPIC, TARGET, &selection(), &sha, None)
     );
     assert_eq!(
         candidate.idempotency.result_bytes,
@@ -899,7 +912,8 @@ pub(super) async fn delivery_export(
             OTHER_TOPIC,
             OTHER_TARGET,
             &[item(concept_one())],
-            &other_sha
+            &other_sha,
+            None
         )
     );
     let other_stream = p
@@ -1134,5 +1148,344 @@ pub(super) async fn delivery_export(
             assert_eq!(p.reader.load_events(delivery).await.unwrap().len(), 2);
         }
         transcript.push_str(&format!("{LABEL}: fault_{stage:?} rolled_back recovered\n"));
+    }
+}
+
+const REDELIVERY_BRANCH: &str =
+    "Export 1 was already re-delivered by another export. Reload the handoff.";
+
+/// A re-delivery of export 1: the preview with its comparison, then the
+/// export request carrying the digest.
+async fn redelivery_request(
+    commands: &Commands<'_>,
+    viewer: Uuid,
+    command: u128,
+) -> (ExportHandoffRequest, ideapot_wire::HandoffPreviewWire) {
+    let preview = commands
+        .service()
+        .preview(
+            viewer,
+            HandoffPreviewRequestWire {
+                topic_id: TOPIC,
+                target: TARGET.into(),
+                purpose: PURPOSE.into(),
+                items: selection(),
+                redelivers: Some(1),
+            },
+        )
+        .await
+        .expect("delivery_redelivery: preview");
+    let sha = preview.bundle_sha256.clone().expect("a bundle");
+    let mut request = export_request(TOPIC, command, TARGET, selection(), &sha);
+    request.redelivers = Some(1);
+    (request, preview)
+}
+
+/// Epic 7 entry 10: a re-delivery. The export and its `HandoffRedeliveryLinked`
+/// are one atomic batch on every backend; a retry records one link; only the
+/// first delivery of the exports linked to one export is recorded; the earlier
+/// record is read back unchanged next to the chain; and the comparison of a
+/// delivered export is derived on each read, the same on every backend.
+pub(super) async fn delivery_redelivery(
+    h: &impl PersistenceHarness,
+    owner: Uuid,
+    member: Uuid,
+    transcript: &mut String,
+) {
+    let label = "delivery_redelivery";
+    let clock = Arc::new(FakeClock::new(NOW_MILLIS));
+    let ids = FakeId::new(0x7C900, 0x7C900);
+    let delivery = delivery_stream_id(TOPIC);
+    let p = prepared(h, owner, member, &ids, &clock).await;
+    let observed = ObservedCommit::new(p.commit.clone(), false);
+    let commands = Commands {
+        p: &p,
+        commit: &observed,
+        ids: &ids,
+        clock: &clock,
+        owner,
+        member,
+    };
+
+    // Export 1, stated delivered.
+    let (_, sha) = commands.preview(owner, TOPIC, TARGET, selection()).await;
+    commands
+        .export(
+            None,
+            member,
+            export_request(TOPIC, 0x7C930, TARGET, selection(), &sha),
+        )
+        .await
+        .expect("delivery_redelivery: export 1");
+    commands
+        .confirm(None, owner, confirm_request(TOPIC, 0x7C931, 1))
+        .await
+        .expect("delivery_redelivery: delivery of export 1");
+    let before = commands.records(owner, TOPIC).await.unwrap();
+    assert_eq!(before.records.len(), 1, "{label}");
+    let comparison = before.records[0].comparison.clone().expect("compared");
+    assert!(
+        comparison.changes.is_empty() && !comparison.unavailable,
+        "{label}: nothing changed yet"
+    );
+    assert_eq!(commands.records(member, TOPIC).await.unwrap(), before);
+
+    // The re-delivery preview compares and records nothing.
+    let events_before = replay(&p, label).await;
+    let (request, preview) = redelivery_request(&commands, owner, 0x7C932).await;
+    assert_eq!(replay(&p, label).await.events, events_before.events);
+    let compared = preview.redelivery.expect("a re-delivery preview");
+    assert_eq!(compared.previous_export, 1);
+    assert!(compared.identical, "{label}: the topic has not moved");
+    assert_eq!(
+        compared.rows,
+        [
+            "Unchanged: Official record v1",
+            "Unchanged: PRD draft v1",
+            "Unchanged: Concept 1 (1 meanings)",
+        ]
+    );
+
+    // One batch: the export, then its link, on the delivery stream.
+    let receipt = commands
+        .export(None, member, request.clone())
+        .await
+        .expect("delivery_redelivery: export 2");
+    assert_eq!(receipt.export, 2);
+    let candidate = observed.last();
+    assert_eq!(candidate.events.len(), 2, "{label}");
+    assert_eq!(candidate.content_writes.len(), 3);
+    assert_eq!(
+        declarations(&candidate).get(&delivery),
+        Some(&2),
+        "{label}: declared version of the delivery stream"
+    );
+    assert_eq!(
+        candidate.idempotency.request_digest,
+        export_digest(TOPIC, TARGET, &selection(), &sha, Some(1)),
+        "{label}: digest extended by the earlier export"
+    );
+    let exported = exported_of(&candidate.events[0]);
+    assert_eq!(exported.export, 2);
+    let linked = match &candidate.events[1].event {
+        DomainEvent::Delivery(DeliveryEvent::HandoffRedeliveryLinked(linked)) => linked.clone(),
+        other => panic!("{label}: not a link: {other:?}"),
+    };
+    assert_eq!(
+        (
+            linked.topic_id,
+            linked.export,
+            linked.previous_export,
+            linked.linked_by,
+            linked.previous_bundle_sha256.as_str()
+        ),
+        (TOPIC, 2, 1, member, sha.as_str())
+    );
+    for recorded in &candidate.events {
+        assert_eq!(recorded.header.stream_id, delivery);
+        assert_eq!(recorded.header.payload, canonicalize(&recorded.event));
+        assert_eq!(workbench_topic_of(&recorded.event), Some(TOPIC));
+    }
+    let stored = p.reader.load_events(delivery).await.unwrap();
+    assert_eq!(stored.len(), 4, "{label}");
+    assert_eq!(
+        stored[2..],
+        candidate.events[..],
+        "{label}: codec reconstruction of the export and its link"
+    );
+    // A retry (lost response) adds no second link; another body conflicts.
+    let batches = observed.count();
+    assert_eq!(
+        commands
+            .export(None, member, request.clone())
+            .await
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(
+        observed.count(),
+        batches,
+        "{label}: a replay commits nothing"
+    );
+    let mut plain = request.clone();
+    plain.redelivers = None;
+    assert_eq!(
+        commands.export(None, member, plain).await,
+        Err(WorkbenchError::Conflict)
+    );
+    assert_eq!(p.reader.load_events(delivery).await.unwrap().len(), 4);
+
+    // The earlier record is unchanged next to the chain, for both members.
+    let after = commands.records(owner, TOPIC).await.unwrap();
+    assert_eq!(commands.records(member, TOPIC).await.unwrap(), after);
+    let mut first = after.records[1].clone();
+    assert_eq!(first.redelivered_as.len(), 1);
+    assert!(!first.redelivered_as[0].delivered);
+    assert_eq!(after.records[0].redelivers, Some(1));
+    first.redelivered_as = Vec::new();
+    assert_eq!(first, before.records[0], "{label}: export 1 is unchanged");
+    transcript.push_str(&format!(
+        "{label}: linked {} -> {} sha {} records {}\n",
+        linked.export,
+        linked.previous_export,
+        linked.previous_bundle_sha256,
+        serde_json::to_string(&after.records).unwrap()
+    ));
+
+    // A second re-delivery of export 1 and the race of their deliveries: only
+    // the first delivery of the chain is recorded.
+    let (second_request, _) = redelivery_request(&commands, owner, 0x7C933).await;
+    assert_eq!(
+        commands
+            .export(None, owner, second_request)
+            .await
+            .expect("delivery_redelivery: export 3")
+            .export,
+        3
+    );
+    commands
+        .confirm(None, owner, confirm_request(TOPIC, 0x7C934, 2))
+        .await
+        .expect("delivery_redelivery: delivery of export 2");
+    assert_eq!(
+        commands
+            .confirm(None, member, confirm_request(TOPIC, 0x7C935, 3))
+            .await,
+        Err(WorkbenchError::Invalid(REDELIVERY_BRANCH.into()))
+    );
+    assert_eq!(p.reader.load_events(delivery).await.unwrap().len(), 7);
+    let chain = commands.records(owner, TOPIC).await.unwrap();
+    assert_eq!(chain.records[2].redelivered_as.len(), 2);
+    assert!(chain.records[2].item_refs.is_empty(), "export 1 is no head");
+    assert!(
+        chain.records[0].comparison.is_none(),
+        "export 3 is undelivered"
+    );
+    transcript.push_str(&format!(
+        "{label}: chain {}\n",
+        serde_json::to_string(
+            &chain
+                .records
+                .iter()
+                .map(|row| (row.export, &row.redelivers, &row.redelivered_as))
+                .collect::<Vec<_>>()
+        )
+        .unwrap()
+    ));
+
+    // A comparison is derived on every read: a corrected meaning shows after
+    // the delivery and records nothing.
+    let ports = TopicCommandPorts {
+        commit: p.commit.as_ref(),
+        reads: p.workbench.as_ref(),
+        ids: &ids,
+        clock: clock.as_ref(),
+    };
+    correct_meaning(
+        &ports,
+        &human(owner),
+        CorrectMeaningRequest {
+            topic_id: TOPIC,
+            command_id: fixture_uuid(0x7C936),
+            concept: 1,
+            meaning: 1,
+            version: 1,
+            text: "A named billing entity".into(),
+            reason: "Clearer".into(),
+            candidate_snapshot: 0,
+            sources: Vec::new(),
+        },
+    )
+    .await
+    .expect("delivery_redelivery: correction");
+    let ledger = replay(&p, label).await;
+    let changed = commands.records(owner, TOPIC).await.unwrap();
+    assert_eq!(commands.records(member, TOPIC).await.unwrap(), changed);
+    for number in [1, 2] {
+        let row = changed
+            .records
+            .iter()
+            .find(|row| row.export == number)
+            .unwrap();
+        let comparison = row.comparison.as_ref().expect("a delivered export");
+        assert_eq!(
+            comparison
+                .changes
+                .iter()
+                .map(|change| change.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Concept 1 meaning 1 was corrected from v1 to v2."],
+            "{label}: export {number}"
+        );
+    }
+    assert_eq!(
+        replay(&p, label).await.events,
+        ledger.events,
+        "{label}: a read records nothing"
+    );
+    transcript.push_str(&format!(
+        "{label}: comparison {}\n",
+        serde_json::to_string(
+            &changed
+                .records
+                .iter()
+                .map(|row| (row.export, &row.comparison))
+                .collect::<Vec<_>>()
+        )
+        .unwrap()
+    ));
+
+    // A fault at every stage leaves neither the export, nor its link, nor its
+    // texts, nor its receipt; the same batch then commits once.
+    for stage in [
+        CommitStage::ContentWrite,
+        CommitStage::AfterFirstEvent,
+        CommitStage::ProjectionUpdate,
+        CommitStage::IdempotencyRecord,
+        CommitStage::TransactionCommit,
+    ] {
+        let p = prepared(h, owner, member, &ids, &clock).await;
+        let observed = ObservedCommit::new(p.commit.clone(), false);
+        let first = Commands {
+            p: &p,
+            commit: &observed,
+            ids: &ids,
+            clock: &clock,
+            owner,
+            member,
+        };
+        let (_, sha) = first.preview(owner, TOPIC, TARGET, selection()).await;
+        first
+            .export(
+                None,
+                member,
+                export_request(TOPIC, 0x7C940, TARGET, selection(), &sha),
+            )
+            .await
+            .expect("delivery_redelivery: export 1 again");
+        first
+            .confirm(None, owner, confirm_request(TOPIC, 0x7C941, 1))
+            .await
+            .expect("delivery_redelivery: delivery again");
+        let capture = ObservedCommit::new(p.commit.clone(), true);
+        let commands = Commands {
+            p: &p,
+            commit: &capture,
+            ids: &ids,
+            clock: &clock,
+            owner,
+            member,
+        };
+        let (request, _) = redelivery_request(&commands, owner, 0x7C942).await;
+        assert_eq!(
+            commands.export(None, member, request).await,
+            Err(WorkbenchError::Unavailable)
+        );
+        let candidate = capture.last();
+        assert_eq!(candidate.events.len(), 2);
+        assert_eq!(candidate.content_writes.len(), 3);
+        rolled_back(h, &p, &candidate, stage, "redelivery").await;
+        assert_eq!(p.reader.load_events(delivery).await.unwrap().len(), 4);
+        transcript.push_str(&format!("{label}: fault_{stage:?} rolled_back recovered\n"));
     }
 }

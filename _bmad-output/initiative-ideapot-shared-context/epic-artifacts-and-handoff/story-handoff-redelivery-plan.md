@@ -3,13 +3,13 @@ title: 'S-10 전달 이후 변경 표시와 별도 재전달 확인'
 type: 'feature'
 ticket: '10'
 created: '2026-11-08'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '84eab37b49021a9827a46b20d7156d481e0be7da'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -104,9 +104,49 @@ deferred: []
 
 ## Implementation Notes
 
+구현 완료(7.1–7.9 커밋 `84eab37` 기준). `<intent-contract>`는 그대로 두었고 선행 이름은 실제 코드로 다시 확인했다. 새 영속 이벤트는 `HandoffRedeliveryLinked` 하나이며 7.9 이벤트·golden은 바꾸지 않았다.
+
+**계층별 변경**
+- domain: `delivery/events.rs`(`HandoffRedeliveryLinked { topic_id, topic_version, export, previous_export, previous_bundle_sha256, linked_by }`를 `DeliveryEvent` 끝에 추가, canonical map 필드 이름순), `delivery/state.rs`(`ExportRecord.previous_export`·`successors`, `DeliveryState::delivered_successor`, 직전 이벤트가 그 export였을 때만 연결을 받는 private `last_export`), `delivery/decide.rs`(`LinkRedelivery`, `decide_redelivery_link`, `check_linked`, `RedeliveryError::{Missing, NotDelivered, NotLatest{by}, TargetDiffers, AlreadyRedelivered}`, `DeliveryError::{InvalidLink, Redelivery}`; `decide_confirm_delivery`와 fold가 같은 `AlreadyRedelivered` 검사), `access.rs` 테스트(알림은 `NotificationDecision::Delivery` 재사용). 새 golden은 정확히 `delivery_handoff_redelivery_linked.canonical.hex` 하나.
+- application: `delivery/compare.rs`(구조 비교 `delivered_changes` + 문장 단계 `render`; 한 snapshot의 `Context`·`GeneratedInputs`·7.2 `derive`·`wire_rows`·concept fold를 공유), `delivery/redelivery.rs`(거부 문장, 대상 바이트 비교, 미리보기 행), `delivery/{records,read,commands,digest}.rs`와 `delivery.rs`(`ExportHandoffRequest.redelivers`), `artifact_generated.rs`·`impact.rs`(`DraftImpact::position()` 접근자와 `derive`·`wire_rows` pub(crate) 노출; 동작 불변), `lib.rs` re-export, testkit conformance `persistence/delivery_export.rs`(`delivery_redelivery` 시나리오 추가).
+- wire: `HandoffPreviewRequestWire.redelivers`, `HandoffExportRequestWire.redelivers`, `HandoffPreviewWire.redelivery`, `HandoffExportRecordWire.{item_refs, redelivers, redelivered_as, comparison}`, `HandoffSuccessorWire`, `HandoffChangeWire`, `HandoffComparisonWire`, `HandoffRedeliveryPreviewWire`; 모두 없을 때/비었을 때 직렬화하지 않는다.
+- adapters: `event_wire`·`ledger_codec`·PG/Turso `topic_store`·`legacy_identity`는 7.9의 `Delivery` 중첩 arm이 그대로 덮는다(컴파일러가 새 변형을 요구하지 않았고 `adapters/tests/event_wire.rs`·`legacy_identity` 테스트에 새 변형 사례를 더했다). testkit `commit_memory::belongs`도 `event.topic_id()`로 덮인다.
+- server: `sse/mod.rs`는 변경 없음(`NotificationDecision::Delivery` → `ChangeKind::Delivery` 재사용). `sse/tests.rs`에 연결 이벤트(replay·live) 사례 추가.
+- web: `artifacts/handoff/{compare,redelivery}.rs`(새), `handoff.rs`·`records.rs`·`export.rs`·`attempt.rs`(재전달 모드, retained request에 `redelivers`, `CommandFailure::Told`).
+- e2e/문서: `e2e/handoff-redelivery.spec.ts`(3 tests), `support.ts`(`handoffRecord` 하나), `playwright.config.ts`, README(새 절·수치).
+
+**실제 이름·구조로 다시 잡은 것(계획 전용 이름과의 차이)**
+- e2e 수치: 계획의 61 / 60 / 159가 아니라 7.9 이후 실제 README(58 spec / 57 existing / 157) 기준 **59 spec / 58 existing / stack당 160 tests**(+1 spec, +3 tests).
+- 이름: 계획의 `DeliveredComparison`/`delivered_changes(...)` 시그니처는 실제 `delivery/compare.rs`의 `delivered_changes(&DeliveryState, &[u64], &CompareFacts) -> BTreeMap<u64, DeliveredComparison>`(구조)와 `comparisons(...)`(문장·실패 처리)로 나눴다. 7.11은 `delivered_changes`를 그대로 호출한다. `HandoffComparisonWire`에 `unavailable: bool`(false면 생략)을 더했다(실패한 평가를 "변경 없음"으로 보이지 않기 위함).
+- **연결은 export 바로 뒤 같은 batch**: `last_export` 규칙으로 fold가 "직전 이벤트가 그 export"일 때만 연결을 받는다(다른 순서의 저장 스트림은 `Unavailable`). 연결은 export 작성자·`topic_version`을 반복해야 한다.
+- **분기 판정은 domain 한 곳**: `delivered_successor(previous, except)`를 `decide_redelivery_link`·`decide_confirm_delivery`·`evolve`가 공유한다. 전달 확인되지 않은 분기 export는 막지 않고 **첫 전달 확인만 인정**한다(계획 USER-DECISION 7).
+- **digest**: 재전달이 아닌 export의 digest는 7.9 바이트와 같다(독립 오라클 단위 테스트가 필드가 없을 때 동일 바이트를 확인). 재전달은 길이 접두 `"redelivers"`와 big-endian `u64`를 끝에 붙인다. 같은 command id에 `redelivers` 유무가 다르면 `Conflict`.
+- **replay 규칙**: 7.9 replay 경로(인가 → replay → 판정 재현 시에만 바이트)는 그대로이며 replay에는 연결 검사를 다시 하지 않는다(연결은 첫 batch의 사실). 제거된 구성원은 replay도 `not found`.
+- **보수적 선택**: `item_refs`는 재전달 가능한 사슬 머리(전달 확인됨 + 전달 확인된 후속 없음)에만 실어 숫자만 노출한다. 비교는 표시되는 최대 20개 기록·전달 확인된 기록에만 계산하고, 같은 `CachedContent`·`Context` 하나를 후보와 공유해 snapshot 1회·recheck 1회를 유지한다(application 테스트가 계수). 7.2 `derive`는 전달된 초안이 있을 때만 돌린다.
+- **비교 규칙의 구현 선택**: 공식 재논의는 export의 `topic_version`보다 늦게 열린 것만 변경으로 센다(export 당시 이미 열려 있던 재논의는 전달 뒤 변경이 아님). 초안 영향은 `DraftImpact::position() > export 위치`인 것만이며 원인 문장은 7.2/7.7이 이미 viewer별로 거른 `wire_rows`의 `cause`와 `part`(부분 없음 = `undetermined`)다. 같은 원인이 여러 부분에 닿으면 부분마다 한 행이다(e2e·application 테스트가 실제 행을 고정). 계보 철회 개수는 항목별로 `기록된 입력 중 출처 자료가 철회·접근 상실·공통 가시 아님·미확인이거나 본문이 없는 distinct 출처` 수다.
+- 웹: 재전달 export 거부 문장은 숫자를 포함하므로 서버 문장 4종을 정확한 형태로만 받는 `redelivery_message`가 `Declined`/`Told`로 보여 주고, 그 밖의 문장은 기존대로 미확정이다. 재전달 모드·`redelivers`는 retained request(`export.rs::export_request`)에 들어가며 Reload·live 갱신이 이를 바꾸지 않는다(기존 `HandoffCommands` 보존 경로).
+
+**테스트(추가)**: domain `delivery_redelivery`(14)·`delivery_events`(+golden 1·직렬화/중첩 사례)·`access.rs` 알림 사례; wire `handoff_delivery_wire`(+4); application `delivery_export`(+15: 연결 batch·거부 문장·digest Conflict·제거된 구성원·fault 5단계·분기·경쟁·비정상 연결 6종·비교 규칙 각 arm·viewer 동일·평가 실패·snapshot 1회), `digest.rs` 단위(+1 독립 오라클), `delivery/redelivery.rs` 단위(4); conformance `delivery_redelivery`(memory·Turso·PG); adapters `event_wire`·`legacy_identity` 사례; server `handoff_access`(재전달 시나리오)·`sse/tests`(연결 replay·live); web `redelivery_tests`(약 20); e2e 3 tests.
+
 ## Plan Change Log
 
+- 2026-11-10: 7.2–7.9 구현 이후 실제 코드(`delivery/{read,items,records,commands,digest}.rs`, `artifact_generated/{handoff,impact}.rs`, `wire/delivery.rs`, `web/artifacts/handoff*`, README 수치)로 선행 이름을 다시 확인했다. 의도 계약(`<intent-contract>`)은 바꾸지 않았다.
+- 2026-11-10: e2e 수치 목표를 61 / 60 / 159에서 **59 / 58 / 160**으로 정정(실제 7.9 이후 README: 58 spec files, 157 tests; 이 이야기는 spec 1개·test 3개 추가).
+- 2026-11-10: `decide_redelivery_link`의 `RedeliveryError`는 계획의 4종에 이미 연결된 export의 전달 확인 분기용 `AlreadyRedelivered`를 더했다(계획 본문). `DeliveryError`에 `InvalidLink`(저장 연결의 번호·작성자·topic_version·digest 불일치, export 직후가 아님)와 `Redelivery(RedeliveryError)`를 더했다.
+- 2026-11-10: wire에 `HandoffExportRecordWire.item_refs`(재전달 모드가 이전 항목을 숫자로 다시 선택하기 위한 항목 식별자; 사슬 머리에만, UUID 없음)와 `HandoffComparisonWire.unavailable`을 더했다(계획 DTO에 없던 필드; 평가 실패를 "변경 없음"으로 보이지 않는 교훈 적용).
+- 2026-11-10: 같은 원인이 여러 부분에 닿으면 부분마다 한 행(예: 불변 조건이 아닌 개념 정정이 4개 부분 행 + `undetermined`)으로 보인다(7.2 `derive`의 (draft, part, cause) 단위를 그대로 따름).
+
+- 2026-11-10 (독립 리뷰 반영): ① 개념·관계의 출처 철회 개수는 기록된 입력의 이벤트가 아니라 전달된 meaning/relation **version의 출처 목록**(자료 id 기준 중복 제거)으로 센다. ② 비교의 초안 원인 문장은 7.2의 **숫자 전용** `cause_sentence(PartCauseKind)`만 쓰고(제목·철회 사유·발췌 없음) S-09 viewer 문장을 쓰지 않는다. ③ 구조 단계는 viewer 무관이다: 현재 구성원 **모두**에게 유효한 원인(교집합)만 센다. ④ 읽기 불가 초안의 영향 행도 숫자 전용이라 본문 없이 도출되므로 영향 행과 별도 `can no longer be read here` 행을 **모두** 둔다(이전에는 영향 행을 버렸다). ⑤ 행 순서는 변경의 ledger 위치이고 standing 행은 항상 뒤다. ⑥ 대상 비교는 요청의 **trim 전** 텍스트(제어문자 검사 뒤)를 기록된 대상과 비교한다. ⑦ 비교 진입점 `compare::{structure, delivered_changes, render}`와 `Context`를 `pub(crate)`로 열었다(7.11용). ⑧ 웹: 읽기 실패는 재전달 모드와 함께 대상·목적도 지우고, "Delivered before but not available now"는 현재 후보로 매번 다시 계산하며, 오래된 기록에서의 `Prepare a re-delivery`는 `The records changed. Reload the handoff, then prepare the re-delivery again.`를 보이고, 같은 id를 쓰던 두 경고를 하나로 합쳤다. ⑨ 분기: 다른 형제가 전달 확인된 미전달 export는 `Its delivery cannot be recorded because Export {k} was recorded as delivered.`를 보이고 전달 폼을 내지 않는다(새 고정 문구; 사슬 머리 규칙은 서버가 이미 전달 확인된 후속이 있으면 `item_refs`를 보내지 않으므로 `Prepare a re-delivery`도 없다).
+- **리뷰 주장 반박(증거)**: (a) "NotCurrent면 `Official record v{n} is no longer current.` 행": 이 문구는 *기록이 현재 공식 기록이 아님*(현재 없음·더 낮은 version·다른 event)일 때의 행이고(계획 본문 "그 밖에 현재가 아니면"), `OfficialAgreementState::NotCurrent`는 topic이 합의 시점보다 진행되면 **원인 기록 없이도** 되므로 이를 행으로 만들면 I/O 표 첫 줄(무관한 claim 추가 → `No recorded change…`, 이벤트 0)이 깨진다(테스트 `the_standing_of_the_official_record_follows_the_closed_list`가 구성원 추가 뒤 행 없음을 고정). (b) "둘째 전달 확인은 Conflict": 계획은 Conflict에 문장 `Export 1 was already re-delivered by another export. Reload the handoff.`를 붙이는데 `WorkbenchError::Conflict`의 표시는 고정 문장(`Context changed since you loaded it…`)이라 그 문장을 실을 수 없다. 같은 사슬의 경쟁(기대 버전 충돌)은 실제로 `Conflict`이고(테스트 `a_race_between_two_deliveries…`), 재시도된 분기 거부는 계획 문장을 가진 `Invalid`로 남긴다(브라우저에서는 둘 다 확정 거부).
+- 미완/보류: 개념·관계 출처 철회의 conformance 시나리오는 추가하지 못했다(application 테스트가 memory에서 고정). registrant 전용 원인이 달라지는 행 차이는 출처 폐쇄 때문에 전달된 항목에서는 만들 수 없어, 교집합 규칙과 "비공개 자료 변경은 누구의 행도 바꾸지 않는다" 테스트로 고정했다.
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review` thorough, 두 청크; 구현자 sonnet-5.5와 다른 gpt-6.1-sol: edge-case-hunter(A,B)·intent-alignment, glm-5.3: blind-hunter(A,B)·verification-gap).
+  - 수정: 전달된 개념·관계의 출처 손실 개수(의미·관계 version이 기록한 출처 기준, 자료 단위 중복 제거), 비교 행의 원인 문장을 숫자만 쓰는 형태로 바꿔 제목·철회 이유·본문 발췌 누출 차단(비공개 자료 변경·열린 재논의 창의 비어 있지 않은 검증), 행 집합을 viewer 독립(모든 현재 구성원에게 유효한 원인의 교집합)으로, 읽을 수 없는 초안에도 영향 행과 읽기 불가 행 병기, 대상 비교를 요청 원문(trim 전) 기준으로, 비교 진입점 `pub(crate)`(7.11용), 행 순서를 변경의 ledger 위치로, 읽기 실패 때 재전달 양식 전체 초기화, 사라진 항목 안내 재계산·stale 클릭 안내·중복 DOM id, 형제 재전달이 이미 전달 확인된 경우의 고정 문장과 양식 제거, 재전달 export 경합 둘·형제 전달 경합·earlier 대상 읽기 실패·알림·`previous_bundle_sha256` 단언·e2e의 서버 파생 변경 행과 미전달 후속 무비교 테스트, 문서 주석.
+  - 반증: (a) `NotCurrent` 표준 상태에서 "no longer current" 행을 내야 한다는 지적 — 구성원 추가 같은 원인 없는 변경으로도 `NotCurrent`가 되는데 이는 계획의 첫 edge case(무관한 변경은 `No recorded change`)와 충돌하며 계획의 행은 "더는 현재 공식 기록이 아님"이고 이미 구현되어 있음(`the_standing_of_the_official_record_follows_the_closed_list`가 무행을 고정). (b) 두 번째 전달 확인 거절이 `Conflict`여야 한다는 지적 — `WorkbenchError::Conflict`의 고정 `Display`가 계획의 문장을 싣지 못해 `Invalid`로 두었고 실제 경합은 `Conflict`로 시험됨.
+  - 보류(`deferred-work.md`): 기록 하나의 텍스트 누락이 모든 비교를 지우는 결합, 거절 문장의 위치(7.12가 wire로 올림), 개념·관계 출처 손실의 Turso/PG conformance, 브라우저 수준 event count.
+- 게이트: 모두 통과(첫 실행).
 
 ## Design Notes
 
@@ -143,3 +183,12 @@ deferred: []
 9. OQ-7 미결 동안 UI는 외부 사본을 회수·변경·삭제할 수 없고 여기서의 철회·삭제가 사본에 미치지 않으며 보존·삭제 규칙이 아직 정해지지 않았다고만 말한다. 보존 기간·실삭제는 구현하지 않는다.
 10. 기록·비교·재전달 권한은 7.9와 같은 현재 사안 구성원 전체다.
 11. 신규 browser spec 1개 3 tests로 7.9 기준 60 / 59 / 156에서 61 spec / 60 existing / backend stack당 159 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `84eab37`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2842 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 160 passed, Turso 160 passed. README 기준 59 spec files / 58 `existing` / 160 tests per stack.
+- 새 이벤트 1개(`HandoffRedeliveryLinked`), 새 golden 1개(`delivery_handoff_redelivery_linked`), 기존 golden 변경 없음.
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3의 `bmad-code-review` thorough. 보류 항목은 `deferred-work.md`.
+- 환경: 사용자의 observability 작업(xtask/observe, otel, docker-compose, .env.example, .gitignore, Cargo.lock, README의 OTel 절)은 커밋에서 제외했다.

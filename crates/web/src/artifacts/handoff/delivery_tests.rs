@@ -28,6 +28,7 @@ fn previewed(exportable: bool, sha: Option<&str>) -> HandoffPreviewWire {
         bundle_json: sha.map(|_| "{\n  schema_version: 1\n}".into()),
         bundle_sha256: sha.map(str::to_owned),
         exportable,
+        redelivery: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn preview_request_of() -> HandoffPreviewRequestWire {
                 confirmed: true,
             },
         ],
+        redelivers: None,
     }
 }
 
@@ -103,7 +105,16 @@ fn record(export: u64, delivery: Option<HandoffDeliveryRecordWire>) -> HandoffEx
             "Concept 1 (2 meanings)".into(),
         ],
         bundle_sha256: SHA.into(),
+        // The server compares every delivered export (here: no change).
+        comparison: delivery.as_ref().map(|_| HandoffComparisonWire {
+            changes: Vec::new(),
+            withdrawn_sources: false,
+            unavailable: false,
+        }),
         delivery,
+        item_refs: Vec::new(),
+        redelivers: None,
+        redelivered_as: Vec::new(),
     }
 }
 
@@ -284,6 +295,7 @@ fn the_export_request_is_exactly_the_previewed_request_and_its_digest() {
             purpose: preview.purpose,
             items: preview.items,
             bundle_sha256: SHA.into(),
+            redelivers: None,
         }
     );
     // The text goes as typed, untrimmed, exactly as previewed.
@@ -755,7 +767,7 @@ fn RecordsHarness(
     unavailable: bool,
     refusal: Option<(u64, &'static str)>,
 ) -> Element {
-    rsx! { RecordsSection { records, total, unavailable, busy: false, refusal, ondeliver: move |_| {} } }
+    rsx! { RecordsSection { records, total, unavailable, busy: false, refusal, told: None, ondeliver: move |_| {}, onprepare: move |_| {} } }
 }
 
 fn render_records_read(
@@ -1240,6 +1252,7 @@ fn a_request_on_its_way_when_the_screen_went_is_restored_as_unknown() {
     let mut statement_screen = DeliveryState {
         attempt: back.delivery.clone(),
         refusal: None,
+        told: None,
     };
     assert_eq!(
         statement_screen.recover().map(|(sent, _)| sent),
