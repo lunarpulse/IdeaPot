@@ -35,8 +35,8 @@ async fn record_inner(
     request: RecordClientAnswerRequest,
 ) -> Result<(ClientRelayReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
         return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
     }
@@ -153,8 +153,8 @@ async fn opinion_inner(
     request: RecordClientOpinionRequest,
 ) -> Result<(ClientOpinionReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
         return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
     }
@@ -292,9 +292,9 @@ async fn correct_inner(
     request: CorrectClientStatementRequest,
 ) -> Result<(ClientCorrectionReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
-    let reason = block(&request.reason, REASON_MAX, REASON_MESSAGES)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let reason = raw_block(&request.reason, REASON_MAX, REASON_MESSAGES)?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
         return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
     }
@@ -449,8 +449,8 @@ async fn supersede_inner(
     request: SupersedeClientStatementRequest,
 ) -> Result<(ClientSupersessionReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
         return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
     }

@@ -15,6 +15,10 @@ use ideapot_domain::delivery::{
     decide_redelivery_link, DeliveryError, DeliveryState, ExportedItem, LinkRedelivery,
     RedeliveryError,
 };
+use ideapot_wire::{
+    HANDOFF_REDELIVERY_ALREADY, HANDOFF_REDELIVERY_NOT_DELIVERED, HANDOFF_REDELIVERY_NOT_LATEST,
+    HANDOFF_REDELIVERY_TARGET_DIFFERS,
+};
 use std::collections::BTreeMap;
 
 /// The refusal of a re-delivery in the member's words. `previous` is the
@@ -23,18 +27,22 @@ pub(super) fn redelivery_error(previous: u64, error: DeliveryError) -> Workbench
     match error {
         DeliveryError::NotMember => WorkbenchError::NotFound,
         DeliveryError::Redelivery(RedeliveryError::Missing) => selection_changed(),
-        DeliveryError::Redelivery(RedeliveryError::NotDelivered) => invalid(&format!(
-            "Export {previous} can't be re-delivered because its delivery was never recorded."
-        )),
-        DeliveryError::Redelivery(RedeliveryError::NotLatest { by }) => invalid(&format!(
-            "Export {previous} was already re-delivered as Export {by}. Start from the latest delivery."
-        )),
-        DeliveryError::Redelivery(RedeliveryError::TargetDiffers) => invalid(&format!(
-            "A re-delivery goes to the same external target as Export {previous}. Start a new handoff for a different target."
-        )),
-        DeliveryError::Redelivery(RedeliveryError::AlreadyRedelivered) => invalid(&format!(
-            "Export {previous} was already re-delivered by another export. Reload the handoff."
-        )),
+        DeliveryError::Redelivery(RedeliveryError::NotDelivered) => {
+            let [before, after] = HANDOFF_REDELIVERY_NOT_DELIVERED;
+            invalid(&format!("{before}{previous}{after}"))
+        }
+        DeliveryError::Redelivery(RedeliveryError::NotLatest { by }) => {
+            let [before, between, after] = HANDOFF_REDELIVERY_NOT_LATEST;
+            invalid(&format!("{before}{previous}{between}{by}{after}"))
+        }
+        DeliveryError::Redelivery(RedeliveryError::TargetDiffers) => {
+            let [before, after] = HANDOFF_REDELIVERY_TARGET_DIFFERS;
+            invalid(&format!("{before}{previous}{after}"))
+        }
+        DeliveryError::Redelivery(RedeliveryError::AlreadyRedelivered) => {
+            let [before, after] = HANDOFF_REDELIVERY_ALREADY;
+            invalid(&format!("{before}{previous}{after}"))
+        }
         _ => WorkbenchError::Unavailable,
     }
 }

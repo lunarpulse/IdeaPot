@@ -3,10 +3,10 @@ use super::digest::{add_digest, correct_digest, create_digest};
 use super::impact::{DecisionReach, Reach};
 use super::sources::{check_choices, resolve, Candidates, Resolved};
 use super::{
-    block, fold_concepts, line, AddMeaningRequest, ConceptReceipt, CorrectMeaningRequest,
-    CreateConceptRequest, StoredReceipt, ADD, CANNOT_RECORD, CORRECT, CREATE, DUPLICATE_LINK,
-    DUPLICATE_RELATION, MEANING_MESSAGES, NOT_HUMAN, NO_RELATION, NO_TARGET, REASON_MESSAGES,
-    RETRACTED, SELF_RELATION, SERVICE, TERM_MESSAGES,
+    fold_concepts, AddMeaningRequest, ConceptReceipt, CorrectMeaningRequest, CreateConceptRequest,
+    StoredReceipt, ADD, CANNOT_RECORD, CORRECT, CREATE, DUPLICATE_LINK, DUPLICATE_RELATION,
+    MEANING_MESSAGES, NOT_HUMAN, NO_RELATION, NO_TARGET, REASON_MESSAGES, RETRACTED, SELF_RELATION,
+    SERVICE, TERM_MESSAGES,
 };
 use crate::services::client_relay::fold_client_relay;
 use crate::services::context_change::{caused_advance, ContextAdvance};
@@ -14,7 +14,7 @@ use crate::services::observe;
 use crate::services::premise::{premise_declarations, premise_graph};
 use crate::services::reconsideration::fold_reconsiderations;
 use crate::services::topic_command::{
-    member_snapshot, person, topic_command_key, TopicCommandPorts,
+    member_snapshot, person, raw_block, raw_line, topic_command_key, TopicCommandPorts,
 };
 use crate::services::workbench::{Fold, WorkbenchError};
 use crate::{
@@ -147,13 +147,15 @@ pub(super) fn stored_bytes<T: serde::Serialize>(stored: &T) -> Result<Vec<u8>, W
 }
 
 /// What a correction declares and writes beyond its own event.
-pub(super) struct Followup {
+pub(super) enum Followup {
     /// The decision, premise-chain claim and official streams the command
-    /// judged, declared at their judged versions.
-    pub declared: Vec<ExpectedStreamVersion>,
-    /// The caused context advance, only for a correction that reaches the
-    /// decision.
-    pub reaction: Option<ContextAdvance>,
+    /// judged, declared at their judged versions, for a correction that does
+    /// not reach the decision.
+    Declared(Vec<ExpectedStreamVersion>),
+    /// The caused context advance of a correction that reaches the decision;
+    /// its expected streams are those same declarations followed by the
+    /// reaction's own.
+    Advance(ContextAdvance),
 }
 
 pub(super) async fn commit_judged(
@@ -238,34 +240,30 @@ fn assemble(
         },
         event,
     }];
-    if let Some(followup) = followup {
-        for declared in followup.declared {
-            expected
-                .entry(declared.stream_id)
-                .or_insert(declared.version);
-        }
-        if let Some(reaction) = followup.reaction {
-            for declared in reaction.expected {
-                expected
-                    .entry(declared.stream_id)
-                    .or_insert(declared.version);
-            }
-            for pending in reaction.events {
-                events.push(RecordedDomainEvent {
-                    header: EventHeader {
-                        schema_version: 1,
-                        event_id: pending.event_id,
-                        causation_id: pending.causation_id,
-                        correlation_id: key.key,
-                        actor: principal.actor.clone(),
-                        recorded_at,
-                        stream_id: pending.stream_id,
-                        payload: crate::canonicalize(&pending.event),
-                    },
-                    event: pending.event,
-                });
-            }
-        }
+    let (declared, reaction) = match followup {
+        Some(Followup::Declared(declared)) => (declared, Vec::new()),
+        Some(Followup::Advance(advance)) => (advance.expected, advance.events),
+        None => (Vec::new(), Vec::new()),
+    };
+    for declared in declared {
+        expected
+            .entry(declared.stream_id)
+            .or_insert(declared.version);
+    }
+    for pending in reaction {
+        events.push(RecordedDomainEvent {
+            header: EventHeader {
+                schema_version: 1,
+                event_id: pending.event_id,
+                causation_id: pending.causation_id,
+                correlation_id: key.key,
+                actor: principal.actor.clone(),
+                recorded_at,
+                stream_id: pending.stream_id,
+                payload: crate::canonicalize(&pending.event),
+            },
+            event: pending.event,
+        });
     }
     CommitBatch {
         topic_guard: judged.guarded.then(|| {
@@ -329,10 +327,7 @@ fn follow_correction(
         version: official.version,
     });
     if !matches!(reach.decision, DecisionReach::Reached { .. }) {
-        return Ok(Some(Followup {
-            declared,
-            reaction: None,
-        }));
+        return Ok(Some(Followup::Declared(declared)));
     }
     let cause = ChangeCause {
         kind: ChangeCauseKind::ConceptCorrected,
@@ -342,18 +337,8 @@ fn follow_correction(
         },
         event_id,
     };
-    let advance = caused_advance(
-        ports,
-        snapshot,
-        cause,
-        event_id,
-        declared.clone(),
-        principal_id,
-    )?;
-    Ok(Some(Followup {
-        declared,
-        reaction: Some(advance),
-    }))
+    let advance = caused_advance(ports, snapshot, cause, event_id, declared, principal_id)?;
+    Ok(Some(Followup::Advance(advance)))
 }
 
 /// Creates a concept and its first meaning.
@@ -391,8 +376,9 @@ async fn create_inner(
     request: CreateConceptRequest,
 ) -> Result<(ConceptReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let term = line(&request.term, CONCEPT_TERM_MAX_CHARS, TERM_MESSAGES)?;
-    let text = block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES)?;
+    let term = raw_line(&request.term, CONCEPT_TERM_MAX_CHARS, TERM_MESSAGES).map(str::to_owned)?;
+    let text =
+        raw_block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES).map(str::to_owned)?;
     check_choices(&request.sources)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, CREATE, topic_id, request.command_id);
@@ -471,7 +457,8 @@ async fn add_inner(
     request: AddMeaningRequest,
 ) -> Result<(ConceptReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let text = block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES)?;
+    let text =
+        raw_block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES).map(str::to_owned)?;
     check_choices(&request.sources)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, ADD, topic_id, request.command_id);
@@ -556,8 +543,10 @@ async fn correct_inner(
     request: CorrectMeaningRequest,
 ) -> Result<(ConceptReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let text = block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES)?;
-    let reason = block(&request.reason, CONCEPT_REASON_MAX_CHARS, REASON_MESSAGES)?;
+    let text =
+        raw_block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES).map(str::to_owned)?;
+    let reason =
+        raw_block(&request.reason, CONCEPT_REASON_MAX_CHARS, REASON_MESSAGES).map(str::to_owned)?;
     check_choices(&request.sources)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, CORRECT, topic_id, request.command_id);

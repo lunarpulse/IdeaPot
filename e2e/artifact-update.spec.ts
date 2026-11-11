@@ -19,7 +19,7 @@ type Basis = { rendered_version: number; topic_version: number; official_version
 type PartDiff = { heading: string; regenerated: boolean; changed: boolean; causes: string[]; before: string | null; after: string | null };
 type Pending = { parts: { heading: string; causes: string[] }[]; undetermined: boolean };
 type Draft = {
-  version: number; generated_topic_version: number; generated_by: string; standing: "current" | "review_needed" | "source_unavailable";
+  version: number; official_version: number; generated_topic_version: number; generated_by: string; standing: "current" | "review_needed" | "source_unavailable";
   status: "draft" | "official_marked"; superseded: boolean; mark?: { marked_by: string; marked_topic_version: number };
   update?: { base_version: number; diff_hidden: boolean; parts: PartDiff[] }; pending?: Pending;
   body: string | null; sections: { heading: string; basis: Basis; lineage: Lineage[] }[];

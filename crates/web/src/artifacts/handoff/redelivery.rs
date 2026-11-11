@@ -129,24 +129,13 @@ fn between(message: &str, prefix: &str, suffix: &str) -> Option<u64> {
 /// A refusal of the server that names an export number, when it is exactly
 /// one of the four wordings of a re-delivery (never any other text).
 pub(super) fn redelivery_message(message: &str) -> Option<String> {
-    let known = between(
-        message,
-        "Export ",
-        " can't be re-delivered because its delivery was never recorded.",
-    )
-    .is_some()
-        || between(
-            message,
-            "A re-delivery goes to the same external target as Export ",
-            ". Start a new handoff for a different target.",
-        )
-        .is_some()
-        || between(
-            message,
-            "Export ",
-            " was already re-delivered by another export. Reload the handoff.",
-        )
-        .is_some()
+    let [before, after] = HANDOFF_REDELIVERY_NOT_DELIVERED;
+    let known = between(message, before, after).is_some()
+        || {
+            let [before, after] = HANDOFF_REDELIVERY_TARGET_DIFFERS;
+            between(message, before, after).is_some()
+        }
+        || is_branch_refusal(message)
         || redelivered_as(message);
     known.then(|| message.to_owned())
 }
@@ -154,13 +143,14 @@ pub(super) fn redelivery_message(message: &str) -> Option<String> {
 /// `Export {n} was already re-delivered as Export {m}. Start from the latest
 /// delivery.`
 fn redelivered_as(message: &str) -> bool {
-    let Some(rest) = message.strip_prefix("Export ") else {
+    let [before, between, after] = HANDOFF_REDELIVERY_NOT_LATEST;
+    let Some(rest) = message.strip_prefix(before) else {
         return false;
     };
-    let Some((first, rest)) = rest.split_once(" was already re-delivered as Export ") else {
+    let Some((first, rest)) = rest.split_once(between) else {
         return false;
     };
-    let Some(second) = rest.strip_suffix(". Start from the latest delivery.") else {
+    let Some(second) = rest.strip_suffix(after) else {
         return false;
     };
     [first, second]
@@ -171,12 +161,8 @@ fn redelivered_as(message: &str) -> bool {
 /// Whether `message` is the refusal of a delivery statement for an export
 /// whose earlier export another linked export already re-delivered.
 pub(super) fn is_branch_refusal(message: &str) -> bool {
-    between(
-        message,
-        "Export ",
-        " was already re-delivered by another export. Reload the handoff.",
-    )
-    .is_some()
+    let [before, after] = HANDOFF_REDELIVERY_ALREADY;
+    between(message, before, after).is_some()
 }
 
 /// The form's re-delivery notice: which export, the target kept as it was,

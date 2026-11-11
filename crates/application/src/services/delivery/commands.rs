@@ -8,10 +8,7 @@ use super::redelivery::{redelivery_error, same_target};
 use super::{
     fold_delivery, invalid, purpose, selection_changed, selections, target,
     ConfirmHandoffDeliveryRequest, ExportHandoffRequest, HandoffDeliveryReceipt,
-    HandoffExportReceipt, HandoffPorts, Refusal, ALREADY_DELIVERED, BUNDLE_CHANGED,
-    CONFIRM_EVERY_ITEM, CONFIRM_FILE, DELIVERED_BEFORE_EXPORT, DELIVERED_IN_FUTURE,
-    ENTER_DELIVERY_DATE, EXPORT_CHANGED, NOT_ALL_INCLUDED, NOT_HUMAN_DELIVERY, NOT_HUMAN_EXPORT,
-    PREVIEW_AGAIN, SERVICE, TOO_LARGE,
+    HandoffExportReceipt, HandoffPorts, Refusal, NOT_HUMAN_DELIVERY, NOT_HUMAN_EXPORT, SERVICE,
 };
 use crate::{
     AccessReadPort, AccessService, CommitBatch, CommitReceipt, ContentRef, ContentWrite,
@@ -25,6 +22,12 @@ use ideapot_domain::delivery::{
     RedeliveryError, MAX_EXPORT_INPUTS, MICROS_PER_DAY,
 };
 use ideapot_kernel::hashchain::EventHeader;
+use ideapot_wire::{
+    HANDOFF_ALREADY_DELIVERED, HANDOFF_BUNDLE_CHANGED, HANDOFF_CONFIRM_EVERY_ITEM,
+    HANDOFF_CONFIRM_FILE, HANDOFF_DELIVERED_BEFORE_EXPORT, HANDOFF_DELIVERED_IN_FUTURE,
+    HANDOFF_ENTER_DELIVERY_DATE, HANDOFF_EXPORT_CHANGED, HANDOFF_NOT_ALL_INCLUDED,
+    HANDOFF_PREVIEW_AGAIN, HANDOFF_TOO_LARGE,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -57,7 +60,7 @@ fn latest_cursor(cursor_tokens: Vec<String>) -> Result<String, WorkbenchError> {
 fn export_error(error: DeliveryError) -> WorkbenchError {
     match error {
         DeliveryError::NotMember => WorkbenchError::NotFound,
-        DeliveryError::TooManyInputs => invalid(TOO_LARGE),
+        DeliveryError::TooManyInputs => invalid(HANDOFF_TOO_LARGE),
         _ => WorkbenchError::Unavailable,
     }
 }
@@ -67,11 +70,11 @@ fn export_error(error: DeliveryError) -> WorkbenchError {
 fn delivery_error(error: DeliveryError, previous: Option<u64>) -> WorkbenchError {
     match error {
         DeliveryError::NotMember => WorkbenchError::NotFound,
-        DeliveryError::UnknownExport => invalid(EXPORT_CHANGED),
-        DeliveryError::AlreadyDelivered => invalid(ALREADY_DELIVERED),
-        DeliveryError::DeliveredInFuture => invalid(DELIVERED_IN_FUTURE),
-        DeliveryError::DeliveredBeforeExport => invalid(DELIVERED_BEFORE_EXPORT),
-        DeliveryError::InvalidDate => invalid(ENTER_DELIVERY_DATE),
+        DeliveryError::UnknownExport => invalid(HANDOFF_EXPORT_CHANGED),
+        DeliveryError::AlreadyDelivered => invalid(HANDOFF_ALREADY_DELIVERED),
+        DeliveryError::DeliveredInFuture => invalid(HANDOFF_DELIVERED_IN_FUTURE),
+        DeliveryError::DeliveredBeforeExport => invalid(HANDOFF_DELIVERED_BEFORE_EXPORT),
+        DeliveryError::InvalidDate => invalid(HANDOFF_ENTER_DELIVERY_DATE),
         DeliveryError::Redelivery(RedeliveryError::AlreadyRedelivered) => previous
             .map_or(WorkbenchError::Unavailable, |previous| {
                 redelivery_error(previous, error)
@@ -112,17 +115,17 @@ fn recorded_event(
 fn exportable(judged: &Judgement, submitted_sha256: &str) -> Result<(), WorkbenchError> {
     match &judged.bundle {
         Some(_) if judged.all_allowed => {}
-        _ => return Err(invalid(NOT_ALL_INCLUDED)),
+        _ => return Err(invalid(HANDOFF_NOT_ALL_INCLUDED)),
     }
     if judged.inputs.len() > MAX_EXPORT_INPUTS {
-        return Err(invalid(TOO_LARGE));
+        return Err(invalid(HANDOFF_TOO_LARGE));
     }
     if judged
         .bundle
         .as_ref()
         .is_some_and(|bundle| bundle.sha256 != submitted_sha256)
     {
-        return Err(invalid(BUNDLE_CHANGED));
+        return Err(invalid(HANDOFF_BUNDLE_CHANGED));
     }
     Ok(())
 }
@@ -207,10 +210,10 @@ async fn export_inner(
     let purpose = purpose(&request.purpose)?;
     let selections = selections(&request.items)?;
     if !is_sha256_hex(&request.bundle_sha256) {
-        return Err(invalid(PREVIEW_AGAIN));
+        return Err(invalid(HANDOFF_PREVIEW_AGAIN));
     }
     if selections.iter().any(|selection| !selection.confirmed) {
-        return Err(invalid(CONFIRM_EVERY_ITEM));
+        return Err(invalid(HANDOFF_CONFIRM_EVERY_ITEM));
     }
     if request.redelivers == Some(0) {
         return Err(selection_changed());
@@ -287,7 +290,7 @@ async fn export_inner(
     .map_err(|refusal| match refusal {
         // An item that no longer names anything and one resting on a source
         // not written for every member are the same refusal.
-        Refusal::SelectionChanged => invalid(NOT_ALL_INCLUDED),
+        Refusal::SelectionChanged => invalid(HANDOFF_NOT_ALL_INCLUDED),
         Refusal::Failed(error) => error,
     })?;
     exportable(&judged, &request.bundle_sha256)?;
@@ -458,13 +461,13 @@ async fn confirm_inner(
 ) -> Result<(HandoffDeliveryReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN_DELIVERY)?;
     if request.export == 0 {
-        return Err(invalid(EXPORT_CHANGED));
+        return Err(invalid(HANDOFF_EXPORT_CHANGED));
     }
     if request.delivered_on_micros <= 0 || request.delivered_on_micros % MICROS_PER_DAY != 0 {
-        return Err(invalid(ENTER_DELIVERY_DATE));
+        return Err(invalid(HANDOFF_ENTER_DELIVERY_DATE));
     }
     if !request.acknowledged {
-        return Err(invalid(CONFIRM_FILE));
+        return Err(invalid(HANDOFF_CONFIRM_FILE));
     }
     let topic_id = request.topic_id;
     let key = topic_command_key(
@@ -596,25 +599,28 @@ mod tests {
         );
         assert_eq!(
             exportable(&judged(true, true, MAX_EXPORT_INPUTS + 1), SHA),
-            Err(invalid(TOO_LARGE))
+            Err(invalid(HANDOFF_TOO_LARGE))
         );
         // A refused item comes first, then the limit, then the digest.
         assert_eq!(
             exportable(&judged(false, true, MAX_EXPORT_INPUTS + 1), "x"),
-            Err(invalid(NOT_ALL_INCLUDED))
+            Err(invalid(HANDOFF_NOT_ALL_INCLUDED))
         );
         assert_eq!(
             exportable(&judged(true, false, 0), SHA),
-            Err(invalid(NOT_ALL_INCLUDED))
+            Err(invalid(HANDOFF_NOT_ALL_INCLUDED))
         );
         assert_eq!(
             exportable(&judged(true, true, MAX_EXPORT_INPUTS + 1), "x"),
-            Err(invalid(TOO_LARGE))
+            Err(invalid(HANDOFF_TOO_LARGE))
         );
         assert_eq!(
             exportable(&judged(true, true, 1), &SHA.replace('0', "f")),
-            Err(invalid(BUNDLE_CHANGED))
+            Err(invalid(HANDOFF_BUNDLE_CHANGED))
         );
-        assert_eq!(TOO_LARGE, "The bundle is too large. Choose fewer items.");
+        assert_eq!(
+            HANDOFF_TOO_LARGE,
+            "The bundle is too large. Choose fewer items."
+        );
     }
 }

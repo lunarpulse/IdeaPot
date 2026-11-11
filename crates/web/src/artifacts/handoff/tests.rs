@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::has_uuid;
 
 fn topic() -> Uuid {
     Uuid::from_u128(7)
@@ -181,50 +182,59 @@ fn the_route_is_under_the_topic() {
 
 #[test]
 fn target_is_one_line_checked_before_trimming() {
-    assert_eq!(check_target(""), Err(TARGET_EMPTY));
-    assert_eq!(check_target("   "), Err(TARGET_EMPTY));
-    assert_eq!(check_target("agent\nnext"), Err(TARGET_CONTROL));
-    assert_eq!(check_target("agent\t"), Err(TARGET_CONTROL));
+    assert_eq!(check_target(""), Err(HANDOFF_TARGET_MESSAGES[0]));
+    assert_eq!(check_target("   "), Err(HANDOFF_TARGET_MESSAGES[0]));
+    assert_eq!(check_target("agent\nnext"), Err(HANDOFF_TARGET_MESSAGES[1]));
+    assert_eq!(check_target("agent\t"), Err(HANDOFF_TARGET_MESSAGES[1]));
     // A trailing line break is a control character in what was typed, even
     // though trimming would remove it.
-    assert_eq!(check_target("agent\n"), Err(TARGET_CONTROL));
-    assert_eq!(check_target(&"a".repeat(201)), Err(TARGET_LONG));
+    assert_eq!(check_target("agent\n"), Err(HANDOFF_TARGET_MESSAGES[1]));
+    assert_eq!(
+        check_target(&"a".repeat(201)),
+        Err(HANDOFF_TARGET_MESSAGES[2])
+    );
     assert_eq!(check_target(&format!("  {}  ", "é".repeat(200))), Ok(()));
     assert_eq!(check_target("Implementation agent"), Ok(()));
 }
 
 #[test]
 fn purpose_keeps_line_breaks_and_counts_characters() {
-    assert_eq!(check_purpose(" \n "), Err(PURPOSE_EMPTY));
+    assert_eq!(check_purpose(" \n "), Err(HANDOFF_PURPOSE_MESSAGES[0]));
     assert_eq!(check_purpose("Plan\nthe pilot"), Ok(()));
-    assert_eq!(check_purpose("Plan\r\nthe pilot"), Err(PURPOSE_CONTROL));
-    assert_eq!(check_purpose("Plan\u{7}"), Err(PURPOSE_CONTROL));
+    assert_eq!(
+        check_purpose("Plan\r\nthe pilot"),
+        Err(HANDOFF_PURPOSE_MESSAGES[1])
+    );
+    assert_eq!(check_purpose("Plan\u{7}"), Err(HANDOFF_PURPOSE_MESSAGES[1]));
     assert_eq!(check_purpose(&"ü".repeat(2000)), Ok(()));
-    assert_eq!(check_purpose(&"ü".repeat(2001)), Err(PURPOSE_LONG));
+    assert_eq!(
+        check_purpose(&"ü".repeat(2001)),
+        Err(HANDOFF_PURPOSE_MESSAGES[2])
+    );
 }
 
 #[test]
 fn items_are_one_to_thirty_two_each_once() {
-    assert_eq!(check_items(&[]), Err(NO_ITEMS));
+    assert_eq!(check_items(&[]), Err(HANDOFF_NO_ITEMS));
     let many: Vec<_> = (1..=33)
         .map(|n| selection(concept(n, &[(n, 1)]), true))
         .collect();
-    assert_eq!(check_items(&many), Err(TOO_MANY_ITEMS));
+    assert_eq!(check_items(&many), Err(HANDOFF_TOO_MANY_ITEMS));
     assert_eq!(check_items(&many[..32]), Ok(()));
     assert_eq!(
         check_items(&[
             selection(concept(1, &[(1, 1)]), true),
             selection(concept(1, &[(1, 2)]), false),
         ]),
-        Err(DUPLICATE_ITEM)
+        Err(HANDOFF_DUPLICATE_ITEM)
     );
     assert_eq!(
         check_items(&[selection(official(1), true), selection(official(2), true)]),
-        Err(DUPLICATE_ITEM)
+        Err(HANDOFF_DUPLICATE_ITEM)
     );
     assert_eq!(
         check_items(&[selection(prd(1), true), selection(prd(2), true)]),
-        Err(DUPLICATE_ITEM),
+        Err(HANDOFF_DUPLICATE_ITEM),
         "a draft is keyed by its kind, as the server keys it"
     );
 }
@@ -232,9 +242,9 @@ fn items_are_one_to_thirty_two_each_once() {
 #[test]
 fn precheck_reports_the_first_problem_in_the_servers_order() {
     let items = [selection(official(2), true)];
-    assert_eq!(precheck("", "", &[]), Err(TARGET_EMPTY));
-    assert_eq!(precheck("agent", "", &[]), Err(PURPOSE_EMPTY));
-    assert_eq!(precheck("agent", "plan", &[]), Err(NO_ITEMS));
+    assert_eq!(precheck("", "", &[]), Err(HANDOFF_TARGET_MESSAGES[0]));
+    assert_eq!(precheck("agent", "", &[]), Err(HANDOFF_PURPOSE_MESSAGES[0]));
+    assert_eq!(precheck("agent", "plan", &[]), Err(HANDOFF_NO_ITEMS));
     assert_eq!(precheck("agent", "plan", &items), Ok(()));
 }
 
@@ -425,11 +435,6 @@ fn ids(html: &str) -> Vec<String> {
         .skip(1)
         .filter_map(|rest| rest.split_once('"').map(|(id, _)| id.to_owned()))
         .collect()
-}
-
-fn has_uuid(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
-        .any(|word| Uuid::parse_str(word).is_ok() && word.len() == 36)
 }
 
 #[test]

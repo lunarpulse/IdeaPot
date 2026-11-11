@@ -9,13 +9,13 @@
 //! number of one snapshot (claims in internal id order) and is only valid with
 //! the `target_snapshot` it came from. A link whose target cannot be found is
 //! never shown.
-use super::read::{body, optional_body};
-use super::{WorkbenchError, NO_RELATION, TARGET_UNAVAILABLE};
+use super::{WorkbenchError, NO_RELATION};
 use crate::services::context_reason::excerpt;
 use crate::services::reconsideration::{
     fold_reconsiderations, official_agreement_state, OfficialAgreementState,
 };
 use crate::services::workbench::{state_label, ClaimRefs, Fold};
+use crate::services::{body, optional_body};
 use crate::{ContentStorePort, Uuid, WorkbenchSnapshot};
 use ideapot_domain::agreement::{
     self, decision_stream_id, official_stream_id, DecisionOfficialized, DecisionState,
@@ -24,6 +24,7 @@ use ideapot_domain::agreement::{
 use ideapot_domain::client_relay::{client_relay_stream_id, ClientRelayState, StatementRecord};
 use ideapot_domain::concept::{ConceptState, LinkRecord, LinkTarget};
 use ideapot_kernel::sha2::{Digest, Sha256};
+use ideapot_wire::CONCEPT_TARGET_UNAVAILABLE;
 use ideapot_wire::{
     LinkTargetCandidateWire, LinkTargetChoiceWire, LinkTargetKindWire, LinkedTargetWire,
 };
@@ -210,7 +211,7 @@ impl<'a> Targets<'a> {
         if self.snapshot != target_snapshot {
             return Err(WorkbenchError::Conflict);
         }
-        let unavailable = || WorkbenchError::Invalid(TARGET_UNAVAILABLE.into());
+        let unavailable = || WorkbenchError::Invalid(CONCEPT_TARGET_UNAVAILABLE.into());
         let (target, stream) = match choice.kind {
             LinkTargetKindWire::Claim => {
                 let candidate = usize::try_from(choice.handle)
@@ -465,7 +466,7 @@ pub(super) fn check_choice(choice: &LinkTargetChoiceWire) -> Result<(), Workbenc
         LinkTargetKindWire::Claim | LinkTargetKindWire::Statement
     );
     if choice.version == 0 || (choice.handle == 0) == numbered {
-        return Err(WorkbenchError::Invalid(TARGET_UNAVAILABLE.into()));
+        return Err(WorkbenchError::Invalid(CONCEPT_TARGET_UNAVAILABLE.into()));
     }
     Ok(())
 }

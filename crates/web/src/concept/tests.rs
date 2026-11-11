@@ -1,5 +1,6 @@
 use super::*;
 use crate::command::{failure, Failure};
+use crate::test_support::has_uuid;
 
 const TOPIC: u128 = 7;
 
@@ -200,19 +201,6 @@ fn many(count: u64) -> Vec<ConceptSourceChoiceWire> {
     (1..=count)
         .map(|handle| choice(ConceptSourceKindWire::Statement, handle))
         .collect()
-}
-
-/// Whether `text` holds anything shaped like a UUID.
-fn has_uuid(text: &str) -> bool {
-    text.as_bytes().windows(36).any(|window| {
-        window.iter().enumerate().all(|(index, byte)| {
-            if [8, 13, 18, 23].contains(&index) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-    })
 }
 
 fn assert_in_order(html: &str, parts: &[&str]) {
@@ -701,9 +689,9 @@ fn a_source_that_moved_on_or_is_no_longer_a_candidate_is_not_preselected() {
     let candidates = Candidates {
         snapshot: 9,
         // `Moved` is a candidate only at its new version, `Gone` is none.
-        materials: vec![material(1, "Moved", 2), material(3, "Kept", 1)],
+        materials: vec![material(1, "Moved", 2), material(3, "Kept", 1)].into(),
         // Statement 6 is a candidate at version 2 now, 7 is none.
-        statements: vec![statement(5, 1), statement(6, 2)],
+        statements: vec![statement(5, 1), statement(6, 2)].into(),
     };
     assert_eq!(
         preselected(&current, &candidates),
@@ -726,8 +714,8 @@ fn a_source_that_moved_on_or_is_no_longer_a_candidate_is_not_preselected() {
 fn a_pinned_selection_is_never_re_based_on_a_later_read() {
     let candidates = Candidates {
         snapshot: 9,
-        materials: vec![material(1, "A", 1)],
-        statements: vec![statement(3, 1)],
+        materials: vec![material(1, "A", 1)].into(),
+        statements: vec![statement(3, 1)].into(),
     };
     let chosen = BTreeSet::from([
         Pick::Material {
@@ -748,8 +736,8 @@ fn a_pinned_selection_is_never_re_based_on_a_later_read() {
     // refuses it as a conflict instead of saving fewer sources.
     let moved = Candidates {
         snapshot: 11,
-        materials: vec![],
-        statements: vec![statement(3, 2)],
+        materials: vec![].into(),
+        statements: vec![statement(3, 2)].into(),
     };
     for read in [&candidates, &moved] {
         assert_eq!(selected_of(Some(&pinned), &BTreeSet::new()), chosen);

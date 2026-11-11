@@ -8,6 +8,7 @@ use super::export::*;
 use super::records::*;
 use super::redelivery::*;
 use super::*;
+use crate::test_support::has_uuid;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 /// 2026-11-10 00:00:00 UTC.
@@ -110,18 +111,6 @@ fn render_told(records: Vec<HandoffExportRecordWire>, told: Option<(u64, String)
     let mut dom = VirtualDom::new_with_props(RecordsHarness, RecordsHarnessProps { records, told });
     dom.rebuild_in_place();
     dioxus_ssr::render(&dom)
-}
-
-fn has_uuid(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let hex = |byte: u8| byte.is_ascii_hexdigit();
-    (0..bytes.len().saturating_sub(35)).any(|start| {
-        let window = &bytes[start..start + 36];
-        window.iter().enumerate().all(|(at, byte)| match at {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => hex(*byte),
-        })
-    })
 }
 
 // ── Fixed wording ──────────────────────────────────────────────────────────

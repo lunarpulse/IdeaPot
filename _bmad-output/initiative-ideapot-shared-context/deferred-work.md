@@ -337,3 +337,29 @@
 - `ShareStopped` 이벤트는 share id만 담아 자료로 매핑할 수 없다. 공유 중단으로 생긴 출처 손실은 날짜가 더 이른 이벤트로 대체된다.
 - 핸드오프 화면의 `#handoff-record-{n}` 스크롤이 live 재읽기에서 되풀이되지 않음은 검증하지 않는다(다른 화면의 같은 once-guard 패턴도 검증 없음).
 - 7.2 이전(표식 없는) 초안은 S-10 `pending`이 미확정으로 보고하므로 K-A 항목이 생긴다. S-10과 같은 판단을 쓴 결과다.
+
+## Deferred from: epic-artifacts-and-handoff 7.12 refactor sweep (2026-11-16)
+
+해결한 후보(동작 보존 이동·중복 제거·이름 변경): 원문 제어문자 → trim helper `raw_line`/`raw_block`(application 4개 서비스, `optional_block`의 이중 검사 제거), 생성 초안 commit 조립 `draft_batch`/`draft_event`, 개념 정정 `Followup` 이중 선언(`Declared`/`Advance` enum), 정정 원인 문장 접두 `ConceptCorrectionPrefix`, 본문 읽기 free helper `body`/`optional_body`/`body_if_present`(`services/mod.rs`), `citable_materials`의 `material_common_visible` 재사용, 거절 문장(미리보기·내보내기·전달 확인·재전달 4개·개념 출처/대상)의 wire 상수화, web 원문 pre-check 하나(`command::check_original`), `relay_woke` → `burst_woke`, `RelationList`/`LinkList`의 행별 깊은 복제 제거(`concepts`·`targets`는 `Rc<[…]>`, `Candidates`는 필드를 `Rc<[…]>`로), 읽기 실패 마크업 `LoadFailure`(S-06·S-10 artifacts 화면), web·wire 테스트 `has_uuid`, SSE fixture `set_two_topic_membership`, e2e `replay` → `replayText`, `candidateOf`/`keyOf` → `targetCandidate`, `artifact-update.spec.ts` `Draft` 타입 오류.
+
+남겨 둔 것(이유):
+
+- web `ChoiceSelect` → 공유 `Choice`: `selected` 속성·고정된 stale option·keyed option이 있어 합치면 workbench 모든 select의 DOM이 바뀐다.
+- `read_handoff_candidates` 테스트 전용 `pub`: 숨기려면 web에 새 feature가 필요하다.
+- 7.8 Change Log의 죽은 `ok_or`: 위치 기록이 없고 도달 불가 증명이 없다.
+- e2e `artifactBadgeTexts`, concept e2e의 쓰지 않는 세 번째 계정·사안 시드: e2e 단정·fixture 데이터가 바뀐다.
+- attention `linked_meaning_change` vs `ConceptImpact`: 의미 통합이다.
+- `ConceptSource` canonical 모양(golden 재생성), `ArtifactImpactWire.current_topic_version` 상향, `LinkReceipt` 보강: wire·golden 변경이다.
+- 성능 후보(records content 배치, S-06 무제한 이력, `Targets::of` 재접기, S-09 원인 이중 계산, `Artifact` wake, 인용 이중 계산, relay 이차 스캔, S-10 본문 복제, handoff 이중 fold): 지시에 따라 제외.
+- method형 `body`·`sharing.rs::text`, `scope_objection`/`execution`의 `block`, trim-first 공유 검증: 필드·오류 타입 차이와 거부 범위 확대(5.11/6.10 결정).
+- web `text`/`text_of`/`value` field helper 4벌, `handoff-delivery`/`handoff-redelivery` e2e spec의 지역 locator(`exportButton`·`exportRecovery`·`unavailable`·`deliveredLine`): 에픽 7 plan·리뷰에 기록되지 않은 후보.
+- 데이터 읽기 실패 마크업 중 `artifacts/handoff.rs`(`id: "handoff-load-error"`)·execution·impact·agreement: 속성·문구가 달라 `LoadFailure`로 합치면 DOM이 바뀐다.
+- `redelivery_notice`·`compared_heading`·`identical_line`: web 화면에만 있는 문구(application에 같은 문장 없음).
+- wasm-opt Dockerfile, `ProtectedRoutes` epoch 조사: 저장소 결정·조사 항목.
+
+## Deferred from: epic-artifacts-and-handoff 7.12 review (2026-11-17)
+
+- `Candidates`의 `Rc<[…]>`는 빈 목록에서도 할당한다(미미). `RelationList`/`LinkList`가 같은 `ConceptsWire`에서 각각 `shared_concepts`·`Candidates::of`를 만들어 한 화면 렌더에 두 번 복제한다(한 번으로 올릴 수 있음).
+- 7.12는 전후 memory conformance 보고서 byte 비교를 하지 못했다(기준 보고서 없음). 기존 conformance·golden·digest oracle이 그대로 통과한 것으로 갈음했다.
+- wire 거절 문장이 자체 한도 상수(32, 200, 2000)를 인용하는지와 재전달 조각의 재조립이 과거 문장과 같은지를 wire에서 고정하는 테스트가 없다(web/e2e 문장 oracle이 다른 곳에서 고정).
+- `has_uuid`가 web(바이트 창)과 wire 테스트(그룹 걷기)에 서로 다른 구현으로 남아 있고 web 쪽은 직접 테스트가 없다. `LoadFailure`는 handoff의 `id`를 지원하지 않아 네 번째 복제가 남았다. `e2e/support.ts`의 `replay`는 최상위 `undefined`를 받으면 본문 없이 보낸다(현재 호출은 모두 JSON).

@@ -26,24 +26,17 @@ pub(super) const DELIVERED_ON: &str = "Delivered on";
 pub(super) const DELIVERY_HELP: &str =
     "IdeaPot records only what you state. It does not send, track or confirm delivery itself.";
 pub(super) const RECORD_DELIVERY: &str = "Record delivery";
-pub(super) const ENTER_DELIVERY_DATE: &str = "Enter the delivery date.";
-pub(super) const DELIVERED_IN_FUTURE: &str = "The delivery date cannot be later than today.";
-pub(super) const DELIVERED_BEFORE_EXPORT: &str =
-    "The delivery date cannot be earlier than the day of the export.";
-pub(super) const CONFIRM_FILE: &str = "Confirm that you gave exactly this file to the recipient.";
-pub(super) const ALREADY_DELIVERED: &str = "This export is already recorded as delivered.";
-pub(super) const EXPORT_CHANGED: &str = "The export changed. Reload the handoff.";
 pub(super) const DELIVERY_UNKNOWN: &str = "The delivery may or may not have been recorded.";
 pub(super) const RETRY_DELIVERY: &str = "Retry recording the delivery";
 
 /// The delivery statement's refusals, in the member's words.
 pub(super) const DELIVERY_TEXTS: [&str; 6] = [
-    ENTER_DELIVERY_DATE,
-    DELIVERED_IN_FUTURE,
-    DELIVERED_BEFORE_EXPORT,
-    CONFIRM_FILE,
-    ALREADY_DELIVERED,
-    EXPORT_CHANGED,
+    HANDOFF_ENTER_DELIVERY_DATE,
+    HANDOFF_DELIVERED_IN_FUTURE,
+    HANDOFF_DELIVERED_BEFORE_EXPORT,
+    HANDOFF_CONFIRM_FILE,
+    HANDOFF_ALREADY_DELIVERED,
+    HANDOFF_EXPORT_CHANGED,
 ];
 
 const MICROS_PER_DAY: i64 = 86_400_000_000;
@@ -122,15 +115,15 @@ pub(super) fn delivery_precheck(
     exported_at_micros: i64,
     acknowledged: bool,
 ) -> Result<i64, &'static str> {
-    let day = date_micros(date).ok_or(ENTER_DELIVERY_DATE)?;
+    let day = date_micros(date).ok_or(HANDOFF_ENTER_DELIVERY_DATE)?;
     if date_micros(today).is_some_and(|today| day > today) {
-        return Err(DELIVERED_IN_FUTURE);
+        return Err(HANDOFF_DELIVERED_IN_FUTURE);
     }
     if day < exported_at_micros.div_euclid(MICROS_PER_DAY) * MICROS_PER_DAY {
-        return Err(DELIVERED_BEFORE_EXPORT);
+        return Err(HANDOFF_DELIVERED_BEFORE_EXPORT);
     }
     if !acknowledged {
-        return Err(CONFIRM_FILE);
+        return Err(HANDOFF_CONFIRM_FILE);
     }
     Ok(day)
 }
@@ -178,7 +171,7 @@ pub(super) fn delivery_failure(error: &ServerFnError) -> CommandFailure {
             return CommandFailure::Told(message.clone());
         }
     }
-    command_failure(error, EXPORT_CHANGED, |message| {
+    command_failure(error, HANDOFF_EXPORT_CHANGED, |message| {
         known_text(&DELIVERY_TEXTS, message)
     })
 }

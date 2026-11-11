@@ -2552,11 +2552,14 @@ fn artifact_fixture(
         .facts
         .members
         .insert(Uuid::from_u128(3));
-    set_artifact_membership(&reads, removed);
+    set_two_topic_membership(&reads, removed);
     (state, reader, reads)
 }
 
-fn set_artifact_membership(reads: &NotificationReads, removed: bool) {
+/// The two-topic fixture the artifact, concept and delivery tests share: a
+/// second topic (101) whose members include account 4; when `removed`, account
+/// 3 also leaves topic 100.
+fn set_two_topic_membership(reads: &NotificationReads, removed: bool) {
     let mut topics = reads.topics.lock();
     let mut other = topics[&Uuid::from_u128(100)].clone();
     other.access.facts.topic_id = Uuid::from_u128(101);
@@ -2638,7 +2641,7 @@ async fn artifact_live_delivery_is_judged_on_the_membership_at_delivery() {
             );
             // Membership changes after the subscription and before the commit
             // is delivered: the live decision reads the current facts.
-            set_artifact_membership(&reads, removed);
+            set_two_topic_membership(&reads, removed);
             reader.set_watermark(4);
             if !matches!((viewer, removed), (4, _) | (3, true)) {
                 for position in 1..=3 {
@@ -2770,7 +2773,7 @@ fn concept_fixture(
         .facts
         .members
         .insert(Uuid::from_u128(3));
-    set_artifact_membership(&reads, removed);
+    set_two_topic_membership(&reads, removed);
     (state, reader, reads)
 }
 
@@ -2839,7 +2842,7 @@ async fn concept_live_delivery_is_judged_on_the_membership_at_delivery() {
             );
             // Membership changes after the subscription and before the commit
             // is delivered: the live decision reads the current facts.
-            set_artifact_membership(&reads, removed);
+            set_two_topic_membership(&reads, removed);
             reader.set_watermark(4);
             if !matches!((viewer, removed), (4, _) | (3, true)) {
                 for position in 1..=3 {
@@ -2976,7 +2979,7 @@ fn delivery_fixture(
         .facts
         .members
         .insert(Uuid::from_u128(3));
-    set_artifact_membership(&reads, removed);
+    set_two_topic_membership(&reads, removed);
     (state, reader, reads)
 }
 
@@ -3046,7 +3049,7 @@ async fn delivery_live_delivery_is_judged_on_the_membership_at_delivery() {
             );
             // Membership changes after the subscription and before the commit
             // is delivered: the live decision reads the current facts.
-            set_artifact_membership(&reads, removed);
+            set_two_topic_membership(&reads, removed);
             reader.set_watermark(4);
             if !matches!((viewer, removed), (4, _) | (3, true)) {
                 for position in 1..=3 {
@@ -3215,7 +3218,7 @@ fn relation_fixture(
         .facts
         .members
         .insert(Uuid::from_u128(3));
-    set_artifact_membership(&reads, removed);
+    set_two_topic_membership(&reads, removed);
     (state, reader, reads)
 }
 
@@ -3282,7 +3285,7 @@ async fn relation_and_link_live_delivery_is_judged_on_the_membership_at_delivery
                 next_exact_notification(&mut body).await.kind,
                 ChangeKind::Resync
             );
-            set_artifact_membership(&reads, removed);
+            set_two_topic_membership(&reads, removed);
             reader.set_watermark(7);
             if !matches!((viewer, removed), (4, _) | (3, true)) {
                 for position in 1..=6 {

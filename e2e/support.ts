@@ -102,10 +102,7 @@ export async function noLeaks(page: Page, secrets: string[]) {
 }
 
 export async function replay(page: Page, request: Request, body: unknown) {
-  return page.evaluate(async input => {
-    const response = await fetch(input.url, { method: input.method, headers: { "Content-Type": input.contentType }, body: JSON.stringify(input.body) });
-    return { ok: response.ok, status: response.status, text: await response.text() };
-  }, { url: request.url(), method: request.method(), contentType: request.headers()["content-type"] ?? "application/json", body });
+  return replayText(page, request, JSON.stringify(body));
 }
 
 export async function noUnderstanding(page: Page) {

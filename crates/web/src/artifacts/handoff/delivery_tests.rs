@@ -4,6 +4,7 @@ use super::attempt::*;
 use super::export::*;
 use super::records::*;
 use super::*;
+use crate::test_support::has_uuid;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OTHER_SHA: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -126,11 +127,6 @@ fn delivered(delivery: u64) -> HandoffDeliveryRecordWire {
     }
 }
 
-fn has_uuid(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
-        .any(|word| word.len() == 36 && Uuid::parse_str(word).is_ok())
-}
-
 // ── Fixed wording ──────────────────────────────────────────────────────────
 
 #[test]
@@ -153,11 +149,11 @@ fn export_and_delivery_wording_is_the_plans() {
     );
     assert_eq!(NOT_DELIVERED, "Exported is not delivered. After you give this file to the recipient, record the delivery below.");
     assert_eq!(
-        BUNDLE_CHANGED,
+        HANDOFF_BUNDLE_CHANGED,
         "Not exported: the bundle changed since your preview. Preview again before exporting."
     );
     assert_eq!(
-        NOT_ALL_INCLUDED,
+        HANDOFF_NOT_ALL_INCLUDED,
         "Not exported: some chosen items can no longer be included. Preview again to see why."
     );
     assert_eq!(
@@ -165,10 +161,13 @@ fn export_and_delivery_wording_is_the_plans() {
         "Not exported: the topic changed while exporting. Preview again."
     );
     assert_eq!(
-        CONFIRM_EVERY_ITEM,
+        HANDOFF_CONFIRM_EVERY_ITEM,
         "Confirm external sharing of every chosen item before exporting."
     );
-    assert_eq!(PREVIEW_AGAIN, "Preview the bundle again before exporting.");
+    assert_eq!(
+        HANDOFF_PREVIEW_AGAIN,
+        "Preview the bundle again before exporting."
+    );
     assert_eq!(
         EXPORT_UNKNOWN,
         "The export may or may not have been recorded."
@@ -356,8 +355,8 @@ fn an_unknown_export_keeps_its_exact_request_through_reads_reloads_and_live_upda
 fn only_a_definite_answer_ends_the_command_and_the_next_one_has_a_new_id() {
     for (answer, outcome) in [
         (
-            ServerFnError::new(BUNDLE_CHANGED),
-            ExportOutcome::Refused(BUNDLE_CHANGED),
+            ServerFnError::new(HANDOFF_BUNDLE_CHANGED),
+            ExportOutcome::Refused(HANDOFF_BUNDLE_CHANGED),
         ),
         (
             ServerFnError::new(crate::command::CONFLICT),
@@ -480,14 +479,14 @@ fn a_failed_read_leaves_only_the_record_number_and_keeps_the_retained_request() 
     assert!(unknown.attempt.unknown);
     // A refusal holds no protected text and stays.
     let mut refused = ExportState {
-        outcome: Some(ExportOutcome::Refused(NOT_ALL_INCLUDED)),
+        outcome: Some(ExportOutcome::Refused(HANDOFF_NOT_ALL_INCLUDED)),
         ..ExportState::default()
     };
     assert!(!refused.affected_by(ReadState::Failed));
     refused.after_read(ReadState::Failed);
     assert_eq!(
         refused.outcome,
-        Some(ExportOutcome::Refused(NOT_ALL_INCLUDED))
+        Some(ExportOutcome::Refused(HANDOFF_NOT_ALL_INCLUDED))
     );
 }
 
@@ -513,10 +512,10 @@ fn export_failures_are_lost_refused_in_fixed_words_or_unknown() {
     assert_eq!(
         EXPORT_TEXTS,
         [
-            PREVIEW_AGAIN,
-            CONFIRM_EVERY_ITEM,
-            NOT_ALL_INCLUDED,
-            BUNDLE_CHANGED
+            HANDOFF_PREVIEW_AGAIN,
+            HANDOFF_CONFIRM_EVERY_ITEM,
+            HANDOFF_NOT_ALL_INCLUDED,
+            HANDOFF_BUNDLE_CHANGED
         ]
     );
     for other in [
@@ -525,7 +524,7 @@ fn export_failures_are_lost_refused_in_fixed_words_or_unknown() {
         "request failed",
         "Only a person can export a handoff bundle.",
         EXPORT_CONFLICT,
-        ALREADY_DELIVERED,
+        HANDOFF_ALREADY_DELIVERED,
     ] {
         assert_eq!(
             export_failure(&ServerFnError::new(other)),
@@ -544,7 +543,7 @@ fn delivery_failures_are_lost_refused_in_fixed_words_or_unknown() {
     );
     assert_eq!(
         delivery_failure(&ServerFnError::new(crate::command::CONFLICT)),
-        CommandFailure::Refused(EXPORT_CHANGED)
+        CommandFailure::Refused(HANDOFF_EXPORT_CHANGED)
     );
     for text in DELIVERY_TEXTS {
         assert_eq!(
@@ -556,7 +555,7 @@ fn delivery_failures_are_lost_refused_in_fixed_words_or_unknown() {
     for other in [
         "Topic workbench unavailable",
         "unavailable",
-        BUNDLE_CHANGED,
+        HANDOFF_BUNDLE_CHANGED,
         "Only a person can record a delivery.",
     ] {
         assert_eq!(
@@ -622,38 +621,38 @@ fn delivery_prechecks_come_in_order_with_the_servers_words() {
     // No date first, whatever else is wrong.
     assert_eq!(
         delivery_precheck("", "2026-11-10", NOV_9_LATE, false),
-        Err(ENTER_DELIVERY_DATE)
+        Err(HANDOFF_ENTER_DELIVERY_DATE)
     );
     assert_eq!(
         delivery_precheck("not a date", "2026-11-10", NOV_9_LATE, true),
-        Err(ENTER_DELIVERY_DATE)
+        Err(HANDOFF_ENTER_DELIVERY_DATE)
     );
     // Then a day later than the browser's today.
     assert_eq!(
         delivery_precheck("2026-11-11", "2026-11-10", NOV_9_LATE, false),
-        Err(DELIVERED_IN_FUTURE)
+        Err(HANDOFF_DELIVERED_IN_FUTURE)
     );
     // Then a day before the export's day.
     assert_eq!(
         delivery_precheck("2026-11-08", "2026-11-10", NOV_9_LATE, false),
-        Err(DELIVERED_BEFORE_EXPORT)
+        Err(HANDOFF_DELIVERED_BEFORE_EXPORT)
     );
     // Then the acknowledgement.
     assert_eq!(
         delivery_precheck("2026-11-10", "2026-11-10", NOV_9_LATE, false),
-        Err(CONFIRM_FILE)
+        Err(HANDOFF_CONFIRM_FILE)
     );
-    assert_eq!(ENTER_DELIVERY_DATE, "Enter the delivery date.");
+    assert_eq!(HANDOFF_ENTER_DELIVERY_DATE, "Enter the delivery date.");
     assert_eq!(
-        DELIVERED_IN_FUTURE,
+        HANDOFF_DELIVERED_IN_FUTURE,
         "The delivery date cannot be later than today."
     );
     assert_eq!(
-        DELIVERED_BEFORE_EXPORT,
+        HANDOFF_DELIVERED_BEFORE_EXPORT,
         "The delivery date cannot be earlier than the day of the export."
     );
     assert_eq!(
-        CONFIRM_FILE,
+        HANDOFF_CONFIRM_FILE,
         "Confirm that you gave exactly this file to the recipient."
     );
 }
@@ -684,10 +683,13 @@ fn an_unknown_delivery_keeps_its_exact_request_until_a_definite_answer() {
     assert_eq!(again, request);
     // A definite refusal ends it and names the export it was about.
     assert_eq!(
-        state.settle(generation, Err(ServerFnError::new(ALREADY_DELIVERED))),
+        state.settle(
+            generation,
+            Err(ServerFnError::new(HANDOFF_ALREADY_DELIVERED))
+        ),
         Settled::Definite { refresh: true }
     );
-    assert_eq!(state.refusal, Some((2, ALREADY_DELIVERED)));
+    assert_eq!(state.refusal, Some((2, HANDOFF_ALREADY_DELIVERED)));
     assert!(state.attempt.is_clear());
     let (next, generation) = state.start(topic(), 2, NOV_10).expect("a new command");
     assert_ne!(next.command_id, request.command_id);
@@ -713,7 +715,10 @@ fn lost_access_drops_a_retained_delivery_and_its_late_answer() {
     state.after_read(ReadState::Denied);
     assert!(state.attempt.is_clear());
     assert_eq!(
-        state.settle(generation, Err(ServerFnError::new(ALREADY_DELIVERED))),
+        state.settle(
+            generation,
+            Err(ServerFnError::new(HANDOFF_ALREADY_DELIVERED))
+        ),
         Settled::Ignored
     );
     assert_eq!(state.refusal, None);
@@ -871,7 +876,7 @@ fn a_definite_delivery_refusal_shows_on_its_own_row_outside_the_form() {
     let html = render_records(
         vec![record(2, Some(delivered(1))), record(1, None)],
         2,
-        Some((2, ALREADY_DELIVERED)),
+        Some((2, HANDOFF_ALREADY_DELIVERED)),
     );
     let row = html
         .split("id=\"handoff-record-1\"")
@@ -879,11 +884,11 @@ fn a_definite_delivery_refusal_shows_on_its_own_row_outside_the_form() {
         .expect("row 2 first");
     assert!(
         row.contains(&format!(
-            "<p id=\"handoff-record-2-delivery-error\" role=\"alert\">{ALREADY_DELIVERED}</p>"
+            "<p id=\"handoff-record-2-delivery-error\" role=\"alert\">{HANDOFF_ALREADY_DELIVERED}</p>"
         )),
         "{html}"
     );
-    assert_eq!(html.matches(ALREADY_DELIVERED).count(), 1, "{html}");
+    assert_eq!(html.matches(HANDOFF_ALREADY_DELIVERED).count(), 1, "{html}");
 }
 
 // ── Export views ───────────────────────────────────────────────────────────
@@ -1003,10 +1008,10 @@ fn a_replay_without_bytes_offers_nothing_to_download_or_copy() {
     ] {
         assert!(!html.contains(absent), "{absent} in {html}");
     }
-    let refused = render_outcome(ExportOutcome::Refused(BUNDLE_CHANGED));
+    let refused = render_outcome(ExportOutcome::Refused(HANDOFF_BUNDLE_CHANGED));
     assert!(
         refused.contains(&format!(
-            "<p id=\"handoff-export-error\" role=\"alert\" class=\"mt-4\">{BUNDLE_CHANGED}</p>"
+            "<p id=\"handoff-export-error\" role=\"alert\" class=\"mt-4\">{HANDOFF_BUNDLE_CHANGED}</p>"
         )),
         "{refused}"
     );
@@ -1112,13 +1117,13 @@ fn a_topic_change_replaces_the_exported_bytes_with_the_record_number() {
     }
     // A refusal stays as it is.
     let mut refused = ExportState {
-        outcome: Some(ExportOutcome::Refused(BUNDLE_CHANGED)),
+        outcome: Some(ExportOutcome::Refused(HANDOFF_BUNDLE_CHANGED)),
         ..ExportState::default()
     };
     refused.topic_changed();
     assert_eq!(
         refused.outcome,
-        Some(ExportOutcome::Refused(BUNDLE_CHANGED))
+        Some(ExportOutcome::Refused(HANDOFF_BUNDLE_CHANGED))
     );
     // The retained unknown request is untouched by a topic change.
     let (mut unknown, request) = unknown_export();

@@ -30,25 +30,18 @@ pub(super) const COPY_FAILED: &str =
     "Copy failed. The JSON is selected; copy it with your keyboard.";
 pub(super) const NOT_DELIVERED: &str =
     "Exported is not delivered. After you give this file to the recipient, record the delivery below.";
-pub(super) const BUNDLE_CHANGED: &str =
-    "Not exported: the bundle changed since your preview. Preview again before exporting.";
-pub(super) const NOT_ALL_INCLUDED: &str =
-    "Not exported: some chosen items can no longer be included. Preview again to see why.";
 pub(super) const EXPORT_CONFLICT: &str =
     "Not exported: the topic changed while exporting. Preview again.";
-pub(super) const CONFIRM_EVERY_ITEM: &str =
-    "Confirm external sharing of every chosen item before exporting.";
-pub(super) const PREVIEW_AGAIN: &str = "Preview the bundle again before exporting.";
 pub(super) const EXPORT_UNKNOWN: &str = "The export may or may not have been recorded.";
 pub(super) const RETRY_EXPORT: &str = "Retry export";
 
 /// The export's own refusals; the target, purpose and item refusals are the
 /// preview's ([`SERVER_TEXTS`]).
 pub(super) const EXPORT_TEXTS: [&str; 4] = [
-    PREVIEW_AGAIN,
-    CONFIRM_EVERY_ITEM,
-    NOT_ALL_INCLUDED,
-    BUNDLE_CHANGED,
+    HANDOFF_PREVIEW_AGAIN,
+    HANDOFF_CONFIRM_EVERY_ITEM,
+    HANDOFF_NOT_ALL_INCLUDED,
+    HANDOFF_BUNDLE_CHANGED,
 ];
 
 pub(super) fn exported_line(export: u64, sha: &str) -> String {

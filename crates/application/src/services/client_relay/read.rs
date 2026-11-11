@@ -355,7 +355,7 @@ async fn result_review_wire(
         });
     }
     let mut review_evidence_candidates = Vec::new();
-    for (material_id, material) in citable_materials(&fold, snapshot.access.facts.topic_id) {
+    for (material_id, material) in citable_materials(&fold, &snapshot.access.facts) {
         review_evidence_candidates.push(ClientReviewEvidenceCandidateWire {
             material_id,
             version: material.version,
@@ -607,24 +607,4 @@ async fn corrections_wire(
         );
     }
     Ok(corrections)
-}
-
-pub(super) async fn body(
-    content: &dyn ContentStorePort,
-    reference: &ContentRef,
-) -> Result<String, WorkbenchError> {
-    content
-        .get(reference)
-        .await?
-        .ok_or(WorkbenchError::Unavailable)
-}
-
-async fn optional_body(
-    content: &dyn ContentStorePort,
-    reference: Option<&ContentRef>,
-) -> Result<Option<String>, WorkbenchError> {
-    match reference {
-        Some(reference) => Ok(Some(body(content, reference).await?)),
-        None => Ok(None),
-    }
 }

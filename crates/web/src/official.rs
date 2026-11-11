@@ -178,7 +178,7 @@ pub fn OfficialContent(
         // Only a read a client relay woke waits briefly, so a burst of relay
         // records reaches the server once; `Topic` and `Agreement` changes
         // and reloads read at once, as before.
-        let debounce = crate::workbench::relay_woke(
+        let debounce = crate::workbench::burst_woke(
             previous_minimum.borrow().as_deref(),
             minimum.as_deref(),
             live.notification.peek().as_ref(),

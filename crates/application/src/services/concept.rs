@@ -51,8 +51,9 @@ pub use links::{correct_link, record_link, retract_link};
 pub use read::ConceptService;
 pub use relations::{correct_relation, record_relation, retract_relation};
 
+use super::topic_command::line_problem_error;
 use super::workbench::WorkbenchError;
-use super::{one_line, text_block, LineProblem};
+use super::{text_block, LineProblem};
 use crate::{DomainEvent, Uuid, WorkbenchSnapshot};
 use ideapot_domain::concept::{self, concept_stream_id, ConceptState};
 use ideapot_wire::{
@@ -81,9 +82,6 @@ const REASON_MESSAGES: [&str; 3] = [
     "Remove control characters from the reason.",
     "Keep the reason to 1000 characters or fewer.",
 ];
-/// The one sentence for every source that is missing, not the viewer's to
-/// use, withdrawn, not at the chosen version or of another topic.
-pub(crate) const SOURCE_UNAVAILABLE: &str = "The selected source is unavailable.";
 const TOO_MANY_SOURCES: &str = "Choose at most 10 sources.";
 const DUPLICATE_SOURCE: &str = "Choose each source only once.";
 const CONDITION_MESSAGES: [&str; 3] = [
@@ -96,9 +94,6 @@ const CHANGE_REASON_MESSAGES: [&str; 3] = [
     "Remove control characters from the reason.",
     "Keep the reason to 1000 characters or fewer.",
 ];
-/// The one sentence for every link target that is missing, not the viewer's
-/// to use, not at the chosen version or of another topic.
-pub(crate) const TARGET_UNAVAILABLE: &str = "The selected target is unavailable.";
 const SELF_RELATION: &str = "A meaning cannot be related to itself.";
 const DUPLICATE_RELATION: &str =
     "That relation is already recorded. Correct the existing relation instead.";
@@ -279,47 +274,23 @@ struct StoredReceipt {
     version: u64,
 }
 
-/// An optional multi-line text: empty after trimming is none; otherwise the
-/// same raw control check (before trimming) and length bound as `block`.
+/// An optional multi-line text: control characters are refused on the raw
+/// text first, empty after trimming is none; otherwise the trimmed text is
+/// bounded like a required multi-line text.
 fn optional_block(
     text: &str,
     max: usize,
     messages: [&str; 3],
 ) -> Result<Option<String>, WorkbenchError> {
     if ideapot_wire::client_text_has_controls(text, true) {
-        return Err(super::topic_command::line_problem_error(
-            LineProblem::Control,
-            messages,
-        ));
+        return Err(line_problem_error(LineProblem::Control, messages));
     }
     if text.trim().is_empty() {
         return Ok(None);
     }
-    block(text, max, messages).map(Some)
-}
-
-fn block(text: &str, max: usize, messages: [&str; 3]) -> Result<String, WorkbenchError> {
-    if ideapot_wire::client_text_has_controls(text, true) {
-        return Err(super::topic_command::line_problem_error(
-            LineProblem::Control,
-            messages,
-        ));
-    }
     text_block(text, max)
-        .map(str::to_owned)
-        .map_err(|found| super::topic_command::line_problem_error(found, messages))
-}
-
-fn line(text: &str, max: usize, messages: [&str; 3]) -> Result<String, WorkbenchError> {
-    if ideapot_wire::client_text_has_controls(text, false) {
-        return Err(super::topic_command::line_problem_error(
-            LineProblem::Control,
-            messages,
-        ));
-    }
-    one_line(text, max)
-        .map(str::to_owned)
-        .map_err(|found| super::topic_command::line_problem_error(found, messages))
+        .map(|text| Some(text.to_owned()))
+        .map_err(|found| line_problem_error(found, messages))
 }
 
 /// The topic's concept stream folded in ledger order from the snapshot the

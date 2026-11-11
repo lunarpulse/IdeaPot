@@ -16,6 +16,9 @@ use ideapot_wire::{
 };
 use uuid::Uuid;
 
+mod support;
+use support::has_uuid;
+
 const GOLDEN: &str = include_str!("golden/handoff_bundle_v1.json");
 
 fn fixture() -> HandoffBundleV1 {
@@ -205,31 +208,6 @@ fn fixture() -> HandoffBundleV1 {
 
 fn golden() -> &'static str {
     GOLDEN.trim_end_matches('\n')
-}
-
-/// Whether `text` holds a canonical UUID spelling (8-4-4-4-12 hex digits).
-fn has_uuid(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let groups = [8usize, 4, 4, 4, 12];
-    'start: for start in 0..bytes.len() {
-        let mut at = start;
-        for (index, length) in groups.iter().enumerate() {
-            if index > 0 {
-                if bytes.get(at) != Some(&b'-') {
-                    continue 'start;
-                }
-                at += 1;
-            }
-            for _ in 0..*length {
-                if !bytes.get(at).is_some_and(u8::is_ascii_hexdigit) {
-                    continue 'start;
-                }
-                at += 1;
-            }
-        }
-        return true;
-    }
-    false
 }
 
 #[test]

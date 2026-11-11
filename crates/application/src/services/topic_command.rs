@@ -5,7 +5,7 @@
 //! the idempotency key and the command guard with the one member snapshot the
 //! command is judged on, and the one ports bundle they share.
 use super::workbench::WorkbenchError;
-use super::LineProblem;
+use super::{one_line, text_block, LineProblem};
 use crate::{
     AccessReadPort, AccessService, ActorKind, ClockPort, CommandExecutionGuard, CommitPort, IdPort,
     IdempotencyKey, Principal, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
@@ -33,6 +33,32 @@ pub(super) fn line_problem_error(found: LineProblem, messages: [&str; 3]) -> Wor
         LineProblem::Control => messages[1],
         LineProblem::TooLong => messages[2],
     })
+}
+
+/// A one-line input checked for control characters in what was typed, before
+/// it is trimmed, then trimmed and bounded to 1 to `max` characters; each
+/// refusal has its own sentence in `messages`.
+pub(super) fn raw_line<'t>(
+    text: &'t str,
+    max: usize,
+    messages: [&str; 3],
+) -> Result<&'t str, WorkbenchError> {
+    if ideapot_wire::client_text_has_controls(text, false) {
+        return Err(line_problem_error(LineProblem::Control, messages));
+    }
+    one_line(text, max).map_err(|found| line_problem_error(found, messages))
+}
+
+/// A multi-line input (line feeds are allowed) checked like [`raw_line`].
+pub(super) fn raw_block<'t>(
+    text: &'t str,
+    max: usize,
+    messages: [&str; 3],
+) -> Result<&'t str, WorkbenchError> {
+    if ideapot_wire::client_text_has_controls(text, true) {
+        return Err(line_problem_error(LineProblem::Control, messages));
+    }
+    text_block(text, max).map_err(|found| line_problem_error(found, messages))
 }
 
 /// Byte length (u64 big-endian) followed by the UTF-8 bytes.

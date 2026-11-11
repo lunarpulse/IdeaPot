@@ -82,16 +82,16 @@ use super::impact::CachedContent;
 use super::official::{agreement_wire, current_official, official_record, CurrentOfficial};
 use super::reconsideration::OfficialAgreementState;
 use super::topic_command::{
-    length_prefixed, line_problem_error, member_snapshot, person, topic_command_key,
+    length_prefixed, member_snapshot, person, raw_block, raw_line, topic_command_key,
     TopicCommandPorts,
 };
 use super::workbench::{state_label, Fold, MaterialRefs, WorkbenchError};
-use super::{member_name, one_line, recheck_topic_access, text_block, LineProblem};
+use super::{body, member_name, optional_body, recheck_topic_access};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
     ContentStorePort, ContentWrite, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
-    IdempotencyRecord, LedgerPosition, MaterialAudience, Principal, RecordedDomainEvent,
-    TopicAccessFacts, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
+    IdempotencyRecord, LedgerPosition, Principal, RecordedDomainEvent, TopicAccessFacts, Uuid,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::{
     agreement::{decision_stream_id, official_stream_id},
@@ -538,7 +538,7 @@ fn checked_outcome(
 ) -> Result<CheckedOutcome<'_>, WorkbenchError> {
     match (outcome, conditions) {
         (ClientReviewOutcomeKind::ConditionallyAccepted, conditions) => {
-            Ok(CheckedOutcome::ConditionallyAccepted(block(
+            Ok(CheckedOutcome::ConditionallyAccepted(raw_block(
                 conditions.unwrap_or_default(),
                 CONDITIONS_MAX,
                 CONDITIONS_MESSAGES,
@@ -564,7 +564,7 @@ fn checked_replaces(
         Some(ClientReviewReplacesRequest::Correction { review, reason }) => {
             Some(CheckedReplaces::Correction(
                 *review,
-                block(reason, REASON_MAX, CORRECTION_REASON_MESSAGES)?,
+                raw_block(reason, REASON_MAX, CORRECTION_REASON_MESSAGES)?,
             ))
         }
     })
@@ -582,20 +582,6 @@ fn stored_receipt<S: DeserializeOwned>(
         .last()
         .ok_or(WorkbenchError::Unavailable)?;
     Ok((stored, cursor))
-}
-
-fn block<'t>(text: &'t str, max: usize, messages: [&str; 3]) -> Result<&'t str, WorkbenchError> {
-    if ideapot_wire::client_text_has_controls(text, true) {
-        return Err(line_problem_error(LineProblem::Control, messages));
-    }
-    text_block(text, max).map_err(|found| line_problem_error(found, messages))
-}
-
-fn line<'t>(text: &'t str, max: usize, messages: [&str; 3]) -> Result<&'t str, WorkbenchError> {
-    if ideapot_wire::client_text_has_controls(text, false) {
-        return Err(line_problem_error(LineProblem::Control, messages));
-    }
-    one_line(text, max).map_err(|found| line_problem_error(found, messages))
 }
 
 /// Refusals a member may see keep their own sentence; a non-member is `not
@@ -826,23 +812,25 @@ pub(crate) fn official_client_review(
 /// this topic's materials every topic member can see, neither withdrawn,
 /// lost nor an unconfirmed extraction, in material id order. The same for
 /// every current member.
-fn citable_materials(
-    fold: &Fold,
-    topic_id: Uuid,
-) -> impl Iterator<Item = (Uuid, &MaterialRefs)> + '_ {
+fn citable_materials<'a>(
+    fold: &'a Fold,
+    facts: &'a TopicAccessFacts,
+) -> impl Iterator<Item = (Uuid, &'a MaterialRefs)> + 'a {
     fold.materials
         .iter()
         .filter(move |(_, material)| {
-            material.registration.topic_id == topic_id
-                && material.registration.audience == MaterialAudience::TopicMembers
-                && !material.excluded()
+            ideapot_domain::access::material_common_visible(
+                facts,
+                &material.registration,
+                material.excluded(),
+            )
         })
         .map(|(id, material)| (*id, material))
 }
 
-fn review_evidence_facts(fold: &Fold, topic_id: Uuid) -> ReviewEvidenceFacts {
+fn review_evidence_facts(fold: &Fold, facts: &TopicAccessFacts) -> ReviewEvidenceFacts {
     ReviewEvidenceFacts {
-        citable: citable_materials(fold, topic_id)
+        citable: citable_materials(fold, facts)
             .map(|(id, material)| (id, material.version))
             .collect(),
     }

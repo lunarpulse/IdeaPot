@@ -1,8 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+use super::super::observe;
 use super::super::official::{current_official, official_content_of};
-use super::super::topic_command::{line_problem_error, member_snapshot, person, topic_command_key};
+use super::super::topic_command::{member_snapshot, person, raw_line, topic_command_key};
 use super::super::workbench::WorkbenchError;
-use super::super::{observe, one_line, LineProblem};
 use super::context::collect;
 use super::digest::generate_digest;
 use super::kind::{parse, with_article, with_article_capitalized};
@@ -15,7 +15,7 @@ use crate::{
     CommitBatch, CommitReceipt, ContentRef, ContentStorePort, ContentWrite, DomainEvent,
     ExpectedStreamVersion, GenerateDraft, GeneratedArtifactError, GeneratedArtifactEvent,
     GeneratedArtifactKind, IdempotencyRecord, OfficialBasis, Principal, RecordedDomainEvent,
-    TopicSnapshotGuard,
+    TopicSnapshotGuard, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::agreement::official_stream_id;
 use ideapot_kernel::hashchain::EventHeader;
@@ -25,11 +25,74 @@ use std::collections::BTreeMap;
 /// before trimming, then exactly one of `prd`, `ux`, `architecture`, `epic`
 /// and `story`.
 pub(super) fn checked_kind(kind: &str) -> Result<GeneratedArtifactKind, WorkbenchError> {
-    if ideapot_wire::client_text_has_controls(kind, false) {
-        return Err(line_problem_error(LineProblem::Control, KIND_MESSAGES));
-    }
-    let text = one_line(kind, 16).map_err(|found| line_problem_error(found, KIND_MESSAGES))?;
+    let text = raw_line(kind, 16, KIND_MESSAGES)?;
     parse(text).ok_or_else(|| WorkbenchError::Invalid(KIND_MESSAGES[2].into()))
+}
+
+/// The commit batch of a draft command: the topic, official and generated
+/// streams at the versions the command judged plus every collected source
+/// stream (the first declaration of a stream wins), under the topic-wide
+/// snapshot guard. Generation, update and mark all declare exactly this.
+pub(super) fn draft_batch(
+    snapshot: &WorkbenchSnapshot,
+    official_stream_version: u64,
+    generated_version: u64,
+    streams: &BTreeMap<Uuid, u64>,
+    event: RecordedDomainEvent,
+    content_writes: Vec<ContentWrite>,
+    idempotency: IdempotencyRecord,
+) -> CommitBatch {
+    let topic_id = snapshot.access.facts.topic_id;
+    let mut expected = BTreeMap::new();
+    expected.insert(topic_id, snapshot.access.facts.version);
+    expected.insert(official_stream_id(topic_id), official_stream_version);
+    expected.insert(
+        crate::generated_artifact_stream_id(topic_id),
+        generated_version,
+    );
+    for (stream, version) in streams {
+        expected.entry(*stream).or_insert(*version);
+    }
+    CommitBatch {
+        topic_guard: Some(TopicSnapshotGuard::for_topic(
+            topic_id,
+            snapshot.access.authorization_position,
+        )),
+        expected_versions: expected
+            .into_iter()
+            .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
+            .collect(),
+        events: vec![event],
+        content_writes,
+        attachment_writes: Vec::new(),
+        reservation_judged_at_micros: None,
+        idempotency,
+    }
+}
+
+/// The recorded event of a draft command: the header is built here, so the
+/// event id and the clock are read once, in that order.
+pub(super) fn draft_event(
+    ports: &ArtifactPorts<'_>,
+    principal: &Principal,
+    key: Uuid,
+    topic_id: Uuid,
+    event: GeneratedArtifactEvent,
+) -> RecordedDomainEvent {
+    let event = DomainEvent::GeneratedArtifact(event);
+    RecordedDomainEvent {
+        header: EventHeader {
+            schema_version: 1,
+            event_id: ports.ids.next_event_id(),
+            causation_id: key,
+            correlation_id: key,
+            actor: principal.actor.clone(),
+            recorded_at: ports.clock.now_micros(),
+            stream_id: crate::generated_artifact_stream_id(topic_id),
+            payload: crate::canonicalize(&event),
+        },
+        event,
+    }
 }
 
 /// The domain refusal of a command on a draft of `kind`, in the kind's words.
@@ -204,55 +267,33 @@ async fn generate_inner(
     .map_err(|error| generated_error(kind, error))?;
     let version = draft.version;
 
-    let generated_stream = crate::generated_artifact_stream_id(topic_id);
-    let official_stream = official_stream_id(topic_id);
-    let mut expected = BTreeMap::new();
-    expected.insert(topic_id, facts.version);
-    expected.insert(official_stream, current.official_stream_version);
-    expected.insert(generated_stream, generated.version);
-    for (stream, stream_version) in &collected.streams {
-        expected.entry(*stream).or_insert(*stream_version);
-    }
-    let event = DomainEvent::GeneratedArtifact(GeneratedArtifactEvent::DraftGenerated(draft));
-    let recorded = RecordedDomainEvent {
-        header: EventHeader {
-            schema_version: 1,
-            event_id: ports.ids.next_event_id(),
-            causation_id: key.key,
-            correlation_id: key.key,
-            actor: principal.actor.clone(),
-            recorded_at: ports.clock.now_micros(),
-            stream_id: generated_stream,
-            payload: crate::canonicalize(&event),
-        },
-        event,
-    };
+    let recorded = draft_event(
+        ports,
+        principal,
+        key.key,
+        topic_id,
+        GeneratedArtifactEvent::DraftGenerated(draft),
+    );
     let result_bytes =
         serde_json::to_vec(&StoredReceipt { version }).map_err(|_| WorkbenchError::Unavailable)?;
     let committed: CommitReceipt = ports
         .commit
-        .commit(CommitBatch {
-            topic_guard: Some(TopicSnapshotGuard::for_topic(
-                topic_id,
-                snapshot.access.authorization_position,
-            )),
-            expected_versions: expected
-                .into_iter()
-                .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
-                .collect(),
-            events: vec![recorded],
-            content_writes: vec![ContentWrite {
+        .commit(draft_batch(
+            &snapshot,
+            current.official_stream_version,
+            generated.version,
+            &collected.streams,
+            recorded,
+            vec![ContentWrite {
                 reference: body,
                 body: text,
             }],
-            attachment_writes: Vec::new(),
-            reservation_judged_at_micros: None,
-            idempotency: IdempotencyRecord {
+            IdempotencyRecord {
                 key,
                 request_digest: digest,
                 result_bytes,
             },
-        })
+        ))
         .await?;
     Ok((
         receipt(&committed.result_bytes, committed.cursor_tokens)?,

@@ -23,7 +23,10 @@ use super::super::reconsideration::fold_reconsiderations;
 use super::super::topic_command::{member_snapshot, person, topic_command_key};
 use super::super::workbench::WorkbenchError;
 use super::super::{context_reason, observe, premise};
-use super::commands::{cannot_compose, checked_kind, generated_error, load_bodies, stored_receipt};
+use super::commands::{
+    cannot_compose, checked_kind, draft_batch, draft_event, generated_error, load_bodies,
+    stored_receipt,
+};
 use super::context::{collect, Collected};
 use super::digest::{mark_digest, update_digest};
 use super::impact::derive;
@@ -36,15 +39,10 @@ use super::{
     UpdateArtifactReceipt, UpdateArtifactRequest, MARK_COMMAND_TYPE, SERVICE, UPDATE_COMMAND_TYPE,
 };
 use crate::{
-    CommitBatch, CommitReceipt, ContentRef, ContentWrite, DomainEvent, DraftPart, DraftRecord,
-    ExpectedStreamVersion, GeneratedArtifactError, GeneratedArtifactEvent, GeneratedArtifactKind,
-    GeneratedArtifactState, IdempotencyRecord, MarkVersion, PartBasis, Principal,
-    RecordedDomainEvent, RegenerateParts, TopicSnapshotGuard, Uuid, WorkbenchSnapshot,
-    DRAFT_SECTIONS,
+    CommitReceipt, ContentRef, ContentWrite, DraftPart, DraftRecord, GeneratedArtifactError,
+    GeneratedArtifactEvent, GeneratedArtifactKind, GeneratedArtifactState, IdempotencyRecord,
+    MarkVersion, PartBasis, Principal, RegenerateParts, Uuid, WorkbenchSnapshot, DRAFT_SECTIONS,
 };
-use ideapot_domain::agreement::official_stream_id;
-use ideapot_kernel::hashchain::EventHeader;
-use std::collections::BTreeMap;
 
 const NOT_HUMAN_UPDATE: &str = "Only a person can update an artifact draft.";
 const NOT_HUMAN_MARK: &str = "Only a person can mark an artifact version.";
@@ -165,69 +163,6 @@ async fn judge_latest<'a>(
         judgement,
         text,
     })
-}
-
-/// The expected versions and the topic-wide guard both commands declare.
-fn batch(
-    snapshot: &WorkbenchSnapshot,
-    judged: &Judged<'_>,
-    generated_version: u64,
-    event: RecordedDomainEvent,
-    content_writes: Vec<ContentWrite>,
-    idempotency: IdempotencyRecord,
-) -> CommitBatch {
-    let topic_id = snapshot.access.facts.topic_id;
-    let mut expected = BTreeMap::new();
-    expected.insert(topic_id, snapshot.access.facts.version);
-    expected.insert(
-        official_stream_id(topic_id),
-        judged.current.official_stream_version,
-    );
-    expected.insert(
-        crate::generated_artifact_stream_id(topic_id),
-        generated_version,
-    );
-    for (stream, version) in &judged.collected.streams {
-        expected.entry(*stream).or_insert(*version);
-    }
-    CommitBatch {
-        topic_guard: Some(TopicSnapshotGuard::for_topic(
-            topic_id,
-            snapshot.access.authorization_position,
-        )),
-        expected_versions: expected
-            .into_iter()
-            .map(|(stream_id, version)| ExpectedStreamVersion { stream_id, version })
-            .collect(),
-        events: vec![event],
-        content_writes,
-        attachment_writes: Vec::new(),
-        reservation_judged_at_micros: None,
-        idempotency,
-    }
-}
-
-fn recorded(
-    ports: &ArtifactPorts<'_>,
-    principal: &Principal,
-    key: Uuid,
-    topic_id: Uuid,
-    event: GeneratedArtifactEvent,
-) -> RecordedDomainEvent {
-    let event = DomainEvent::GeneratedArtifact(event);
-    RecordedDomainEvent {
-        header: EventHeader {
-            schema_version: 1,
-            event_id: ports.ids.next_event_id(),
-            causation_id: key,
-            correlation_id: key,
-            actor: principal.actor.clone(),
-            recorded_at: ports.clock.now_micros(),
-            stream_id: crate::generated_artifact_stream_id(topic_id),
-            payload: crate::canonicalize(&event),
-        },
-        event,
-    }
 }
 
 /// Updates the newest draft of the requested kind: renders again only the
@@ -367,7 +302,7 @@ async fn update_inner(
     let version = event.version;
     let result_bytes =
         serde_json::to_vec(&StoredReceipt { version }).map_err(|_| WorkbenchError::Unavailable)?;
-    let recorded = recorded(
+    let recorded = draft_event(
         ports,
         principal,
         key.key,
@@ -376,10 +311,11 @@ async fn update_inner(
     );
     let committed: CommitReceipt = ports
         .commit
-        .commit(batch(
+        .commit(draft_batch(
             &snapshot,
-            &judged,
+            judged.current.official_stream_version,
             generated.version,
+            &judged.collected.streams,
             recorded,
             vec![ContentWrite {
                 reference: body,
@@ -492,7 +428,7 @@ async fn mark_inner(
     let version = event.version;
     let result_bytes =
         serde_json::to_vec(&StoredReceipt { version }).map_err(|_| WorkbenchError::Unavailable)?;
-    let recorded = recorded(
+    let recorded = draft_event(
         ports,
         principal,
         key.key,
@@ -501,10 +437,11 @@ async fn mark_inner(
     );
     let committed: CommitReceipt = ports
         .commit
-        .commit(batch(
+        .commit(draft_batch(
             &snapshot,
-            &judged,
+            judged.current.official_stream_version,
             generated.version,
+            &judged.collected.streams,
             recorded,
             Vec::new(),
             IdempotencyRecord {

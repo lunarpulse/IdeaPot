@@ -266,17 +266,6 @@ const PREVIEWING: &str = "Previewing the bundle…";
 const LOAD_FAILED: &str = "The handoff could not be loaded.";
 const UNAVAILABLE: &str = "Topic unavailable";
 
-const TARGET_EMPTY: &str = "Enter the external target.";
-const TARGET_CONTROL: &str = "The external target must be one line without control characters.";
-const TARGET_LONG: &str = "The external target is too long (200 characters at most).";
-const PURPOSE_EMPTY: &str = "Enter the purpose.";
-const PURPOSE_CONTROL: &str = "The purpose can't contain control characters.";
-const PURPOSE_LONG: &str = "The purpose is too long (2000 characters at most).";
-const NO_ITEMS: &str = "Choose at least one item.";
-const TOO_MANY_ITEMS: &str = "Choose at most 32 items.";
-const DUPLICATE_ITEM: &str = "Each item can be chosen once.";
-const SELECTION_CHANGED: &str = "The selection changed. Reload the handoff and choose again.";
-const TOO_LARGE: &str = "The bundle is too large. Choose fewer items.";
 const CONFLICT_TEXT: &str =
     "Not previewed: the topic changed while preparing the preview. Preview again.";
 /// A lost response or a failure the server does not word for the member:
@@ -285,17 +274,17 @@ const PREVIEW_FAILED: &str = "Not previewed: the preview could not be completed.
 
 /// The server's own refusals, shown in its wording.
 const SERVER_TEXTS: [&str; 11] = [
-    TARGET_EMPTY,
-    TARGET_CONTROL,
-    TARGET_LONG,
-    PURPOSE_EMPTY,
-    PURPOSE_CONTROL,
-    PURPOSE_LONG,
-    NO_ITEMS,
-    TOO_MANY_ITEMS,
-    DUPLICATE_ITEM,
-    SELECTION_CHANGED,
-    TOO_LARGE,
+    HANDOFF_TARGET_MESSAGES[0],
+    HANDOFF_TARGET_MESSAGES[1],
+    HANDOFF_TARGET_MESSAGES[2],
+    HANDOFF_PURPOSE_MESSAGES[0],
+    HANDOFF_PURPOSE_MESSAGES[1],
+    HANDOFF_PURPOSE_MESSAGES[2],
+    HANDOFF_NO_ITEMS,
+    HANDOFF_TOO_MANY_ITEMS,
+    HANDOFF_DUPLICATE_ITEM,
+    HANDOFF_SELECTION_CHANGED,
+    HANDOFF_TOO_LARGE,
 ];
 
 // ── Item identity ──────────────────────────────────────────────────────────
@@ -457,7 +446,7 @@ fn check_target(raw: &str) -> Result<(), &'static str> {
         raw,
         false,
         HANDOFF_MAX_TARGET_CHARS,
-        [TARGET_EMPTY, TARGET_CONTROL, TARGET_LONG],
+        HANDOFF_TARGET_MESSAGES,
     )
 }
 
@@ -466,21 +455,21 @@ fn check_purpose(raw: &str) -> Result<(), &'static str> {
         raw,
         true,
         HANDOFF_MAX_PURPOSE_CHARS,
-        [PURPOSE_EMPTY, PURPOSE_CONTROL, PURPOSE_LONG],
+        HANDOFF_PURPOSE_MESSAGES,
     )
 }
 
 fn check_items(items: &[HandoffSelectionWire]) -> Result<(), &'static str> {
     if items.is_empty() {
-        return Err(NO_ITEMS);
+        return Err(HANDOFF_NO_ITEMS);
     }
     if items.len() > HANDOFF_MAX_ITEMS {
-        return Err(TOO_MANY_ITEMS);
+        return Err(HANDOFF_TOO_MANY_ITEMS);
     }
     let mut keys: Vec<ItemKey> = items.iter().map(|chosen| item_key(&chosen.item)).collect();
     keys.sort();
     if keys.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(DUPLICATE_ITEM);
+        return Err(HANDOFF_DUPLICATE_ITEM);
     }
     Ok(())
 }

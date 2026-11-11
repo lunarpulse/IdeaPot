@@ -1,6 +1,7 @@
 use super::super::without_sources;
 use super::*;
 use crate::command::{failure, Failure};
+use crate::test_support::has_uuid;
 
 const TOPIC: u128 = 7;
 
@@ -267,19 +268,6 @@ fn many(count: u64) -> Vec<ConceptSourceChoiceWire> {
             version: 1,
         })
         .collect()
-}
-
-/// Whether `text` holds anything shaped like a UUID.
-fn has_uuid(text: &str) -> bool {
-    text.as_bytes().windows(36).any(|window| {
-        window.iter().enumerate().all(|(index, byte)| {
-            if [8, 13, 18, 23].contains(&index) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-    })
 }
 
 fn assert_in_order(html: &str, parts: &[&str]) {

@@ -35,8 +35,8 @@
 //! the `relations` submodule, a section mounted beside the concept records
 //! the same way, sharing the source choices and their pins.
 use crate::command::{
-    check, use_controller, Command, Controller, Outcome, OutcomeLine, Recovery, RecoveryWording,
-    Retry, Wording,
+    check_original, use_controller, Command, Controller, LoadFailure, Outcome, OutcomeLine,
+    Recovery, RecoveryWording, Retry, Wording,
 };
 use crate::impact::read_minimum;
 use crate::workbench::{utc, Fields, TextField};
@@ -45,6 +45,7 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::concept::*;
 use ideapot_wire::ChangeKind;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 mod relations;
 use relations::*;
@@ -522,23 +523,6 @@ fn statement_label(statement: &ConceptStatementCandidateWire) -> String {
 
 // ── Client validation: the server's limits, order and wording ──────────────
 
-/// A text checked for control characters in what was typed before it is
-/// trimmed, then trimmed and counted in characters, as the server does.
-fn check_raw(
-    errors: &mut Fields,
-    field: &'static str,
-    raw: &str,
-    max_chars: usize,
-    block: bool,
-    wording: Wording,
-) -> Option<String> {
-    if ideapot_wire::client_text_has_controls(raw, block) {
-        errors.insert(field.into(), wording[1].into());
-        return None;
-    }
-    check(errors, field, raw, max_chars, block, wording)
-}
-
 fn text_of(fields: &Fields, name: &str) -> String {
     fields.get(name).cloned().unwrap_or_default()
 }
@@ -574,7 +558,7 @@ fn validate_create(
     sources: &[ConceptSourceChoiceWire],
 ) -> Result<(String, String), Fields> {
     let mut errors = Fields::new();
-    let term = check_raw(
+    let term = check_original(
         &mut errors,
         TERM,
         &text_of(fields, TERM),
@@ -582,7 +566,7 @@ fn validate_create(
         false,
         TERM_WORDING,
     );
-    let text = check_raw(
+    let text = check_original(
         &mut errors,
         MEANING,
         &text_of(fields, MEANING),
@@ -600,7 +584,7 @@ fn validate_create(
 /// An added meaning's checked text.
 fn validate_add(fields: &Fields, sources: &[ConceptSourceChoiceWire]) -> Result<String, Fields> {
     let mut errors = Fields::new();
-    let text = check_raw(
+    let text = check_original(
         &mut errors,
         MEANING,
         &text_of(fields, MEANING),
@@ -621,7 +605,7 @@ fn validate_correct(
     sources: &[ConceptSourceChoiceWire],
 ) -> Result<(String, String), Fields> {
     let mut errors = Fields::new();
-    let text = check_raw(
+    let text = check_original(
         &mut errors,
         MEANING,
         &text_of(fields, MEANING),
@@ -629,7 +613,7 @@ fn validate_correct(
         true,
         MEANING_WORDING,
     );
-    let reason = check_raw(
+    let reason = check_original(
         &mut errors,
         REASON,
         &text_of(fields, REASON),
@@ -651,16 +635,16 @@ fn validate_correct(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Candidates {
     snapshot: u64,
-    materials: Vec<ConceptMaterialCandidateWire>,
-    statements: Vec<ConceptStatementCandidateWire>,
+    materials: Rc<[ConceptMaterialCandidateWire]>,
+    statements: Rc<[ConceptStatementCandidateWire]>,
 }
 
 impl Candidates {
     fn of(data: &ConceptsWire) -> Self {
         Self {
             snapshot: data.candidate_snapshot,
-            materials: data.material_candidates.clone(),
-            statements: data.statement_candidates.clone(),
+            materials: data.material_candidates.iter().cloned().collect(),
+            statements: data.statement_candidates.iter().cloned().collect(),
         }
     }
 
@@ -1021,8 +1005,7 @@ pub fn Concepts(topic_id: String) -> Element {
                             button { r#type: "button", class: "mt-2 rounded border border-rule px-3 py-2", onclick: move |_| reload += 1, "Reload concepts" }
                         }
                     } else if failed {
-                        p { role: "alert", "{LOAD_FAILED}" }
-                        button { r#type: "button", onclick: move |_| resource.restart(), "Retry concepts" }
+                        LoadFailure { text: LOAD_FAILED, retry: "Retry concepts", onretry: move |_| resource.restart() }
                     } else {
                         p { role: "status", "{LOADING}" }
                     }
@@ -1040,8 +1023,7 @@ pub fn Concepts(topic_id: String) -> Element {
                         }
                     }
                     if failed && !denied && snapshot.read().is_some() {
-                        p { role: "alert", "{LOAD_FAILED}" }
-                        button { r#type: "button", onclick: move |_| resource.restart(), "Retry concepts" }
+                        LoadFailure { text: LOAD_FAILED, retry: "Retry concepts", onretry: move |_| resource.restart() }
                     }
                 }
             }

@@ -25,7 +25,7 @@
 #[cfg(test)]
 use crate::command::{failure, Failure};
 use crate::command::{
-    use_controller, Command, Controller, OutcomeLine, Recovery, RecoveryWording, Retry,
+    use_controller, Command, Controller, LoadFailure, OutcomeLine, Recovery, RecoveryWording, Retry,
 };
 use crate::impact::read_minimum;
 use crate::workbench::{utc, Choice, Fields};
@@ -936,8 +936,7 @@ pub fn Artifacts(topic_id: String) -> Element {
                             button { r#type: "button", class: "mt-2 rounded border border-rule px-3 py-2", onclick: move |_| reload += 1, "Reload artifacts" }
                         }
                     } else if failed {
-                        p { role: "alert", "Artifacts could not be loaded." }
-                        button { r#type: "button", onclick: move |_| resource.restart(), "Retry artifacts" }
+                        LoadFailure { text: "Artifacts could not be loaded.", retry: "Retry artifacts", onretry: move |_| resource.restart() }
                     } else {
                         p { role: "status", "Loading artifacts…" }
                     }
@@ -949,8 +948,7 @@ pub fn Artifacts(topic_id: String) -> Element {
                         }
                     }
                     if failed && !denied && snapshot.read().is_some() {
-                        p { role: "alert", "Artifacts could not be loaded." }
-                        button { r#type: "button", onclick: move |_| resource.restart(), "Retry artifacts" }
+                        LoadFailure { text: "Artifacts could not be loaded.", retry: "Retry artifacts", onretry: move |_| resource.restart() }
                     }
                 }
             }

@@ -194,8 +194,8 @@ async fn review_inner(
     request: RecordClientReviewRequest,
 ) -> Result<(ClientReviewReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
+    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
     let outcome = checked_outcome(request.outcome, request.conditions.as_deref())?;
     let replaces = checked_replaces(request.replaces.as_ref())?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
@@ -232,7 +232,7 @@ async fn review_inner(
     let records = ContextRecords::of(&snapshot);
     let context = records.facts();
     let fold = Fold::from_snapshot(&snapshot);
-    let evidence = review_evidence_facts(&fold, topic_id);
+    let evidence = review_evidence_facts(&fold, facts);
     // Membership is the permission to record (D4). The correction's
     // permission (the replaced response's recorder) is judged after the
     // replay: the key holds the principal and a recorder never changes, so a

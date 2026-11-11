@@ -21,14 +21,14 @@ use super::relations::domain_end;
 use super::sources::check_choices;
 use super::targets::{check_choice, Targets, VisibleLinks};
 use super::{
-    block, fold_concepts, optional_block, CorrectLinkRequest, LinkReceipt, RecordLinkRequest,
+    fold_concepts, optional_block, CorrectLinkRequest, LinkReceipt, RecordLinkRequest,
     RetractLinkRequest, CHANGE_REASON_MESSAGES, CONDITION_MESSAGES, CORRECT_LINK, RECORD_LINK,
     RELATION_NOT_HUMAN, RETRACT_LINK, SERVICE,
 };
 use crate::services::client_relay::fold_client_relay;
 use crate::services::observe;
 use crate::services::topic_command::{
-    member_snapshot, person, topic_command_key, TopicCommandPorts,
+    member_snapshot, person, raw_block, topic_command_key, TopicCommandPorts,
 };
 use crate::services::workbench::{Fold, WorkbenchError};
 use crate::{ContentWrite, IdempotencyKey, Principal, WorkbenchSnapshot};
@@ -196,11 +196,12 @@ async fn correct_inner(
         CONCEPT_CONDITION_MAX_CHARS,
         CONDITION_MESSAGES,
     )?;
-    let reason = block(
+    let reason = raw_block(
         &request.reason,
         CONCEPT_REASON_MAX_CHARS,
         CHANGE_REASON_MESSAGES,
-    )?;
+    )
+    .map(str::to_owned)?;
     check_choices(&request.sources)?;
     check_choice(&request.target)?;
     let topic_id = request.topic_id;
@@ -299,11 +300,12 @@ async fn retract_inner(
     request: RetractLinkRequest,
 ) -> Result<(LinkReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, RELATION_NOT_HUMAN)?;
-    let reason = block(
+    let reason = raw_block(
         &request.reason,
         CONCEPT_REASON_MAX_CHARS,
         CHANGE_REASON_MESSAGES,
-    )?;
+    )
+    .map(str::to_owned)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, RETRACT_LINK, topic_id, request.command_id);
     let digest = retract_link_digest(&request, &reason);

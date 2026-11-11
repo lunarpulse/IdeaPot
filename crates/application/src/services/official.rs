@@ -14,7 +14,7 @@ use super::reconsideration::{
 };
 use super::topic_command::{member_snapshot, person, topic_command_key, TopicCommandPorts};
 use super::workbench::{domain_error, WorkbenchError};
-use super::{member_name, recheck_topic_access};
+use super::{body, member_name, optional_body, recheck_topic_access};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, ContentRef, ContentStorePort,
     DomainEvent, ExpectedStreamVersion, IdempotencyRecord, LedgerPosition, Principal,
@@ -596,26 +596,6 @@ impl OfficialContentService {
             },
             snapshot.access.authorization_position,
         ))
-    }
-}
-
-async fn body(
-    content: &dyn ContentStorePort,
-    reference: &ContentRef,
-) -> Result<String, WorkbenchError> {
-    content
-        .get(reference)
-        .await?
-        .ok_or(WorkbenchError::Unavailable)
-}
-
-async fn optional_body(
-    content: &dyn ContentStorePort,
-    reference: Option<&ContentRef>,
-) -> Result<Option<String>, WorkbenchError> {
-    match reference {
-        Some(reference) => Ok(Some(body(content, reference).await?)),
-        None => Ok(None),
     }
 }
 

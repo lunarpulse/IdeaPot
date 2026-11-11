@@ -222,7 +222,7 @@ const WORKBENCH_KINDS: &[ideapot_wire::ChangeKind] = &[
 /// new minimum. Only that read waits briefly, so a burst of relay or concept
 /// records reaches the server once; reloads, commits and the other kinds
 /// read at once. The S-02 topic workbench and official view share this rule.
-pub(crate) fn relay_woke(
+pub(crate) fn burst_woke(
     previous: Option<&str>,
     minimum: Option<&str>,
     notification: Option<&ideapot_wire::ChangeNotificationWire>,
@@ -257,7 +257,7 @@ pub fn TopicWorkbench(
         let _revision = workbench_revision();
         let reload = reload_generation();
         let minimum = minimum_cursor();
-        let debounce = relay_woke(
+        let debounce = burst_woke(
             previous_minimum.borrow().as_deref(),
             minimum.as_deref(),
             live.notification.peek().as_ref(),
@@ -4479,17 +4479,17 @@ mod interpretation_tests {
             cursor: cursor.into(),
         };
         let relay = note(ChangeKind::ClientRelay, "c2");
-        assert!(relay_woke(None, Some("c2"), Some(&relay)));
-        assert!(relay_woke(Some("c1"), Some("c2"), Some(&relay)));
+        assert!(burst_woke(None, Some("c2"), Some(&relay)));
+        assert!(burst_woke(Some("c1"), Some("c2"), Some(&relay)));
         // A burst of concept records waits the same way.
-        assert!(relay_woke(
+        assert!(burst_woke(
             Some("c1"),
             Some("c2"),
             Some(&note(ChangeKind::Concept, "c2"))
         ));
         // A reload, a commit or a retry at the same minimum reads at once.
-        assert!(!relay_woke(Some("c2"), Some("c2"), Some(&relay)));
-        assert!(!relay_woke(None, None, None));
+        assert!(!burst_woke(Some("c2"), Some("c2"), Some(&relay)));
+        assert!(!burst_woke(None, None, None));
         // The other kinds read at once.
         for kind in [
             ChangeKind::Topic,
@@ -4499,10 +4499,10 @@ mod interpretation_tests {
             ChangeKind::Resync,
             ChangeKind::AccessRecheck,
         ] {
-            assert!(!relay_woke(Some("c1"), Some("c2"), Some(&note(kind, "c2"))));
+            assert!(!burst_woke(Some("c1"), Some("c2"), Some(&note(kind, "c2"))));
         }
         // A later notification the minimum did not take reads at once.
-        assert!(!relay_woke(
+        assert!(!burst_woke(
             Some("c1"),
             Some("c2"),
             Some(&note(ChangeKind::ClientRelay, "c3"))

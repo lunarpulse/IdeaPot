@@ -11,13 +11,13 @@ use super::commands::{commit_judged, concept_error, new_content, resolved, store
 use super::digest::{correct_relation_digest, record_relation_digest, retract_relation_digest};
 use super::sources::check_choices;
 use super::{
-    block, fold_concepts, optional_block, CorrectRelationRequest, RecordRelationRequest,
-    RelationReceipt, RetractRelationRequest, CHANGE_REASON_MESSAGES, CONDITION_MESSAGES,
-    CORRECT_RELATION, RECORD_RELATION, RELATION_NOT_HUMAN, RETRACT_RELATION, SERVICE,
+    fold_concepts, optional_block, CorrectRelationRequest, RecordRelationRequest, RelationReceipt,
+    RetractRelationRequest, CHANGE_REASON_MESSAGES, CONDITION_MESSAGES, CORRECT_RELATION,
+    RECORD_RELATION, RELATION_NOT_HUMAN, RETRACT_RELATION, SERVICE,
 };
 use crate::services::observe;
 use crate::services::topic_command::{
-    member_snapshot, person, topic_command_key, TopicCommandPorts,
+    member_snapshot, person, raw_block, topic_command_key, TopicCommandPorts,
 };
 use crate::services::workbench::WorkbenchError;
 use crate::{ContentWrite, Principal};
@@ -201,11 +201,12 @@ async fn correct_inner(
         CONCEPT_CONDITION_MAX_CHARS,
         CONDITION_MESSAGES,
     )?;
-    let reason = block(
+    let reason = raw_block(
         &request.reason,
         CONCEPT_REASON_MAX_CHARS,
         CHANGE_REASON_MESSAGES,
-    )?;
+    )
+    .map(str::to_owned)?;
     check_choices(&request.sources)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, CORRECT_RELATION, topic_id, request.command_id);
@@ -293,11 +294,12 @@ async fn retract_inner(
     request: RetractRelationRequest,
 ) -> Result<(RelationReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, RELATION_NOT_HUMAN)?;
-    let reason = block(
+    let reason = raw_block(
         &request.reason,
         CONCEPT_REASON_MAX_CHARS,
         CHANGE_REASON_MESSAGES,
-    )?;
+    )
+    .map(str::to_owned)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, RETRACT_RELATION, topic_id, request.command_id);
     let digest = retract_relation_digest(&request, &reason);

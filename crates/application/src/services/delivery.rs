@@ -51,8 +51,8 @@ pub(crate) use items::Context;
 pub use read::HandoffService;
 pub(crate) use records::pending_and_heads;
 
+use super::topic_command::{raw_block, raw_line};
 use super::workbench::WorkbenchError;
-use super::{one_line, text_block, LineProblem};
 use crate::{
     AccessReadPort, ClockPort, CommitPort, ContentStorePort, DomainEvent, GeneratedArtifactKind,
     IdPort, PortError, WorkbenchReadPort, WorkbenchSnapshot,
@@ -61,28 +61,15 @@ use ideapot_domain::delivery::{
     self, delivery_stream_id, DeliveryState, HandoffItemRef, SelectionError,
 };
 use ideapot_kernel::Uuid;
-use ideapot_wire::{BundleArtifactKindV1, HandoffItemWire, HandoffSelectionWire};
+use ideapot_wire::{
+    BundleArtifactKindV1, HandoffItemWire, HandoffSelectionWire, HANDOFF_DUPLICATE_ITEM,
+    HANDOFF_NO_ITEMS, HANDOFF_PURPOSE_MESSAGES, HANDOFF_SELECTION_CHANGED, HANDOFF_TARGET_MESSAGES,
+    HANDOFF_TOO_MANY_ITEMS,
+};
 
 const SERVICE: &str = "delivery";
 const NOT_HUMAN_EXPORT: &str = "Only a person can export a handoff bundle.";
 const NOT_HUMAN_DELIVERY: &str = "Only a person can record a delivery.";
-/// The refusals of an export and of a delivery statement in the member's
-/// words; each is also a constant of the web screen.
-pub(crate) const PREVIEW_AGAIN: &str = "Preview the bundle again before exporting.";
-pub(crate) const CONFIRM_EVERY_ITEM: &str =
-    "Confirm external sharing of every chosen item before exporting.";
-pub(crate) const NOT_ALL_INCLUDED: &str =
-    "Not exported: some chosen items can no longer be included. Preview again to see why.";
-pub(crate) const BUNDLE_CHANGED: &str =
-    "Not exported: the bundle changed since your preview. Preview again before exporting.";
-pub(crate) const ENTER_DELIVERY_DATE: &str = "Enter the delivery date.";
-pub(crate) const DELIVERED_IN_FUTURE: &str = "The delivery date cannot be later than today.";
-pub(crate) const DELIVERED_BEFORE_EXPORT: &str =
-    "The delivery date cannot be earlier than the day of the export.";
-pub(crate) const CONFIRM_FILE: &str = "Confirm that you gave exactly this file to the recipient.";
-pub(crate) const ALREADY_DELIVERED: &str = "This export is already recorded as delivered.";
-pub(crate) const EXPORT_CHANGED: &str = "The export changed. Reload the handoff.";
-
 /// The ports an export or a delivery statement commits and reads through.
 /// `access` is the one light access recheck a retried export takes before it
 /// hands back the bundle bytes.
@@ -164,30 +151,13 @@ pub(crate) fn fold_delivery(snapshot: &WorkbenchSnapshot) -> Result<DeliveryStat
     Ok(state)
 }
 
-pub(crate) const SELECTION_CHANGED: &str =
-    "The selection changed. Reload the handoff and choose again.";
-const TARGET_MESSAGES: [&str; 3] = [
-    "Enter the external target.",
-    "The external target must be one line without control characters.",
-    "The external target is too long (200 characters at most).",
-];
-const PURPOSE_MESSAGES: [&str; 3] = [
-    "Enter the purpose.",
-    "The purpose can't contain control characters.",
-    "The purpose is too long (2000 characters at most).",
-];
-const NO_ITEMS: &str = "Choose at least one item.";
-const TOO_MANY_ITEMS: &str = "Choose at most 32 items.";
-const DUPLICATE_ITEM: &str = "Each item can be chosen once.";
-const TOO_LARGE: &str = "The bundle is too large. Choose fewer items.";
-
 fn invalid(message: &str) -> WorkbenchError {
     WorkbenchError::Invalid(message.into())
 }
 
 /// The raw refusal of a selection the caps already rule out.
 pub(crate) fn selection_changed() -> WorkbenchError {
-    invalid(SELECTION_CHANGED)
+    invalid(HANDOFF_SELECTION_CHANGED)
 }
 
 /// Why the one judgement did not judge a request: the selection no longer
@@ -226,29 +196,13 @@ impl Refusal {
 /// The external target: one line, checked raw before trimming, then 1 to 200
 /// characters.
 fn target(text: &str) -> Result<String, WorkbenchError> {
-    if ideapot_wire::client_text_has_controls(text, false) {
-        return Err(super::topic_command::line_problem_error(
-            LineProblem::Control,
-            TARGET_MESSAGES,
-        ));
-    }
-    one_line(text, delivery::MAX_TARGET_CHARS)
-        .map(str::to_owned)
-        .map_err(|found| super::topic_command::line_problem_error(found, TARGET_MESSAGES))
+    raw_line(text, delivery::MAX_TARGET_CHARS, HANDOFF_TARGET_MESSAGES).map(str::to_owned)
 }
 
 /// The purpose: several lines, checked raw before trimming, then 1 to 2000
 /// characters.
 fn purpose(text: &str) -> Result<String, WorkbenchError> {
-    if ideapot_wire::client_text_has_controls(text, true) {
-        return Err(super::topic_command::line_problem_error(
-            LineProblem::Control,
-            PURPOSE_MESSAGES,
-        ));
-    }
-    text_block(text, delivery::MAX_PURPOSE_CHARS)
-        .map(str::to_owned)
-        .map_err(|found| super::topic_command::line_problem_error(found, PURPOSE_MESSAGES))
+    raw_block(text, delivery::MAX_PURPOSE_CHARS, HANDOFF_PURPOSE_MESSAGES).map(str::to_owned)
 }
 
 /// One chosen item with its confirmation.
@@ -297,10 +251,10 @@ fn item_ref(item: &HandoffItemWire) -> Result<HandoffItemRef, WorkbenchError> {
 fn selections(items: &[HandoffSelectionWire]) -> Result<Vec<Selection>, WorkbenchError> {
     // Caps first: nothing is allocated for a request that is over them.
     if items.is_empty() {
-        return Err(invalid(NO_ITEMS));
+        return Err(invalid(HANDOFF_NO_ITEMS));
     }
     if items.len() > delivery::MAX_HANDOFF_ITEMS {
-        return Err(invalid(TOO_MANY_ITEMS));
+        return Err(invalid(HANDOFF_TOO_MANY_ITEMS));
     }
     if items.iter().any(|selection| {
         matches!(&selection.item, HandoffItemWire::Concept { meanings, .. }
@@ -323,9 +277,9 @@ fn selections(items: &[HandoffSelectionWire]) -> Result<Vec<Selection>, Workbenc
         .collect();
     delivery::check_selection(&refs).map_err(|problem| {
         invalid(match problem {
-            SelectionError::Empty => NO_ITEMS,
-            SelectionError::TooMany => TOO_MANY_ITEMS,
-            SelectionError::Duplicate => DUPLICATE_ITEM,
+            SelectionError::Empty => HANDOFF_NO_ITEMS,
+            SelectionError::TooMany => HANDOFF_TOO_MANY_ITEMS,
+            SelectionError::Duplicate => HANDOFF_DUPLICATE_ITEM,
         })
     })?;
     Ok(selections)
@@ -351,9 +305,9 @@ mod tests {
             delivery::MAX_BUNDLE_BYTES,
             ideapot_wire::HANDOFF_MAX_BUNDLE_BYTES
         );
-        assert!(TARGET_MESSAGES[2].contains(&delivery::MAX_TARGET_CHARS.to_string()));
-        assert!(PURPOSE_MESSAGES[2].contains(&delivery::MAX_PURPOSE_CHARS.to_string()));
-        assert!(TOO_MANY_ITEMS.contains(&delivery::MAX_HANDOFF_ITEMS.to_string()));
+        assert!(HANDOFF_TARGET_MESSAGES[2].contains(&delivery::MAX_TARGET_CHARS.to_string()));
+        assert!(HANDOFF_PURPOSE_MESSAGES[2].contains(&delivery::MAX_PURPOSE_CHARS.to_string()));
+        assert!(HANDOFF_TOO_MANY_ITEMS.contains(&delivery::MAX_HANDOFF_ITEMS.to_string()));
     }
 
     fn message(error: WorkbenchError) -> String {
@@ -369,18 +323,27 @@ mod tests {
             target("  Implementation agent  ").unwrap(),
             "Implementation agent"
         );
-        assert_eq!(message(target("   ").unwrap_err()), TARGET_MESSAGES[0]);
-        assert_eq!(message(target("a\nb").unwrap_err()), TARGET_MESSAGES[1]);
-        assert_eq!(message(target("a\tb").unwrap_err()), TARGET_MESSAGES[1]);
+        assert_eq!(
+            message(target("   ").unwrap_err()),
+            HANDOFF_TARGET_MESSAGES[0]
+        );
+        assert_eq!(
+            message(target("a\nb").unwrap_err()),
+            HANDOFF_TARGET_MESSAGES[1]
+        );
+        assert_eq!(
+            message(target("a\tb").unwrap_err()),
+            HANDOFF_TARGET_MESSAGES[1]
+        );
         assert_eq!(
             message(target("\u{85}agent").unwrap_err()),
-            TARGET_MESSAGES[1],
+            HANDOFF_TARGET_MESSAGES[1],
             "a control character is refused before trimming"
         );
         assert_eq!(target(&"x".repeat(200)).unwrap().chars().count(), 200);
         assert_eq!(
             message(target(&"x".repeat(201)).unwrap_err()),
-            TARGET_MESSAGES[2]
+            HANDOFF_TARGET_MESSAGES[2]
         );
         assert_eq!(
             target(&format!(" {} ", "é".repeat(200)))
@@ -395,16 +358,22 @@ mod tests {
     #[test]
     fn the_purpose_is_a_trimmed_block_checked_raw() {
         assert_eq!(purpose("  a\nb \n").unwrap(), "a\nb");
-        assert_eq!(message(purpose(" \n ").unwrap_err()), PURPOSE_MESSAGES[0]);
+        assert_eq!(
+            message(purpose(" \n ").unwrap_err()),
+            HANDOFF_PURPOSE_MESSAGES[0]
+        );
         assert_eq!(
             message(purpose("a\u{b}b").unwrap_err()),
-            PURPOSE_MESSAGES[1]
+            HANDOFF_PURPOSE_MESSAGES[1]
         );
-        assert_eq!(message(purpose("a\rb").unwrap_err()), PURPOSE_MESSAGES[1]);
+        assert_eq!(
+            message(purpose("a\rb").unwrap_err()),
+            HANDOFF_PURPOSE_MESSAGES[1]
+        );
         assert_eq!(purpose(&"x".repeat(2000)).unwrap().chars().count(), 2000);
         assert_eq!(
             message(purpose(&"x".repeat(2001)).unwrap_err()),
-            PURPOSE_MESSAGES[2]
+            HANDOFF_PURPOSE_MESSAGES[2]
         );
     }
 
@@ -417,7 +386,7 @@ mod tests {
             },
             confirmed: true,
         };
-        assert_eq!(message(selections(&[]).unwrap_err()), NO_ITEMS);
+        assert_eq!(message(selections(&[]).unwrap_err()), HANDOFF_NO_ITEMS);
         assert_eq!(
             message(
                 selections(&[
@@ -426,7 +395,7 @@ mod tests {
                 ])
                 .unwrap_err()
             ),
-            DUPLICATE_ITEM
+            HANDOFF_DUPLICATE_ITEM
         );
         assert_eq!(
             selections(&[
@@ -448,7 +417,10 @@ mod tests {
             confirmed: false,
         };
         let many: Vec<_> = (1..=33).map(concept).collect();
-        assert_eq!(message(selections(&many).unwrap_err()), TOO_MANY_ITEMS);
+        assert_eq!(
+            message(selections(&many).unwrap_err()),
+            HANDOFF_TOO_MANY_ITEMS
+        );
         assert_eq!(selections(&many[..32]).unwrap().len(), 32);
         assert!(!selections(&many[..1]).unwrap()[0].confirmed);
         // A concept item naming more meanings than any concept can hold.
@@ -464,6 +436,9 @@ mod tests {
             },
             confirmed: true,
         };
-        assert_eq!(message(selections(&[wide]).unwrap_err()), SELECTION_CHANGED);
+        assert_eq!(
+            message(selections(&[wide]).unwrap_err()),
+            HANDOFF_SELECTION_CHANGED
+        );
     }
 }

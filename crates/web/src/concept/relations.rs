@@ -26,18 +26,20 @@
 //! to the row (keyed by the relation number or the link number) and go with
 //! it when access is lost (the server would refuse them anyway).
 use super::{
-    check_raw, pin_draft, preselected_sources, selected_of, snapshot_of, source_error, source_text,
+    pin_draft, preselected_sources, selected_of, snapshot_of, source_error, source_text,
     sources_of, text_of, toggled, use_pick_reset, Candidates, Pick, SourceChoices, SourcePick,
     CLAIM_STATE, CONDITION_FACT, PREVIOUS, RECORDED_BY, SOURCES, VERSION,
 };
 use crate::command::{
-    use_controller, Command, Controller, OutcomeLine, Recovery, RecoveryWording, Retry, Wording,
+    check, check_original, use_controller, Command, Controller, OutcomeLine, Recovery,
+    RecoveryWording, Retry, Wording,
 };
 use crate::workbench::{field_error_id, FieldError, Fields};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::concept::*;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 // ── Wording ────────────────────────────────────────────────────────────────
 
@@ -48,10 +50,7 @@ const NO_RELATIONS: &str = "No relations recorded yet.";
 const CONFLICT_TEXT: &str = "The relation, target or source changed. Reload and choose again.";
 const UNAVAILABLE: &str = "The selected target or source is unavailable.";
 /// The server's sentences that `UNAVAILABLE` stands for.
-const SERVER_UNAVAILABLE: [&str; 2] = [
-    "The selected target is unavailable.",
-    "The selected source is unavailable.",
-];
+const SERVER_UNAVAILABLE: [&str; 2] = [CONCEPT_TARGET_UNAVAILABLE, CONCEPT_SOURCE_UNAVAILABLE];
 const PUBLIC_WARNING: &str =
     "This relation, condition and change reason will be visible to all current topic members.";
 
@@ -471,7 +470,7 @@ fn checked_condition(errors: &mut Fields, fields: &Fields) -> Option<String> {
     if raw.trim().is_empty() {
         return Some(String::new());
     }
-    check_raw(
+    check(
         errors,
         CONDITION,
         &raw,
@@ -487,7 +486,7 @@ fn checked_reason(errors: &mut Fields, fields: &Fields, required: bool) -> Optio
     if !required {
         return Some(String::new());
     }
-    check_raw(
+    check_original(
         errors,
         CHANGE_REASON,
         &text_of(fields, CHANGE_REASON),
@@ -1006,16 +1005,17 @@ fn RelationList(
     reload_generation: u64,
     oncommitted: EventHandler<String>,
 ) -> Element {
-    let candidates = Candidates::of(&data);
+    let rows =
+        (!data.relations.is_empty()).then(|| (shared_concepts(&data), Candidates::of(&data)));
     rsx! {
         if data.relations.is_empty() {
             if fresh {
                 p { id: "relations-none", class: "mt-4", "{NO_RELATIONS}" }
             }
-        } else {
+        } else if let Some((concepts, candidates)) = &rows {
             ol { id: "relation-list", "aria-label": "Relations", class: "mt-4 flex flex-col gap-5",
                 for relation in data.relations.iter() {
-                    RelationItem { key: "{relation.relation}", topic_id, relation: relation.clone(), concepts: data.concepts.clone(), candidates: candidates.clone(), reload_generation, oncommitted }
+                    RelationItem { key: "{relation.relation}", topic_id, relation: relation.clone(), concepts: concepts.clone(), candidates: candidates.clone(), reload_generation, oncommitted }
                 }
             }
         }
@@ -1030,17 +1030,29 @@ fn LinkList(
     reload_generation: u64,
     oncommitted: EventHandler<String>,
 ) -> Element {
-    let candidates = Candidates::of(&data);
     let read = ReadPins::of(&data);
+    let rows = (!data.links.is_empty()).then(|| {
+        (
+            shared_concepts(&data),
+            Candidates::of(&data),
+            data.target_candidates.iter().cloned().collect::<Rc<[_]>>(),
+        )
+    });
     rsx! {
-        if !data.links.is_empty() {
+        if let Some((concepts, candidates, targets)) = &rows {
             ol { id: "link-list", "aria-label": "Links", class: "mt-4 flex flex-col gap-5",
                 for link in data.links.iter() {
-                    LinkItem { key: "{link.link}", topic_id, link: link.clone(), concepts: data.concepts.clone(), candidates: candidates.clone(), targets: data.target_candidates.clone(), read, reload_generation, oncommitted }
+                    LinkItem { key: "{link.link}", topic_id, link: link.clone(), concepts: concepts.clone(), candidates: candidates.clone(), targets: targets.clone(), read, reload_generation, oncommitted }
                 }
             }
         }
     }
+}
+
+/// The concepts every row of a list reads, copied once for the whole list
+/// and shared by the rows and what they render.
+fn shared_concepts(data: &ConceptsWire) -> Rc<[ConceptWire]> {
+    data.concepts.iter().cloned().collect()
 }
 
 /// The correction and retraction controllers of one relation, keyed by the
@@ -1049,7 +1061,7 @@ fn LinkList(
 fn RelationItem(
     topic_id: Uuid,
     relation: RelationWire,
-    concepts: Vec<ConceptWire>,
+    concepts: Rc<[ConceptWire]>,
     candidates: Candidates,
     reload_generation: u64,
     oncommitted: EventHandler<String>,
@@ -1111,7 +1123,7 @@ fn RelationItem(
 fn RelationBody(
     topic_id: Uuid,
     relation: RelationWire,
-    concepts: Vec<ConceptWire>,
+    concepts: Rc<[ConceptWire]>,
     candidates: Candidates,
     correct: Controller<CorrectRelationWire>,
     pick: Signal<Option<SourcePick>>,
@@ -1180,9 +1192,9 @@ fn RelationBody(
 fn LinkItem(
     topic_id: Uuid,
     link: MeaningLinkWire,
-    concepts: Vec<ConceptWire>,
+    concepts: Rc<[ConceptWire]>,
     candidates: Candidates,
-    targets: Vec<LinkTargetCandidateWire>,
+    targets: Rc<[LinkTargetCandidateWire]>,
     read: ReadPins,
     reload_generation: u64,
     oncommitted: EventHandler<String>,
@@ -1253,9 +1265,9 @@ fn LinkItem(
 fn LinkBody(
     topic_id: Uuid,
     link: MeaningLinkWire,
-    concepts: Vec<ConceptWire>,
+    concepts: Rc<[ConceptWire]>,
     candidates: Candidates,
-    targets: Vec<LinkTargetCandidateWire>,
+    targets: Rc<[LinkTargetCandidateWire]>,
     read: ReadPins,
     correct: Controller<CorrectLinkWire>,
     pick: Signal<Option<SourcePick>>,
@@ -1350,7 +1362,7 @@ fn SourcesFact(sources: Vec<ConceptSourceWire>) -> Element {
 /// One relation version: its sentence, then its labelled facts. A condition
 /// is shown exactly as written, never as a verified fact.
 #[component]
-fn RelationFacts(id: String, version: RelationVersionWire, concepts: Vec<ConceptWire>) -> Element {
+fn RelationFacts(id: String, version: RelationVersionWire, concepts: Rc<[ConceptWire]>) -> Element {
     let sentence = relation_sentence(&version, &concepts);
     let kind = type_label(version.relation_type);
     let from = end_label(&version.from, &concepts);
@@ -1386,7 +1398,7 @@ fn RelationFacts(id: String, version: RelationVersionWire, concepts: Vec<Concept
 /// on, `Changed`; its text, state, condition, uncertainty and standing only
 /// when the read gives them, exactly as given.
 #[component]
-fn LinkFacts(id: String, version: LinkVersionWire, concepts: Vec<ConceptWire>) -> Element {
+fn LinkFacts(id: String, version: LinkVersionWire, concepts: Rc<[ConceptWire]>) -> Element {
     let target = version.target.clone();
     let sentence = link_sentence(&version, &concepts);
     let meaning = end_label(&version.meaning, &concepts);
@@ -1680,7 +1692,7 @@ fn RelationCorrectForm(
     topic_id: Uuid,
     row: Row,
     version: RelationVersionWire,
-    concepts: Vec<ConceptWire>,
+    concepts: Rc<[ConceptWire]>,
     candidates: Candidates,
     controller: Controller<CorrectRelationWire>,
     pick: Signal<Option<SourcePick>>,
@@ -1865,9 +1877,9 @@ fn LinkCorrectForm(
     topic_id: Uuid,
     row: Row,
     version: LinkVersionWire,
-    concepts: Vec<ConceptWire>,
+    concepts: Rc<[ConceptWire]>,
     candidates: Candidates,
-    targets: Vec<LinkTargetCandidateWire>,
+    targets: Rc<[LinkTargetCandidateWire]>,
     read: ReadPins,
     controller: Controller<CorrectLinkWire>,
     pick: Signal<Option<SourcePick>>,

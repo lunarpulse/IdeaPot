@@ -5,7 +5,7 @@ import {
   cliLive, commandId, conceptMaterialChoice, conceptStatementChoice, conceptsPanel, conceptsReadBody, conflict, duplicateLink, correctLink, correctRelation, createConcept, disclosure, duplicateRelation,
   endKey, events, fillLink, fillRelation, fillRetraction, linkItem, live, loseNextResponse, noLeaks, openClientRelay, openConcepts, openMembersFixture, officialTopic, poseClientQuestion, probe, recordClientAnswer, recordLink,
   recordRelation, register, relationConflict, relationItem, relationWarning, relationsHeading, relationsNote, relationsPanel, reloadConcepts, replayText, retractLink, retractRelation,
-  retractedRelation, run, seedMembersTopic, selfRelation, signInMembers, targetKey, targetUnavailable, utcDay, uuid, workbench, noRelations,
+  retractedRelation, run, seedMembersTopic, selfRelation, signInMembers, targetCandidate, targetUnavailable, utcDay, uuid, workbench, noRelations,
 } from "./support";
 import type {
   ConceptSourceChoice, ConceptsRead, CorrectLinkRequest, CorrectRelationRequest, LinkResult, MeaningLinkRead, RecordLinkRequest, RecordRelationRequest, RelationRead, RelationResult,
@@ -49,13 +49,6 @@ const conceptEvents = async (page: Page, topic: string) => (await events(page)).
 /** The text of the source list a version's definition list shows. */
 const sourceLines = (locator: Locator) => locator.locator("dd ul > li");
 
-/** The target candidate of `kind` whose text is `text` (any text when omitted). */
-function candidateOf(read: ConceptsRead, kind: TargetCandidateRead["kind"], text?: string): TargetCandidateRead {
-  const found = read.target_candidates.find(entry => entry.kind === kind && (text === undefined || entry.text === text));
-  expect(found, `${kind} candidate ${text ?? ""}`).toBeDefined();
-  return found!;
-}
-const keyOf = (candidate: TargetCandidateRead) => targetKey(candidate.kind, candidate.handle, candidate.version);
 const choiceOf = (candidate: TargetCandidateRead) => ({ kind: candidate.kind, handle: candidate.handle, version: candidate.version });
 
 /** The request body's sources of the materials named by `titles` (in candidate-number order), then the statements named by `statements`. */
@@ -150,11 +143,11 @@ test("two independent meanings get a conditional directed relation and links to 
     expect(opened.value).toMatchObject({ concepts: [], relations: [], links: [] });
     // Five targets, each as it stands: two claims (a conditional assumption with its condition and an uncertainty), the decision, the official record and the statement.
     expect(opened.value.target_candidates.map(entry => entry.kind).sort()).toEqual(["claim", "claim", "decision", "official", "statement"]);
-    expect(candidateOf(opened.value, "claim", claimAText)).toMatchObject({ epistemic_state: "Conditional assumption", condition: claimACondition });
-    expect(candidateOf(opened.value, "claim", claimBText)).toMatchObject({ epistemic_state: "Uncertainty", condition: null });
-    expect(candidateOf(opened.value, "decision")).toMatchObject({ handle: 0, version: 1, text: official.wording, standing: null });
-    expect(candidateOf(opened.value, "official")).toMatchObject({ handle: 0, version: 1, standing: "Current" });
-    expect(candidateOf(opened.value, "statement")).toMatchObject({ handle: 1, version: 1, text: quote });
+    expect(targetCandidate(opened.value, "claim", claimAText)).toMatchObject({ epistemic_state: "Conditional assumption", condition: claimACondition });
+    expect(targetCandidate(opened.value, "claim", claimBText)).toMatchObject({ epistemic_state: "Uncertainty", condition: null });
+    expect(targetCandidate(opened.value, "decision")).toMatchObject({ handle: 0, version: 1, text: official.wording, standing: null });
+    expect(targetCandidate(opened.value, "official")).toMatchObject({ handle: 0, version: 1, standing: "Current" });
+    expect(targetCandidate(opened.value, "statement")).toMatchObject({ handle: 1, version: 1, text: quote });
     for (const number of [opened.value.link_snapshot, opened.value.target_snapshot]) expect(Number.isSafeInteger(number)).toBe(true);
 
     // The section opens with its heading, note and empty public state; no link text, list, count or placeholder exists.
@@ -261,9 +254,9 @@ test("two independent meanings get a conditional directed relation and links to 
 
     // Links: the owner links meaning 1 to claim A, the observer meaning 2 to the decision wording, the owner meaning 1 to the official record and the observer meaning 2 to the statement.
     const readyForLinks = await reloadConcepts(owner);
-    const claimACandidate = candidateOf(readyForLinks, "claim", claimAText);
+    const claimACandidate = targetCandidate(readyForLinks, "claim", claimAText);
     const linkCondition = `While the account is active ${tag}`;
-    const linkedClaim = await recordLink(owner, { meaning: ends.from, target: keyOf(claimACandidate), condition: linkCondition });
+    const linkedClaim = await recordLink(owner, { meaning: ends.from, target: claimACandidate.key, condition: linkCondition });
     expect(Object.keys(linkedClaim.payload.request).sort()).toEqual(recordLinkKeys);
     expect(linkedClaim.payload.request).toEqual({
       command_id: commandId, topic_id: topic, meaning: { concept: 1, meaning: 1, version: 1 }, target: choiceOf(claimACandidate), target_snapshot: readyForLinks.target_snapshot,
@@ -272,16 +265,16 @@ test("two independent meanings get a conditional directed relation and links to 
     expect(Object.keys(linkedClaim.result).sort()).toEqual(linkResultKeys);
     expect(linkedClaim.result).toMatchObject({ version: 1 });
     await expect(linkItem(observer, 1)).toBeVisible(live);
-    const decisionLink = await recordLink(observer, { meaning: ends.to, target: keyOf(candidateOf(await reloadConcepts(observer), "decision")) });
+    const decisionLink = await recordLink(observer, { meaning: ends.to, target: targetCandidate(await reloadConcepts(observer), "decision").key });
     expect(decisionLink.result).toMatchObject({ version: 1 });
     await expect(linkItem(owner, 2)).toBeVisible(live);
-    await recordLink(owner, { meaning: ends.from, target: keyOf(candidateOf(await reloadConcepts(owner), "official")) });
+    await recordLink(owner, { meaning: ends.from, target: targetCandidate(await reloadConcepts(owner), "official").key });
     await expect(linkItem(observer, 3)).toBeVisible(live);
-    await recordLink(observer, { meaning: ends.to, target: keyOf(candidateOf(await reloadConcepts(observer), "statement")) });
+    await recordLink(observer, { meaning: ends.to, target: targetCandidate(await reloadConcepts(observer), "statement").key });
     await expect(linkItem(owner, 4)).toBeVisible(live);
 
     // The same meaning and target is a duplicate link, whoever asks and whatever the condition.
-    const repeatedLink = await fillLink(relationsPanel(observer), "Link meaning", { meaning: ends.from, target: keyOf(claimACandidate), condition: "Another condition" });
+    const repeatedLink = await fillLink(relationsPanel(observer), "Link meaning", { meaning: ends.from, target: claimACandidate.key, condition: "Another condition" });
     await repeatedLink.getByRole("button", { name: "Link meaning", exact: true }).click();
     await expect(relationsPanel(observer).locator("#link-record-error")).toHaveText(duplicateLink);
 
@@ -332,9 +325,9 @@ test("two independent meanings get a conditional directed relation and links to 
     await expect(linkItem(owner, 1).locator("#link-1-current-target > dd").nth(1)).toHaveText("2");
     await expect(linkItem(owner, 1).locator("#link-1-current-target > dd").first()).toHaveText("1");
     // The old target is not offered again as it was, and a candidate set from before the move is a definite conflict.
-    expect(candidateOf(moved, "claim", claimAText)).toMatchObject({ version: 2, epistemic_state: "If premise" });
+    expect(targetCandidate(moved, "claim", claimAText)).toMatchObject({ version: 2, epistemic_state: "If premise" });
     expect(moved.target_snapshot).not.toBe(linked.target_snapshot);
-    const stale = await replayText(owner, linkedClaim.request, reissue(linkedClaim.request.postData()!, { meaning: { concept: 2, meaning: 2, version: 1 }, target: choiceOf(candidateOf(moved, "claim", claimBText)), target_snapshot: linked.target_snapshot }));
+    const stale = await replayText(owner, linkedClaim.request, reissue(linkedClaim.request.postData()!, { meaning: { concept: 2, meaning: 2, version: 1 }, target: choiceOf(targetCandidate(moved, "claim", claimBText)), target_snapshot: linked.target_snapshot }));
     expect(stale.ok, stale.text).toBe(false);
     expect(stale.text).toContain(conflict);
 
@@ -389,9 +382,9 @@ test("two independent meanings get a conditional directed relation and links to 
 
     // The observer corrects link 1 to claim B with a reason; the first target, its text, state, author and condition stay as history; the owner retracts the link.
     const beforeLinkCorrection = await reloadConcepts(observer);
-    const claimBCandidate = candidateOf(beforeLinkCorrection, "claim", claimBText);
+    const claimBCandidate = targetCandidate(beforeLinkCorrection, "claim", claimBText);
     const linkReason = `Wrong claim ${tag}`;
-    const correctedLink = await correctLink(observer, 1, { target: keyOf(claimBCandidate), condition: "", reason: linkReason });
+    const correctedLink = await correctLink(observer, 1, { target: claimBCandidate.key, condition: "", reason: linkReason });
     expect(Object.keys(correctedLink.payload.request).sort()).toEqual(correctLinkKeys);
     expect(correctedLink.payload.request).toEqual({
       command_id: commandId, topic_id: topic, link: 1, link_snapshot: beforeLinkCorrection.link_snapshot, version: 1, meaning: { concept: 1, meaning: 1, version: 1 }, target: choiceOf(claimBCandidate),
@@ -458,9 +451,9 @@ test("a private source or an access change shows nothing to anyone else: no sour
     const ownerRead = await reloadConcepts(owner);
     const relation = await recordRelation(owner, { from: endKey(1, 1, 1), relationType: "depends_on", to: endKey(2, 2, 1), condition, sources: [conceptMaterialChoice(publicTitle), conceptMaterialChoice(privateTitle)] });
     expect(relation.payload.request.sources).toEqual(chosen(ownerRead, [publicTitle, privateTitle]));
-    const claim = candidateOf(await reloadConcepts(owner), "claim", claimText);
+    const claim = targetCandidate(await reloadConcepts(owner), "claim", claimText);
     const linkCondition = `Anchored in the private notes ${tag}`;
-    const link = await recordLink(owner, { meaning: endKey(1, 1, 1), target: keyOf(claim), condition: linkCondition, sources: [conceptMaterialChoice(privateTitle)] });
+    const link = await recordLink(owner, { meaning: endKey(1, 1, 1), target: claim.key, condition: linkCondition, sources: [conceptMaterialChoice(privateTitle)] });
     await expect(relationItem(observer, 1)).toBeVisible(live);
     await expect(linkItem(observer, 1)).toBeVisible(live);
 
@@ -539,7 +532,7 @@ test("a private source or an access change shows nothing to anyone else: no sour
     expect(readDenied.text).not.toContain(condition);
 
     // The observer is removed: the screen drops the relations and links at once; a replay of the observer's own earlier command is `not found`, like one for an unknown topic.
-    const observerLink = await recordLink(observer, { meaning: endKey(2, 2, 1), target: keyOf(candidateOf(await reloadConcepts(observer), "claim", claimText)) });
+    const observerLink = await recordLink(observer, { meaning: endKey(2, 2, 1), target: targetCandidate(await reloadConcepts(observer), "claim", claimText).key });
     await expect(linkItem(owner, 2)).toBeVisible(live);
     const eventsBefore = (await reloadConcepts(owner)).links.length;
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", OBSERVER]);
@@ -639,11 +632,11 @@ test("a lost response to any relation or link command is recovered by the byte-i
 
     // 4. Linking commits but its response is lost; a new claim moves the target set the request's snapshot names.
     const beforeLink = await reloadConcepts(owner);
-    const claimACandidate = candidateOf(beforeLink, "claim", claimAText);
+    const claimACandidate = targetCandidate(beforeLink, "claim", claimAText);
     const linkLost = await lostThenRecovered<LinkResult>(owner, panel, {
       id: "link-record", endpoint: "record_link", wording: recovery.recordLink, form: "Link meaning", result: "Link recorded.", keys: linkResultKeys,
       trigger: async () => {
-        const target = await fillLink(panel, "Link meaning", { meaning: ends.from, target: keyOf(claimACandidate), condition: `While active ${tag}` });
+        const target = await fillLink(panel, "Link meaning", { meaning: ends.from, target: claimACandidate.key, condition: `While active ${tag}` });
         await target.getByRole("button", { name: "Link meaning", exact: true }).click();
       },
       between: async () => { workbench(directory, topic, OWNER, { RecordClaim: { body: `A late claim ${tag}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } }); await expect(linkItem(owner, 1)).toBeVisible(live); },
@@ -662,11 +655,11 @@ test("a lost response to any relation or link command is recovered by the byte-i
     expect(movedTargets.links).toHaveLength(1);
 
     // 5. Correcting the link to claim B commits but its response is lost.
-    const claimBCandidate = candidateOf(movedTargets, "claim", claimBText);
+    const claimBCandidate = targetCandidate(movedTargets, "claim", claimBText);
     const linkCorrection = await lostThenRecovered<LinkResult>(owner, linkItem(owner, 1), {
       id: "link-1-correct", endpoint: "correct_link", wording: recovery.correctLink, form: "Correct link", result: "Link corrected.", keys: linkResultKeys,
       trigger: async () => {
-        const target = await fillLink(linkItem(owner, 1), "Correct link", { target: keyOf(claimBCandidate), reason: `Wrong claim ${tag}` });
+        const target = await fillLink(linkItem(owner, 1), "Correct link", { target: claimBCandidate.key, reason: `Wrong claim ${tag}` });
         await target.getByRole("button", { name: "Correct link", exact: true }).click();
       },
     });
@@ -675,8 +668,8 @@ test("a lost response to any relation or link command is recovered by the byte-i
     expect(JSON.parse(linkCorrection.body).request).toMatchObject({ link: 1, version: 1, target: choiceOf(claimBCandidate), reason: `Wrong claim ${tag}` });
 
     // 6. A second link, then retracting it commits but its response is lost.
-    const secondTarget = candidateOf(await reloadConcepts(owner), "claim", claimAText);
-    await recordLink(owner, { meaning: ends.to, target: keyOf(secondTarget) });
+    const secondTarget = targetCandidate(await reloadConcepts(owner), "claim", claimAText);
+    await recordLink(owner, { meaning: ends.to, target: secondTarget.key });
     await expect(linkItem(owner, 2)).toBeVisible(live);
     const linkRetraction = await lostThenRecovered<LinkResult>(owner, linkItem(owner, 2), {
       id: "link-2-retract", endpoint: "retract_link", wording: recovery.retractLink, form: "Retract link", formAfter: 0, result: "Link retracted.", keys: linkResultKeys,
@@ -699,8 +692,8 @@ test("a lost response to any relation or link command is recovered by the byte-i
     await expect.poll(() => conceptEvents(observer, topic)).toBe(2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1);
 
     // A removed member's replay is `not found`, like one for an unknown topic, and records nothing.
-    const claimAgain = candidateOf(await reloadConcepts(observer), "claim", claimAText);
-    const observerCommand = await recordLink(observer, { meaning: endKey(2, 2, 1), target: keyOf(claimAgain) });
+    const claimAgain = targetCandidate(await reloadConcepts(observer), "claim", claimAText);
+    const observerCommand = await recordLink(observer, { meaning: endKey(2, 2, 1), target: claimAgain.key });
     await expect(linkItem(owner, 3)).toBeVisible(live);
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", OBSERVER]);
     await expect(observer.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);

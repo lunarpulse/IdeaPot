@@ -13,34 +13,12 @@ use ideapot_wire::{
 use serde::{de::DeserializeOwned, Serialize};
 use uuid::Uuid;
 
+mod support;
+use support::has_uuid;
+
 const SHA: &str = "b28f5d30a1c94e7766d0f3c82e1b45a9d7f06c3e8a512b94c0d7e3f1a6b8e1d6";
 const TOPIC: Uuid = Uuid::from_u128(0x1111);
 const COMMAND: Uuid = Uuid::from_u128(0x2222);
-
-/// Whether `text` holds a canonical UUID spelling (8-4-4-4-12 hex digits).
-fn has_uuid(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let groups = [8usize, 4, 4, 4, 12];
-    'start: for start in 0..bytes.len() {
-        let mut at = start;
-        for (index, length) in groups.iter().enumerate() {
-            if index > 0 {
-                if bytes.get(at) != Some(&b'-') {
-                    continue 'start;
-                }
-                at += 1;
-            }
-            for _ in 0..*length {
-                if !bytes.get(at).is_some_and(u8::is_ascii_hexdigit) {
-                    continue 'start;
-                }
-                at += 1;
-            }
-        }
-        return true;
-    }
-    false
-}
 
 fn keys_of<T: Serialize>(value: &T) -> Vec<String> {
     let mut keys: Vec<String> = serde_json::to_value(value)

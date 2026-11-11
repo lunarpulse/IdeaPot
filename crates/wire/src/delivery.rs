@@ -33,6 +33,82 @@ pub const HANDOFF_SCOPE_NOTICE: &str = "Read-only context for the stated purpose
 /// The notice that every item keeps its own recorded state.
 pub const HANDOFF_STATES_NOTICE: &str = "Each item keeps its recorded state. Conditional assumptions, if premises and uncertainty are not facts; drafts are not official content; team agreement is not client acceptance.";
 
+/// The refusals of a preview, an export and a delivery statement in the
+/// member's words. The server words each refusal with these constants and the
+/// browser recognizes the server's text (and words its own pre-check) with the
+/// same constants, so the two cannot drift apart.
+///
+/// The external target's refusals: empty, control characters, too long.
+pub const HANDOFF_TARGET_MESSAGES: [&str; 3] = [
+    "Enter the external target.",
+    "The external target must be one line without control characters.",
+    "The external target is too long (200 characters at most).",
+];
+/// The purpose's refusals: empty, control characters, too long.
+pub const HANDOFF_PURPOSE_MESSAGES: [&str; 3] = [
+    "Enter the purpose.",
+    "The purpose can't contain control characters.",
+    "The purpose is too long (2000 characters at most).",
+];
+/// No item was chosen.
+pub const HANDOFF_NO_ITEMS: &str = "Choose at least one item.";
+/// More than [`HANDOFF_MAX_ITEMS`] items were chosen.
+pub const HANDOFF_TOO_MANY_ITEMS: &str = "Choose at most 32 items.";
+/// An item was chosen twice.
+pub const HANDOFF_DUPLICATE_ITEM: &str = "Each item can be chosen once.";
+/// The selection no longer names what it named when it was chosen.
+pub const HANDOFF_SELECTION_CHANGED: &str =
+    "The selection changed. Reload the handoff and choose again.";
+/// The bundle would exceed [`HANDOFF_MAX_BUNDLE_BYTES`].
+pub const HANDOFF_TOO_LARGE: &str = "The bundle is too large. Choose fewer items.";
+/// An export was asked without the digest of a preview.
+pub const HANDOFF_PREVIEW_AGAIN: &str = "Preview the bundle again before exporting.";
+/// An export was asked with an item whose external sharing was not confirmed.
+pub const HANDOFF_CONFIRM_EVERY_ITEM: &str =
+    "Confirm external sharing of every chosen item before exporting.";
+/// Some chosen items can no longer be included.
+pub const HANDOFF_NOT_ALL_INCLUDED: &str =
+    "Not exported: some chosen items can no longer be included. Preview again to see why.";
+/// The bundle built now is not the one the member previewed.
+pub const HANDOFF_BUNDLE_CHANGED: &str =
+    "Not exported: the bundle changed since your preview. Preview again before exporting.";
+/// A delivery statement without a usable date.
+pub const HANDOFF_ENTER_DELIVERY_DATE: &str = "Enter the delivery date.";
+/// A delivery date after today.
+pub const HANDOFF_DELIVERED_IN_FUTURE: &str = "The delivery date cannot be later than today.";
+/// A delivery date before the day of the export.
+pub const HANDOFF_DELIVERED_BEFORE_EXPORT: &str =
+    "The delivery date cannot be earlier than the day of the export.";
+/// A delivery statement without the member's confirmation of the file.
+pub const HANDOFF_CONFIRM_FILE: &str = "Confirm that you gave exactly this file to the recipient.";
+/// The export already has a recorded delivery.
+pub const HANDOFF_ALREADY_DELIVERED: &str = "This export is already recorded as delivered.";
+/// The export a delivery statement names is not the one the member saw.
+pub const HANDOFF_EXPORT_CHANGED: &str = "The export changed. Reload the handoff.";
+/// The refusals of a re-delivery that name an export number: the text before
+/// and after the number (`Export {n} …`). The one naming two numbers has the
+/// text before the first, between the two and after the second.
+pub const HANDOFF_REDELIVERY_NOT_DELIVERED: [&str; 2] = [
+    "Export ",
+    " can't be re-delivered because its delivery was never recorded.",
+];
+/// A later export of the chain already re-delivered the named export.
+pub const HANDOFF_REDELIVERY_NOT_LATEST: [&str; 3] = [
+    "Export ",
+    " was already re-delivered as Export ",
+    ". Start from the latest delivery.",
+];
+/// A re-delivery goes to the same external target as the named export.
+pub const HANDOFF_REDELIVERY_TARGET_DIFFERS: [&str; 2] = [
+    "A re-delivery goes to the same external target as Export ",
+    ". Start a new handoff for a different target.",
+];
+/// Another export already re-delivered the named export.
+pub const HANDOFF_REDELIVERY_ALREADY: [&str; 2] = [
+    "Export ",
+    " was already re-delivered by another export. Reload the handoff.",
+];
+
 /// One meaning of a chosen concept at the version the member saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

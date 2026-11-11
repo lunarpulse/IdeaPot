@@ -5,6 +5,7 @@
 //! part it would contribute. Only common-visible inputs are ever read here.
 use super::Refusal;
 use crate::services::artifact_generated::{DraftStanding, GeneratedInputs};
+use crate::services::body_if_present;
 use crate::services::client_relay::{fold_client_relay, official_client_review};
 use crate::services::concept::fold_concepts;
 use crate::services::official::CurrentOfficial;
@@ -90,13 +91,6 @@ impl Evaluated {
             inputs: Vec::new(),
         }
     }
-}
-
-async fn text(
-    content: &dyn ContentStorePort,
-    reference: &ContentRef,
-) -> Result<Option<String>, WorkbenchError> {
-    Ok(content.get(reference).await?)
 }
 
 pub(super) fn relation_kind(relation_type: RelationType) -> (BundleRelationKindV1, &'static str) {
@@ -310,7 +304,7 @@ impl<'a> Context<'a> {
                             cited.unavailable = true;
                             continue;
                         }
-                        match text(self.content, &registration.title).await? {
+                        match body_if_present(self.content, &registration.title).await? {
                             Some(title) => {
                                 cited.moved |= refs.version != *version;
                                 cited.shared.push(BundleSourceV1::Material {
@@ -324,7 +318,7 @@ impl<'a> Context<'a> {
                     } else {
                         cited.private = true;
                         if !refs.excluded() {
-                            let title = text(self.content, &registration.title).await?;
+                            let title = body_if_present(self.content, &registration.title).await?;
                             if let Some(title) = title.filter(|_| {
                                 registration.registered_by == self.viewer
                                     && AccessService::<dyn AccessReadPort>::material_visible(
@@ -532,7 +526,7 @@ impl<'a> Context<'a> {
                     .iter()
                     .any(|(n, v)| *n == meaning.meaning && *v == meaning.current.version)
             });
-        let term = text(self.content, &record.term).await?;
+        let term = body_if_present(self.content, &record.term).await?;
         let mut evaluated = Evaluated::new(
             HandoffItemKey::Concept(number),
             concept_title(number, term.as_deref()),
@@ -547,7 +541,7 @@ impl<'a> Context<'a> {
         let mut readable = term.is_some() && !lineage.unavailable;
         let mut bundled = Vec::with_capacity(record.meanings.len());
         for (meaning, sources) in record.meanings.iter().zip(&lineage.meanings) {
-            let body = text(self.content, &meaning.current.text).await?;
+            let body = body_if_present(self.content, &meaning.current.text).await?;
             readable &= body.is_some();
             bundled.push(BundleMeaningV1 {
                 meaning: meaning.meaning,
@@ -649,7 +643,7 @@ impl<'a> Context<'a> {
             HandoffItemKey::Concept(to.concept),
         ];
         let condition = match &current.condition {
-            Some(reference) => text(self.content, reference).await?.map(Some),
+            Some(reference) => body_if_present(self.content, reference).await?.map(Some),
             None => Some(None),
         };
         match (condition, lineage) {

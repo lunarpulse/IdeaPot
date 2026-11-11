@@ -12,10 +12,11 @@ use super::impact::DraftImpact;
 use super::judge::{judge, parts_current};
 use super::kind::label;
 use super::read::{evidence_readable, section_heading, source_label, state_text};
+use crate::services::body_if_present;
 use crate::services::workbench::WorkbenchError;
 use crate::{
-    ContentRef, ContentStorePort, DraftRecord, EpistemicState, GeneratedArtifactKind,
-    GeneratedArtifactState, LineageSource, ObjectionStatus, Uuid, WorkbenchSnapshot,
+    ContentStorePort, DraftRecord, EpistemicState, GeneratedArtifactKind, GeneratedArtifactState,
+    LineageSource, ObjectionStatus, Uuid, WorkbenchSnapshot,
 };
 use ideapot_domain::agreement::official_stream_id;
 use ideapot_domain::artifact::generated::generated_artifact_stream_id;
@@ -75,15 +76,6 @@ fn artifact_kind(kind: GeneratedArtifactKind) -> BundleArtifactKindV1 {
         GeneratedArtifactKind::Epic => BundleArtifactKindV1::Epic,
         GeneratedArtifactKind::Story => BundleArtifactKindV1::Story,
     }
-}
-
-/// The body a reference names; a missing one is `None` (the item is then
-/// unavailable), a port failure is a failed read.
-async fn text(
-    content: &dyn ContentStorePort,
-    reference: &ContentRef,
-) -> Result<Option<String>, WorkbenchError> {
-    Ok(content.get(reference).await?)
 }
 
 impl GeneratedInputs {
@@ -271,13 +263,13 @@ impl GeneratedInputs {
             return Ok(None);
         };
         let official = &collected.official;
-        let Some(wording) = text(content, &official.wording).await? else {
+        let Some(wording) = body_if_present(content, &official.wording).await? else {
             return Ok(None);
         };
         let mut optional = Vec::with_capacity(2);
         for reference in [&official.conditions, &official.uncertainty] {
             optional.push(match reference {
-                Some(reference) => match text(content, reference).await? {
+                Some(reference) => match body_if_present(content, reference).await? {
                     Some(body) => Some(body),
                     None => return Ok(None),
                 },
@@ -289,7 +281,7 @@ impl GeneratedInputs {
 
         let mut invariants = Vec::with_capacity(collected.invariants.len());
         for invariant in &collected.invariants {
-            let Some(statement) = text(content, &invariant.statement).await? else {
+            let Some(statement) = body_if_present(content, &invariant.statement).await? else {
                 return Ok(None);
             };
             invariants.push(BundleInvariantV1 {
@@ -307,7 +299,7 @@ impl GeneratedInputs {
         }
         let mut open_points = Vec::with_capacity(collected.points.len());
         for point in &collected.points {
-            let Some(body) = text(content, &point.body).await? else {
+            let Some(body) = body_if_present(content, &point.body).await? else {
                 return Ok(None);
             };
             open_points.push(match &point.kind {
@@ -328,7 +320,7 @@ impl GeneratedInputs {
                     disputes: None,
                 },
                 PointKind::Dispute { related_body, .. } => {
-                    let Some(related) = text(content, related_body).await? else {
+                    let Some(related) = body_if_present(content, related_body).await? else {
                         return Ok(None);
                     };
                     BundlePointV1 {
@@ -479,11 +471,11 @@ async fn premise_bundle(
     index: usize,
     premise: &PremiseItem,
 ) -> Result<Option<BundlePremiseV1>, WorkbenchError> {
-    let Some(body) = text(content, &premise.body).await? else {
+    let Some(body) = body_if_present(content, &premise.body).await? else {
         return Ok(None);
     };
     let condition = match &premise.condition {
-        Some(reference) => match text(content, reference).await? {
+        Some(reference) => match body_if_present(content, reference).await? {
             Some(condition) => Some(condition),
             None => return Ok(None),
         },
@@ -491,7 +483,7 @@ async fn premise_bundle(
     };
     let mut evidence = Vec::with_capacity(premise.evidence.len());
     for item in &premise.evidence {
-        let Some(title) = text(content, &item.title).await? else {
+        let Some(title) = body_if_present(content, &item.title).await? else {
             return Ok(None);
         };
         evidence.push(BundleEvidenceV1 {

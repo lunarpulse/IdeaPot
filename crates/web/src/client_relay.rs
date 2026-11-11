@@ -42,8 +42,8 @@
 //! when it opens, turns invalid once a read shows either changed, and the
 //! request carries what it captured.
 use crate::command::{
-    check, use_controller, Command, Controller, OutcomeLine, Recovery, RecoveryWording, Retry,
-    Wording,
+    check_original, use_controller, Command, Controller, OutcomeLine, Recovery, RecoveryWording,
+    Retry, Wording,
 };
 #[cfg(test)]
 use crate::command::{failure, Failure};

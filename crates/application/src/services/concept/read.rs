@@ -8,9 +8,9 @@ use crate::services::impact::{change_row_anchor, reconsideration_join, CachedCon
 use crate::services::premise;
 use crate::services::reconsideration::{fold_reconsiderations, reconsideration_views};
 use crate::services::workbench::{Fold, WorkbenchError};
-use crate::services::{member_name, recheck_topic_access};
+use crate::services::{body, member_name, optional_body, recheck_topic_access};
 use crate::{
-    AccessReadPort, AccessService, ClockPort, ContentRef, ContentStorePort, LedgerPosition, Uuid,
+    AccessReadPort, AccessService, ClockPort, ContentStorePort, LedgerPosition, Uuid,
     WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_domain::concept::{
@@ -33,18 +33,6 @@ pub struct ConceptService {
     access: Arc<dyn AccessReadPort>,
     content: Arc<dyn ContentStorePort>,
     clock: Arc<dyn ClockPort>,
-}
-
-/// The body a stored reference names; a missing one is a storage fault and
-/// fails the whole read, never an empty text.
-pub(super) async fn body(
-    content: &dyn ContentStorePort,
-    reference: &ContentRef,
-) -> Result<String, WorkbenchError> {
-    content
-        .get(reference)
-        .await?
-        .ok_or(WorkbenchError::Unavailable)
 }
 
 impl ConceptService {
@@ -242,16 +230,6 @@ async fn visible_sources(
         }
     }
     Ok(visible)
-}
-
-pub(super) async fn optional_body(
-    content: &dyn ContentStorePort,
-    reference: Option<&ContentRef>,
-) -> Result<Option<String>, WorkbenchError> {
-    match reference {
-        Some(reference) => Ok(Some(body(content, reference).await?)),
-        None => Ok(None),
-    }
 }
 
 /// One version as the viewer sees it: the shared text, reason and recorder,

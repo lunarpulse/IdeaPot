@@ -104,6 +104,24 @@ pub(crate) fn check(
     }
 }
 
+/// [`check`] for a text whose control characters are refused in what was
+/// typed, before the shared check trims it (the server's raw-text order);
+/// the other refusals are the shared check's.
+pub(crate) fn check_original(
+    errors: &mut Fields,
+    field: &'static str,
+    text: &str,
+    max_chars: usize,
+    block: bool,
+    wording: Wording,
+) -> Option<String> {
+    if ideapot_wire::client_text_has_controls(text, block) {
+        errors.insert(field.into(), wording[1].into());
+        return None;
+    }
+    check(errors, field, text, max_chars, block, wording)
+}
+
 // ── Command retry: a request keeps its command id until it is settled ─────
 
 pub(crate) trait Command: Clone + PartialEq {
@@ -338,6 +356,19 @@ pub(crate) fn Recovery(
         button { id: "{id}-recovery", r#type: "button", class: "mt-2 rounded border border-rule px-4 py-3", "aria-describedby": "{reason}", disabled: pending, onclick: move |event| onretry.call(event),
             if pending { "{wording.busy}" } else { "{wording.label}" }
         }
+    }
+}
+
+/// A page read that failed: the alert and the button that reads again.
+#[component]
+pub(crate) fn LoadFailure(
+    text: &'static str,
+    retry: &'static str,
+    onretry: EventHandler<MouseEvent>,
+) -> Element {
+    rsx! {
+        p { role: "alert", "{text}" }
+        button { r#type: "button", onclick: move |event| onretry.call(event), "{retry}" }
     }
 }
 

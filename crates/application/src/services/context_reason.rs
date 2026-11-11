@@ -455,6 +455,22 @@ pub(crate) fn client_review_source<'a>(
     }
 }
 
+/// The sentence both the S-07/S-08 reason and the S-09 row open a concept
+/// correction with, numbers only: `Concept {c}, meaning {m} was corrected from
+/// v{p} to v{n}` (each ends it in its own way).
+pub(crate) struct ConceptCorrectionPrefix<'a>(pub(crate) &'a MeaningCorrected);
+
+impl std::fmt::Display for ConceptCorrectionPrefix<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let corrected = self.0;
+        write!(
+            f,
+            "Concept {}, meaning {} was corrected from v{} to v{}",
+            corrected.concept, corrected.meaning, corrected.previous_version, corrected.version
+        )
+    }
+}
+
 /// A concept-correction cause names, on this topic's concept stream, the
 /// `MeaningCorrected` event of the cause's `(concept, meaning)` with the
 /// cause's event id. Only current members get its reason; anyone else, and
@@ -813,12 +829,14 @@ async fn resolve(
         ChangeCauseKind::ConceptCorrected => {
             // Numbers only: the meaning's text and the correction's reason
             // stay on S-06.
-            Ok(concept_correction_source(viewer, snapshot, cause).map(|(corrected, _)| {
-                format!(
-                    "Concept {}, meaning {} was corrected from v{} to v{}; recorded links to it may depend on the earlier meaning.",
-                    corrected.concept, corrected.meaning, corrected.previous_version, corrected.version
-                )
-            }))
+            Ok(
+                concept_correction_source(viewer, snapshot, cause).map(|(corrected, _)| {
+                    format!(
+                        "{}; recorded links to it may depend on the earlier meaning.",
+                        ConceptCorrectionPrefix(corrected)
+                    )
+                }),
+            )
         }
         ChangeCauseKind::PremiseChanged => match &context.premise {
             Some(change) => super::premise::change_text(viewer, snapshot, content, change).await,

@@ -46,6 +46,13 @@ pub const CONCEPT_MAX_SOURCES: usize = 10;
 /// holds exactly. A read never carries a larger one.
 pub const CONCEPT_CANDIDATE_SNAPSHOT_MAX: u64 = (1 << 53) - 1;
 
+/// The one sentence for every source that is missing, not the viewer's to
+/// use, withdrawn, not at the chosen version or of another topic.
+pub const CONCEPT_SOURCE_UNAVAILABLE: &str = "The selected source is unavailable.";
+/// The one sentence for every link target that is missing, not the viewer's
+/// to use, not at the chosen version or of another topic.
+pub const CONCEPT_TARGET_UNAVAILABLE: &str = "The selected target is unavailable.";
+
 /// What a chosen or shown source is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

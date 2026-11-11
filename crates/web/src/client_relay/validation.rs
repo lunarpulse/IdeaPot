@@ -5,23 +5,6 @@ pub(super) fn text(fields: &Fields, name: &str) -> String {
     fields.get(name).cloned().unwrap_or_default()
 }
 
-/// Reject controls in the original field before the shared check trims it;
-/// existing commands keep their own normalization contract.
-pub(super) fn check_original(
-    errors: &mut Fields,
-    field: &'static str,
-    text: &str,
-    max_chars: usize,
-    block: bool,
-    wording: Wording,
-) -> Option<String> {
-    if ideapot_wire::client_text_has_controls(text, block) {
-        errors.insert(field.into(), wording[1].into());
-        return None;
-    }
-    check(errors, field, text, max_chars, block, wording)
-}
-
 pub(super) fn validate_question(fields: &Fields) -> Result<String, Fields> {
     let mut errors = Fields::new();
     check_original(

@@ -29,7 +29,7 @@ async fn pose_inner(
     request: PoseClientQuestionRequest,
 ) -> Result<(ClientRelayReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let question = block(&request.question, QUESTION_MAX, QUESTION_MESSAGES)?;
+    let question = raw_block(&request.question, QUESTION_MAX, QUESTION_MESSAGES)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, POSE, topic_id, request.command_id);
     let digest = pose_digest(topic_id, question);
@@ -226,7 +226,7 @@ async fn no_response_inner(
     request: RecordClientNoResponseRequest,
 ) -> Result<(ClientNoResponseReceipt, bool), WorkbenchError> {
     let principal_id = person(principal, NOT_HUMAN)?;
-    let reason = block(&request.reason, REASON_MAX, NO_RESPONSE_REASON_MESSAGES)?;
+    let reason = raw_block(&request.reason, REASON_MAX, NO_RESPONSE_REASON_MESSAGES)?;
     if request.checked_on_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
         return Err(WorkbenchError::Invalid(CHECKED_DATE_FORMAT.into()));
     }

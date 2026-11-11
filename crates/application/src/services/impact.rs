@@ -6,9 +6,10 @@ use std::{
 };
 
 use super::{
+    body,
     concept::impact::{ConceptImpact, DecisionReach},
     context_reason::{self, ClientStatementSource, ContextCause},
-    member_name, premise, recheck_topic_access,
+    member_name, optional_body, premise, recheck_topic_access,
     workbench::{objection_models, state_label, WorkbenchError},
 };
 use crate::{
@@ -786,26 +787,6 @@ impl ContentStorePort for CachedContent<'_> {
     }
 }
 
-async fn body(
-    content: &dyn ContentStorePort,
-    reference: &ContentRef,
-) -> Result<String, WorkbenchError> {
-    content
-        .get(reference)
-        .await?
-        .ok_or(WorkbenchError::Unavailable)
-}
-
-async fn optional_body(
-    content: &dyn ContentStorePort,
-    reference: Option<&ContentRef>,
-) -> Result<Option<String>, WorkbenchError> {
-    match reference {
-        Some(reference) => Ok(Some(body(content, reference).await?)),
-        None => Ok(None),
-    }
-}
-
 fn objection_status(status: ObjectionStatus) -> ImpactObjectionStatusWire {
     match status {
         ObjectionStatus::Reviewing => ImpactObjectionStatusWire::Reviewing,
@@ -1237,11 +1218,8 @@ async fn resolve(
                             concept.correction(cause.cause().event_id),
                         ) {
                             description = Some(format!(
-                                "Concept {}, meaning {} was corrected from v{} to v{}.",
-                                corrected.concept,
-                                corrected.meaning,
-                                corrected.previous_version,
-                                corrected.version
+                                "{}.",
+                                context_reason::ConceptCorrectionPrefix(corrected)
                             ));
                             kind = ImpactCauseKindWire::ConceptCorrected;
                             change.reason = Some(body(content, &corrected.reason).await?);

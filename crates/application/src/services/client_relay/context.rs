@@ -1,5 +1,4 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-use super::read::body;
 use super::*;
 
 /// One claim of the topic as a client statement may mark it.

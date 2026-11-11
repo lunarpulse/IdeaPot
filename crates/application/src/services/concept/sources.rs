@@ -1,12 +1,13 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! The sources a viewer may cite, numbered for one snapshot, and the
 //! resolution of a request's choices against them.
-use super::{WorkbenchError, DUPLICATE_SOURCE, SOURCE_UNAVAILABLE, TOO_MANY_SOURCES};
+use super::{WorkbenchError, DUPLICATE_SOURCE, TOO_MANY_SOURCES};
 use crate::services::workbench::{Fold, MaterialRefs};
 use crate::{AccessService, MaterialAudience, Uuid, WorkbenchSnapshot};
 use ideapot_domain::client_relay::{client_relay_stream_id, ClientRelayState};
 use ideapot_domain::concept::{ConceptSource, MAX_SOURCES};
 use ideapot_kernel::sha2::{Digest, Sha256};
+use ideapot_wire::CONCEPT_SOURCE_UNAVAILABLE;
 use ideapot_wire::{ConceptSourceChoiceWire, ConceptSourceKindWire};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -107,7 +108,7 @@ pub(super) fn check_choices(choices: &[ConceptSourceChoiceWire]) -> Result<(), W
     let mut seen = BTreeSet::new();
     for choice in choices {
         if choice.handle == 0 || choice.version == 0 {
-            return Err(WorkbenchError::Invalid(SOURCE_UNAVAILABLE.into()));
+            return Err(WorkbenchError::Invalid(CONCEPT_SOURCE_UNAVAILABLE.into()));
         }
         let kind = match choice.kind {
             ConceptSourceKindWire::Statement => 0u8,
@@ -147,7 +148,7 @@ pub(super) fn resolve(
     let mut streams = BTreeMap::new();
     for choice in choices {
         let version_of = |stream: Uuid| fold.versions.get(&stream).copied().unwrap_or(0);
-        let unavailable = || WorkbenchError::Invalid(SOURCE_UNAVAILABLE.into());
+        let unavailable = || WorkbenchError::Invalid(CONCEPT_SOURCE_UNAVAILABLE.into());
         match choice.kind {
             ConceptSourceKindWire::Statement => {
                 candidates

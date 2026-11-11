@@ -43,7 +43,7 @@ pub mod understanding;
 pub mod wording_clarification;
 pub mod workbench;
 
-use crate::{AccessReadPort, AccessService, Uuid};
+use crate::{AccessReadPort, AccessService, ContentRef, ContentStorePort, Uuid};
 use std::sync::Arc;
 use workbench::WorkbenchError;
 
@@ -115,6 +115,38 @@ pub(super) fn proposal_text(text: &str) -> Option<String> {
         .collect();
     let length = text.chars().count();
     (1..=MAX_PROPOSAL_CHARS).contains(&length).then_some(text)
+}
+
+/// The body a stored reference names; a missing one is a storage fault and
+/// fails the whole read, never an empty text.
+pub(super) async fn body(
+    content: &dyn ContentStorePort,
+    reference: &ContentRef,
+) -> Result<String, WorkbenchError> {
+    content
+        .get(reference)
+        .await?
+        .ok_or(WorkbenchError::Unavailable)
+}
+
+/// [`body`] of a reference a record may not have; no reference is `None`.
+pub(super) async fn optional_body(
+    content: &dyn ContentStorePort,
+    reference: Option<&ContentRef>,
+) -> Result<Option<String>, WorkbenchError> {
+    match reference {
+        Some(reference) => Ok(Some(body(content, reference).await?)),
+        None => Ok(None),
+    }
+}
+
+/// The body a reference names; a missing one is `None` (the caller treats the
+/// item as unavailable), a port failure is a failed read.
+pub(super) async fn body_if_present(
+    content: &dyn ContentStorePort,
+    reference: &ContentRef,
+) -> Result<Option<String>, WorkbenchError> {
+    Ok(content.get(reference).await?)
 }
 
 /// Name shown for anyone who is no longer a topic member; never their id.
