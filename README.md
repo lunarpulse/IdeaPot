@@ -718,7 +718,9 @@ There are three fixed categories:
   corrected, another member's objection to your claim is under review, a client
   statement changed the context for a related member, a response sets the
   current official version's client review for a related member, or another
-  member recorded the client's answer to your question.
+  member recorded the client's answer to your question, the newest draft of an
+  artifact kind needs review, an export you made has no recorded delivery, or a
+  delivered export no longer matches the topic.
 - **Dissent and conditional premises** (`Important`), for every current member:
   an unresolved objection, a dispute between claims, another member's dissent
   from the current decision wording, a changed conditional premise of a
@@ -737,6 +739,55 @@ to your question stays while the answer exists, like an expert answer; marking
 it read does not remove it. Kept or unanswered questions, no-response records,
 unanswered result relays, an official version not yet relayed, and elapsed time
 never create attention items, reminders or daily-summary entries.
+
+Artifact and handoff items (S-10) are derived on every read from the one
+snapshot the list already takes; nothing is stored, no event is written, and no
+clock, deadline or reminder is an input. They contain only numbers, versions,
+dates, template section headings and the item labels of the handoff records,
+plus the topic title every item names; never a draft body, a material title, a
+target, a purpose, a reason, an excerpt, a concept's wording or an identifier.
+
+- **Draft needs review** (`PRD draft v1 needs review. Recorded changes since it
+  was generated reach: Premises and evidence.`; without a named part, `A source
+  it was generated from changed since.`): for current related members, the
+  newest draft of each kind (PRD, UX, Architecture, Epic, Story) that S-10 asks
+  something of, because its standing is **Review needed** or a recorded change
+  every member can see (an invariant revision, a client statement correction
+  or supersession, a reconsideration, a concept meaning correction that
+  reaches it) names a part of it or leaves its scope undetermined. A draft
+  whose source is unavailable has no item (S-10 shows **Source unavailable**).
+  It ends when a newer draft of the kind exists or the draft no longer needs
+  review; marking a draft as an official artifact, closing a reconsideration
+  and reading the item do not end it, and a new cause is a new unread item. It
+  links to `Open the draft (S-10)` (`/topics/{topic}/artifacts#artifact-draft-{n}`,
+  `artifact-draft-{kind}-{n}` for other kinds) and, when the change has an S-09 row,
+  `Review the impact (S-09)`.
+- **Delivery not recorded**: only for the member who exported it, `You exported
+  Export 2, a re-delivery of Export 1, at Topic v7; its delivery is not
+  recorded.` It ends when anyone records its delivery, or when another export
+  that re-delivers the same earlier export is recorded as delivered. Nothing
+  is sent or tracked; there is no deadline. It links to `Record the delivery
+  (S-10)` (`/topics/{topic}/handoff#handoff-record-{n}`).
+- **Delivered version changed** (`Export 1, delivered on 2025-01-31, no longer
+  matches the topic: Concept 1 (1 meanings) changed since delivery.`): for each
+  chain head (a delivered export no delivered re-delivery replaces) whose S-10
+  comparison lists at least one change; for current related members and the
+  member who exported or recorded the delivery. The comparison is the same
+  member-independent one the handoff records show, so every recipient reads one
+  identical item; a failed assessment fails the list read rather than reading
+  as no item. The item is dated by the ledger event of the comparison's latest
+  change (a recorded change, the event that withdrew or revoked a source, the
+  opening of a reconsideration; else the export itself), so a change that reads
+  like an earlier one (a reconsideration closed and opened again) is still a new
+  unread item. A confirmed re-delivery replaces the item of the export it
+  re-delivers. Like the records list, attention covers the newest 20 exports
+  only. It links to `Open the delivery record (S-10)`.
+
+All three are **Changes that affect you**: your existing setting (Immediately or
+Once a day) applies, there is no new setting, and a live update of
+`artifact`, `concept` or `delivery` refreshes the list without a new
+notification kind. The wire screens `artifacts` and `handoff` (links only) name
+the S-10 pages an item opens; S-10 itself is unchanged.
 
 Your notification settings choose, for the first two categories only, how a
 new item is announced. **Immediately**: an open S-01 or S-02 announces it in one
@@ -867,7 +918,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 59 spec files and 160 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 60 spec files and 163 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -914,6 +965,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `handoff-preview.spec.ts` (S-10 external handoff at `/topics/{topic}/handoff`, three tests: choosing and confirming an official record, a PRD draft, two concepts and a relation with one item left unconfirmed, the included and excluded wording, the JSON states, the SHA-256 recomputed from the shown bytes, no UUID and no recorded change from previewing and a lost response recovered by previewing again; an Only-me meaning source kept out of every bundle while only its owner reads the reason, identical bytes for every other member, `not found` for a non-member, and a draft without its official record or with a withdrawn source left out; and only a stale banner after another member's meaning correction reopens the official record, the changed concept left out as stale with the reconsideration state kept, and a removed member's retained result dropped),
 `handoff-delivery.spec.ts` (S-10 handoff export and delivery, four tests: an exported official record, PRD draft, two concepts and relation whose downloaded file `ideapot-handoff-export-1.json`, copied text, shown bytes and SHA-256 are exactly the preview's, one export recorded without moving the topic and shown live to the other member as **Not recorded as delivered.**, and a lost export and a lost delivery statement each surviving an event-stream reconnect's access recheck and confirmed by the byte-identical retry with one record and identical rows for both members; refusals without a record for an unconfirmed item, a meaning correction that changed the bundle after the preview and a withdrawn source, impossible delivery dates refused in the browser without a request, and a source withdrawn after an export replacing the shown bytes with the record's number; a member removed while their export's outcome is unknown getting **Topic unavailable** from **Retry export** with no second record, while a removed member and a never-member see no record, target or purpose and the remaining member still does; and a successful copy, no stale banner from the member's own `delivery` notification, a racing delivery statement refused on its row, both unknown requests kept through failed reads that drop the exported bytes, and a lost export the topic no longer builds confirmed by its number alone),
 `handoff-redelivery.spec.ts` (S-10 changes since delivery and re-delivery, three tests: a delivered export showing a corrected meaning, a retracted relation, a newer PRD draft with its recorded cause and part and a reopened official record in the exact fixed rows for both members, with the copies notice and no new `delivery` notification, export, delivery or link; a re-delivery opened from the delivered head with its target locked and every confirmation cleared, previewed with **Compared with Export 1**, whose lost export response is confirmed by the byte-identical retry outside the form carrying the earlier export number, then linked both ways (**Re-delivers Export 1.** / **Re-delivered as Export 2.**) while Export 1's own lines stay unchanged and only the latest delivered export offers **Prepare a re-delivery**; and a source withdrawn after delivery showing the withdrawn-sources count and the retention notice with no title, a re-delivery preview leaving the unavailable PRD draft out, and a removed member getting **Topic unavailable**),
+`artifact-attention.spec.ts` (artifact and handoff attention, three tests: a revised invariant a draft listed making the PRD draft an item for the two related members live with the exact sentence, **Open the draft (S-10)** and **Review the impact (S-09)** links and no item for the member the topic does not relate, the batched setting leaving the item unannounced and a newer draft ending it live; an export pending for its exporter alone until a member who is not related records the delivery, a corrected meaning after delivery making one identical changed-delivery item for the related members, the exporter and the confirmer with its handoff-record link scrolled into view and no new notification kind, and a re-delivery pending with its own sentence until its confirmation ends both items; a withdrawn source leaving the draft without an item, the changed-delivery item naming only S-10's own item labels and no title, the S-01 link, and a removed member reading the same `not found` with no item),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -922,7 +974,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 58 baseline specifications first;
+The `existing` Playwright project runs the 59 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -3039,6 +3091,27 @@ tests (see the list above); set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/handoff-redelivery.spec.ts
+```
+
+### S-10 attention links
+
+The attention list (S-01 and S-02, see **Attention list and personal
+notifications**) links into S-10 for three items: a draft that needs review
+(`/topics/<topic-uuid>/artifacts#artifact-draft-{n}`, scrolled into view after the
+first successful read), an export whose delivery is not recorded and a delivered
+version that changed (`/topics/<topic-uuid>/handoff#handoff-record-{n}`, the record's
+`li#handoff-record-{n}`, scrolled into view the same way; live re-reads never
+scroll). The attention items add no read, command, notification kind or
+persisted record to S-10, and S-10 itself shows nothing new: its standing,
+recorded impacts, delivery records and comparison are the facts the items are
+derived from.
+
+`artifact-attention.spec.ts` is a configured Playwright specification with three
+tests (see the list above); set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/artifact-attention.spec.ts
 ```
 
 ### S-06 concepts and meanings

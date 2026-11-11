@@ -370,6 +370,12 @@ const MARK_CONFIRM_MISSING: &str =
 const MARK_ID: &str = "artifact-mark";
 const MARK_CONFLICT: &str = "Not marked: the topic, its official content or the drafts changed. Reload the artifacts and review the newest draft again.";
 
+/// The generated artifacts of a topic (S-10); an attention link opens one
+/// draft of it.
+pub(crate) fn artifacts_href(topic_id: impl std::fmt::Display) -> String {
+    format!("/topics/{topic_id}/artifacts")
+}
+
 /// The official content on S-02.
 fn official_href(topic_id: impl std::fmt::Display) -> String {
     format!("/topic/{topic_id}#official-content-heading")

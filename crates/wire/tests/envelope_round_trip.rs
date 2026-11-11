@@ -2414,6 +2414,17 @@ fn attention_link_keeps_its_bytes_on_the_topic_screen() {
     assert_eq!(AttentionScreenWire::default(), AttentionScreenWire::Topic);
     assert!(AttentionScreenWire::Topic.is_topic());
     assert!(!AttentionScreenWire::Impact.is_topic());
+    for (screen, text) in [
+        (AttentionScreenWire::Artifacts, "\"artifacts\""),
+        (AttentionScreenWire::Handoff, "\"handoff\""),
+    ] {
+        assert!(!screen.is_topic());
+        assert_eq!(serde_json::to_string(&screen).unwrap(), text);
+        assert_eq!(
+            serde_json::from_str::<AttentionScreenWire>(text).unwrap(),
+            screen
+        );
+    }
 
     // A link written before S-09 parses as a topic link and re-serializes to
     // exactly the same bytes.

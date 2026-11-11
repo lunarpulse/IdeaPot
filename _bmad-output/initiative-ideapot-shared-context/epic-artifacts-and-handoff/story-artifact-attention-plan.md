@@ -3,13 +3,13 @@ title: '산출물·개념·전달 변경 attention과 알림'
 type: 'feature'
 ticket: '11'
 created: '2026-11-08'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '69859dbc41147c5645cea81150b0a4725c71def8'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -108,9 +108,49 @@ deferred: []
 
 ## Implementation Notes
 
+구현 완료(7.1–7.10 커밋 `69859dbc` 기준). `<intent-contract>`는 그대로 두었고 선행 이름은 실제 코드로 다시 확인했다. 새 `DomainEvent`·`ChangeCauseKind`·`ChangeKind`·`NotificationDecision`·`AttentionCategory`·알림 설정 필드·projection·migration·port 메서드·golden은 없다(`git diff <baseline> -- crates/domain/tests/golden/` 비어 있음). S-10/handoff 화면 문구·DTO는 바뀌지 않았다(앵커 스크롤만 추가).
+
+**계층별 변경**
+- wire: `AttentionScreenWire::{Artifacts, Handoff}`(끝에 추가, `"artifacts"`/`"handoff"`), `ChangeKind::{Artifact, Concept, Delivery}` doc 주석만 실제 구독자로 정정. 단위·envelope 테스트에 두 값의 직렬화·`is_topic` false·왕복 추가.
+- application: `attention/items/artifacts.rs`(새, `items.rs`의 하위 모듈 — `item_key`·`TopicRead::draft` 같은 비공개 도구를 그대로 쓰고 1.6k줄 `items.rs`를 더 키우지 않기 위함): `drafts_needing_review`·`artifact_items`·`viewer_exports`·`delivery_items`, 세 kind tag 상수와 기존 21개 tag와 겹치지 않음을 고정하는 단위 테스트. `attention/mod.rs::read_topic_once`는 `client_relay_items` 뒤에 `GeneratedArtifact`/`Delivery` 이벤트가 있을 때만 계산한다(snapshot 수 불변: s0 1 + s2 1). 판정 함수에는 `ClockPort`가 없다. `delivery.rs`(`fold_delivery`·`Context`·`pending_and_heads` `pub(crate)`), `delivery/records.rs`(`is_head`를 records 행과 `pending_and_heads`가 공유, `is_pending`은 domain `decide_confirm_delivery`의 `delivered_successor(previous, Some(export))` 규칙과 같다), `delivery/compare.rs`(`ItemChange.at`(모든 변경), `DeliveredComparison::{changed_items, latest_change}, `structure_with`·`exported_drafts``, `common_impacts`를 `(snapshot, generated, drafts)`로 일반화해 `pub(crate)`), `delivery/items.rs`(`Context::of` `pub(crate)`), `artifact_generated/impact.rs`(`DraftImpact::row()` 접근자).
+- web: `attention.rs`(`link_href`의 `Artifacts`·`Handoff` arm, `ATTENTION_KINDS` += `Artifact`·`Delivery`; `Concept`은 7.7이 이미 더함), `artifacts.rs::artifacts_href`·`artifacts/handoff.rs::handoff_href`(`pub(crate)`)와 handoff 화면의 `#handoff-record-` hash 스크롤(첫 성공 읽기에서 한 번만, 라이브 재읽기는 스크롤하지 않음; `li#handoff-record-{n}`은 7.9가 이미 둠).
+- 테스트: application `artifact_attention`(10), 단위 2, `notifications`(+1, 7.9 export·전달 확인의 live/replay·제거된 구성원), conformance `artifact_attention`(memory·PG·Turso 같은 transcript), server `artifact_attention_access`(1), wire 단위+envelope(+1·확장), e2e `artifact-attention.spec.ts`(3).
+- e2e/문서: `e2e/artifact-attention.spec.ts`, `support.ts`(문구 함수 `draftReview*`·`deliveredChanged*`·`pending*`와 `knownKinds`, `AttentionLink.screen` 두 값), `playwright.config.ts`, README(attention 절·S-10 attention 링크 절·수치 **60 spec / 59 existing / stack당 163 tests**).
+
+**실제 이름·구조로 다시 잡은 것(계획 전용 이름과의 차이)**
+- **기록 앵커**: 계획의 `handoff-export-{n}`이 아니라 7.9가 둔 실제 `li#handoff-record-{n}`을 쓴다(`handoffRecord(page, n)`의 그 li). hash 스크롤만 이 이야기가 추가했다.
+- **standing 공용화**: 계획의 `standing_of` 추출 대신 7.9가 이미 만든 `GeneratedInputs::standing`(S-10과 같은 판정이라고 문서화된 함수)을 그대로 호출한다. `ArtifactService::standing`(S-10)은 바이트 불변이다. 차이: 본문 content port 실패를 S-10은 `SourceUnavailable`로 삼키지만 attention은 읽기 오류(`Storage`)로 전파한다("실패한 판정이 항목 없음으로 읽히지 않음").
+- **K-A 조건**: 계획의 "standing이 `ReviewNeeded`"만으로는 7.7의 개념 정정이 standing을 바꾸지 않고 초안 부분에만 닿는 경우(계획 본문이 K-A로 나타난다고 한 경우)를 놓친다. S-10의 보이는 "검토 필요"(web `review_needed`)는 standing `ReviewNeeded` ‖ `pending` ‖ 영향 있음이고 `pending`은 `judge(..).is_current()`의 부정이다. 그래서 K-A는 **그 같은 판정 하나** — 새 `GeneratedInputs::needs_review(record, impacts)`(S-10이 쓰는 `judge`를 그대로 호출, 사본 없음)가 참이고 standing이 `SourceUnavailable`이 아닌 최신 초안 — 이며 impacts는 모든 구성원에게 보이는 것만이다. 개념 정정이 닿은 `Current` 초안(S-10: **Pending**)도 항목이 된다. 패리티 테스트 `assert_parity`가 S-10 읽기(standing·pending)와 항목 집합이 같음을 단정한다.
+- **K-A 부분·key는 공통 가시 영향만**: 계획의 viewer별 `causes_since` + `derive` 대신 7.10의 viewer 무관 `common_impacts`(모든 현재 구성원의 `derive` 교집합)를 쓴다. 그래서 관련 구성원 모두가 같은 부분·key·문구를 읽고(사람마다 달라지는 비공개 원인 없음), 7.10과 같은 원인 규칙이다. 단점은 사안당 구성원 수만큼의 `derive` CPU(읽기 수는 불변)이고, 그 비용은 최신 초안이 있는 사안의 관련 구성원 읽기에만 든다.
+- **`drafts_needing_review`** 시그니처: 계획의 `ReviewNeeded { drafts, impacts }`를 돌려주지 않는다(K-D는 7.10 `structure`의 자체 `common_impacts`를 쓰므로 영향을 넘길 이유가 없다). 대신 `DraftReview { kind, version, event_id, parts, undetermined, reached, revision, s09 }`(attention 하위 모듈 전용)를 돌려준다. `revision`은 가장 늦은 영향의 원인 event id(없으면 초안 event id), `s09`는 그 영향에 S-09 행이 있을 때만 있고 링크는 기존 `impact_link(read, Some(event_id))`.
+- **K-D 비교·key**: 7.10 `ItemChange.at: usize`를 **모든 변경**에 둔다(기록된 변경은 그 위치, 출처 상실(`SourcesLost`·`DraftUnreadable`)은 그 출처를 마지막으로 다룬 material·공유 이벤트의 위치(없으면 export), `OfficialReconsidered`는 재논의 열림 이벤트, `OfficialNotCurrent`는 현재 공식 기록 이벤트(없으면 export)). 항목 key의 revision과 since는 비교의 가장 늦은 위치의 **이벤트 id·recorded_at**(계획 그대로; 텍스트 fingerprint는 삭제 — 같은 문장이 다시 생기는 변경(재논의 닫힘 뒤 재개)이 옛 key를 되찾는 결함). 닫힌 `ShareStopped`는 항목을 담지 않아 위치에 쓰지 못한다(공유 중지는 그 material의 다른 이벤트나 export 위치로 날짜가 정해질 수 있다). 구조 단계 `structure(...)`(viewer 무관, 숫자 원인)와 평가 실패=읽기 오류는 그대로.
+- **viewer별 비용 절제·공유 파생**: `read_topic_once`는 `viewer_exports`로 이 viewer가 들을 수 있는 export를 먼저 고르고, 그 viewer에게 필요한 초안 key(관련 구성원의 종류별 최신 초안 ∪ 비교할 head가 담은 초안)에 대해 `common_impacts`를 **한 번만** 계산해 K-A와 `structure_with`가 같은 결과를 쓴다(`testkit::inspection::common_impact_passes`로 한 읽기에 1회·할 일 없는 구성원 0회 단정). `Context`가 있으면 그 `GeneratedInputs`를 공유한다. 무관·비담당 구성원은 전달 판정 비용도 실패 전파도 없다.
+- **기록 창**: S-10은 최신 `HANDOFF_MAX_RECORDS`(20)개 기록만 그리므로 K-P·K-D도 같은 선택(`shown_exports`)의 export만 다룬다(그 밖의 export 링크는 열 기록이 없음). 21개 export 테스트가 Export 1의 항목이 없음을 단정한다. 더 오래된 기록으로 가는 화면은 이 이야기에서 만들지 않는다(deferred-work).
+- **kind tag 레지스트리**: 모든 attention kind tag를 `attention/items/tags.rs` 한 곳에 두고(기존 21개 + 새 3개) `items.rs` 호출부가 그 상수를 쓰며, 충돌 테스트가 그 레지스트리를 순회한다.
+- **K-D 받는 사람의 "독립 오라클"**: K-D 문구의 label은 7.9 항목 label(`item_label`)을 7.10 비교 순서로 한 번씩만 잇는다(예: `PRD draft v1, Official record v1`). 서버·e2e 테스트는 S-10 records 읽기(`comparison.changes[].item_title`)에서 기대 label을 독립적으로 만든다.
+- **중요한 7.10 동작 확인**: 불변 조건 개정이 공식 재논의를 열면 export의 `OfficialRecord` 항목도 변경(`Official record v1 is under reconsideration.`)이라, 그 K-D 문구는 `Official record v1, Concept 1 (1 meanings) …`처럼 공식 기록 label이 앞에 붙는다(server 테스트).
+- **운영 SSE·알림**: `NotificationDecision`·`ChangeKind`·`access.rs` 판정·SSE payload는 바뀌지 않았다. 새 notification kind가 없음을 e2e `onlyKnownKinds`와 export·정정이 `delivery` 알림 수를 늘리지 않음으로 확인한다.
+
+**테스트(추가)**: application `artifact_attention` 16(구성원 행렬·종류별 최신 초안·key 변화·읽음·갱신 끝남·S-10/S-09 일치·standing 단독·`SourceUnavailable`·개념 정정 K-A·미전달 K-P→확인·K-D 수신자(관련·내보낸 사람·확인자)·재전달·분기 확인·head 이동·제거/비구성원/없는 사안 동일 `not found`·설정·하루 요약·+400일 시계 불변·content 실패의 읽기 오류·사안당 snapshot 1 + 재확인 1); conformance `artifact_attention`(순서: 초안→내보냄→확인→개정, 독립 key 오라클·UUID/비공개 텍스트 없음·읽기가 이벤트를 쓰지 않음); server `artifact_attention_access`(member-only 동일 항목·링크 JSON·refusal 동일·제거 후 `not found`).
+
+**검증(구현자 실행)**: `cargo test -p ideapot-wire`; `-p ideapot-application --lib --test artifact_attention --test attention --test client_relay_attention --test notifications --test artifact_generated --test delivery --test delivery_export --test impact_review --test concept --test persistence_conformance`; `-p ideapot-server --features test-kit --lib --test artifact_attention_access --test attention_access --test artifact_access --test handoff_access --test client_relay_attention_access --test concept_correction_access --test concept_access --test impact_review_access`; `cargo fmt --check`; workspace clippy `-D warnings`(pg,turso); wasm web clippy; PG·Turso persistence conformance; PG compose e2e(새 spec과 attention·artifact·handoff·concept·topic-workbench 회귀). 마지막에 실행 결과는 최종 보고에 있다.
+
 ## Plan Change Log
 
+- 2026-11-11: 7.2–7.10 구현 이후 실제 코드(`attention/{mod,items}.rs`, `delivery/{compare,records,items}.rs`, `artifact_generated/{handoff,impact}.rs`, web `artifacts/handoff*`, README 수치)로 선행 이름을 다시 확인했다. 의도 계약은 바꾸지 않았다. 7.10의 비교 진입점은 `pub(crate) structure(...)`/`common_impacts(...)`로 공개되어 있고 viewer 무관 구조 단계·숫자 원인 규칙을 그대로 쓴다.
+- 2026-11-11: 기록 앵커를 `handoff-export-{n}`에서 실제 `li#handoff-record-{n}`로 정정(7.9). `link_href`·README·e2e가 이 앵커를 쓴다.
+- 2026-11-11: `standing_of` 추출을 7.9의 기존 `GeneratedInputs::standing` 재사용으로 대체(S-10 바이트 불변). 본문 content 실패는 attention에서 읽기 오류.
+- 2026-11-11: K-A 조건을 "standing `ReviewNeeded`"에서 S-10과 **같은 판정 하나**(`GeneratedInputs::needs_review` = S-10 `judge`의 `!is_current()`; standing `SourceUnavailable` 제외)로 보정하고(리뷰 반영: 사본 없이 함수 재사용, 패리티 테스트), 부분·key는 viewer별 `causes_since` 대신 7.10의 viewer 무관 `common_impacts`로 정했다. 근거: S-10의 보이는 검토 필요에 영향·pending이 포함되고 7.7 개념 정정은 standing을 바꾸지 않고 초안에 닿는다.
+- 2026-11-11 (독립 리뷰 반영): K-D의 key revision·since를 텍스트 fingerprint 대신 비교의 **가장 늦은 변경의 이벤트 id·recorded_at**으로 정했다. 7.10 `ItemChange.at`을 모든 변경(출처 상실·재논의·공식 기록 비현행 포함)에 두고 fingerprint를 삭제했다. 공통 영향은 한 읽기에 한 번만 파생한다. K-P·K-D는 S-10이 그리는 최신 20개 기록으로 제한하고(older는 deferred), kind tag는 한 레지스트리로 모았다. `pending_and_heads`는 `delivery/records.rs`에서 `is_head`를 records 행과 공유한다.
+- 2026-11-11: 새 함수 위치를 계획의 `items.rs`에서 하위 모듈 `attention/items/artifacts.rs`로 옮겼다. 7.12 정리에서 helper를 옮길 때 이 모듈 하나만 보면 된다.
+- 2026-11-11: e2e 수치 목표를 62 / 61 / 162에서 **60 / 59 / 163**으로 정정(실제 7.10 이후 README: 59 spec files, 160 tests; 이 이야기는 spec 1개·test 3개 추가).
+
 ## Review Triage Log
+
+- 독립 검토(`bmad-code-review`; 구현자 sonnet-5.5와 다른 모델: 경량 gpt-6.1-terra·glm-5.3-flash, 중량 gpt-6.1-sol: edge-case-hunter·intent-alignment, glm-5.3: blind-hunter·verification-gap).
+  - 수정: 전달 변경 항목의 key·`since`를 렌더 문장 fingerprint가 아니라 변경의 ledger 위치(이벤트 id·시각)로(모든 변경 종류가 위치를 가짐; 위치 없는 손실은 export 이벤트로 대체; 재논의가 닫혔다 다시 열리면 새 key; 철회는 철회한 날의 일일 요약에 집계), `common_impacts`를 읽기당 한 번만 계산해 K-A와 K-D가 공유(계산 횟수를 테스트로 고정), K-A 판정을 S-10의 review-needed 판정과 같은 함수(`GeneratedInputs::needs_review` → `judge`)로(해석은 Change Log), S-10 기록 창(`shown_exports`)과 같은 최근 20개 export만 다룸(21개 export 테스트), K-A가 끝나지 않는 경우(공식 표시·재논의 종결 한 명 확인)와 K-P의 Once a day·UX 초안 e2e·wire 링크 라벨·server 프라이버시 단서 확장·kind 태그 레지스트리·e2e helper를 support.ts로·README 제목 예외.
+  - 보류(`deferred-work.md`): 20개보다 오래된 기록 이동, `ShareStopped`의 자료 매핑 불가, 스크롤의 live 재읽기 검증, 7.2 이전 초안의 K-A.
+- 게이트: 모두 통과(첫 실행).
 
 ## Design Notes
 
@@ -160,3 +200,12 @@ deferred: []
 8. SSE·알림 결정은 바꾸지 않고 기존 내용 없는 `artifact`·`delivery`(+7.7 `concept`)로 attention만 재조회한다. 외부 통지는 없다(D8 A).
 9. 새 이벤트·golden·migration은 없다.
 10. 신규 browser spec 1개 3 tests로 7.10 기준 61 / 60 / 159에서 62 spec / 61 existing / backend stack당 162 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `69859db`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2865 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 163 passed, Turso 163 passed. README 기준 60 spec files / 59 `existing` / 163 tests per stack.
+- 새 이벤트·golden·migration 없음(파생 읽기).
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol·terra, glm-5.3·flash. 보류 항목은 `deferred-work.md`.
+- 환경: 사용자의 observability 작업은 커밋에서 제외했다.

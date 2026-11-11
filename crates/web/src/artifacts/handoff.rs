@@ -78,6 +78,12 @@ const REFRESH_KINDS: &[ChangeKind] = &[
     ChangeKind::Delivery,
 ];
 
+/// The handoff records of a topic; an attention link opens one record
+/// (`handoff-record-{n}`) of it.
+pub(crate) fn handoff_href(topic_id: impl std::fmt::Display) -> String {
+    format!("/topics/{topic_id}/handoff")
+}
+
 /// A notification of this topic of one of `kinds`.
 fn relevant(notification: &ChangeNotificationWire, topic_id: &str, kinds: &[ChangeKind]) -> bool {
     notification
@@ -720,6 +726,34 @@ pub fn Handoff(topic_id: String) -> Element {
         }
     }
     drop(response);
+    // The first successful render consumes a record fragment once (the
+    // attention link); live re-reads never scroll.
+    #[cfg(feature = "web")]
+    {
+        let mut scroll_pending = use_signal(|| true);
+        use_effect(move || {
+            if snapshot.read().is_none() || !*scroll_pending.peek() {
+                return;
+            }
+            scroll_pending.set(false);
+            let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+                return;
+            };
+            let Some(target) = document
+                .url()
+                .ok()
+                .and_then(|url| url.split_once('#').map(|(_, fragment)| fragment.to_owned()))
+            else {
+                return;
+            };
+            if !target.starts_with("handoff-record-") {
+                return;
+            }
+            if let Some(element) = document.get_element_by_id(&target) {
+                element.scroll_into_view();
+            }
+        });
+    }
     // A read never changes a retained request; lost access drops it, and a
     // failed read removes the exported bytes from the screen.
     if export.peek().affected_by(read) {

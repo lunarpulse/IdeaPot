@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { ask as askPrivately, attention, attentionItems, attentionRead as readAttention, commandId, composer, incoming, itemByKey, noLeaks, openSession, privatePanel, ready, remaining, replay, requestPreview, run, signIn } from "./support";
+import { ask as askPrivately, attention, attentionItems, attentionRead as readAttention, commandId, composer, expectSelection, incoming, itemByKey, noLeaks, notificationsRegion, openSession, openSettings, privatePanel, ready, remaining, replay, requestPreview, run, saveSettings, settingsForm, signIn, useSettings } from "./support";
+import type { Delivery, Settings } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -13,8 +14,6 @@ const questionLimit = Number(process.env.IDEAPOT_QUESTION_LIMIT ?? "10");
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 if (!Number.isSafeInteger(questionLimit) || questionLimit < 2) throw new Error("Attention list scenarios require IDEAPOT_QUESTION_LIMIT >= 2");
 
-type Delivery = "immediate" | "daily_summary";
-type Settings = { expert_requests: Delivery; changes_affecting_me: Delivery };
 type Item = {
   item_key: string; category: string; importance: string; topic_id: string; topic_title: string; reason: string; impact: string; action: string;
   premise?: { state: string; previous_state?: string; condition: string | null }; conditions?: string;
@@ -32,10 +31,7 @@ declare global {
 const IMMEDIATE: Settings = { expert_requests: "immediate", changes_affecting_me: "immediate" };
 // R (the related expert) batches expert requests; dissent is never batchable.
 const EXPERT_DAILY: Settings = { expert_requests: "daily_summary", changes_affecting_me: "immediate" };
-const deliveryChoice: Record<Delivery, string> = { immediate: "Immediately", daily_summary: "Once a day, as a one-line summary" };
 const deliveryShort: Record<Delivery, string> = { immediate: "Immediately", daily_summary: "Once a day" };
-const settingGroups = [["Expert requests", "expert_requests"], ["Changes that affect you", "changes_affecting_me"]] as const;
-const settingKeys = ["changes_affecting_me", "expert_requests"];
 const itemKeys = ["action", "announce", "category", "impact", "importance", "item_key", "links", "read", "reason", "since_micros", "topic_id", "topic_title"];
 const since = /^Since -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/;
 const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
@@ -54,10 +50,6 @@ const settingsLine = (settings: Settings) =>
 
 const announcement = (page: Page) => attention(page).locator("#attention-announcement");
 const itemsOfTopic = (page: Page, title: string) => attentionItems(page).filter({ has: page.getByText(`Topic: ${title}`, { exact: true }) });
-const notificationsRegion = (page: Page) => page.getByRole("region", { name: "Your notifications", exact: true });
-const settingsForm = (page: Page) => notificationsRegion(page).getByRole("form", { name: "Your notification settings", exact: true });
-const choice = (page: Page, legend: string, delivery: Delivery) =>
-  settingsForm(page).getByRole("group", { name: legend, exact: true }).getByRole("radio", { name: deliveryChoice[delivery], exact: true });
 const sentItem = (page: Page, question: string) => page.locator('[data-component="sent-expert-requests"]').getByRole("listitem").filter({ hasText: `Question: ${question}` });
 
 test("the related expert's batched request item and everyone's unresolved dissent, with persistent read marks", async ({ browser }) => {
@@ -463,47 +455,6 @@ async function markRead(page: Page, scope: string, key: string) {
   await expect(attention(page).getByRole("status")).toHaveText("Marked as read.");
   await expect(item.locator("p").last()).toHaveText("Read");
   await expect(button).toHaveCount(0);
-}
-
-/** Opens S-12 directly and returns the person's settings read, checking the shown selection matches. */
-async function openSettings(page: Page, topic: string): Promise<Settings> {
-  const read = page.waitForResponse(response => response.url().includes("read_notification_settings"));
-  await page.goto(`/topics/${topic}/sharing-settings`);
-  const response = await read;
-  expect(response.ok()).toBe(true);
-  const settings = await response.json() as Settings;
-  expect(Object.keys(settings).sort()).toEqual(settingKeys);
-  await expectSelection(page, settings);
-  return settings;
-}
-
-async function expectSelection(page: Page, settings: Settings) {
-  for (const [legend, field] of settingGroups) {
-    for (const delivery of ["immediate", "daily_summary"] as const) {
-      if (delivery === settings[field]) await expect(choice(page, legend, delivery)).toBeChecked();
-      else await expect(choice(page, legend, delivery)).not.toBeChecked();
-    }
-  }
-}
-
-async function saveSettings(page: Page, wanted: Settings) {
-  for (const [legend, field] of settingGroups) await choice(page, legend, wanted[field]).check();
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("set_notification_settings")),
-    settingsForm(page).getByRole("button", { name: "Save notification settings", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  expect(response.request().postDataJSON()).toEqual({ request: { command_id: commandId, ...wanted } });
-  const saved = await response.json() as Settings;
-  expect(Object.keys(saved).sort()).toEqual(settingKeys);
-  expect(saved).toEqual(wanted);
-  await expect(notificationsRegion(page).getByRole("status")).toHaveText("Notification settings saved.");
-  await expectSelection(page, wanted);
-}
-
-async function useSettings(page: Page, topic: string, wanted: Settings) {
-  const current = await openSettings(page, topic);
-  if (current.expert_requests !== wanted.expert_requests || current.changes_affecting_me !== wanted.changes_affecting_me) await saveSettings(page, wanted);
 }
 
 const ask = (page: Page, question: string) => askPrivately<Session>(page, question);

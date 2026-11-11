@@ -1210,7 +1210,23 @@ export async function relaySummaryRead<T>(page: Page, accept: (value: T) => bool
 export const noRelayRecords = "No client questions or client statements are recorded yet.";
 export const relayCounts = (q: number, u: number, r: number, s: number) =>
   `Client questions: ${q} kept · ${u} unconfirmed by client · ${r} with no response recorded (not an answer, agreement or acceptance). Client statements recorded: ${s}.`;
-export type AttentionLink = { label: string; anchor: string; screen?: "impact" | "client_relay" };
+export type AttentionLink = { label: string; anchor: string; screen?: "impact" | "client_relay" | "artifacts" | "handoff" };
+// Artifact and handoff attention (entry 11; crates/application/src/services/attention/items/artifacts.rs): the fixed sentences of the three items.
+/** `{kind}` is the draft kind's label (PRD, UX, Architecture, Epic or Story); `parts` the headings in template order, an undetermined one last. */
+export const draftReviewReason = (kind: string, version: number, parts: string) => `${kind} draft v${version} needs review. Recorded changes since it was generated reach: ${parts}.`;
+export const draftReviewImpact = (kind: string) => `It is the latest ${kind} draft of this topic. It is a draft, not the team's agreement or the official content, and it describes an earlier context until it is updated.`;
+export const draftReviewAction = "Compare the affected parts with the current context, then update the draft or generate a new one.";
+export const deliveredChangedReason = (n: number, date: string, labels: string) => `Export ${n}, delivered on ${date}, no longer matches the topic: ${labels} changed since delivery.`;
+export const deliveredChangedImpact = "The recipient still has the delivered version. IdeaPot did not notify anyone outside and cannot recall or change copies already given.";
+export const deliveredChangedAction = "Review the changes in the delivery record. If the recipient needs the current version, prepare a re-delivery; nothing is sent automatically.";
+export const pendingReason = (n: number, topicVersion: number, previous?: number) =>
+  previous === undefined
+    ? `You exported Export ${n} at Topic v${topicVersion}; its delivery is not recorded.`
+    : `You exported Export ${n}, a re-delivery of Export ${previous}, at Topic v${topicVersion}; its delivery is not recorded.`;
+export const pendingImpact = "Exported is not delivered. IdeaPot does not send the file and does not know whether the recipient has it.";
+export const pendingAction = "If you gave this file to the recipient, record its delivery. If you did not, nothing else is needed.";
+/** Every notification kind the server can send; no attention item adds one (`unknown` is only what a client cannot read). */
+export const knownKinds = ["resync", "access_recheck", "topic", "material", "claim", "share", "ai_session", "expert_request", "understanding", "agreement", "execution", "participation_scope", "client_relay", "artifact", "concept", "delivery"];
 export const statementChangedImpact = (t: number) => `You are a related member. Understanding checks and decision statements from before Topic v${t} are no longer current.`;
 export const recheckAction = (t: number) => `Read what the client said, then check your understanding or state your position again at Topic v${t}.`;
 export const answerReason = (actor: string, q: number, s: number) => `${actor} recorded the client's answer to your question ${q} as client statement ${s}.`;
@@ -2314,3 +2330,82 @@ export async function handoffExport<P>(page: Page): Promise<{ payload: { request
   ]);
   return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), response, text: await response.text() };
 }
+
+// Personal notification settings (S-12; crates/web/src/sharing_settings.rs).
+export type Delivery = "immediate" | "daily_summary";
+export type Settings = { expert_requests: Delivery; changes_affecting_me: Delivery };
+const deliveryChoice: Record<Delivery, string> = { immediate: "Immediately", daily_summary: "Once a day, as a one-line summary" };
+const settingGroups = [["Expert requests", "expert_requests"], ["Changes that affect you", "changes_affecting_me"]] as const;
+const settingKeys = ["changes_affecting_me", "expert_requests"];
+export const notificationsRegion = (page: Page) => page.getByRole("region", { name: "Your notifications", exact: true });
+export const settingsForm = (page: Page) => notificationsRegion(page).getByRole("form", { name: "Your notification settings", exact: true });
+const choice = (page: Page, legend: string, delivery: Delivery) =>
+  settingsForm(page).getByRole("group", { name: legend, exact: true }).getByRole("radio", { name: deliveryChoice[delivery], exact: true });
+
+/** Opens S-12 directly and returns the person's settings read, checking the shown selection matches. */
+export async function openSettings(page: Page, topic: string): Promise<Settings> {
+  const read = page.waitForResponse(response => response.url().includes("read_notification_settings"));
+  await page.goto(`/topics/${topic}/sharing-settings`);
+  const response = await read;
+  expect(response.ok()).toBe(true);
+  const settings = await response.json() as Settings;
+  expect(Object.keys(settings).sort()).toEqual(settingKeys);
+  await expectSelection(page, settings);
+  return settings;
+}
+
+export async function expectSelection(page: Page, settings: Settings) {
+  for (const [legend, field] of settingGroups) {
+    for (const delivery of ["immediate", "daily_summary"] as const) {
+      if (delivery === settings[field]) await expect(choice(page, legend, delivery)).toBeChecked();
+      else await expect(choice(page, legend, delivery)).not.toBeChecked();
+    }
+  }
+}
+
+export async function saveSettings(page: Page, wanted: Settings) {
+  for (const [legend, field] of settingGroups) await choice(page, legend, wanted[field]).check();
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("set_notification_settings")),
+    settingsForm(page).getByRole("button", { name: "Save notification settings", exact: true }).click(),
+  ]);
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON()).toEqual({ request: { command_id: commandId, ...wanted } });
+  const saved = await response.json() as Settings;
+  expect(Object.keys(saved).sort()).toEqual(settingKeys);
+  expect(saved).toEqual(wanted);
+  await expect(notificationsRegion(page).getByRole("status")).toHaveText("Notification settings saved.");
+  await expectSelection(page, wanted);
+}
+
+export async function useSettings(page: Page, topic: string, wanted: Settings) {
+  const current = await openSettings(page, topic);
+  if (current.expert_requests !== wanted.expert_requests || current.changes_affecting_me !== wanted.changes_affecting_me) await saveSettings(page, wanted);
+}
+
+// Handoff form and records helpers shared by the handoff specs.
+export const selectBox = (page: Page, suffix: string) => handoffPanel(page).locator(`input#handoff-select-${suffix}`);
+export const confirmBox = (page: Page, suffix: string) => handoffPanel(page).locator(`input#handoff-confirm-${suffix}`);
+/** One block of export `n`'s record (the title, target, purpose, items, digest or the delivery status line). */
+export const handoffRecordPart = (page: Page, n: number, name: "title" | "target" | "purpose" | "items" | "sha256" | "status") => handoffRecord(page, n).locator(`#handoff-record-${n}-${name}`);
+export const prepareButton = (page: Page, n: number) => handoffRecord(page, n).getByRole("button", { name: "Prepare a re-delivery", exact: true });
+
+export type Choice = { target?: string; purpose?: string; select?: string[]; confirm?: string[] };
+
+/** Opens the closed handoff form and changes what `choice` names, without previewing. */
+export async function choose(page: Page, choice: Choice) {
+  const handoff = await form(handoffPanel(page), handoffForm);
+  if (choice.target !== undefined) await handoff.getByRole("textbox", { name: "External target", exact: true }).fill(choice.target);
+  if (choice.purpose !== undefined) await handoff.getByRole("textbox", { name: "Purpose", exact: true }).fill(choice.purpose);
+  for (const suffix of choice.select ?? []) await selectBox(page, suffix).check();
+  for (const suffix of choice.confirm ?? []) await confirmBox(page, suffix).check();
+}
+
+/** Fills the closed delivery form of export `n` and presses "Record delivery". */
+export async function stateDelivery(page: Page, n: number, date: string): Promise<void> {
+  const statement = await form(handoffRecords(page), `Record the delivery of export ${n}`);
+  await statement.locator(`input#handoff-delivery-${n}-date`).fill(date);
+  await statement.locator(`input#handoff-delivery-${n}-ack`).check();
+  await statement.getByRole("button", { name: "Record delivery", exact: true }).click();
+}
+

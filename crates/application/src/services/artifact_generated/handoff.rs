@@ -8,7 +8,8 @@
 use super::super::official::CurrentOfficial;
 use super::context::{collect, Collected, PointKind, PremiseItem};
 use super::fold_generated;
-use super::judge::parts_current;
+use super::impact::DraftImpact;
+use super::judge::{judge, parts_current};
 use super::kind::label;
 use super::read::{evidence_readable, section_heading, source_label, state_text};
 use crate::services::workbench::WorkbenchError;
@@ -191,6 +192,30 @@ impl GeneratedInputs {
                 DraftStanding::ReviewNeeded
             },
         )
+    }
+
+    /// Whether S-10 asks something of this draft: the one `judge` the read
+    /// uses for the `pending` parts of a newest draft (a part whose recorded
+    /// input differs, a recorded change that names a part, an undetermined
+    /// scope), or no official content to compare with. `impacts` are the ones
+    /// the caller derived; only those of this draft count.
+    pub(crate) fn needs_review(&self, record: &DraftRecord, impacts: &[DraftImpact]) -> bool {
+        let Some(current) = &self.current else {
+            return true;
+        };
+        let recomputed = self
+            .collected
+            .as_ref()
+            .map(Collected::lineage)
+            .unwrap_or_default();
+        !judge(
+            &self.generated,
+            record,
+            current.event_id,
+            &recomputed,
+            impacts,
+        )
+        .is_current()
     }
 
     /// The draft as the bundle carries it: its stored text and its recorded

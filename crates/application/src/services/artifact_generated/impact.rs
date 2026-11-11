@@ -141,6 +141,11 @@ impl DraftImpact {
     pub(crate) fn position(&self) -> usize {
         self.position
     }
+
+    /// The first topic version of the cause's S-09 row, when it has one.
+    pub(crate) fn row(&self) -> Option<u64> {
+        self.row
+    }
 }
 
 /// The impacts found so far, one per (draft, part, cause event).

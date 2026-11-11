@@ -26,6 +26,9 @@ use crate::services::{
 };
 use crate::{AccessReadPort, ContentStorePort, DomainEvent, Uuid, WorkbenchSnapshot};
 
+pub(super) mod artifacts;
+pub(super) mod tags;
+
 // ── Item vocabulary ──────────────────────────────────────────────────────────
 
 /// One computed item before settings and ordering are applied.
@@ -184,7 +187,7 @@ pub(super) fn expert_items(read: &TopicRead<'_>, inputs: &ExpertInputs) -> Vec<D
         }
         let requester = member_name(read.s0, request.requester_id, "the requester");
         let mut item = read.draft(
-            "incoming_request",
+            tags::INCOMING_REQUEST,
             category,
             request.request_id,
             request.request_id,
@@ -228,7 +231,7 @@ pub(super) fn expert_items(read: &TopicRead<'_>, inputs: &ExpertInputs) -> Vec<D
                 .unwrap_or(sent.summary.recorded_at_micros);
             let (kind, texts) = if answered {
                 (
-                    "expert_answer_received",
+                    tags::EXPERT_ANSWER_RECEIVED,
                     [
                         format!("{expert} answered your request."),
                         "An expert answer is available to you. It is not your understanding check."
@@ -238,7 +241,7 @@ pub(super) fn expert_items(read: &TopicRead<'_>, inputs: &ExpertInputs) -> Vec<D
                 )
             } else {
                 (
-                    "expert_decline_received",
+                    tags::EXPERT_DECLINE_RECEIVED,
                     [
                         format!("{expert} could not answer your request."),
                         "Your request has no answer.".to_string(),
@@ -254,7 +257,7 @@ pub(super) fn expert_items(read: &TopicRead<'_>, inputs: &ExpertInputs) -> Vec<D
         {
             let recipient = member_name(read.s0, recipient_id, "the recipient");
             let mut item = read.draft(
-                "unsent_request",
+                tags::UNSENT_REQUEST,
                 category,
                 request_id,
                 request_id,
@@ -336,7 +339,7 @@ pub(super) fn understanding_item(read: &TopicRead<'_>) -> Option<Draft> {
     };
     let changes = check.invalidation_reasons.len().max(1);
     let mut item = read.draft(
-        "understanding_outdated",
+        tags::UNDERSTANDING_OUTDATED,
         AttentionCategory::ChangesAffectingMe,
         check.alignment_id,
         revision,
@@ -439,7 +442,7 @@ pub(super) fn claim_review_items(
             }
         };
         let mut item = read.draft(
-            "claim_review_needed",
+            tags::CLAIM_REVIEW_NEEDED,
             AttentionCategory::ChangesAffectingMe,
             claim.claim_id,
             revision,
@@ -556,7 +559,7 @@ pub(super) fn objection_items(
                         && model.raised_by != read.viewer =>
                 {
                     let mut item = read.draft(
-                        "objection_on_your_claim",
+                        tags::OBJECTION_ON_YOUR_CLAIM,
                         AttentionCategory::ChangesAffectingMe,
                         model.objection_id,
                         model.raised_event_id,
@@ -585,7 +588,7 @@ pub(super) fn objection_items(
                         continue;
                     };
                     let mut item = read.draft(
-                        "unresolved_objection",
+                        tags::UNRESOLVED_OBJECTION,
                         AttentionCategory::DissentAndPremises,
                         model.objection_id,
                         resolution.event_id,
@@ -639,7 +642,7 @@ pub(super) fn statement_item(read: &TopicRead<'_>) -> Option<Draft> {
             })?;
     let (_, since) = topic_event_after(read.s0, own.topic_version)?;
     let mut item = read.draft(
-        "statement_not_current",
+        tags::STATEMENT_NOT_CURRENT,
         AttentionCategory::ChangesAffectingMe,
         read.topic_id,
         statement_event,
@@ -704,7 +707,7 @@ pub(super) fn dispute_items(read: &TopicRead<'_>, fold: &Fold) -> Vec<Draft> {
             .map(|refs| member_name(read.s0, refs.current.contributor, "a member"))
             .unwrap_or_else(|| "a member".into());
         let mut item = read.draft(
-            "claim_dispute",
+            tags::CLAIM_DISPUTE,
             AttentionCategory::DissentAndPremises,
             relation.claim_id,
             event_id,
@@ -768,7 +771,7 @@ pub(super) fn dissent_items(read: &TopicRead<'_>) -> Vec<Draft> {
             continue;
         };
         let mut item = read.draft(
-            "decision_dissent",
+            tags::DECISION_DISSENT,
             AttentionCategory::DissentAndPremises,
             event_id,
             event_id,
@@ -818,7 +821,7 @@ pub(super) fn conditions_item(read: &TopicRead<'_>) -> Option<Draft> {
             _ => None,
         })?;
     let mut item = read.draft(
-        "decision_conditions_changed",
+        tags::DECISION_CONDITIONS_CHANGED,
         AttentionCategory::DissentAndPremises,
         read.topic_id,
         revised,
@@ -903,7 +906,7 @@ pub(super) fn decision_premise_item(read: &TopicRead<'_>) -> Option<Draft> {
         _ => None,
     };
     let mut item = read.draft(
-        "decision_premise_changed",
+        tags::DECISION_PREMISE_CHANGED,
         AttentionCategory::DissentAndPremises,
         ideapot_domain::agreement::decision_stream_id(read.topic_id),
         cause.event_id,
@@ -976,7 +979,7 @@ pub(super) fn reconsideration_item(read: &TopicRead<'_>) -> Result<Option<Draft>
         return Ok(None);
     };
     let mut item = read.draft(
-        "reconsideration_open",
+        tags::RECONSIDERATION_OPEN,
         AttentionCategory::DissentAndPremises,
         ideapot_domain::agreement::official_stream_id(read.topic_id),
         revision,
@@ -1041,7 +1044,7 @@ pub(super) fn execution_request_items(read: &TopicRead<'_>) -> Result<Vec<Draft>
             ),
         };
         let mut item = read.draft(
-            "execution_judgment_requested",
+            tags::EXECUTION_JUDGMENT_REQUESTED,
             AttentionCategory::ChangesAffectingMe,
             record.registered.execution_id,
             *event_id,
@@ -1117,7 +1120,7 @@ pub(super) fn scope_objection_items(read: &TopicRead<'_>) -> Result<Vec<Draft>, 
                     .event_time(record.raised_event_id)
                     .ok_or(AttentionError::Storage)?;
                 let mut item = read.draft(
-                    "scope_objection_judgment",
+                    tags::SCOPE_OBJECTION_JUDGMENT,
                     AttentionCategory::DissentAndPremises,
                     record.raised.objection_id,
                     record.raised_event_id,
@@ -1138,7 +1141,7 @@ pub(super) fn scope_objection_items(read: &TopicRead<'_>) -> Result<Vec<Draft>, 
                     .ok_or(AttentionError::Storage)?;
                 let since = read.event_time(revision).ok_or(AttentionError::Storage)?;
                 let mut item = read.draft(
-                    "scope_objection_unresolved",
+                    tags::SCOPE_OBJECTION_UNRESOLVED,
                     AttentionCategory::DissentAndPremises,
                     record.raised.objection_id,
                     revision,
@@ -1183,7 +1186,7 @@ pub(super) fn scope_objection_items(read: &TopicRead<'_>) -> Result<Vec<Draft>, 
             ),
         };
         let mut item = read.draft(
-            "scope_objection_result",
+            tags::SCOPE_OBJECTION_RESULT,
             AttentionCategory::ChangesAffectingMe,
             record.raised.objection_id,
             *revision,
@@ -1321,7 +1324,7 @@ fn changed_context_items(
         }
         let record = source.record();
         let mut item = read.draft(
-            "client_statement_changed_context",
+            tags::CLIENT_STATEMENT_CHANGED_CONTEXT,
             AttentionCategory::ChangesAffectingMe,
             statement_id,
             record.header.event_id,
@@ -1402,7 +1405,7 @@ fn review_item(
         None => "Read the client's response.".into(),
     };
     let mut item = read.draft(
-        "client_review_recorded",
+        tags::CLIENT_REVIEW_RECORDED,
         AttentionCategory::ChangesAffectingMe,
         recorded.review_id,
         review.event_id,
@@ -1469,7 +1472,7 @@ fn answer_items(read: &TopicRead<'_>, state: &ClientRelayState) -> Vec<Draft> {
             continue;
         };
         let mut item = read.draft(
-            "client_answer_to_your_question",
+            tags::CLIENT_ANSWER_TO_YOUR_QUESTION,
             AttentionCategory::ChangesAffectingMe,
             question.event_id,
             event_id,
@@ -1613,7 +1616,7 @@ pub(super) async fn premise_items(
         }
         let previous_state = state_label(review.previous);
         let mut item = read.draft(
-            "premise_changed",
+            tags::PREMISE_CHANGED,
             AttentionCategory::DissentAndPremises,
             conclusion.claim_id,
             review.event_id,

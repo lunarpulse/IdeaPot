@@ -96,6 +96,11 @@ pub enum AttentionScreenWire {
     /// (`client-statement-{s}`) or a client review response
     /// (`client-review-{n}`).
     ClientRelay,
+    /// The topic's generated artifacts (S-10): a draft (`artifact-draft-{n}`).
+    Artifacts,
+    /// The topic's handoff records (S-10 handoff): an export's record
+    /// (`handoff-record-{n}`).
+    Handoff,
 }
 
 impl AttentionScreenWire {
@@ -232,5 +237,35 @@ mod tests {
             ..relay
         };
         assert!(!serde_json::to_string(&topic).unwrap().contains("screen"));
+    }
+
+    #[test]
+    fn artifact_and_handoff_links_name_their_screens() {
+        for (screen, label, anchor, text) in [
+            (
+                AttentionScreenWire::Artifacts,
+                "Open the draft (S-10)",
+                "artifact-draft-1",
+                r#"{"label":"Open the draft (S-10)","anchor":"artifact-draft-1","screen":"artifacts"}"#,
+            ),
+            (
+                AttentionScreenWire::Handoff,
+                "Open the delivery record (S-10)",
+                "handoff-record-2",
+                r#"{"label":"Open the delivery record (S-10)","anchor":"handoff-record-2","screen":"handoff"}"#,
+            ),
+        ] {
+            assert!(!screen.is_topic());
+            let link = AttentionLinkWire {
+                label: label.into(),
+                anchor: anchor.into(),
+                screen,
+            };
+            assert_eq!(serde_json::to_string(&link).unwrap(), text);
+            assert_eq!(
+                serde_json::from_str::<AttentionLinkWire>(text).unwrap(),
+                link
+            );
+        }
     }
 }

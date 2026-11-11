@@ -42,6 +42,11 @@ const ATTENTION_KINDS: &[ChangeKind] = &[
     // reaches a claim or the decision context can create review and impact
     // items.
     ChangeKind::Concept,
+    // A draft's standing and the latest draft change with the generated
+    // artifacts; an export, a delivery statement and a re-delivery link
+    // create and end the pending-delivery and changed-delivery items.
+    ChangeKind::Artifact,
+    ChangeKind::Delivery,
 ];
 
 #[cfg(feature = "server")]
@@ -223,9 +228,9 @@ fn conditions_line(conditions: &str) -> String {
     format!("Conditions: {conditions}")
 }
 
-/// S-01 links open the item's topic screen; S-02 links stay on it. Impact
-/// and client relay links open that topic's S-09 row or S-11 record from
-/// either list.
+/// S-01 links open the item's topic screen; S-02 links stay on it. Impact,
+/// client relay, generated artifact and handoff links open that topic's S-09
+/// row, S-11 record, S-10 draft or handoff record from either list.
 fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
     match link.screen {
         AttentionScreenWire::Impact => {
@@ -234,6 +239,16 @@ fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
         AttentionScreenWire::ClientRelay => format!(
             "{}#{}",
             crate::client_relay::client_relay_href(topic_id),
+            link.anchor
+        ),
+        AttentionScreenWire::Artifacts => format!(
+            "{}#{}",
+            crate::artifacts::artifacts_href(topic_id),
+            link.anchor
+        ),
+        AttentionScreenWire::Handoff => format!(
+            "{}#{}",
+            crate::artifacts::handoff::handoff_href(topic_id),
             link.anchor
         ),
         AttentionScreenWire::Topic if home => format!("/topic/{topic_id}#{}", link.anchor),
@@ -1210,5 +1225,63 @@ mod tests {
     fn a_client_relay_change_refreshes_the_list() {
         // An unmarked answer or response changes only the relay records.
         assert!(ATTENTION_KINDS.contains(&ChangeKind::ClientRelay));
+    }
+
+    #[test]
+    fn artifact_and_delivery_changes_refresh_the_list() {
+        // A draft's standing and an export, a delivery statement or a
+        // re-delivery link change the items without any other kind.
+        assert!(ATTENTION_KINDS.contains(&ChangeKind::Artifact));
+        assert!(ATTENTION_KINDS.contains(&ChangeKind::Delivery));
+    }
+
+    #[test]
+    fn artifact_and_handoff_links_open_the_s10_record_from_both_lists() {
+        let mut draft = item("d", AttentionCategoryWire::ChangesAffectingMe, 3);
+        draft.links = vec![
+            AttentionLinkWire {
+                label: "Open the draft (S-10)".into(),
+                anchor: "artifact-draft-ux-1".into(),
+                screen: AttentionScreenWire::Artifacts,
+            },
+            AttentionLinkWire {
+                label: "Review the impact (S-09)".into(),
+                anchor: "impact-change-v4".into(),
+                screen: AttentionScreenWire::Impact,
+            },
+        ];
+        let mut delivery = item("e", AttentionCategoryWire::ChangesAffectingMe, 2);
+        delivery.links = vec![AttentionLinkWire {
+            label: "Open the delivery record (S-10)".into(),
+            anchor: "handoff-record-2".into(),
+            screen: AttentionScreenWire::Handoff,
+        }];
+        let topic = "/topics/00000000-0000-0000-0000-000000000007";
+        let scope = Uuid::from_u128(7);
+        for (home, scope) in [(true, None), (false, Some(scope))] {
+            let html = render_section(
+                home,
+                list(scope, immediate(), vec![draft.clone(), delivery.clone()]),
+            );
+            assert_in_order(
+                &html,
+                &[
+                    &format!("href=\"{topic}/artifacts#artifact-draft-ux-1\""),
+                    ">Open the draft (S-10)</a>",
+                    &format!("href=\"{topic}/impact#impact-change-v4\""),
+                    ">Review the impact (S-09)</a>",
+                    &format!("href=\"{topic}/handoff#handoff-record-2\""),
+                    ">Open the delivery record (S-10)</a>",
+                ],
+            );
+            for absent in [
+                "href=\"#artifact-draft-",
+                "href=\"#handoff-record-",
+                "href=\"/topic/00000000-0000-0000-0000-000000000007#handoff-record-",
+            ] {
+                assert!(!html.contains(absent), "{absent}: {html}");
+            }
+            assert_quiet(&html);
+        }
     }
 }

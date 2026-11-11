@@ -240,7 +240,7 @@ struct Cited {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn of(
+    pub(crate) fn of(
         viewer: Uuid,
         snapshot: &'a WorkbenchSnapshot,
         content: &'a dyn ContentStorePort,

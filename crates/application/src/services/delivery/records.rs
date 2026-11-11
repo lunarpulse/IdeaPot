@@ -94,6 +94,56 @@ async fn recorded_text(
     Ok(content.get(reference).await?)
 }
 
+/// Whether an export is the head of its chain: delivered, and no export that
+/// re-delivers it has a recorded delivery. A re-delivery can start from it.
+fn is_head(state: &DeliveryState, record: &ExportRecord) -> bool {
+    record.delivery.is_some()
+        && state
+            .delivered_successor(record.exported.export, None)
+            .is_none()
+}
+
+/// Whether an export's delivery can still be recorded: it has none, and no
+/// other export that re-delivers the same earlier export has one (the
+/// domain's `AlreadyRedelivered` refusal).
+fn is_pending(state: &DeliveryState, record: &ExportRecord) -> bool {
+    record.delivery.is_none()
+        && record.previous_export.is_none_or(|previous| {
+            state
+                .delivered_successor(previous, Some(record.exported.export))
+                .is_none()
+        })
+}
+
+/// The exports the records list renders: the newest [`HANDOFF_MAX_RECORDS`],
+/// newest first. Attention names a record only inside this window, since a
+/// link to an older one would open no record.
+fn shown_exports(state: &DeliveryState) -> impl Iterator<Item = &ExportRecord> {
+    state.exports.iter().rev().take(HANDOFF_MAX_RECORDS)
+}
+
+/// The shown exports whose delivery is not recorded and can still be, and the
+/// shown delivered chain heads, each in export order. Pure over the folded
+/// state: the same rules the records list and the confirm command use.
+pub(crate) fn pending_and_heads(state: &DeliveryState) -> (Vec<u64>, Vec<u64>) {
+    let number = |record: &ExportRecord| record.exported.export;
+    let mut shown: Vec<&ExportRecord> = shown_exports(state).collect();
+    shown.reverse();
+    let pending = shown
+        .iter()
+        .copied()
+        .filter(|record| is_pending(state, record))
+        .map(number)
+        .collect();
+    let heads = shown
+        .iter()
+        .copied()
+        .filter(|record| is_head(state, record))
+        .map(number)
+        .collect();
+    (pending, heads)
+}
+
 /// One row, or `None` when a recorded text is missing. The comparison is
 /// added by the caller.
 async fn row(
@@ -109,10 +159,8 @@ async fn row(
     ) else {
         return Ok(None);
     };
-    // The export a re-delivery can start from: delivered, and no export that
-    // re-delivers it has a recorded delivery.
-    let head =
-        record.delivery.is_some() && state.delivered_successor(exported.export, None).is_none();
+    // The export a re-delivery can start from.
+    let head = is_head(state, record);
     Ok(Some(HandoffExportRecordWire {
         export: exported.export,
         context_version: exported.topic_version,
@@ -176,7 +224,7 @@ pub(super) async fn records(
     let state = fold_delivery(context.snapshot)?;
     let total = state.exports.len() as u64;
     let mut rows = Vec::with_capacity(state.exports.len().min(HANDOFF_MAX_RECORDS));
-    for record in state.exports.iter().rev().take(HANDOFF_MAX_RECORDS) {
+    for record in shown_exports(&state) {
         match row(context.snapshot, cache, &state, record).await? {
             Some(row) => rows.push(row),
             None => {

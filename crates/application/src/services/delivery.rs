@@ -47,7 +47,9 @@ mod records;
 mod redelivery;
 
 pub use commands::{confirm_handoff_delivery, export_handoff};
+pub(crate) use items::Context;
 pub use read::HandoffService;
+pub(crate) use records::pending_and_heads;
 
 use super::workbench::WorkbenchError;
 use super::{one_line, text_block, LineProblem};
@@ -141,7 +143,7 @@ pub struct HandoffDeliveryReceipt {
 /// The delivery stream of the snapshot's topic, folded in ledger order from
 /// the snapshot the caller already holds. A delivery event of another stream
 /// or topic, or one the fold rejects, is a storage fault, never skipped.
-fn fold_delivery(snapshot: &WorkbenchSnapshot) -> Result<DeliveryState, WorkbenchError> {
+pub(crate) fn fold_delivery(snapshot: &WorkbenchSnapshot) -> Result<DeliveryState, WorkbenchError> {
     let topic_id = snapshot.access.facts.topic_id;
     let stream_id = delivery_stream_id(topic_id);
     let mut state = DeliveryState::default();

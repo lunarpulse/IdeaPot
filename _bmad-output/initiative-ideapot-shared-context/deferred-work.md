@@ -330,3 +330,10 @@
 - 전달된 concept·relation의 출처 손실 개수는 application(memory) 테스트만 있고 Turso/PG conformance 시나리오가 없다. registrant 전용 자료가 행 집합을 달리하는 경우는 출처 폐쇄형 적격성 때문에 구성할 수 없어 교집합 규칙과 "비공통 자료 변경은 누구에게도 행을 만들지 않는다" 테스트가 대신한다.
 - 표시 중인 기록 하나의 대상·목적 텍스트가 없으면 records 전체가 unavailable이 되어 모든 비교가 사라진다(비교는 텍스트와 무관하게 평가할 수 있음). 기록 행 단위로 분리할 수 있다.
 - 7.10의 거절 문장(재전달 관련 4개)도 application·web·e2e에 따로 있다(7.12 sweep이 wire로 올린다).
+
+## Deferred from: epic-artifacts-and-handoff 7.11 review (2026-11-15)
+
+- attention은 S-10 기록 목록과 같은 최근 20개 export 창(`shown_exports`)만 다룬다. 그보다 오래된 export의 미해결 전달 확인·변경은 attention 항목도 S-10 링크 대상도 없다. 오래된 기록으로 이동하는 방법이 생기면 창을 넓힌다.
+- `ShareStopped` 이벤트는 share id만 담아 자료로 매핑할 수 없다. 공유 중단으로 생긴 출처 손실은 날짜가 더 이른 이벤트로 대체된다.
+- 핸드오프 화면의 `#handoff-record-{n}` 스크롤이 live 재읽기에서 되풀이되지 않음은 검증하지 않는다(다른 화면의 같은 once-guard 패턴도 검증 없음).
+- 7.2 이전(표식 없는) 초안은 S-10 `pending`이 미확정으로 보고하므로 K-A 항목이 생긴다. S-10과 같은 판단을 쓴 결과다.

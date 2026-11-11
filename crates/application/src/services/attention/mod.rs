@@ -31,6 +31,8 @@ use super::{
     understanding::TopicUnderstandingService,
     workbench::{allowed_materials, Fold, TopicWorkbenchService, WorkbenchError},
 };
+use crate::services::artifact_generated::GeneratedInputs;
+use crate::services::{delivery, impact::CachedContent};
 use crate::{
     AccessReadPort, ActorKind, ClockPort, CommitPort, ContentStorePort, DomainEvent, IdPort,
     LedgerReaderPort, PortError, Principal, TopicListPort, Uuid, WorkbenchReadPort,
@@ -614,6 +616,76 @@ impl AttentionService<'_> {
                 super::official::current_official(&s0)?
             };
             items.extend(items::client_relay_items(&read, &state, official.as_ref()));
+        }
+        // Generated drafts and handoff records: read only when the snapshot
+        // holds one, so a topic without them costs nothing here. One
+        // `GeneratedInputs` serves the standing of the latest drafts and,
+        // inside the delivery context, the comparison of delivered exports.
+        // A failed judgement fails this topic's read; it never reads as "no
+        // item".
+        let has_generated = s0
+            .events
+            .iter()
+            .any(|record| matches!(record.event, DomainEvent::GeneratedArtifact(_)));
+        let has_delivery = s0
+            .events
+            .iter()
+            .any(|record| matches!(record.event, DomainEvent::Delivery(_)));
+        if has_generated || has_delivery {
+            let cache = CachedContent::new(ports.content.as_ref());
+            let state = if has_delivery {
+                Some(delivery::fold_delivery(&s0)?)
+            } else {
+                None
+            };
+            // Only what this viewer may be told is judged: a topic's other
+            // exports cost this member nothing.
+            let (pending, heads) = state
+                .as_ref()
+                .map(|state| items::artifacts::viewer_exports(&read, state))
+                .unwrap_or_default();
+            let review = has_generated && items::artifacts::is_related_member(&read);
+            let context = if heads.is_empty() {
+                None
+            } else {
+                Some(delivery::Context::of(person, &s0, &cache)?)
+            };
+            let own_inputs = if review && context.is_none() {
+                Some(GeneratedInputs::of(&s0, person)?)
+            } else {
+                None
+            };
+            let inputs = context
+                .as_ref()
+                .map(|context| &context.inputs)
+                .or(own_inputs.as_ref());
+            let impacts = match inputs {
+                Some(inputs) => items::artifacts::shared_impacts(
+                    &read,
+                    inputs,
+                    review,
+                    state.as_ref().map(|state| (state, heads.as_slice())),
+                )?,
+                None => Vec::new(),
+            };
+            if let Some(inputs) = inputs.filter(|_| review) {
+                let drafts =
+                    items::artifacts::drafts_needing_review(&read, inputs, &cache, &impacts)
+                        .await?;
+                items.extend(items::artifacts::artifact_items(&read, &drafts)?);
+            }
+            if let Some(state) = &state {
+                let compared = match &context {
+                    Some(context) => {
+                        delivery::compare::structure_with(context, &cache, state, &heads, &impacts)
+                            .await?
+                    }
+                    None => BTreeMap::new(),
+                };
+                items.extend(items::artifacts::delivery_items(
+                    &read, state, &pending, &compared,
+                )?);
+            }
         }
         Ok(TopicResult { items, position })
     }

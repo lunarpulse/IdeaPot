@@ -35,3 +35,19 @@ pub fn json_keys(json: &str) -> Vec<String> {
         .into_keys()
         .collect()
 }
+
+std::thread_local! {
+    static COMMON_IMPACT_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one derivation of the impacts every member can see (a `derive` pass
+/// per current member). A test seam: the count is per thread, so a test that
+/// runs one read on its own thread reads an exact delta.
+pub(crate) fn count_common_impact_pass() {
+    COMMON_IMPACT_PASSES.with(|passes| passes.set(passes.get() + 1));
+}
+
+/// How many times this thread derived the impacts every member can see.
+pub fn common_impact_passes() -> usize {
+    COMMON_IMPACT_PASSES.with(std::cell::Cell::get)
+}

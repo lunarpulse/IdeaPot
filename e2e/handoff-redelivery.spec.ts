@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  artifactsRead, cliLive, commandId, correctMeaning, createConcept, endKey, events, expectTopicVersionOf, form, generatePrd, handoffExport, handoffForm,
-  handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecords, live, loseNextResponse, noLeaks, officializedWithPremise, openArtifacts, openConcepts, openHandoff, probe,
-  recordLink, recordRelation, reloadConcepts, retractRelation, run, seedTopicAccounts, targetCandidate, utcDay, workbench,
+  artifactsRead, choose, cliLive, commandId, confirmBox, correctMeaning, createConcept, endKey, events, expectTopicVersionOf, form, generatePrd, handoffExport, handoffForm,
+  handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecordPart as part, handoffRecords, live, loseNextResponse, noLeaks, officializedWithPremise, openArtifacts, openConcepts, openHandoff, prepareButton, probe,
+  recordLink, recordRelation, reloadConcepts, retractRelation, run, seedTopicAccounts, selectBox, stateDelivery, targetCandidate, utcDay, workbench,
 } from "./support";
 
 const OWNER = "tracer_owner";
@@ -34,7 +34,6 @@ const noChange = "No recorded change to the delivered items since export.";
 const changedHead = "Changed since delivery. The recipient still has the delivered version.";
 const noRecall = "IdeaPot did not notify anyone outside and cannot recall, change or delete copies already given outside. A re-delivery adds a new copy; it does not replace earlier ones.";
 const copiesKept = "Withdrawing or deleting something here does not remove it from copies already given outside. How long records are kept and how they are deleted is not decided yet.";
-const prepare = "Prepare a re-delivery";
 const redeliveryNotice = (n: number) => `Re-delivery of Export ${n} to the same external target. Choose and confirm every item again; nothing carries over from the earlier confirmation.`;
 const notConfirmed = "Not included: external sharing was not confirmed for this item.";
 const exportUnknown = "The export may or may not have been recorded.";
@@ -47,30 +46,15 @@ const all = ["official-1", "prd-1", "concept-1", "concept-2", "relation-1"];
 const labels = ["Official record v1", "PRD draft v1", "Concept 1 (1 meanings)", "Concept 2 (1 meanings)", "Relation 1 v1"];
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-const selectBox = (page: Page, suffix: string) => handoffPanel(page).locator(`input#handoff-select-${suffix}`);
-const confirmBox = (page: Page, suffix: string) => handoffPanel(page).locator(`input#handoff-confirm-${suffix}`);
 const exportButton = (page: Page) => handoffPanel(page).locator("button#handoff-export-button");
 const exportRecovery = (page: Page) => handoffPanel(page).locator("div#handoff-export-recovery");
-const part = (page: Page, n: number, name: "title" | "target" | "purpose" | "items" | "sha256" | "status") => handoffRecord(page, n).locator(`#handoff-record-${n}-${name}`);
 const compare = (page: Page, n: number) => handoffRecord(page, n).locator(`#handoff-record-${n}-compare`);
 const changes = (page: Page, n: number) => handoffRecord(page, n).locator(`ul#handoff-record-${n}-changes > li`);
-const prepareButton = (page: Page, n: number) => handoffRecord(page, n).getByRole("button", { name: prepare, exact: true });
 const unavailable = (page: Page) => page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ });
 
 /** The notifications of `kind` and `topic` the page's independent stream recorded. */
 async function notified(page: Page, topic: string, kind: string): Promise<number> {
   return (await events(page)).filter(entry => entry.notification.kind === kind && entry.notification.topic_id === topic).length;
-}
-
-type Choice = { target?: string; purpose?: string; select?: string[]; confirm?: string[] };
-
-/** Opens the closed handoff form and changes what `choice` names, without previewing. */
-async function choose(page: Page, choice: Choice) {
-  const handoff = await form(handoffPanel(page), handoffForm);
-  if (choice.target !== undefined) await handoff.getByRole("textbox", { name: "External target", exact: true }).fill(choice.target);
-  if (choice.purpose !== undefined) await handoff.getByRole("textbox", { name: "Purpose", exact: true }).fill(choice.purpose);
-  for (const suffix of choice.select ?? []) await selectBox(page, suffix).check();
-  for (const suffix of choice.confirm ?? []) await confirmBox(page, suffix).check();
 }
 
 /** A successful preview whose shown bytes are exactly the answer's JSON. */
@@ -80,14 +64,6 @@ async function previewed(page: Page) {
   const value = JSON.parse(sent.text) as Preview;
   await expect(handoffPanel(page).locator("section#handoff-result")).toBeVisible();
   return { value, request: sent.payload.request };
-}
-
-/** Fills the closed delivery form of export `n` and presses "Record delivery". */
-async function stateDelivery(page: Page, n: number, date: string): Promise<void> {
-  const statement = await form(handoffRecords(page), `Record the delivery of export ${n}`);
-  await statement.locator(`input#handoff-delivery-${n}-date`).fill(date);
-  await statement.locator(`input#handoff-delivery-${n}-ack`).check();
-  await statement.getByRole("button", { name: "Record delivery", exact: true }).click();
 }
 
 /**

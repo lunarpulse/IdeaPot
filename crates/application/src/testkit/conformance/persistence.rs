@@ -20,6 +20,7 @@ use std::{
     sync::Arc,
 };
 
+mod artifact_attention;
 mod artifact_generated;
 mod client_relay;
 mod client_relay_attention;
@@ -37,6 +38,7 @@ mod execution;
 mod officialization;
 mod scope_objection;
 
+use artifact_attention::artifact_attention;
 use artifact_generated::{
     artifact_generated, artifact_impact, artifact_templates, artifact_update,
 };
@@ -1179,6 +1181,13 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     Box::pin(delivery(h, owner, second_principal, &mut transcript)).await;
     Box::pin(delivery_export(h, owner, second_principal, &mut transcript)).await;
     Box::pin(delivery_redelivery(
+        h,
+        owner,
+        second_principal,
+        &mut transcript,
+    ))
+    .await;
+    Box::pin(artifact_attention(
         h,
         owner,
         second_principal,

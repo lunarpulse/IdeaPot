@@ -471,12 +471,14 @@ pub enum ChangeKind {
     /// summary, the S-02 official view (its client review line), the S-02
     /// workbench (its citable client statements) and attention.
     ClientRelay,
-    /// Generated artifact drafts of one topic; wakes S-10 only.
+    /// Generated artifact drafts of one topic; wakes S-10, the S-09 impact
+    /// review, the S-10 handoff candidates and attention.
     Artifact,
-    /// Concepts and meanings of one topic; wakes S-06 only.
+    /// Concepts and meanings of one topic; wakes S-06, the S-09 impact
+    /// review, the S-02 workbench, the S-10 handoff candidates and attention.
     Concept,
     /// Export and delivery records of one topic; wakes the S-10 handoff
-    /// records only.
+    /// records and attention.
     Delivery,
     #[serde(other)]
     Unknown,

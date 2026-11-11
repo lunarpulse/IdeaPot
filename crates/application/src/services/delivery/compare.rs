@@ -29,10 +29,12 @@ use crate::services::reconsideration::{fold_reconsiderations, OfficialAgreementS
 use crate::services::workbench::WorkbenchError;
 use crate::{
     AccessReadPort, AccessService, ContentStorePort, DraftSection, GeneratedArtifactKind,
-    GeneratedArtifactState, PartCauseKind, Uuid,
+    GeneratedArtifactState, PartCauseKind, Uuid, WorkbenchSnapshot,
 };
+use ideapot_domain::agreement::reconsideration::ReconsiderationEvent;
 use ideapot_domain::concept::{ConceptEvent, ConceptSource, ConceptState};
 use ideapot_domain::delivery::{DeliveryState, ExportRecord, ExportedItem};
+use ideapot_domain::sharing::SharedItem;
 use ideapot_domain::DomainEvent;
 use ideapot_wire::{HandoffChangeWire, HandoffComparisonWire};
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,17 +97,42 @@ pub(crate) enum Change {
     },
 }
 
-/// A change and the carried item it is about.
+/// A change and the carried item it is about. `at` is the ledger position
+/// of the event that made the change: the recorded change itself, the event
+/// that lost a source, the reconsideration's opening, or, where no event
+/// belongs to it, the export's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ItemChange {
     pub item: ExportedItem,
     pub change: Change,
+    pub at: usize,
 }
 
 /// The structural comparison of one delivered export.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DeliveredComparison {
     pub changes: Vec<ItemChange>,
+}
+
+impl DeliveredComparison {
+    /// The label of each carried item that changed, in the comparison's
+    /// order, once each. The same for every member.
+    pub(crate) fn changed_items(&self) -> Vec<String> {
+        let mut labels: Vec<String> = Vec::new();
+        for entry in &self.changes {
+            let label = item_label(&entry.item);
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        labels
+    }
+
+    /// The ledger position of the latest change: the event whose identity
+    /// and time date the whole comparison.
+    pub(crate) fn latest_change(&self) -> Option<usize> {
+        self.changes.iter().map(|entry| entry.at).max()
+    }
 }
 
 /// Everything the structural comparison reads, resolved on one snapshot.
@@ -120,8 +147,11 @@ pub(crate) struct CompareFacts<'a> {
     /// The drafts whose standing is now `SourceUnavailable`.
     pub unreadable: &'a BTreeSet<DraftKey>,
     /// Per export and item index (in the export's item order), how many
-    /// distinct recorded sources were lost.
-    pub lost: &'a BTreeMap<(u64, usize), u64>,
+    /// distinct recorded sources were lost and the ledger position of the
+    /// latest event that lost one.
+    pub lost: &'a BTreeMap<(u64, usize), (u64, usize)>,
+    /// The ledger position of each reconsideration's opening, by number.
+    pub opened: &'a BTreeMap<u64, usize>,
 }
 
 /// Where a standing (not a recorded event) sorts: after every recorded change
@@ -149,8 +179,10 @@ fn compare(
     let exported = &record.exported;
     let export_position = position(facts, record.event_id)?;
     let mut changes = Vec::new();
-    for item in &exported.items {
+    for (index, item) in exported.items.iter().enumerate() {
         let mut item_changes: Vec<(usize, Change)> = Vec::new();
+        // Where a standing change is dated: the event that made it.
+        let mut standing_at = export_position;
         match item {
             ExportedItem::OfficialRecord {
                 official_version,
@@ -171,15 +203,21 @@ fn compare(
                                 },
                             ));
                         } else if now < version || current.event_id != *official_event_id {
+                            standing_at = at;
                             item_changes.push((NOW, Change::OfficialNotCurrent { version }));
                         } else if let OfficialAgreementState::UnderReconsideration {
+                            reconsideration,
                             since_topic_version,
-                            ..
                         } = current.agreement
                         {
                             // A reconsideration already open when the bundle
                             // was judged is not a change since.
                             if since_topic_version > exported.topic_version {
+                                standing_at = facts
+                                    .opened
+                                    .get(&reconsideration)
+                                    .copied()
+                                    .ok_or(WorkbenchError::Unavailable)?;
                                 item_changes.push((NOW, Change::OfficialReconsidered { version }));
                             }
                         }
@@ -227,7 +265,12 @@ fn compare(
                 }
                 if facts.unreadable.contains(&key) {
                     // A source lost after the export: its place is the
-                    // standing, after the recorded changes.
+                    // standing, after the recorded changes; its date is the
+                    // event that lost it.
+                    standing_at = facts
+                        .lost
+                        .get(&(exported.export, index))
+                        .map_or(export_position, |(_, at)| *at);
                     item_changes.push((
                         NOW,
                         Change::DraftUnreadable {
@@ -301,20 +344,22 @@ fn compare(
             }
         }
         item_changes.sort_by_key(|(at, _)| *at);
-        changes.extend(item_changes.into_iter().map(|(_, change)| ItemChange {
+        changes.extend(item_changes.into_iter().map(|(sort, change)| ItemChange {
             item: item.clone(),
             change,
+            at: if sort == NOW { standing_at } else { sort },
         }));
     }
     for (index, item) in exported.items.iter().enumerate() {
-        if let Some(count) = facts
+        if let Some((count, at)) = facts
             .lost
             .get(&(exported.export, index))
-            .filter(|count| **count > 0)
+            .filter(|(count, _)| *count > 0)
         {
             changes.push(ItemChange {
                 item: item.clone(),
                 change: Change::SourcesLost { count: *count },
+                at: *at,
             });
         }
     }
@@ -485,6 +530,21 @@ fn material_of(event: &DomainEvent) -> Option<Uuid> {
     }
 }
 
+/// The material a material, sharing or withdrawal event is about.
+fn material_event(event: &DomainEvent) -> Option<Uuid> {
+    match event {
+        DomainEvent::MaterialRegistered(event) => Some(event.material_id),
+        DomainEvent::MaterialRevised(event) => Some(event.material_id),
+        DomainEvent::MaterialWithdrawn(event) => Some(event.material_id),
+        DomainEvent::MaterialAccessLost(event) => Some(event.material_id),
+        DomainEvent::ItemShared(event) => match event.item {
+            SharedItem::Material { material_id } => Some(material_id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether a cited material is lost to the members: withdrawn, access-lost,
 /// unconfirmed, of another topic or no longer shared with every member.
 fn material_lost(context: &Context<'_>, material_id: Uuid) -> Result<bool, WorkbenchError> {
@@ -523,13 +583,23 @@ async fn lost_sources(
     cache: &CachedContent<'_>,
     state: &DeliveryState,
     exports: &[u64],
-) -> Result<BTreeMap<(u64, usize), u64>, WorkbenchError> {
+) -> Result<BTreeMap<(u64, usize), (u64, usize)>, WorkbenchError> {
     let snapshot = context.snapshot;
     let events: BTreeMap<Uuid, &DomainEvent> = snapshot
         .events
         .iter()
         .map(|recorded| (recorded.header.event_id, &recorded.event))
         .collect();
+    // The latest ledger position of an event about each material (its
+    // registration, a revision, a withdrawal, an access loss or a share): the event that most recently lost it, or else an earlier one.
+    let mut material_at: BTreeMap<Uuid, usize> = BTreeMap::new();
+    let mut event_at: BTreeMap<Uuid, usize> = BTreeMap::new();
+    for (position, recorded) in snapshot.events.iter().enumerate() {
+        event_at.insert(recorded.header.event_id, position);
+        if let Some(material) = material_event(&recorded.event) {
+            material_at.insert(material, position);
+        }
+    }
     let mut lost = BTreeMap::new();
     for export in exports {
         let Some(record) = state
@@ -537,6 +607,24 @@ async fn lost_sources(
             .filter(|record| record.delivery.is_some())
         else {
             continue;
+        };
+        let export_position = event_at
+            .get(&record.event_id)
+            .copied()
+            .ok_or(WorkbenchError::Unavailable)?;
+        // A lost source is dated by the latest event about it after the
+        // export; when none is later (a text the store no longer holds), by
+        // the export.
+        let lost_at = |(is_material, id): (bool, Uuid)| {
+            if is_material {
+                material_at
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(export_position)
+            } else {
+                export_position
+            }
         };
         let inputs = &record.exported.inputs;
         // Per input: the source it is a text of when it is lost.
@@ -631,7 +719,13 @@ async fn lost_sources(
                 }
             }
             if !sources.is_empty() {
-                lost.insert((record.exported.export, index), sources.len() as u64);
+                let at = sources
+                    .iter()
+                    .copied()
+                    .map(lost_at)
+                    .max()
+                    .unwrap_or(export_position);
+                lost.insert((record.exported.export, index), (sources.len() as u64, at));
             }
         }
     }
@@ -642,12 +736,12 @@ async fn lost_sources(
 /// when it is valid for every member (a Registrant's or an Only-me material,
 /// or a claim only some members may read, is a cause for nobody here), so the
 /// rows never depend on who reads. Numbers only.
-fn common_impacts(
-    context: &Context<'_>,
+pub(crate) fn common_impacts(
+    snapshot: &WorkbenchSnapshot,
+    generated: &GeneratedArtifactState,
     drafts: &BTreeSet<DraftKey>,
 ) -> Result<Vec<DraftImpact>, WorkbenchError> {
-    let snapshot = context.snapshot;
-    let generated = context.inputs.generated();
+    crate::testkit::inspection::count_common_impact_pass();
     let (_, reconsiderations) = fold_reconsiderations(snapshot)?;
     let premises = premise::recorded_changes(snapshot);
     let concept = ConceptImpact::of(snapshot)?;
@@ -689,16 +783,18 @@ pub(crate) async fn structure(
     state: &DeliveryState,
     delivered: &[u64],
 ) -> Result<BTreeMap<u64, DeliveredComparison>, WorkbenchError> {
-    let snapshot = context.snapshot;
-    let positions: BTreeMap<Uuid, usize> = snapshot
-        .events
-        .iter()
-        .enumerate()
-        .map(|(position, recorded)| (recorded.header.event_id, position))
-        .collect();
-    let generated = context.inputs.generated();
-    // The drafts the displayed exports carried.
-    let drafts: BTreeSet<DraftKey> = delivered
+    let drafts = exported_drafts(state, delivered);
+    let impacts = if drafts.is_empty() {
+        Vec::new()
+    } else {
+        common_impacts(context.snapshot, context.inputs.generated(), &drafts)?
+    };
+    structure_with(context, cache, state, delivered, &impacts).await
+}
+
+/// The drafts the `delivered` exports carried.
+pub(crate) fn exported_drafts(state: &DeliveryState, delivered: &[u64]) -> BTreeSet<DraftKey> {
+    delivered
         .iter()
         .filter_map(|export| state.export(*export))
         .flat_map(|record| record.exported.items.iter())
@@ -706,32 +802,54 @@ pub(crate) async fn structure(
             ExportedItem::ArtifactDraft { kind, version, .. } => Some((*kind, *version)),
             _ => None,
         })
-        .collect();
-    let mut unreadable = BTreeSet::new();
-    let mut impacts: Vec<DraftImpact> = Vec::new();
-    if !drafts.is_empty() {
-        for key in &drafts {
-            let record = generated
-                .draft(key.0, key.1)
-                .ok_or(WorkbenchError::Unavailable)?;
-            if matches!(
-                context.inputs.standing(cache, record).await?,
-                DraftStanding::Unavailable
-            ) {
-                unreadable.insert(*key);
-            }
+        .collect()
+}
+
+/// [`structure`] over impacts the caller already derived with
+/// [`common_impacts`] (a superset of the exported drafts' is fine: only an
+/// export's own drafts' count). One derivation can serve a caller that needs
+/// the same impacts for more than the comparison.
+pub(crate) async fn structure_with(
+    context: &Context<'_>,
+    cache: &CachedContent<'_>,
+    state: &DeliveryState,
+    delivered: &[u64],
+    impacts: &[DraftImpact],
+) -> Result<BTreeMap<u64, DeliveredComparison>, WorkbenchError> {
+    let snapshot = context.snapshot;
+    let mut positions: BTreeMap<Uuid, usize> = BTreeMap::new();
+    let mut opened: BTreeMap<u64, usize> = BTreeMap::new();
+    for (position, recorded) in snapshot.events.iter().enumerate() {
+        positions.insert(recorded.header.event_id, position);
+        if let DomainEvent::Reconsideration(ReconsiderationEvent::ReconsiderationOpened(event)) =
+            &recorded.event
+        {
+            opened.insert(event.reconsideration, position);
         }
-        impacts = common_impacts(context, &drafts)?;
+    }
+    let generated = context.inputs.generated();
+    let mut unreadable = BTreeSet::new();
+    for key in &exported_drafts(state, delivered) {
+        let record = generated
+            .draft(key.0, key.1)
+            .ok_or(WorkbenchError::Unavailable)?;
+        if matches!(
+            context.inputs.standing(cache, record).await?,
+            DraftStanding::Unavailable
+        ) {
+            unreadable.insert(*key);
+        }
     }
     let lost = lost_sources(context, cache, state, delivered).await?;
     let facts = CompareFacts {
         positions: &positions,
         current: context.inputs.current(),
         generated,
-        impacts: &impacts,
+        impacts,
         concepts: &context.concepts,
         unreadable: &unreadable,
         lost: &lost,
+        opened: &opened,
     };
     delivered_changes(state, delivered, &facts)
 }
