@@ -369,3 +369,14 @@
 - SSE 프레임에는 본문 텍스트가 없어 프레임에 대한 비공개 문자열 검사는 구성상 실패할 수 없다(UUID 검사와 알림 종류 위치만 의미가 있다). 알림 payload가 내용 없음을 유지한다는 보장은 서버 SSE 테스트가 맡는다.
 - T3 step 4에서 relation 후보 정렬을 제외한 consultant의 제외 목록 DOM 검사는 owner보다 얇다(HTTP 값으로만 확인).
 - 에픽 통합 spec 외에 `handoff-delivery.spec.ts`의 `previewed`/`deliveries`/`changes`, `artifact-attention.spec.ts`의 `previewed`/`mine`에 남은 중복 helper는 별도 정리 대상이다.
+
+## Deferred from: epic-connector-inputs inception (2026-11-11, 사용자 승인 2026-11-11)
+
+- 실제 Git 호스트·Slack·Teams·외부 웹 연결 검증: D9 기본안은 실제 API 모양의 부분집합을 test-kit 가짜 서버로만 검증한다. 실제 서비스 smoke(hitl)는 DF-3 데이터 처리 승인·DF-2 HTTPS·운영 envelope과 실제 연결 secret 발급 뒤 파일럿 배포 작업에서 한다. 그 전에는 실제 서비스 호환을 주장하지 않는다.
+- 구성원별 위임 자격 증명(OAuth·개인 토큰)과 원본 쪽 구성원별 권한 확인: D2·D4 기본안은 운영자 소유 연결 secret과 관리자의 사안 허용 범위다. 구성원 신원으로 원본 권한을 확인하려면 OIDC(DF-3)·구성원별 secret 저장·암호화 키 관리가 필요하다.
+- 예약·백그라운드 동기화와 webhook 수신: D3 기본안은 구성원이 실행하는 미리보기·등록·새로고침뿐이다. daemon 주기 동기화나 provider webhook은 시스템 행위자(AD-8)와 알림 폭주 예산 결정이 필요하다.
+- 구성원이 올린 내보내기 파일(Slack export JSON, git archive) 입력: 제품이 원본에 접근하지 않는 대안이며 변경 감지가 없다. 필요하면 에픽 3 파일 입력의 새 채널로 다룬다.
+- connector 자료의 AI 맥락 사용: D4 기본안은 데이터 처리 결정이 connector 출처를 명시해 허용하기 전까지 AI 맥락에서 제외한다. 포함하려면 AD-11 데이터 처리 결정에 출처 종류 범위를 더하는 결정이 필요하다.
+- connector 자료의 외부 전달: D4 기본안은 connector 출처를 가진 항목을 출처 폐쇄형 외부 전달 후보에서 뺀다. 허용하려면 연결·범위별 외부 전달 허용 정책이 필요하다.
+- Slack DM·그룹 DM과 Teams 1:1·그룹 chat, 첨부 파일·reaction·이모지 가져오기, 제공자 사용자와 IdeaPot 계정 연결: D7 기본안 범위 밖이다.
+- Git의 Markdown·텍스트 외 형식(PDF·DOCX·이미지)은 미확인으로 남는다. 에픽 3 추출 경로를 connector 원본에 재사용하려면 별도 엔트리가 필요하다. 원본 응답 바이트는 보존하지 않고 정규화 본문만 저장하므로 원문 삭제(에픽 8)는 `ContentStorePort` 본문과 의존 파생물을 추적한다.

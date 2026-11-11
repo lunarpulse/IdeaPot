@@ -35,13 +35,6 @@ covers = ["I2", "CAP-3", "I8", "CAP-6", "CAP-15"]
 after = [{ epic = 1, needs = "source·claim 모듈과 ContentStorePort 계약" }, { epic = 2, needs = "PG·Turso conformance suite·CI job과 topic-scoped commit guard" }]
 
 [[epic]]
-id = 11
-slug = "epic-connector-inputs"
-title = "외부 connector 입력: Git·Slack/Teams·온라인"
-covers = ["I2"]
-after = [{ epic = 3, needs = "입력 채널·출처·미확인 모델과 변경 원인 기록" }]
-
-[[epic]]
 id = 4
 slug = "epic-facilitation-depth"
 title = "퍼실리테이션 방식, 전문가 명료화 요청, 알림과 재질문 억제"
@@ -68,6 +61,13 @@ slug = "epic-artifacts-and-handoff"
 title = "산출물 생성·갱신, 개념 온톨로지와 외부 에이전트 전달"
 covers = ["CAP-26", "CAP-27", "CAP-28", "CAP-29"]
 after = [{ epic = 5, needs = "공식 내용 읽기(5.1)·재논의 사실(5.8)·실행 정지 판정(5.9)·KF-3 suite(5.12)" }, { epic = 3, needs = "불변 조건 변경의 산출물 영향 사실(3.13)" }, { epic = 6, needs = "TopicCommandPorts(6.2)·고객 진술 영향(6.5)·attention(6.9)·KF-1 중계 suite(6.11)" }, { epic = 4, needs = "attention·주장 재검토 판정(4.7)" }]
+
+[[epic]]
+id = 11
+slug = "epic-connector-inputs"
+title = "외부 connector 입력: Git·Slack/Teams·온라인"
+covers = ["I2"]
+after = [{ epic = 3, needs = "입력 채널·출처·미확인 모델(3.2)·변경 원인 기록(3.8)과 CLI 지정 관리자(3.15)" }, { epic = 5, needs = "재논의 반응(5.8)" }, { epic = 4, needs = "attention list(4.7)" }, { epic = 7, needs = "출처 폐쇄형 외부 전달 적격성(7.8)·attention 항목(7.11)·KF 통합 suite(7.13)" }]
 
 [[epic]]
 id = 8

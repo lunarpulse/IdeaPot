@@ -1,0 +1,178 @@
+# tickets.toml — epic-connector-inputs의 엔트리 (에픽 11 인셉션, 사용자 승인 2026-11-11)
+
+[[entry]]
+id = 1
+type = "story"
+title = "온라인 자료 tracer: 허용된 웹 문서를 출처·제공자·수집 시각·버전과 함께 S-05에 등록"
+description = "`crates/domain/src/source.rs`의 `MaterialRegistered`에 기존 이벤트 바이트를 바꾸지 않는 선택 필드인 connector 출처(종류 Web·연결 id·제공자 표시·수집 시각·버전 표지·정규화 본문 digest)를 새 golden과 6.1 새 이벤트 체크리스트로 더하고, 새 `crates/application/src/ports/connector.rs`의 `ConnectorFetchPort`와 `crates/application/src/services/connector.rs`가 `services/topic_command.rs` prelude(사람 확인 → 원문 검증 → `member_snapshot`·권한 → 인가 뒤 멱등 replay → decide → 원자 commit)를 거쳐 `IDEAPOT_CONNECTORS_CONFIG`가 가리키는 versioned 연결 설정이 허용한 origin만 SSRF 방어(https/http scheme·사설·loopback·link-local 주소 차단, 허용 목록 밖 redirect 차단, content-type 허용 목록)와 `config/input-budget.json` v5 `web` 예산 안에서 가져와 원본 URL·버전을 `original_location`·`source_revision` `ContentRef`로, 정규화 본문을 `ContentStorePort`에 두고 등록자 전용(`MaterialAudience::Registrant`)으로 기록하며, test-kit 가짜 connector 서버(compose e2e·turso-e2e 프로필의 내부 전용 `connector-fake` 서비스)와 `crates/web/src/workbench.rs` S-05 온라인 경로에 등록 전 미리보기와 출처·제공자·수집 시각·버전·원본/추출 구분을 보여 준다."
+verify = "PG·Turso compose의 가짜 웹 서버 문서를 미리보고 등록하면 S-05에 원본 URL·제공자·수집 시각·ETag 또는 digest 버전과 '나만 보기'가 보이고 다른 구성원·비구성원에게는 없으며, 허용 목록 밖·사설 주소·redirect 우회 URL은 쓰기 0과 같은 거절 문장으로 거부되고 이전 golden이 그대로 decode됨이 새 golden, 메모리·PG·Turso conformance와 두 사용자 e2e로 확인된다."
+covers = ["I2"]
+after = ["3.2"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["tracer는 자격 증명이 필요 없는 온라인 자료(공개·내부 웹 문서)다(D1, 사용자 승인 2026-11-11).", "가져오기는 구성원이 실행하는 미리보기·등록 요청 안에서 동기로 돌며 예약 동기화는 없다(D3, 사용자 승인 2026-11-11).", "가져온 자료는 등록자 전용으로 시작하고 S-04 명시 공유 전에는 다른 구성원에게 보이지 않는다(D4, 사용자 승인 2026-11-11).", "테스트는 실제 외부 네트워크 없이 test-kit 가짜 서버만 쓴다(D9, 사용자 승인 2026-11-11).", "외부 검토: SSRF 방어·등록자 전용 경계와 기존 golden 불변을 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-4", "_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-pdf-tracer-blobstoreport-s-05-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-client-relay/story-client-relay-tracer-plan.md"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "connector 실패·예산과 미확인 기록 (OQ-5 공통 규약)"
+description = "`crates/domain/src/source.rs`의 connector 출처에 닫힌 `ConnectorIssue`(시간 초과·크기 초과·지원하지 않는 형식·인증 거부·없음·제공자 오류·속도 제한·잘못된 응답·연결 설정 없음·자격 증명 없음)와 미확인 가져오기 결과를 더해 `version_is_unconfirmed`가 이를 근거·AI 맥락·공유 파생 입력에서 제외하게 하고, `crates/application/src/input_budget.rs`와 `config/input-budget.json`의 versioned 예산(동시 가져오기 수·구성원별 빈도·최대 바이트·문자 수·시간)을 모든 connector 가져오기에 적용해 실패를 '없음'이나 빈 근거가 아닌 '미확인: 이유'로 남기며, 제공자 오류 본문·응답 헤더·URL query를 ledger·DTO·로그·오류 문장에 넣지 않고 영구 저장된 connector 출처가 손상되면 `Unavailable`로 실패하게 하며, 가짜 서버에 지연·크기 초과·5xx·429·사설 주소 redirect 장애 주입 제어를 더한다."
+verify = "가짜 서버의 각 장애에서 미리보기는 이유와 함께 실패하고 등록은 '미확인: 이유' 자료로만 남아 주장 근거·AI 맥락에서 제외되며 어디에도 '없음'으로 보이지 않고, 손상된 저장 출처 읽기는 Unavailable이며 응답·로그·ledger에 제공자 오류 본문이 없음이 단위 테스트·메모리·PG·Turso conformance와 e2e로 확인된다."
+covers = ["I2"]
+after = [1]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["OQ-5 첫 값은 fixture 기준 versioned config이고 실제 파일럿 값은 실자료 투입(DF-3) 전에 정한다. 모든 실패와 예산 초과는 미확인이며 입력 범위를 지우지 않는다(D5, 사용자 승인 2026-11-11).", "외부 검토: 실패가 '없음'으로 보이는 경로와 손상 데이터 skip을 찾는다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/open-decisions.md", "_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-pdfdocx-md-plan.md"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "connector 자격 증명 소유·저장·회전과 비노출"
+description = "versioned 연결 설정(커밋되는 e2e 파일 `config/connectors-e2e.json`, 비밀 없음)에 연결별 종류·base URL·허용 범위·secret 파일 이름을 두고, 새 `crates/application/src/ports/connector.rs`의 secret 읽기 port와 adapter가 운영자가 compose secret 또는 커밋하지 않는 파일로 주입한 secret을 가져오기마다 읽어 교체가 재시작 없이 반영되게 하며, 인증 거부는 2의 `ConnectorIssue` 인증 거부로 미확인 처리하고, secret 값·Authorization 헤더·토큰 포함 URL이 ledger 이벤트·DTO·로그·OTel span 속성·오류 문장·CLI 출력에 나타나지 않도록 `Debug`·`Display`를 가린 secret 타입과 HTTP client 계측 제한으로 고정하며, 가짜 서버의 bearer 토큰 요구 문서를 첫 사용처로 확인한다."
+verify = "올바른 secret으로는 인증 문서를 가져오고 secret 파일을 교체하면 다음 가져오기가 새 값을 쓰며 폐기된 값은 '미확인: 인증 거부'가 되고 secret 파일이 없으면 연결이 '설정 없음'으로 비활성이며, 알려진 secret 문자열을 심은 테스트에서 ledger·DTO·로그·span·오류·CLI 출력 어디에도 그 문자열이 없음이 단위 테스트·서버 접근 테스트와 e2e로 확인된다."
+covers = ["I2"]
+after = [2]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["자격 증명은 운영자가 소유하는 연결 단위 secret이며 배포 환경의 secret 파일로 주입한다. 구성원별 OAuth·사안별 vault는 v1 범위 밖이다(D2, 사용자 승인 2026-11-11).", "회전은 secret 파일 교체로 다음 가져오기부터 적용하고, 폐기·거부는 미확인과 접근 상실 규약(6)을 따른다(D2, 사용자 승인 2026-11-11).", "외부 검토: 다른 모델 리뷰가 secret·토큰의 로그·span·오류 경로 노출을 집중 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#consistency-conventions", "_bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/open-decisions.md"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "사안별 connector 범위 허용과 원본 권한 비확대"
+description = "새 `crates/domain/src/connector.rs` 소유 stream에 3.15의 CLI 지정 관리자만 기록하는 `ConnectorScopeGranted`·`ConnectorScopeRevoked`(사안·연결 id·범위 `ContentRef`: origin·repo와 경로 접두사·채널)를 6.1 새 이벤트 체크리스트와 새 golden으로 더하고, `crates/cli`의 관리자 명령과 S-12 읽기 표시를 두며, `services/connector.rs`가 미리보기·등록·새로고침마다 AD-8 판정 뒤 연결 설정 허용 목록과 사안 허용 범위의 교집합을 다시 확인해 범위 밖이면 대상 존재 여부를 드러내지 않는 같은 거절을 내고, 철회된 범위의 기존 자료는 새로고침·새 근거 인용을 막고 S-05에 '연결 범위 철회'로 표시한다."
+verify = "허용 범위의 문서만 가져와지고 범위 밖·다른 사안의 범위·철회 뒤 요청은 같은 문장과 쓰기 0으로 거부되며, 비관리자의 허용·철회와 인가 전 replay는 거부되고 철회된 범위 자료가 새 인용 후보에서 빠짐이 새 golden, 메모리·PG·Turso conformance, CLI 테스트와 e2e로 확인된다."
+covers = ["I2"]
+after = [3, "3.15"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["제품은 원본 권한을 넓히지 않는다: 연결 설정 허용 목록 ∩ 관리자가 사안에 허용한 범위 안에서만 가져온다. 구성원별 원본 권한 확인은 OIDC·DF-3 뒤 과제다(D4, 사용자 승인 2026-11-11).", "외부 검토: 범위 밖 존재 oracle, 인가 전 replay, 철회 경쟁을 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-sharing-defaults-plan.md", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-8"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "connector 자료의 공유·파생 경계: S-04 미리보기, AI 맥락·외부 전달 제외"
+description = "`crates/application/src/services/sharing.rs`와 `crates/web/src/sharing.rs`의 S-04 자료 공유 미리보기에 connector 원본 경계(공개 웹·연결 내부 문서·공개 채널·비공개 채널의 닫힌 표지)와 '사안 공유가 원본 권한을 넓히지 않음' 확인을 더하고, `crates/application/src/services/context_assembler.rs`가 데이터 처리 결정이 connector 출처를 명시해 허용하기 전까지 connector 자료를 AI 맥락에서 빼고 일부 관점 누락으로 표시하며, `crates/application/src/services/delivery.rs`의 출처 폐쇄형 적격성이 connector 출처를 가진 자료와 그것을 인용한 주장·개념·공식 기록·초안을 외부 전달 후보에서 빼게 한다."
+verify = "connector 자료를 S-04로 사안 구성원에게 공유하면 미리보기에 원본 경계가 보이고, 공유 뒤에도 AI 맥락과 외부 전달 후보에 그 자료와 인용한 주장·개념·공식 기록이 없으며 누락 표시가 남고 파일 입력 자료의 기존 동작은 그대로임이 application 테스트·서버 접근 테스트와 다중 사용자 e2e로 확인된다."
+covers = ["I2"]
+after = [4, "7.8"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["사안 내부 공유는 외부 공유나 AI provider 전송을 뜻하지 않고 파생물은 원본 제한을 물려받는다(D4, 사용자 승인 2026-11-11).", "외부 검토: 출처 폐쇄형 적격성과 AI 조립 제외의 우회 경로를 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-artifacts-and-handoff/story-handoff-bundle-plan.md", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-11", "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/mockups/s04-sharing-preview.html"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "새로고침과 원본 변경·철회·접근 상실의 에픽 3 원인 연결"
+description = "`services/connector.rs`에 구성원이 실행하는 새로고침을 두어 채택된 검토 버전과 원본을 digest·버전 표지로 비교하고, 변경은 source stream의 새 관찰 사실 `MaterialUpstreamChanged`(최신 버전 표지·digest·관찰자, 본문은 `ContentRef`)로만 남겨 채택 전에는 사안 맥락을 바꾸지 않으며, 구성원이 채택하면 기존 `MaterialRevised`와 3.8의 `ChangeCauseKind::MaterialRevised` 원인으로 3.10·3.13·5.8·7.2의 재검토를 잇고, 인증 거부·없음은 기존 `MaterialAccessLost`(원본 위치 접근 불가, 제품 고정 사유 문장)로, 등록자의 원본 삭제 확인은 기존 `MaterialWithdrawn`으로 기록하며, 이후 성공한 새로고침은 새 `MaterialAccessRestored`로 접근 상실 표시를 닫고, 일시 실패는 상태를 바꾸지 않는 미확인 결과로만 보이며 같은 관찰의 반복은 이벤트를 늘리지 않는다."
+verify = "가짜 서버에서 문서를 바꾸면 S-05에 검토 버전과 최신 버전이 함께 보이고 채택 전에는 사안 버전·정렬·주장 재검토가 그대로이며, 채택하면 인용 주장만 재검토되고 S-09에 원인이 보이며, 403·404는 접근 상실로, 복구 뒤 성공은 접근 회복으로, 5xx·시간 초과는 상태 불변의 미확인으로 남고 반복 새로고침이 이벤트를 늘리지 않음이 새 golden, 메모리·PG·Turso conformance와 e2e로 확인된다."
+covers = ["I2"]
+after = [5, "3.8", "5.8"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["원본 변경은 관찰 사실로 남기고 사람이 채택할 때만 기존 MaterialRevised 원인으로 재검토가 시작된다. 접근 거부·없음은 기존 접근 상실, 철회는 등록자 확인이다. 새 ChangeCauseKind는 더하지 않는다(D6, 사용자 승인 2026-11-11).", "새로고침은 구성원 요청이며 행위자는 그 구성원이다. 예약 동기화는 범위 밖이다(D3, 사용자 승인 2026-11-11).", "외부 검토: KF-3 원본 변경에서 무관한 주장·정렬이 바뀌지 않는지 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-untitled-8-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-ai-stale-plan.md", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-5"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Git 문서 connector: 허용된 repo·경로·revision 등록"
+description = "새 `crates/adapters/src/connector/git.rs`가 GitHub REST 호환 contents·commits 부분집합(base URL 설정으로 GitHub·GHES·Gitea 같은 모양)을 3의 연결 secret으로 호출해 4의 사안 범위(repo·경로 접두사) 안의 Markdown·텍스트 문서를 지정 ref에서 commit SHA로 고정해 가져오고, 원본 위치(repo·경로)·검토 revision(SHA)·추적 ref·커밋 시각을 `ContentRef`와 connector 출처에 기록하며, 다른 형식·크기 초과는 2의 미확인 규약을 따르고, 가짜 Git 호스트(fixture 커밋 이력)를 test-kit 가짜 서버에, repo·경로·ref 선택과 해당 버전 미리보기를 S-05 Git 경로에 더한다."
+verify = "가짜 Git 호스트에서 허용 경로의 문서를 브랜치 ref로 고르면 S-05에 repo·경로·고정 SHA·추적 브랜치·커밋 시각이 보이고, 허용 접두사 밖·`..`·인코딩 우회 경로·다른 repo는 같은 거절과 쓰기 0이며 자격 증명이 거부되는 repo는 미확인임이 adapter 단위 테스트·conformance와 e2e로 확인된다."
+covers = ["I2"]
+after = [6]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["Git은 등록 시 commit SHA를 검토 버전으로 고정하고 추적 ref로 최신을 감지한다(D8, 사용자 승인 2026-11-11).", "실제 Git 호스트 연결은 DF-3 뒤 hitl smoke로 미루고 CI는 가짜 호스트만 쓴다(D9, 사용자 승인 2026-11-11)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Git 최신 버전과 검토 버전 구분"
+description = "6의 새로고침을 Git에 적용해 추적 ref의 새 commit에서 해당 경로 blob이 바뀐 때만 최신 버전(SHA·커밋 시각)을 관찰 사실로 남기고 검토 버전은 바꾸지 않으며, S-05에서 최신과 검토 버전의 차이를 보여 구성원이 채택하면 `MaterialRevised`로 검토 버전을 옮기고, 경로 없음·repo 거부는 접근 상실로, force push 등으로 검토 SHA가 원본에서 사라지면 저장된 사본을 유지한 채 '검토 버전 원본 확인 불가'로 표시하며, SHA·tag로 고정 등록한 문서는 추적 없이 검토 버전만 갖는다."
+verify = "가짜 Git 호스트에 다른 파일만 바꾸는 commit은 관찰을 만들지 않고 해당 문서를 바꾸는 commit은 최신·검토 두 버전과 차이를 보이며 채택 뒤 인용 주장만 재검토되고, 경로 삭제와 force push가 각각 접근 상실과 검토 원본 확인 불가로 구분됨이 메모리·PG·Turso conformance와 e2e로 확인된다."
+covers = ["I2"]
+after = [7]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["최신은 관찰, 검토 버전은 사람이 채택한 SHA다. 저장소 권한을 넓히지 않는다(D8·D6, 사용자 승인 2026-11-11)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-inputs-and-change/story-invariant-impact-plan.md"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Slack 대화 범위 connector: 발화자·시각·범위·접근 경계와 합의 비승격"
+description = "새 `crates/adapters/src/connector/slack.rs`가 Slack Web API 부분집합(conversations.info·history·replies, users.info)을 연결 bot 토큰으로 호출해 4의 허용 채널 안에서 스레드 하나 또는 예산 안의 채널 시간 창을 미리보기·등록하고, 본문은 발화자 표시 이름·메시지 시각·원본 링크를 담은 인용 블록으로 정규화해 `ContentStorePort`에 두며(제공자 사용자 id·이메일·reaction·파일은 저장하지 않음), 채널 공개·비공개 경계를 닫힌 표지로 기록하고 DM·그룹 DM은 거부하며, 메시지 속 동의·reaction으로 주장·입장·동의·합의·정렬을 만들지 않고 S-05에 '메시지 속 동의는 팀 합의가 아님'을 표시하며, 메시지 편집·삭제·새 답글은 6의 새로고침 규약을 따르고 가짜 Slack을 test-kit 가짜 서버에 더한다."
+verify = "가짜 Slack에서 허용 채널의 스레드를 등록하면 S-05에 발화자·시각·범위·경계가 보이고 '동의합니다' 메시지가 있어도 사안의 동의·합의·정렬 기록이 생기지 않으며, DM·허용 밖 채널은 쓰기 0으로 거부되고 메시지 편집과 삭제가 새로고침에서 각각 최신 버전과 접근 상실로 보이며 DTO·DOM·ledger에 Slack 사용자 id와 토큰이 없음이 단위 테스트·conformance와 e2e로 확인된다."
+covers = ["I2"]
+after = [8]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["대화 범위 단위는 스레드 하나 또는 예산 안의 채널 시간 창이고 DM·그룹 DM은 v1 범위 밖이다. 메시지 속 동의는 팀 합의로 승격하지 않는다(D7, 사용자 승인 2026-11-11).", "외부 검토: 제공자 식별자와 비공개 채널 경계 노출을 확인한다."]
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md", "_bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md#ad-6"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Teams 대화 범위 connector"
+description = "새 `crates/adapters/src/connector/teams.rs`가 Microsoft Graph 부분집합(팀 채널 메시지·답글)을 3의 secret으로 한 앱 client-credentials 토큰 교환(access token은 프로세스 메모리에만)으로 호출해 9의 대화 범위·인용 정규화·경계 표지·합의 비승격·새로고침 규약을 그대로 적용하고, 1:1·그룹 chat은 거부하며, 가짜 토큰 endpoint와 가짜 Graph를 test-kit 가짜 서버에 더한다."
+verify = "가짜 Graph에서 허용 팀 채널의 스레드를 등록·새로고침하면 Slack과 같은 S-05 출처·경계·비승격 표시가 나오고 토큰 만료 시 다시 교환하며 client secret과 access token이 어디에도 기록되지 않고 chat 범위는 쓰기 0으로 거부됨이 단위 테스트와 e2e로 확인된다."
+covers = ["I2"]
+after = [9]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+notes = ["Teams는 Slack과 같은 대화 모델을 쓰고 채널 스레드만 다룬다(D7, 사용자 승인 2026-11-11).", "토큰 교환 secret도 운영자 소유 연결 secret이다(D2, 사용자 승인 2026-11-11)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md"]
+
+[[entry]]
+id = 11
+type = "story"
+title = "connector 변경 attention과 알림"
+description = "`crates/application/src/services/attention/items.rs`, `crates/server/src/sse/mod.rs`, wire `ChangeKind`, `crates/web/src/workbench.rs`에 6·8의 미채택 최신 버전, 접근 상실·회복, 4의 범위 철회와 미확인 새로고침 결과를 그 자료를 현재 볼 수 있는 구성원(등록자 전용 자료는 등록자만)에게 필요한 행동과 S-05 링크로 알리고 4.7의 묶음 설정을 따르며, 알림·SSE에 원본 위치·제목·제공자 오류·구성원 UUID를 넣지 않는다."
+verify = "원본 변경 뒤 자료를 볼 수 있는 구성원의 attention에만 '최신 버전 확인 필요' 항목이 S-05 링크와 함께 나타나고 등록자 전용 자료는 다른 구성원에게 존재가 드러나지 않으며 채택·회복 뒤 항목이 사라짐이 테스트와 e2e로 확인된다."
+covers = ["I2"]
+after = [10, "4.7", "7.11"]
+hitl = false
+risk = "medium"
+notes = ["외부 통지 대신 볼 권한이 있는 구성원의 제품 내 attention을 쓴다(D6, 사용자 승인 2026-11-11)."]
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-attention-list-plan.md", "_bmad-output/initiative-ideapot-shared-context/epic-artifacts-and-handoff/story-artifact-attention-plan.md"]
+
+[[entry]]
+id = 12
+type = "story"
+title = "Refactor sweep"
+description = "`crates/domain/src/source.rs`·`connector.rs`, `crates/application/src/services/connector.rs`, `crates/adapters/src/connector/`와 test-kit 가짜 서버 등 에픽에서 건드린 영역의 plan·리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
+verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate와 PG·Turso compose e2e suite가 통과한다."
+covers = []
+after = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+hitl = false
+risk = "low"
+references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
+
+[[entry]]
+id = 13
+type = "story"
+title = "에픽 통합 e2e suite: 가짜 connector로 S-05 입력 경로와 KF-3 원본 변경"
+description = "`e2e/`와 Playwright 설정·`e2e/support.ts`의 가짜 connector 제어 도우미로 PG·Turso compose 배포 프로필의 `connector-fake` 서비스를 써서 A-X1-F1 2–3단계(관리자 범위 허용 → 웹·Git·Slack·Teams 등록과 실패 미확인), KF-1 1단계 출처 등록과 KF-3 1–2단계(Git 문서 변경 관찰 → 채택 → 인용 주장·정렬·산출물 부분만 재검토, Slack 메시지 삭제 → 접근 상실)를 다중 사용자 여정으로 잇는다."
+verify = "PG·Turso compose에서 여정이 출처·버전·경계 표시, 등록자 전용과 비구성원 비노출, 범위 밖·사설 주소 거부, 미확인 유지, 메시지 속 동의 비승격, 무관한 자료·주장 불변, 외부 전달 후보 제외 및 DTO·DOM·SSE의 구성원 UUID·secret·제공자 식별자 부재와 함께 외부 네트워크 없이 통과한다."
+covers = ["I2"]
+after = [12, "7.13"]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md", "_bmad-output/initiative-ideapot-shared-context/epic-artifacts-and-handoff/story-epic7-kf-integration-plan.md"]
