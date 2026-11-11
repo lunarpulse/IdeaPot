@@ -1011,6 +1011,7 @@ mod tests {
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         };
         let shared = ItemShared {
             schema_version: 1,
@@ -2621,6 +2622,7 @@ mod tests {
             registered_by: Uuid::from_u128(1),
             attachment: None,
             offline: None,
+            connector: None,
         };
         assert!(material_common_visible(
             &facts,

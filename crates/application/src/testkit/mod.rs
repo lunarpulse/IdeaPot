@@ -13,6 +13,7 @@ pub mod blob_memory;
 pub mod change_feed_stub;
 pub mod commit_memory;
 pub mod conformance;
+pub mod connector_stub;
 pub mod delivery_fault_stub;
 pub mod determinism_fakes;
 pub mod extraction_stub;

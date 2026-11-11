@@ -1,6 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use ideapot_domain::{canonicalize, claim::*, source::*, topic::*, DomainEvent};
-use ideapot_kernel::blob::{BlobKey, BlobRef};
+use ideapot_kernel::blob::{BlobKey, BlobRef, ContentDigest};
 use ideapot_kernel::Uuid;
 
 fn id(n: u128) -> Uuid {
@@ -78,6 +78,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                 registered_by: id(2),
                 attachment: None,
                 offline: None,
+                connector: None,
             }),
             include_str!("golden/workbench_material_registered.canonical.hex"),
         ),
@@ -102,6 +103,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     extraction_issue: None,
                 }),
                 offline: None,
+                connector: None,
             }),
             include_str!("golden/workbench_material_registered_pdf.canonical.hex"),
         ),
@@ -126,6 +128,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     extraction_issue: None,
                 }),
                 offline: None,
+                connector: None,
             }),
             include_str!("golden/workbench_material_registered_docx.canonical.hex"),
         ),
@@ -150,6 +153,7 @@ fn workbench_events_replay_static_canonical_goldens() {
                     extraction_issue: Some(ExtractionIssue::ContributorInterpretation),
                 }),
                 offline: None,
+                connector: None,
             }),
             include_str!("golden/workbench_material_registered_image.canonical.hex"),
         ),
@@ -171,8 +175,67 @@ fn workbench_events_replay_static_canonical_goldens() {
                     kind: OfflineKind::Missing,
                     participation_context: r(34, 1),
                 }),
+                connector: None,
             }),
             include_str!("golden/workbench_material_registered_offline.canonical.hex"),
+        ),
+        (
+            "workbench_material_registered_web",
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                topic_id: id(1),
+                material_id: id(35),
+                title: r(36, 1),
+                body: r(37, 1),
+                original_location: Some(r(38, 1)),
+                source_revision: Some(r(39, 1)),
+                authored_at_micros: None,
+                audience: MaterialAudience::Registrant,
+                registered_by: id(2),
+                attachment: None,
+                offline: None,
+                connector: Some(ConnectorSource {
+                    kind: ConnectorKind::Web,
+                    connection: "fake-docs".into(),
+                    provider: r(40, 1),
+                    boundary: SourceBoundary::ConnectionInternal,
+                    collected_at_micros: 1_700_000_000_000_000,
+                    version: Some(ConnectorVersion::ETag),
+                    format: Some(OnlineFormat::Markdown),
+                    body_sha256: Some(ContentDigest::of(b"# Tracer\n")),
+                    issue: None,
+                }),
+            }),
+            include_str!("golden/workbench_material_registered_web.canonical.hex"),
+        ),
+        (
+            "workbench_material_registered_web_unconfirmed",
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                topic_id: id(1),
+                material_id: id(41),
+                title: r(42, 1),
+                body: r(43, 1),
+                original_location: Some(r(44, 1)),
+                source_revision: None,
+                authored_at_micros: None,
+                audience: MaterialAudience::Registrant,
+                registered_by: id(2),
+                attachment: None,
+                offline: None,
+                connector: Some(ConnectorSource {
+                    kind: ConnectorKind::Web,
+                    connection: "fake-public".into(),
+                    provider: r(45, 1),
+                    boundary: SourceBoundary::PublicWeb,
+                    collected_at_micros: 1_700_000_000_000_001,
+                    version: None,
+                    format: None,
+                    body_sha256: None,
+                    issue: Some(ConnectorIssue::NotFound),
+                }),
+            }),
+            include_str!("golden/workbench_material_registered_web_unconfirmed.canonical.hex"),
         ),
         (
             "workbench_claim_recorded",
@@ -234,4 +297,27 @@ fn workbench_events_replay_static_canonical_goldens() {
             "canonical golden mismatch for {name}"
         );
     }
+}
+
+#[test]
+fn existing_material_events_keep_their_stored_json_without_a_connector_key() {
+    let event = MaterialRegistered {
+        schema_version: 1,
+        topic_id: id(1),
+        material_id: id(9),
+        title: r(10, 1),
+        body: r(11, 1),
+        original_location: Some(r(12, 1)),
+        source_revision: Some(r(13, 1)),
+        authored_at_micros: Some(-15),
+        audience: MaterialAudience::Registrant,
+        registered_by: id(2),
+        attachment: None,
+        offline: None,
+        connector: None,
+    };
+    let json = serde_json::to_string(&event).unwrap();
+    assert!(!json.contains("connector"), "{json}");
+    let decoded: MaterialRegistered = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, event);
 }

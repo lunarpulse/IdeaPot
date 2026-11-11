@@ -2446,3 +2446,66 @@ export const noRecall = "IdeaPot did not notify anyone outside and cannot recall
 /** The alert a removed member's screen shows instead of the topic. */
 export const topicUnavailable = (page: Page) => page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ });
 
+// Online material (S-05 "Online material" input; crates/web/src/online_material.rs, crates/wire/src/connector.rs) and the
+// test-kit fake source `connector-fake` (documents on 8090 behind the allowed origins, control API on 8091 for Playwright only).
+const connectorControl = process.env.CONNECTOR_FAKE_CONTROL_URL ?? "http://connector-fake:8091";
+/** One document the fake source serves at a path; omitted keys take the fake's defaults (200, `text/markdown; charset=utf-8`, empty body, no ETag, no delay, the body itself, no `Location`). */
+export type FakeDocument = { status?: number; content_type?: string; body?: string; etag?: string | null; delay_ms?: number; size_bytes?: number; location?: string | null };
+
+/** Calls the fake source's control API for the document path `path` (starting with `/`). */
+async function fakeControl(method: "PUT" | "DELETE" | "GET", kind: "documents" | "hits", path: string, document?: FakeDocument) {
+  if (!path.startsWith("/")) throw new Error(`A fake document path starts with /: ${path}`);
+  const response = await fetch(`${connectorControl}/__control/${kind}${path}`, {
+    method, headers: document ? { "Content-Type": "application/json" } : {}, body: document ? JSON.stringify(document) : undefined,
+  });
+  if (!response.ok) throw new Error(`connector-fake ${method} ${kind}${path}: ${response.status} ${await response.text()}`);
+  return response;
+}
+
+/** Serves `document` at `path` from now on (replacing what was there). */
+export async function fakeDocument(path: string, document: FakeDocument): Promise<void> {
+  await fakeControl("PUT", "documents", path, document);
+}
+
+/** Stops serving `path` (the fake then answers 404). */
+export async function fakeRemove(path: string): Promise<void> {
+  await fakeControl("DELETE", "documents", path);
+}
+
+/** How many document requests reached `path` on the fake source, from any host name it answers to. */
+export async function fakeHits(path: string): Promise<number> {
+  const { hits } = await (await fakeControl("GET", "hits", path)).json() as { hits: number };
+  return hits;
+}
+
+export type OnlinePreviewRequest = { topic_id: string; connection: string; address: string };
+export type OnlineExchange<P> = { payload: { request: P }; request: Request; response: Response; text: string };
+const onlinePreviewSection = (page: Page) => page.locator('section[data-component="online-preview"]');
+
+/**
+ * Opens **Register material**, chooses **Online material**, the source whose option label is `input.source`, fills **Address** (and
+ * **Material title** when given) and presses **Preview online material**; returns the form, the preview section, and the request the
+ * browser sent with the server's answer, whatever it is.
+ */
+export async function onlinePreview(page: Page, input: { source: string; address: string; title?: string }): Promise<OnlineExchange<OnlinePreviewRequest> & { form: Locator; preview: Locator }> {
+  const registration = await form(page, "Register material");
+  await registration.getByRole("radio", { name: "Online material", exact: true }).check();
+  await registration.getByRole("combobox", { name: "Online source", exact: true }).selectOption({ label: input.source });
+  await registration.getByRole("textbox", { name: "Address", exact: true }).fill(input.address);
+  if (input.title !== undefined) await registration.getByLabel("Material title").fill(input.title);
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("preview_online_material")),
+    registration.getByRole("button", { name: "Preview online material", exact: true }).click(),
+  ]);
+  return { form: registration, preview: onlinePreviewSection(page), payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
+}
+
+/** Presses `button` under the shown preview and returns the register request the browser sent and the server's answer, whatever it is. */
+export async function onlineRegister<P = object>(page: Page, button: "Register online material" | "Register as unconfirmed"): Promise<OnlineExchange<P>> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("register_online_material")),
+    onlinePreviewSection(page).getByRole("button", { name: button, exact: true }).click(),
+  ]);
+  return { payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
+}
+

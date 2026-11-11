@@ -67,6 +67,7 @@ async fn a_page_groups_current_facts_and_never_loads_private_session_or_material
         registered_by: owner,
         attachment: None,
         offline: None,
+        connector: None,
     };
     let mut public = material.clone();
     public.material_id = Uuid::from_u128(202);
@@ -541,6 +542,7 @@ async fn personal_notification_events_notify_nobody_and_read_nothing() {
         registered_by: owner,
         attachment: None,
         offline: None,
+        connector: None,
     };
     let admitted = |position| {
         sequenced(

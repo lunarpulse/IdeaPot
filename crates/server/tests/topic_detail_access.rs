@@ -226,6 +226,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let visible = load_topic_ai(opened.topic_id.to_string())
         .await

@@ -195,6 +195,10 @@ fn main() {
         let blob_store = runtime
             .block_on(ideapot_adapters::blob_backend::blob_store_from_env())
             .unwrap_or_else(|error| panic!("blob store must be available: {error}"));
+        // Epic 11: the operator's online sources; a bad config file stops startup.
+        let connector = runtime
+            .block_on(ideapot_server::connectors::connector_from_env())
+            .unwrap_or_else(|error| panic!("{error}"));
         // AD-12: upload reservations expire per the versioned lifecycle;
         // a bad override must stop startup, not the first upload.
         ideapot_application::attachment_lifecycle::attachment_lifecycle()
@@ -276,6 +280,7 @@ fn main() {
             ai_context_input_budget,
             durable_doorbell,
             extraction: Some(extraction),
+            connector: Some(connector),
         });
 
         let auth_state = composition.auth_state.clone();

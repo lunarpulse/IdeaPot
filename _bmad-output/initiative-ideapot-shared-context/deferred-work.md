@@ -380,3 +380,16 @@
 - connector 자료의 외부 전달: D4 기본안은 connector 출처를 가진 항목을 출처 폐쇄형 외부 전달 후보에서 뺀다. 허용하려면 연결·범위별 외부 전달 허용 정책이 필요하다.
 - Slack DM·그룹 DM과 Teams 1:1·그룹 chat, 첨부 파일·reaction·이모지 가져오기, 제공자 사용자와 IdeaPot 계정 연결: D7 기본안 범위 밖이다.
 - Git의 Markdown·텍스트 외 형식(PDF·DOCX·이미지)은 미확인으로 남는다. 에픽 3 추출 경로를 connector 원본에 재사용하려면 별도 엔트리가 필요하다. 원본 응답 바이트는 보존하지 않고 정규화 본문만 저장하므로 원문 삭제(에픽 8)는 `ContentStorePort` 본문과 의존 파생물을 추적한다.
+- 웹 연결의 `text/html`(과 PDF 등 다른 형식): 11.1은 UTF-8 `text/markdown`·`text/plain`만 받고 나머지는 `UnsupportedFormat` 미확인이다. HTML은 본문 추출·스크립트·링크 정규화 규칙과 그 결과의 출처 표시 결정이 필요하다.
+- S-05 온라인 행의 문서 일부 선택(가져올 부분 고르기): 11.1은 문서 전체의 정규화 본문을 저장한다. 일부 선택은 선택 범위의 버전 고정과 원본 변경 시 범위 재계산 규칙이 필요하다.
+- query string이 있는 주소: 11.1은 토큰 저장을 막으려고 query·userinfo가 있는 주소를 거절한다(fragment는 제거). 허용하려면 query 키 허용 목록과 비밀 판별 규칙이 필요하다.
+- IP literal origin 설정: 11.1의 연결 설정 origin은 도메인 이름만 받는다(해석 주소는 네트워크 정책 표로 검사). IP literal origin은 연결별 주소 정책과 운영자 안내가 필요하다.
+- `Last-Modified` 버전 표지: 11.1은 유효한 ETag가 없으면 정규화 본문 SHA-256(`sha256:<hex>`)을 버전으로 쓴다. `Last-Modified`는 시계 정밀도·약한 비교 문제로 쓰지 않는다.
+- 내부 CA·클라이언트 인증서: 11.1 adapter는 공개 신뢰 루트(rustls)만 쓴다. 사내 CA 번들이나 mTLS 클라이언트 인증서는 secret 파일 관리(11.3)와 연결별 TLS 설정 결정이 필요하다.
+
+## Deferred from: epic-connector-inputs 11.1 review (2026-11-11)
+
+- 웹 가져오기의 전역 동시성·구성원별 빈도 한도가 없다(구성원 N개 병렬 미리보기가 소켓·메모리를 소모하고 허용 origin으로 증폭 요청을 보낼 수 있다). 11.2의 `connector` 예산 절(`max_concurrent*`, `member_fetches_per_window`)이 소유한다. 11.1은 구성원 한 명의 호출 수를 제한하지 않는다.
+- 정규화 본문과 주소·제목 검사는 `Cc` 제어 문자만 거절하고 bidi override·isolate·ZWSP 같은 `Cf` 형식 문자는 통과시킨다(등록자 화면의 표시 위조, 무결성·타 구성원·AI 영향 없음). 11.2의 정규화 결정에서 `Cf` 처리(거절 또는 제거 표시)를 정한다. 11.8의 diff 보기는 줄별 bidi 격리를 이미 계획한다.
+- `connector-fake` feature가 feature unification으로 운영 빌드에 섞이면 loopback 허용 `WebFetcher` 생성자가 공개된다(`WebFetcher::new`는 엄격). `compile_error!` 또는 test-only crate 분리가 방어 심층화다.
+- redirect 후 `Fetched from:` 줄의 end-to-end 렌더 테스트와 `NO_SOURCES`("No online sources are configured for this deployment.") 문장 테스트가 없다.

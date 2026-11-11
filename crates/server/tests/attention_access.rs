@@ -269,6 +269,7 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
         ai_context_input_budget: Some(1500),
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(StubExtractionPort::new())),
+        connector: None,
     });
 
     // Authentication comes first for every function.

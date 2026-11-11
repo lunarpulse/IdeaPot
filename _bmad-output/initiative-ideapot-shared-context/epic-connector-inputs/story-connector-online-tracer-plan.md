@@ -3,13 +3,13 @@ title: '온라인 자료 tracer: 허용된 웹 문서를 출처·제공자·수�
 type: 'feature'
 ticket: '1'
 created: '2026-11-11'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '5cc1b11a47b928caaf079ec3b68e86e9932f576f'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -122,9 +122,47 @@ deferred: []
 
 ## Implementation Notes
 
+구현은 baseline `5cc1b11`(코드는 `c93931c`와 동일)의 실제 이름에 맞춰 계획의 보안·행동 계약을 그대로 지켰다. 계획과 달라진 점은 아래 Plan Change Log에 적었다.
+
+**파일(층별).**
+- domain: `crates/domain/src/source.rs`(ConnectorKind·SourceBoundary·ConnectorVersion·OnlineFormat·ConnectorIssue·ConnectorSource, `MaterialRegistered.connector`, `connector_is_consistent`, `SourceError::{InvalidConnectorSource, ConnectorRevision}`, `version_is_unconfirmed` 3인자), 새 golden 2개(`workbench_material_registered_web{,_unconfirmed}.canonical.hex`), 테스트 `tests/{workbench,workbench_golden}.rs`.
+- application: `connectors_config.rs`(설정 v1, `normalize_address`·`admit`·`check_address`·`check_redirect`), `ports/connector.rs`, `services/connector.rs`(+`connector/{digest,normalize}.rs`), `testkit/connector_stub.rs`, `input_budget.rs`+`config/input-budget.json`(v5 `web`), `services/workbench.rs`(Fold·MaterialRefs `ai_excluded`/`malformed`·`online` DTO), `ai_session.rs`·`breadth_depth.rs`·`sharing.rs` 적용, conformance `persistence/online_material.rs`, 테스트 `tests/online_material.rs`(+`sharing.rs`·`ai_session.rs`·`breadth_depth.rs` 추가).
+- wire: `crates/wire/src/connector.rs`(DTO·고정 문장·클라이언트 선검사), `MaterialWire.online`(skip_if_none).
+- adapters: `connector/{mod,address,web,fake}.rs`, features `connector`·`connector-fake`, `tests/connector_web.rs`(14), `tests/event_wire.rs` 추가.
+- server: `src/connectors.rs`(`IDEAPOT_CONNECTORS_CONFIG` 로드), `src/bin/connector_fake.rs`, `tests/online_material_access.rs`, `sse/tests.rs` 추가, 모든 `AppState {` 리터럴에 `connector: None`.
+- web: `online_material.rs`, `workbench.rs`(세 번째 radio·`MaterialRecord` 온라인 블록·페이지 수준 controller), `app_state.rs`.
+- e2e·compose·문서: `config/connectors-e2e.json`, `e2e/fixtures/connector-web.json`, `e2e/online-material.spec.ts`(4 tests), `e2e/support.ts`, `playwright.config.ts`, `docker-compose.yml`, `Dockerfile`, README, deferred-work. `e2e/attachments.spec.ts`는 예산 `version !== 5` 검사만 갱신했다.
+
+**사용자 WIP 파일에 대한 hunk(orchestrator가 snapshot→현재 diff로 stage).**
+- `crates/server/src/main.rs`: (1) 블록 `let connector = runtime.block_on(ideapot_server::connectors::connector_from_env()).unwrap_or_else(...)`(blob store 뒤, lifecycle 앞) (2) `AppState` 리터럴의 `connector: Some(connector),` 한 줄. 그 외 줄은 건드리지 않았다.
+- `crates/server/Cargo.toml`: `ideapot-adapters` 줄의 feature 배열 끝에 `"connector"`, `test-kit`에 `"ideapot-adapters/connector-fake"`, `[[bin]] ideapot-connector-fake` 블록 삽입.
+- `docker-compose.yml`: `connector-fake` 서비스 블록과 `app-e2e`/`app-e2e-turso`의 env·volume·depends_on 삽입(삽입만). `README.md`: 온라인 자료 절과 e2e 개수 문장. `Cargo.lock`: cargo가 `url`(application), `axum`·`futures-util`(adapters) 의존성을 추가. `Cargo.toml`(워크스페이스, 사용자 파일 아님): `url`.
+
+**보안 구현 요약.** application의 `normalize_address`(제어문자 trim 전, 길이, 절대 http(s), userinfo·query 거절, fragment 제거)와 `admit`(origin 정확 일치, IP literal 불가)가 네트워크 전에 거절하고, adapter는 연결별 reqwest client(`no_proxy`, `redirect::none`, 연결 재사용 없음, `Accept-Encoding: identity`)와 guard resolver(해석된 모든 주소가 연결의 네트워크 정책을 통과해야 하며 그 주소로만 연결)를 쓴다. redirect hop마다 `check_redirect`(같은 origin 규칙)와 이름 해석 정책을 다시 적용하고 `max_redirects` 초과는 `InvalidResponse`다. 형식(UTF-8 `text/markdown`·`text/plain`, 다른 매개변수 거절)·`Content-Encoding`(identity만)·`Content-Length`/누적 상한·전체 `timeout`을 지킨다. 어떤 문장·로그·span에도 주소·연결·상태·헤더·본문이 들어가지 않는다(고정 문장만).
+
+**테스트.** domain 129+ 통과(새 표 3개·golden 2개 포함), application `online_material` 19, adapters `connector_web` 14 + `connector::address` 2 + `event_wire` 30, server `online_material_access` 1(+전체 target 재실행), conformance memory·Turso·PG 통과. 독립 오라클: 테스트가 `ideapot_kernel::sha2`/Node `crypto`로 SHA-256을 따로 계산하고, 요청 digest 바이트 배치는 손으로 쓴 길이 접두 바이트와 비교한다.
+
+**e2e(PG, 게이트 override).** `existing` 프로젝트 전체(170 tests 중 168 통과)에서 `online-material.spec.ts` 4 tests 통과; `invariant-impact`는 `page.goto` 15 s 시간 초과로 한 번 실패했고 단독 재실행은 통과(인프라 지연, 이 변경과 무관), `sharing-defaults` 1개는 그 실패 때문에 실행되지 않았다. Turso e2e 프로필은 실행하지 않았다(conformance만 Turso 통과).
+
+**e2e 중 고친 점.** AI 자료 선택 UI(`sharing.rs` 요약 첨부)가 온라인 자료를 보여 주던 것을 `ai_selectable`로 막았고, 온라인 폼의 `Material title`은 미리보기 전에도 보이게 했다.
+
 ## Plan Change Log
 
+- 2026-11-11 구현 중 변경: `ConnectorPorts`에서 쓰이지 않는 `content` 포트를 뺐다(가져오기·등록은 content 읽기가 없다).
+- `OnlinePreview`/`OnlineMaterialReceipt`/`PreviewOnlineMaterial`/`RegisterOnlineMaterial` 별도 타입 대신 wire DTO(`OnlineMaterialPreviewWire` 등)를 서비스가 직접 받고 돌려준다(기존 서비스의 선례와 중복 변환 제거). 이름 `ConnectorFetchPort`·`ConnectorSource`·`ConnectorIssue`·`connectors_config.rs`는 계획 그대로다.
+- `WebFetcher::new(config)`는 예산 인자를 받지 않는다: 예산은 요청마다 포트가 `WebFetchRequest.budget`으로 전달한다(`input_budget().web`).
+- 주소 정규화를 `normalize_address`(연결 무관)와 `admit`(연결 origin)으로 나눴다: 요청 digest가 인가 전에 정규화 주소를 필요로 하지만, 연결 이름·origin에 의존하는 거절은 인가 뒤에 해서 비구성원이 구성 정보를 알 수 없게 했다. 연결 무관 입력 거절(빈 값·제어문자·길이·상대 URL·userinfo·query·비 http 스킴)은 인가 전(포트 호출 0)이다.
+- IPv6 주소 정책은 허용 목록 방식(전역 유니캐스트 `2000::/3` + private 정책의 ULA)으로 구현해 계획의 거절 표를 포함하되 더 엄격하다(NAT64 로컬 `64:ff9b:1::/48`, Teredo `2001::/32` 추가 거절). IPv4 표는 계획 그대로다.
+- 정규화 본문의 제어문자는 `\t`·`\n` 외 모든 유니코드 제어문자(DEL·C1 포함)를 거절하고 `UnsupportedFormat`으로, 잘못된 UTF-8·빈 본문은 `InvalidResponse`로 분류했다.
+- `connector-fake` 문서 명세에 `chunked`·`content_encoding` 키와 in-process 관측 메서드(`bytes_sent`, `last_request_headers`)를 추가했다(Content-Length 미수신·chunked·압축 거절 테스트용). 픽스처 형식은 `{ "documents": { "/path": {…} } }`다.
+- web: controller·미리보기는 `TopicWorkbench` 페이지 컴포넌트(`use_online_material`)가 소유하고 context로 폼에 준다; 형제 `OnlineMaterialCommands`는 Recovery와 결과 줄만 그린다. 온라인 모드는 controller의 필드(Online source·Address·Material title)를 쓰고 일반 파일 입력·Audience·제출 버튼을 그리지 않는다.
+- 근거 인용 거절 문장에 온라인 미확인 전용 문장(`Online material whose source was not fetched cannot be cited as evidence`)을 더했다. 공유 선택 거절은 `SharingService::preview`에서 `Online material cannot be shared yet.`이고 `handle_share_items`는 이전 단계의 stale 토큰 검사로 `Conflict`다(미리보기 없이 토큰이 존재할 수 없다).
+- 저장된 connector가 검증에 실패하면 S-05 읽기·자료 상세·그 자료를 인용·개정·철회·접근불가 보고하는 명령이 `Unavailable`이다(`MaterialRefs::malformed`; 읽기 경로 전체가 아니라 그 자료를 만지는 명령에 한정).
+- 사용자 WIP 파일 `crates/server/src/main.rs`·`Cargo.toml`에 최소 hunk를 더했다(위 Implementation Notes, 메인 승인).
+
 ## Review Triage Log
+
+- 11.1 리뷰 반영(구현자): (P1) 늦게 도착한 미리보기는 요청한 연결·주소가 현재 필드와 같을 때만 게시(`preview_is_current`). (P2) 인가 실패(`Topic unavailable`)는 재시도 요청·command id를 지우지 않고 미확정 복구로 남김(`resets_identity`). (P3) `TopicWorkbenchService::original`이 `malformed()`면 `Unavailable`. (P4) redirect hop의 query는 사용자 주소와 같이 거절(`Refused`, 대상 요청 0); 이전 "query를 따라가는" 변경 로그 항목 삭제. (P5) 빈 본문(미확인)에는 `Stored copy` 머리말 없음. (P6) 저장된 AI 요약이 온라인 자료를 참조하면 공유 거절 테스트, 손상 자료의 `RecordClaim`·`ReviseMaterial`·원본 읽기 `Unavailable` 테스트, `connector_from_path` 단위 테스트(미설정·빈 값·유효·읽기 실패·잘못된 파일, 내용 비노출).
 
 ## Design Notes
 
@@ -206,3 +244,12 @@ compose 서비스 블록(삽입):
 13. 원천 표시 이름(provider)은 등록 시점 연결 label을 `ContentRef`로 고정해 이후 설정 변경이 과거 기록을 바꾸지 않는다.
 14. 온라인 자료는 `Register new version`으로 개정할 수 없다(변경은 11.6의 새로고침·채택 경로).
 15. 새 browser spec 1개 4 tests로 61 / 60 / 166에서 62 spec files / 61 existing / backend stack당 170 tests를 목표로 한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `5cc1b11`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2917 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 170 passed, Turso 170 passed. README 기준 62 spec files / 61 `existing` / 170 tests per stack.
+- 새 golden 2개(`workbench_material_registered_web{,_unconfirmed}`), 기존 golden 5개는 byte-identical. 새 이벤트 variant·migration 없음(`MaterialRegistered.connector` 선택 필드).
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3(edge/intent/blind/gap, 두 chunk). P2 3건과 계약 이탈 1건(redirect query) 포함 6개 PATCH 반영, 보류 항목은 `deferred-work.md`(동시성 한도→11.2, `Cf` 문자→11.2, fake feature 방어 심층화, 테스트 2건).
+- 환경: 사용자의 observability 작업은 커밋에서 제외했다. 공유 파일(README, docker-compose, Cargo.lock, crates/server/{Cargo.toml,src/main.rs})은 스냅샷 대비 이 스토리 hunk만 스테이징했다. e2e wasm-opt가 이미지 빌드 중 SIGABRT를 냈으나 빌드는 진행되어 통과했다.

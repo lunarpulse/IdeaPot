@@ -54,3 +54,6 @@ pub mod render;
 
 #[cfg(feature = "extract")]
 pub mod extraction;
+
+#[cfg(feature = "connector")]
+pub mod connector;

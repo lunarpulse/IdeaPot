@@ -361,6 +361,7 @@ async fn revision_delivery_filters_serialized_records_errors_and_sse_per_recipie
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(extraction.clone()),
+        connector: None,
     });
     let shared = workbench(
         owner,

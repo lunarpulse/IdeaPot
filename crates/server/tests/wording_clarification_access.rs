@@ -333,6 +333,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     relate(store.as_ref(), owner, topic, owner).await;
     relate(store.as_ref(), owner, topic, observer).await;

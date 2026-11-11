@@ -268,6 +268,7 @@ async fn pg_sharing_rebuild_preserves_grants_stops_and_summary_lineage() {
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         }),
         vec![
             ContentWrite {

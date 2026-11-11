@@ -260,6 +260,7 @@ async fn refinement_is_a_related_members_revision_and_never_officializes_by_itse
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     relate(store.as_ref(), owner, topic, owner).await;
     relate(store.as_ref(), owner, topic, related).await;

@@ -330,6 +330,7 @@ fn material_registration_is_single_and_replays_provenance_and_explicit_audience(
         registered_by: id(2),
         attachment: None,
         offline: None,
+        connector: None,
     };
     let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
     assert_eq!(event.audience, MaterialAudience::Registrant);
@@ -375,6 +376,7 @@ fn pdf_attachment_registration_validates_channel_size_and_omits_absent_key() {
         registered_by: id(2),
         attachment: Some(attachment.clone()),
         offline: None,
+        connector: None,
     };
     let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
     assert_eq!(event.attachment.as_ref(), Some(&attachment));
@@ -454,6 +456,7 @@ fn docx_and_extracted_attachments_register_and_issues_stay_optional_keys() {
         registered_by: id(2),
         attachment: Some(docx.clone()),
         offline: None,
+        connector: None,
     };
     let event = ideapot_domain::source::decide(&MaterialState::default(), command.clone()).unwrap();
     assert!(!event.is_unconfirmed());
@@ -519,6 +522,7 @@ fn image_attachments_register_only_as_contributor_interpretations() {
         registered_by: id(2),
         attachment: Some(attachment),
         offline: None,
+        connector: None,
     };
     for media_type in IMAGE_MEDIA_TYPES {
         let event =
@@ -629,6 +633,7 @@ fn offline_records_register_without_attachment_and_never_revise() {
             kind,
             participation_context: r(6, 1),
         }),
+        connector: None,
     };
     // Only a direct record (with a quote) is citable evidence.
     for (kind, unconfirmed, tag) in [
@@ -723,9 +728,258 @@ fn offline_records_register_without_attachment_and_never_revise() {
         kind: OfflineKind::Record,
         ..explanation.clone()
     };
-    assert!(!version_is_unconfirmed(None, None));
-    assert!(!version_is_unconfirmed(Some(&pdf), None));
-    assert!(version_is_unconfirmed(Some(&unconfirmed_pdf), None));
-    assert!(!version_is_unconfirmed(None, Some(&direct)));
-    assert!(version_is_unconfirmed(None, Some(&explanation)));
+    assert!(!version_is_unconfirmed(None, None, None));
+    assert!(!version_is_unconfirmed(Some(&pdf), None, None));
+    assert!(version_is_unconfirmed(Some(&unconfirmed_pdf), None, None));
+    assert!(!version_is_unconfirmed(None, Some(&direct), None));
+    assert!(version_is_unconfirmed(None, Some(&explanation), None));
+}
+
+fn online_command(failed: bool) -> RegisterMaterial {
+    use ideapot_domain::source::{
+        ConnectorIssue, ConnectorKind, ConnectorSource, ConnectorVersion, OnlineFormat,
+        SourceBoundary,
+    };
+    use ideapot_kernel::blob::ContentDigest;
+    RegisterMaterial {
+        material_id: id(3),
+        topic_id: id(1),
+        title: r(4, 1),
+        body: r(5, 1),
+        original_location: Some(r(6, 1)),
+        source_revision: (!failed).then(|| r(7, 1)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(2),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: r(8, 1),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: (!failed).then_some(ConnectorVersion::ETag),
+            format: (!failed).then_some(OnlineFormat::Markdown),
+            body_sha256: (!failed).then(|| ContentDigest::of(b"body")),
+            issue: failed.then_some(ConnectorIssue::TimedOut),
+        }),
+    }
+}
+
+#[test]
+fn online_material_registers_registrant_only_and_unconfirmed_follows_the_issue() {
+    use ideapot_domain::source::version_is_unconfirmed;
+    let ok =
+        ideapot_domain::source::decide(&MaterialState::default(), online_command(false)).unwrap();
+    assert!(!ok.is_unconfirmed());
+    assert!(ok.connector_is_consistent());
+    let failed =
+        ideapot_domain::source::decide(&MaterialState::default(), online_command(true)).unwrap();
+    assert!(failed.is_unconfirmed());
+    assert!(version_is_unconfirmed(
+        None,
+        None,
+        failed.connector.as_ref()
+    ));
+    assert!(!version_is_unconfirmed(None, None, ok.connector.as_ref()));
+    let json = serde_json::to_value(&ok).unwrap();
+    assert_eq!(json["connector"]["connection"], "fake-docs");
+    assert!(json["connector"].get("issue").is_none());
+    let back: ideapot_domain::source::MaterialRegistered = serde_json::from_value(json).unwrap();
+    assert_eq!(back, ok);
+    // An event stored before connectors existed decodes with `connector` None.
+    let mut legacy = serde_json::to_value(
+        ideapot_domain::source::decide(
+            &MaterialState::default(),
+            RegisterMaterial {
+                original_location: None,
+                source_revision: None,
+                connector: None,
+                ..online_command(false)
+            },
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(legacy.get("connector").is_none());
+    legacy.as_object_mut().unwrap().remove("connector");
+    let old: ideapot_domain::source::MaterialRegistered = serde_json::from_value(legacy).unwrap();
+    assert!(old.connector.is_none());
+}
+
+#[test]
+fn every_inconsistent_online_source_is_refused() {
+    use ideapot_domain::source::{
+        ConnectorIssue, ConnectorVersion, MaterialAttachment, OfflineKind, OfflineRecord,
+    };
+    use ideapot_kernel::blob::ContentDigest;
+    let ok = online_command(false);
+    let failed = online_command(true);
+    let with = |base: &RegisterMaterial, edit: &dyn Fn(&mut RegisterMaterial)| {
+        let mut command = base.clone();
+        edit(&mut command);
+        command
+    };
+    let cases: Vec<(&str, RegisterMaterial)> = vec![
+        (
+            "members audience",
+            with(&ok, &|c| c.audience = MaterialAudience::TopicMembers),
+        ),
+        (
+            "no original location",
+            with(&ok, &|c| c.original_location = None),
+        ),
+        (
+            "authored time",
+            with(&ok, &|c| c.authored_at_micros = Some(1)),
+        ),
+        (
+            "offline",
+            with(&ok, &|c| {
+                c.offline = Some(OfflineRecord {
+                    kind: OfflineKind::Record,
+                    participation_context: r(9, 1),
+                })
+            }),
+        ),
+        (
+            "empty connection",
+            with(&ok, &|c| c.connector.as_mut().unwrap().connection.clear()),
+        ),
+        (
+            "upper connection",
+            with(&ok, &|c| {
+                c.connector.as_mut().unwrap().connection = "Fake".into()
+            }),
+        ),
+        (
+            "leading hyphen",
+            with(&ok, &|c| {
+                c.connector.as_mut().unwrap().connection = "-a".into()
+            }),
+        ),
+        (
+            "trailing hyphen",
+            with(&ok, &|c| {
+                c.connector.as_mut().unwrap().connection = "a-".into()
+            }),
+        ),
+        (
+            "long connection",
+            with(&ok, &|c| {
+                c.connector.as_mut().unwrap().connection = "a".repeat(41)
+            }),
+        ),
+        (
+            "slash connection",
+            with(&ok, &|c| {
+                c.connector.as_mut().unwrap().connection = "a/b".into()
+            }),
+        ),
+        (
+            "provider version 0",
+            with(&ok, &|c| c.connector.as_mut().unwrap().provider = r(8, 0)),
+        ),
+        (
+            "collected at 0",
+            with(&ok, &|c| {
+                c.connector.as_mut().unwrap().collected_at_micros = 0
+            }),
+        ),
+        (
+            "success without digest",
+            with(&ok, &|c| c.connector.as_mut().unwrap().body_sha256 = None),
+        ),
+        (
+            "success without version",
+            with(&ok, &|c| c.connector.as_mut().unwrap().version = None),
+        ),
+        (
+            "success without format",
+            with(&ok, &|c| c.connector.as_mut().unwrap().format = None),
+        ),
+        (
+            "success without revision",
+            with(&ok, &|c| c.source_revision = None),
+        ),
+        (
+            "success with issue",
+            with(&ok, &|c| {
+                c.connector.as_mut().unwrap().issue = Some(ConnectorIssue::NotFound)
+            }),
+        ),
+        (
+            "failure with digest",
+            with(&failed, &|c| {
+                c.connector.as_mut().unwrap().body_sha256 = Some(ContentDigest::of(b"x"))
+            }),
+        ),
+        (
+            "failure with version",
+            with(&failed, &|c| {
+                c.connector.as_mut().unwrap().version = Some(ConnectorVersion::ETag)
+            }),
+        ),
+        (
+            "failure with revision",
+            with(&failed, &|c| c.source_revision = Some(r(7, 1))),
+        ),
+        (
+            "failure with format",
+            with(&failed, &|c| {
+                c.connector.as_mut().unwrap().format =
+                    Some(ideapot_domain::source::OnlineFormat::PlainText)
+            }),
+        ),
+    ];
+    for (name, command) in cases {
+        assert_eq!(
+            ideapot_domain::source::decide(&MaterialState::default(), command),
+            Err(SourceError::InvalidConnectorSource),
+            "{name}"
+        );
+    }
+    // An attachment is refused whatever the attachment validator says.
+    let attachment = MaterialAttachment {
+        channel: ideapot_domain::source::InputChannel::Pdf,
+        blob: ideapot_kernel::blob::BlobRef::of(ideapot_kernel::blob::BlobKey(id(50)), b"%PDF-1.4"),
+        media_type: ideapot_domain::source::PDF_MEDIA_TYPE.into(),
+        extraction: ideapot_domain::source::ExtractionState::Extracted,
+        extraction_issue: None,
+    };
+    assert_eq!(
+        ideapot_domain::source::decide(
+            &MaterialState::default(),
+            with(&ok, &|c| c.attachment = Some(attachment.clone()))
+        ),
+        Err(SourceError::InvalidConnectorSource)
+    );
+}
+
+#[test]
+fn online_material_cannot_be_revised() {
+    use ideapot_domain::source::{decide_revise_material, ReviseMaterial};
+    for failed in [false, true] {
+        let event =
+            ideapot_domain::source::decide(&MaterialState::default(), online_command(failed))
+                .unwrap();
+        let mut state = MaterialState::default();
+        ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(event));
+        assert_eq!(
+            decide_revise_material(
+                &state,
+                ReviseMaterial {
+                    material_id: id(3),
+                    topic_id: id(1),
+                    version: 1,
+                    body: r(20, 1),
+                    reason: r(21, 1),
+                    revised_by: id(2),
+                    attachment: None,
+                }
+            ),
+            Err(SourceError::ConnectorRevision)
+        );
+    }
 }

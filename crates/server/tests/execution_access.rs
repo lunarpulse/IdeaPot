@@ -248,6 +248,7 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);
     let not_found = refusal("not found");

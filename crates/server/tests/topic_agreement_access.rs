@@ -244,6 +244,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
 
     use ideapot_application::ports::CursorTokenPort;

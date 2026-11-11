@@ -292,6 +292,7 @@ async fn client_reviews_are_member_recorded_hidden_from_outsiders_and_read_alike
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let not_found = refusal("not found");
 

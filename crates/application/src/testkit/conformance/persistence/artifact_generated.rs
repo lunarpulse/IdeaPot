@@ -363,6 +363,7 @@ async fn seed(p: &PersistencePorts, owner: Uuid, member: Uuid) {
                 registered_by: owner,
                 attachment: None,
                 offline: None,
+                connector: None,
             }),
             claim(
                 PREMISE_Q,
@@ -1636,6 +1637,7 @@ async fn compete_more(p: &PersistencePorts, owner: Uuid, member: Uuid, late_mate
                 registered_by: owner,
                 attachment: None,
                 offline: None,
+                connector: None,
             }),
             vec![write(22, "Late notes"), write(23, "Late body")],
         )

@@ -282,6 +282,7 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let not_found = refusal("not found");
     let t = with_request_principal(Some(actor(owner)), read_client_relay(topic.to_string()))

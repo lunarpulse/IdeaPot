@@ -3674,3 +3674,70 @@ fn delivery_events_roundtrip_with_exact_payload_keys_and_the_three_golden_bytes(
         verify_reconstructed_event_payload("Delivery", &altered, &stored.header.payload).is_err()
     );
 }
+
+#[test]
+fn online_material_registrations_roundtrip_the_ledger_codec_with_connector_payload_keys() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        ConnectorIssue, ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest,
+        ContentRef, MaterialAudience, MaterialRegistered, OnlineFormat, SourceBoundary,
+    };
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let registered = |failed: bool| MaterialRegistered {
+        schema_version: 1,
+        material_id: Uuid::from_u128(9),
+        topic_id: Uuid::from_u128(1),
+        title: reference(10),
+        body: reference(11),
+        original_location: Some(reference(12)),
+        source_revision: (!failed).then(|| reference(13)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: Uuid::from_u128(3),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: reference(14),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: (!failed).then_some(ConnectorVersion::ETag),
+            format: (!failed).then_some(OnlineFormat::Markdown),
+            body_sha256: (!failed).then(|| ContentDigest::of(b"text")),
+            issue: failed.then_some(ConnectorIssue::TimedOut),
+        }),
+    };
+    for failed in [false, true] {
+        let domain = DomainEvent::MaterialRegistered(registered(failed));
+        let recorded = record_of(&domain, Uuid::from_u128(9));
+        let wire = recorded_event_to_wire(&recorded).expect("translates");
+        assert_eq!(wire.kind, "MaterialRegistered");
+        let connector = &wire.payload["connector"];
+        assert_eq!(connector["connection"], "fake-docs");
+        assert_eq!(connector.get("issue").is_some(), failed);
+        assert_eq!(!connector["body_sha256"].is_null(), !failed);
+        let metadata = serde_json::json!({ "event": wire.payload });
+        let rebuilt = reconstruct_event("MaterialRegistered", &metadata).expect("decodes");
+        assert_eq!(rebuilt, domain);
+        verify_reconstructed_event_payload(
+            "MaterialRegistered",
+            &rebuilt,
+            &recorded.header.payload,
+        )
+        .expect("rebuilt connector event keeps its canonical bytes");
+    }
+    // A material without a connector carries no `connector` key at all.
+    let mut plain = registered(false);
+    plain.connector = None;
+    plain.source_revision = None;
+    let wire = recorded_event_to_wire(&record_of(
+        &DomainEvent::MaterialRegistered(plain),
+        Uuid::from_u128(9),
+    ))
+    .expect("translates");
+    assert!(wire.payload.get("connector").is_none());
+}

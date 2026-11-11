@@ -8,6 +8,12 @@ license.workspace = true
 name = "ideapot-server"
 path = "src/main.rs"
 
+# Epic 11: the fake online source of the e2e profiles (never an operational binary).
+[[bin]]
+name = "ideapot-connector-fake"
+path = "src/bin/connector_fake.rs"
+required-features = ["test-kit"]
+
 [dependencies]
 ideapot-web = { workspace = true }
 dioxus = { workspace = true }
@@ -17,7 +23,7 @@ ideapot-kernel = { workspace = true }
 # Server-only
 ideapot-application = { workspace = true, optional = true }
 ideapot-wire = { workspace = true, optional = true }
-ideapot-adapters = { workspace = true, features = ["pg", "render", "llm", "turso", "local_fs", "s3", "extract"], optional = true }
+ideapot-adapters = { workspace = true, features = ["pg", "render", "llm", "turso", "local_fs", "s3", "extract", "connector"], optional = true }
 async-trait = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"], optional = true }
@@ -52,7 +58,7 @@ server = [
     "dep:sqlx",
     "dep:tracing",
 ]
-test-kit = ["server", "otel"]
+test-kit = ["server", "otel", "ideapot-adapters/connector-fake"]
 # Observability pipeline (architecture D28): tracing subscriber, OTLP exporter
 # (enabled at runtime only when OTEL_EXPORTER_OTLP_ENDPOINT is non-empty), and
 # the Prometheus reader behind `/metrics`. Server-only; never in web/wasm builds.

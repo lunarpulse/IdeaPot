@@ -32,6 +32,8 @@ pub struct AppState {
     pub blob_store: Option<Arc<dyn ideapot_application::BlobStorePort>>,
     /// PDF·DOCX text extraction of registered and revised originals.
     pub extraction: Option<Arc<dyn ideapot_application::ExtractionPort>>,
+    /// Online sources (epic 11); `None` in tests that fetch nothing.
+    pub connector: Option<Arc<dyn ideapot_application::ConnectorFetchPort>>,
     pub topic_access: Option<Arc<dyn ideapot_application::AccessReadPort>>,
     pub topic_list: Option<Arc<dyn ideapot_application::TopicListPort>>,
     pub workbench_read: Option<Arc<dyn ideapot_application::ports::workbench::WorkbenchReadPort>>,

@@ -25,6 +25,7 @@ fn material() -> MaterialRegistered {
         registered_by: id(5),
         attachment: None,
         offline: None,
+        connector: None,
     }
 }
 fn revision() -> ReviseMaterial {

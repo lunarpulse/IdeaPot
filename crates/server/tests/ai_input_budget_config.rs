@@ -96,6 +96,7 @@ async fn missing_input_budget_denies_session_opening_without_commit_or_model_cal
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let before = store.event_count();
     let denied = open_topic_ai_session(opened.topic_id.to_string())

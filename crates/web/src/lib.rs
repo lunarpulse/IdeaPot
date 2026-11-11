@@ -14,6 +14,7 @@ pub mod impact;
 pub(crate) mod key_questions;
 pub(crate) mod live_updates;
 pub mod official;
+pub mod online_material;
 pub mod reconsideration;
 pub mod routes;
 pub mod scope_objection;

@@ -538,6 +538,7 @@ fn attributed_event(owner: Uuid, identity: u128, topic: Uuid) -> DomainEvent {
         registered_by: owner,
         attachment: None,
         offline: None,
+        connector: None,
     })
 }
 

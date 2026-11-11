@@ -764,6 +764,7 @@ pub(super) async fn decision_premise_change(
                 registered_by: owner,
                 attachment: None,
                 offline: None,
+                connector: None,
             }),
             DomainEvent::ClaimRecorded(claim(DEPENDENCY, reference(5))),
             DomainEvent::ClaimRecorded(claim(UNLINKED, reference(6))),
@@ -1560,6 +1561,7 @@ pub(super) async fn decision_reconsideration(
                     registered_by: owner,
                     attachment: None,
                     offline: None,
+                    connector: None,
                 }),
                 DomainEvent::DecisionProposed(crate::DecisionProposed {
                     schema_version: 1,

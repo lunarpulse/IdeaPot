@@ -519,6 +519,7 @@ async fn compete_with_material(p: &PersistencePorts, owner: Uuid) {
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         })],
     );
     late.events[0].header.recorded_at = NOW_MICROS - 500_000;
@@ -1081,6 +1082,7 @@ pub(super) async fn delivery_export(
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         })],
     );
     p.commit

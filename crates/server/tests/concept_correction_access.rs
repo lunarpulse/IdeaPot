@@ -207,6 +207,7 @@ async fn the_reach_of_a_correction_is_shared_exact_identifier_free_and_hidden_fr
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let not_found = refusal("not found");
 

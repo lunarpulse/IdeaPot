@@ -393,6 +393,7 @@ pub(super) async fn client_relay_review(
                 registered_by: owner,
                 attachment: None,
                 offline: None,
+                connector: None,
             })
         };
         let statement = |statement_id: Uuid, who: Uuid| {

@@ -688,6 +688,7 @@ async fn artifact_and_handoff_attention_is_member_only_identical_and_identifier_
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(StubExtractionPort::new())),
+        connector: None,
     });
     let w = World {
         store: store.clone(),

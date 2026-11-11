@@ -422,6 +422,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let material = with_request_principal(
         Some(actor(consultant)),

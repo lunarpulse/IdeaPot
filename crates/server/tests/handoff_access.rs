@@ -2553,6 +2553,7 @@ async fn handoff_reads_previews_exports_and_deliveries_are_member_only_identical
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let world = World {
         store: store.clone(),

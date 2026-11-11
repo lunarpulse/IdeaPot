@@ -18,6 +18,7 @@ opentelemetry = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
 ideapot-adapters = { workspace = true, features = ["anchoring", "signing_key"] }

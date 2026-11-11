@@ -244,6 +244,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     use ideapot_application::ports::CursorTokenPort;
     let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);

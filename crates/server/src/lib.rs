@@ -8,6 +8,9 @@ pub mod auth;
 pub mod changefeed;
 
 #[cfg(feature = "server")]
+pub mod connectors;
+
+#[cfg(feature = "server")]
 pub mod realtime_truth;
 
 #[cfg(feature = "server")]

@@ -286,6 +286,7 @@ async fn corrections_and_later_statements_are_authorized_refused_alike_and_read_
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let not_found = refusal("not found");
 

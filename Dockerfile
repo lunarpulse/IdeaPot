@@ -19,6 +19,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=test-kit-builder /src/target-test-kit/release/ideapot-server /app/server
+COPY --from=test-kit-builder /src/target-test-kit/release/ideapot-connector-fake /app/connector-fake
 COPY --from=builder /src/target/release/ideapot-cli /app/cli
 COPY --from=builder /app/dist/public /app/public
 ENV IP=0.0.0.0 PORT=8080

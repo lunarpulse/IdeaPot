@@ -261,6 +261,7 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
 
     // The observer contributes a record the owner can access; the consultant

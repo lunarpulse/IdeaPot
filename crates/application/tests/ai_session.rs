@@ -958,6 +958,7 @@ async fn summary_material_fixture(
                 registered_by: Uuid::from_u128(31),
                 attachment: None,
                 offline: None,
+                connector: None,
             }),
             Uuid::from_u128(id),
             vec![
@@ -1405,6 +1406,7 @@ async fn summary_with_pdf_versions(
             registered_by: Uuid::from_u128(31),
             attachment: Some(pdf_original(113, first)),
             offline: None,
+            connector: None,
         }),
         pdf,
         vec![
@@ -1537,6 +1539,7 @@ async fn summary_with_offline_record(
                 kind,
                 participation_context: content_ref(123),
             }),
+            connector: None,
         }),
         record,
         vec![
@@ -1600,6 +1603,122 @@ async fn summary_never_reads_offline_explanations_or_missing_records() {
     let (result, untouched) = summary_with_offline_record(Record).await;
     assert!(result.is_ok(), "{result:?}");
     assert!(!untouched);
+}
+
+/// Composes a summary selecting the session owner's own online material
+/// (fetched, or unconfirmed with `failed`); returns the result and whether
+/// anything was read, asked or committed.
+async fn summary_with_online_material(
+    failed: bool,
+) -> (
+    Result<ideapot_application::AiSessionResult, AiSessionCommandError>,
+    bool,
+) {
+    let (store, reader, ids) =
+        summary_material_fixture(ideapot_application::MaterialAudience::TopicMembers).await;
+    let online = Uuid::from_u128(130);
+    let owner = reader.owner;
+    append_summary_fixture(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(ideapot_application::MaterialRegistered {
+            schema_version: 1,
+            material_id: online,
+            topic_id: reader.topic,
+            title: content_ref(131),
+            body: content_ref(132),
+            original_location: Some(content_ref(133)),
+            source_revision: (!failed).then(|| content_ref(134)),
+            authored_at_micros: None,
+            audience: ideapot_application::MaterialAudience::Registrant,
+            registered_by: owner,
+            attachment: None,
+            offline: None,
+            connector: Some(ideapot_application::ConnectorSource {
+                kind: ideapot_application::ConnectorKind::Web,
+                connection: "fake-docs".into(),
+                provider: content_ref(135),
+                boundary: ideapot_application::SourceBoundary::ConnectionInternal,
+                collected_at_micros: 1_700_000_000_000_000,
+                version: (!failed).then_some(ideapot_application::ConnectorVersion::ETag),
+                format: (!failed).then_some(ideapot_application::OnlineFormat::Markdown),
+                body_sha256: (!failed)
+                    .then(|| ideapot_application::ContentDigest::of(b"Online text")),
+                issue: failed.then_some(ideapot_application::ConnectorIssue::NotFound),
+            }),
+        }),
+        online,
+        vec![
+            ideapot_application::ContentWrite {
+                reference: content_ref(131),
+                body: "Online title".into(),
+            },
+            ideapot_application::ContentWrite {
+                reference: content_ref(132),
+                body: if failed { "" } else { "Online text" }.into(),
+            },
+            ideapot_application::ContentWrite {
+                reference: content_ref(133),
+                body: "http://connector-fake:8090/docs/tracer.md".into(),
+            },
+            ideapot_application::ContentWrite {
+                reference: content_ref(134),
+                body: "\"v1\"".into(),
+            },
+            ideapot_application::ContentWrite {
+                reference: content_ref(135),
+                body: "Fake team docs".into(),
+            },
+        ],
+    )
+    .await;
+    let baseline = store.events();
+    let (content, _entered, _release) = summary_content(store.clone(), None);
+    let model = Model {
+        calls: AtomicUsize::new(0),
+        fail: false,
+    };
+    let result = ideapot_application::compose_summary(
+        &ideapot_application::AiSessionModelPorts {
+            commit: store.as_ref(),
+            reader: &reader,
+            workbench: store.as_ref(),
+            content: &content,
+            model: &model,
+            ids: &ids,
+            clock: &FakeClock::new(1),
+        },
+        &principal(reader.owner),
+        ideapot_application::ComposeSummaryRequest {
+            session_id: Uuid::from_u128(10),
+            command_id: Uuid::from_u128(77),
+            turn_ids: vec![Uuid::from_u128(61)],
+            material_ids: vec![online],
+            model_id: "gpt-6-luna",
+            input_budget: Some(12000),
+        },
+    )
+    .await;
+    let untouched = content.reads.lock().is_empty()
+        && model.calls.load(Ordering::SeqCst) == 0
+        && store.events() == baseline;
+    (result, untouched)
+}
+
+#[tokio::test]
+async fn summary_never_takes_online_material_even_the_registrants_own() {
+    for failed in [false, true] {
+        let (result, untouched) = summary_with_online_material(failed).await;
+        assert_eq!(
+            result,
+            Err(AiSessionCommandError::Denied),
+            "failed={failed}"
+        );
+        assert!(
+            untouched,
+            "failed={failed}: no protected read, model call or commit"
+        );
+    }
 }
 
 #[tokio::test]

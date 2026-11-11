@@ -261,6 +261,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let not_found = refusal("not found");
     let start = read(owner, topic).await.expect("impact review");

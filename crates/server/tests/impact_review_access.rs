@@ -415,6 +415,7 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);
     let not_found = dioxus::prelude::ServerFnError::new("not found").to_string();

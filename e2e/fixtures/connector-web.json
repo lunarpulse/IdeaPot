@@ -1,0 +1,31 @@
+{
+  "documents": {
+    "/docs/tracer.md": {
+      "status": 200,
+      "content_type": "text/markdown; charset=utf-8",
+      "body": "# Pilot rollout notes\r\n\r\nThe pilot starts with two teams.\r\nEach team reports weekly.\r\n",
+      "etag": "\"tracer-v1\""
+    },
+    "/docs/plain.txt": {
+      "status": 200,
+      "content_type": "text/plain; charset=utf-8",
+      "body": "Pilot checklist\nShip the onboarding guide first.\n"
+    },
+    "/docs/redirect-inside": {
+      "status": 302,
+      "location": "/docs/tracer.md"
+    },
+    "/docs/redirect-outside": {
+      "status": 302,
+      "location": "http://app-e2e:8080/"
+    },
+    "/docs/redirect-metadata": {
+      "status": 302,
+      "location": "http://169.254.169.254/latest/meta-data/"
+    },
+    "/docs/redirect-public": {
+      "status": 302,
+      "location": "http://public-web.connector-fake.test:8090/docs/tracer.md"
+    }
+  }
+}

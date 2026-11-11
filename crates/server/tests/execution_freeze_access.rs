@@ -368,6 +368,7 @@ async fn execution_freeze_is_read_alike_judged_by_permission_first_and_asked_of_
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(StubExtractionPort::new())),
+        connector: None,
     });
     let not_found = refusal("not found");
 

@@ -388,7 +388,7 @@ pub async fn check_breadth_depth(
     let mut material_ids = Vec::new();
     let mut material_titles = Vec::new();
     for (id, material) in &fold.materials {
-        if !allowed_materials.contains(id) || material.excluded() {
+        if !allowed_materials.contains(id) || material.ai_excluded() {
             continue;
         }
         if !approval.permits("openai", model_id, "demo", material.registration.topic_id) {

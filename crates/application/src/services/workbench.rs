@@ -2,10 +2,10 @@
 //! S-02 orchestration: reference-only decisions, atomic commands, authorized read models.
 use crate::{
     AccessReadPort, AccessService, AttachmentWrite, BlobKey, BlobRef, BlobStoreError,
-    BlobStorePort, ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort, ContentRef,
-    ContentStorePort, ContentWrite, ContributionForm, DomainEvent, EpistemicState,
-    ExpectedStreamVersion, ExtractionOutcome, ExtractionPort, ExtractionState, IdPort,
-    IdempotencyKey, IdempotencyRecord, InputChannel, MaterialAttachment, MaterialAudience,
+    BlobStorePort, ClaimRecorded, ClaimRelated, ClockPort, CommitBatch, CommitPort,
+    ConnectorSource, ContentRef, ContentStorePort, ContentWrite, ContributionForm, DomainEvent,
+    EpistemicState, ExpectedStreamVersion, ExtractionOutcome, ExtractionPort, ExtractionState,
+    IdPort, IdempotencyKey, IdempotencyRecord, InputChannel, MaterialAttachment, MaterialAudience,
     MaterialCitation, MaterialRegistered, OfflineKind, OfflineRecord, PortError, Principal,
     RecordedDomainEvent, RelationKind, ReservationState, Uuid, WorkbenchReadPort,
     WorkbenchSnapshot,
@@ -187,12 +187,18 @@ pub(crate) struct MaterialVersionRefs {
     pub(crate) attachment: Option<MaterialAttachment>,
     /// The offline record of the only version an offline material has.
     pub(crate) offline: Option<OfflineRecord>,
+    /// The online source of the only version an online material has.
+    pub(crate) connector: Option<ConnectorSource>,
 }
 impl MaterialVersionRefs {
-    /// This version's extraction/offline status; material-wide availability
-    /// participates in `MaterialRefs::excluded`.
+    /// This version's extraction/offline/online-source status; material-wide
+    /// availability participates in `MaterialRefs::excluded`.
     pub(crate) fn is_unconfirmed(&self) -> bool {
-        crate::version_is_unconfirmed(self.attachment.as_ref(), self.offline.as_ref())
+        crate::version_is_unconfirmed(
+            self.attachment.as_ref(),
+            self.offline.as_ref(),
+            self.connector.as_ref(),
+        )
     }
 }
 pub(crate) struct MaterialRefs {
@@ -222,8 +228,19 @@ impl MaterialRefs {
     pub(crate) fn unavailable(&self) -> bool {
         self.withdrawal.is_some() || !self.access_losses.is_empty()
     }
+    /// A stored online source that fails the domain's consistency check;
+    /// reads and commands that touch the material are `Unavailable`.
+    pub(crate) fn malformed(&self) -> bool {
+        !self.registration.connector_is_consistent()
+    }
     pub(crate) fn excluded(&self) -> bool {
-        self.unavailable() || self.is_unconfirmed()
+        self.unavailable() || self.is_unconfirmed() || self.malformed()
+    }
+    /// Every AI input path (sessions, breadth and depth, assembled context)
+    /// leaves out what is excluded and every online material: its fetched
+    /// text never leaves the registrant (data-processing opt-in is later).
+    pub(crate) fn ai_excluded(&self) -> bool {
+        self.excluded() || self.registration.connector.is_some()
     }
     /// The current version's channel and status labels as S-05 shows them;
     /// shared material content carries the same ones.
@@ -233,6 +250,7 @@ impl MaterialRefs {
         let (extraction, extraction_reason) = extraction_labels(current);
         MaterialStatus {
             channel: match current.map(|a| a.channel) {
+                None if self.registration.connector.is_some() => ONLINE_CHANNEL,
                 None if offline.is_some() => OFFLINE_CHANNEL,
                 None => "Markdown",
                 Some(InputChannel::Pdf) => "PDF",
@@ -377,6 +395,7 @@ impl Fold {
                                 at: recorded.header.recorded_at,
                                 attachment: e.attachment.clone(),
                                 offline: e.offline.clone(),
+                                connector: e.connector.clone(),
                             }],
                         },
                     );
@@ -393,6 +412,7 @@ impl Fold {
                             at: recorded.header.recorded_at,
                             attachment: e.attachment.clone(),
                             offline: None,
+                            connector: None,
                         });
                     }
                 }
@@ -637,6 +657,9 @@ impl TopicWorkbenchService {
                 has_original: version.attachment.is_some(),
             });
         }
+        if refs.malformed() {
+            return Err(WorkbenchError::Unavailable);
+        }
         let current = refs.current_attachment();
         let status = refs.status();
         let offline = match status.offline {
@@ -669,11 +692,15 @@ impl TopicWorkbenchService {
             contributor: handle(snapshot, material.registered_by),
             registered_at_micros: refs.registered_at,
             version: refs.version,
+            // Online material is never shared yet and never revised: it changes
+            // only through its source.
             can_share: principal == material.registered_by
-                && material.audience == MaterialAudience::Registrant,
+                && material.audience == MaterialAudience::Registrant
+                && material.connector.is_none(),
             // An offline record is never revised; a new record is registered.
             can_revise: principal == material.registered_by
                 && material.offline.is_none()
+                && material.connector.is_none()
                 && refs.withdrawal.is_none(),
             versions,
             audience: match material.audience {
@@ -713,6 +740,28 @@ impl TopicWorkbenchService {
                 .any(|change| change.by == principal),
             withdrawal,
             access_losses,
+            online: match &material.connector {
+                Some(source) => Some(self.online_wire(source).await?),
+                None => None,
+            },
+        })
+    }
+    /// How S-05 shows an online source: the label frozen at registration, the
+    /// closed boundary and version kind, the stored text's digest and, while
+    /// unconfirmed, the reason.
+    async fn online_wire(
+        &self,
+        source: &ConnectorSource,
+    ) -> Result<ideapot_wire::connector::OnlineMaterialWire, WorkbenchError> {
+        Ok(ideapot_wire::connector::OnlineMaterialWire {
+            source: self.body(&source.provider).await?,
+            boundary: source.boundary.describe().into(),
+            collected_at_micros: source.collected_at_micros,
+            version_kind: source
+                .version
+                .map(|version| super::connector::version_kind_label(version).into()),
+            sha256: source.body_sha256.map(|digest| digest.to_string()),
+            issue: source.issue.map(|issue| issue.describe().into()),
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -736,6 +785,9 @@ impl TopicWorkbenchService {
             .materials
             .get(&material_id)
             .ok_or(WorkbenchError::NotFound)?;
+        if refs.malformed() {
+            return Err(WorkbenchError::Unavailable);
+        }
         let selected = refs
             .at_version(version.unwrap_or(refs.version))
             .ok_or(WorkbenchError::NotFound)?;
@@ -1358,6 +1410,7 @@ fn summarize(view: &TopicWorkbenchWire, denied: usize) -> Vec<SummarySectionWire
 
 /// `MaterialWire::channel` of an offline record.
 const OFFLINE_CHANNEL: &str = "Offline record";
+const ONLINE_CHANNEL: &str = "Online material";
 
 /// `OfflineMaterialWire::kind` of an offline record.
 fn offline_kind_label(kind: OfflineKind) -> &'static str {
@@ -1460,10 +1513,15 @@ fn citations(
         if !allowed.contains(&citation.material_id) {
             return Err(WorkbenchError::NotFound);
         }
+        if material.malformed() {
+            return Err(WorkbenchError::Unavailable);
+        }
         if material.excluded() {
             return Err(WorkbenchError::Invalid(
                 if material.unavailable() {
                     "Withdrawn or unavailable material cannot be cited as evidence"
+                } else if material.registration.connector.is_some() {
+                    "Online material whose source was not fetched cannot be cited as evidence"
                 } else {
                     "Material with unconfirmed extraction cannot be cited as evidence"
                 }
@@ -2285,6 +2343,7 @@ async fn handle_workbench_inner(
                         kind,
                         participation_context: content(&mut writes, ids, context),
                     }),
+                    connector: None,
                 },
             )
             .map_err(domain_error)?;
@@ -2307,8 +2366,14 @@ async fn handle_workbench_inner(
             if !allowed.contains(&material_id) {
                 return Err(WorkbenchError::NotFound);
             }
+            if material.malformed() {
+                return Err(WorkbenchError::Unavailable);
+            }
             if material.withdrawal.is_some() {
                 return Err(domain_error(source::SourceError::Withdrawn));
+            }
+            if material.registration.connector.is_some() {
+                return Err(domain_error(source::SourceError::ConnectorRevision));
             }
             if material.registration.offline.is_some() {
                 return Err(WorkbenchError::Invalid(
@@ -2440,6 +2505,13 @@ async fn handle_workbench_inner(
         } => {
             if !allowed.contains(&material_id) {
                 return Err(WorkbenchError::NotFound);
+            }
+            if fold
+                .materials
+                .get(&material_id)
+                .is_some_and(MaterialRefs::malformed)
+            {
+                return Err(WorkbenchError::Unavailable);
             }
             required(&reason, "A reason is required")?;
             let mut state = source::MaterialState::default();

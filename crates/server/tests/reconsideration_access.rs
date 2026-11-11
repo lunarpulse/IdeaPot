@@ -276,6 +276,7 @@ async fn reconsideration_is_confirmed_by_related_members_and_read_alike_by_every
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let not_found = dioxus::prelude::ServerFnError::new("not found").to_string();
 

@@ -36,6 +36,7 @@ mod delivery;
 mod delivery_export;
 mod execution;
 mod officialization;
+mod online_material;
 mod scope_objection;
 
 use artifact_attention::artifact_attention;
@@ -57,6 +58,7 @@ use execution::{execution_freeze, execution_records};
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
 };
+use online_material::online_material;
 use scope_objection::participation_scope_objection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -879,6 +881,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
                 registered_by: owner,
                 attachment: None,
                 offline: None,
+                connector: None,
             });
             candidate.events[0].header.payload = canonicalize(&event);
             candidate.events[0].event = event;
@@ -1145,6 +1148,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     notification_preferences_stream(h, owner, &mut transcript).await;
     decision_officialization(h, owner, second_principal, &mut transcript).await;
     execution_records(h, owner, second_principal, &mut transcript).await;
+    online_material(h, owner, second_principal, &mut transcript).await;
     decision_premise_change(h, owner, second_principal, &mut transcript).await;
     decision_reconsideration(h, owner, second_principal, &mut transcript).await;
     execution_freeze(h, owner, second_principal, &mut transcript).await;
@@ -1264,6 +1268,7 @@ async fn material_grant_guard(
                     registered_by: owner,
                     attachment: None,
                     offline: None,
+                    connector: None,
                 }),
             );
             head = p.commit.commit(registered).await.unwrap().sequence_numbers[0];
@@ -2316,6 +2321,7 @@ async fn only_me_revision(
                 registered_by: owner,
                 attachment: None,
                 offline: None,
+                connector: None,
             }),
         );
         candidate
@@ -2644,6 +2650,7 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
             registered_by: owner,
             attachment: attachment.clone(),
             offline: None,
+            connector: None,
         });
         candidate.events[0].header.payload = canonicalize(&event);
         candidate.events[0].event = event;
@@ -3103,6 +3110,7 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
             kind: crate::OfflineKind::Missing,
             participation_context: reference,
         }),
+        connector: None,
     });
     candidate.events[0].header.payload = canonicalize(&event);
     candidate.events[0].event = event.clone();
@@ -3309,6 +3317,7 @@ async fn objection_correction(h: &impl PersistenceHarness, owner: Uuid, transcri
                     registered_by: owner,
                     attachment: None,
                     offline: None,
+                    connector: None,
                 }),
                 DomainEvent::ClaimRecorded(crate::ClaimRecorded {
                     schema_version: 1,

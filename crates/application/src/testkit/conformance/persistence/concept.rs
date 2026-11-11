@@ -528,6 +528,7 @@ async fn seed(p: &PersistencePorts, owner: Uuid, member: Uuid) {
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         })
     };
     officialization_events(
@@ -609,6 +610,7 @@ async fn compete_with_material(p: &PersistencePorts, owner: Uuid, identity: u128
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         })],
     );
     p.commit
@@ -1819,6 +1821,7 @@ async fn compete_with_material_again(p: &PersistencePorts, owner: Uuid) {
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         })],
     );
     p.commit
@@ -2288,6 +2291,7 @@ async fn seed_relations_with(
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         })
     };
     let claim = |claim_id: Uuid, body: u128, state, condition: Option<u128>| {

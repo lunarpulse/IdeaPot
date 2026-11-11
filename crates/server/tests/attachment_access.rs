@@ -188,6 +188,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
 
     // Upload: the owner receives the digest-bound reference of the stored bytes.

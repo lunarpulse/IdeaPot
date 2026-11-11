@@ -2244,3 +2244,110 @@ async fn area_names_with_control_characters_cannot_forge_prompt_lines() {
     assert!(prompt.contains("[요청 영역 1] 중요도: 보통 / Cost\n"));
     assert!(!prompt.contains("[요청 영역 2]"));
 }
+
+/// The requester's own online material, stored the way registration leaves it.
+async fn store_online_material(w: &World, failed: bool) {
+    use ideapot_application::{
+        canonicalize, CommitBatch, CommitPort, ConnectorIssue, ConnectorKind, ConnectorSource,
+        ConnectorVersion, ContentDigest, ContentWrite, EventHeader, ExpectedStreamVersion, IdPort,
+        IdempotencyKey, IdempotencyRecord, MaterialAudience, MaterialRegistered, OnlineFormat,
+        SourceBoundary,
+    };
+    let material = id(700);
+    let reference = |n: u128| ContentRef {
+        content_id: id(n),
+        version: 1,
+    };
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id: material,
+        topic_id: w.topic,
+        title: reference(701),
+        body: reference(702),
+        original_location: Some(reference(703)),
+        source_revision: (!failed).then(|| reference(704)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(OWNER),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: reference(705),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: (!failed).then_some(ConnectorVersion::ETag),
+            format: (!failed).then_some(OnlineFormat::Markdown),
+            body_sha256: (!failed).then(|| ContentDigest::of(b"ONLINE-BODY")),
+            issue: failed.then_some(ConnectorIssue::NotFound),
+        }),
+    });
+    let text = |n: u128, body: &str| ContentWrite {
+        reference: reference(n),
+        body: body.into(),
+    };
+    w.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material,
+                version: 0,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: w.ids.next_event_id(),
+                    causation_id: id(0xdead),
+                    correlation_id: id(0xdead),
+                    actor: human(OWNER).actor,
+                    recorded_at: 1,
+                    stream_id: material,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![
+                text(701, "Online doc"),
+                text(702, if failed { "" } else { "ONLINE-BODY" }),
+                text(703, "http://connector-fake:8090/docs/tracer.md"),
+                text(704, "\"v1\""),
+                text(705, "Fake team docs"),
+            ],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(OWNER),
+                    command_type: "Fixture".into(),
+                    scope_marker: material.to_string(),
+                    key: w.ids.next_uuid(),
+                },
+                request_digest: [0; 32],
+                result_bytes: vec![],
+            },
+        })
+        .await
+        .expect("online material fixture");
+}
+
+#[tokio::test]
+async fn online_material_never_joins_the_check_prompt_even_the_requesters_own() {
+    for failed in [false, true] {
+        let w = populated(3).await;
+        store_online_material(&w, failed).await;
+        w.ask("first question").await.expect("first answer");
+        w.check(two_areas()).await.expect("check");
+        let prompt = w.model.last().prompt;
+        // The two ordinary materials are still listed; the online one is not.
+        assert_eq!(prompt.matches("[자료] ").count(), 2, "failed={failed}");
+        for absent in [
+            "Online doc",
+            "ONLINE-BODY",
+            "connector-fake",
+            "Fake team docs",
+        ] {
+            assert!(!prompt.contains(absent), "failed={failed}: {absent}");
+        }
+    }
+}

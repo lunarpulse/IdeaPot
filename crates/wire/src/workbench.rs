@@ -419,6 +419,10 @@ pub struct MaterialWire {
     pub withdrawal: Option<ChangeReasonWire>,
     #[serde(default)]
     pub access_losses: Vec<ChangeReasonWire>,
+    /// Present only for an online material (and only the registrant reads
+    /// one); omitted otherwise so every other material's keys are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online: Option<crate::connector::OnlineMaterialWire>,
 }
 /// How S-05 shows an offline record; the recorder is `MaterialWire::contributor`
 /// and the known time `MaterialWire::authored_at_micros`.
@@ -632,6 +636,7 @@ mod tests {
             can_report_access_lost: false,
             withdrawal: None,
             access_losses: Vec::new(),
+            online: None,
         }
     }
 

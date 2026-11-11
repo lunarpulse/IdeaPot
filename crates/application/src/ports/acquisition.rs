@@ -1,9 +1,10 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! AcquisitionPort — driven port for reading source content into the application.
 //!
-//! Adapters implement this trait for each source kind (local filesystem, git, URL,
-//! mount). Story 1.8 implements only the `LocalFileAdapter` behind the `local_fs`
-//! feature; git/mount/URL adapters are deferred to Epic 4.
+//! Artifact import only: the `LocalFileAdapter` behind the `local_fs` feature
+//! reads a local file. External sources (online documents, Git, chat) are not
+//! acquired here; they go through `ConnectorFetchPort` (epic 11) and are
+//! registered as materials.
 //!
 //! The port is intentionally async because future adapters (git, network mounts)
 //! perform I/O. The v1 `LocalFileAdapter` implementation is synchronous underneath

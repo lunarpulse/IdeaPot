@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 const SOURCE: &str = include_str!("../../../config/input-budget.json");
 
 /// Highest config version this build understands.
-pub const SUPPORTED_VERSION: u32 = 4;
+pub const SUPPORTED_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +22,7 @@ pub struct InputBudget {
     pub image: ImageBudget,
     pub offline: OfflineBudget,
     pub extraction: ExtractionBudget,
+    pub web: WebBudget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -79,6 +80,20 @@ pub struct ExtractionBudget {
     pub max_concurrent: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebBudget {
+    /// Largest online document body accepted (`Content-Length` pre-check and
+    /// accumulated chunk limit).
+    pub max_bytes: u64,
+    /// More characters in the normalized text make the fetch fail as too large.
+    pub max_chars: u64,
+    /// Wall-clock limit of one fetch, redirects and body included.
+    pub timeout_ms: u64,
+    /// More redirect hops make the response invalid.
+    pub max_redirects: u32,
+}
+
 impl InputBudget {
     /// Parses and validates a budget document.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -133,6 +148,10 @@ impl InputBudget {
                 "extraction.max_concurrent",
                 u64::from(budget.extraction.max_concurrent),
             ),
+            ("web.max_bytes", budget.web.max_bytes),
+            ("web.max_chars", budget.web.max_chars),
+            ("web.timeout_ms", budget.web.timeout_ms),
+            ("web.max_redirects", u64::from(budget.web.max_redirects)),
         ] {
             if value == 0 {
                 return Err(format!("input budget: {name} must be positive"));
@@ -158,17 +177,18 @@ pub fn input_budget() -> &'static InputBudget {
 mod tests {
     use super::*;
 
-    const VALID: &str = r#"{"version":4,"basis":"fixture",
+    const VALID: &str = r#"{"version":5,"basis":"fixture",
         "pdf":{"max_bytes":1,"max_pages":1},
         "docx":{"max_bytes":1,"max_uncompressed_bytes":1,"max_entries":1},
         "image":{"max_bytes":1,"max_interpretation_chars":1,"max_position_chars":1},
         "offline":{"max_quote_chars":1,"max_interpretation_chars":1,"max_context_chars":1,"max_reason_chars":1},
-        "extraction":{"timeout_ms":1,"max_chars":1,"max_concurrent":1}}"#;
+        "extraction":{"timeout_ms":1,"max_chars":1,"max_concurrent":1},
+        "web":{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}}"#;
 
     #[test]
     fn committed_budget_parses_with_fixture_values() {
         let budget = InputBudget::parse(SOURCE).unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(budget.version, 4);
+        assert_eq!(budget.version, 5);
         assert_eq!(budget.basis, "fixture");
         assert_eq!(
             budget.pdf,
@@ -210,6 +230,15 @@ mod tests {
                 max_concurrent: 2
             }
         );
+        assert_eq!(
+            budget.web,
+            WebBudget {
+                max_bytes: 1_048_576,
+                max_chars: 200_000,
+                timeout_ms: 3000,
+                max_redirects: 3
+            }
+        );
         assert_eq!(input_budget(), &budget);
     }
 
@@ -222,7 +251,7 @@ mod tests {
     fn invalid_budgets_are_rejected() {
         let texts =
             vec![
-            VALID.replace(r#""version":4"#, r#""version":3"#),
+            VALID.replace(r#""version":5"#, r#""version":4"#),
             VALID.replace(r#""basis":"fixture""#, r#""basis":"""#),
             VALID.replace(r#""max_pages":1}"#, r#""max_pages":1,"extra":1}"#),
             VALID.replace(r#""extraction":{"#, r#""extra":{},"extraction":{"#),
@@ -238,6 +267,12 @@ mod tests {
                 "",
             ),
             VALID.replace(r#""max_reason_chars":1}"#, r#""max_reason_chars":1,"extra":1}"#),
+            // Version 5 requires the web section.
+            VALID.replace(
+                r#""web":{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}"#,
+                r#""web":{"max_bytes":1,"max_chars":1,"timeout_ms":1}"#,
+            ),
+            VALID.replace(r#""max_redirects":1}"#, r#""max_redirects":1,"extra":1}"#),
             r#"{"version":1,"basis":"fixture","pdf":{"max_bytes":1}}"#.into(),
             "not json".into(),
         ];
@@ -262,6 +297,10 @@ mod tests {
             ("extraction", "timeout_ms"),
             ("extraction", "max_chars"),
             ("extraction", "max_concurrent"),
+            ("web", "max_bytes"),
+            ("web", "max_chars"),
+            ("web", "timeout_ms"),
+            ("web", "max_redirects"),
         ] {
             let section_at = VALID
                 .find(&format!(r#""{section}":{{"#))

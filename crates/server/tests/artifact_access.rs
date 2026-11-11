@@ -361,6 +361,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let not_found = refusal("not found");
 

@@ -39,6 +39,7 @@ fn material(owner: u128) -> MaterialRegistered {
         registered_by: id(owner),
         attachment: None,
         offline: None,
+        connector: None,
     }
 }
 fn grant(sharer: u128, recipients: Vec<Uuid>, item: SharedItem) -> ShareState {

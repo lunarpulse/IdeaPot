@@ -243,6 +243,7 @@ async fn client_relay_is_member_writable_shared_identifier_free_and_hidden_from_
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let not_found = refusal("not found");
     let before = store.event_count();

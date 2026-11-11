@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "basis": "fixture",
   "pdf": {
     "max_bytes": 1048576,
@@ -25,5 +25,11 @@
     "timeout_ms": 10000,
     "max_chars": 200000,
     "max_concurrent": 2
+  },
+  "web": {
+    "max_bytes": 1048576,
+    "max_chars": 200000,
+    "timeout_ms": 3000,
+    "max_redirects": 3
   }
 }

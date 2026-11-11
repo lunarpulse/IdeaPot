@@ -36,6 +36,7 @@ fn material(position: u64, private: bool) -> SequencedEvent {
         registered_by: Uuid::from_u128(2),
         attachment: None,
         offline: None,
+        connector: None,
     });
     SequencedEvent {
         cursor: LedgerPosition(position),
@@ -196,6 +197,97 @@ async fn reconnect_rechecks_then_replays_visible_records_only_in_ledger_order() 
     assert!(tokio::time::timeout(Duration::from_millis(20), body.next())
         .await
         .is_err());
+}
+
+/// An online material registered by member 2: registrant-only with a source.
+fn online_material(position: u64, failed: bool) -> SequencedEvent {
+    let mut sequenced = material(position, true);
+    let DomainEvent::MaterialRegistered(event) = &mut sequenced.recorded.event else {
+        unreachable!("material fixture")
+    };
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(901),
+        version: 1,
+    };
+    event.original_location = Some(reference.clone());
+    event.source_revision = (!failed).then(|| reference.clone());
+    event.connector = Some(ideapot_application::ConnectorSource {
+        kind: ideapot_application::ConnectorKind::Web,
+        connection: "fake-docs".into(),
+        provider: reference,
+        boundary: ideapot_application::SourceBoundary::ConnectionInternal,
+        collected_at_micros: 1,
+        version: (!failed).then_some(ideapot_application::ConnectorVersion::ETag),
+        format: (!failed).then_some(ideapot_application::OnlineFormat::Markdown),
+        body_sha256: (!failed).then(|| ideapot_application::ContentDigest::of(b"text")),
+        issue: failed.then_some(ideapot_application::ConnectorIssue::NotFound),
+    });
+    let stored = sequenced.recorded.event.clone();
+    sequenced.recorded.header.payload = canonicalize(&stored);
+    sequenced
+}
+
+#[tokio::test]
+async fn online_material_reaches_only_its_registrant() {
+    // Member 1 subscribes; member 2 registered the online materials.
+    let (state, _, _) = fixture(
+        vec![
+            online_material(1, false),
+            material(2, false),
+            online_material(3, true),
+            material(4, false),
+        ],
+        4,
+    );
+    let mut body = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        next_notification(&mut body).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    for position in [2, 4] {
+        let notification = next_notification(&mut body).await;
+        assert_eq!(notification.kind, ChangeKind::Material);
+        assert_eq!(
+            ChaChaCursorToken::new([7; 32])
+                .decode(&notification.cursor)
+                .unwrap(),
+            LedgerPosition(position)
+        );
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(20), body.next())
+        .await
+        .is_err());
+    // The registrant themself is notified of both.
+    let (state, _, _) = fixture_as(
+        vec![online_material(1, false), online_material(3, true)],
+        3,
+        2,
+    );
+    let mut body = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        next_notification(&mut body).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    for position in [1, 3] {
+        let notification = next_notification(&mut body).await;
+        assert_eq!(notification.kind, ChangeKind::Material);
+        assert_eq!(
+            ChaChaCursorToken::new([7; 32])
+                .decode(&notification.cursor)
+                .unwrap(),
+            LedgerPosition(position)
+        );
+    }
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@
 //! Dependencies: `domain`, `kernel`, `wire`.
 
 pub mod attachment_lifecycle;
+pub mod connectors_config;
 pub mod input_budget;
 pub mod ports;
 pub mod projections;
@@ -152,6 +153,7 @@ pub use ports::ai_session::{
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
+pub use ports::connector::{ConnectorFetchPort, FetchedBody, WebFetchOutcome, WebFetchRequest};
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
 pub use ports::extraction::{position_marked, ExtractionOutcome, ExtractionPort, PositionUnit};
@@ -219,6 +221,10 @@ pub use services::concept::{
     ConceptService, CorrectLinkRequest, CorrectMeaningRequest, CorrectRelationRequest,
     CreateConceptRequest, LinkReceipt, RecordLinkRequest, RecordRelationRequest, RelationReceipt,
     RetractLinkRequest, RetractRelationRequest,
+};
+pub use services::connector::{
+    online_sources, preview_online_material, register_online_material, version_kind_label,
+    ConnectorPorts,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
@@ -322,9 +328,10 @@ pub use ideapot_domain::concept::{
     RetractLink, RetractRelation, Retraction,
 };
 pub use ideapot_domain::source::{
-    original_kind, signature_media_type, version_is_unconfirmed, ExtractionIssue, ExtractionState,
-    InputChannel, MaterialAccessLost, MaterialAttachment, MaterialAudience, MaterialRegistered,
-    MaterialRevised, MaterialWithdrawn, OfflineKind, OfflineRecord, DOCX_MEDIA_TYPE,
+    original_kind, signature_media_type, version_is_unconfirmed, ConnectorIssue, ConnectorKind,
+    ConnectorSource, ConnectorVersion, ExtractionIssue, ExtractionState, InputChannel,
+    MaterialAccessLost, MaterialAttachment, MaterialAudience, MaterialRegistered, MaterialRevised,
+    MaterialWithdrawn, OfflineKind, OfflineRecord, OnlineFormat, SourceBoundary, DOCX_MEDIA_TYPE,
     IMAGE_MEDIA_TYPES, JPEG_MEDIA_TYPE, PDF_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 pub use ideapot_domain::topic::scope_objection::{

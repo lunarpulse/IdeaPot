@@ -918,10 +918,11 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 61 spec files and 166 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 62 spec files and 170 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
+`online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
@@ -975,7 +976,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 60 baseline specifications first;
+The `existing` Playwright project runs the 61 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1286,12 +1287,13 @@ digest, fit the budget and carry the signature. A retry reuses the uploaded
 reference and the same command ID.
 
 The limits are the versioned input budget in `config/input-budget.json`
-(`version` 4): `pdf.max_bytes` / `pdf.max_pages`,
+(`version` 5): `pdf.max_bytes` / `pdf.max_pages`,
 `docx.max_bytes` / `docx.max_uncompressed_bytes` / `docx.max_entries`,
 `extraction.timeout_ms` / `extraction.max_chars` / `extraction.max_concurrent`,
-`image.max_bytes` / `image.max_interpretation_chars` / `image.max_position_chars`, and
+`image.max_bytes` / `image.max_interpretation_chars` / `image.max_position_chars`,
 `offline.max_context_chars` / `offline.max_quote_chars` /
-`offline.max_interpretation_chars` / `offline.max_reason_chars` (offline records, below).
+`offline.max_interpretation_chars` / `offline.max_reason_chars` (offline records, below), and
+`web.max_bytes` / `web.max_chars` / `web.timeout_ms` / `web.max_redirects` (online material, below).
 Larger uploads get **The PDF exceeds the input size limit**, **The DOCX exceeds
 the input size limit** or **The image exceeds the input size limit** (413) on
 **Material file**, a wrong signature **The file is not a PDF** / **The file is not
@@ -1388,6 +1390,96 @@ for its recipients: kind, status label, participation context and the quote,
 interpretation or missing reason blocks without their markers (a shared image
 likewise keeps "Extraction unconfirmed", its reason and its position).
 
+**Online material (S-05).** A document from a web source the deployment allows
+is registered from its address: in **Register material** choose **Material
+input** → **Online material**. The form says **Online material is fetched from
+an allowed source when you preview it and again when you register it. Only you
+can see it. It cannot be shared yet and is never sent to the AI.** and only then
+reads the deployment's sources (no new loading text when the page opens).
+**Online source** offers each configured web connection as `{label} —
+{boundary}` (**Public web** or **Connection-internal document**) with **Allowed
+addresses start with: …**; a deployment without connections shows **No online
+sources are configured for this deployment.** **Address** must be a full
+`http://` or `https://` address of at most 2048 characters whose origin (scheme,
+host and port) is exactly one of the source's allowed origins; the default port
+is normalized and a fragment dropped, while raw control characters (checked
+before trimming), a relative address, a user name or password and a query are
+refused (**Remove control characters from the address.**, **Enter a full address
+starting with https:// or http://.**, **Remove the user name or password from
+the address.**, **Remove the query (the part after ?) from the address.**).
+**Material title** takes 1–200 characters.
+
+**Preview online material** (**Fetching…**) fetches the document once and
+records nothing: **Source**, **Source boundary**, **Address**, **Fetched from**
+(only after a redirect), **Collected at** (UTC), **Version: ETag "…"** or
+**Version: content digest**, **SHA-256**, **Format: Markdown|Plain text · N
+bytes · N characters**, **What will be stored: …** and the text that will be
+stored. **Register online material** fetches it again and records it only when
+the stored text still has the previewed SHA-256; otherwise **The document
+changed since your preview. Preview it again.** (a failed second fetch: **The
+document could not be fetched again: {reason}. Preview it again.**). Only
+`text/markdown` and `text/plain` (no charset, `utf-8` or `us-ascii`) without a
+content encoding are accepted; the stored text is the UTF-8 body without a BOM,
+with CRLF/CR as LF, no control characters other than tab and newline, not empty
+and at most `web.max_chars` characters. The response bytes are not kept. The
+version is the document's ETag (printable ASCII, at most 256 characters) or,
+without one, `sha256:<hex>` of the stored text; `Last-Modified` is not used.
+
+A fetch that fails shows **Could not fetch: {reason}.** with one of **The source
+did not answer in time**, **The document exceeds the size limit**, **The
+document is not plain text or Markdown**, **The source denied access**, **The
+source has no document at this address**, **The source asked to slow down**,
+**The source could not be reached or reported an error** or **The source sent a
+response that could not be read**, and offers **Register as unconfirmed**. That
+fetches again and records an unconfirmed material (no text, the reason of that
+second fetch) only while it still fails; a document that answers now is refused
+with **The document can be fetched now. Preview it again before registering.**
+An address outside the source's origins, a host that resolves to any address
+the connection's network policy blocks, and a redirect leaving the source's
+origins all get **This address is not among the allowed online sources.**,
+write nothing and cannot be registered as unconfirmed. Every resolved address
+is checked and the connection uses only those addresses: loopback,
+link-local (including `169.254.169.254`), carrier-grade NAT, multicast and other
+special ranges are always blocked, and a `public` network also blocks RFC 1918,
+ULA and documentation ranges (a `private` network allows those). Redirects are
+followed by hand, each hop checked again, up to `web.max_redirects`; the fetch
+uses no proxy, cookies, credentials or compression (`User-Agent:
+IdeaPot-connector/1`), and the whole fetch including redirects and the body is
+bounded by `web.timeout_ms` and the body by `web.max_bytes` (`Content-Length`
+and the received bytes). Logs and spans carry no address, connection, response
+status, header or body.
+
+The record shows **Channel: Online material**, the address as **Original
+location**, the ETag or digest as **Original version** and the **Online source**
+group: **Source** (the connection's label at registration), **Source
+boundary**, **Collected at**, **Version kind: ETag** or **Version kind: content
+digest** and **Stored copy SHA-256: …** (full digest on hover); an unconfirmed
+one shows **Unconfirmed: {reason}** and **Never offered as evidence or AI
+context.** instead. **Open material** shows the **Stored copy** as plain text,
+not rendered Markdown. Online material is always **Only me**: other members,
+their notifications and nonmembers never see it; it cannot be shared
+(**Online material cannot be shared yet.**), is never offered as AI context
+(session materials or breadth-and-depth inputs) and has no **Register new
+version**. Its registrant may cite a fetched one as claim evidence; an
+unconfirmed one is never offered. When a registration's response is lost,
+**Outcome unknown: the online material may have been registered.** and **Retry
+registering the online material** stay outside the form through live updates
+and **Reload workbench**, and the retry resends the exact request (same command
+ID), which returns the original receipt without fetching again.
+
+The operator configures the sources in a versioned JSON file named by
+`IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 1, "basis": …,
+"connections": [{"id", "kind": "web", "label", "boundary": "public_web" |
+"connection_internal", "network": "public" | "private", "origins": [...]}]}`.
+Unknown keys are refused; ids are unique slugs (`[a-z0-9-]`, at most 40
+characters, no leading or trailing `-`), labels have 1–80 characters without
+control characters, and each of the at most 32 connections has 1–32 origins
+with an `http`/`https` scheme, a domain-name host (no IP literal), the path `/`
+only and no user name, query or fragment. Unset or empty means no online
+sources; a file that does not parse stops the server at startup without
+printing its content. The production `app` service sets none; the e2e profiles
+use `config/connectors-e2e.json`.
+
 `attachments.spec.ts` covers the corrupt (header-only) PDF as unconfirmed,
 download, both channels' size and signature errors, the 404 for a member who
 cannot see the material and the composer exclusion; the checked-in text
@@ -1410,6 +1502,26 @@ evidence), a recorder explanation and a missing record without a date
 (**Unknown**, their status labels and text, absent from claim evidence and AI
 material), and checks that a blank participation context is refused inline
 without a commit.
+
+`online-material.spec.ts` (4 tests) fetches only from the compose
+`connector-fake` service (test-kit binary `ideapot-connector-fake` in the
+`test-kit-runtime` image, internal network only, also reachable as
+`public-web.connector-fake.test`): documents on port 8090 (the allowed origins
+of `config/connectors-e2e.json`) and a control API on 8091 that only Playwright
+uses (`CONNECTOR_FAKE_CONTROL_URL`, default `http://connector-fake:8091`) to
+serve each test's documents under unique paths and count their requests. It
+starts from `e2e/fixtures/connector-web.json`. The spec covers a preview and
+registration whose SHA-256 matches an independently computed digest of the
+normalized fixture text, shown to the registrant only with no notification,
+response or DOM trace for the other member or a nonmember; refusals of origins
+outside the source, a private resolution under the `public` network, redirects
+outside the source or to the metadata address, query and user name addresses
+and a nonmember's preview, with no request to the refused targets and no write;
+403, oversized, slow and `text/html` failures, an unconfirmed registration kept
+out of claim evidence and AI materials, and refusals after a change or a
+recovery; and a lost registration response recovered with the byte-identical
+request after live updates and Reload. It needs the compose profiles; a native
+Playwright run outside compose has no fake source.
 
 Registrants can use **Register new version** on their **Topic members**
 materials (never on offline records) with a non-empty UTF-8 `.md` file and **Reason for new version**; a

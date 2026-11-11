@@ -225,6 +225,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let session =
         with_request_principal(Some(actor(owner)), open_topic_ai_session(topic.to_string()))

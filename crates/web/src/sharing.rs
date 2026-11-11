@@ -481,9 +481,9 @@ fn current_summary_materials(
         .iter()
         .copied()
         .filter(|id| {
-            materials
-                .iter()
-                .any(|material| material.material_id == *id && crate::workbench::citable(material))
+            materials.iter().any(|material| {
+                material.material_id == *id && crate::workbench::ai_selectable(material)
+            })
         })
         .collect()
 }
@@ -996,7 +996,7 @@ pub fn SharingWorkspace(
                     } } "Include Q&A {index + 1}" }
                 }
                 if let Some(Ok(data)) = &*materials.read() {
-                    for material in data.materials.iter().filter(|material| crate::workbench::citable(material)) {
+                    for material in data.materials.iter().filter(|material| crate::workbench::ai_selectable(material)) {
                         label { class: "block", input { r#type: "checkbox", checked: summary_materials.read().contains(&material.material_id), onchange: {
                             let id = material.material_id; move |event: Event<FormData>| toggle(summary_materials, id, event.checked())
                         } } "Attach material: {material.title}" }

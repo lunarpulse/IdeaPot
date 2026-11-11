@@ -238,6 +238,7 @@ async fn selected_material_publication_retry_and_stop_apply_to_new_reads() {
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         }),
         material,
         0,
@@ -527,6 +528,7 @@ async fn derivative_requires_each_input_grant_and_disappears_when_source_stops()
             registered_by: registrant,
             attachment: None,
             offline: None,
+            connector: None,
         }),
         material,
         0,
@@ -949,6 +951,18 @@ async fn share_summary_of_pdf(
     offline: Option<OfflineKind>,
     availability_loss: Option<bool>,
 ) -> Result<Vec<Uuid>, SharingError> {
+    share_summary_of(revise_to, offline, availability_loss, false).await
+}
+
+/// [`share_summary_of_pdf`]; with `online`, the summarized material is the
+/// owner's fetched online material (a stored summary can never legitimately
+/// reference one, so the share path must refuse it itself).
+async fn share_summary_of(
+    revise_to: Option<ExtractionState>,
+    offline: Option<OfflineKind>,
+    availability_loss: Option<bool>,
+    online: bool,
+) -> Result<Vec<Uuid>, SharingError> {
     let store = Arc::new(MemoryCommitPort::default());
     let ids = FakeId::new(200, 2000);
     let clock = FakeClock::new(1);
@@ -1001,22 +1015,48 @@ async fn share_summary_of_pdf(
             topic_id: topic,
             title: reference(31),
             body: reference(32),
-            original_location: None,
-            source_revision: None,
+            original_location: online.then(|| reference(38)),
+            source_revision: online.then(|| reference(39)),
             authored_at_micros: None,
-            audience: MaterialAudience::TopicMembers,
+            audience: if online {
+                MaterialAudience::Registrant
+            } else {
+                MaterialAudience::TopicMembers
+            },
             registered_by: owner,
-            attachment: offline
-                .is_none()
+            attachment: (offline.is_none() && !online)
                 .then(|| original(33, ExtractionState::Extracted)),
             offline: offline.map(|kind| OfflineRecord {
                 kind,
                 participation_context: reference(37),
             }),
+            connector: online.then(|| ConnectorSource {
+                kind: ConnectorKind::Web,
+                connection: "fake-docs".into(),
+                provider: reference(40),
+                boundary: SourceBoundary::ConnectionInternal,
+                collected_at_micros: 1_700_000_000_000_000,
+                version: Some(ConnectorVersion::ETag),
+                format: Some(OnlineFormat::Markdown),
+                body_sha256: Some(ContentDigest::of(b"[page 1]\nExtracted")),
+                issue: None,
+            }),
         }),
         material,
         0,
         vec![
+            ContentWrite {
+                reference: reference(38),
+                body: "http://connector-fake:8090/docs/tracer.md".into(),
+            },
+            ContentWrite {
+                reference: reference(39),
+                body: "\"v1\"".into(),
+            },
+            ContentWrite {
+                reference: reference(40),
+                body: "Fake team docs".into(),
+            },
             ContentWrite {
                 reference: reference(31),
                 body: "Pilot PDF".into(),
@@ -1231,6 +1271,19 @@ async fn shared_summary_inputs_exclude_offline_explanations_and_missing_records(
     }
 }
 
+#[tokio::test]
+async fn a_stored_summary_of_online_material_is_never_shared() {
+    // The same summary of an ordinary Topic-members material shares fine.
+    let shared = share_summary_of(None, None, None, false).await;
+    assert!(shared.is_ok(), "{shared:?}");
+    // Online material is refused by the share path itself (revert-sensitive:
+    // `excluded` alone would let it through).
+    assert_eq!(
+        share_summary_of(None, None, None, true).await,
+        Err(SharingError::NotFound)
+    );
+}
+
 /// An "Only me" offline record of `kind` shared directly with a member; the
 /// recipient's received content.
 async fn received_offline_share(kind: OfflineKind, body: &str) -> SharingContentWire {
@@ -1288,6 +1341,7 @@ async fn received_offline_share(kind: OfflineKind, body: &str) -> SharingContent
                 kind,
                 participation_context: reference(63),
             }),
+            connector: None,
         }),
         material,
         0,
@@ -1460,6 +1514,7 @@ impl StaleSharingFixture {
                 registered_by: owner,
                 attachment: None,
                 offline: None,
+                connector: None,
             }),
             material,
             0,
@@ -2464,4 +2519,146 @@ async fn material_grant_after_final_snapshot_conflicts_but_hidden_revision_does_
             }
         }
     }
+}
+
+#[tokio::test]
+async fn online_material_cannot_be_selected_for_sharing() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ids = FakeId::new(100, 1000);
+    let clock = FakeClock::new(1);
+    let owner = Uuid::from_u128(1);
+    let recipient = Uuid::from_u128(2);
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        &clock,
+        &principal(owner),
+        OpenTopicRequest {
+            command_id: ids.next_uuid(),
+            title: "Topic".into(),
+            purpose: "Purpose".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: recipient,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let material = Uuid::from_u128(30);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: material,
+            topic_id: topic,
+            title: reference(31),
+            body: reference(32),
+            original_location: Some(reference(33)),
+            source_revision: Some(reference(34)),
+            authored_at_micros: None,
+            audience: MaterialAudience::Registrant,
+            registered_by: owner,
+            attachment: None,
+            offline: None,
+            connector: Some(ConnectorSource {
+                kind: ConnectorKind::Web,
+                connection: "fake-docs".into(),
+                provider: reference(35),
+                boundary: SourceBoundary::ConnectionInternal,
+                collected_at_micros: 1_700_000_000_000_000,
+                version: Some(ConnectorVersion::ETag),
+                format: Some(OnlineFormat::Markdown),
+                body_sha256: Some(ContentDigest::of(b"Online text")),
+                issue: None,
+            }),
+        }),
+        material,
+        0,
+        vec![
+            ContentWrite {
+                reference: reference(31),
+                body: "Online doc".into(),
+            },
+            ContentWrite {
+                reference: reference(32),
+                body: "Online text".into(),
+            },
+            ContentWrite {
+                reference: reference(33),
+                body: "http://connector-fake:8090/docs/tracer.md".into(),
+            },
+            ContentWrite {
+                reference: reference(34),
+                body: "\"v1\"".into(),
+            },
+            ContentWrite {
+                reference: reference(35),
+                body: "Fake team docs".into(),
+            },
+        ],
+    )
+    .await;
+    let sessions = Arc::new(Sessions(store.clone(), None));
+    let service = SharingService::new(store.clone(), sessions.clone(), store.clone());
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let refused = Err(SharingError::Invalid(
+        "Online material cannot be shared yet.".into(),
+    ));
+    assert_eq!(
+        service
+            .preview(
+                owner,
+                SharingPreviewRequestWire {
+                    topic_id: topic,
+                    items: items.clone(),
+                    recipients: vec![recipient],
+                },
+            )
+            .await
+            .map(|_| ()),
+        refused
+    );
+    let before = store.event_count();
+    assert_eq!(
+        handle_share_items(
+            ideapot_application::ShareItemsPorts {
+                commit: store.as_ref(),
+                reads: store.clone(),
+                sessions: sessions.clone(),
+                content: store.clone(),
+                ids: &ids,
+                clock: &clock,
+            },
+            &principal(owner),
+            ShareItemsWire {
+                command_id: ids.next_uuid(),
+                topic_id: topic,
+                items,
+                recipients: vec![recipient],
+                expected_versions: Vec::new(),
+            },
+        )
+        .await
+        .map(|_| ()),
+        // No preview of an online material exists to name a valid token.
+        Err(SharingError::Conflict)
+    );
+    assert_eq!(store.event_count(), before, "nothing was shared");
+    assert!(service.received(recipient, topic).await.unwrap().is_empty());
 }

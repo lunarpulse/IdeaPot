@@ -15,7 +15,7 @@ if (!ownerPassword || !memberPassword || !cli) throw new Error("Set IDEAPOT_CLI 
 // The versioned input budget the server enforces (`config/input-budget.json`,
 // mounted at `/config` beside `/e2e` in compose; the repo root natively).
 const budget = JSON.parse(readFileSync(join(__dirname, "..", "config", "input-budget.json"), "utf8"));
-if (budget.version !== 4) throw new Error("config/input-budget.json must be version 4");
+if (budget.version !== 5) throw new Error("config/input-budget.json must be version 5");
 const PDF_MAX_BYTES: number = budget.pdf.max_bytes;
 const DOCX_MAX_BYTES: number = budget.docx.max_bytes;
 const IMAGE_MAX_BYTES: number = budget.image.max_bytes;

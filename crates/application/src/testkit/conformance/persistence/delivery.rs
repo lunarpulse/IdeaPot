@@ -155,6 +155,7 @@ pub(super) async fn delivery(
             registered_by: owner,
             attachment: None,
             offline: None,
+            connector: None,
         })],
     );
     private.events[0].header.recorded_at = NOW_MICROS - 400_000;

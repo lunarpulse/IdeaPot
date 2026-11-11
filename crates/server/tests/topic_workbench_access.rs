@@ -210,6 +210,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     use ideapot_application::ports::CursorTokenPort;
     use ideapot_wire::ReflectedReadWire;

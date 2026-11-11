@@ -235,6 +235,7 @@ async fn relays_and_no_responses_are_member_writable_hidden_from_outsiders_and_r
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let posed = with_request_principal(
         Some(actor(consultant)),

@@ -192,6 +192,7 @@ async fn premise_links_are_read_alike_with_candidates_only_for_related_members()
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     relate(store.as_ref(), owner, topic, owner).await;
     relate(store.as_ref(), owner, topic, related).await;

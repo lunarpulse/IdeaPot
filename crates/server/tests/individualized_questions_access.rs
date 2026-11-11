@@ -340,6 +340,7 @@ async fn private_key_questions_are_owner_only_and_leave_no_trace_for_other_membe
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
 
     // A shared key question both members can answer; the member records a

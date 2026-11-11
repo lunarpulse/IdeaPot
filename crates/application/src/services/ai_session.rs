@@ -1026,8 +1026,9 @@ pub async fn compose_summary(
         {
             return Err(AiSessionCommandError::NotFound);
         }
-        // One exclusion judgment covers extraction and material availability.
-        if material.excluded() {
+        // One exclusion judgment covers extraction, material availability and
+        // online material, which is never sent to the model.
+        if material.ai_excluded() {
             return Err(AiSessionCommandError::Denied);
         }
         materials.push(material);

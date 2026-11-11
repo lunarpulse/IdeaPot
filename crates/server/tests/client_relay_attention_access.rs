@@ -222,6 +222,7 @@ async fn summary_is_shared_and_hidden_while_attention_routes_only_to_related_mem
         ai_context_input_budget: None,
         durable_doorbell: Arc::new(|_| {}),
         extraction: Some(Arc::new(StubExtractionPort::new())),
+        connector: None,
     });
     let refused = dioxus::prelude::ServerFnError::new("not found").to_string();
     assert_eq!(

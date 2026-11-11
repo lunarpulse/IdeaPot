@@ -161,6 +161,21 @@ services:
         condition: service_healthy
     command: ["/app/cli", "blob-bucket", "create"]
 
+  # Epic 11: fake online sources for the e2e profiles (D3, D9); internal only.
+  # Documents on 8090 (allowed origins), control API on 8091 (Playwright only).
+  connector-fake:
+    profiles: ["e2e", "turso-e2e"]
+    build: *rustfs-init-build
+    command: ["/app/connector-fake"]
+    environment:
+      CONNECTOR_FAKE_FIXTURE: /e2e/fixtures/connector-web.json
+    volumes:
+      - ./e2e:/e2e:ro
+    networks:
+      default:
+        aliases:
+          - public-web.connector-fake.test
+
   app-e2e:
     profiles: ["e2e"]
     build:
@@ -180,14 +195,19 @@ services:
       PORT: 8080
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
+      IDEAPOT_CONNECTORS_CONFIG: /config/connectors-e2e.json
       <<: *e2e-s3-env
     # Playwright reaches app-e2e through the internal Compose network.
     # app-e2e intentionally has no host port mapping.
+    volumes:
+      - ./config:/config:ro
     depends_on:
       postgres:
         condition: service_healthy
       rustfs-init:
         condition: service_completed_successfully
+      connector-fake:
+        condition: service_started
     command: ["/bin/sh", "-ec", "/app/cli migrate && exec /app/server"]
 
   seed:
@@ -282,6 +302,7 @@ services:
       PORT: 8080
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
+      IDEAPOT_CONNECTORS_CONFIG: /config/connectors-e2e.json
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
       TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
@@ -292,9 +313,12 @@ services:
       - turso-e2e-data:/data
       - ./e2e:/e2e:ro
       - ./demo:/demo:ro
+      - ./config:/config:ro
     depends_on:
       rustfs-turso-init:
         condition: service_completed_successfully
+      connector-fake:
+        condition: service_started
     command: ["/bin/sh", "-ec", "/app/cli migrate && /app/cli seed --fixture /demo/fixture.json --json && first=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && second=$$(/app/cli seed --fixture /e2e/fixtures/tracer.json --json) && [ \"$$first\" = \"$$second\" ] && printf '%s\\n' \"$$second\" && exec /app/server"]
 
   playwright-turso:

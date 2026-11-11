@@ -1,7 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Material registration owns its own stream; authorization precedes this decision.
 use crate::topic::ContentRef;
-use ideapot_kernel::blob::BlobRef;
+use ideapot_kernel::blob::{BlobRef, ContentDigest};
 use ideapot_kernel::canonical::{CanonicalEncode, CanonicalEncoder};
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
@@ -280,15 +280,200 @@ impl CanonicalEncode for OfflineRecord {
     }
 }
 
+/// What kind of external source a connector material was fetched from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConnectorKind {
+    /// A document fetched over HTTP(S) from an allowed web origin.
+    Web,
+}
+
+impl CanonicalEncode for ConnectorKind {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Web => "Web",
+        });
+    }
+}
+
+/// The closed boundary label of an online source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceBoundary {
+    PublicWeb,
+    ConnectionInternal,
+}
+
+impl SourceBoundary {
+    /// The label S-05 and the preview show.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::PublicWeb => "Public web",
+            Self::ConnectionInternal => "Connection-internal document",
+        }
+    }
+}
+
+impl CanonicalEncode for SourceBoundary {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::PublicWeb => "PublicWeb",
+            Self::ConnectionInternal => "ConnectionInternal",
+        });
+    }
+}
+
+/// What the version marker of an online document is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConnectorVersion {
+    /// The source's ETag; the marker text is the material's source revision.
+    ETag,
+    /// No usable ETag: the marker is the SHA-256 of the stored text.
+    ContentDigest,
+}
+
+impl CanonicalEncode for ConnectorVersion {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::ETag => "ETag",
+            Self::ContentDigest => "ContentDigest",
+        });
+    }
+}
+
+/// The format an online document was normalized from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnlineFormat {
+    Markdown,
+    PlainText,
+}
+
+impl OnlineFormat {
+    /// The label the preview shows.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Markdown => "Markdown",
+            Self::PlainText => "Plain text",
+        }
+    }
+}
+
+impl CanonicalEncode for OnlineFormat {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::Markdown => "Markdown",
+            Self::PlainText => "PlainText",
+        });
+    }
+}
+
+/// Why an online document could not be fetched. A closed vocabulary: the
+/// provider's error body, headers and address are never recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConnectorIssue {
+    TimedOut,
+    TooLarge,
+    UnsupportedFormat,
+    AccessDenied,
+    NotFound,
+    ProviderError,
+    RateLimited,
+    InvalidResponse,
+}
+
+impl ConnectorIssue {
+    /// User-facing reason shown next to 'Unconfirmed'.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::TimedOut => "The source did not answer in time",
+            Self::TooLarge => "The document exceeds the size limit",
+            Self::UnsupportedFormat => "The document is not plain text or Markdown",
+            Self::AccessDenied => "The source denied access",
+            Self::NotFound => "The source has no document at this address",
+            Self::RateLimited => "The source asked to slow down",
+            Self::ProviderError => "The source could not be reached or reported an error",
+            Self::InvalidResponse => "The source sent a response that could not be read",
+        }
+    }
+}
+
+impl CanonicalEncode for ConnectorIssue {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.encode_enum_tag(match self {
+            Self::TimedOut => "TimedOut",
+            Self::TooLarge => "TooLarge",
+            Self::UnsupportedFormat => "UnsupportedFormat",
+            Self::AccessDenied => "AccessDenied",
+            Self::NotFound => "NotFound",
+            Self::ProviderError => "ProviderError",
+            Self::RateLimited => "RateLimited",
+            Self::InvalidResponse => "InvalidResponse",
+        });
+    }
+}
+
+/// Where a material was fetched from and what was fetched. The fetched text
+/// itself lives behind the material's `body` content reference (AD-4); the
+/// original address and version marker live in `original_location` and
+/// `source_revision`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorSource {
+    pub kind: ConnectorKind,
+    /// The operator's connection id at registration time.
+    pub connection: String,
+    /// The connection's label at registration time, frozen as content.
+    pub provider: ContentRef,
+    pub boundary: SourceBoundary,
+    pub collected_at_micros: i64,
+    pub version: Option<ConnectorVersion>,
+    pub format: Option<OnlineFormat>,
+    /// SHA-256 of the stored normalized text.
+    pub body_sha256: Option<ContentDigest>,
+    /// Why the fetch failed; present exactly for an unconfirmed material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<ConnectorIssue>,
+}
+
+/// The longest accepted connection id.
+pub const CONNECTION_ID_MAX_CHARS: usize = 40;
+
+/// A connection id: lowercase letters, digits and inner hyphens.
+pub fn connection_id_is_valid(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= CONNECTION_ID_MAX_CHARS
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+impl CanonicalEncode for ConnectorSource {
+    fn encode(&self, enc: &mut CanonicalEncoder) {
+        enc.begin_map();
+        enc.field("body_sha256", &self.body_sha256);
+        enc.field("boundary", &self.boundary);
+        enc.field("collected_at_micros", &self.collected_at_micros);
+        enc.field("connection", self.connection.as_str());
+        enc.field("format", &self.format);
+        enc.field("issue", &self.issue);
+        enc.field("kind", &self.kind);
+        enc.field("provider", &self.provider);
+        enc.field("version", &self.version);
+        enc.finish_map();
+    }
+}
+
 /// Whether one material version is excluded as claim evidence, AI context
-/// and shared derivative input: its original's extraction is unconfirmed, or
-/// it is an offline explanation or missing record.
+/// and shared derivative input: its original's extraction is unconfirmed, it
+/// is an offline explanation or missing record, or its online source could
+/// not be fetched.
 pub fn version_is_unconfirmed(
     attachment: Option<&MaterialAttachment>,
     offline: Option<&OfflineRecord>,
+    connector: Option<&ConnectorSource>,
 ) -> bool {
     attachment.is_some_and(MaterialAttachment::is_unconfirmed)
         || offline.is_some_and(|record| record.kind.is_unconfirmed())
+        || connector.is_some_and(|source| source.issue.is_some())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,12 +496,56 @@ pub struct MaterialRegistered {
     /// JSON when absent so existing event bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline: Option<OfflineRecord>,
+    /// Present only for an online material; omitted from canonical and
+    /// stored JSON when absent so existing event bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector: Option<ConnectorSource>,
 }
 
 impl MaterialRegistered {
     /// Whether the first version is excluded as AI context and claim evidence.
     pub fn is_unconfirmed(&self) -> bool {
-        version_is_unconfirmed(self.attachment.as_ref(), self.offline.as_ref())
+        version_is_unconfirmed(
+            self.attachment.as_ref(),
+            self.offline.as_ref(),
+            self.connector.as_ref(),
+        )
+    }
+
+    /// The one consistency check for an online source, shared by `decide`
+    /// and every read of a stored event. A material without a connector is
+    /// always consistent.
+    pub fn connector_is_consistent(&self) -> bool {
+        let Some(connector) = &self.connector else {
+            return true;
+        };
+        let located = self
+            .original_location
+            .as_ref()
+            .is_some_and(|location| location.version >= 1);
+        let outcome_ok = match connector.issue {
+            None => {
+                connector.body_sha256.is_some()
+                    && connector.version.is_some()
+                    && connector.format.is_some()
+                    && self.source_revision.is_some()
+            }
+            Some(_) => {
+                connector.body_sha256.is_none()
+                    && connector.version.is_none()
+                    && connector.format.is_none()
+                    && self.source_revision.is_none()
+            }
+        };
+        self.attachment.is_none()
+            && self.offline.is_none()
+            && self.audience == MaterialAudience::Registrant
+            && located
+            && self.authored_at_micros.is_none()
+            && connection_id_is_valid(&connector.connection)
+            && connector.provider.version >= 1
+            && connector.collected_at_micros > 0
+            && outcome_ok
     }
 }
 
@@ -327,6 +556,7 @@ impl CanonicalEncode for MaterialRegistered {
         enc.field("audience", &self.audience);
         enc.field("authored_at_micros", &self.authored_at_micros);
         enc.field("body", &self.body);
+        enc.field("connector", &self.connector);
         enc.field("material_id", &self.material_id);
         enc.field("offline", &self.offline);
         enc.field("original_location", &self.original_location);
@@ -353,6 +583,9 @@ pub struct RegisterMaterial {
     pub attachment: Option<MaterialAttachment>,
     /// An offline record carries no attachment.
     pub offline: Option<OfflineRecord>,
+    /// An online material is always registrant-only, has no attachment and
+    /// records where and when it was fetched.
+    pub connector: Option<ConnectorSource>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -369,6 +602,8 @@ pub struct MaterialState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceError {
     AlreadyRegistered,
+    ConnectorRevision,
+    InvalidConnectorSource,
     ChannelChanged,
     InvalidAttachment,
     InvalidContentReference,
@@ -401,6 +636,10 @@ impl core::fmt::Display for SourceError {
             }
             Self::InvalidContentReference => {
                 "material content references require a positive version"
+            }
+            Self::ConnectorRevision => "Online material changes only through its source",
+            Self::InvalidConnectorSource => {
+                "an online material needs a consistent source record and stays with its registrant"
             }
         })
     }
@@ -441,7 +680,7 @@ pub fn decide(
     {
         return Err(SourceError::InvalidAttachment);
     }
-    Ok(MaterialRegistered {
+    let event = MaterialRegistered {
         schema_version: 1,
         material_id: command.material_id,
         topic_id: command.topic_id,
@@ -454,9 +693,13 @@ pub fn decide(
         registered_by: command.registered_by,
         attachment: command.attachment,
         offline: command.offline,
-    })
+        connector: command.connector,
+    };
+    if !event.connector_is_consistent() {
+        return Err(SourceError::InvalidConnectorSource);
+    }
+    Ok(event)
 }
-
 pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
     match event {
         crate::DomainEvent::MaterialRegistered(material) => {
@@ -548,6 +791,9 @@ pub fn decide_revise_material(
     }
     if material.offline.is_some() {
         return Err(SourceError::OfflineRevision);
+    }
+    if material.connector.is_some() {
+        return Err(SourceError::ConnectorRevision);
     }
     if material.registered_by != command.revised_by {
         return Err(SourceError::RevisionDenied);

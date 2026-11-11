@@ -16,6 +16,7 @@ pub mod client_relay;
 pub mod command_handler;
 pub mod comment_handler;
 pub mod concept;
+pub mod connector;
 pub mod context_assembler;
 mod context_change;
 mod context_reason;

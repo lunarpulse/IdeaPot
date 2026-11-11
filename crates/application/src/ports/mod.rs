@@ -8,6 +8,7 @@ pub mod anchoring;
 pub mod authorization_filter;
 pub mod blob_store;
 pub mod change_feed;
+pub mod connector;
 pub mod constitution_store;
 pub mod cursor;
 pub use cursor::CursorTokenPort;

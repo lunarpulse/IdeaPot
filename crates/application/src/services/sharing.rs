@@ -258,6 +258,13 @@ impl SharingService {
                     {
                         return Err(SharingError::NotFound);
                     }
+                    // Online material stays with its registrant until the
+                    // source-boundary preview exists (epic 11.5).
+                    if item.connector.is_some() {
+                        return Err(SharingError::Invalid(
+                            ideapot_wire::connector::ONLINE_CANNOT_SHARE.into(),
+                        ));
+                    }
                     items.push(SharedItem::Material {
                         material_id: *material_id,
                     });
@@ -371,7 +378,7 @@ impl SharingService {
                     if summary.materials.iter().any(|item| {
                         fold.materials
                             .get(&item.material_id)
-                            .is_some_and(super::workbench::MaterialRefs::excluded)
+                            .is_some_and(super::workbench::MaterialRefs::ai_excluded)
                     }) {
                         return Err(SharingError::NotFound);
                     }

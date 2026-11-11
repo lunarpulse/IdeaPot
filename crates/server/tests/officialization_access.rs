@@ -187,6 +187,7 @@ async fn officialization_is_recorded_by_related_members_and_read_alike_by_every_
         extraction: Some(Arc::new(
             ideapot_application::testkit::extraction_stub::StubExtractionPort::new(),
         )),
+        connector: None,
     });
     let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);
     relate(store.as_ref(), owner, topic, owner).await;

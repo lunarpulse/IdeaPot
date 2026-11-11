@@ -248,6 +248,13 @@ pub fn TopicWorkbench(
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum_cursor = crate::live_updates::use_minimum(Some(topic_id.clone()), WORKBENCH_KINDS);
     let mut reload_generation = use_signal(|| 0_u64);
+    // Epic 11: the online-material controller lives in this page-level
+    // component, so no live refresh, reload or closing form can drop it.
+    let online = crate::online_material::use_online_material(
+        Uuid::parse_str(&topic_id).unwrap_or_default(),
+        reload_generation(),
+        workbench_revision,
+    );
     // The minimum of the previous read, to tell a new live change from a
     // reload or a commit at the same minimum. Kept outside the render: the
     // resource runs the latest render's closure.
@@ -460,6 +467,7 @@ pub fn TopicWorkbench(
                         }
                     }
                     crate::execution::Executions { key: "executions-{topic_id}", topic_id: topic_id.clone() }
+                    crate::online_material::OnlineMaterialCommands { key: "online-material-{topic_id}", online }
                     for mode in ["Revise purpose", "Propose invariant", "Register material", "Record claim", "Relate claims"] {
                         WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, reload_generation: *reload, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), statements: if mode == "Record claim" { data.client_statements.clone() } else { Vec::new() }, oncommitted: move |_| workbench_revision += 1 }
                     }
@@ -643,6 +651,19 @@ fn MaterialRecord(
             h3 { class: "font-semibold", "{material.title}" }
             p { "{material.contributor} · Version {material.version} · {utc(material.registered_at_micros)} · {material.audience}" }
             p { "Channel: {material.channel}" }
+            if let Some(online) = &material.online {
+                div { role: "group", "aria-label": "Online source", class: "mt-3",
+                    p { "Source: {online.source}" }
+                    p { "Source boundary: {online.boundary}" }
+                    p { "Collected at: {utc(online.collected_at_micros)}" }
+                    if let Some(kind) = &online.version_kind { p { "Version kind: {kind}" } }
+                    if let Some(sha) = &online.sha256 { p { title: "{sha}", "Stored copy SHA-256: {digest_prefix(sha)}…" } }
+                    if let Some(issue) = &online.issue {
+                        p { "Unconfirmed: {issue}" }
+                        p { "Never offered as evidence or AI context." }
+                    }
+                }
+            }
             if let Some(change) = &material.withdrawal {
                 p { "Withdrawn by {change.changed_by} on {utc(change.changed_at_micros)}: {change.reason}" }
                 a { class: "block underline", href: "{crate::impact::impact_href(topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
@@ -753,7 +774,10 @@ fn MaterialRecord(
                 // A Markdown body is the material itself; an original's extraction
                 // and an offline record's blocks show above.
                 if !has_original && material.offline.is_none() {
-                    pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
+                    if material.online.is_some() && !value.body.is_empty() { h4 { class: "mt-3 font-semibold", "Stored copy" } }
+                    if material.online.is_none() || !value.body.is_empty() {
+                        pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
+                    }
                 }
             }
         }
@@ -767,6 +791,12 @@ const EXTRACTED: &str = "Extracted";
 /// input, withdrawal and original-location access loss.
 pub(crate) fn citable(material: &MaterialWire) -> bool {
     !material.excluded
+}
+
+/// Whether the AI context may take the material: citable, and never an
+/// online material, which the server keeps out of every AI input.
+pub(crate) fn ai_selectable(material: &MaterialWire) -> bool {
+    citable(material) && material.online.is_none()
 }
 
 /// Splits an image version body (`[region: <position>]`, a blank line, the
@@ -1064,6 +1094,7 @@ impl MaterialInput {
 const MATERIAL_INPUT: &str = "Material input";
 const FILE_INPUT: &str = "File";
 const OFFLINE_INPUT: &str = "Offline record";
+use crate::online_material::ONLINE_INPUT;
 /// The offline record controls; only an offline registration renders them.
 const OFFLINE_KIND: &str = "Offline record kind";
 const PARTICIPATION_CONTEXT: &str = "Participation context";
@@ -2106,6 +2137,10 @@ fn WorkbenchForm(
         &fields.read(),
     );
     let offline_mode = matches!(input, MaterialInput::Offline(_));
+    // Online material has its own controller-owned form; the generic file
+    // controls and submit are not rendered for it.
+    let online_mode =
+        mode == "Register material" && value(&fields.read(), MATERIAL_INPUT) == ONLINE_INPUT;
     let offline_kind = match input {
         MaterialInput::Offline(kind) => kind,
         MaterialInput::File(_) => None,
@@ -2144,7 +2179,7 @@ fn WorkbenchForm(
                 onchange: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); draft_claim_version.set(current_claim_version); } },
                 onsubmit: move |event| {
                 event.prevent_default();
-                if pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
+                if online_mode || pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
                 field_errors.set(workbench_field_errors(mode, input, &fields.read(), file_valid()));
                 if (mode == "Register material" || mode == "Register new version") && !offline_mode && !file_valid() { message.set(Some(file_required(mode, original).into())); return; }
                 if offline_mode { if let Some((_, missing)) = offline_missing(offline_kind, &fields.read()).first() { message.set(Some(format!("{missing}."))); return; } }
@@ -2307,13 +2342,13 @@ fn WorkbenchForm(
                         TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                     }
                     if mode == "Register material" || mode == "Register new version" {
-                        if mode == "Register material" { TextField { name: "Material title", fields, errors: field_errors, scope: feedback_id.clone() } }
+                        if mode == "Register material" && !online_mode { TextField { name: "Material title", fields, errors: field_errors, scope: feedback_id.clone() } }
                         if mode == "Register material" {
                             fieldset { class: "mt-3",
                                 "aria-describedby": input_error.as_ref().map(|_| field_error_id(&feedback_id, MATERIAL_INPUT)),
                                 legend { "{MATERIAL_INPUT}" }
                                 label { class: "mr-4",
-                                    input { r#type: "radio", name: "{feedback_id}-input", value: FILE_INPUT, checked: !offline_mode,
+                                    input { r#type: "radio", name: "{feedback_id}-input", value: FILE_INPUT, checked: !offline_mode && !online_mode,
                                         onchange: move |_| { fields.write().insert(MATERIAL_INPUT.into(), FILE_INPUT.into()); field_errors.write().remove(MATERIAL_INPUT); }
                                     }
                                     " {FILE_INPUT}"
@@ -2338,9 +2373,30 @@ fn WorkbenchForm(
                                     }
                                     " {OFFLINE_INPUT}"
                                 }
+                                label { class: "ml-4",
+                                    input { r#type: "radio", name: "{feedback_id}-input", value: ONLINE_INPUT, checked: online_mode,
+                                        onchange: move |_| {
+                                            // Online material takes no file: any chosen or uploaded original is dropped.
+                                            fields.write().insert(MATERIAL_INPUT.into(), ONLINE_INPUT.into());
+                                            fields.write().remove("Filename");
+                                            fields.write().remove("Markdown");
+                                            field_errors.write().remove(MATERIAL_INPUT);
+                                            field_errors.write().remove(file_label);
+                                            file_generation += 1;
+                                            file_pending.set(false);
+                                            file_valid.set(false);
+                                            chosen_original.set(None);
+                                            uploaded.set(None);
+                                            file_input_generation += 1;
+                                            message.set(None);
+                                        }
+                                    }
+                                    " {ONLINE_INPUT}"
+                                }
                             }
                             FieldError { name: MATERIAL_INPUT, errors: field_errors, scope: feedback_id.clone() }
                         }
+                        if online_mode { crate::online_material::OnlineMaterialForm {} }
                         if offline_mode {
                             p { class: "mt-3", "An offline record is a meeting or paper record you hold, entered as text. It takes no file: register a scan or file of it separately. You are recorded as its recorder; Authored on is its known time, or blank for Unknown. A direct record with its quote can be cited as evidence. A recorder explanation or a missing record is recorded but never offered as evidence or AI context. Offline records are not revised: register a new record instead." }
                             Choice { name: OFFLINE_KIND, fields, errors: field_errors, scope: feedback_id.clone(), options: OfflineKind::ALL.map(|kind| (kind.wire().to_owned(), kind.label().to_owned())).to_vec() }
@@ -2360,7 +2416,7 @@ fn WorkbenchForm(
                                 p { "Nothing is reconstructed: the record is shown as missing and is not evidence." }
                             }
                         }
-                        if !offline_mode {
+                        if !offline_mode && !online_mode {
                         label { class: "mt-3 block", "{file_label}"
                             input { key: "markdown-{file_input_generation}", r#type: "file", accept: file_accept,
                                 "aria-invalid": file_error.as_ref().map(|_| "true"),
@@ -2414,7 +2470,7 @@ fn WorkbenchForm(
                             TextField { name: POSITION, fields, errors: field_errors, scope: feedback_id.clone() }
                         }
                         }
-                        if mode == "Register material" {
+                        if mode == "Register material" && !online_mode {
                         Choice { name: "Audience", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Topic members".into(), "Topic members".into()), ("Only me".into(), "Only me".into())] }
                         {rsx! { crate::sharing_policy::RegistrationDefault { key: "material-default-{registration_generation}", topic_id, kind: crate::sharing_policy::RegistrationKind::Material, fields } }}
                         TextField { name: "Original location", fields, errors: field_errors, scope: feedback_id.clone() }
@@ -2479,7 +2535,7 @@ fn WorkbenchForm(
                         Choice { name: "To claim", fields, errors: field_errors, scope: feedback_id.clone(), options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
                         p { "Direction: From claim depends on or disputes To claim. All disputes remain unresolved." }
                     }
-                    button { r#type: "submit", disabled: pending() || file_pending(), class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent", if pending() { "Committing…" } else { "{mode}" } }
+                    if !online_mode { button { r#type: "submit", disabled: pending() || file_pending(), class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent", if pending() { "Committing…" } else { "{mode}" } } }
                 }
                 p { id: "{feedback_id}", role: if message().as_deref() == Some("Committed.") { "status" } else { "alert" },
                     if let Some(text) = message() { "{text}" }
@@ -3262,6 +3318,7 @@ mod tests {
             withdrawal: None,
             access_losses: Vec::new(),
             offline: None,
+            online: None,
         };
         assert!(citable(&material(None)));
         let unavailable = MaterialWire {
@@ -3505,6 +3562,7 @@ mod tests {
             withdrawal: None,
             access_losses: Vec::new(),
             offline: None,
+            online: None,
         };
         let cite = |id: u128, version: u64| MaterialCitationWire {
             material_id: Uuid::from_u128(id),
@@ -4080,6 +4138,18 @@ mod interpretation_tests {
             "{html}"
         );
         assert!(!html.contains(CITATIONS_LEGEND), "{html}");
+    }
+
+    #[test]
+    fn the_material_form_offers_online_material_as_a_third_input_and_no_online_controls_until_chosen(
+    ) {
+        let html = render_form("Register material", None, vec![], vec![]);
+        assert_in_order(&html, &["File", "Offline record", "Online material"]);
+        // Online controls (and the context they need) only appear once chosen.
+        assert!(!html.contains("Preview online material"), "{html}");
+        assert!(!html.contains("Online source"), "{html}");
+        // The generic title and the file input still serve the file path.
+        assert!(html.contains("Material title"), "{html}");
     }
 
     #[component]

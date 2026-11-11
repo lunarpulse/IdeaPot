@@ -726,6 +726,7 @@ pub(super) async fn execution_freeze(
                     registered_by: owner,
                     attachment: None,
                     offline: None,
+                    connector: None,
                 }),
                 DomainEvent::DecisionProposed(crate::DecisionProposed {
                     schema_version: 1,
