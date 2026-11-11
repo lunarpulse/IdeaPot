@@ -3,7 +3,7 @@ title: '에픽 통합 e2e suite: KF-1 산출물·전달과 KF-2·KF-3'
 type: 'feature'
 ticket: '13'
 created: '2026-11-10'
-status: 'built'
+status: done
 baseline_revision: 'b3b1d73a0cd56acc8aa81cfce478541167cf6967'
 route: 'full'
 route_source: 'auto'

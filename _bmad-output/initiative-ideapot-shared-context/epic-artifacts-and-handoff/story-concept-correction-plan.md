@@ -3,7 +3,7 @@ title: '개념 정정에서 주장·결정·산출물 영향 찾기'
 type: 'feature'
 ticket: '7'
 created: '2026-11-08'
-status: 'built'
+status: done
 baseline_revision: 'c9849f5eee8436559c6ba1a2ca17f01184942828'
 route: 'full'
 route_source: 'auto'

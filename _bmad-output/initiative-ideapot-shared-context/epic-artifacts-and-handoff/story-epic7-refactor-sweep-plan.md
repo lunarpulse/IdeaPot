@@ -3,7 +3,7 @@ title: 'Refactor sweep(에픽 7 정리)'
 type: 'refactor'
 ticket: '12'
 created: '2026-11-10'
-status: 'built'
+status: done
 baseline_revision: 'e652015b76815bd643f5568bdd471acf7915871c'
 route: 'full'
 route_source: 'auto'

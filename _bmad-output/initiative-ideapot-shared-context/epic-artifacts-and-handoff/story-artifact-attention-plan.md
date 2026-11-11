@@ -3,7 +3,7 @@ title: '산출물·개념·전달 변경 attention과 알림'
 type: 'feature'
 ticket: '11'
 created: '2026-11-08'
-status: 'built'
+status: done
 baseline_revision: '69859dbc41147c5645cea81150b0a4725c71def8'
 route: 'full'
 route_source: 'auto'

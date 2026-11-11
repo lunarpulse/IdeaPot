@@ -3,7 +3,7 @@ title: 'S-10 외부 전달 묶음 선택과 안전한 미리보기'
 type: 'feature'
 ticket: '8'
 created: '2026-11-08'
-status: 'built'
+status: done
 baseline_revision: '6e0b72402065f04c2f101daf3df14c1cbd53cc56'
 route: 'full'
 route_source: 'auto'

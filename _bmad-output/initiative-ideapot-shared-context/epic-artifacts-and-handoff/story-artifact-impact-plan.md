@@ -3,7 +3,7 @@ title: '불변 조건·재논의 영향에서 산출물 부분 재검토'
 type: 'feature'
 ticket: '2'
 created: '2026-11-07'
-status: 'built'
+status: done
 baseline_revision: '2c05d2f69f776169403ccb2a2a3a2c99fd921789'
 route: 'full'
 route_source: 'auto'

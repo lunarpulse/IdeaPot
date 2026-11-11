@@ -3,7 +3,7 @@ title: 'S-06 개념 관계·조건과 주장·결정 연결'
 type: 'feature'
 ticket: '6'
 created: '2026-11-08'
-status: 'built'
+status: done
 baseline_revision: 'ccfcd5b39d701d5f2bccafad9880373b139fb1c4'
 route: 'full'
 route_source: 'auto'

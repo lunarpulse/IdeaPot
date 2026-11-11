@@ -3,7 +3,7 @@ title: '영향 부분 비교·갱신과 산출물 공식 표시'
 type: 'feature'
 ticket: '3'
 created: '2026-11-07'
-status: 'built'
+status: done
 baseline_revision: '208a562514c0b4dfd771a5209a77ed5bc99ea690'
 route: 'full'
 route_source: 'auto'

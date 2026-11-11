@@ -3,7 +3,7 @@ title: '선택 가능한 UX·아키텍처·에픽·스토리 템플릿'
 type: 'feature'
 ticket: '4'
 created: '2026-11-07'
-status: 'built'
+status: done
 baseline_revision: 'd451960f5e83b290aee5854419f7b1f027cd7f2c'
 route: 'full'
 route_source: 'auto'

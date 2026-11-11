@@ -3,7 +3,7 @@ title: 'S-10 전달 시점 권한 재판정과 내보낸 버전·전달 사실 �
 type: 'feature'
 ticket: '9'
 created: '2026-11-08'
-status: 'built'
+status: done
 baseline_revision: '39595a34dfee55f7d27edd93c9138fed27b53042'
 route: 'full'
 route_source: 'auto'

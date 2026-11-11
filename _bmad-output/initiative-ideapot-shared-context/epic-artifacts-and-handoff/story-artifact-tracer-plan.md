@@ -3,7 +3,7 @@ title: '산출물 tracer: 공식 내용에서 선택한 PRD 초안과 계보 보
 type: 'feature'
 ticket: '1'
 created: '2026-11-07'
-status: 'built'
+status: done
 baseline_revision: '8ad6ff7a695eaa5b099d752aa7328a0af1d43175'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: 'S-06 개념과 서로 다른 의미 기록'
 type: 'feature'
 ticket: '5'
 created: '2026-11-07'
-status: 'built'
+status: done
 baseline_revision: 'a5e649bd6b127c15e6f912a6bde284a3a64f8ada'
 route: 'full'
 route_source: 'auto'

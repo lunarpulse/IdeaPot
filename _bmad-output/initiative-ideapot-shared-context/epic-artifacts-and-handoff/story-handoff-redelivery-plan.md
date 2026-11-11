@@ -3,7 +3,7 @@ title: 'S-10 전달 이후 변경 표시와 별도 재전달 확인'
 type: 'feature'
 ticket: '10'
 created: '2026-11-08'
-status: 'built'
+status: done
 baseline_revision: '84eab37b49021a9827a46b20d7156d481e0be7da'
 route: 'full'
 route_source: 'auto'
