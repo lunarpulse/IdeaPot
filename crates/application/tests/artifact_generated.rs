@@ -4807,3 +4807,333 @@ async fn a_generated_stream_that_cannot_be_folded_makes_the_assessment_unavailab
     assert!(impact.generated_drafts.is_empty());
     assert_eq!(impact.claims.len(), 1, "the reach itself is still derived");
 }
+
+/// Commits, directly, an online material `registrant` registered whose fetch
+/// failed: registrant-only, an empty body, no source revision and only the
+/// failure on its source, the way the connector records it.
+async fn commit_unconfirmed_online_material(f: &Fixture, registrant: u128, title: &str) -> Uuid {
+    use ideapot_application::{
+        canonicalize, ConnectorIssue, ConnectorKind, ConnectorSource, ContentWrite, EventHeader,
+        ExpectedStreamVersion, IdPort, IdempotencyRecord, MaterialAudience, MaterialRegistered,
+        SourceBoundary,
+    };
+    let fresh = || ContentRef {
+        content_id: f.ids.next_uuid(),
+        version: 1,
+    };
+    let material = f.ids.next_uuid();
+    let (title_ref, body_ref, location_ref, provider_ref) = (fresh(), fresh(), fresh(), fresh());
+    let registration = MaterialRegistered {
+        schema_version: 1,
+        material_id: material,
+        topic_id: f.topic,
+        title: title_ref.clone(),
+        body: body_ref.clone(),
+        original_location: Some(location_ref.clone()),
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(registrant),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: provider_ref.clone(),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: None,
+            format: None,
+            body_sha256: None,
+            issue: Some(ConnectorIssue::NotFound),
+            revision: None,
+        }),
+    };
+    assert!(
+        registration.connector_is_consistent(),
+        "a well-formed source"
+    );
+    assert!(registration.is_unconfirmed());
+    let event = DomainEvent::MaterialRegistered(registration);
+    let key = f.command();
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material,
+                version: 0,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.ids.next_event_id(),
+                    causation_id: key,
+                    correlation_id: key,
+                    actor: human(registrant).actor,
+                    recorded_at: 1,
+                    stream_id: material,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![
+                ContentWrite {
+                    reference: title_ref,
+                    body: title.into(),
+                },
+                ContentWrite {
+                    reference: body_ref,
+                    body: String::new(),
+                },
+                ContentWrite {
+                    reference: location_ref,
+                    body: "http://connector-fake:8090/docs/missing.md".into(),
+                },
+                ContentWrite {
+                    reference: provider_ref,
+                    body: "Fake team docs".into(),
+                },
+            ],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(registrant),
+                    command_type: "SeedOnlineMaterial".into(),
+                    scope_marker: material.to_string(),
+                    key,
+                },
+                request_digest: [9; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("the online material commits");
+    material
+}
+
+#[tokio::test]
+async fn unconfirmed_online_material_is_not_a_generated_artifact_input() {
+    const ONLINE_TITLE: &str = "Missing web page";
+    let f = Fixture::new().await;
+    // zara (related) registers the failed fetch; the owner's Pilot log is the
+    // confirmed Topic members control premise P cites.
+    let online = commit_unconfirmed_online_material(&f, A, ONLINE_TITLE).await;
+    assert!(
+        f.snapshot().await.events.iter().any(|recorded| matches!(
+            &recorded.event,
+            DomainEvent::MaterialRegistered(event) if event.material_id == online
+        )),
+        "the online material is in the topic's snapshot"
+    );
+    f.propose(vec![f.p]).await;
+    f.officialize(1).await;
+    // The registrant generates: the viewer the input filter judges is the one
+    // member who may see the online material.
+    let receipt = f.generate_prd(A).await;
+    assert_eq!(receipt.version, 1);
+    let drafts = drafts_of(&f);
+    let [draft] = drafts.as_slice() else {
+        panic!("exactly one draft")
+    };
+    let body = f.store.content(&draft.body).unwrap();
+    // The confirmed control is still an input: no empty evidence, no
+    // "Unconfirmed" in its place.
+    assert!(
+        body.contains(&format!(
+            "> {P_TEXT}\n  - Evidence: {MATERIAL_TITLE} (version 1)\n"
+        )),
+        "{body}"
+    );
+    let evidence: Vec<_> = draft
+        .lineage
+        .iter()
+        .filter(|entry| entry.source == LineageSource::Evidence)
+        .map(|entry| entry.source_id)
+        .collect();
+    assert_eq!(evidence, vec![Some(f.material)], "only the Pilot log");
+    // The unconfirmed online material leaves no trace in the draft.
+    assert!(draft
+        .lineage
+        .iter()
+        .all(|entry| entry.source_id != Some(online)));
+    assert!(!json(&draft.lineage).contains(&online.to_string()));
+    for text in [ONLINE_TITLE, "connector-fake", "Fake team docs"] {
+        assert!(!body.contains(text), "{text}");
+    }
+    // Neither the registrant nor another member reads it on S-10; every
+    // member reads the same current draft with the control's evidence.
+    let reference = json(&normalized(f.read(A).await));
+    for viewer in [OWNER, B, C] {
+        assert_eq!(json(&normalized(f.read(viewer).await)), reference);
+    }
+    let read = f.read(C).await;
+    assert_eq!(read.drafts.len(), 1);
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+    assert!(read.drafts[0]
+        .body
+        .as_deref()
+        .is_some_and(|text| text.contains(MATERIAL_TITLE)));
+    assert!(!reference.contains(ONLINE_TITLE) && !reference.contains("connector-fake"));
+    assert!(!has_uuid(&reference));
+}
+
+/// Commits, directly, version 2 of the Topic members material `material`
+/// that `reviser` revises with a scanned PDF whose extraction is unconfirmed
+/// (a page without text), the way the attachment path records it.
+async fn commit_unconfirmed_pdf_revision(f: &Fixture, material: Uuid, reviser: u128) {
+    use ideapot_application::{
+        canonicalize, BlobKey, BlobRef, ContentWrite, EventHeader, ExpectedStreamVersion,
+        ExtractionIssue, ExtractionState, IdPort, IdempotencyRecord, InputChannel,
+        MaterialAttachment, MaterialRevised, PDF_MEDIA_TYPE,
+    };
+    let fresh = || ContentRef {
+        content_id: f.ids.next_uuid(),
+        version: 1,
+    };
+    let (body_ref, reason_ref) = (fresh(), fresh());
+    let attachment = MaterialAttachment {
+        channel: InputChannel::Pdf,
+        blob: BlobRef::of(BlobKey(f.ids.next_uuid()), b"%PDF-1.4\n%%EOF\n"),
+        media_type: PDF_MEDIA_TYPE.into(),
+        extraction: ExtractionState::Unconfirmed,
+        extraction_issue: Some(ExtractionIssue::PageWithoutText),
+    };
+    assert!(attachment.is_unconfirmed(), "an unconfirmed extraction");
+    let event = DomainEvent::MaterialRevised(MaterialRevised {
+        schema_version: 1,
+        material_id: material,
+        topic_id: f.topic,
+        version: 2,
+        body: body_ref.clone(),
+        reason: reason_ref.clone(),
+        revised_by: id(reviser),
+        attachment: Some(attachment),
+        connector: None,
+    });
+    let key = f.command();
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material,
+                version: f.stream_len(material),
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.ids.next_event_id(),
+                    causation_id: key,
+                    correlation_id: key,
+                    actor: human(reviser).actor,
+                    recorded_at: 1,
+                    stream_id: material,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: vec![
+                ContentWrite {
+                    reference: body_ref,
+                    body: String::new(),
+                },
+                ContentWrite {
+                    reference: reason_ref,
+                    body: "New scan".into(),
+                },
+            ],
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(reviser),
+                    command_type: "SeedUnconfirmedPdf".into(),
+                    scope_marker: material.to_string(),
+                    key,
+                },
+                request_digest: [10; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("the unconfirmed PDF revision commits");
+}
+
+#[tokio::test]
+async fn unconfirmed_pdf_material_is_not_a_generated_artifact_input() {
+    const SCAN_TITLE: &str = "Scanned floor plan";
+    const R_TEXT: &str = "The floor plan fits the pilot";
+    let f = Fixture::new().await;
+    // An otherwise eligible input: the owner's Topic members material, cited
+    // by premise R while its version 1 was confirmed. The Pilot log premise P
+    // cites is the confirmed Topic members control.
+    let scan = f.register(OWNER, SCAN_TITLE, "Topic members").await;
+    let r = f
+        .record_claim(
+            OWNER,
+            R_TEXT,
+            UNCERTAIN,
+            None,
+            vec![MaterialCitationWire {
+                material_id: scan,
+                version: 1,
+            }],
+        )
+        .await;
+    f.propose(vec![f.p, r]).await;
+    f.officialize(1).await;
+    // Its current version becomes an unconfirmed PDF extraction; nothing else
+    // about it changes (same audience, registrant, topic; not withdrawn).
+    commit_unconfirmed_pdf_revision(&f, scan, OWNER).await;
+    assert!(
+        f.snapshot().await.events.iter().any(|recorded| matches!(
+            &recorded.event,
+            DomainEvent::MaterialRevised(event)
+                if event.material_id == scan
+                    && event.version == 2
+                    && event.attachment.as_ref().is_some_and(|a| a.is_unconfirmed())
+        )),
+        "the unconfirmed revision is in the topic's snapshot"
+    );
+
+    let receipt = f.generate_prd(A).await;
+    assert_eq!(receipt.version, 1);
+    let drafts = drafts_of(&f);
+    let [draft] = drafts.as_slice() else {
+        panic!("exactly one draft")
+    };
+    let body = f.store.content(&draft.body).unwrap();
+    // The control is still evidence; R, citing only the unconfirmed material,
+    // has none.
+    assert!(
+        body.contains(&format!(
+            "> {P_TEXT}\n  - Evidence: {MATERIAL_TITLE} (version 1)\n"
+        )),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!("> {R_TEXT}\n  - Evidence: Unconfirmed\n")),
+        "{body}"
+    );
+    assert!(!body.contains(SCAN_TITLE), "{body}");
+    let evidence: Vec<_> = draft
+        .lineage
+        .iter()
+        .filter(|entry| entry.source == LineageSource::Evidence)
+        .map(|entry| entry.source_id)
+        .collect();
+    assert_eq!(evidence, vec![Some(f.material)], "only the Pilot log");
+    assert!(draft
+        .lineage
+        .iter()
+        .all(|entry| entry.source_id != Some(scan)));
+    // Every member reads the same current draft without the scan.
+    let reference = json(&normalized(f.read(A).await));
+    for viewer in [OWNER, B, C] {
+        assert_eq!(json(&normalized(f.read(viewer).await)), reference);
+    }
+    let read = f.read(C).await;
+    assert_eq!(read.drafts.len(), 1);
+    assert_eq!(read.drafts[0].standing, DraftStandingWire::Current);
+    assert!(!reference.contains(SCAN_TITLE));
+}

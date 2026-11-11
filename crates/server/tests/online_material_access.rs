@@ -27,7 +27,10 @@ use ideapot_kernel::{
 };
 use ideapot_web::{
     app_state::{init_app_state, AppState},
-    online_material::{online_sources, preview_online_material, register_online_material},
+    online_material::{
+        import_online_material_again, online_sources, preview_online_material,
+        register_online_material,
+    },
     workbench::{read_topic_workbench, submit_workbench},
 };
 use ideapot_wire::{
@@ -394,7 +397,8 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
             "collected_at_micros",
             "version_kind",
             "sha256",
-            "issue"
+            "issue",
+            "can_import_again"
         ])
     );
     // The owner, a member of the topic, finds nothing of it.
@@ -446,6 +450,164 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
         .find(|m| m.material_id == markdown.target_id)
         .expect("memo");
     assert!(!keys(&json(memo)).contains(&"online".to_owned()));
+
+    // Import again: an unconfirmed material of the observer, imported over the
+    // server function. Nothing but fixed sentences and the answer's four keys
+    // leave the server.
+    let blocked = "http://connector-fake:8090/docs/blocked.md";
+    let unconfirmed_receipt = with_request_principal(
+        as_member(observer),
+        register_online_material(register_request(
+            Uuid::now_v7(),
+            blocked,
+            "Blocked doc",
+            OnlineExpectationWire::Unconfirmed,
+        )),
+    )
+    .await
+    .expect("unconfirmed registration");
+    let observers =
+        with_request_principal(as_member(observer), read_topic_workbench(topic.to_string()))
+            .await
+            .expect("registrant read");
+    let unconfirmed_material = observers
+        .materials
+        .iter()
+        .find(|m| m.material_id == unconfirmed_receipt.material_id)
+        .expect("unconfirmed material");
+    assert!(
+        unconfirmed_material
+            .online
+            .as_ref()
+            .unwrap()
+            .can_import_again
+    );
+    // A fetched version has the version keys it always had; the unconfirmed
+    // one adds the reason.
+    assert_eq!(
+        keys(&json(&material.versions[0])),
+        sorted(vec![
+            "version",
+            "recorded_by",
+            "recorded_at_micros",
+            "reason",
+            "extraction",
+            "extraction_reason",
+            "has_original"
+        ])
+    );
+    assert_eq!(
+        keys(&json(&unconfirmed_material.versions[0])),
+        sorted(vec![
+            "version",
+            "recorded_by",
+            "recorded_at_micros",
+            "reason",
+            "extraction",
+            "extraction_reason",
+            "has_original",
+            "online_issue"
+        ])
+    );
+    let import_request = |command: Uuid, version: u64| ImportOnlineMaterialAgainRequestWire {
+        topic_id: topic,
+        command_id: command,
+        material_id: unconfirmed_receipt.material_id,
+        expected_version: version,
+    };
+    // Unauthenticated, non-member, missing topic: `not found`.
+    let mut elsewhere = import_request(Uuid::now_v7(), 1);
+    elsewhere.topic_id = Uuid::from_u128(1234);
+    for (who, request) in [
+        (None, import_request(Uuid::now_v7(), 1)),
+        (as_member(outsider), import_request(Uuid::now_v7(), 1)),
+        (as_member(owner), elsewhere),
+    ] {
+        assert_eq!(
+            with_request_principal(who, import_online_material_again(request))
+                .await
+                .expect_err("refused")
+                .to_string(),
+            not_found
+        );
+    }
+    // A member who did not register it learns nothing of it.
+    assert_eq!(
+        with_request_principal(
+            as_member(owner),
+            import_online_material_again(import_request(Uuid::now_v7(), 1))
+        )
+        .await
+        .expect_err("not the registrant's")
+        .to_string(),
+        refusal(ONLINE_MATERIAL_UNAVAILABLE)
+    );
+    // An unknown field of the request is rejected by the wire type.
+    let forged = serde_json::to_string(&import_request(Uuid::now_v7(), 1))
+        .unwrap()
+        .replace('}', r#","reason":"forged"}"#);
+    assert!(serde_json::from_str::<ImportOnlineMaterialAgainRequestWire>(&forged).is_err());
+    // Still failing: the reason sentence, no id, nothing written.
+    let events = store.event_count();
+    let still = with_request_principal(
+        as_member(observer),
+        import_online_material_again(import_request(Uuid::now_v7(), 1)),
+    )
+    .await
+    .expect("failed import");
+    assert_eq!(
+        keys(&json(&still)),
+        sorted(vec!["outcome", "version", "reason", "cursor"])
+    );
+    assert_eq!(
+        json(&still),
+        r#"{"outcome":"unconfirmed","version":null,"reason":"The source denied access","cursor":null}"#
+    );
+    assert_eq!(store.event_count(), events);
+    // Recovered: version 2, replayed without a second fetch.
+    stub.script(
+        blocked,
+        WebFetchOutcome::Fetched(FetchedBody {
+            final_address: blocked.into(),
+            format: OnlineFormat::Markdown,
+            bytes: b"# Recovered\nSECRET-RECOVERED-TEXT\n".to_vec(),
+            etag: None,
+        }),
+    );
+    let command = Uuid::now_v7();
+    let imported = with_request_principal(
+        as_member(observer),
+        import_online_material_again(import_request(command, 1)),
+    )
+    .await
+    .expect("import");
+    assert_eq!(
+        keys(&json(&imported)),
+        sorted(vec!["outcome", "version", "reason", "cursor"])
+    );
+    assert_eq!(imported.version, Some(2));
+    assert_eq!(imported.outcome, ImportOnlineOutcomeWire::Imported);
+    assert!(!contains_uuid(&json(&imported)));
+    assert_eq!(store.event_count(), events + 1);
+    let fetches = stub.calls().len();
+    assert_eq!(
+        with_request_principal(
+            as_member(observer),
+            import_online_material_again(import_request(command, 1))
+        )
+        .await
+        .expect("replay"),
+        imported
+    );
+    assert_eq!(stub.calls().len(), fetches);
+    // The owner's read still finds nothing of any of it.
+    let owners = with_request_principal(as_member(owner), read_topic_workbench(topic.to_string()))
+        .await
+        .expect("owner read");
+    let owners_json = json(&owners);
+    for secret in ["SECRET-RECOVERED-TEXT", "Blocked doc", "blocked.md"] {
+        assert!(!owners_json.contains(secret), "{secret}");
+    }
 
     // Replay: same receipt without a new fetch; the removed registrant gets
     // `not found`, never the receipt.

@@ -75,3 +75,15 @@ impl ConnectorFetchPort for StubConnectorFetch {
         outcome
     }
 }
+
+/// An admission whose limits never refuse, for tests that are not about
+/// admission.
+pub fn open_admission() -> crate::ConnectorAdmission {
+    crate::ConnectorAdmission::new(&crate::input_budget::ConnectorBudget {
+        max_concurrent: u32::MAX,
+        max_concurrent_per_connection: u32::MAX,
+        max_concurrent_per_member: u32::MAX,
+        member_fetches_per_window: u32::MAX,
+        member_window_ms: 1,
+    })
+}

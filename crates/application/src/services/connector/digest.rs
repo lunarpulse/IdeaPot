@@ -40,6 +40,23 @@ pub(super) fn register_digest(
     hasher.finalize().into()
 }
 
+/// The idempotency digest of `ImportOnlineMaterialAgain`: SHA-256 of
+/// `"online-import-again-v1"`, the topic id (16 bytes), the material id (16
+/// bytes) and the expected material version (u64 big-endian). Every field has
+/// a fixed width, so no field can run into the next.
+pub(super) fn import_again_digest(
+    topic_id: Uuid,
+    material_id: Uuid,
+    expected_version: u64,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"online-import-again-v1");
+    hasher.update(topic_id.as_bytes());
+    hasher.update(material_id.as_bytes());
+    hasher.update(expected_version.to_be_bytes());
+    hasher.finalize().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +170,28 @@ mod tests {
         for other in others {
             assert_ne!(base, other);
         }
+    }
+
+    #[test]
+    fn import_again_digest_matches_the_documented_layout_and_every_field_matters() {
+        let (topic, material) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut bytes = b"online-import-again-v1".to_vec();
+        bytes.extend_from_slice(&1u128.to_be_bytes());
+        bytes.extend_from_slice(&2u128.to_be_bytes());
+        bytes.extend_from_slice(&7u64.to_be_bytes());
+        let mut expected = [0u8; 32];
+        expected.copy_from_slice(&Sha256::digest(&bytes));
+        assert_eq!(import_again_digest(topic, material, 7), expected);
+        let base = import_again_digest(topic, material, 7);
+        assert_ne!(base, import_again_digest(Uuid::from_u128(3), material, 7));
+        assert_ne!(base, import_again_digest(topic, Uuid::from_u128(3), 7));
+        assert_ne!(base, import_again_digest(topic, material, 8));
+        // Swapping the two ids is a different request.
+        assert_ne!(base, import_again_digest(material, topic, 7));
+        // And it never equals a registration digest.
+        assert_ne!(
+            base,
+            register_digest(topic, "c", "a", "t", &Expectation::Unconfirmed)
+        );
     }
 }

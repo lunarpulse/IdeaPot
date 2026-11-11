@@ -25,7 +25,7 @@ pub(super) fn normalize_web_text(
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     if text
         .chars()
-        .any(|c| c.is_control() && c != '\t' && c != '\n')
+        .any(|c| (c.is_control() && c != '\t' && c != '\n') || is_hidden_format(c))
     {
         return Err(ConnectorIssue::UnsupportedFormat);
     }
@@ -84,6 +84,27 @@ pub(super) fn document(body: FetchedBody, budget: &WebBudget) -> Result<Document
         version,
         revision,
     })
+}
+
+/// A format (`Cf`) character that hides or reorders text: bidirectional
+/// controls, zero-width and invisible separators and operators, the byte
+/// order mark inside the text and the tag characters (invisible ASCII
+/// look-alikes). Zero-width joiners and non-joiners are kept: they shape
+/// emoji sequences and Indic or Persian words, and cannot hide a word alone.
+/// A document with any of them is not plain text (`UnsupportedFormat`).
+fn is_hidden_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 #[cfg(test)]
@@ -153,6 +174,44 @@ mod tests {
                 normalize_web_text(control.as_bytes(), &budget),
                 Err(ConnectorIssue::UnsupportedFormat),
                 "{control:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_format_characters_are_not_plain_text_but_joiners_stay() {
+        let budget = budget(100);
+        // Bidirectional controls, zero-width and invisible separators, the
+        // byte order mark inside the text and the tag characters used to
+        // hide instructions all make the document not plain text.
+        for hidden in [
+            "a\u{200b}b",
+            "a\u{200e}b",
+            "a\u{200f}b",
+            "a\u{202a}b",
+            "a\u{202e}b",
+            "a\u{2060}b",
+            "a\u{2064}b",
+            "a\u{2066}b",
+            "a\u{2069}b",
+            "a\u{061c}b",
+            "a\u{feff}b",
+            "a\u{e0001}b",
+            "a\u{e0041}b",
+            "a\u{e007f}b",
+        ] {
+            assert_eq!(
+                normalize_web_text(hidden.as_bytes(), &budget),
+                Err(ConnectorIssue::UnsupportedFormat),
+                "{hidden:?}"
+            );
+        }
+        // Joiners shape emoji and Indic or Persian text; a leading BOM is
+        // still stripped before the check.
+        for kept in ["👨\u{200d}👩", "می\u{200c}خواهم", "\u{feff}plain"] {
+            assert!(
+                normalize_web_text(kept.as_bytes(), &budget).is_ok(),
+                "{kept:?}"
             );
         }
     }

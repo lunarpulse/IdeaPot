@@ -33,6 +33,24 @@ const RECOVERY: RecoveryWording = RecoveryWording {
     busy: "Retrying…",
 };
 
+const IMPORT_SCOPE: &str = "online-import";
+const IMPORT_UNKNOWN: &str = "Outcome unknown: the import may have been recorded.";
+const IMPORT_RECOVERY: RecoveryWording = RecoveryWording {
+    reason: "Retry sends the same request again; nothing is imported twice.",
+    label: "Retry importing the online material",
+    busy: "Retrying…",
+};
+
+impl Command for ImportOnlineMaterialAgainRequestWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(mut self, command_id: Uuid) -> Self {
+        self.command_id = command_id;
+        self
+    }
+}
+
 impl Command for OnlineMaterialRegisterWire {
     fn command_id(&self) -> Uuid {
         self.command_id
@@ -53,6 +71,8 @@ fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError>
         access: state.topic_access.as_deref().ok_or_else(missing)?,
         fetch: state.connector.as_deref().ok_or_else(missing)?,
         ids: state.id_port.as_ref(),
+        content: state.topic_content.as_deref().ok_or_else(missing)?,
+        admission: ideapot_application::connector_admission(),
         clock: state.clock_port.as_ref(),
     })
 }
@@ -94,6 +114,20 @@ pub async fn register_online_material(
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
+/// Imports an unconfirmed online material again; a failed fetch is a normal
+/// answer that changed nothing.
+#[server]
+pub async fn import_online_material_again(
+    request: ImportOnlineMaterialAgainRequestWire,
+) -> Result<ImportOnlineMaterialAgainWire, ServerFnError> {
+    let principal = crate::workbench::principal()
+        .await
+        .map_err(|_| ServerFnError::new("not found"))?;
+    ideapot_application::import_online_material_again(&ports()?, &principal, request)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+
 /// The sentence of a refusal that is an authorization failure.
 const UNAVAILABLE: &str = "Topic unavailable";
 
@@ -129,6 +163,9 @@ pub(crate) struct OnlineMaterial {
     previewing: Signal<bool>,
     send: Callback<OnlineMaterialRegisterWire>,
     fetch: Callback<(String, String)>,
+    /// The import-again controller: one retained request for the page.
+    pub(crate) import: Controller<ImportOnlineMaterialAgainRequestWire>,
+    send_import: Callback<ImportOnlineMaterialAgainRequestWire>,
 }
 
 /// Owns the controller, the preview and the send paths in the calling
@@ -139,6 +176,43 @@ pub(crate) fn use_online_material(
     revision: Signal<u64>,
 ) -> OnlineMaterial {
     let command = use_controller::<OnlineMaterialRegisterWire>(reload_generation);
+    let import = use_controller::<ImportOnlineMaterialAgainRequestWire>(reload_generation);
+    let send_import = use_callback(move |request: ImportOnlineMaterialAgainRequestWire| {
+        import.sending();
+        let mut revision = revision;
+        spawn(async move {
+            let sent = import_online_material_again(request).await;
+            let resets = sent
+                .as_ref()
+                .err()
+                .is_some_and(|error| resets_identity(&failure(error)));
+            match import.settle(sent, CONFLICT) {
+                // The answer is final either way: a failed fetch changed
+                // nothing and is a result line, not a retained request.
+                Some(answer) => match (answer.outcome, answer.version, answer.reason) {
+                    (ImportOnlineOutcomeWire::Imported, Some(version), _) => {
+                        import.report(true, online_imported(version));
+                        revision += 1;
+                    }
+                    (_, _, Some(reason)) => {
+                        import.report(false, online_still_unconfirmed(&reason));
+                    }
+                    _ => import.report(false, PREVIEW_UNKNOWN.into()),
+                },
+                None => {
+                    let mut retained = import.retry;
+                    if resets {
+                        let settled = retained.peek().clone();
+                        if !settled.unknown && !settled.conflicted {
+                            retained.write().request = None;
+                        }
+                    } else if !retained.peek().conflicted {
+                        retained.write().failed(&Failure::Unknown);
+                    }
+                }
+            }
+        });
+    });
     let mut preview = use_signal(|| None::<Previewed>);
     let mut previewing = use_signal(|| false);
     let send = use_callback(move |request: OnlineMaterialRegisterWire| {
@@ -226,6 +300,8 @@ pub(crate) fn use_online_material(
         previewing,
         send,
         fetch,
+        import,
+        send_import,
     };
     use_context_provider(|| state);
     state
@@ -236,6 +312,7 @@ pub(crate) fn use_online_material(
 #[component]
 pub(crate) fn OnlineMaterialCommands(online: OnlineMaterial) -> Element {
     let retry = online.command.retry.read().clone();
+    let import = online.import.retry.read().clone();
     rsx! {
         if retry.unknown {
             Recovery { id: "online-material", wording: RECOVERY, unknown: UNKNOWN, pending: retry.pending,
@@ -243,6 +320,43 @@ pub(crate) fn OnlineMaterialCommands(online: OnlineMaterial) -> Element {
             }
         }
         OutcomeLine { id: "online-material".to_owned(), slot: online.command.outcome }
+        if import.unknown {
+            Recovery { id: IMPORT_SCOPE, wording: IMPORT_RECOVERY, unknown: IMPORT_UNKNOWN, pending: import.pending,
+                onretry: move |_| { if let Some(request) = online.import.recover() { online.send_import.call(request); } }
+            }
+        }
+        OutcomeLine { id: IMPORT_SCOPE.to_owned(), slot: online.import.outcome }
+    }
+}
+
+impl OnlineMaterial {
+    /// Whether an import is in flight or its outcome is unknown, so no
+    /// other import starts.
+    pub(crate) fn importing(self) -> bool {
+        let retry = self.import.retry.read();
+        retry.pending || retry.unknown
+    }
+
+    /// Whether an import request is in flight right now (an unknown
+    /// outcome keeps the button disabled but is not a fetch in progress).
+    pub(crate) fn fetching(self) -> bool {
+        self.import.retry.read().pending
+    }
+
+    /// Starts importing `material_id` again, as seen at `version`; unchanged
+    /// input reuses the retained command.
+    pub(crate) fn import_again(self, material_id: Uuid, version: u64) {
+        let mut retained = self.import.retry;
+        let candidate = ImportOnlineMaterialAgainRequestWire {
+            topic_id: self.topic_id,
+            command_id: Uuid::nil(),
+            material_id,
+            expected_version: version,
+        };
+        let request = retained.write().submit(0, |_| candidate);
+        if let Some(request) = request {
+            self.send_import.call(request);
+        }
     }
 }
 

@@ -209,6 +209,11 @@ pub(crate) struct MaterialRefs {
     pub(crate) history: Vec<MaterialVersionRefs>,
     pub(crate) withdrawal: Option<ChangeRefs>,
     pub(crate) access_losses: Vec<ChangeRefs>,
+    /// A revision whose online source contradicts the registration (an
+    /// online material revised without its source, any other material
+    /// revised with one, or another kind, connection or an unfetched
+    /// source): corrupt, so the material is excluded and its reads fail.
+    pub(crate) revision_contradicts_source: bool,
 }
 impl MaterialRefs {
     /// The version entry recorded as `version`.
@@ -231,7 +236,12 @@ impl MaterialRefs {
     /// A stored online source that fails the domain's consistency check;
     /// reads and commands that touch the material are `Unavailable`.
     pub(crate) fn malformed(&self) -> bool {
-        !self.registration.connector_is_consistent()
+        !self.registration.connector_is_consistent() || self.revision_contradicts_source
+    }
+    /// The current version's online source.
+    pub(crate) fn current_connector(&self) -> Option<&ConnectorSource> {
+        self.at_version(self.version)
+            .and_then(|entry| entry.connector.as_ref())
     }
     pub(crate) fn excluded(&self) -> bool {
         self.unavailable() || self.is_unconfirmed() || self.malformed()
@@ -244,11 +254,14 @@ impl MaterialRefs {
     }
     /// The current version's channel and status labels as S-05 shows them;
     /// shared material content carries the same ones.
-    pub(crate) fn status(&self) -> MaterialStatus {
+    pub(crate) fn status(&self) -> Result<MaterialStatus, WorkbenchError> {
+        if self.malformed() {
+            return Err(WorkbenchError::Unavailable);
+        }
         let current = self.current_attachment();
         let offline = self.registration.offline.as_ref();
         let (extraction, extraction_reason) = extraction_labels(current);
-        MaterialStatus {
+        Ok(MaterialStatus {
             channel: match current.map(|a| a.channel) {
                 None if self.registration.connector.is_some() => ONLINE_CHANNEL,
                 None if offline.is_some() => OFFLINE_CHANNEL,
@@ -265,7 +278,7 @@ impl MaterialRefs {
                 status: offline_status_label(record.kind),
                 participation_context: record.participation_context.clone(),
             }),
-        }
+        })
     }
 }
 /// [`MaterialRefs::status`]; the participation context is still a reference.
@@ -386,6 +399,7 @@ impl Fold {
                             version: 1,
                             registered_at: recorded.header.recorded_at,
                             withdrawal: None,
+                            revision_contradicts_source: false,
                             access_losses: Vec::new(),
                             history: vec![MaterialVersionRefs {
                                 version: 1,
@@ -402,6 +416,16 @@ impl Fold {
                 }
                 DomainEvent::MaterialRevised(e) => {
                     if let Some(material) = fold.materials.get_mut(&e.material_id) {
+                        material.revision_contradicts_source |=
+                            !match (&material.registration.connector, &e.connector) {
+                                (None, None) => true,
+                                (Some(registered), Some(revised)) => {
+                                    e.connector_is_consistent()
+                                        && revised.kind == registered.kind
+                                        && revised.connection == registered.connection
+                                }
+                                _ => false,
+                            };
                         material.body = e.body.clone();
                         material.version = e.version;
                         material.history.push(MaterialVersionRefs {
@@ -412,7 +436,7 @@ impl Fold {
                             at: recorded.header.recorded_at,
                             attachment: e.attachment.clone(),
                             offline: None,
-                            connector: None,
+                            connector: e.connector.clone(),
                         });
                     }
                 }
@@ -655,13 +679,18 @@ impl TopicWorkbenchService {
                 extraction,
                 extraction_reason,
                 has_original: version.attachment.is_some(),
+                online_issue: version
+                    .connector
+                    .as_ref()
+                    .and_then(|source| source.issue)
+                    .map(|issue| issue.describe().into()),
             });
         }
         if refs.malformed() {
             return Err(WorkbenchError::Unavailable);
         }
         let current = refs.current_attachment();
-        let status = refs.status();
+        let status = refs.status()?;
         let offline = match status.offline {
             Some(record) => Some(OfflineMaterialWire {
                 kind: record.kind.into(),
@@ -719,8 +748,14 @@ impl TopicWorkbenchService {
                 .optional_body(material.original_location.as_ref())
                 .await?
                 .unwrap_or_else(|| "Unknown".into()),
+            // An online material shows the marker of its current version: the
+            // registration's, or the one of the document fetched again.
             source_revision: self
-                .optional_body(material.source_revision.as_ref())
+                .optional_body(
+                    refs.current_connector()
+                        .and_then(|source| source.revision.as_ref())
+                        .or(material.source_revision.as_ref()),
+                )
                 .await?
                 .unwrap_or_else(|| "Unknown".into()),
             authored_at_micros: material.authored_at_micros,
@@ -740,18 +775,28 @@ impl TopicWorkbenchService {
                 .any(|change| change.by == principal),
             withdrawal,
             access_losses,
-            online: match &material.connector {
-                Some(source) => Some(self.online_wire(source).await?),
+            online: match refs.current_connector() {
+                Some(source) => Some(
+                    self.online_wire(
+                        source,
+                        principal == material.registered_by
+                            && refs.withdrawal.is_none()
+                            && refs.is_unconfirmed(),
+                    )
+                    .await?,
+                ),
                 None => None,
             },
         })
     }
-    /// How S-05 shows an online source: the label frozen at registration, the
-    /// closed boundary and version kind, the stored text's digest and, while
-    /// unconfirmed, the reason.
+    /// How S-05 shows the current online source: the label frozen when it was
+    /// fetched, the closed boundary and version kind, the stored text's
+    /// digest and, while unconfirmed, the reason and whether the viewer can
+    /// import it again.
     async fn online_wire(
         &self,
         source: &ConnectorSource,
+        can_import_again: bool,
     ) -> Result<ideapot_wire::connector::OnlineMaterialWire, WorkbenchError> {
         Ok(ideapot_wire::connector::OnlineMaterialWire {
             source: self.body(&source.provider).await?,
@@ -762,6 +807,7 @@ impl TopicWorkbenchService {
                 .map(|version| super::connector::version_kind_label(version).into()),
             sha256: source.body_sha256.map(|digest| digest.to_string()),
             issue: source.issue.map(|issue| issue.describe().into()),
+            can_import_again,
         })
     }
     /// The binary original of version `version` (default: the current one)
@@ -2474,6 +2520,7 @@ async fn handle_workbench_inner(
                     reason: content(&mut writes, ids, reason),
                     revised_by: principal_id,
                     attachment: attachment.clone(),
+                    connector: None,
                 },
             )
             .map_err(domain_error)?;
@@ -2915,9 +2962,110 @@ async fn handle_workbench_inner(
             }
         }
     };
+    let receipt = Box::pin(commit_workbench_batch(WorkbenchBatch {
+        commit,
+        ids,
+        clock,
+        principal,
+        principal_id,
+        snapshot: &snapshot,
+        fold: &fold,
+        key,
+        digest,
+        expected,
+        writes,
+        attachment_writes,
+        additional_events,
+        topic_state,
+        source_event_id,
+        corrected_claim,
+        objection_command,
+        premise_graph,
+        premise_claims,
+        premise_source,
+        target_id,
+        event,
+        result_bytes: None,
+    }))
+    .await?;
+    let mut result: WorkbenchResultWire =
+        serde_json::from_slice(&receipt.result_bytes).map_err(|_| WorkbenchError::Unavailable)?;
+    result.cursor = receipt
+        .cursor_tokens
+        .into_iter()
+        .last()
+        .ok_or(WorkbenchError::Unavailable)?;
+    Ok((result, false))
+}
+
+/// What the shared tail of a material-changing or workbench command needs:
+/// the judged event with its stream, everything read from the one snapshot
+/// and the idempotency record. [`commit_workbench_batch`] derives the change
+/// cause reaction (topic advance, alignment invalidation, reconsideration,
+/// premise advance) and commits it all atomically.
+pub(crate) struct WorkbenchBatch<'a> {
+    pub(crate) commit: &'a dyn CommitPort,
+    pub(crate) ids: &'a dyn IdPort,
+    pub(crate) clock: &'a dyn ClockPort,
+    pub(crate) principal: &'a Principal,
+    pub(crate) principal_id: Uuid,
+    pub(crate) snapshot: &'a WorkbenchSnapshot,
+    pub(crate) fold: &'a Fold,
+    pub(crate) key: IdempotencyKey,
+    pub(crate) digest: [u8; 32],
+    /// The streams the command declares, at their s1 versions.
+    pub(crate) expected: BTreeMap<Uuid, u64>,
+    pub(crate) writes: Vec<ContentWrite>,
+    pub(crate) attachment_writes: Vec<AttachmentWrite>,
+    pub(crate) additional_events: Vec<(Uuid, DomainEvent)>,
+    pub(crate) topic_state: ideapot_domain::topic::TopicWorkbenchState,
+    pub(crate) source_event_id: Uuid,
+    pub(crate) corrected_claim: Option<Uuid>,
+    pub(crate) objection_command: bool,
+    pub(crate) premise_graph: Option<crate::PremiseGraph>,
+    pub(crate) premise_claims: BTreeSet<Uuid>,
+    pub(crate) premise_source: Option<super::premise::PremiseSource>,
+    pub(crate) target_id: Uuid,
+    pub(crate) event: DomainEvent,
+    /// The idempotency result stored with the batch; the workbench result
+    /// (target id) when absent.
+    pub(crate) result_bytes: Option<Vec<u8>>,
+}
+
+/// Commits one judged workbench event with every reaction it causes.
+pub(crate) async fn commit_workbench_batch(
+    batch: WorkbenchBatch<'_>,
+) -> Result<crate::CommitReceipt, WorkbenchError> {
+    let WorkbenchBatch {
+        commit,
+        ids,
+        clock,
+        principal,
+        principal_id,
+        snapshot,
+        fold,
+        key,
+        digest,
+        mut expected,
+        writes,
+        attachment_writes,
+        mut additional_events,
+        topic_state,
+        source_event_id,
+        corrected_claim,
+        objection_command,
+        premise_graph,
+        premise_claims,
+        premise_source,
+        target_id,
+        event,
+        result_bytes,
+    } = batch;
+    use ideapot_domain::topic;
+    let topic_id = snapshot.access.facts.topic_id;
     if premise_graph.is_some() {
         expected.extend(super::premise::premise_declarations(
-            request.topic_id,
+            topic_id,
             &premise_claims,
             &fold.versions,
         ));
@@ -2986,7 +3134,7 @@ async fn handle_workbench_inner(
         .zip(premise_source)
         .and_then(|(graph, source)| {
             super::premise::premise_reaction(&super::premise::PremiseReactionRequest {
-                topic_id: request.topic_id,
+                topic_id,
                 graph,
                 source,
                 source_event_id,
@@ -3008,7 +3156,7 @@ async fn handle_workbench_inner(
             let advanced = topic::decide_advance_context(
                 &topic_state,
                 topic::AdvanceTopicContext {
-                    topic_id: request.topic_id,
+                    topic_id,
                     material_id,
                     material_version,
                     cause: Some(cause.clone()),
@@ -3016,10 +3164,7 @@ async fn handle_workbench_inner(
                 },
             )
             .map_err(domain_error)?;
-            additional_events.push((
-                request.topic_id,
-                DomainEvent::TopicContextAdvanced(advanced),
-            ));
+            additional_events.push((topic_id, DomainEvent::TopicContextAdvanced(advanced)));
         }
         let mut alignments = BTreeMap::new();
         for recorded in &snapshot.events {
@@ -3050,7 +3195,7 @@ async fn handle_workbench_inner(
                 &state,
                 ideapot_domain::alignment::InvalidateAlignment {
                     alignment_id,
-                    topic_id: request.topic_id,
+                    topic_id,
                     member: recorded.member,
                     topic_version: snapshot
                         .access
@@ -3083,7 +3228,7 @@ async fn handle_workbench_inner(
                     .map(|(stream_id, head)| (*stream_id, head.stream_version)),
             );
             additional_events.extend(super::artifact_handler::artifact_invariant_impacts(
-                &snapshot,
+                snapshot,
                 invariant_id,
                 &cause,
             )?);
@@ -3093,7 +3238,7 @@ async fn handle_workbench_inner(
         let advanced = topic::decide_advance_context(
             &topic_state,
             topic::AdvanceTopicContext {
-                topic_id: request.topic_id,
+                topic_id,
                 material_id: None,
                 material_version: None,
                 cause: Some(cause),
@@ -3101,10 +3246,7 @@ async fn handle_workbench_inner(
             },
         )
         .map_err(domain_error)?;
-        additional_events.push((
-            request.topic_id,
-            DomainEvent::TopicContextAdvanced(advanced),
-        ));
+        additional_events.push((topic_id, DomainEvent::TopicContextAdvanced(advanced)));
     }
     // Derive causes from the exact batch carriers, preserving their order.
     // An invariant revision is itself the topic advance; premise overlap can
@@ -3130,13 +3272,13 @@ async fn handle_workbench_inner(
     if !reconsideration_causes.is_empty() {
         let topic_events = additional_events
             .iter()
-            .filter(|(stream, _)| *stream == request.topic_id)
+            .filter(|(stream, _)| *stream == topic_id)
             .count() as u64
-            + u64::from(target_id == request.topic_id);
+            + u64::from(target_id == topic_id);
         let reaction =
             super::reconsideration::react(super::reconsideration::ReconsiderationReactionInput {
-                snapshot: &snapshot,
-                topic_id: request.topic_id,
+                snapshot,
+                topic_id,
                 topic_version: snapshot
                     .access
                     .facts
@@ -3213,7 +3355,7 @@ async fn handle_workbench_inner(
                             == MaterialAudience::Registrant
                 }) {
                 Some(crate::TopicSnapshotGuard::for_topic(
-                    request.topic_id,
+                    topic_id,
                     snapshot.access.authorization_position,
                 ))
             } else {
@@ -3230,19 +3372,14 @@ async fn handle_workbench_inner(
             idempotency: IdempotencyRecord {
                 key,
                 request_digest: digest,
-                result_bytes: serde_json::to_vec(&result)
-                    .map_err(|_| WorkbenchError::Unavailable)?,
+                result_bytes: match result_bytes {
+                    Some(bytes) => bytes,
+                    None => serde_json::to_vec(&result).map_err(|_| WorkbenchError::Unavailable)?,
+                },
             },
         })
         .await?;
-    let mut result: WorkbenchResultWire =
-        serde_json::from_slice(&receipt.result_bytes).map_err(|_| WorkbenchError::Unavailable)?;
-    result.cursor = receipt
-        .cursor_tokens
-        .into_iter()
-        .last()
-        .ok_or(WorkbenchError::Unavailable)?;
-    Ok((result, false))
+    Ok(receipt)
 }
 
 fn private_material_revision(

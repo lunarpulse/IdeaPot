@@ -2281,6 +2281,7 @@ async fn store_online_material(w: &World, failed: bool) {
             format: (!failed).then_some(OnlineFormat::Markdown),
             body_sha256: (!failed).then(|| ContentDigest::of(b"ONLINE-BODY")),
             issue: failed.then_some(ConnectorIssue::NotFound),
+            revision: None,
         }),
     });
     let text = |n: u128, body: &str| ContentWrite {

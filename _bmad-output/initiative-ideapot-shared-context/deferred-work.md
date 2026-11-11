@@ -393,3 +393,11 @@
 - 정규화 본문과 주소·제목 검사는 `Cc` 제어 문자만 거절하고 bidi override·isolate·ZWSP 같은 `Cf` 형식 문자는 통과시킨다(등록자 화면의 표시 위조, 무결성·타 구성원·AI 영향 없음). 11.2의 정규화 결정에서 `Cf` 처리(거절 또는 제거 표시)를 정한다. 11.8의 diff 보기는 줄별 bidi 격리를 이미 계획한다.
 - `connector-fake` feature가 feature unification으로 운영 빌드에 섞이면 loopback 허용 `WebFetcher` 생성자가 공개된다(`WebFetcher::new`는 엄격). `compile_error!` 또는 test-only crate 분리가 방어 심층화다.
 - redirect 후 `Fetched from:` 줄의 end-to-end 렌더 테스트와 `NO_SOURCES`("No online sources are configured for this deployment.") 문장 테스트가 없다.
+
+## Deferred from: epic-connector-inputs 11.2 review (2026-11-12)
+
+- admission(구성원 시작 빈도 창)은 서버 프로세스 하나의 메모리 상태이고 e2e 스펙들은 같은 `tracer_owner`/`tracer_observer` 계정을 쓰므로 스펙 사이에 창이 누적된다(현재 밀도는 60회/60초보다 훨씬 낮다). 빠른 가져오기 반복을 추가하는 스펙이 생기면 스펙별 가져오기 횟수를 예산에 넣거나 별도 계정을 쓴다. 다중 인스턴스 합산은 하지 않는다(README에 적음).
+- Import again의 브라우저 Reload·인가 상실(구성원 제거 뒤 재시도) 회귀 테스트는 application/server 테스트로만 덮여 있다.
+- connector 등록·개정 event의 "legacy identity"(이전 바이트의 event id/해시가 그대로임) 전용 테스트는 기존 golden과 decode 테스트로 갈음했다.
+- 정규화의 숨은 문자 거절 집합(11.2 결정: 061C, 200B, 200E/F, 202A–E, 2060–64, 2066–69, FEFF, E0000–E007F)에는 U+00AD, U+180E, 아랍어 Cf(0600–0605, 06DD, 070F, 08E2), variation selector(FE00–FE0F, E0100–E01EF; 숨은 prompt injection 수단)가 빠져 있다. 저장 의미가 바뀌는 결정이라 11.12 정규화 정리 또는 AI 맥락을 여는 결정(DF-3) 전에 정한다.
+- admission은 fail-fast·무대기이므로 구성원 4명이 슬롯을 계속 점유하면 다른 구성원이 거절된다(문서화된 설계). DF-3 파일럿 값 결정 때 점유 계산(구성원 한도 × 구성원 수 vs 프로세스 한도)으로 크기를 정하거나 연결별 구성원 한도를 추가한다.

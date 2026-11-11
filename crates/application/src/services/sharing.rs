@@ -448,7 +448,7 @@ impl SharingService {
                 result.body = self.text(&current.body).await?;
                 // The same current body, channel and status S-05 shows.
                 // Sharing later explicitly authorizes the revised material.
-                let status = current.status();
+                let status = current.status().map_err(|_| SharingError::Unavailable)?;
                 result.material_metadata = Some(SharingMaterialMetadataWire {
                     original_location: match &item.original_location {
                         Some(reference) => self.text(reference).await?,

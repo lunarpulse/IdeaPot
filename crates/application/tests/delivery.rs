@@ -2541,3 +2541,421 @@ async fn a_topic_without_official_content_offers_and_previews_concepts_only() {
         .unwrap()
         .contains("\"official_record\": null"));
 }
+
+/// Commits one raw `event` on `stream` at `version` through the in-memory
+/// store, writing `writes` (`title`, body, …) in the same batch.
+async fn commit_raw(
+    f: &Fixture,
+    event: ideapot_application::DomainEvent,
+    stream: Uuid,
+    version: u64,
+    writes: Vec<(u128, &str)>,
+) {
+    use ideapot_application::{
+        canonicalize, CommitBatch, CommitPort, ContentWrite, EventHeader, ExpectedStreamVersion,
+        IdPort, IdempotencyKey, IdempotencyRecord, RecordedDomainEvent,
+    };
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: stream,
+                version,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.ids.next_event_id(),
+                    causation_id: Uuid::from_u128(0xdead),
+                    correlation_id: Uuid::from_u128(0xdead),
+                    actor: human(A).actor,
+                    recorded_at: 1,
+                    stream_id: stream,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: writes
+                .into_iter()
+                .map(|(n, body)| ContentWrite {
+                    reference: raw_ref(n),
+                    body: body.into(),
+                })
+                .collect(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(A),
+                    command_type: "Fixture".into(),
+                    scope_marker: stream.to_string(),
+                    key: f.ids.next_uuid(),
+                },
+                request_digest: [0; 32],
+                result_bytes: vec![],
+            },
+        })
+        .await
+        .expect("raw fixture commit");
+}
+
+fn raw_ref(n: u128) -> ContentRef {
+    ContentRef {
+        content_id: Uuid::from_u128(0xFEED_0000 + n),
+        version: 1,
+    }
+}
+
+/// A's online material titled `title` (registrant-only), fetched or, with
+/// `failed`, unconfirmed: its fetch found nothing, so no version, format,
+/// digest or source revision and an empty body.
+async fn register_online(f: &Fixture, material: Uuid, base: u128, title: &str, failed: bool) {
+    use ideapot_application::{
+        ConnectorIssue, ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest,
+        DomainEvent, MaterialAudience, MaterialRegistered, OnlineFormat, SourceBoundary,
+    };
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id: material,
+        topic_id: f.topic,
+        title: raw_ref(base),
+        body: raw_ref(base + 1),
+        original_location: Some(raw_ref(base + 2)),
+        source_revision: (!failed).then(|| raw_ref(base + 3)),
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(A),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: raw_ref(base + 4),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: (!failed).then_some(ConnectorVersion::ETag),
+            format: (!failed).then_some(OnlineFormat::Markdown),
+            body_sha256: (!failed).then(|| ContentDigest::of(b"Online text")),
+            issue: failed.then_some(ConnectorIssue::NotFound),
+            revision: None,
+        }),
+    });
+    commit_raw(
+        f,
+        event,
+        material,
+        0,
+        vec![
+            (base, title),
+            (base + 1, if failed { "" } else { "Online text" }),
+            (base + 2, "http://connector-fake:8090/docs/tracer.md"),
+            (base + 3, "\"v1\""),
+            (base + 4, "Fake team docs"),
+        ],
+    )
+    .await;
+}
+
+const ONLINE_OK: &str = "ONLINE_FETCHED_TITLE";
+const ONLINE_FAILED: &str = "ONLINE_UNCONFIRMED_TITLE";
+
+#[tokio::test]
+async fn unconfirmed_online_material_is_not_a_handoff_candidate() {
+    use ideapot_application::{concept_stream_id, ConceptCreated, ConceptEvent, ConceptSource};
+    let f = Fixture::new().await;
+    let fetched = Uuid::from_u128(0x0A11_0001);
+    let failed = Uuid::from_u128(0x0A11_0002);
+    register_online(&f, fetched, 0x100, ONLINE_OK, false).await;
+    register_online(&f, failed, 0x200, ONLINE_FAILED, true).await;
+    // The unconfirmed one is not even a concept source for its registrant;
+    // the fetched one is.
+    let sources = f
+        .concepts()
+        .read_reflected(id(A), f.topic)
+        .await
+        .expect("concept read")
+        .0
+        .material_candidates
+        .into_iter()
+        .map(|candidate| candidate.title)
+        .collect::<Vec<_>>();
+    assert!(
+        sources.iter().any(|title| title == ONLINE_OK),
+        "{sources:?}"
+    );
+    assert!(!sources.iter().any(|title| title == ONLINE_FAILED));
+    // Concept 3 cites the normal confirmed material, concept 4 A's fetched
+    // online material; concept 5 (written directly, as no command offers it)
+    // cites the unconfirmed one.
+    let (snapshot, pilot) = f.candidate(OWNER, MATERIAL_TITLE).await;
+    f.create_with(
+        OWNER,
+        "Plan",
+        "A subscription",
+        vec![cites(pilot)],
+        snapshot,
+    )
+    .await;
+    let (snapshot, online) = f.candidate(A, ONLINE_OK).await;
+    f.create_with(
+        A,
+        "Tenant",
+        "An organisation",
+        vec![cites(online)],
+        snapshot,
+    )
+    .await;
+    let stream = concept_stream_id(f.topic);
+    let concept_version = f
+        .snapshot()
+        .await
+        .events
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == stream)
+        .count() as u64;
+    commit_raw(
+        &f,
+        ideapot_application::DomainEvent::Concept(ConceptEvent::ConceptCreated(ConceptCreated {
+            topic_id: f.topic,
+            topic_version: f.version().await,
+            concept: 5,
+            meaning: 5,
+            version: 1,
+            term: raw_ref(0x300),
+            text: raw_ref(0x301),
+            author: id(A),
+            sources: vec![ConceptSource::Material {
+                material_id: failed,
+                version: 1,
+            }],
+        })),
+        stream,
+        concept_version,
+        vec![(0x300, "Lease"), (0x301, "A rented space")],
+    )
+    .await;
+    // Only the concept citing the confirmed shared material is offered; the
+    // list is the same for the registrant and every other member.
+    let base = f.candidates(A).await;
+    let offered: Vec<&str> = base.items.iter().map(|item| item.title.as_str()).collect();
+    assert!(offered.contains(&"Concept 3: Plan"), "{offered:?}");
+    assert!(offered
+        .iter()
+        .all(|title| !title.contains("Tenant") && !title.contains("Lease")));
+    for viewer in [OWNER, B, C] {
+        assert_eq!(f.candidates(viewer).await, base, "viewer {viewer}");
+    }
+    for viewer in [A, B] {
+        assert_eq!(
+            f.preview(viewer, vec![yes(official(1)), yes(concept(5, &[(5, 1)]))])
+                .await
+                .unwrap_err(),
+            invalid(SELECTION_CHANGED),
+            "viewer {viewer}"
+        );
+    }
+    // The confirmed material contributes its title; the registrant is told
+    // about the fetched online source it keeps private, never about the
+    // unconfirmed one, whose title and empty body reach nothing.
+    let selection = vec![yes(official(1)), yes(concept(3, &[(3, 1)]))];
+    let mine = f.preview(A, selection.clone()).await.unwrap();
+    assert_eq!(included(&mine), ["Official record v1", "Concept 3: Plan"]);
+    assert!(mine
+        .bundle_json
+        .as_deref()
+        .unwrap()
+        .contains("\"title\": \"Pilot log\""));
+    let fetched_row = format!(
+        "Not included: {ONLINE_OK} is not shared with every member so it is never shared externally."
+    );
+    assert_eq!(titles(&mine.excluded), [(ONLINE_OK, fetched_row.as_str())]);
+    assert!(!json(&mine).contains(ONLINE_FAILED));
+    for viewer in [OWNER, B, C] {
+        let theirs = f.preview(viewer, selection.clone()).await.unwrap();
+        assert_eq!(theirs.bundle_json, mine.bundle_json, "viewer {viewer}");
+        assert_eq!(included(&theirs), included(&mine), "viewer {viewer}");
+        assert!(theirs.excluded.is_empty(), "viewer {viewer}");
+        let text = json(&theirs) + &json(&f.candidates(viewer).await);
+        assert!(
+            !text.contains(ONLINE_OK) && !text.contains(ONLINE_FAILED),
+            "viewer {viewer}"
+        );
+    }
+}
+
+/// The owner's Topic members PDF titled `title`, registered with
+/// `extraction`: an unconfirmed one carries the page-without-text issue and
+/// an empty body. Nothing else tells the two apart.
+async fn register_pdf(
+    f: &Fixture,
+    material: Uuid,
+    base: u128,
+    title: &str,
+    extraction: ideapot_application::ExtractionState,
+) {
+    use ideapot_application::{
+        BlobKey, BlobRef, DomainEvent, ExtractionIssue, ExtractionState, InputChannel,
+        MaterialAttachment, MaterialAudience, MaterialRegistered, PDF_MEDIA_TYPE,
+    };
+    let unconfirmed = extraction == ExtractionState::Unconfirmed;
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id: material,
+        topic_id: f.topic,
+        title: raw_ref(base),
+        body: raw_ref(base + 1),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::TopicMembers,
+        registered_by: id(OWNER),
+        attachment: Some(MaterialAttachment {
+            channel: InputChannel::Pdf,
+            blob: BlobRef::of(
+                BlobKey(Uuid::from_u128(0xB10B_0000 + base)),
+                b"%PDF-1.4\n%%EOF\n",
+            ),
+            media_type: PDF_MEDIA_TYPE.into(),
+            extraction,
+            extraction_issue: unconfirmed.then_some(ExtractionIssue::PageWithoutText),
+        }),
+        offline: None,
+        connector: None,
+    });
+    commit_raw(
+        f,
+        event,
+        material,
+        0,
+        vec![
+            (base, title),
+            (
+                base + 1,
+                if unconfirmed {
+                    ""
+                } else {
+                    "[page 1]\nExtracted"
+                },
+            ),
+        ],
+    )
+    .await;
+}
+
+/// Concept `concept` (meaning `concept`, version 1) `term`, written directly
+/// with one source: version 1 of `material`.
+async fn create_raw_concept(f: &Fixture, concept: u64, base: u128, term: &str, material: Uuid) {
+    use ideapot_application::{concept_stream_id, ConceptCreated, ConceptEvent, ConceptSource};
+    let stream = concept_stream_id(f.topic);
+    let concept_version = f
+        .snapshot()
+        .await
+        .events
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == stream)
+        .count() as u64;
+    commit_raw(
+        f,
+        ideapot_application::DomainEvent::Concept(ConceptEvent::ConceptCreated(ConceptCreated {
+            topic_id: f.topic,
+            topic_version: f.version().await,
+            concept,
+            meaning: concept,
+            version: 1,
+            term: raw_ref(base),
+            text: raw_ref(base + 1),
+            author: id(OWNER),
+            sources: vec![ConceptSource::Material {
+                material_id: material,
+                version: 1,
+            }],
+        })),
+        stream,
+        concept_version,
+        vec![(base, term), (base + 1, "A meaning")],
+    )
+    .await;
+}
+
+const PDF_EXTRACTED: &str = "PDF_EXTRACTED_TITLE";
+const PDF_UNCONFIRMED: &str = "PDF_UNCONFIRMED_TITLE";
+
+/// Two otherwise identical Topic members PDFs, common-visible by audience:
+/// only the extraction state differs. The concept citing the extracted one
+/// carries its title; the concept citing the one whose extraction is
+/// unconfirmed is reported unavailable, for every member alike, and its
+/// title reaches nothing.
+#[tokio::test]
+async fn unconfirmed_pdf_material_cited_by_a_concept_is_unavailable_to_the_handoff() {
+    use ideapot_application::ExtractionState;
+    let f = Fixture::new().await;
+    let extracted = Uuid::from_u128(0x0BDF_0001);
+    let unconfirmed = Uuid::from_u128(0x0BDF_0002);
+    register_pdf(
+        &f,
+        extracted,
+        0x400,
+        PDF_EXTRACTED,
+        ExtractionState::Extracted,
+    )
+    .await;
+    register_pdf(
+        &f,
+        unconfirmed,
+        0x500,
+        PDF_UNCONFIRMED,
+        ExtractionState::Unconfirmed,
+    )
+    .await;
+    create_raw_concept(&f, 3, 0x600, "Plan", extracted).await;
+    create_raw_concept(&f, 4, 0x700, "Lease", unconfirmed).await;
+    let selection = vec![
+        yes(official(1)),
+        yes(concept(3, &[(3, 1)])),
+        yes(concept(4, &[(4, 1)])),
+    ];
+    let note = |candidates: &ideapot_wire::HandoffCandidatesWire, title: &str| {
+        candidates
+            .items
+            .iter()
+            .find(|item| item.title == title)
+            .unwrap_or_else(|| panic!("{title} is offered"))
+            .note
+            .clone()
+    };
+    let first = f.preview(OWNER, selection.clone()).await.unwrap();
+    for viewer in [OWNER, A, B, C] {
+        let read = f.preview(viewer, selection.clone()).await.unwrap();
+        // Control: the extracted PDF is a shared source with its title.
+        assert_eq!(
+            included(&read),
+            ["Official record v1", "Concept 3: Plan"],
+            "viewer {viewer}"
+        );
+        let bundle = read.bundle_json.as_deref().unwrap();
+        assert!(
+            bundle.contains(&format!("\"title\": \"{PDF_EXTRACTED}\"")),
+            "viewer {viewer}"
+        );
+        // The unconfirmed one is unavailable, never an empty source.
+        assert_eq!(
+            titles(&read.excluded),
+            [("Concept 4: Lease", UNAVAILABLE)],
+            "viewer {viewer}"
+        );
+        assert_eq!(read.bundle_json, first.bundle_json, "viewer {viewer}");
+        let candidates = f.candidates(viewer).await;
+        assert_eq!(
+            note(&candidates, "Concept 4: Lease").as_deref(),
+            Some("Source unavailable"),
+            "viewer {viewer}"
+        );
+        assert_ne!(
+            note(&candidates, "Concept 3: Plan").as_deref(),
+            Some("Source unavailable"),
+            "viewer {viewer}"
+        );
+        let text = json(&read) + &json(&candidates);
+        assert!(!text.contains(PDF_UNCONFIRMED), "viewer {viewer}");
+    }
+}

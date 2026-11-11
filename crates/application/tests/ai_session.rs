@@ -1434,6 +1434,7 @@ async fn summary_with_pdf_versions(
                 reason: content_ref(115),
                 revised_by: Uuid::from_u128(31),
                 attachment: Some(pdf_original(116, current)),
+                connector: None,
             }),
             pdf,
             1,
@@ -1645,6 +1646,7 @@ async fn summary_with_online_material(
                 body_sha256: (!failed)
                     .then(|| ideapot_application::ContentDigest::of(b"Online text")),
                 issue: failed.then_some(ideapot_application::ConnectorIssue::NotFound),
+                revision: None,
             }),
         }),
         online,

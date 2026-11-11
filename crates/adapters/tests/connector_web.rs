@@ -380,10 +380,11 @@ async fn statuses_map_to_closed_reasons() {
         (503, ConnectorIssue::ProviderError),
         (204, ConnectorIssue::InvalidResponse),
         (206, ConnectorIssue::InvalidResponse),
-        (300, ConnectorIssue::InvalidResponse),
-        (304, ConnectorIssue::InvalidResponse),
-        (400, ConnectorIssue::InvalidResponse),
-        (418, ConnectorIssue::InvalidResponse),
+        // Every other non-2xx, non-redirect status is the source's error.
+        (300, ConnectorIssue::ProviderError),
+        (304, ConnectorIssue::ProviderError),
+        (400, ConnectorIssue::ProviderError),
+        (418, ConnectorIssue::ProviderError),
     ] {
         let path = format!("/docs/status-{status}");
         lab.docs.put(
@@ -941,4 +942,234 @@ async fn the_control_api_drives_the_fake_and_counts_hits() {
         .unwrap();
     assert_eq!(tracer.headers()["etag"], "\"tracer-v1\"");
     assert_eq!(tracer.text().await.unwrap(), TRACER_BODY);
+}
+
+/// A raw TCP source: answers every connection with `reply` (read first, so
+/// the request is consumed) and closes it. Returns its port.
+async fn raw_source(reply: &'static [u8]) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 2048];
+                let _ = socket.read(&mut buffer).await;
+                let _ = socket.write_all(reply).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    port
+}
+
+/// A fetcher for one private connection whose origin is `origin` on `port`.
+fn single(scheme: &str, port: u16) -> (WebFetcher, ConnectorsConfig) {
+    let config = ConnectorsConfig::parse(&format!(
+        r#"{{ "version": 1, "basis": "fixture", "connections": [
+          {{ "id": "raw", "kind": "web", "label": "Raw", "boundary": "connection_internal",
+             "network": "private", "origins": ["{scheme}://connector-fake:{port}"] }} ] }}"#
+    ))
+    .unwrap();
+    let fetcher = WebFetcher::with_fixture_resolver(config.clone(), |_| {
+        Some(vec![IpAddr::from([127, 0, 0, 1])])
+    })
+    .unwrap();
+    (fetcher, config)
+}
+
+async fn fetch_raw(
+    fetcher: &WebFetcher,
+    config: &ConnectorsConfig,
+    address: &str,
+) -> WebFetchOutcome {
+    let connection = config.web("raw").unwrap();
+    let checked = check_address(connection, address).expect("address inside the origin");
+    fetcher
+        .fetch_web(WebFetchRequest {
+            connection,
+            address: &checked,
+            budget: &budget(),
+        })
+        .await
+}
+
+#[tokio::test]
+async fn unreachable_dropped_truncated_and_broken_responses_follow_the_common_table() {
+    // Connection refused: a port nobody listens on.
+    let closed = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let (fetcher, config) = single("http", closed);
+    assert_eq!(
+        fetch_raw(
+            &fetcher,
+            &config,
+            &format!("http://connector-fake:{closed}/a.md")
+        )
+        .await,
+        WebFetchOutcome::Failed(ConnectorIssue::ProviderError),
+        "connection refused"
+    );
+    // The source accepts and hangs up before any answer.
+    let port = raw_source(b"").await;
+    let (fetcher, config) = single("http", port);
+    assert_eq!(
+        fetch_raw(
+            &fetcher,
+            &config,
+            &format!("http://connector-fake:{port}/a.md")
+        )
+        .await,
+        WebFetchOutcome::Failed(ConnectorIssue::ProviderError),
+        "dropped before the response"
+    );
+    // A response that is not HTTP at all.
+    let port = raw_source(b"this is not http\r\n\r\n").await;
+    let (fetcher, config) = single("http", port);
+    assert_eq!(
+        fetch_raw(
+            &fetcher,
+            &config,
+            &format!("http://connector-fake:{port}/a.md")
+        )
+        .await,
+        WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse),
+        "broken response head"
+    );
+    // The answer announces a longer body than it sends: a truncated body.
+    let port = raw_source(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nshort",
+    )
+    .await;
+    let (fetcher, config) = single("http", port);
+    assert_eq!(
+        fetch_raw(
+            &fetcher,
+            &config,
+            &format!("http://connector-fake:{port}/a.md")
+        )
+        .await,
+        WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse),
+        "truncated body"
+    );
+    // A TLS origin whose server speaks plain text: the handshake fails.
+    let port = raw_source(b"HTTP/1.1 200 OK\r\n\r\n").await;
+    let (fetcher, config) = single("https", port);
+    assert_eq!(
+        fetch_raw(
+            &fetcher,
+            &config,
+            &format!("https://connector-fake:{port}/a.md")
+        )
+        .await,
+        WebFetchOutcome::Failed(ConnectorIssue::ProviderError),
+        "TLS failure"
+    );
+    // Bytes that are not UTF-8 reach the application unchanged; it names
+    // them an invalid response (see its normalization).
+    let lab = lab().await;
+    lab.docs.put(
+        "/docs/latin1.md",
+        DocumentSpec {
+            body_base64: Some("Y2Fm6Q==".into()),
+            ..DocumentSpec::default()
+        },
+    );
+    let fetcher = lab.loopback();
+    let body = fetched(
+        lab.fetch(&fetcher, "fake-docs", &lab.url("/docs/latin1.md"))
+            .await,
+    );
+    assert_eq!(body.bytes, b"caf\xe9");
+}
+
+/// Provider text planted in the body, a header and a redirect `Location`
+/// query never reaches an outcome (closed values only) or a log or span.
+#[tokio::test]
+async fn planted_provider_text_reaches_no_outcome_log_or_span() {
+    const MARKER: &str = "PROVIDER-SECRET-MARKER-31337";
+    let capture = ideapot_application::testkit::log_capture::LogCapture::start();
+    // Positive control: the capture sees an event emitted on this thread.
+    tracing::info!(control = "capture-is-live");
+    assert!(
+        capture.text().contains("capture-is-live"),
+        "{}",
+        capture.text()
+    );
+    let lab = lab().await;
+    let fetcher = lab.loopback();
+    for status in [401u16, 403, 404, 410, 418, 429, 500, 503] {
+        let path = format!("/docs/marked-{status}");
+        lab.docs.put(
+            &path,
+            DocumentSpec {
+                status,
+                body: format!("{MARKER} body"),
+                headers: [
+                    ("x-provider-note".to_owned(), format!("{MARKER} header")),
+                    ("www-authenticate".to_owned(), format!("Bearer {MARKER}")),
+                ]
+                .into(),
+                ..DocumentSpec::default()
+            },
+        );
+        let outcome = lab.fetch(&fetcher, "fake-docs", &lab.url(&path)).await;
+        assert!(matches!(outcome, WebFetchOutcome::Failed(_)), "{status}");
+        assert!(!format!("{outcome:?}").contains(MARKER), "{status}");
+    }
+    // A redirect whose Location query carries the marker is refused and its
+    // target is never requested.
+    lab.docs.put(
+        "/docs/marked-redirect",
+        DocumentSpec {
+            status: 302,
+            location: Some(format!("/docs/tracer.md?token={MARKER}")),
+            ..DocumentSpec::default()
+        },
+    );
+    let hits_before = lab.docs.hits("/docs/tracer.md");
+    let outcome = lab
+        .fetch(&fetcher, "fake-docs", &lab.url("/docs/marked-redirect"))
+        .await;
+    assert_eq!(outcome, WebFetchOutcome::Refused);
+    assert_eq!(lab.docs.hits("/docs/tracer.md"), hits_before);
+    // A marked body of a document that is not text, and one that is too long.
+    lab.docs.put(
+        "/docs/marked-image",
+        DocumentSpec {
+            content_type: Some("image/png".into()),
+            body: MARKER.into(),
+            ..DocumentSpec::default()
+        },
+    );
+    assert_eq!(
+        lab.fetch(&fetcher, "fake-docs", &lab.url("/docs/marked-image"))
+            .await,
+        WebFetchOutcome::Failed(ConnectorIssue::UnsupportedFormat)
+    );
+    // A status reason phrase carrying the marker (raw HTTP/1.1 head).
+    let port =
+        raw_source(b"HTTP/1.1 503 PROVIDER-SECRET-MARKER-31337\r\nContent-Length: 0\r\n\r\n").await;
+    let (raw, raw_config) = single("http", port);
+    let phrased = fetch_raw(
+        &raw,
+        &raw_config,
+        &format!("http://connector-fake:{port}/a.md"),
+    )
+    .await;
+    assert_eq!(
+        phrased,
+        WebFetchOutcome::Failed(ConnectorIssue::ProviderError)
+    );
+    assert!(!format!("{phrased:?}").contains(MARKER));
+    assert!(
+        !capture.text().contains(MARKER),
+        "no log or span carries provider text: {}",
+        capture.text()
+    );
 }

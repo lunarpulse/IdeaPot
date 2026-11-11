@@ -32,6 +32,7 @@ mod client_relay_result_review;
 mod client_relay_review;
 mod client_relay_support;
 mod concept;
+mod connector_failures;
 mod delivery;
 mod delivery_export;
 mod execution;
@@ -1148,7 +1149,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     notification_preferences_stream(h, owner, &mut transcript).await;
     decision_officialization(h, owner, second_principal, &mut transcript).await;
     execution_records(h, owner, second_principal, &mut transcript).await;
-    online_material(h, owner, second_principal, &mut transcript).await;
+    Box::pin(online_material(h, owner, second_principal, &mut transcript)).await;
     decision_premise_change(h, owner, second_principal, &mut transcript).await;
     decision_reconsideration(h, owner, second_principal, &mut transcript).await;
     execution_freeze(h, owner, second_principal, &mut transcript).await;
@@ -1295,6 +1296,7 @@ async fn material_grant_guard(
                 reason: body,
                 revised_by: owner,
                 attachment: None,
+                connector: None,
             }),
         );
         p.commit.commit(revision).await.unwrap();
@@ -2358,6 +2360,7 @@ async fn only_me_revision(
                 reason,
                 revised_by: owner,
                 attachment: None,
+                connector: None,
             }),
         );
         candidate
@@ -2873,6 +2876,7 @@ async fn material_attachment(h: &impl PersistenceHarness, owner: Uuid, transcrip
             reason: reference,
             revised_by: owner,
             attachment: Some(attachment.clone()),
+            connector: None,
         });
         candidate.events[0].header.payload = canonicalize(&event);
         candidate.events[0].event = event;

@@ -222,9 +222,12 @@ pub use services::concept::{
     CreateConceptRequest, LinkReceipt, RecordLinkRequest, RecordRelationRequest, RelationReceipt,
     RetractLinkRequest, RetractRelationRequest,
 };
+pub use services::connector::admission::{
+    connector_admission, AdmissionPermit, AdmissionRefusal, ConnectorAdmission,
+};
 pub use services::connector::{
-    online_sources, preview_online_material, register_online_material, version_kind_label,
-    ConnectorPorts,
+    import_online_material_again, online_sources, preview_online_material,
+    register_online_material, version_kind_label, ConnectorPorts,
 };
 pub use services::context_assembler::{
     BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,

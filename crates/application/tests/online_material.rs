@@ -19,18 +19,19 @@ use ideapot_application::{
     testkit::{
         blob_memory::MemoryBlobStore,
         commit_memory::MemoryCommitPort,
-        connector_stub::StubConnectorFetch,
+        connector_stub::{open_admission, StubConnectorFetch},
         determinism_fakes::{FakeClock, FakeId},
         extraction_stub::StubExtractionPort,
         inspection::contains_uuid,
     },
     AccessReadPort, Actor, ActorKind, CommandExecutionGuard, CommitBatch, CommitPort,
-    CommitReceipt, ConnectorIssue, ConnectorKind, ConnectorPorts, ConnectorSource,
-    ConnectorVersion, ContentRef, ContentWrite, DomainEvent, ExpectedStreamVersion, FetchedBody,
-    IdPort, IdempotencyKey, IdempotencyRecord, MaterialAudience, MaterialRegistered,
-    MembershipAction, MembershipRequest, OnlineFormat, OpenTopicRequest, PortError, Principal,
-    RecordedDomainEvent, SourceBoundary, TopicAccessSnapshot, TopicWorkbenchService, Uuid,
-    WebFetchOutcome, WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
+    CommitReceipt, ConnectorAdmission, ConnectorIssue, ConnectorKind, ConnectorPorts,
+    ConnectorSource, ConnectorVersion, ContentRef, ContentWrite, DomainEvent,
+    ExpectedStreamVersion, FetchedBody, IdPort, IdempotencyKey, IdempotencyRecord,
+    MaterialAudience, MaterialRegistered, MembershipAction, MembershipRequest, OnlineFormat,
+    OpenTopicRequest, PortError, Principal, RecordedDomainEvent, SourceBoundary,
+    TopicAccessSnapshot, TopicWorkbenchService, Uuid, WebFetchOutcome, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
@@ -170,6 +171,7 @@ struct World {
     clock: Arc<FakeClock>,
     topic: Uuid,
     next_command: AtomicUsize,
+    admission: ConnectorAdmission,
 }
 
 impl World {
@@ -206,6 +208,7 @@ impl World {
             clock,
             topic: opened.topic_id,
             next_command: AtomicUsize::new(1),
+            admission: open_admission(),
         };
         world.membership(OBSERVER, MembershipAction::Admit).await;
         world
@@ -240,6 +243,8 @@ impl World {
             access: self.rec.as_ref(),
             fetch: self.stub.as_ref(),
             ids: &self.ids,
+            content: self.store.as_ref(),
+            admission: &self.admission,
             clock: self.clock.as_ref(),
         }
     }
@@ -1409,6 +1414,7 @@ fn good_event(w: &World, material: u128) -> MaterialRegistered {
             format: Some(OnlineFormat::Markdown),
             body_sha256: Some(ideapot_application::ContentDigest::of(b"text")),
             issue: None,
+            revision: None,
         }),
     }
 }

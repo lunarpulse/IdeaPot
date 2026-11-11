@@ -26,6 +26,13 @@
     "max_chars": 200000,
     "max_concurrent": 2
   },
+  "connector": {
+    "max_concurrent": 4,
+    "max_concurrent_per_connection": 2,
+    "max_concurrent_per_member": 1,
+    "member_fetches_per_window": 60,
+    "member_window_ms": 60000
+  },
   "web": {
     "max_bytes": 1048576,
     "max_chars": 200000,

@@ -141,6 +141,19 @@ impl Resolve for GuardResolver {
     }
 }
 
+/// The source answered with something that is not a readable HTTP response
+/// head (hyper's own parse predicates; no error text is read).
+fn malformed_head(error: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(hyper) = cause.downcast_ref::<hyper::Error>() {
+            return hyper.is_parse() || hyper.is_parse_status() || hyper.is_parse_too_large();
+        }
+        source = cause.source();
+    }
+    false
+}
+
 /// The reqwest error says the guard refused the name.
 fn refused_by_guard(error: &reqwest::Error) -> bool {
     let mut source = std::error::Error::source(error);
@@ -237,6 +250,9 @@ impl WebFetcher {
                 Err(error) if error.is_timeout() => {
                     return WebFetchOutcome::Failed(ConnectorIssue::TimedOut)
                 }
+                Err(error) if malformed_head(&error) => {
+                    return WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse)
+                }
                 Err(_) => return WebFetchOutcome::Failed(ConnectorIssue::ProviderError),
             };
             let status = response.status();
@@ -276,10 +292,13 @@ impl WebFetcher {
                 StatusCode::TOO_MANY_REQUESTS => {
                     WebFetchOutcome::Failed(ConnectorIssue::RateLimited)
                 }
-                status if status.is_server_error() => {
-                    WebFetchOutcome::Failed(ConnectorIssue::ProviderError)
+                // A 2xx that is not a document (204, 206, ...) is a response
+                // that cannot be read; every other status (5xx, other 4xx,
+                // 1xx, a 3xx that is no redirect) is the source's error.
+                status if status.is_success() => {
+                    WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse)
                 }
-                _ => WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse),
+                _ => WebFetchOutcome::Failed(ConnectorIssue::ProviderError),
             };
         }
     }
@@ -355,7 +374,9 @@ async fn read_body(
             Err(error) if error.is_timeout() => {
                 return WebFetchOutcome::Failed(ConnectorIssue::TimedOut)
             }
-            Err(_) => return WebFetchOutcome::Failed(ConnectorIssue::ProviderError),
+            // The headers arrived and the body ended early or broke: a
+            // truncated body, not an unreachable source.
+            Err(_) => return WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse),
         }
     }
     WebFetchOutcome::Fetched(FetchedBody {

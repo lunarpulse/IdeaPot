@@ -2448,3 +2448,167 @@ async fn a_concept_event_in_another_stream_makes_the_stored_topic_unavailable() 
         Err(WorkbenchError::Unavailable)
     );
 }
+
+// ── unconfirmed online materials ───────────────────────────────────────────
+
+/// Commits member A's online material directly, the way a fetch that worked
+/// (`issue: None`) or failed (`issue: Some(..)`) records it: registrant-only,
+/// and on failure an empty body with no version, format, digest or revision.
+async fn commit_online(
+    f: &Fixture,
+    material: u128,
+    title: &str,
+    issue: Option<ideapot_application::ConnectorIssue>,
+) {
+    use ideapot_application::IdPort as _;
+    let reference = |n: u128| ContentRef {
+        content_id: id(material * 16 + n),
+        version: 1,
+    };
+    let fetched = issue.is_none();
+    let body = if fetched { "Fetched text" } else { "" };
+    let event = DomainEvent::MaterialRegistered(ideapot_application::MaterialRegistered {
+        schema_version: 1,
+        material_id: id(material),
+        topic_id: f.topic,
+        title: reference(1),
+        body: reference(2),
+        original_location: Some(reference(3)),
+        source_revision: fetched.then(|| reference(4)),
+        authored_at_micros: None,
+        audience: ideapot_application::MaterialAudience::Registrant,
+        registered_by: id(A),
+        attachment: None,
+        offline: None,
+        connector: Some(ideapot_application::ConnectorSource {
+            kind: ideapot_application::ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: reference(5),
+            boundary: ideapot_application::SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: fetched.then_some(ideapot_application::ConnectorVersion::ETag),
+            format: fetched.then_some(ideapot_application::OnlineFormat::Markdown),
+            body_sha256: fetched.then(|| ideapot_application::ContentDigest::of(body.as_bytes())),
+            issue,
+            revision: None,
+        }),
+    });
+    let mut texts = vec![
+        (reference(1), title),
+        (reference(2), body),
+        (reference(3), "http://connector-fake:8090/docs/tracer.md"),
+        (reference(5), "Fake team docs"),
+    ];
+    if fetched {
+        texts.push((reference(4), "\"v1\""));
+    }
+    f.store
+        .commit(CommitBatch {
+            topic_guard: None,
+            expected_versions: vec![ideapot_application::ExpectedStreamVersion {
+                stream_id: id(material),
+                version: 0,
+            }],
+            events: vec![RecordedDomainEvent {
+                header: ideapot_kernel::hashchain::EventHeader {
+                    schema_version: 1,
+                    event_id: f.ids.next_event_id(),
+                    causation_id: id(0xdead),
+                    correlation_id: id(0xdead),
+                    actor: human(A).actor,
+                    recorded_at: 1,
+                    stream_id: id(material),
+                    payload: ideapot_application::canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: texts
+                .into_iter()
+                .map(|(reference, body)| ideapot_application::ContentWrite {
+                    reference,
+                    body: body.into(),
+                })
+                .collect(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: ideapot_application::IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(A),
+                    command_type: "Fixture".into(),
+                    scope_marker: id(material).to_string(),
+                    key: f.ids.next_uuid(),
+                },
+                request_digest: [0; 32],
+                result_bytes: Vec::new(),
+            },
+        })
+        .await
+        .expect("online fixture event");
+}
+
+#[tokio::test]
+async fn unconfirmed_online_material_is_not_a_concept_source() {
+    let f = Fixture::new().await;
+    f.register(A, "Shared notes", "Topic members").await;
+    f.register(A, "A private notes", "Only me").await;
+    commit_online(&f, 0x0E10, "Confirmed doc", None).await;
+    let before = f.read(A).await;
+    let mut titles = candidate_titles(&before);
+    titles.sort_unstable();
+    assert_eq!(
+        titles,
+        vec!["A private notes", "Confirmed doc", "Shared notes"]
+    );
+
+    // The registrant's fetch that failed: an unconfirmed online material.
+    commit_online(
+        &f,
+        0x0E20,
+        "Missing doc",
+        Some(ideapot_application::ConnectorIssue::NotFound),
+    )
+    .await;
+    let read = f.read(A).await;
+    // Its registrant still has every other candidate, the confirmed online
+    // one included, numbered and named exactly as before: the unconfirmed
+    // material neither appears nor moves the set.
+    assert_eq!(read.material_candidates, before.material_candidates);
+    assert_eq!(read.candidate_snapshot, before.candidate_snapshot);
+    assert_eq!(
+        read.material_candidates
+            .iter()
+            .map(|candidate| candidate.handle)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert!(!candidate_titles(&read).contains(&"Missing doc"));
+    assert!(!json(&read).contains("Missing doc"));
+
+    // The number past the candidates, where it would sit, is the one fixed
+    // unavailable; the confirmed online material is citable.
+    let cite = |handle: u64| {
+        let mut request = f.create_request("Account", "A billing entity");
+        request.candidate_snapshot = read.candidate_snapshot;
+        request.sources = vec![material(handle, 1)];
+        request
+    };
+    assert_eq!(
+        create_concept(&f.ports(), &human(A), cite(4))
+            .await
+            .map(|_| ()),
+        Err(invalid(SOURCE_UNAVAILABLE))
+    );
+    create_concept(
+        &f.ports(),
+        &human(A),
+        cite(handle_titled(&read, "Confirmed doc")),
+    )
+    .await
+    .expect("the confirmed online material is a source");
+
+    // A member who did not register it sees the shared material only.
+    let other = f.read(B).await;
+    assert_eq!(candidate_titles(&other), vec!["Shared notes"]);
+    assert!(!json(&other).contains("Missing doc"));
+    assert!(!json(&other).contains("Confirmed doc"));
+}

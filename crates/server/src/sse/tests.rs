@@ -221,6 +221,7 @@ fn online_material(position: u64, failed: bool) -> SequencedEvent {
         format: (!failed).then_some(ideapot_application::OnlineFormat::Markdown),
         body_sha256: (!failed).then(|| ideapot_application::ContentDigest::of(b"text")),
         issue: failed.then_some(ideapot_application::ConnectorIssue::NotFound),
+        revision: None,
     });
     let stored = sequenced.recorded.event.clone();
     sequenced.recorded.header.payload = canonicalize(&stored);

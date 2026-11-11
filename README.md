@@ -918,7 +918,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 62 spec files and 170 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 63 spec files and 173 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
@@ -1293,7 +1293,11 @@ The limits are the versioned input budget in `config/input-budget.json`
 `image.max_bytes` / `image.max_interpretation_chars` / `image.max_position_chars`,
 `offline.max_context_chars` / `offline.max_quote_chars` /
 `offline.max_interpretation_chars` / `offline.max_reason_chars` (offline records, below), and
-`web.max_bytes` / `web.max_chars` / `web.timeout_ms` / `web.max_redirects` (online material, below).
+`web.max_bytes` / `web.max_chars` / `web.timeout_ms` / `web.max_redirects` (online material, below) and the
+limits every connector shares: `connector.max_concurrent`,
+`connector.max_concurrent_per_connection` and `connector.max_concurrent_per_member` (each at most
+`connector.max_concurrent`), and `connector.member_fetches_per_window` per
+`connector.member_window_ms`.
 Larger uploads get **The PDF exceeds the input size limit**, **The DOCX exceeds
 the input size limit** or **The image exceeds the input size limit** (413) on
 **Material file**, a wrong signature **The file is not a PDF** / **The file is not
@@ -1466,6 +1470,44 @@ unconfirmed one is never offered. When a registration's response is lost,
 registering the online material** stay outside the form through live updates
 and **Reload workbench**, and the retry resends the exact request (same command
 ID), which returns the original receipt without fetching again.
+
+**Failed fetches and Import again.** A fetch fails with exactly one closed
+reason, the same for every connector: **The source did not answer in time**
+(`TimedOut`), **The document exceeds the size limit** (`TooLarge`), **The
+document is not plain text or Markdown** (`UnsupportedFormat`, including
+control characters and hidden bidirectional, zero-width-space and
+invisible-separator characters; the joiners real scripts need are kept),
+**The source denied access** (401, 403), **The source has no document at this
+address** (404, 410), **The source asked to slow down** (429), **The source
+could not be reached or reported an error** (5xx, any other non-2xx
+non-redirect status, DNS, refused or dropped connections, TLS failures) and
+**The source sent a response that could not be read** (invalid UTF-8, empty or
+truncated body, a 2xx that is no document, too many redirects);
+**The connection is not configured** exists only as an answer (never stored).
+The reason is a fixed sentence: provider bodies, headers, status text,
+addresses and query strings are never stored, returned, logged or put in a
+span. A refused address (outside the allowed origins, a private resolution or
+redirect, a redirect carrying a query) is a policy refusal, not a reason, and
+records nothing. A failed preview, a **Register online material** whose
+re-fetch fails and a failed **Import again** write nothing; only **Register as
+unconfirmed** records the reason the server just observed. Unconfirmed material
+stays in S-05 (**Unconfirmed: {reason}**, **No stored copy: the import is
+unconfirmed.** for its version) and out of evidence, AI context and every
+shared derivative. Its registrant can press **Import again** while the current
+version is unconfirmed: the stored address is fetched again and a success
+records version 2 (**Imported again after an unconfirmed import.**); a failure
+answers **Still unconfirmed: {reason}. Nothing was changed.**, and a connection
+removed from the configuration answers **The connection is not configured**
+without fetching. A lost success response keeps **Outcome unknown: the import
+may have been recorded.** and **Retry importing the online material** outside
+the rows; the retry replays version 2 without a second fetch. Every fetching
+command is admitted by the shared `connector` budget before any network call
+and refused at once, never queued: **You already have an import in progress.
+Wait for it to finish, then try again.**, **You have started too many imports
+recently. Try again shortly.** (starts count in the member's window whatever
+their result) or **Too many imports are running right now. Try again
+shortly.** These limits are per server process; several instances do not add
+up. A replay is never refused by them.
 
 The operator configures the sources in a versioned JSON file named by
 `IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 1, "basis": …,

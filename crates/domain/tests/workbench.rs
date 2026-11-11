@@ -2,7 +2,7 @@
 use ideapot_domain::{
     access::{evolve_topic_access, TopicAccessFacts},
     claim::*,
-    source::{MaterialAudience, MaterialState, RegisterMaterial, SourceError},
+    source::{MaterialAudience, MaterialState, RegisterMaterial, ReviseMaterial, SourceError},
     topic::*,
     DomainEvent,
 };
@@ -662,6 +662,7 @@ fn offline_records_register_without_attachment_and_never_revise() {
                     reason: r(8, 1),
                     revised_by: id(2),
                     attachment: None,
+                    connector: None,
                 }
             ),
             Err(SourceError::OfflineRevision)
@@ -763,6 +764,7 @@ fn online_command(failed: bool) -> RegisterMaterial {
             format: (!failed).then_some(OnlineFormat::Markdown),
             body_sha256: (!failed).then(|| ContentDigest::of(b"body")),
             issue: failed.then_some(ConnectorIssue::TimedOut),
+            revision: None,
         }),
     }
 }
@@ -977,9 +979,301 @@ fn online_material_cannot_be_revised() {
                     reason: r(21, 1),
                     revised_by: id(2),
                     attachment: None,
+                    connector: None,
                 }
             ),
             Err(SourceError::ConnectorRevision)
         );
     }
+}
+
+fn online_state(failed: bool) -> MaterialState {
+    let event =
+        ideapot_domain::source::decide(&MaterialState::default(), online_command(failed)).unwrap();
+    let mut state = MaterialState::default();
+    ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(event));
+    state
+}
+
+fn fetched_source() -> ideapot_domain::source::ConnectorSource {
+    let mut source = online_command(false).connector.unwrap();
+    source.revision = Some(r(30, 1));
+    source
+}
+
+fn online_revision(connector: Option<ideapot_domain::source::ConnectorSource>) -> ReviseMaterial {
+    ReviseMaterial {
+        material_id: id(3),
+        topic_id: id(1),
+        version: 1,
+        body: r(20, 1),
+        reason: r(21, 1),
+        revised_by: id(2),
+        attachment: None,
+        connector,
+    }
+}
+
+#[test]
+fn the_connector_issue_vocabulary_is_closed_with_fixed_tags_and_sentences() {
+    use ideapot_domain::source::ConnectorIssue::*;
+    let table = [
+        (TimedOut, "TimedOut", "The source did not answer in time"),
+        (TooLarge, "TooLarge", "The document exceeds the size limit"),
+        (
+            UnsupportedFormat,
+            "UnsupportedFormat",
+            "The document is not plain text or Markdown",
+        ),
+        (AccessDenied, "AccessDenied", "The source denied access"),
+        (
+            NotFound,
+            "NotFound",
+            "The source has no document at this address",
+        ),
+        (
+            ProviderError,
+            "ProviderError",
+            "The source could not be reached or reported an error",
+        ),
+        (RateLimited, "RateLimited", "The source asked to slow down"),
+        (
+            InvalidResponse,
+            "InvalidResponse",
+            "The source sent a response that could not be read",
+        ),
+        (
+            ConnectionNotConfigured,
+            "ConnectionNotConfigured",
+            "The connection is not configured",
+        ),
+    ];
+    for (issue, tag, sentence) in table {
+        assert_eq!(serde_json::to_value(issue).unwrap(), tag);
+        assert_eq!(
+            serde_json::from_value::<ideapot_domain::source::ConnectorIssue>(tag.into()).unwrap(),
+            issue
+        );
+        assert_eq!(issue.describe(), sentence);
+        let mut encoder = ideapot_kernel::canonical::CanonicalEncoder::new();
+        ideapot_kernel::canonical::CanonicalEncode::encode(&issue, &mut encoder);
+        let mut by_tag = ideapot_kernel::canonical::CanonicalEncoder::new();
+        by_tag.encode_enum_tag(tag);
+        assert_eq!(
+            encoder.finish().as_bytes(),
+            by_tag.finish().as_bytes(),
+            "{tag}"
+        );
+    }
+}
+
+#[test]
+fn a_stored_connection_not_configured_is_refused_by_decide_and_decode() {
+    use ideapot_domain::source::ConnectorIssue;
+    let mut command = online_command(true);
+    command.connector.as_mut().unwrap().issue = Some(ConnectorIssue::ConnectionNotConfigured);
+    assert_eq!(
+        ideapot_domain::source::decide(&MaterialState::default(), command.clone()),
+        Err(SourceError::InvalidConnectorSource)
+    );
+    // The same record written by hand fails to decode with the fixed sentence.
+    let good =
+        ideapot_domain::source::decide(&MaterialState::default(), online_command(true)).unwrap();
+    let json = serde_json::to_string(&good).unwrap().replace(
+        "\"issue\":\"TimedOut\"",
+        "\"issue\":\"ConnectionNotConfigured\"",
+    );
+    assert!(json.contains("ConnectionNotConfigured"));
+    let error = serde_json::from_str::<ideapot_domain::source::MaterialRegistered>(&json)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("an online material record is inconsistent"),
+        "{error}"
+    );
+}
+
+#[test]
+fn stored_online_sources_that_fail_the_validator_do_not_decode() {
+    use ideapot_domain::source::{MaterialRegistered, MaterialRevised};
+    const FIXED: &str = "an online material record is inconsistent";
+    let good =
+        ideapot_domain::source::decide(&MaterialState::default(), online_command(false)).unwrap();
+    let base = serde_json::to_string(&good).unwrap();
+    assert_eq!(
+        serde_json::from_str::<MaterialRegistered>(&base).unwrap(),
+        good
+    );
+    for (name, from, to) in [
+        (
+            "bad connection",
+            "\"connection\":\"fake-docs\"",
+            "\"connection\":\"Bad Id\"",
+        ),
+        (
+            "members audience",
+            "\"audience\":\"Registrant\"",
+            "\"audience\":\"TopicMembers\"",
+        ),
+        (
+            "zero collection time",
+            "\"collected_at_micros\":1700000000000000",
+            "\"collected_at_micros\":0",
+        ),
+        (
+            "success with issue",
+            "\"connection\":\"fake-docs\"",
+            "\"connection\":\"fake-docs\",\"issue\":\"TimedOut\"",
+        ),
+        ("no format", "\"format\":\"Markdown\"", "\"format\":null"),
+        ("no version", "\"version\":\"ETag\"", "\"version\":null"),
+    ] {
+        let json = base.replace(from, to);
+        assert_ne!(json, base, "{name}: edit applied");
+        let error = serde_json::from_str::<MaterialRegistered>(&json)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with(FIXED), "{name}: {error}");
+    }
+    // A revision's source must be a fetched, attachment-free one.
+    let revised = ideapot_domain::source::decide_revise_material(
+        &online_state(true),
+        online_revision(Some(fetched_source())),
+    )
+    .unwrap();
+    let base = serde_json::to_string(&revised).unwrap();
+    assert_eq!(
+        serde_json::from_str::<MaterialRevised>(&base).unwrap(),
+        revised
+    );
+    for (name, from, to) in [
+        (
+            "issue",
+            "\"connection\":\"fake-docs\"",
+            "\"connection\":\"fake-docs\",\"issue\":\"NotFound\"",
+        ),
+        ("no format", "\"format\":\"Markdown\"", "\"format\":null"),
+        (
+            "bad connection",
+            "\"connection\":\"fake-docs\"",
+            "\"connection\":\"\"",
+        ),
+        ("no version", "\"version\":\"ETag\"", "\"version\":null"),
+    ] {
+        let json = base.replace(from, to);
+        assert_ne!(json, base, "{name}: edit applied");
+        let error = serde_json::from_str::<MaterialRevised>(&json)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with(FIXED), "{name}: {error}");
+    }
+    // A revision without a source still decodes and omits the key.
+    let plain = MaterialRevised {
+        connector: None,
+        ..revised
+    };
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("connector"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<MaterialRevised>(&text).unwrap(),
+        plain
+    );
+}
+
+#[test]
+fn only_a_fetched_source_from_the_same_connection_revises_an_online_material() {
+    use ideapot_domain::source::{decide_revise_material, ConnectorIssue};
+    // The unconfirmed version is replaced by a fetched one.
+    let state = online_state(true);
+    assert!(state.connector.as_ref().unwrap().issue.is_some());
+    let revised = decide_revise_material(&state, online_revision(Some(fetched_source()))).unwrap();
+    assert_eq!(revised.version, 2);
+    assert!(revised.connector_is_consistent());
+    let mut next = state.clone();
+    ideapot_domain::source::evolve(&mut next, &DomainEvent::MaterialRevised(revised));
+    assert_eq!(next.version, 2);
+    assert!(next.connector.as_ref().unwrap().issue.is_none());
+    // No source: still the paste-revision refusal.
+    assert_eq!(
+        decide_revise_material(&state, online_revision(None)),
+        Err(SourceError::ConnectorRevision)
+    );
+    let with = |edit: &dyn Fn(&mut ideapot_domain::source::ConnectorSource)| {
+        let mut source = fetched_source();
+        edit(&mut source);
+        online_revision(Some(source))
+    };
+    let refused: Vec<(&str, ReviseMaterial)> = vec![
+        ("issue", with(&|s| s.issue = Some(ConnectorIssue::TimedOut))),
+        ("other connection", with(&|s| s.connection = "other".into())),
+        ("no digest", with(&|s| s.body_sha256 = None)),
+        ("no version", with(&|s| s.version = None)),
+        ("collected at 0", with(&|s| s.collected_at_micros = 0)),
+    ];
+    for (name, command) in refused {
+        assert_eq!(
+            decide_revise_material(&state, command),
+            Err(SourceError::InvalidConnectorSource),
+            "{name}"
+        );
+    }
+    // A non-online material takes no online source.
+    let plain = {
+        let event = ideapot_domain::source::decide(
+            &MaterialState::default(),
+            RegisterMaterial {
+                original_location: None,
+                source_revision: None,
+                connector: None,
+                ..online_command(false)
+            },
+        )
+        .unwrap();
+        let mut state = MaterialState::default();
+        ideapot_domain::source::evolve(&mut state, &DomainEvent::MaterialRegistered(event));
+        state
+    };
+    assert_eq!(
+        decide_revise_material(&plain, online_revision(Some(fetched_source()))),
+        Err(SourceError::ChannelChanged)
+    );
+    // A fetched-source revision on a withdrawn or foreign material keeps the
+    // existing refusals.
+    let mut foreign = online_revision(Some(fetched_source()));
+    foreign.revised_by = id(99);
+    assert_eq!(
+        decide_revise_material(&state, foreign),
+        Err(SourceError::RevisionDenied)
+    );
+    let mut stale = online_revision(Some(fetched_source()));
+    stale.version = 2;
+    assert_eq!(
+        decide_revise_material(&state, stale),
+        Err(SourceError::VersionMismatch)
+    );
+}
+
+#[test]
+fn a_revision_source_needs_its_own_version_marker_and_a_registration_source_has_none() {
+    use ideapot_domain::source::decide_revise_material;
+    let state = online_state(true);
+    let mut no_marker = fetched_source();
+    no_marker.revision = None;
+    assert_eq!(
+        decide_revise_material(&state, online_revision(Some(no_marker))),
+        Err(SourceError::InvalidConnectorSource)
+    );
+    let mut zero_marker = fetched_source();
+    zero_marker.revision = Some(r(30, 0));
+    assert_eq!(
+        decide_revise_material(&state, online_revision(Some(zero_marker))),
+        Err(SourceError::InvalidConnectorSource)
+    );
+    // A registration keeps its marker in `source_revision`.
+    let mut command = online_command(false);
+    command.connector.as_mut().unwrap().revision = Some(r(30, 1));
+    assert_eq!(
+        ideapot_domain::source::decide(&MaterialState::default(), command),
+        Err(SourceError::InvalidConnectorSource)
+    );
 }

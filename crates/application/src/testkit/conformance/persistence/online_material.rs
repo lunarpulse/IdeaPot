@@ -68,12 +68,15 @@ pub(super) async fn online_material(
     let p = h.fresh().await;
     officialization_fixture(&p, owner, member).await;
     let ids = FakeId::new(0x111000, 0x111000);
+    let admission = crate::testkit::connector_stub::open_admission();
     let ports = ConnectorPorts {
         commit: p.commit.as_ref(),
         reads: p.workbench.as_ref(),
         access: p.access.as_ref(),
         fetch: &stub,
         ids: &ids,
+        content: p.content.as_ref(),
+        admission: &admission,
         clock: clock.as_ref(),
     };
     let ledger_before = replay(&p, "online_material").await.events.len();
@@ -316,6 +319,7 @@ pub(super) async fn online_material(
             format: Some(OnlineFormat::Markdown),
             body_sha256: Some(crate::ContentDigest::of(b"x")),
             issue: None,
+            revision: None,
         }),
     });
     let mut corrupt = batch(owner, 0x111901, &[(broken, 0, 1)]);
@@ -337,4 +341,10 @@ pub(super) async fn online_material(
         "online_material: malformed source is unavailable"
     );
     transcript.push_str("online_material: malformed source unavailable\n");
+    // Entry 2's scenario runs from here, boxed, so the conformance run's own
+    // frame does not grow (it is close to the default test stack in debug).
+    Box::pin(super::connector_failures::connector_failures(
+        h, owner, member, transcript,
+    ))
+    .await;
 }

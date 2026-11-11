@@ -561,6 +561,8 @@ fn MaterialRecord(
     let mut error = use_signal(|| false);
     let mut selected = use_signal(|| None::<Option<u64>>);
     let current_version = material.version;
+    // The page-level online-material state (absent where a record renders alone).
+    let import = try_use_context::<crate::online_material::OnlineMaterial>();
     let material_id = material.material_id;
     let mut material_reload = use_signal(|| 0_u64);
     let mut detail_generation = use_signal(|| 0_u64);
@@ -662,6 +664,14 @@ fn MaterialRecord(
                         p { "Unconfirmed: {issue}" }
                         p { "Never offered as evidence or AI context." }
                     }
+                    if online.can_import_again {
+                        if let Some(import) = import {
+                            button { r#type: "button", class: "mt-3 rounded border border-rule px-4 py-3", disabled: import.importing(),
+                                onclick: move |_| import.import_again(material_id, current_version),
+                                if import.fetching() { "Fetching…" } else { "Import again" }
+                            }
+                        }
+                    }
                 }
             }
             if let Some(change) = &material.withdrawal {
@@ -744,6 +754,7 @@ fn MaterialRecord(
             details { summary { "Version history" }
                 for record in &material.versions {
                     p { "Version {record.version} · {record.recorded_by} · {utc(record.recorded_at_micros)}" }
+                    if let Some(issue) = &record.online_issue { p { "Unconfirmed: {issue}" } }
                     if let Some(reason) = &record.reason { p { "Reason: {reason}" } }
                     if record.has_original {
                         if let Some(extraction) = &record.extraction {
@@ -775,6 +786,9 @@ fn MaterialRecord(
                 // and an offline record's blocks show above.
                 if !has_original && material.offline.is_none() {
                     if material.online.is_some() && !value.body.is_empty() { h4 { class: "mt-3 font-semibold", "Stored copy" } }
+                    if material.online.is_some() && value.body.is_empty() {
+                        p { class: "mt-3", "{ideapot_wire::connector::ONLINE_NO_STORED_COPY}" }
+                    }
                     if material.online.is_none() || !value.body.is_empty() {
                         pre { class: "mt-3 whitespace-pre-wrap", "{value.body}" }
                     }
@@ -4588,5 +4602,158 @@ mod interpretation_tests {
                 ChangeKind::Concept,
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod import_again_tests {
+    use super::*;
+    use ideapot_wire::connector::OnlineMaterialWire;
+    use ideapot_wire::workbench::MaterialVersionWire;
+
+    fn online(issue: Option<&str>, can_import_again: bool) -> OnlineMaterialWire {
+        OnlineMaterialWire {
+            source: "Fake team docs".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 1_700_000_000_000_000,
+            version_kind: issue.is_none().then(|| "ETag".to_owned()),
+            sha256: None,
+            issue: issue.map(Into::into),
+            can_import_again,
+        }
+    }
+
+    fn version(number: u64, issue: Option<&str>) -> MaterialVersionWire {
+        MaterialVersionWire {
+            version: number,
+            recorded_by: "mina".into(),
+            recorded_at_micros: 0,
+            reason: None,
+            extraction: None,
+            extraction_reason: None,
+            has_original: false,
+            online_issue: issue.map(Into::into),
+        }
+    }
+
+    fn record(online: OnlineMaterialWire, versions: Vec<MaterialVersionWire>) -> MaterialWire {
+        MaterialWire {
+            material_id: Uuid::from_u128(7),
+            title: "Online doc".into(),
+            contributor: "mina".into(),
+            version: versions.len() as u64,
+            registered_at_micros: 0,
+            audience: "Only me".into(),
+            can_share: false,
+            can_revise: false,
+            versions,
+            original_location: "http://connector-fake:8090/docs/a.md".into(),
+            source_revision: "Unknown".into(),
+            authored_at_micros: None,
+            channel: "Online material".into(),
+            digest: None,
+            size_bytes: None,
+            extraction: None,
+            extraction_reason: None,
+            has_original: false,
+            unconfirmed: online.issue.is_some(),
+            excluded: online.issue.is_some(),
+            can_withdraw: false,
+            can_report_access_lost: false,
+            withdrawal: None,
+            access_losses: Vec::new(),
+            offline: None,
+            online: Some(online),
+        }
+    }
+
+    #[component]
+    fn RecordHarness(material: MaterialWire, page_state: bool) -> Element {
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let revision = use_signal(|| 0_u64);
+        if page_state {
+            crate::online_material::use_online_material(Uuid::from_u128(1), 0, revision);
+        }
+        rsx! {
+            MaterialRecord { topic_id: Uuid::from_u128(1), material, reload_generation: 0, oncommitted: |_| {} }
+        }
+    }
+
+    fn render(material: MaterialWire, page_state: bool) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            RecordHarness,
+            RecordHarnessProps {
+                material,
+                page_state,
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn an_unconfirmed_material_offers_import_again_only_to_its_registrant_with_the_page_state() {
+        let reason = "The source denied access";
+        let html = render(
+            record(online(Some(reason), true), vec![version(1, Some(reason))]),
+            true,
+        );
+        assert!(html.contains("Import again"), "{html}");
+        assert!(html.contains(&format!("Unconfirmed: {reason}")), "{html}");
+        assert!(
+            html.contains("Never offered as evidence or AI context."),
+            "{html}"
+        );
+        assert!(!html.contains("Fetching…"), "{html}");
+        // Not the registrant (or not unconfirmed any more): no button.
+        let html = render(
+            record(online(Some(reason), false), vec![version(1, Some(reason))]),
+            true,
+        );
+        assert!(!html.contains("Import again"), "{html}");
+        // Without the page-level controller there is nothing to send with.
+        let html = render(
+            record(online(Some(reason), true), vec![version(1, Some(reason))]),
+            false,
+        );
+        assert!(!html.contains("Import again"), "{html}");
+    }
+
+    #[test]
+    fn the_version_history_names_the_reason_of_each_unconfirmed_version_and_only_those() {
+        let reason = "The source could not be reached or reported an error";
+        let html = render(
+            record(
+                online(None, false),
+                vec![version(1, Some(reason)), version(2, None)],
+            ),
+            true,
+        );
+        assert!(!html.contains("Import again"), "{html}");
+        // The current version is confirmed: only the history keeps the reason.
+        assert_eq!(html.matches("Unconfirmed:").count(), 1, "{html}");
+        assert_in_order(
+            &html,
+            &[
+                "Version 1 ·",
+                &format!("Unconfirmed: {reason}"),
+                "Version 2 ·",
+            ],
+        );
+    }
+
+    fn assert_in_order(html: &str, texts: &[&str]) {
+        let mut from = 0;
+        for text in texts {
+            let at = html[from..]
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} missing after {from}: {html}"));
+            from += at + text.len();
+        }
     }
 }

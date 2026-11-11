@@ -2499,3 +2499,345 @@ async fn another_topics_response_changes_nothing_here() {
         1
     );
 }
+
+/// The owner's online material whose fetch failed, committed raw on its own
+/// stream as the connector records it: registrant-only, empty body, no
+/// version marker and the fetch issue. Returns its id.
+async fn commit_unconfirmed_online(f: &Fixture, title: &str) -> Uuid {
+    use ideapot_application::{
+        ConnectorIssue, ConnectorKind, ConnectorSource, ContentWrite, MaterialAudience,
+        MaterialRegistered, SourceBoundary,
+    };
+    let material = id(0x0FF1_0000);
+    let text = |n: u128| ContentRef {
+        content_id: id(0x0FF1_0000 + n),
+        version: 1,
+    };
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id: material,
+        topic_id: f.topic,
+        title: text(1),
+        body: text(2),
+        original_location: Some(text(3)),
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::Registrant,
+        registered_by: id(OWNER),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            kind: ConnectorKind::Web,
+            connection: "fake-docs".into(),
+            provider: text(4),
+            boundary: SourceBoundary::ConnectionInternal,
+            collected_at_micros: 1_700_000_000_000_000,
+            version: None,
+            format: None,
+            body_sha256: None,
+            issue: Some(ConnectorIssue::NotFound),
+            revision: None,
+        }),
+    });
+    let command = f.command();
+    f.store
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material,
+                version: 0,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.command(),
+                    causation_id: command,
+                    correlation_id: command,
+                    actor: human(OWNER).actor,
+                    recorded_at: NOW_MS * 1_000,
+                    stream_id: material,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: [
+                (1, title),
+                (2, ""),
+                (3, "http://connector-fake:8090/docs/missing.md"),
+                (4, "Fake team docs"),
+            ]
+            .into_iter()
+            .map(|(n, body)| ContentWrite {
+                reference: text(n),
+                body: body.into(),
+            })
+            .collect(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(OWNER),
+                    command_type: "RawMaterial".into(),
+                    scope_marker: material.to_string(),
+                    key: command,
+                },
+                request_digest: [9; 32],
+                result_bytes: b"{}".to_vec(),
+            },
+        })
+        .await
+        .expect("raw unconfirmed online material");
+    material
+}
+
+#[tokio::test]
+async fn unconfirmed_online_material_is_not_a_client_relay_candidate() {
+    const UNCONFIRMED_TITLE: &str = "Owner's unfetched spec";
+    let (f, _) = Fixture::relayed().await;
+    let unconfirmed = commit_unconfirmed_online(&f, UNCONFIRMED_TITLE).await;
+    assert!(f.snapshot().await.events.iter().any(|recorded| matches!(
+        &recorded.event,
+        DomainEvent::MaterialRegistered(material)
+            if material.material_id == unconfirmed && material.is_unconfirmed()
+    )));
+    // The registrant and a member who is not the registrant are offered the
+    // owner's confirmed topic-members material, and only it: the list is not
+    // empty and never names the unconfirmed one.
+    for viewer in [OWNER, C] {
+        let read = f.read(viewer).await;
+        let candidates: Vec<_> = read
+            .review_evidence_candidates
+            .iter()
+            .map(|candidate| {
+                (
+                    candidate.material_id,
+                    candidate.version,
+                    candidate.title.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            candidates,
+            vec![(f.evidence, 1, EVIDENCE_TITLE)],
+            "{viewer}"
+        );
+        let json = serde_json::to_string(&read).unwrap();
+        assert!(!json.contains(UNCONFIRMED_TITLE), "{viewer}: {json}");
+        assert!(!json.contains(&unconfirmed.to_string()), "{viewer}: {json}");
+    }
+    // Citing it is refused alike for its registrant and another member, and
+    // writes nothing.
+    let count = f.store.event_count();
+    for who in [OWNER, C] {
+        assert_eq!(
+            f.review(
+                who,
+                RecordClientReviewRequest {
+                    evidence: citation(unconfirmed, 1),
+                    ..f.request(1, ClientReviewOutcomeKind::Accepted)
+                },
+            )
+            .await,
+            Err(invalid(NO_SUCH_EVIDENCE)),
+            "{who}"
+        );
+    }
+    assert_eq!(f.store.event_count(), count);
+    // The registrant's confirmed material is citable.
+    f.review(
+        OWNER,
+        RecordClientReviewRequest {
+            evidence: citation(f.evidence, 1),
+            ..f.request(1, ClientReviewOutcomeKind::Accepted)
+        },
+    )
+    .await
+    .expect("the confirmed material is citable");
+}
+
+/// The owner's topic-members PDF, committed raw on its own stream as the
+/// workbench records an upload: with `extraction` and, when unconfirmed, the
+/// page-without-text issue. Returns its id.
+async fn commit_topic_members_pdf(
+    f: &Fixture,
+    material: Uuid,
+    title: &str,
+    extraction: ideapot_application::ExtractionState,
+) -> Uuid {
+    use ideapot_application::{
+        BlobKey, BlobRef, ContentWrite, ExtractionIssue, ExtractionState, InputChannel,
+        MaterialAttachment, MaterialAudience, MaterialRegistered, PDF_MEDIA_TYPE,
+    };
+    let text = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(material.as_u128() + n),
+        version: 1,
+    };
+    let event = DomainEvent::MaterialRegistered(MaterialRegistered {
+        schema_version: 1,
+        material_id: material,
+        topic_id: f.topic,
+        title: text(1),
+        body: text(2),
+        original_location: None,
+        source_revision: None,
+        authored_at_micros: None,
+        audience: MaterialAudience::TopicMembers,
+        registered_by: id(OWNER),
+        attachment: Some(MaterialAttachment {
+            channel: InputChannel::Pdf,
+            blob: BlobRef::of(
+                BlobKey(Uuid::from_u128(material.as_u128() + 3)),
+                b"%PDF-1.4\n%%EOF\n",
+            ),
+            media_type: PDF_MEDIA_TYPE.into(),
+            extraction,
+            extraction_issue: (extraction == ExtractionState::Unconfirmed)
+                .then_some(ExtractionIssue::PageWithoutText),
+        }),
+        offline: None,
+        connector: None,
+    });
+    let command = f.command();
+    f.store
+        .commit(CommitBatch {
+            expected_versions: vec![ExpectedStreamVersion {
+                stream_id: material,
+                version: 0,
+            }],
+            topic_guard: None,
+            events: vec![RecordedDomainEvent {
+                header: EventHeader {
+                    schema_version: 1,
+                    event_id: f.command(),
+                    causation_id: command,
+                    correlation_id: command,
+                    actor: human(OWNER).actor,
+                    recorded_at: NOW_MS * 1_000,
+                    stream_id: material,
+                    payload: canonicalize(&event),
+                },
+                event,
+            }],
+            content_writes: [(1, title), (2, "[page 1]\nThe client's signed scan")]
+                .into_iter()
+                .map(|(n, body)| ContentWrite {
+                    reference: text(n),
+                    body: body.into(),
+                })
+                .collect(),
+            attachment_writes: Vec::new(),
+            reservation_judged_at_micros: None,
+            idempotency: IdempotencyRecord {
+                key: IdempotencyKey {
+                    principal_id: id(OWNER),
+                    command_type: "RawMaterial".into(),
+                    scope_marker: material.to_string(),
+                    key: command,
+                },
+                request_digest: [9; 32],
+                result_bytes: b"{}".to_vec(),
+            },
+        })
+        .await
+        .expect("raw topic-members PDF");
+    material
+}
+
+/// An otherwise citable topic-members PDF whose extraction is unconfirmed is
+/// left out only by its unconfirmed version: the same PDF extracted is a
+/// candidate and citable, so the audience rule cannot mask the exclusion.
+#[tokio::test]
+async fn unconfirmed_pdf_material_is_not_a_client_relay_candidate() {
+    use ideapot_application::ExtractionState;
+    const CONFIRMED_TITLE: &str = "Client's extracted scan";
+    const UNCONFIRMED_TITLE: &str = "Client's unreadable scan";
+    let (f, _) = Fixture::relayed().await;
+    let confirmed = commit_topic_members_pdf(
+        &f,
+        id(0x0FF2_0000),
+        CONFIRMED_TITLE,
+        ExtractionState::Extracted,
+    )
+    .await;
+    let unconfirmed = commit_topic_members_pdf(
+        &f,
+        id(0x0FF3_0000),
+        UNCONFIRMED_TITLE,
+        ExtractionState::Unconfirmed,
+    )
+    .await;
+    let events = f.snapshot().await.events;
+    for (material_id, expected) in [(confirmed, false), (unconfirmed, true)] {
+        assert!(events.iter().any(|recorded| matches!(
+            &recorded.event,
+            DomainEvent::MaterialRegistered(material)
+                if material.material_id == material_id
+                    && material.audience == ideapot_application::MaterialAudience::TopicMembers
+                    && material.is_unconfirmed() == expected
+        )));
+    }
+    // Every member is offered both confirmed topic-members materials, the
+    // extracted PDF among them, and never the unconfirmed PDF.
+    for viewer in [OWNER, C] {
+        let read = f.read(viewer).await;
+        let candidates: BTreeSet<_> = read
+            .review_evidence_candidates
+            .iter()
+            .map(|candidate| {
+                (
+                    candidate.material_id,
+                    candidate.version,
+                    candidate.title.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            candidates,
+            BTreeSet::from([
+                (f.evidence, 1, EVIDENCE_TITLE.to_string()),
+                (confirmed, 1, CONFIRMED_TITLE.to_string()),
+            ]),
+            "{viewer}"
+        );
+        let json = serde_json::to_string(&read).unwrap();
+        assert!(!json.contains(UNCONFIRMED_TITLE), "{viewer}: {json}");
+        assert!(!json.contains(&unconfirmed.to_string()), "{viewer}: {json}");
+    }
+    // Citing the unconfirmed PDF is refused alike for its registrant and
+    // another member, and writes nothing.
+    let count = f.store.event_count();
+    for who in [OWNER, C] {
+        assert_eq!(
+            f.review(
+                who,
+                RecordClientReviewRequest {
+                    evidence: citation(unconfirmed, 1),
+                    ..f.request(1, ClientReviewOutcomeKind::Accepted)
+                },
+            )
+            .await,
+            Err(invalid(NO_SUCH_EVIDENCE)),
+            "{who}"
+        );
+    }
+    assert_eq!(f.store.event_count(), count);
+    // The extracted PDF is citable by a member who did not register it.
+    let receipt = f
+        .review(
+            C,
+            RecordClientReviewRequest {
+                evidence: citation(confirmed, 1),
+                ..f.request(1, ClientReviewOutcomeKind::Accepted)
+            },
+        )
+        .await
+        .expect("the extracted PDF is citable");
+    let relay_events = f.events_on(f.relay_stream());
+    let recorded = relay_events
+        .iter()
+        .rev()
+        .find_map(reviewed_or_none)
+        .expect("the response was recorded");
+    assert_eq!(recorded.review, receipt.review);
+    assert_eq!(recorded.evidence, citation(confirmed, 1));
+}

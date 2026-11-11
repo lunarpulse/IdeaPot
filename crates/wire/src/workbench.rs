@@ -453,6 +453,11 @@ pub struct MaterialVersionWire {
     /// This version has its own binary original to open.
     #[serde(default)]
     pub has_original: bool,
+    /// Why this online version could not be fetched, when it is an
+    /// unconfirmed one; absent for every other version, so the key set of a
+    /// version is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_issue: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialDetailWire {

@@ -3,13 +3,13 @@ title: 'connector 실패·예산과 미확인 기록 (OQ-5 공통 규약)'
 type: 'feature'
 ticket: '2'
 created: '2026-11-11'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '9381ac0ae6b5a6d504904a92a2c7462a1958ab71'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -120,9 +120,30 @@ deferred: []
 
 ## Implementation Notes
 
+11.1(커밋 `9381ac0`, 공유 파일 hunk 정정 후)의 실제 이름에 맞춰 구현했다. 이름 차이: `ConnectorPorts`는 `content`(저장 주소 읽기)와 `admission` 필드가 늘었고, 서비스는 wire DTO를 직접 받는다(`import_online_material_again(ports, principal, ImportOnlineMaterialAgainRequestWire) -> ImportOnlineMaterialAgainWire`). `ImportOnlineMaterialAgainWire.outcome`은 문자열이 아니라 `ImportOnlineOutcomeWire::{Imported, Unconfirmed}`(snake_case 직렬화 `"imported"`/`"unconfirmed"`).
+
+**파일(층별).** domain `source.rs`(`ConnectionNotConfigured`, 전 9종 태그·문장, `MaterialRegistered`/`MaterialRevised`의 `serde(try_from)` raw 미러 decode 검증, `MaterialRevised.connector`·`ReviseMaterial.connector`·`MaterialState.connector`, `ConnectorSource.revision`, `decide_revise_material` 규칙), golden `material_revised_web`(정확히 1개). application `input_budget.rs`(`ConnectorBudget`), `config/input-budget.json`, `services/connector/{admission,digest,normalize}.rs`, `services/connector.rs`(admission·`import_online_material_again`), `services/workbench.rs`(Fold 모순 표시 `revision_contradicts_source`, `current_connector()`, S-05 현재 출처, 공용 `commit_workbench_batch`/`WorkbenchBatch`), `testkit/{log_capture,connector_stub}.rs`, conformance `persistence/connector_failures.rs`, 테스트 `tests/connector_failures.rs`(+소비자 4개 테스트: `concept`, `client_relay_review`, `delivery`, `artifact_generated`). wire `connector.rs`·`workbench.rs`. adapters `connector/{web,fake}.rs`, `tests/{connector_web,event_wire}.rs`. web `online_material.rs`, `workbench.rs`. server `tests/online_material_access.rs`. e2e `connector-failures.spec.ts`(3 tests), `support.ts`(`importAgain`, `FakeDocument.headers/body_base64`), `playwright.config.ts`. README.
+
+**결정(계획이 열어 둔 것).**
+- **Cf 서식 문자.** 정규화는 `Cc` 외에 숨김 서식 문자를 거절한다: 양방향 제어(U+061C, U+200E/F, U+202A–202E, U+2066–2069), 보이지 않는 구분·연산자(U+200B, U+2060–2064), 본문 중간의 U+FEFF, 태그 문자(U+E0000–E007F). 결과는 `UnsupportedFormat`(미확인). ZWJ·ZWNJ(U+200D/C)는 이모지 결합·인도계·페르시아어 어절에 쓰이고 단독으로 글을 숨기지 못해 보존한다(보수적 선택, 11.1 리뷰 이월 해소).
+- **미확인 버전 표지 위치.** `MaterialRevised`에는 `source_revision`이 없어 ETag 원문을 둘 곳이 없었다. `ConnectorSource.revision: Option<ContentRef>`(없으면 canonical·JSON 생략)를 더했고, 개정의 출처만 필수로 갖는다(등록의 출처는 `source_revision`을 쓰므로 `revision`이 있으면 손상). S-05의 `Original version`은 현재 버전의 표지를 보인다. 기존 golden은 바이트 불변.
+- **손상 두 층.** decode 층(`try_from`: 일관성 위반·저장된 `ConnectionNotConfigured`, 개정 출처의 issue/표지 누락)과 fold 층(`revision_contradicts_source`: 연결 자료의 출처 없는 개정, 비연결 자료의 출처 있는 개정, 다른 kind/connection). 11.1의 `malformed()`가 이미 S-05·명령에서 `Unavailable`을 돌려주므로 `status()`를 `Result`로 바꾸지 않았다(모든 호출처가 `malformed()`를 먼저 검사). fallible fold 전환은 11.12 정리 후보.
+- **admission.** `ConnectorAdmission`(`admit` → RAII `AdmissionPermit`)이 구성원 동시 → 구성원 빈도 → 연결·전체 순으로 즉시 거절하고, 허가된 시작만 창에 센다. permit은 fetch 구간에만 잡힌다. 프로세스 static `connector_admission()`을 서버 함수가 쓰므로 `AppState`·`main.rs`는 건드리지 않았다. 창 맵은 1024명 이상이면 만료 항목을 청소한다.
+- **Import again 반응 경로.** `handle_workbench_inner` 꼬리(원인 반응·topic advance·정렬 무효화·재검토·원자 commit)를 `commit_workbench_batch(WorkbenchBatch)`로 추출해 기존 `ReviseMaterial`과 함께 쓴다(동작 불변, `result_bytes` 덮어쓰기만 추가). 현재 요청 digest는 `online-import-again-v1 ‖ topic(16) ‖ material(16) ‖ expected_version(u64 BE)`(고정 폭이라 길이 접두 불필요).
+- **어댑터 분류.** 공통 표에 맞춰 2xx이나 200이 아닌 응답만 `InvalidResponse`, 그 밖의 비2xx·비redirect(4xx 기타, 300, 304 포함)는 `ProviderError`로 바꿨고, 헤더 수신 뒤 본문 읽기 오류(잘린 본문)는 `InvalidResponse`다. 깨진 응답 헤드는 reqwest가 구분해 주지 않고(오류 문자열 사용 금지) `ProviderError`로 남는다. 연결 거부·끊김·TLS 실패는 `ProviderError`(테스트 고정).
+- **소비자 전수.** 근거 인용·AI 첨부·breadth-depth·공유(11.1 테스트)에 더해 concept 출처, client relay, 생성 산출물, handoff 테스트를 추가했다. 단 client relay·생성 산출물·handoff는 `TopicMembers` 범위를 먼저 요구해 등록자 전용인 온라인 자료가 깔때기 이전에 이미 빠진다(깔때기 제거만으로는 그 셋의 테스트가 실패하지 않음). 행동(미확인이 후보·입력에 없고 '없음'이 아님)만 고정했다.
+- **로그·span.** 어댑터는 로그를 남기지 않고, 서비스 span은 service·command_type·topic_id·outcome만 가진다. 테스트 `LogCapture`(thread-local subscriber)가 심은 표지의 부재를 확인한다. 프로세스에 dispatcher가 하나뿐이면 tracing이 다른 스레드의 기본값으로 interest를 다시 계산해 캡처가 꺼지므로 조용한 두 번째 dispatcher를 상주시킨다.
+- **conformance.** 스택 크기 때문에 `run()` 본문에 호출을 더하지 않고 `online_material` 시나리오 끝에서 `Box::pin`으로 호출한다(Turso 디버그 테스트 스택이 한계에 가까움).
+- **리뷰 후 정정(위 항목보다 우선).** `MaterialRefs::status()`는 `Result`로 바뀌어 malformed면 `Unavailable`이고 공유 읽기가 이를 `SharingError::Unavailable`로 전파한다. 깨진 응답 헤드는 hyper 오류 종류(`is_parse*`, 문자열 미사용)로 분류해 `InvalidResponse`다. 소비자 테스트는 relay·생성 산출물·handoff에 TopicMembers PDF 미확인 추출 케이스를 더해 깔때기 제거 시 실패하도록 고정했다.
+
+**e2e.** 63 spec / 62 existing / stack당 173 tests(README 기준 11.1의 62/170에서 +1/+3). 구성원 빈도·연결별·전체 한도는 application 테스트로만 검증한다.
 ## Plan Change Log
 
+- 2026-11-11 구현 중 변경: `ConnectorSource.revision`(개정 출처의 버전 표지) 추가, 새 golden은 `material_revised_web` 하나. `ConnectorPorts`에 `content`·`admission` 추가. `ImportOnlineMaterialAgainWire.outcome`은 enum. Cf 결정(숨김 서식 문자 거절, ZWJ/ZWNJ 보존)을 정규화에 더함. 어댑터 상태 분류를 공통 표에 맞춤(기타 비2xx·비redirect = `ProviderError`, 잘린 본문 = `InvalidResponse`). `status()` 시그니처는 유지(위 노트). `connector-fake` 문서 명세에 `headers`·`body_base64` 추가. `commit_workbench_batch` 추출. 별도 `LogCapture` testkit.
 ## Review Triage Log
+
+- 11.2 리뷰 반영(구현자): (P1) admission 창 정리를 위치와 무관하게 `retain`으로 바꿔 시계 역행 시 만료된 시작이 살아 있는 시작 뒤에 남지 않게 함(청소도 동일), 역행 회귀 테스트 2개. (P2) `MaterialRefs::status()`를 `Result`로 바꿔 malformed면 `Unavailable`, 공유 읽기는 `SharingError::Unavailable`; 받은 공유·내 공유 두 경로 회귀 테스트. (P3) 소비자(relay·생성 산출물·handoff)별 TopicMembers PDF 미확인 추출 케이스 추가, `excluded()`에서 `is_unconfirmed()`를 임시 제거하면 셋 모두 실패함을 확인 후 복원. (P4) `Value::Null` → `json!(null)`. (P5) hyper 직접 의존(`connector` feature, 선택)으로 `is_parse`·`is_parse_status`·`is_parse_too_large`를 써서 깨진 응답 헤드를 `InvalidResponse`로 분류(오류 문자열 미사용); `Cargo.lock`에 adapters 의존 한 줄. (P6) `online_material` 시나리오 호출을 `Box::pin`. (P7) 항등 단언 수정, 적대적 본문 등록 거절 테스트. (P8) 어댑터 로그 캡처에 양성 대조. (P9) Import again 버튼의 `Fetching…`은 요청 진행 중에만, 결과 미확정은 비활성만. (P10) README 문구 정정. (P11) 상태 reason phrase 표지 테스트.
+- 이월(구현하지 않음): e2e 간 구성원 창 공유 모니터링, Import again 전용 Reload·권한 상실 브라우저 회귀, 연결 전용 legacy identity 테스트.
 
 ## Design Notes
 
@@ -166,3 +187,12 @@ deferred: []
 8. `ConnectionNotConfigured`는 기록된 자료의 연결이 설정에서 사라졌을 때만 쓰고 저장하지 않는다. 새 요청의 미설정 연결은 11.1 정책 거절과 같은 문장이다. `CredentialsMissing`은 엔트리 3이 더한다.
 9. 401·403은 `AccessDenied`, 404·410은 `NotFound`, content-type·charset 불일치는 `UnsupportedFormat`, 빈 본문·redirect 수 초과는 `InvalidResponse`; 자동 재시도·`Retry-After` 대기는 없다.
 10. e2e는 신규 spec 1개 3 tests로, 구성원 빈도·연결별·전체 한도와 AI 경로 제외는 application 테스트로만 검증한다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `9381ac0`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 2965 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: PG 173 passed, Turso 173 passed. README 기준 63 spec files / 62 `existing` / 173 tests per stack. 첫 전체 실행에서 PG의 `artifact-attention.spec.ts:74`·`topic-workbench.spec.ts:15`(90 s timeout, 문서화된 전체 실행 한정 flake)가, Turso의 `topic-workbench`·`epic-officialization.spec.ts:137`("Committed." 15 s)가 포화된 호스트에서 실패했고, 새 스택에서 전체 stage를 다시 돌려 둘 다 173 통과했다. `artifact-attention:74`는 베이스라인과 현재 트리 모두 단독·repeat 9/9 통과, 전체 실행 3회 중 2회 실패·2회 통과로 부하 의존 flake로 판단한다(원인은 `Context changed` Conflict, 11.2 코드 경로 밖).
+- 새 golden 1개(`material_revised_web`), 기존 golden 6개 byte-identical. 새 이벤트 variant·migration 없음(`MaterialRevised.connector`·`ConnectorSource.revision` 선택 필드).
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3(edge/intent/blind/gap, 두 chunk). P2 5건·계약 이탈 1건 포함 11개 PATCH 반영, 보류 항목은 `deferred-work.md`.
+- 환경: 사용자의 observability 작업은 커밋에서 제외했다. 공유 파일 중 README·Cargo.lock은 이 스토리 hunk만(원본 파일 기준 hunk 선택으로) 스테이징했다. 11.1 커밋(`9381ac0`)은 이전의 잘못된 hunk 적용(docker-compose·main.rs·README 위치 오류)을 바로잡아 다시 만들었다.

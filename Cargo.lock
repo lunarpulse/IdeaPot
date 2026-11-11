@@ -3474,6 +3474,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "hex",
+ "hyper",
  "ideapot-application",
  "ideapot-kernel",
  "ideapot-wire",

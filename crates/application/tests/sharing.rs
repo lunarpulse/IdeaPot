@@ -1040,6 +1040,7 @@ async fn share_summary_of(
                 format: Some(OnlineFormat::Markdown),
                 body_sha256: Some(ContentDigest::of(b"[page 1]\nExtracted")),
                 issue: None,
+                revision: None,
             }),
         }),
         material,
@@ -1085,6 +1086,7 @@ async fn share_summary_of(
                 reason: reference(35),
                 revised_by: owner,
                 attachment: Some(original(36, extraction)),
+                connector: None,
             }),
             material,
             1,
@@ -1781,6 +1783,7 @@ impl StaleSharingFixture {
                     reason: reference(304),
                     revised_by: self.owner,
                     attachment: None,
+                    connector: None,
                 })
             }
             ideapot_wire::AiStaleReasonWire::SourceWithdrawn => {
@@ -2461,6 +2464,7 @@ async fn material_grant_after_final_snapshot_conflicts_but_hidden_revision_does_
                         reason: reference(306),
                         revised_by: fixture.owner,
                         attachment: None,
+                        connector: None,
                     }),
                     fixture.material,
                     2,
@@ -2584,6 +2588,7 @@ async fn online_material_cannot_be_selected_for_sharing() {
                 format: Some(OnlineFormat::Markdown),
                 body_sha256: Some(ContentDigest::of(b"Online text")),
                 issue: None,
+                revision: None,
             }),
         }),
         material,
@@ -2661,4 +2666,172 @@ async fn online_material_cannot_be_selected_for_sharing() {
     );
     assert_eq!(store.event_count(), before, "nothing was shared");
     assert!(service.received(recipient, topic).await.unwrap().is_empty());
+}
+
+/// A Markdown material shared with a member that later received a revision
+/// carrying an online source contradicts its registration: both sharing reads
+/// (received and own) fail closed instead of rendering the current body.
+#[tokio::test]
+async fn a_shared_material_with_a_contradicting_revision_is_unavailable_on_both_sharing_reads() {
+    let store = Arc::new(MemoryCommitPort::default());
+    let ids = FakeId::new(300, 3000);
+    let clock = FakeClock::new(1);
+    let owner = Uuid::from_u128(1);
+    let recipient = Uuid::from_u128(2);
+    let topic = handle_open_topic(
+        store.as_ref(),
+        &ids,
+        &clock,
+        &principal(owner),
+        OpenTopicRequest {
+            command_id: ids.next_uuid(),
+            title: "Topic".into(),
+            purpose: "Purpose".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .topic_id;
+    handle_membership(
+        store.as_ref(),
+        store.clone(),
+        &ids,
+        &clock,
+        &principal(owner),
+        MembershipRequest {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            member_id: recipient,
+            action: MembershipAction::Admit,
+        },
+    )
+    .await
+    .unwrap();
+    let material = Uuid::from_u128(80);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: material,
+            topic_id: topic,
+            title: reference(81),
+            body: reference(82),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience: MaterialAudience::Registrant,
+            registered_by: owner,
+            attachment: None,
+            offline: None,
+            connector: None,
+        }),
+        material,
+        0,
+        vec![
+            ContentWrite {
+                reference: reference(81),
+                body: "Memo".into(),
+            },
+            ContentWrite {
+                reference: reference(82),
+                body: "Original text".into(),
+            },
+        ],
+    )
+    .await;
+    let sessions = Arc::new(Sessions(store.clone(), None));
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let service = || SharingService::new(store.clone(), sessions.clone(), store.clone());
+    let preview = service()
+        .preview(
+            owner,
+            SharingPreviewRequestWire {
+                topic_id: topic,
+                items: items.clone(),
+                recipients: vec![recipient],
+            },
+        )
+        .await
+        .unwrap();
+    handle_share_items(
+        ideapot_application::ShareItemsPorts {
+            commit: store.as_ref(),
+            reads: store.clone(),
+            sessions: sessions.clone(),
+            content: store.clone(),
+            ids: &ids,
+            clock: &clock,
+        },
+        &principal(owner),
+        ShareItemsWire {
+            command_id: ids.next_uuid(),
+            topic_id: topic,
+            items,
+            recipients: vec![recipient],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .unwrap();
+    // Healthy before the contradicting revision.
+    assert_eq!(service().received(recipient, topic).await.unwrap().len(), 1);
+    assert_eq!(service().own_shares(owner, topic).await.unwrap().len(), 1);
+    append(
+        store.as_ref(),
+        &ids,
+        DomainEvent::MaterialRevised(MaterialRevised {
+            schema_version: 1,
+            material_id: material,
+            topic_id: topic,
+            version: 2,
+            body: reference(83),
+            reason: reference(84),
+            revised_by: owner,
+            attachment: None,
+            connector: Some(ConnectorSource {
+                kind: ConnectorKind::Web,
+                connection: "fake-docs".into(),
+                provider: reference(85),
+                boundary: SourceBoundary::ConnectionInternal,
+                collected_at_micros: 1_700_000_000_000_000,
+                version: Some(ConnectorVersion::ETag),
+                format: Some(OnlineFormat::Markdown),
+                body_sha256: Some(ContentDigest::of(b"online")),
+                issue: None,
+                revision: Some(reference(86)),
+            }),
+        }),
+        material,
+        1,
+        vec![
+            ContentWrite {
+                reference: reference(83),
+                body: "Online text".into(),
+            },
+            ContentWrite {
+                reference: reference(84),
+                body: "because".into(),
+            },
+            ContentWrite {
+                reference: reference(85),
+                body: "Fake team docs".into(),
+            },
+            ContentWrite {
+                reference: reference(86),
+                body: "\"v2\"".into(),
+            },
+        ],
+    )
+    .await;
+    assert_eq!(
+        service().received(recipient, topic).await.map(|_| ()),
+        Err(SharingError::Unavailable)
+    );
+    assert_eq!(
+        service().own_shares(owner, topic).await.map(|_| ()),
+        Err(SharingError::Unavailable)
+    );
 }

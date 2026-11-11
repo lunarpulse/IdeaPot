@@ -23,6 +23,7 @@ use axum::http::{header, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
 use axum::{Json, Router};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 fn default_status() -> u16 {
@@ -63,6 +64,13 @@ pub struct DocumentSpec {
     /// other than `identity`).
     #[serde(default)]
     pub content_encoding: Option<String>,
+    /// Further response headers, sent as given (a test plants markers here).
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// The body as standard base64 bytes instead of `body` (a test sends
+    /// bytes that are not UTF-8).
+    #[serde(default)]
+    pub body_base64: Option<String>,
 }
 
 impl Default for DocumentSpec {
@@ -77,6 +85,8 @@ impl Default for DocumentSpec {
             location: None,
             chunked: false,
             content_encoding: None,
+            headers: BTreeMap::new(),
+            body_base64: None,
         }
     }
 }
@@ -94,6 +104,15 @@ impl DocumentSpec {
         .flatten()
         {
             HeaderValue::from_str(value).map_err(|_| "header value")?;
+        }
+        for (name, value) in &self.headers {
+            header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| "header name")?;
+            HeaderValue::from_str(value).map_err(|_| "header value")?;
+        }
+        if let Some(text) = &self.body_base64 {
+            base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map_err(|_| "body_base64")?;
         }
         Ok(())
     }
@@ -260,14 +279,19 @@ async fn serve_document(
     if spec.delay_ms > 0 {
         tokio::time::sleep(Duration::from_millis(spec.delay_ms)).await;
     }
+    let bytes = spec
+        .body_base64
+        .as_deref()
+        .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok())
+        .unwrap_or_else(|| spec.body.clone().into_bytes());
     let body = if spec.size_bytes > 0 {
         repeated(source.clone(), path, spec.size_bytes)
     } else if spec.chunked {
         Body::from_stream(futures_util::stream::once(async move {
-            Ok::<_, Infallible>(Bytes::from(spec.body.clone()))
+            Ok::<_, Infallible>(Bytes::from(bytes))
         }))
     } else {
-        Body::from(spec.body.clone())
+        Body::from(bytes)
     };
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::from_u16(spec.status).unwrap_or(StatusCode::OK);
@@ -279,6 +303,14 @@ async fn serve_document(
         (header::CONTENT_ENCODING, &spec.content_encoding),
     ] {
         if let Some(Ok(value)) = value.as_deref().map(HeaderValue::from_str) {
+            headers.insert(name, value);
+        }
+    }
+    for (name, value) in &spec.headers {
+        if let (Ok(name), Ok(value)) = (
+            header::HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
             headers.insert(name, value);
         }
     }

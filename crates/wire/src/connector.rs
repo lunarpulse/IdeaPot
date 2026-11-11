@@ -30,6 +30,27 @@ pub const ONLINE_CHANGED: &str = "The document changed since your preview. Previ
 pub const ONLINE_NOW_FETCHABLE: &str =
     "The document can be fetched now. Preview it again before registering.";
 pub const ONLINE_CANNOT_SHARE: &str = "Online material cannot be shared yet.";
+pub const ONLINE_MATERIAL_UNAVAILABLE: &str =
+    "The material is not available. Reload the workbench.";
+pub const ONLINE_IMPORT_NOT_HUMAN: &str = "Only a person can import online material.";
+pub const ONLINE_IMPORT_NOT_REGISTRANT: &str =
+    "Only the member who registered this material can import it again.";
+pub const ONLINE_IMPORT_NOT_UNCONFIRMED: &str =
+    "This material's current version is not an unconfirmed import.";
+/// The reason of the revision an import again records.
+pub const ONLINE_IMPORT_AGAIN_REASON: &str = "Imported again after an unconfirmed import.";
+/// What an unconfirmed version's detail shows in place of an empty copy.
+pub const ONLINE_NO_STORED_COPY: &str = "No stored copy: the import is unconfirmed.";
+
+/// The sentence for a failed import again.
+pub fn online_still_unconfirmed(reason: &str) -> String {
+    format!("Still unconfirmed: {reason}. Nothing was changed.")
+}
+
+/// The sentence for a successful import again.
+pub fn online_imported(version: u64) -> String {
+    format!("Imported as version {version}.")
+}
 
 /// The sentence for a registration whose second fetch failed.
 pub fn online_refetch_failed(reason: &str) -> String {
@@ -164,6 +185,43 @@ pub struct OnlineMaterialWire {
     pub sha256: Option<String>,
     /// Why the fetch failed; present exactly while unconfirmed.
     pub issue: Option<String>,
+    /// The registrant can import the current, unconfirmed version again.
+    #[serde(default)]
+    pub can_import_again: bool,
+}
+
+/// Import an unconfirmed online material again from its recorded address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportOnlineMaterialAgainRequestWire {
+    pub topic_id: Uuid,
+    pub command_id: Uuid,
+    pub material_id: Uuid,
+    /// The material version the member saw as current (at least 1).
+    pub expected_version: u64,
+}
+
+/// How an import again ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportOnlineOutcomeWire {
+    /// A new version was recorded.
+    Imported,
+    /// The fetch failed again; nothing was changed.
+    Unconfirmed,
+}
+
+/// The answer of an import again. A failure is a normal answer that changed
+/// nothing; it carries only a closed reason sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportOnlineMaterialAgainWire {
+    pub outcome: ImportOnlineOutcomeWire,
+    /// The new material version when imported.
+    pub version: Option<u64>,
+    /// The closed reason when the fetch failed again.
+    pub reason: Option<String>,
+    /// The committed position, when imported.
+    pub cursor: Option<String>,
 }
 
 #[cfg(test)]
@@ -217,5 +275,57 @@ mod tests {
         );
         let unconfirmed = serde_json::to_string(&OnlineExpectationWire::Unconfirmed).unwrap();
         assert_eq!(unconfirmed, r#"{"kind":"unconfirmed"}"#);
+    }
+
+    #[test]
+    fn the_import_again_request_rejects_unknown_fields_and_the_sentences_are_fixed() {
+        let request = ImportOnlineMaterialAgainRequestWire {
+            topic_id: Uuid::from_u128(1),
+            command_id: Uuid::from_u128(2),
+            material_id: Uuid::from_u128(3),
+            expected_version: 1,
+        };
+        let text = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ImportOnlineMaterialAgainRequestWire>(&text).unwrap(),
+            request
+        );
+        let extra = text.replace('}', r#","extra":1}"#);
+        assert!(serde_json::from_str::<ImportOnlineMaterialAgainRequestWire>(&extra).is_err());
+        let answer = ImportOnlineMaterialAgainWire {
+            outcome: ImportOnlineOutcomeWire::Unconfirmed,
+            version: None,
+            reason: Some("r".into()),
+            cursor: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"outcome":"unconfirmed","version":null,"reason":"r","cursor":null}"#
+        );
+        assert_eq!(
+            online_still_unconfirmed("The source denied access"),
+            "Still unconfirmed: The source denied access. Nothing was changed."
+        );
+        assert_eq!(online_imported(2), "Imported as version 2.");
+        assert_eq!(
+            ONLINE_MATERIAL_UNAVAILABLE,
+            "The material is not available. Reload the workbench."
+        );
+        assert_eq!(
+            ONLINE_IMPORT_NOT_REGISTRANT,
+            "Only the member who registered this material can import it again."
+        );
+        assert_eq!(
+            ONLINE_IMPORT_NOT_UNCONFIRMED,
+            "This material's current version is not an unconfirmed import."
+        );
+        assert_eq!(
+            ONLINE_IMPORT_AGAIN_REASON,
+            "Imported again after an unconfirmed import."
+        );
+        assert_eq!(
+            ONLINE_NO_STORED_COPY,
+            "No stored copy: the import is unconfirmed."
+        );
     }
 }

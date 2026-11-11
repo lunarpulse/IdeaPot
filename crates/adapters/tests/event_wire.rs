@@ -3709,6 +3709,7 @@ fn online_material_registrations_roundtrip_the_ledger_codec_with_connector_paylo
             format: (!failed).then_some(OnlineFormat::Markdown),
             body_sha256: (!failed).then(|| ContentDigest::of(b"text")),
             issue: failed.then_some(ConnectorIssue::TimedOut),
+            revision: None,
         }),
     };
     for failed in [false, true] {
@@ -3740,4 +3741,121 @@ fn online_material_registrations_roundtrip_the_ledger_codec_with_connector_paylo
     ))
     .expect("translates");
     assert!(wire.payload.get("connector").is_none());
+}
+
+#[test]
+fn online_material_revisions_roundtrip_and_corrupt_connector_payloads_do_not_decode() {
+    use ideapot_adapters::ledger_codec::{reconstruct_event, verify_reconstructed_event_payload};
+    use ideapot_application::{
+        ConnectorKind, ConnectorSource, ConnectorVersion, ContentDigest, ContentRef,
+        MaterialRegistered, MaterialRevised, OnlineFormat, SourceBoundary,
+    };
+    let reference = |n: u128| ContentRef {
+        content_id: Uuid::from_u128(n),
+        version: 1,
+    };
+    let revised = |connector: Option<ConnectorSource>| MaterialRevised {
+        schema_version: 1,
+        material_id: Uuid::from_u128(9),
+        topic_id: Uuid::from_u128(1),
+        version: 2,
+        body: reference(20),
+        reason: reference(21),
+        revised_by: Uuid::from_u128(3),
+        attachment: None,
+        connector,
+    };
+    let source = ConnectorSource {
+        kind: ConnectorKind::Web,
+        connection: "fake-docs".into(),
+        provider: reference(22),
+        boundary: SourceBoundary::ConnectionInternal,
+        collected_at_micros: 1_700_000_000_000_000,
+        version: Some(ConnectorVersion::ETag),
+        format: Some(OnlineFormat::Markdown),
+        body_sha256: Some(ContentDigest::of(b"again")),
+        issue: None,
+        revision: Some(reference(23)),
+    };
+    let domain = DomainEvent::MaterialRevised(revised(Some(source.clone())));
+    let recorded = record_of(&domain, Uuid::from_u128(9));
+    let wire = recorded_event_to_wire(&recorded).expect("translates");
+    assert_eq!(wire.kind, "MaterialRevised");
+    assert_eq!(wire.payload["connector"]["connection"], "fake-docs");
+    assert!(wire.payload["connector"].get("issue").is_none());
+    let metadata = serde_json::json!({ "event": wire.payload });
+    let rebuilt = reconstruct_event("MaterialRevised", &metadata).expect("decodes");
+    assert_eq!(rebuilt, domain);
+    verify_reconstructed_event_payload("MaterialRevised", &rebuilt, &recorded.header.payload)
+        .expect("rebuilt revision keeps its canonical bytes");
+    // A pasted revision carries no `connector` key at all.
+    let plain = recorded_event_to_wire(&record_of(
+        &DomainEvent::MaterialRevised(revised(None)),
+        Uuid::from_u128(9),
+    ))
+    .expect("translates");
+    assert!(plain.payload.get("connector").is_none());
+    // A stored revision whose source carries a failure, or whose source lost
+    // its version marker, is corrupt: it does not decode, and the error
+    // names no stored value.
+    for (name, mut payload) in [
+        (
+            "with issue",
+            serde_json::json!({ "event": metadata["event"].clone() }),
+        ),
+        (
+            "without marker",
+            serde_json::json!({ "event": metadata["event"].clone() }),
+        ),
+    ] {
+        match name {
+            "with issue" => payload["event"]["connector"]["issue"] = "NotFound".into(),
+            _ => payload["event"]["connector"]["revision"] = serde_json::json!(null),
+        }
+        let error = reconstruct_event("MaterialRevised", &payload).expect_err(name);
+        assert!(
+            error.contains("an online material record is inconsistent"),
+            "{name}: {error}"
+        );
+        assert!(!error.contains("fake-docs"), "{name}: {error}");
+    }
+    // The same for a registration, including a stored `ConnectionNotConfigured`.
+    let registered = MaterialRegistered {
+        schema_version: 1,
+        material_id: Uuid::from_u128(9),
+        topic_id: Uuid::from_u128(1),
+        title: reference(10),
+        body: reference(11),
+        original_location: Some(reference(12)),
+        source_revision: None,
+        authored_at_micros: None,
+        audience: ideapot_application::MaterialAudience::Registrant,
+        registered_by: Uuid::from_u128(3),
+        attachment: None,
+        offline: None,
+        connector: Some(ConnectorSource {
+            version: None,
+            format: None,
+            body_sha256: None,
+            issue: Some(ideapot_application::ConnectorIssue::TimedOut),
+            revision: None,
+            ..source
+        }),
+    };
+    let wire = recorded_event_to_wire(&record_of(
+        &DomainEvent::MaterialRegistered(registered),
+        Uuid::from_u128(9),
+    ))
+    .expect("translates");
+    let mut payload = serde_json::json!({ "event": wire.payload });
+    assert!(reconstruct_event("MaterialRegistered", &payload).is_ok());
+    payload["event"]["connector"]["issue"] = "ConnectionNotConfigured".into();
+    let error = reconstruct_event("MaterialRegistered", &payload).expect_err("not stored");
+    assert!(
+        error.contains("an online material record is inconsistent"),
+        "{error}"
+    );
+    payload["event"]["connector"]["issue"] = "TimedOut".into();
+    payload["event"]["audience"] = "TopicMembers".into();
+    assert!(reconstruct_event("MaterialRegistered", &payload).is_err());
 }

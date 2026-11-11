@@ -18,10 +18,12 @@
 //! No address, connection name, status, header or body is logged, put in a
 //! span or put in an error sentence; a refusal and a failure are closed
 //! values with fixed sentences.
+pub mod admission;
 mod digest;
 mod normalize;
 
 use super::topic_command::{member_snapshot, person, raw_line, topic_command_key};
+use super::workbench::{allowed_materials, commit_workbench_batch, Fold, WorkbenchBatch};
 use super::workbench::{content, domain_error, WorkbenchError};
 use crate::connectors_config::{admit, normalize_address, AddressProblem, WebConnection};
 use crate::input_budget::input_budget;
@@ -31,6 +33,8 @@ use crate::{
     ConnectorKind, ConnectorSource, ContentDigest, DomainEvent, ExpectedStreamVersion, IdPort,
     IdempotencyRecord, MaterialAudience, Principal, RecordedDomainEvent, Uuid, WorkbenchReadPort,
 };
+use admission::ConnectorAdmission;
+use digest::import_again_digest;
 use digest::{register_digest, Expectation};
 use ideapot_kernel::hashchain::EventHeader;
 use ideapot_wire::connector::{
@@ -41,12 +45,19 @@ use ideapot_wire::connector::{
     ONLINE_PREVIEW_FIRST, ONLINE_TITLE_CONTROL, ONLINE_TITLE_EMPTY, ONLINE_TITLE_MAX_CHARS,
     ONLINE_TITLE_TOO_LONG,
 };
+use ideapot_wire::connector::{
+    ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire, ImportOnlineOutcomeWire,
+    ONLINE_IMPORT_AGAIN_REASON, ONLINE_IMPORT_NOT_HUMAN, ONLINE_IMPORT_NOT_REGISTRANT,
+    ONLINE_IMPORT_NOT_UNCONFIRMED, ONLINE_MATERIAL_UNAVAILABLE,
+};
 use normalize::{document, Document};
+use std::collections::BTreeMap;
 
 const SERVICE: &str = "connector";
 const SOURCES: &str = "ListOnlineSources";
 const PREVIEW: &str = "PreviewOnlineMaterial";
 const REGISTER: &str = "RegisterOnlineMaterial";
+const IMPORT_AGAIN: &str = "ImportOnlineMaterialAgain";
 
 /// The ports the online-material service reads, fetches and commits through.
 #[derive(Clone, Copy)]
@@ -56,6 +67,10 @@ pub struct ConnectorPorts<'a> {
     pub access: &'a dyn AccessReadPort,
     pub fetch: &'a dyn ConnectorFetchPort,
     pub ids: &'a dyn IdPort,
+    /// Reads the stored original address of a recorded material.
+    pub content: &'a dyn crate::ContentStorePort,
+    /// The shared fetch limits; the process-wide one in operation.
+    pub admission: &'a ConnectorAdmission,
     pub clock: &'a dyn ClockPort,
 }
 
@@ -105,12 +120,21 @@ enum Attempt {
 /// One fetch inside the web budget, then normalization. A refusal is an
 /// error and never an [`Attempt`]; a failure is a recordable reason.
 async fn attempt(
-    fetch: &dyn ConnectorFetchPort,
+    ports: &ConnectorPorts<'_>,
+    member: Uuid,
     connection: &WebConnection,
     address: &crate::connectors_config::CheckedAddress,
 ) -> Result<Attempt, WorkbenchError> {
     let budget = &input_budget().web;
-    match fetch
+    // The permit is the claim on the shared limits for the fetch alone: it is
+    // refused at once, before any network call, and released when the fetch
+    // ends or its future is dropped.
+    let _permit = ports
+        .admission
+        .admit(member, &connection.id, ports.clock.now_micros())
+        .map_err(|refusal| WorkbenchError::Invalid(refusal.message().into()))?;
+    match ports
+        .fetch
         .fetch_web(WebFetchRequest {
             connection,
             address,
@@ -188,7 +212,7 @@ pub async fn preview_online_material(
         let normalized = normalize_address(&request.address).map_err(refused)?;
         authorize(ports, principal_id, topic_id).await?;
         let (connection, address) = admitted(ports.fetch, connection_id, normalized)?;
-        let preview = match attempt(ports.fetch, connection, &address).await? {
+        let preview = match attempt(ports, principal_id, connection, &address).await? {
             Attempt::Fetched(document) => {
                 let collected_at_micros = ports.clock.now_micros();
                 let shown = address.display();
@@ -300,7 +324,7 @@ async fn register_inner(
         return Ok((receipt(&stored.result_bytes, stored.cursor_tokens)?, true));
     }
     let (connection, address) = admitted(ports.fetch, connection_id, normalized)?;
-    let attempted = attempt(ports.fetch, connection, &address).await?;
+    let attempted = attempt(ports, principal_id, connection, &address).await?;
     let collected_at_micros = ports.clock.now_micros();
     let mut writes = Vec::with_capacity(5);
     let title = content(&mut writes, ports.ids, title.to_owned());
@@ -364,6 +388,7 @@ async fn register_inner(
                 format,
                 body_sha256,
                 issue,
+                revision: None,
             }),
         },
     )
@@ -414,6 +439,229 @@ async fn register_inner(
         .await?;
     Ok((
         receipt(&committed.result_bytes, committed.cursor_tokens)?,
+        false,
+    ))
+}
+
+fn unconfirmed_import(issue: ConnectorIssue) -> ImportOnlineMaterialAgainWire {
+    ImportOnlineMaterialAgainWire {
+        outcome: ImportOnlineOutcomeWire::Unconfirmed,
+        version: None,
+        reason: Some(issue.describe().into()),
+        cursor: None,
+    }
+}
+
+fn material_unavailable() -> WorkbenchError {
+    WorkbenchError::Invalid(ONLINE_MATERIAL_UNAVAILABLE.into())
+}
+
+fn import_receipt(
+    result: &[u8],
+    cursors: Vec<String>,
+) -> Result<ImportOnlineMaterialAgainWire, WorkbenchError> {
+    let mut answer: ImportOnlineMaterialAgainWire =
+        serde_json::from_slice(result).map_err(|_| WorkbenchError::Unavailable)?;
+    answer.cursor = Some(
+        cursors
+            .into_iter()
+            .last()
+            .ok_or(WorkbenchError::Unavailable)?,
+    );
+    Ok(answer)
+}
+
+/// Imports an unconfirmed online material again from its recorded address.
+/// Only a successful fetch changes anything (a new version of the same
+/// material); a failure answers `unconfirmed` with a closed reason and writes
+/// nothing.
+pub async fn import_online_material_again(
+    ports: &ConnectorPorts<'_>,
+    principal: &Principal,
+    request: ImportOnlineMaterialAgainRequestWire,
+) -> Result<ImportOnlineMaterialAgainWire, WorkbenchError> {
+    let topic_id = request.topic_id;
+    super::observe::command(
+        SERVICE,
+        IMPORT_AGAIN,
+        topic_id,
+        import_again_inner(ports, principal, request),
+    )
+    .await
+}
+
+/// Order: person, raw validation, idempotency key and digest, command guard
+/// and one member snapshot (`not found` for a non-member), idempotent replay
+/// (after that authorization, with no fetch), then the material's own
+/// refusals, the stored address, the connection and policy check, admission,
+/// the fetch and one atomic commit through the workbench's material-revision
+/// path.
+async fn import_again_inner(
+    ports: &ConnectorPorts<'_>,
+    principal: &Principal,
+    request: ImportOnlineMaterialAgainRequestWire,
+) -> Result<(ImportOnlineMaterialAgainWire, bool), WorkbenchError> {
+    let principal_id = person(principal, ONLINE_IMPORT_NOT_HUMAN)?;
+    if request.expected_version == 0 {
+        return Err(material_unavailable());
+    }
+    let topic_id = request.topic_id;
+    let material_id = request.material_id;
+    let key = topic_command_key(principal_id, IMPORT_AGAIN, topic_id, request.command_id);
+    let digest = import_again_digest(topic_id, material_id, request.expected_version);
+    let (_guard, snapshot) =
+        member_snapshot(ports.commit, ports.reads, &key, topic_id, principal_id).await?;
+    if let Some(stored) = ports.commit.lookup_idempotent(&key, digest).await? {
+        return Ok((
+            import_receipt(&stored.result_bytes, stored.cursor_tokens)?,
+            true,
+        ));
+    }
+    let fold = Fold::from_snapshot(&snapshot);
+    let material = fold
+        .materials
+        .get(&material_id)
+        .filter(|_| allowed_materials(principal_id, &snapshot, &fold).contains(&material_id))
+        .ok_or_else(material_unavailable)?;
+    let registration = &material.registration;
+    if registration.registered_by != principal_id {
+        return Err(WorkbenchError::Invalid(ONLINE_IMPORT_NOT_REGISTRANT.into()));
+    }
+    if material.malformed() {
+        return Err(WorkbenchError::Unavailable);
+    }
+    if material.withdrawal.is_some() {
+        return Err(domain_error(ideapot_domain::source::SourceError::Withdrawn));
+    }
+    let Some(current) = material
+        .current_connector()
+        .filter(|source| source.issue.is_some())
+    else {
+        return Err(WorkbenchError::Invalid(
+            ONLINE_IMPORT_NOT_UNCONFIRMED.into(),
+        ));
+    };
+    if material.version != request.expected_version {
+        return Err(WorkbenchError::Conflict);
+    }
+    let address_text = match &registration.original_location {
+        Some(location) => ports.content.get(location).await?,
+        None => None,
+    }
+    .ok_or(WorkbenchError::Unavailable)?;
+    let Some(connection) = ports.fetch.config().web(&current.connection) else {
+        return Ok((
+            unconfirmed_import(ConnectorIssue::ConnectionNotConfigured),
+            false,
+        ));
+    };
+    let normalized = normalize_address(&address_text).map_err(|_| WorkbenchError::Unavailable)?;
+    let address = admit(connection, normalized).map_err(refused)?;
+    let fetched = match attempt(ports, principal_id, connection, &address).await? {
+        Attempt::Failed(issue) => return Ok((unconfirmed_import(issue), false)),
+        Attempt::Fetched(fetched) => fetched,
+    };
+    let collected_at_micros = ports.clock.now_micros();
+    let mut writes = Vec::with_capacity(4);
+    let body = content(&mut writes, ports.ids, fetched.text);
+    let marker = content(&mut writes, ports.ids, fetched.revision);
+    let reason = content(
+        &mut writes,
+        ports.ids,
+        ONLINE_IMPORT_AGAIN_REASON.to_owned(),
+    );
+    let provider = content(&mut writes, ports.ids, connection.label.clone());
+    let mut state = ideapot_domain::source::MaterialState::default();
+    for recorded in snapshot
+        .events
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == material_id)
+    {
+        ideapot_domain::source::evolve(&mut state, &recorded.event);
+    }
+    let revised = ideapot_domain::source::decide_revise_material(
+        &state,
+        ideapot_domain::source::ReviseMaterial {
+            material_id,
+            topic_id,
+            version: request.expected_version,
+            body,
+            reason,
+            revised_by: principal_id,
+            attachment: None,
+            connector: Some(ConnectorSource {
+                kind: ConnectorKind::Web,
+                connection: connection.id.clone(),
+                provider,
+                boundary: connection.boundary,
+                collected_at_micros,
+                version: Some(fetched.version),
+                format: Some(fetched.format),
+                body_sha256: Some(fetched.sha256),
+                issue: None,
+                revision: Some(marker),
+            }),
+        },
+    )
+    .map_err(domain_error)?;
+    let new_version = revised.version;
+    let result_bytes = serde_json::to_vec(&ImportOnlineMaterialAgainWire {
+        outcome: ImportOnlineOutcomeWire::Imported,
+        version: Some(new_version),
+        reason: None,
+        cursor: None,
+    })
+    .map_err(|_| WorkbenchError::Unavailable)?;
+    // The revision joins the workbench's one reaction path: the same
+    // declared streams, premise graph and atomic commit as a pasted revision.
+    let mut topic_state = ideapot_domain::topic::TopicWorkbenchState::default();
+    for recorded in snapshot
+        .events
+        .iter()
+        .filter(|recorded| recorded.header.stream_id == topic_id)
+    {
+        ideapot_domain::topic::evolve_workbench(&mut topic_state, &recorded.event);
+    }
+    let premise_graph = super::premise::premise_graph(&snapshot);
+    let premise_claims = premise_graph.target_claims();
+    let expected = BTreeMap::from([
+        (topic_id, snapshot.access.facts.version),
+        (
+            material_id,
+            fold.versions.get(&material_id).copied().unwrap_or_default(),
+        ),
+    ]);
+    let receipt = Box::pin(commit_workbench_batch(WorkbenchBatch {
+        commit: ports.commit,
+        ids: ports.ids,
+        clock: ports.clock,
+        principal,
+        principal_id,
+        snapshot: &snapshot,
+        fold: &fold,
+        key,
+        digest,
+        expected,
+        writes,
+        attachment_writes: Vec::new(),
+        additional_events: Vec::new(),
+        topic_state,
+        source_event_id: ports.ids.next_event_id(),
+        corrected_claim: None,
+        objection_command: false,
+        premise_graph: Some(premise_graph),
+        premise_claims,
+        premise_source: Some(super::premise::PremiseSource::Material {
+            material_id,
+            audience: registration.audience,
+        }),
+        target_id: material_id,
+        event: DomainEvent::MaterialRevised(revised),
+        result_bytes: Some(result_bytes),
+    }))
+    .await?;
+    Ok((
+        import_receipt(&receipt.result_bytes, receipt.cursor_tokens)?,
         false,
     ))
 }

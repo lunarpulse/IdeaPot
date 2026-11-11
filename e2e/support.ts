@@ -2450,7 +2450,11 @@ export const topicUnavailable = (page: Page) => page.getByRole("alert").filter({
 // test-kit fake source `connector-fake` (documents on 8090 behind the allowed origins, control API on 8091 for Playwright only).
 const connectorControl = process.env.CONNECTOR_FAKE_CONTROL_URL ?? "http://connector-fake:8091";
 /** One document the fake source serves at a path; omitted keys take the fake's defaults (200, `text/markdown; charset=utf-8`, empty body, no ETag, no delay, the body itself, no `Location`). */
-export type FakeDocument = { status?: number; content_type?: string; body?: string; etag?: string | null; delay_ms?: number; size_bytes?: number; location?: string | null };
+export type FakeDocument = {
+  status?: number; content_type?: string; body?: string; etag?: string | null; delay_ms?: number; size_bytes?: number; location?: string | null;
+  /** Further response headers (a test plants markers here) and a body given as standard base64 bytes (not necessarily UTF-8). */
+  headers?: Record<string, string>; body_base64?: string;
+};
 
 /** Calls the fake source's control API for the document path `path` (starting with `/`). */
 async function fakeControl(method: "PUT" | "DELETE" | "GET", kind: "documents" | "hits", path: string, document?: FakeDocument) {
@@ -2505,6 +2509,16 @@ export async function onlineRegister<P = object>(page: Page, button: "Register o
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("register_online_material")),
     onlinePreviewSection(page).getByRole("button", { name: button, exact: true }).click(),
+  ]);
+  return { payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
+}
+
+/** Presses **Import again** in the online material `record` and returns the request the browser sent and the server's answer, whatever it is. */
+export async function importAgain<P = object>(record: Locator): Promise<OnlineExchange<P>> {
+  const page = record.page();
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("import_online_material_again")),
+    record.getByRole("button", { name: "Import again", exact: true }).click(),
   ]);
   return { payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
 }

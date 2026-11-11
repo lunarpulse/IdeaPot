@@ -22,6 +22,7 @@ pub struct InputBudget {
     pub image: ImageBudget,
     pub offline: OfflineBudget,
     pub extraction: ExtractionBudget,
+    pub connector: ConnectorBudget,
     pub web: WebBudget,
 }
 
@@ -94,6 +95,25 @@ pub struct WebBudget {
     pub max_redirects: u32,
 }
 
+/// Limits every connector shares (online, Git, conversation): in-process
+/// admission of the fetches that start from a member's request. The per-kind
+/// sections (`web`, later `git`, `conversation`) own sizes, characters,
+/// times and redirects.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorBudget {
+    /// Fetches running at once in this server process; more are refused.
+    pub max_concurrent: u32,
+    /// Fetches running at once for one connection.
+    pub max_concurrent_per_connection: u32,
+    /// Fetches running at once for one member.
+    pub max_concurrent_per_member: u32,
+    /// Fetches one member may start inside `member_window_ms`.
+    pub member_fetches_per_window: u32,
+    /// Length of that window.
+    pub member_window_ms: u64,
+}
+
 impl InputBudget {
     /// Parses and validates a budget document.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -152,10 +172,36 @@ impl InputBudget {
             ("web.max_chars", budget.web.max_chars),
             ("web.timeout_ms", budget.web.timeout_ms),
             ("web.max_redirects", u64::from(budget.web.max_redirects)),
+            (
+                "connector.max_concurrent",
+                u64::from(budget.connector.max_concurrent),
+            ),
+            (
+                "connector.max_concurrent_per_connection",
+                u64::from(budget.connector.max_concurrent_per_connection),
+            ),
+            (
+                "connector.max_concurrent_per_member",
+                u64::from(budget.connector.max_concurrent_per_member),
+            ),
+            (
+                "connector.member_fetches_per_window",
+                u64::from(budget.connector.member_fetches_per_window),
+            ),
+            (
+                "connector.member_window_ms",
+                budget.connector.member_window_ms,
+            ),
         ] {
             if value == 0 {
                 return Err(format!("input budget: {name} must be positive"));
             }
+        }
+        if budget.connector.max_concurrent_per_connection > budget.connector.max_concurrent {
+            return Err("input budget: connector.max_concurrent_per_connection must not exceed connector.max_concurrent".into());
+        }
+        if budget.connector.max_concurrent_per_member > budget.connector.max_concurrent {
+            return Err("input budget: connector.max_concurrent_per_member must not exceed connector.max_concurrent".into());
         }
         Ok(budget)
     }
@@ -183,6 +229,7 @@ mod tests {
         "image":{"max_bytes":1,"max_interpretation_chars":1,"max_position_chars":1},
         "offline":{"max_quote_chars":1,"max_interpretation_chars":1,"max_context_chars":1,"max_reason_chars":1},
         "extraction":{"timeout_ms":1,"max_chars":1,"max_concurrent":1},
+        "connector":{"max_concurrent":1,"max_concurrent_per_connection":1,"max_concurrent_per_member":1,"member_fetches_per_window":1,"member_window_ms":1},
         "web":{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}}"#;
 
     #[test]
@@ -239,6 +286,16 @@ mod tests {
                 max_redirects: 3
             }
         );
+        assert_eq!(
+            budget.connector,
+            ConnectorBudget {
+                max_concurrent: 4,
+                max_concurrent_per_connection: 2,
+                max_concurrent_per_member: 1,
+                member_fetches_per_window: 60,
+                member_window_ms: 60_000
+            }
+        );
         assert_eq!(input_budget(), &budget);
     }
 
@@ -267,6 +324,13 @@ mod tests {
                 "",
             ),
             VALID.replace(r#""max_reason_chars":1}"#, r#""max_reason_chars":1,"extra":1}"#),
+            // Version 5 requires the connector section.
+            VALID.replace(
+                r#""connector":{"max_concurrent":1,"max_concurrent_per_connection":1,"max_concurrent_per_member":1,"member_fetches_per_window":1,"member_window_ms":1},"#,
+                "",
+            ),
+            VALID.replace(r#""member_window_ms":1}"#, r#""member_window_ms":1,"extra":1}"#),
+            VALID.replace(r#","member_window_ms":1}"#, "}"),
             // Version 5 requires the web section.
             VALID.replace(
                 r#""web":{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}"#,
@@ -301,6 +365,11 @@ mod tests {
             ("web", "max_chars"),
             ("web", "timeout_ms"),
             ("web", "max_redirects"),
+            ("connector", "max_concurrent"),
+            ("connector", "max_concurrent_per_connection"),
+            ("connector", "max_concurrent_per_member"),
+            ("connector", "member_fetches_per_window"),
+            ("connector", "member_window_ms"),
         ] {
             let section_at = VALID
                 .find(&format!(r#""{section}":{{"#))
@@ -317,5 +386,42 @@ mod tests {
                 Err(format!("input budget: {section}.{key} must be positive"))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod connector_tests {
+    use super::*;
+
+    fn with(connector: &str) -> String {
+        format!(
+            r#"{{"version":5,"basis":"fixture",
+            "pdf":{{"max_bytes":1,"max_pages":1}},
+            "docx":{{"max_bytes":1,"max_uncompressed_bytes":1,"max_entries":1}},
+            "image":{{"max_bytes":1,"max_interpretation_chars":1,"max_position_chars":1}},
+            "offline":{{"max_quote_chars":1,"max_interpretation_chars":1,"max_context_chars":1,"max_reason_chars":1}},
+            "extraction":{{"timeout_ms":1,"max_chars":1,"max_concurrent":1}},
+            "connector":{connector},
+            "web":{{"max_bytes":1,"max_chars":1,"timeout_ms":1,"max_redirects":1}}}}"#
+        )
+    }
+
+    fn limits(total: u32, connection: u32, member: u32) -> String {
+        format!(
+            r#"{{"max_concurrent":{total},"max_concurrent_per_connection":{connection},"max_concurrent_per_member":{member},"member_fetches_per_window":1,"member_window_ms":1}}"#
+        )
+    }
+
+    #[test]
+    fn per_connection_and_per_member_limits_must_not_exceed_the_process_limit() {
+        assert!(InputBudget::parse(&with(&limits(2, 2, 2))).is_ok());
+        assert_eq!(
+            InputBudget::parse(&with(&limits(2, 3, 1))),
+            Err("input budget: connector.max_concurrent_per_connection must not exceed connector.max_concurrent".into())
+        );
+        assert_eq!(
+            InputBudget::parse(&with(&limits(2, 1, 3))),
+            Err("input budget: connector.max_concurrent_per_member must not exceed connector.max_concurrent".into())
+        );
     }
 }

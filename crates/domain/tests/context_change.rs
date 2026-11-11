@@ -37,6 +37,7 @@ fn revision() -> ReviseMaterial {
         reason: r(7),
         revised_by: id(5),
         attachment: None,
+        connector: None,
     }
 }
 #[test]
@@ -465,6 +466,7 @@ fn context_notification_and_access_version_are_scoped_and_private() {
         reason: r(7),
         revised_by: id(5),
         attachment: None,
+        connector: None,
     });
     assert_eq!(
         notification_decision(id(6), &revised, &facts, &[&material()], &[], None),

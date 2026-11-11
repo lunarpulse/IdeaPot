@@ -377,6 +377,9 @@ pub enum ConnectorIssue {
     ProviderError,
     RateLimited,
     InvalidResponse,
+    /// A recorded material's connection is no longer configured. Only ever
+    /// a response sentence: it is never stored (stored events are refused).
+    ConnectionNotConfigured,
 }
 
 impl ConnectorIssue {
@@ -391,6 +394,7 @@ impl ConnectorIssue {
             Self::RateLimited => "The source asked to slow down",
             Self::ProviderError => "The source could not be reached or reported an error",
             Self::InvalidResponse => "The source sent a response that could not be read",
+            Self::ConnectionNotConfigured => "The connection is not configured",
         }
     }
 }
@@ -406,6 +410,7 @@ impl CanonicalEncode for ConnectorIssue {
             Self::ProviderError => "ProviderError",
             Self::RateLimited => "RateLimited",
             Self::InvalidResponse => "InvalidResponse",
+            Self::ConnectionNotConfigured => "ConnectionNotConfigured",
         });
     }
 }
@@ -430,6 +435,12 @@ pub struct ConnectorSource {
     /// Why the fetch failed; present exactly for an unconfirmed material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<ConnectorIssue>,
+    /// The version marker text (the ETag or `sha256:<hex>`) of a document
+    /// fetched again; only a revision's source carries it, a registration
+    /// keeps its marker in `source_revision`. Omitted from canonical and
+    /// stored JSON when absent so existing bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<ContentRef>,
 }
 
 /// The longest accepted connection id.
@@ -446,6 +457,35 @@ pub fn connection_id_is_valid(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+impl ConnectorSource {
+    /// The fields every stored source needs, fetched or not.
+    fn identity_is_valid(&self) -> bool {
+        connection_id_is_valid(&self.connection)
+            && self.provider.version >= 1
+            && self.collected_at_micros > 0
+    }
+
+    /// A source of a document that was fetched, without the version marker
+    /// placement that differs between a registration and a revision.
+    fn is_fetched(&self) -> bool {
+        self.identity_is_valid()
+            && self.issue.is_none()
+            && self.body_sha256.is_some()
+            && self.version.is_some()
+            && self.format.is_some()
+    }
+
+    /// A source a new version of an online material may carry (a failed
+    /// fetch never makes a version): fetched, with its own version marker.
+    pub fn is_fetched_revision(&self) -> bool {
+        self.is_fetched()
+            && self
+                .revision
+                .as_ref()
+                .is_some_and(|marker| marker.version >= 1)
+    }
+}
+
 impl CanonicalEncode for ConnectorSource {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
@@ -457,6 +497,7 @@ impl CanonicalEncode for ConnectorSource {
         enc.field("issue", &self.issue);
         enc.field("kind", &self.kind);
         enc.field("provider", &self.provider);
+        enc.field("revision", &self.revision);
         enc.field("version", &self.version);
         enc.finish_map();
     }
@@ -477,6 +518,7 @@ pub fn version_is_unconfirmed(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "MaterialRegisteredRaw")]
 pub struct MaterialRegistered {
     pub schema_version: u32,
     pub material_id: Uuid,
@@ -500,6 +542,60 @@ pub struct MaterialRegistered {
     /// stored JSON when absent so existing event bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector: Option<ConnectorSource>,
+}
+
+/// The fixed decode error of a stored online source that fails the domain's
+/// consistency check; it never carries a stored value.
+const INCONSISTENT_CONNECTOR: &str = "an online material record is inconsistent";
+
+/// The stored shape of [`MaterialRegistered`]. Decoding goes through it so a
+/// stored online source that fails [`MaterialRegistered::connector_is_consistent`]
+/// is a decode error, which makes the topic read `Unavailable`.
+#[derive(Deserialize)]
+struct MaterialRegisteredRaw {
+    schema_version: u32,
+    material_id: Uuid,
+    topic_id: Uuid,
+    title: ContentRef,
+    body: ContentRef,
+    original_location: Option<ContentRef>,
+    source_revision: Option<ContentRef>,
+    authored_at_micros: Option<i64>,
+    audience: MaterialAudience,
+    registered_by: Uuid,
+    #[serde(default)]
+    attachment: Option<MaterialAttachment>,
+    #[serde(default)]
+    offline: Option<OfflineRecord>,
+    #[serde(default)]
+    connector: Option<ConnectorSource>,
+}
+
+impl TryFrom<MaterialRegisteredRaw> for MaterialRegistered {
+    type Error = &'static str;
+
+    fn try_from(raw: MaterialRegisteredRaw) -> Result<Self, Self::Error> {
+        let event = Self {
+            schema_version: raw.schema_version,
+            material_id: raw.material_id,
+            topic_id: raw.topic_id,
+            title: raw.title,
+            body: raw.body,
+            original_location: raw.original_location,
+            source_revision: raw.source_revision,
+            authored_at_micros: raw.authored_at_micros,
+            audience: raw.audience,
+            registered_by: raw.registered_by,
+            attachment: raw.attachment,
+            offline: raw.offline,
+            connector: raw.connector,
+        };
+        if event.connector_is_consistent() {
+            Ok(event)
+        } else {
+            Err(INCONSISTENT_CONNECTOR)
+        }
+    }
 }
 
 impl MaterialRegistered {
@@ -530,8 +626,11 @@ impl MaterialRegistered {
                     && connector.format.is_some()
                     && self.source_revision.is_some()
             }
-            Some(_) => {
-                connector.body_sha256.is_none()
+            // `ConnectionNotConfigured` is a response sentence only; a stored
+            // one is corrupt.
+            Some(issue) => {
+                issue != ConnectorIssue::ConnectionNotConfigured
+                    && connector.body_sha256.is_none()
                     && connector.version.is_none()
                     && connector.format.is_none()
                     && self.source_revision.is_none()
@@ -542,9 +641,8 @@ impl MaterialRegistered {
             && self.audience == MaterialAudience::Registrant
             && located
             && self.authored_at_micros.is_none()
-            && connection_id_is_valid(&connector.connection)
-            && connector.provider.version >= 1
-            && connector.collected_at_micros > 0
+            && connector.identity_is_valid()
+            && connector.revision.is_none()
             && outcome_ok
     }
 }
@@ -595,6 +693,8 @@ pub struct MaterialState {
     pub body: Option<ContentRef>,
     /// The current version's original; `None` for Markdown materials.
     pub attachment: Option<MaterialAttachment>,
+    /// The current version's online source; `None` for other channels.
+    pub connector: Option<ConnectorSource>,
     pub withdrawn: bool,
     pub access_lost_by: std::collections::BTreeSet<Uuid>,
 }
@@ -707,6 +807,7 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
             state.version = 1;
             state.body = Some(material.body.clone());
             state.attachment = material.attachment.clone();
+            state.connector = material.connector.clone();
         }
         crate::DomainEvent::MaterialRevised(revision)
             if state.material.as_ref().is_some_and(|m| {
@@ -716,6 +817,7 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
             state.version = revision.version;
             state.body = Some(revision.body.clone());
             state.attachment = revision.attachment.clone();
+            state.connector = revision.connector.clone();
         }
         crate::DomainEvent::MaterialWithdrawn(event)
             if state.material.as_ref().is_some_and(|m| {
@@ -736,6 +838,7 @@ pub fn evolve(state: &mut MaterialState, event: &crate::DomainEvent) {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "MaterialRevisedRaw")]
 pub struct MaterialRevised {
     pub schema_version: u32,
     pub material_id: Uuid,
@@ -748,12 +851,68 @@ pub struct MaterialRevised {
     /// canonical and stored JSON when absent so existing bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<MaterialAttachment>,
+    /// The source of a document fetched again, for an online material only;
+    /// omitted from canonical and stored JSON when absent so existing bytes
+    /// are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector: Option<ConnectorSource>,
+}
+
+impl MaterialRevised {
+    /// A revision's online source is always a fetched document's and has no
+    /// attachment beside it; shared by `decide_revise_material` and every
+    /// read of a stored event.
+    pub fn connector_is_consistent(&self) -> bool {
+        self.connector
+            .as_ref()
+            .is_none_or(|source| self.attachment.is_none() && source.is_fetched_revision())
+    }
+}
+
+/// The stored shape of [`MaterialRevised`]; see [`MaterialRegisteredRaw`].
+#[derive(Deserialize)]
+struct MaterialRevisedRaw {
+    schema_version: u32,
+    material_id: Uuid,
+    topic_id: Uuid,
+    version: u64,
+    body: ContentRef,
+    reason: ContentRef,
+    revised_by: Uuid,
+    #[serde(default)]
+    attachment: Option<MaterialAttachment>,
+    #[serde(default)]
+    connector: Option<ConnectorSource>,
+}
+
+impl TryFrom<MaterialRevisedRaw> for MaterialRevised {
+    type Error = &'static str;
+
+    fn try_from(raw: MaterialRevisedRaw) -> Result<Self, Self::Error> {
+        let event = Self {
+            schema_version: raw.schema_version,
+            material_id: raw.material_id,
+            topic_id: raw.topic_id,
+            version: raw.version,
+            body: raw.body,
+            reason: raw.reason,
+            revised_by: raw.revised_by,
+            attachment: raw.attachment,
+            connector: raw.connector,
+        };
+        if event.connector_is_consistent() {
+            Ok(event)
+        } else {
+            Err(INCONSISTENT_CONNECTOR)
+        }
+    }
 }
 
 impl CanonicalEncode for MaterialRevised {
     fn encode(&self, enc: &mut CanonicalEncoder) {
         enc.begin_map();
         enc.field("attachment", &self.attachment);
+        enc.field("connector", &self.connector);
         enc.field("body", &self.body);
         enc.field("material_id", &self.material_id);
         enc.field("reason", &self.reason);
@@ -776,6 +935,10 @@ pub struct ReviseMaterial {
     /// Required for, and only for, a material whose current version has an
     /// original; it must keep the material's channel.
     pub attachment: Option<MaterialAttachment>,
+    /// Required for, and only for, a revision of an online material: the
+    /// source of the document fetched again (same kind and connection, no
+    /// issue).
+    pub connector: Option<ConnectorSource>,
 }
 
 pub fn decide_revise_material(
@@ -792,8 +955,18 @@ pub fn decide_revise_material(
     if material.offline.is_some() {
         return Err(SourceError::OfflineRevision);
     }
-    if material.connector.is_some() {
-        return Err(SourceError::ConnectorRevision);
+    match (&material.connector, &command.connector) {
+        (Some(_), None) => return Err(SourceError::ConnectorRevision),
+        (None, Some(_)) => return Err(SourceError::ChannelChanged),
+        (Some(current), Some(next)) => {
+            if !next.is_fetched_revision()
+                || next.kind != current.kind
+                || next.connection != current.connection
+            {
+                return Err(SourceError::InvalidConnectorSource);
+            }
+        }
+        (None, None) => {}
     }
     if material.registered_by != command.revised_by {
         return Err(SourceError::RevisionDenied);
@@ -826,6 +999,7 @@ pub fn decide_revise_material(
         reason: command.reason,
         revised_by: command.revised_by,
         attachment: command.attachment,
+        connector: command.connector,
     })
 }
 
