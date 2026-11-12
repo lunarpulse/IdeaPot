@@ -3,7 +3,7 @@ title: '경험 tracer: 로그인과 공간 홈에서 카탈로그·로케일·�
 type: 'feature'
 ticket: '3'
 created: '2026-11-12'
-status: 'built'
+status: done
 baseline_revision: 'fe730582d366424b0a4634c4087eb476a936c3bb'
 route: 'full'
 route_source: 'pinned'
