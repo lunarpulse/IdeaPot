@@ -3,7 +3,7 @@ title: 'SSE 인가의 통지 정책 스냅샷'
 type: 'refactor'
 ticket: '12'
 created: '2026-11-12'
-status: 'built'
+status: done
 baseline_revision: 'fc4ae358303a70de7a893a886f73252150890536'
 route: 'full'
 route_source: 'pinned'
