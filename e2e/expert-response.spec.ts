@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
-import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expertOpener as opener, expertReuse, findExpertAnswers, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentList, signIn } from "./support";
+import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expertOpener as opener, expertReuse, findExpertAnswers, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, probe, questionInput, ready, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -409,7 +409,7 @@ async function setup(browser: Browser) {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`); await ready(page);
+      await openTopic(page, topic);
     }
     const membership = (action: "remove") =>
       run(["admin", "topic-member", action, "--topic", topic, "--actor-id", ownerId, "--member-handle", handles[1]]);

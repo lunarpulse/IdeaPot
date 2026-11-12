@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
-  adoptKeyQuestions, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attention, attentionItems, attentionReasons, attentionRead, checkForm, checkOpener, commandId,
+  adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attention, attentionItems, attentionReasons, attentionRead, checkForm, checkOpener, commandId,
   composeExpertRequest, composer, disagree, earlierAnswer, events, expertOpener, expertReuse, facilitationMode, findExpertAnswers, findReuseCandidates, form, incoming, incomingRead,
-  kinds, latestCheck, lookupExpertAnswers, noLeaks, noUnderstanding, notShared, openReview, openSession, perspectiveReason, privateBlock, privatePanel, probe, proposalsOf,
+  kinds, latestCheck, lookupExpertAnswers, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, probe, proposalsOf,
   qaArticle, questionInput, readyUnderstanding, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentItem, sentList, shareQaWith,
   signIn, submitUnderstanding, topicVersion, understand, understanding, workbench, register,
 } from "./support";
@@ -98,7 +98,7 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
     expect(session.turns[0].facilitation_mode).toBe("clarification");
     const marker = answerMarker(session);
     await expect(qaArticle(owner, question).getByText("Facilitation mode: Clarification", { exact: true })).toBeVisible();
-    await expect(qaArticle(owner, question).locator('[data-component="ai-generated-notice"]')).toHaveText(generated);
+    await expect(aiGeneratedNotice(qaArticle(owner, question))).toHaveText(generated);
     await expect(facilitationMode(owner)).toHaveValue("");
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await shareQaWith(owner, [handles[1], handles[2]], handles[1]);
@@ -550,7 +550,7 @@ async function setup(browser: Browser) {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`); await readyUnderstanding(page);
+      await openTopic(page, topic, readyUnderstanding);
       await expect(attentionItems(page)).toHaveCount(1);
       await expect(attentionItems(page).first().locator("p").first()).toHaveText(dissentHeading);
       await expect(attentionItems(page).first().getByText(`Reason: ${dissent}`, { exact: true })).toBeVisible();

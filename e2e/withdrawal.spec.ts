@@ -4,16 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
-import type { Locator, Page } from "@playwright/test";
-import { expectTopicVersionOf, form } from "./support";
+import type { Page } from "@playwright/test";
+import { attributeStatusCommit, decisionPanel as panel, expectTopicVersionOf, form, openTopic, readyDecisionHydrated, sharingPreview, signIn, submitForm, understanding, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD];
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and both tracer passwords");
 const expect = baseExpect.configure({ timeout: 15_000 });
-const panel = (page: Page) => page.locator('[data-component="consensus-panel"]');
-const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
 const limit = "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal";
 
 test("withdrawal and original-location loss flag only this topic; private withdrawal and viewer limits do not imply rebuttal", async ({ browser }) => {
@@ -44,24 +42,17 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     const independent = cite("Independent claim");
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
-      page.setDefaultTimeout(15_000);
-      await page.goto("/login");
-      await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
-      await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.waitForURL("**/");
+      await signIn(page, handles[index], passwords[index]!, { waitHydrated: false });
     }
     const [owner, member] = pages;
-    await member.goto(`/topic/${other}`);
-    await ready(member);
+    await openTopic(member, other, readyDecisionHydrated);
     await addQuestion(member, "Unrelated topic question");
     await align(member, "Unrelated topic question");
     const otherCheck = await understanding(member).getByText(/^Aligned at Topic/).innerText();
     // The decision panel refreshes after the commit; read the baseline from a settled page.
-    await member.goto(`/topic/${other}`);
-    await ready(member);
+    await openTopic(member, other, readyDecisionHydrated);
     const otherVersion = await topicVersion(member);
-    for (const page of pages) { await page.goto(`/topic/${topic}`); await ready(page); }
+    for (const page of pages) { await openTopic(page, topic, readyDecisionHydrated); }
 
     // A viewer is told only how many existing citations are inaccessible.
     await expect(member.getByRole("region", { name: "Materials", exact: true }).getByText(limit, { exact: true })).toBeVisible();
@@ -71,7 +62,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
 
     // Explicit sharing followed by stopping it recomputes the same limit, not a rebuttal.
     await owner.locator(`#share-material-${privateMaterial}`).click();
-    const preview = owner.locator('[data-component="sharing-preview"]');
+    const preview = sharingPreview(owner);
     await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
     await preview.getByRole("button", { name: "Share", exact: true }).click();
     await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
@@ -94,11 +85,11 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await expectTopicVersionOf(panel(owner), understanding(owner));
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed only with reviewable evidence");
-    await submit(propose, "Propose decision wording");
+    await submitForm(owner, propose, "Propose decision wording", attributeStatusCommit);
     // A proposal replaces its form without a status; navigating away before it commits would abandon it.
     await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     // The proposed wording appears in each page's decision panel only after that page reads it; load every page fresh before stating.
-    for (const page of pages) { await page.goto(`/topic/${topic}`); await ready(page); await align(page, "What remains independently reviewable?"); await agree(page); }
+    for (const page of pages) { await openTopic(page, topic, readyDecisionHydrated); await align(page, "What remains independently reviewable?"); await agree(page); }
     await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
     const before = await topicVersion(member);
     await panel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
@@ -141,7 +132,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await expect(member.locator(`#claim-${privateClaim}`).getByText(limit, { exact: true })).toBeVisible();
 
     for (const [id, title] of [[withdrawn, withdrawnTitle], [lost, lostTitle]]) {
-      const claimForm = await form(owner.locator('[data-component="topic-workbench"]'), "Record claim");
+      const claimForm = await form(workbenchRoot(owner), "Record claim");
       await expect(claimForm.getByRole("checkbox", { name: `${title} v1`, exact: true })).toHaveCount(0);
       await refuseWorkbench(owner, directory, topic, { RecordClaim: { body: "Invalid new citation", form: "Claim", state: "Uncertainty", evidence: [{ material_id: id, version: 1 }], condition: null, scope: null, review_result: null } });
       await refuseWorkbench(owner, directory, topic, { ReviewClaim: { claim_id: dependent, version: 1, condition: null, state: "Uncertainty", evidence: [{ material_id: id, version: 1 }], result: "Invalid new review citation" } });
@@ -166,8 +157,7 @@ test("withdrawal and original-location loss flag only this topic; private withdr
       await expect(owner.getByText("Not shared: a recipient cannot access every input. Review the preview again.", { exact: true })).toBeVisible();
       await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toHaveCount(0);
     }
-    await member.goto(`/topic/${other}`);
-    await ready(member);
+    await openTopic(member, other, readyDecisionHydrated);
     expect(await topicVersion(member)).toBe(otherVersion);
     await expect(understanding(member).getByText(otherCheck, { exact: true })).toBeVisible();
     await expect(understanding(member)).not.toContainText("No longer current");
@@ -197,36 +187,28 @@ async function refuseWorkbench(page: Page, directory: string, topic: string, act
   // The CLI deliberately hides application errors. A fresh server-backed
   // page must retain every claim, citation and review-history entry instead.
   await page.reload();
-  await ready(page);
+  await readyDecisionHydrated(page);
   await expect(claims).toHaveCount(before.length);
   expect(await claims.allTextContents()).toEqual(before);
-}
-async function ready(page: Page) {
-  await expect(page.locator('[data-component="topic-workbench"]')).toHaveAttribute("data-hydrated", "true");
-  await expect(panel(page)).toHaveAttribute("data-hydrated", "true");
 }
 async function topicVersion(page: Page): Promise<number> {
   return Number((await panel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
 }
-async function submit(target: Locator, name: string) {
-  await target.getByRole("button", { name, exact: true }).click();
-  if (name !== "Propose decision wording") await expect(target.locator('[role="status"]')).toHaveText("Committed.");
-}
 async function addQuestion(page: Page, question: string) {
   const target = await form(understanding(page), "Add key question");
   await target.getByLabel("Key question", { exact: true }).fill(question);
-  await submit(target, "Add key question");
+  await submitForm(page, target, "Add key question", attributeStatusCommit);
 }
 async function align(page: Page, question: string) {
   const target = await form(understanding(page), "Check understanding");
   await target.getByLabel(question, { exact: true }).fill("Only evidence that remains available can be independently reviewed");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed the present topic context");
-  await submit(target, "Check understanding");
+  await submitForm(page, target, "Check understanding", attributeStatusCommit);
 }
 async function agree(page: Page) {
   const target = await form(panel(page), "Your statement");
   await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed this context");
-  await submit(target, "Submit statement");
+  await submitForm(page, target, "Submit statement", attributeStatusCommit);
 }

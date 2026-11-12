@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { routes, signIn } from "./support";
 
 const ownerHandle = "tracer_owner";
 const memberHandle = "tracer_observer";
@@ -61,7 +62,7 @@ test("topic membership grants topic access but never another person's private se
     const memberContext = await browser.newContext();
     try {
       const owner = await ownerContext.newPage();
-      await signIn(owner, ownerHandle, ownerPassword);
+      await signIn(owner, ownerHandle, ownerPassword, { defaultTimeout: null });
       await owner.getByRole("link", { name: memberTopicTitle, exact: true }).click();
       const [openSessionResponse] = await Promise.all([
         owner.waitForResponse(response =>
@@ -79,10 +80,10 @@ test("topic membership grants topic access but never another person's private se
       expect(memberQuestion).not.toContain(ownerAnswerMarker);
 
       const member = await memberContext.newPage();
-      await signIn(member, memberHandle, memberPassword);
+      await signIn(member, memberHandle, memberPassword, { defaultTimeout: null });
       await expect(member.getByRole("link", { name: memberTopicTitle, exact: true })).toBeVisible();
       await expect(member.getByRole("link", { name: privateTopicTitle, exact: true })).toHaveCount(0);
-      await member.goto(`/topic/${memberTopicId}`);
+      await member.goto(routes.topic(memberTopicId));
       await expect(member.getByRole("heading", { name: memberTopicTitle, exact: true })).toBeVisible();
       await member.getByRole("button", { name: "Open private session" }).click();
       await expect(member.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
@@ -104,14 +105,14 @@ test("topic membership grants topic access but never another person's private se
         "admin", "topic-member", "remove", "--topic", memberTopicId,
         "--actor-id", ownerId, "--member-handle", memberHandle,
       ], { env: removalEnv, stdio: "pipe" });
-      await member.goto("/");
+      await member.goto(routes.home());
       await expect(member.locator("body")).not.toContainText(memberTopicTitle);
       await assertUnavailableIsIndistinguishable(member, memberTopicId, randomUUID(), memberTopicTitle, memberQuestion);
       execFileSync(cliPath, [
         "admin", "topic-member", "admit", "--topic", memberTopicId,
         "--actor-id", ownerId, "--member-handle", memberHandle,
       ], { env: removalEnv, stdio: "pipe" });
-      await member.goto(`/topic/${memberTopicId}`);
+      await member.goto(routes.topic(memberTopicId));
       await expect(member.getByRole("heading", { name: memberTopicTitle, exact: true })).toBeVisible();
       await expect(member.getByText(memberQuestion, { exact: true })).toBeVisible();
       await expect(member.getByText(privateQuestion, { exact: true })).toHaveCount(0);
@@ -146,15 +147,6 @@ async function askPrivately(page: Page, question: string): Promise<string> {
   return marker;
 }
 
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-
 async function assertUnavailableIsIndistinguishable(
   page: Page,
   deniedId: string,
@@ -162,7 +154,7 @@ async function assertUnavailableIsIndistinguishable(
   privateTitle: string,
   privateQuestion: string,
 ) {
-  await page.goto(`/topic/${deniedId}`);
+  await page.goto(routes.topic(deniedId));
   await expect(page.getByRole("heading", { name: "Topic unavailable" })).toBeVisible();
   const deniedHtml = await page.content();
   const deniedText = await page.locator("body").innerText();
@@ -173,7 +165,7 @@ async function assertUnavailableIsIndistinguishable(
     expect(deniedAria).not.toContain(secret);
     expect(deniedTitle).not.toContain(secret);
   }
-  await page.goto(`/topic/${missingId}`);
+  await page.goto(routes.topic(missingId));
   await expect(page.getByRole("heading", { name: "Topic unavailable" })).toBeVisible();
   expect(await page.locator("body").innerText()).toBe(deniedText);
   expect(await page.locator("body").ariaSnapshot()).toBe(deniedAria);

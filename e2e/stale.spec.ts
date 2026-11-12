@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
-import type { Page, Locator } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { attributeStatusCommit, decisionPanel as panel, disclosure, disclosureSummary, form, hydrated, openTopic, readyWorkbenchCursor, signIn, submitForm, summaryOf, understanding, workbenchRoot } from "./support";
 
 declare global { interface Window { staleMarker?: string } }
 
@@ -12,8 +13,6 @@ const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
-const panel = (page: Page) => page.locator('[data-component="consensus-panel"]');
-const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
 const expect = baseExpect.configure({ timeout: 15_000 });
 
 test("open material bodies track returned versions, retain historical pins and recover automatically", async ({ browser }) => {
@@ -34,13 +33,9 @@ test("open material bodies track returned versions, retain historical pins and r
     const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title: "Versioned memo", body: "# Body v1", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
-      await page.goto("/login");
-      await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
-      await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.waitForURL("**/");
-      await page.goto(`/topic/${topic}`);
-      await expect(page.locator('[data-component="topic-workbench"]')).toHaveAttribute("data-hydrated", "true");
+      await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null, waitHydrated: false });
+      await openTopic(page, topic, null);
+      await hydrated(workbenchRoot(page));
     }
     const [currentPage, pinnedPage] = pages;
     const current = currentPage.locator(`#material-${material}`);
@@ -121,21 +116,17 @@ test("material revisions invalidate only this topic's evidence, understanding an
     for (const evidence of [[{ material_id: material, version: 3 }], []]) workbench(directory, topic, { RecordClaim: { body: evidence.length ? "Dependent pilot claim" : "Independent pilot claim", form: "Claim", state: "Uncertainty", evidence, condition: null, scope: null, review_result: null } });
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
-      await page.goto("/login");
-      await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
-      await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.waitForURL("**/");
-      await page.goto(`/topic/${topic}`);
-      await expect(panel(page)).toHaveAttribute("data-hydrated", "true");
+      await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null, waitHydrated: false });
+      await openTopic(page, topic, null);
+      await hydrated(panel(page));
     }
     const [owner, member, consultant] = pages;
     const question = `What is the pilot scope ${unique}?`;
-    await member.goto(`/topic/${other}`);
+    await openTopic(member, other, null);
     await addQuestion(member, question);
     await align(member, question, "Other topic answer", "Other topic reason");
     const otherAligned = await understanding(member).getByText(/^Aligned at Topic/).innerText();
-    await member.goto(`/topic/${topic}`);
+    await openTopic(member, topic, null);
     await addQuestion(owner, question);
     await expect(understanding(owner).getByRole("article").filter({ hasText: question })).toBeVisible();
     const preparedVersion = Number((await understanding(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
@@ -143,9 +134,9 @@ test("material revisions invalidate only this topic's evidence, understanding an
       await expect(panel(page).getByText(new RegExp(`^Topic v${preparedVersion} ·`))).toBeVisible();
       await expect(understanding(page).getByRole("article").filter({ hasText: question })).toBeVisible();
     }
-    const propose = await form(owner, "consensus-panel", "Propose decision wording");
+    const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Run the bounded pilot");
-    await submit(propose, "Propose decision wording");
+    await submitForm(owner, propose, "Propose decision wording", attributeStatusCommit);
     for (const page of pages) await expect(panel(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     const privateAnswer = `Private answer ${unique}`;
     const privateReason = `Private check reason ${unique}`;
@@ -159,12 +150,12 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
     await member.evaluate(() => { window.staleMarker = "retained"; });
     const record = owner.locator(`#material-${material}`);
-    await record.locator("summary").filter({ hasText: /^Register new version$/ }).click();
+    await disclosureSummary(record, "Register new version").click();
     const revision = record.getByRole("form", { name: "Register new version", exact: true });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Revised pilot scope version four") });
     const reason = "The pilot now excludes irreversible operations";
     await revision.getByLabel("Reason for new version", { exact: true }).fill(reason);
-    await submit(revision, "Register new version");
+    await submitForm(owner, revision, "Register new version", attributeStatusCommit);
     const current = before + 1;
     await expect(panel(member).getByRole("heading", { name: `Not current — the topic context changed to Topic v${current}`, exact: true })).toBeVisible();
     await expect(panel(member)).toContainText(`“Pilot prep meeting memo” changed from v3 to v4`);
@@ -186,12 +177,12 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await align(member, question, privateAnswer, privateReason);
     await agree(member);
     await expect(panel(member).getByRole("status").filter({ hasText: /^Not consensus —/ })).toContainText("1 agree, 2 not stated");
-    const reviewDisclosure = dependent.locator("details").filter({ has: member.locator(":scope > summary", { hasText: /^Review claim$/ }) });
-    await reviewDisclosure.locator("summary").click();
+    const reviewDisclosure = disclosure(dependent, "Review claim");
+    await summaryOf(reviewDisclosure).click();
     const review = reviewDisclosure.getByRole("form", { name: "Review claim", exact: true });
     await review.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
     await review.getByLabel("Review result", { exact: true }).fill("Reviewed current memo");
-    await submit(review, "Review claim");
+    await submitForm(member, review, "Review claim", attributeStatusCommit);
     await expect(dependent).not.toContainText("Not current:");
     await expect(dependent).toContainText("Pilot prep meeting memo v4");
     for (const page of [owner, consultant]) { await align(page, question, "Reviewed version four scope", "Reviewed changed evidence"); await agree(page); }
@@ -212,11 +203,11 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(previewOpener).toHaveAttribute("aria-disabled", "false");
     await previewOpener.click();
     await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
-    const statement = await form(owner, "consensus-panel", "Your statement");
+    const statement = await form(panel(owner), "Your statement");
     await statement.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Dissent");
     await statement.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
     await statement.getByLabel("Reason", { exact: true }).fill("Reconsidering the pilot");
-    await submit(statement, "Submit statement");
+    await submitForm(owner, statement, "Submit statement", attributeStatusCommit);
     await expect(invalidation).toContainText("consensus was lost");
     await expect(invalidation).not.toContainText("the topic context changed");
     await agree(owner);
@@ -227,10 +218,10 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(previewOpener).toBeFocused();
     await previewOpener.click();
     await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
-    const wording = await form(owner, "consensus-panel", "Revise wording");
+    const wording = await form(panel(owner), "Revise wording");
     await wording.getByLabel("Decision wording", { exact: true }).fill("Run only the reversible bounded pilot");
     await wording.getByLabel("Reason for revision", { exact: true }).fill("Clarify the approved boundary");
-    await submit(wording, "Revise wording");
+    await submitForm(owner, wording, "Revise wording", attributeStatusCommit);
     await expect(invalidation).toContainText("the decision wording changed");
     await expect(invalidation).not.toContainText("the topic context changed");
     await invalidation.press("Escape");
@@ -250,7 +241,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(understanding(member)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
     await expect(history.locator("pre")).toHaveText("# Memo version 3");
     await expect(history.getByText("Showing version 3; the current version is 6.", { exact: true })).toBeVisible();
-    await member.goto(`/topic/${other}`);
+    await openTopic(member, other, null);
     await expect(understanding(member).getByText(otherAligned, { exact: true })).toBeVisible();
     await expect(understanding(member)).not.toContainText("No longer current:");
   } finally {
@@ -273,17 +264,13 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     const topic = seeded.topics[0].topic_id;
     const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title: "Pilot prep meeting memo", body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     const page = await context.newPage();
-    await page.goto("/login");
-    await page.getByRole("textbox", { name: "Account handle" }).fill(handles[0]);
-    await page.getByLabel("Password", { exact: true }).fill(passwords[0]!);
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.waitForURL("**/");
-    await page.goto(`/topic/${topic}`);
-    await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toHaveAttribute("data-reflected-cursor", /.+/);
+    await signIn(page, handles[0], passwords[0]!, { defaultTimeout: null, waitHydrated: false });
+    await openTopic(page, topic, null);
+    await readyWorkbenchCursor(page);
     const record = page.locator(`#material-${material}`);
     const header = (version: number) => record.getByText(new RegExp(`^${handles[0]} · Version ${version} · `));
     await expect(header(1)).toBeVisible();
-    await record.locator("summary").filter({ hasText: /^Register new version$/ }).click();
+    await disclosureSummary(record, "Register new version").click();
     const revision = record.getByRole("form", { name: "Register new version", exact: true });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Draft version two") });
     await expect(revision.getByText("# Draft version two", { exact: true })).toBeVisible();
@@ -302,7 +289,7 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await expect(header(2)).toBeVisible();
     await record.getByRole("button", { name: "Reload material", exact: true }).click();
     await expect(revision.getByLabel("Reason for new version", { exact: true })).toHaveValue(reason);
-    await submit(revision, "Register new version");
+    await submitForm(page, revision, "Register new version", attributeStatusCommit);
     await expect(header(3)).toBeVisible();
     await expect(revision.getByLabel("Reason for new version", { exact: true })).toHaveValue("");
     await record.getByText("Version history", { exact: true }).click();
@@ -310,7 +297,7 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await record.getByRole("button", { name: "Open version 3", exact: true }).click();
     await expect(record.locator("pre").last()).toHaveText("# Draft version two");
     await expect(record.getByText("Showing version 3 (current).", { exact: true })).toBeVisible();
-    const claim = await form(page, "topic-workbench", "Record claim");
+    const claim = await form(workbenchRoot(page), "Record claim");
     await claim.getByLabel("Claim body", { exact: true }).fill("Draft pinned to memo v3");
     await claim.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Claim");
     await claim.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
@@ -335,7 +322,7 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await claim.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Claim");
     await claim.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
     await claim.getByRole("checkbox", { name: "Pilot prep meeting memo v4", exact: true }).check();
-    await submit(claim, "Record claim");
+    await submitForm(page, claim, "Record claim", attributeStatusCommit);
     await expect(page.getByRole("heading", { name: "Claim after explicit reload", exact: true })).toBeVisible();
   } finally {
     await context.close();
@@ -347,30 +334,21 @@ function workbench(directory: string, topic_id: string, action: unknown): { targ
   writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id, action }));
   return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", path], { encoding: "utf8", env: process.env }));
 }
-async function form(page: Page, component: string, name: string) {
-  const disclosure = page.locator(`[data-component="${component}"] details`).filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
-  return disclosure.getByRole("form", { name, exact: true });
-}
-async function submit(target: Locator, name: string) {
-  await target.getByRole("button", { name, exact: true }).click();
-  if (name !== "Propose decision wording") await expect(target.locator('[role="status"]')).toHaveText("Committed.");
-}
 async function addQuestion(page: Page, question: string) {
-  const target = await form(page, "alignment-record", "Add key question");
+  const target = await form(understanding(page), "Add key question");
   await target.getByLabel("Key question", { exact: true }).fill(question);
-  await submit(target, "Add key question");
+  await submitForm(page, target, "Add key question", attributeStatusCommit);
 }
 async function align(page: Page, question: string, answer: string, reason: string) {
-  const target = await form(page, "alignment-record", "Check understanding");
+  const target = await form(understanding(page), "Check understanding");
   await target.getByLabel(question, { exact: true }).fill(answer);
   await target.getByLabel("Reason", { exact: true }).fill(reason);
-  await submit(target, "Check understanding");
+  await submitForm(page, target, "Check understanding", attributeStatusCommit);
 }
 async function agree(page: Page) {
-  const target = await form(page, "consensus-panel", "Your statement");
+  const target = await form(panel(page), "Your statement");
   await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed the current context");
-  await submit(target, "Submit statement");
+  await submitForm(page, target, "Submit statement", attributeStatusCommit);
 }

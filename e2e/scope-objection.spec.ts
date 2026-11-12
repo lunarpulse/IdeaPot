@@ -8,7 +8,7 @@ import {
   attentionItems, attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, disclosure, escape, events, executionItem,
   executionRequest, executionsRead, fillScopeJudgment, fillScopeObjection, haltedClosed, haltedOpen, haltedState, impactChange, impactRead, impactReview,
   impactScope, judgeScopeObjection, live, noLeaks, notificationKeys, officialContent, officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview,
-  previewOpener, probe, raiseScopeObjection, reconsiderationRecord, registerExecution, reloadReflected, reofficializedLine, replay, run, scopeJudgedLine,
+  previewOpener, probe, raiseScopeObjection, reconsiderationRecord, registerExecution, reloadReflected, reofficializedLine, replay, routes, run, scopeJudgedLine,
   scopeObjection, scopeRaisedLine, scopeUnknown, seedTopicAccounts, signIn, stateDecision, statusLine, uuid,
   openTopicAttention, relatedMembers, impactAt,
 } from "./support";
@@ -165,12 +165,12 @@ test("an objection every required party accepts makes the objector a related mem
     expect(Object.keys(notification).sort()).toEqual(notificationKeys);
 
     // The owner and the observer are asked to judge it; the objector, who already stated, is not.
-    const ownerAttention = await openTopic(owner, topic);
+    const ownerAttention = await openTopicAttention<AttentionList>(owner, topic);
     expect(scopeReasons(ownerAttention)).toEqual([judgmentReason(CONSULTANT, 1)]);
-    const observerAttention = await openTopic(observer, topic);
+    const observerAttention = await openTopicAttention<AttentionList>(observer, topic);
     expect(scopeReasons(observerAttention)).toEqual([judgmentReason(CONSULTANT, 1)]);
     expect(observerAttention.items.find(item => item.reason === judgmentReason(CONSULTANT, 1))!.links).toEqual([{ label: objectionLink, anchor: "impact-scope-objection-1", screen: "impact" }]);
-    const consultantAttention = await openTopic(consultant, topic);
+    const consultantAttention = await openTopicAttention<AttentionList>(consultant, topic);
     expect(attentionReasons(consultantAttention)).not.toContain(judgmentReason(CONSULTANT, 1));
     expect(scopeReasons(consultantAttention)).toEqual([]);
     const link = attentionItems(owner).filter({ hasText: judgmentReason(CONSULTANT, 1) }).getByRole("link", { name: objectionLink, exact: true });
@@ -203,7 +203,7 @@ test("an objection every required party accepts makes the objector a related mem
       await impactAt(page, a);
     }
     for (const page of fixture.pages) {
-      expect(scopeReasons(await openTopic(page, topic))).toEqual([unresolvedReason(1, CONSULTANT)]);
+      expect(scopeReasons(await openTopicAttention<AttentionList>(page, topic))).toEqual([unresolvedReason(1, CONSULTANT)]);
       await expect(relatedMembers(page)).toHaveCount(2);
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText("Execution state: Not judged");
     }
@@ -256,7 +256,7 @@ test("an objection every required party accepts makes the objector a related mem
     // 5.9 request, the official view shows the reconsideration this change opened, and the objector is told the result.
     for (const page of fixture.pages) {
       const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
-      const list = await openTopic(page, topic);
+      const list = await openTopicAttention<AttentionList>(page, topic);
       await halted;
       await expect(page.locator(`#related-member-${CONSULTANT}`)).toHaveText(`${CONSULTANT}: ${text.reason}`);
       await expect(relatedMembers(page)).toHaveCount(3);
@@ -386,7 +386,7 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
       await expect(impactReview(page).locator("#impact-review-empty")).toBeVisible();
       await expect(impactReview(page).locator("ol#impact-changes > li")).toHaveCount(0);
     }
-    const list = await openTopic(consultant, topic);
+    const list = await openTopicAttention<AttentionList>(consultant, topic);
     expect(scopeReasons(list)).toEqual([rejectedReason(1)]);
     await expect(relatedMembers(consultant)).toHaveCount(2);
     await expect(consultant.locator(`#related-member-${CONSULTANT}`)).toHaveCount(0);
@@ -479,7 +479,7 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
       await expect(scopeObjection(page, 1)).toHaveAttribute("data-objection-status", "unresolved");
     }
     for (const read of await Promise.all(removedReads)) expect(objection(read.value, 1)).toMatchObject({ status: "unresolved", pending: "parties_changed", stated: 2, required: 2 });
-    const ownerList = await openTopic(owner, topic);
+    const ownerList = await openTopicAttention<AttentionList>(owner, topic);
     expect(scopeReasons(ownerList)).toEqual([]);
 
     // S-02 links to the participation scope section of S-09.
@@ -551,7 +551,7 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
     expect(objection(settled, 1).resolution!.judgments.map(judgment => [judgment.party, judgment.judgment, judgment.reason]).sort()).toEqual([
       [CONSULTANT, "accept", text.reason], [OWNER, "accept", text.ownerAgain],
     ]);
-    await openTopic(owner, topic);
+    await openTopicAttention<AttentionList>(owner, topic);
     await expect.poll(async () => (await relatedMembers(owner).allInnerTexts()).sort()).toEqual([`${CONSULTANT}: ${text.reason}`, `${OWNER}: ${text.ownerReason}`]);
     await openImpactReview(owner, topic);
 
@@ -598,12 +598,10 @@ async function signInAll(pages: Page[]) {
   for (const [index, page] of pages.entries()) await signIn(page, handles[index], passwords[index]!);
 }
 
-const openTopic = (page: Page, topic: string) => openTopicAttention<AttentionList>(page, topic);
-
 /** Opens S-09 of `topic` and returns the server's answer, which must render only the unknown-topic alert. */
 async function unavailable(page: Page, topic: string): Promise<string> {
   const answered = page.waitForResponse(candidate => candidate.url().includes("read_impact_review_reflected") && candidate.request().postDataJSON()?.topic_id === topic);
-  await page.goto(`/topics/${topic}/impact`);
+  await page.goto(routes.impact(topic));
   const response = await answered;
   const body = await response.text();
   await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  addMeaning, agreeOnWording, answerMarker, artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftOf, artifactImpacts, artifactPanel, artifactsRead, artifactStatus, ask, changedHead, compareHeading, noChange, noRecall, notRecorded, topicUnavailable as unavailable,
+  addMeaning, agreeOnWording, answerMarker, artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftOf, artifactImpacts, artifactPanel, artifactsRead, artifactStatus, ask, changedHead, compareHeading, noChange, noRecall, notRecorded, routes, topicUnavailable as unavailable,
   attentionRead, checkUnderstanding, choose, cliLive, closedByOfficial, commit, conceptMaterialChoice, conceptsDescription, conceptsPanel, conceptsRead, containsJsonString,
   correctMeaning, createConcept, decisionPanel, decisionText, deliveredChangedAction, deliveredChangedImpact, deliveredChangedReason, draftReviewAction, draftReviewImpact,
   draftReviewReason, draftSectionHeadings, endKey, events, expectTopicVersionOf, exportedHandoff, form, generatedDrafts, generateKind, generatePrd, handoffChanges, handoffCompare,
@@ -986,7 +986,7 @@ test("an Only-me source and a private AI session reach no other member through d
       const stays = await replay(ow, bytes.consultantHttp, { request: bytes.consultantRequest });
       expect(stays.ok, stays.text).toBe(true);
       expect((JSON.parse(stays.text) as Preview).bundle_json).not.toBeNull();
-      const [denied] = await Promise.all([cw.waitForResponse(candidate => candidate.url().includes("read_handoff_candidates_reflected")), cw.goto(`/topics/${topic}/handoff`)]);
+      const [denied] = await Promise.all([cw.waitForResponse(candidate => candidate.url().includes("read_handoff_candidates_reflected")), cw.goto(routes.handoff(topic))]);
       expect(denied.ok()).toBe(false);
       const deniedText = await denied.text();
       expect(deniedText).toContain("not found");

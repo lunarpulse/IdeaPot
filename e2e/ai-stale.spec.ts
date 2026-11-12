@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { form, settledTopicText } from "./support";
+import { disclosureSummary, form, openSession, openTopic, ready, settledTopicText, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -26,7 +26,7 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       const material = register(directory, topic, "Public evidence", "Topic members");
       const claim = cite(directory, topic, material);
       const page = await context.newPage();
-      await signIn(page, 0);
+      await signIn(page, handles[0], passwords[0]!, { waitHydrated: false });
       await open(page, other);
       await ask(page, "Unrelated topic question");
       await page.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
@@ -66,7 +66,7 @@ for (const change of ["revision", "withdrawal", "access loss"] as const) {
       }
       await expect(page.getByRole("button", { name: "Generate summary", exact: true })).toBeDisabled();
       await expect(page.getByRole("button", { name: "Review sharing", exact: true })).toHaveAttribute("aria-disabled", "true");
-      await old.locator("summary").filter({ hasText: /^Historical — evidence changed$/ }).click();
+      await disclosureSummary(old, "Historical — evidence changed").click();
       await expect(old.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
 
       const freshRequest = await ask(page, "Regenerate using the current evidence state");
@@ -107,7 +107,7 @@ test("Only-me revision changes registrant derivatives but not recipient shared-s
     const material = register(directory, topic, "Private evidence", "Only me");
     const claim = cite(directory, topic, material);
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
-    await signIn(owner, 0); await signIn(member, 1);
+    await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
     await open(owner, topic);
     await ask(owner, "Review the privately cited claim");
     await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
@@ -115,7 +115,7 @@ test("Only-me revision changes registrant derivatives but not recipient shared-s
     await compose(owner, 1);
     await owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true }).check();
     await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
-    const preview = owner.locator('[data-component="sharing-preview"]');
+    const preview = sharingPreview(owner);
     await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
     await expect(preview.getByRole("button", { name: "Share", exact: true })).toHaveAttribute("aria-disabled", "false");
     await preview.getByRole("button", { name: "Share", exact: true }).click();
@@ -172,22 +172,9 @@ function register(directory: string, topic: string, title: string, audience: str
 function cite(directory: string, topic: string, material_id: string) {
   return workbench(directory, topic, { RecordClaim: { body: "A short uncertain claim supported by the cited source", form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } });
 }
-async function signIn(page: Page, index: number) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
-  await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-}
-async function ready(page: Page) {
-  await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
-}
 async function open(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`); await ready(page);
-  const start = page.getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
-  await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
+  await openTopic(page, topic);
+  await openSession(page);
 }
 async function ask(page: Page, question: string): Promise<Request> {
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);

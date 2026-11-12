@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   captureResponses, commandId, connectorSecret, connectorSecretsCleanup, containsJsonString, events, fakeAuthStats, fakeDocument, fakeHits, fakeRemove,
-  onlinePreview, onlineRegister, openMembersFixture, probe, ready, run, secretForms, seedMembersTopic, signInMembers,
+  onlinePreview, onlineRegister, openMembersFixture, openTopic, probe, run, secretForms, seedMembersTopic, signInMembers,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -40,7 +40,7 @@ async function open(browser: Browser, label: string): Promise<Online> {
     const { topic } = seedMembersTopic(fixture, label);
     await signInMembers(fixture.pages);
     const [owner, observer] = fixture.pages;
-    for (const page of [owner, observer]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    for (const page of [owner, observer]) { await openTopic(page, topic); }
     return { fixture, topic, owner, observer, paths: [] };
   } catch (error) {
     await fixture.close();

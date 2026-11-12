@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import { routes, signIn } from "./support";
 
 const ownerAccount = {
   handle: "tracer_owner",
@@ -55,7 +55,7 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
     const observerContext = await browser.newContext();
     try {
       const owner = await ownerContext.newPage();
-      await signIn(owner, ownerAccount.handle, ownerAccount.password!);
+      await signIn(owner, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
       await owner.getByRole("link", { name: topicTitle, exact: true }).click();
       await expect(owner.getByRole("heading", { name: topicTitle, exact: true })).toBeVisible();
       await owner.getByRole("button", { name: "Open private session" }).click();
@@ -64,7 +64,7 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
       let preanswered = 0;
       if (questionLimit >= 2) {
         const writer = await ownerContext.newPage();
-        await writer.goto(`/topic/${topicId}`);
+        await writer.goto(routes.topic(topicId));
         await expect(writer.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
         let releaseResponse!: () => void;
         let responseCaptured!: () => void;
@@ -122,7 +122,7 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
       await expect(owner.getByRole("button", { name: "Ask privately" })).toBeDisabled();
 
       const observer = await observerContext.newPage();
-      await signIn(observer, observerAccount.handle, observerAccount.password!);
+      await signIn(observer, observerAccount.handle, observerAccount.password!, { defaultTimeout: null });
       await expect(observer.getByRole("heading", { name: topicTitle })).toHaveCount(0);
       const homeText = await observer.locator("body").innerText();
       const homeAria = await observer.locator("body").ariaSnapshot();
@@ -136,7 +136,7 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
       const baseUrl = process.env.PLAYWRIGHT_BASE_URL ?? "http://app:8080";
       const privateValues = [topicTitle, topicPurpose, "Private test question 1", "이 사안에서 확인된 내용을 바탕으로 살펴보세요."];
       const unavailable = [];
-      for (const path of [`/topic/${topicId}`, `/topic/${randomUUID()}`]) {
+      for (const path of [routes.topic(topicId), routes.topic(randomUUID())]) {
         await observer.goto(new URL(path, baseUrl).toString());
         await expect(observer.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
         const text = await observer.locator("body").innerText();
@@ -160,12 +160,3 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
-
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}

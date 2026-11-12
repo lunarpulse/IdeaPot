@@ -22,8 +22,273 @@ export async function expectTopicVersionOf(target: Locator, source: Locator): Pr
   await expect(target.locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`);
 }
 
+// ---- Screen structure ---------------------------------------------------------------------------------------------------------
+// Specs reach screen structure (paths, hydration markers, disclosures, form-submission waits) only through this section, so a screen
+// rework changes one place. `e2e/check-helpers.mjs` fails a spec that re-introduces a structure selector, a literal path or a local
+// copy of one of these helpers. Every variant a spec used to carry has one named helper or preset below; none is a stronger or weaker
+// wait than the copy it replaced.
+type Scope = Page | Locator;
+
+/** Every in-app path a spec visits. */
+export const routes = {
+  login: () => "/login",
+  home: () => "/",
+  topic: (topic: string) => `/topic/${topic}`,
+  impact: (topic: string) => `/topics/${topic}/impact`,
+  clientRelay: (topic: string) => `/topics/${topic}/client-relay`,
+  artifacts: (topic: string) => `/topics/${topic}/artifacts`,
+  concepts: (topic: string) => `/topics/${topic}/concepts`,
+  handoff: (topic: string) => `/topics/${topic}/handoff`,
+  sharingSettings: (topic: string) => `/topics/${topic}/sharing-settings`,
+};
+
+// Surface locators.
+const hydratedMarker = (page: Page) => page.locator('[data-hydrated="true"]');
+const hydratedWorkbench = (page: Page) => page.locator('[data-component="topic-workbench"][data-hydrated="true"]');
+/** The S-02 workbench section. */
+export const workbenchRoot = (page: Page) => page.locator('[data-component="topic-workbench"]');
+/** The S-02 `header` (its only `header` descendant is its first child). */
+export const workbenchHeader = (page: Page) => workbenchRoot(page).locator(":scope > header");
+export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
+export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
+export const aiGeneratedNotice = (scope: Scope) => scope.locator('[data-component="ai-generated-notice"]');
+export const aiStaleNotice = (scope: Scope) => scope.locator('[data-component="ai-stale"]');
+export const partialPerspectiveNotice = (scope: Scope) => scope.locator('[data-component="partial-perspective"]');
+export const sharedMaterialMetadata = (scope: Scope) => scope.locator('[data-component="shared-material-metadata"]');
+export const feedbackMessage = (scope: Scope) => scope.locator('[data-component="feedback-message"]');
+/** The breadth and depth check results inside the private panel (4.8). */
+export const breadthDepthChecks = (page: Page) => privatePanel(page).locator('section[data-component="breadth-depth-check"]');
+export const missingMemberPerspectives = (check: Locator) => check.locator('[data-component="missing-member-perspectives"]');
+/** Whether `block` is the last child of a breadth and depth check result. */
+export const endsBreadthDepthCheck = (block: Locator) => block.evaluate(element => element.nextElementSibling === null && element.parentElement?.getAttribute("data-component") === "breadth-depth-check");
+
+// Readiness primitives: one assertion each.
+/** `surface` carries the hydration marker (`how: "attribute"`), or is visible together with it (`"visible"`). */
+export async function hydrated(surface: Locator, how: "attribute" | "visible" = "attribute"): Promise<void> {
+  if (how === "attribute") await expect(surface).toHaveAttribute("data-hydrated", "true");
+  else await expect(surface.and(hydratedMarker(surface.page()))).toBeVisible();
+}
+
+/** `surface` (`at: "root"`) or the reflected read inside it (`"inside"`) has a cursor, i.e. a read was applied. */
+export async function reflected(surface: Locator, at: "inside" | "root" = "inside"): Promise<void> {
+  await expect(at === "inside" ? surface.locator("[data-reflected-cursor]") : surface).toHaveAttribute("data-reflected-cursor", /.+/);
+}
+
+/** The reflected read inside `surface` shows its `Topic v` line. */
+export async function versionShown(surface: Locator): Promise<void> {
+  await expect(surface.locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
+}
+
+export async function homeReady(page: Page): Promise<void> {
+  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
+}
+
+// Readiness combinations, one per variant a spec waited on.
+/** The workbench is hydrated and visible. */
 export async function ready(page: Page): Promise<void> {
-  await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
+  await expect(hydratedWorkbench(page)).toBeVisible();
+}
+
+/** `ready`, then the workbench root has applied its read. */
+export async function readyWorkbenchCursor(page: Page): Promise<void> {
+  await reflected(hydratedWorkbench(page), "root");
+}
+
+/** `surface` is hydrated and visible and has applied its read; returns the hydrated surface. */
+export async function readySurface(surface: Locator): Promise<Locator> {
+  const hydratedSurface = surface.and(hydratedMarker(surface.page()));
+  await expect(hydratedSurface).toBeVisible();
+  await reflected(hydratedSurface);
+  return hydratedSurface;
+}
+
+/** The workbench, the S-07 understanding panel and the S-08 decision panel are hydrated and have applied their reads. */
+export async function readyTopic(page: Page): Promise<void> {
+  await readyUnderstanding(page);
+  await hydrated(decisionPanel(page));
+  await reflected(decisionPanel(page));
+}
+
+/** The workbench root and the S-08 decision panel carry the hydration marker. */
+export async function readyDecisionHydrated(page: Page): Promise<void> {
+  await hydrated(workbenchRoot(page));
+  await hydrated(decisionPanel(page));
+}
+
+/** The workbench root has hydrated and read, and the S-07 panel is hydrated and shows its topic version. */
+export async function readyUnderstandingVersion(page: Page): Promise<void> {
+  await hydrated(workbenchRoot(page));
+  await reflected(workbenchRoot(page), "root");
+  await hydrated(understanding(page));
+  await versionShown(understanding(page));
+}
+
+/** The workbench and the S-07 panel are hydrated and visible. */
+export async function readyWithUnderstanding(page: Page): Promise<void> {
+  await ready(page);
+  await hydrated(understanding(page), "visible");
+}
+
+// Moving between screens.
+export type SignInOptions = {
+  /** Page-wide default timeout set before the visit; `null` keeps the page's own default. */
+  defaultTimeout?: number | null;
+  /** Wait for the hydrated home page after the login redirect. */
+  waitHydrated?: boolean;
+};
+
+export async function openLogin(page: Page): Promise<void> {
+  await page.goto(routes.login());
+}
+
+/** Fills and submits the login form shown by `openLogin`. */
+export async function submitLogin(page: Page, handle: string, password: string, options: Pick<SignInOptions, "waitHydrated"> = {}): Promise<void> {
+  await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handle);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL("**/");
+  if (options.waitHydrated ?? true) await homeReady(page);
+}
+
+export async function signIn(page: Page, handle: string, password: string, options: SignInOptions = {}) {
+  const defaultTimeout = options.defaultTimeout === undefined ? 15_000 : options.defaultTimeout;
+  if (defaultTimeout !== null) page.setDefaultTimeout(defaultTimeout);
+  await openLogin(page);
+  await submitLogin(page, handle, password, options);
+}
+
+/** Visits the home page (S-01) and waits for its hydration. */
+export async function openHome(page: Page): Promise<void> {
+  await page.goto(routes.home());
+  await homeReady(page);
+}
+
+/** Visits the S-02 workbench of `topic`, then waits with `settle` (`null`: only the visit). */
+export async function openTopic(page: Page, topic: string, settle: ((page: Page) => Promise<unknown>) | null = ready): Promise<void> {
+  await page.goto(routes.topic(topic));
+  if (settle) await settle(page);
+}
+
+/** Reloads the open workbench through its button, waits for the read it starts to finish, then `settle`s. */
+export async function reloadWorkbench(page: Page, settle: (page: Page) => Promise<unknown> = ready): Promise<void> {
+  const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
+  await page.getByRole("button", { name: "Reload workbench", exact: true }).click();
+  await (await refresh).finished();
+  await settle(page);
+}
+
+// Disclosures. A form inside a closed <details> is hidden from role queries; locate its disclosure by summary.
+export const summaryOf = (details: Locator) => details.locator(":scope > summary");
+export const disclosures = (scope: Scope) => scope.locator("details");
+export const isOpen = (details: Locator) => details.evaluate(element => (element as HTMLDetailsElement).open);
+/** The summary of any descendant disclosure whose text is exactly `name`; clicks it whether or not it is open. */
+export const disclosureSummary = (scope: Scope, name: string) => scope.locator("summary").filter({ hasText: new RegExp(`^${name}$`) });
+export const disclosureSummaryContaining = (scope: Scope, text: string | RegExp) => scope.locator("details > summary", { hasText: text });
+/** The summary of the last direct-child disclosure of `scope`. */
+export const lastDisclosureSummary = (scope: Locator) => scope.locator(":scope > details").last().locator("summary");
+/** The S-04 relation's earlier-versions disclosure. */
+export const relationPrevious = (scope: Scope, number: number) => scope.locator(`details#relation-${number}-previous`);
+
+/** The `<details>` whose own summary is exactly `name`. */
+export function disclosure(scope: Scope, name: string): Locator {
+  const page = "goto" in scope ? scope : scope.page();
+  return disclosures(scope).filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
+}
+
+/** The `<details>` whose own summary is exactly `name`, opened if it was closed. */
+export async function openDisclosure(scope: Scope, name: string): Promise<Locator> {
+  const details = disclosure(scope, name);
+  if (!(await isOpen(details))) await summaryOf(details).click();
+  return details;
+}
+
+export async function form(scope: Scope, name: string): Promise<Locator> {
+  return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
+}
+
+// Submitting a form. The wait differs per screen; `submitForm` performs one wait and each preset below is one old variant.
+export type SubmitWait = {
+  /** The POST whose response is awaited (registered before the click); omit to click only. */
+  post?: string;
+  /** A read that must finish after the commit; `afterPost`: only a read first issued after the POST response counts. */
+  refresh?: { read: string; afterPost?: boolean };
+  /** How the form's `Committed.` status is found and matched. */
+  status: "role" | "role-contains" | "attribute";
+  /** Form names whose success replaces the form, so no status is shown. */
+  replacesForm?: readonly string[];
+  settle?: (page: Page) => Promise<unknown>;
+};
+
+export async function submitForm<R = { target_id: string }>(page: Page, target: Locator, name: string, wait: SubmitWait): Promise<R> {
+  let reflectedAfter = Infinity;
+  // Register the listeners before clicking: the refresh read starts as soon as the commit completes.
+  const refresh = wait.refresh
+    ? page.waitForResponse(response => response.ok() && response.url().includes(wait.refresh!.read) && (!wait.refresh!.afterPost || response.request().timing().startTime > reflectedAfter))
+    : undefined;
+  const click = () => target.getByRole("button", { name, exact: true }).click();
+  let result: unknown;
+  if (wait.post) {
+    const [response] = await Promise.all([
+      page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post!)),
+      click(),
+    ]);
+    expect(response.ok(), await response.text()).toBe(true);
+    if (wait.refresh?.afterPost) {
+      const submitted = response.request().timing();
+      reflectedAfter = submitted.startTime + Math.max(submitted.responseEnd, 0) - 1;
+    }
+    result = await response.json();
+  } else {
+    await click();
+  }
+  if (!wait.replacesForm?.includes(name)) {
+    if (wait.status === "role") await expect(target.getByRole("status")).toHaveText("Committed.");
+    else if (wait.status === "role-contains") await expect(target.getByRole("status")).toContainText("Committed.");
+    else await expect(target.locator('[role="status"]')).toHaveText("Committed.");
+  }
+  if (refresh) await (await refresh).finished();
+  if (wait.settle) await wait.settle(page);
+  return result as R;
+}
+
+const PROPOSE_WORDING = "Propose decision wording";
+/** A workbench form: the authorized workbench read finishes and the workbench is ready. */
+export const workbenchCommit: SubmitWait = { post: "submit_workbench", refresh: { read: "read_topic_workbench" }, status: "role", settle: ready };
+/** An S-07 form: the understanding read finishes and the understanding panel is ready. */
+export const understandingCommit: SubmitWait = { post: "submit_understanding", refresh: { read: "read_topic_understanding" }, status: "role", settle: page => readySurface(understanding(page)) };
+/** An S-07 or S-08 form: the reflected read finishes and the decision panel is ready. */
+export const decisionCommit = (kind: "understanding" | "agreement"): SubmitWait => ({
+  post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` }, status: "role", replacesForm: [PROPOSE_WORDING], settle: page => readySurface(decisionPanel(page)),
+});
+/** A form of any module whose refresh read must start after the POST response, then the whole topic is ready. */
+export const topicCommit = (kind: "workbench" | "understanding" | "agreement"): SubmitWait => ({
+  post: `submit_${kind}`, refresh: { read: kind === "workbench" ? "read_topic_workbench" : `read_topic_${kind}_reflected`, afterPost: true }, status: "role", replacesForm: [PROPOSE_WORDING], settle: readyTopic,
+});
+/** An S-07 or S-08 form: the reflected read finishes and the panel has applied it (`submitTo`). */
+export const panelCommit = (kind: "understanding" | "agreement"): SubmitWait => ({
+  post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` }, status: "role", replacesForm: [PROPOSE_WORDING],
+  settle: page => reflected(kind === "understanding" ? understanding(page) : decisionPanel(page)),
+});
+/** Click only; the status contains `Committed.`. */
+export const clickCommit: SubmitWait = { status: "role-contains" };
+/** Click only; the status contains `Committed.`, except where the proposal form is replaced. */
+export const proposalClickCommit: SubmitWait = { status: "role-contains", replacesForm: [PROPOSE_WORDING] };
+/** Click only; the `[role="status"]` element reads `Committed.`, except where the proposal form is replaced. */
+export const attributeStatusCommit: SubmitWait = { status: "attribute", replacesForm: [PROPOSE_WORDING] };
+/** A POST to `endpoint` and its `Committed.` status. */
+export const endpointCommit = (endpoint: string): SubmitWait => ({ post: endpoint, status: "role" });
+/** A POST to `submit_{module}` and the status, except where the proposal form is replaced. */
+export const moduleCommit = (module: string): SubmitWait => ({ post: `submit_${module}`, status: "role", replacesForm: [PROPOSE_WORDING] });
+/** A POST to `submit_{module}` and the status, except where resolving an objection removes its form. */
+export const resolutionCommit = (module: string): SubmitWait => ({ post: `submit_${module}`, status: "role", replacesForm: ["Resolve objection"] });
+
+export function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
+  return submitForm(page, target, name, workbenchCommit);
+}
+
+/** Submits an S-07 or S-08 form, then waits for its committed status and the panel's refreshed read. */
+export function submitTo(page: Page, target: Locator, name: string, kind: "understanding" | "agreement"): Promise<{ target_id: string }> {
+  return submitForm(page, target, name, panelCommit(kind));
 }
 
 /** Captures topic text only after the independent page sections settle; keeps all role-specific content unchanged. */
@@ -48,49 +313,6 @@ export async function settledTopicText(page: Page, scope: Locator = page.locator
     await expect(summary).not.toContainText("Loading client relay summary…");
   }
   return scope.innerText();
-}
-
-/** The `<details>` whose own summary is exactly `name`. */
-export function disclosure(scope: Page | Locator, name: string): Locator {
-  const page = "goto" in scope ? scope : scope.page();
-  return scope.locator("details").filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-}
-
-/** The `<details>` whose own summary is exactly `name`, opened if it was closed. */
-export async function openDisclosure(scope: Page | Locator, name: string): Promise<Locator> {
-  const details = disclosure(scope, name);
-  if (!(await details.evaluate(element => (element as HTMLDetailsElement).open))) await details.locator(":scope > summary").click();
-  return details;
-}
-
-export async function form(scope: Page | Locator, name: string): Promise<Locator> {
-  // A form inside a closed <details> is hidden from role queries; locate its disclosure by summary.
-  return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
-}
-
-export async function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
-  // Register both listeners before submitting: the authorized read starts as soon as commit completes.
-  const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("submit_workbench")),
-    target.getByRole("button", { name, exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  const result = await response.json();
-  await expect(target.getByRole("status")).toHaveText("Committed.");
-  await (await refresh).finished();
-  await ready(page);
-  return result;
-}
-
-export async function signIn(page: Page, handle: string, password: string) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
 }
 
 export function run(args: string[]): string {
@@ -133,9 +355,10 @@ export const askButton = (page: Page) => privatePanel(page).getByRole("button", 
 export const questionInput = (page: Page) => privatePanel(page).getByRole("textbox", { name: "Question", exact: true });
 export const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 
-export async function openSession(page: Page) {
-  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
+export async function openSession(page: Page, start: "if-shown" | "always" = "if-shown") {
+  const opener = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
+  if (start === "always") await opener.click();
+  else if (await opener.count()) await opener.click();
   await expect(askButton(page)).toBeEnabled();
 }
 
@@ -400,7 +623,7 @@ export const privateBlock = (page: Page) => understanding(page).locator("#privat
 export const latestCheck = (page: Page) => understanding(page).locator("[data-reflected-cursor] > article").filter({ hasText: /^(Aligned at Topic v\d+\.|Alignment held at Topic v\d+:)/ });
 export const checkOpener = (page: Page) => privatePanel(page).getByRole("button", { name: "Check breadth and depth", exact: true });
 export const checkForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Breadth and depth check", exact: true });
-export const checkResult = (page: Page, number: number) => privatePanel(page).locator('section[data-component="breadth-depth-check"]').filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
+export const checkResult = (page: Page, number: number) => breadthDepthChecks(page).filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
 export const proposalsOf = (page: Page, number: number) => checkResult(page, number).locator('[data-component="key-question-proposals"]');
 export const reviewForm = (block: Locator) => block.getByRole("form", { name: "Review proposed key questions", exact: true });
 export const understand = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I understand: ${point}`, exact: true });
@@ -408,8 +631,8 @@ export const disagree = (scope: Locator, point: string) => scope.getByRole("radi
 
 export async function readyUnderstanding(page: Page) {
   await ready(page);
-  await expect(understanding(page)).toHaveAttribute("data-hydrated", "true");
-  await expect(understanding(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+  await hydrated(understanding(page));
+  await reflected(understanding(page));
 }
 
 export async function topicVersion(page: Page): Promise<number> {
@@ -497,24 +720,6 @@ export function seedTopicAccounts(directory: string, key: string, topic: SeedTop
 /** Seeds a tracer topic (processing-approved unless `approved: false`) and returns its id. */
 export function seedTopic(directory: string, key: string, topic: SeedTopic): string {
   return seedTopicAccounts(directory, key, topic).topic;
-}
-
-/** Submits an S-07 or S-08 form, then waits for its committed status and the panel's refreshed read. */
-export async function submitTo(page: Page, target: Locator, name: string, kind: "understanding" | "agreement"): Promise<{ target_id: string }> {
-  // Register both listeners before submitting: the refreshed read starts as soon as the commit completes.
-  const refresh = page.waitForResponse(response => response.ok() && response.url().includes(`read_topic_${kind}_reflected`));
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(`submit_${kind}`)),
-    target.getByRole("button", { name, exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  const result = await response.json() as { target_id: string };
-  // A successful first proposal replaces its form with the revision form.
-  if (name !== "Propose decision wording") await expect(target.getByRole("status")).toHaveText("Committed.");
-  await (await refresh).finished();
-  const panel = kind === "understanding" ? understanding(page) : decisionPanel(page);
-  await expect(panel.locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
-  return result;
 }
 
 export async function fillStatement(target: Locator, position: "Agree" | "Dissent" | "Hold", audience: "Holder" | "RelatedMembers", reason: string) {
@@ -682,10 +887,7 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
     await signIn(page, handle, password);
   }
   for (const page of pages) {
-    await page.goto(`/topic/${seeded.topic}`);
-    await readyUnderstanding(page);
-    await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-    await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+    await openTopic(page, seeded.topic, readyTopic);
   }
   const question = `What does the pilot include ${unique}?`;
   const wording = `Run the pilot with two teams ${unique}`;
@@ -770,11 +972,9 @@ export async function setupDecisionTopic(browser: Browser, label: string, prepar
       await signIn(page, decisionHandles[index], passwords[index]!);
       // Capture the real workbench read request rather than guessing its URL and encoding.
       const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-      await page.goto(`/topic/${topic}`);
+      await page.goto(routes.topic(topic));
       requests.push((await loaded).request());
-      await readyUnderstanding(page);
-      await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-      await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+      await readyTopic(page);
     }
     return {
       directory, unique, topic, pages, workbenchRequest: requests[0],
@@ -988,7 +1188,7 @@ export type ImpactRead<T> = AppliedRead<T>;
  * Runs `navigate` (by default a visit to the topic's S-09) and returns the impact review read the screen applied, picked by its
  * `data-reflected-cursor`. `navigate` may instead follow a link to S-09.
  */
-export async function openImpactReview<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/impact`)): Promise<ImpactRead<T>> {
+export async function openImpactReview<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.impact(topic))): Promise<ImpactRead<T>> {
   return openAppliedRead<T>(page, impactReview(page), "read_impact_review_reflected", topic, navigate);
 }
 
@@ -1148,7 +1348,7 @@ export async function judgeScopeObjection(page: Page, number: number, judgment: 
 /** Opens the topic workbench (S-02) and returns the attention list its fresh load read. */
 export async function openTopicAttention<L>(page: Page, topic: string): Promise<L> {
   const loaded = attentionRead<L>(page, topic, () => true);
-  await page.goto(`/topic/${topic}`);
+  await page.goto(routes.topic(topic));
   const { list } = await loaded;
   await ready(page);
   await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
@@ -1278,7 +1478,7 @@ export async function clientRelayAt(page: Page, version: number, options?: { tim
  * Runs `navigate` (by default a visit to the topic's S-11) and returns the client relay read the screen applied, picked by its
  * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
  */
-export async function openClientRelay<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/client-relay`)): Promise<AppliedRead<T>> {
+export async function openClientRelay<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.clientRelay(topic))): Promise<AppliedRead<T>> {
   return openAppliedRead<T>(page, clientRelay(page), "read_client_relay_reflected", topic, navigate);
 }
 
@@ -1361,7 +1561,7 @@ export const duplicateStatement = "Cite each client statement only once.";
 export const workbenchUnknown = "Outcome unknown: the workbench could not confirm the result. Your inputs are retained; submit again to confirm (the same request is reused).";
 
 /** The S-02 header line `Purpose v{p} · Topic v{t}`. */
-export const topicLine = (page: Page) => page.locator('[data-component="topic-workbench"] > header > p').filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
+export const topicLine = (page: Page) => workbenchHeader(page).locator(":scope > p").filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
 /** The open S-11's opinion list, newest first; absent while the topic has no client opinion. */
 export const clientOpinions = (page: Page) => clientRelay(page).locator("ol#client-opinions-list");
 /** The team interpretations shown under client statement `statement` in the open S-11, in claim record order. */
@@ -1552,10 +1752,7 @@ export const officialReview = (page: Page) => officialContent(page).locator("#of
 
 /** Opens S-02 of `topic` with its understanding and decision reads applied, as the decision fixture leaves it. */
 export async function openWorkbench(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`);
-  await readyUnderstanding(page);
-  await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-  await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+  await openTopic(page, topic, readyTopic);
 }
 
 /** Opens the S-08 preview of `page`, officializes it and returns the topic version of the request the browser sent. */
@@ -1831,7 +2028,7 @@ export const artifactForm = "Generate an artifact draft";
  * Runs `navigate` (by default a visit to the topic's S-10) and returns the artifacts read the screen applied, picked by its
  * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
  */
-export async function openArtifacts<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/artifacts`)): Promise<AppliedRead<T>> {
+export async function openArtifacts<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.artifacts(topic))): Promise<AppliedRead<T>> {
   return openAppliedRead<T>(page, artifactPanel(page), "read_artifacts_reflected", topic, navigate);
 }
 
@@ -2032,7 +2229,7 @@ export type ConceptCommand<P> = { payload: { request: P }; request: Request; res
  * Runs `navigate` (by default a visit to the topic's S-06) and returns the concepts read the screen applied, picked by its
  * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
  */
-export async function openConcepts<T = ConceptsRead>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/concepts`)): Promise<AppliedRead<T>> {
+export async function openConcepts<T = ConceptsRead>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.concepts(topic))): Promise<AppliedRead<T>> {
   return openAppliedRead<T>(page, conceptsPanel(page), "read_concepts_reflected", topic, navigate);
 }
 
@@ -2298,7 +2495,7 @@ export const handoffForm = "Choose the handoff";
  * Runs `navigate` (by default a visit to the topic's handoff screen) and returns the candidate read the screen applied, picked by its
  * `data-reflected-cursor`. `navigate` may instead follow the S-10 link.
  */
-export async function openHandoff<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(`/topics/${topic}/handoff`)): Promise<AppliedRead<T>> {
+export async function openHandoff<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.handoff(topic))): Promise<AppliedRead<T>> {
   return openAppliedRead<T>(page, handoffPanel(page), "read_handoff_candidates_reflected", topic, navigate);
 }
 
@@ -2345,7 +2542,7 @@ const choice = (page: Page, legend: string, delivery: Delivery) =>
 /** Opens S-12 directly and returns the person's settings read, checking the shown selection matches. */
 export async function openSettings(page: Page, topic: string): Promise<Settings> {
   const read = page.waitForResponse(response => response.url().includes("read_notification_settings"));
-  await page.goto(`/topics/${topic}/sharing-settings`);
+  await page.goto(routes.sharingSettings(topic));
   const response = await read;
   expect(response.ok()).toBe(true);
   const settings = await response.json() as Settings;

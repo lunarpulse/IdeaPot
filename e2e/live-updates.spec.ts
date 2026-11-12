@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { noLeaks } from "./support";
+import { disclosure, noLeaks, openTopic, readyWorkbenchCursor, routes, signIn, summaryOf, workbenchHeader } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -48,14 +48,13 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     const ownerId = seeded.people.find((entry: { handle: string }) => entry.handle === "tracer_owner").account_id as string;
     const observer = await observerContext.newPage();
     const consultant = await consultantContext.newPage();
-    await signIn(observer, "tracer_observer", observerPassword!);
-    await signIn(consultant, "tracer_consultant", consultantPassword!);
+    await signIn(observer, "tracer_observer", observerPassword!, { defaultTimeout: null });
+    await signIn(consultant, "tracer_consultant", consultantPassword!, { defaultTimeout: null });
     const overview = await consultantContext.newPage();
-    await overview.goto("/");
+    await overview.goto(routes.home());
     await expect(overview.getByRole("heading", { name: title, exact: true })).toBeVisible();
     for (const page of [observer, consultant]) {
-      await page.goto(`/topic/${topic}`);
-      await ready(page);
+      await openTopic(page, topic, readyWorkbenchCursor);
       await page.evaluate(marker => { window.liveMarker = marker; }, unique);
     }
 
@@ -78,16 +77,16 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     expect(await observer.evaluate(() => window.liveMarker)).toBe(unique);
 
     // A draft's baseline and focus survive ordinary invalidation.
-    const disclosure = observer.locator("details").filter({ has: observer.locator(":scope > summary", { hasText: /^Revise purpose$/ }) });
-    await disclosure.locator(":scope > summary").click();
-    const draft = disclosure.getByRole("form", { name: "Revise purpose", exact: true });
+    const revision = disclosure(observer, "Revise purpose");
+    await summaryOf(revision).click();
+    const draft = revision.getByRole("form", { name: "Revise purpose", exact: true });
     await draft.getByLabel("Purpose", { exact: true }).fill("Preserved draft");
     await draft.getByLabel("Change reason").fill("My change");
     await draft.getByLabel("Purpose", { exact: true }).focus();
     // A failed background read must not unmount the edited workbench.
     await observer.route("**/*load_topic_ai_reflected*", route => route.abort("failed"), { times: 1 });
     workbench(directory, topic, { RevisePurpose: { purpose_version: 1, purpose: "New server purpose", reason: "External revision" } });
-    await expect(observer.locator('[data-component="topic-workbench"] header')).toContainText("New server purpose");
+    await expect(workbenchHeader(observer)).toContainText("New server purpose");
     await expect(draft.getByLabel("Purpose", { exact: true })).toHaveValue("Preserved draft");
     await expect(draft.getByLabel("Purpose", { exact: true })).toBeFocused();
     await expect(observer.getByRole("button", { name: "Retry topic refresh", exact: true })).toBeVisible();
@@ -103,7 +102,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     ]);
     expect(repeatedSubmission.ok()).toBe(false);
     await expect(draft.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
-    await expect(observer.locator('[data-component="topic-workbench"] header')).toContainText("New server purpose");
+    await expect(workbenchHeader(observer)).toContainText("New server purpose");
 
     // Disconnect the actual app connection, commit in another process, and
     // independently prove the Last-Event-ID response's first and replay frames.
@@ -148,7 +147,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     expect(Object.keys(revoked).sort()).toEqual(["cursor", "kind", "schema_version", "topic_id"]);
     await noLeaks(consultant, [title, visibleTitle, replayTitle, barrierTitle, secret, hidden.target_id]);
     const unavailable = await consultant.locator("main").innerText();
-    await consultant.goto(`/topic/${randomUUID()}`);
+    await consultant.goto(routes.topic(randomUUID()));
     await expect(consultant.locator("main")).toHaveText(unavailable, { useInnerText: true });
     await noLeaks(overview, [title]);
   } finally {
@@ -164,17 +163,6 @@ function workbench(directory: string, topic: string, action: unknown): { target_
 }
 function register(directory: string, topic: string, title: string, audience: string) {
   return workbench(directory, topic, { RegisterMaterial: { filename: "live.md", title, body: `# ${title}`, audience, original_location: null, source_revision: null, authored_at_micros: null } });
-}
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-async function ready(page: Page) {
-  await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toHaveAttribute("data-reflected-cursor", /.+/);
 }
 async function events(page: Page) { return page.evaluate(() => window.probeEvents); }
 async function probe(page: Page, lastEventId?: string) {

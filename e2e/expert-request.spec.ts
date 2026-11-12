@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, composeExpertRequest, composer, events, expertOpener as opener, incoming, incomingRead as readIncoming, kinds, noLeaks, notificationKeys, notShared, openSession, privatePanel, probe, questionInput, ready, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
+import { answerMarker, askButton, composeExpertRequest, composer, events, expertOpener as opener, incoming, incomingRead as readIncoming, kinds, noLeaks, notificationKeys, notShared, openSession, openTopic, privatePanel, probe, questionInput, ready, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -171,7 +171,7 @@ test("a previewed expert request reaches only the chosen related member without 
 
     // The same recipient sees nothing in another topic with the same composition.
     const otherRead = incomingRead(observer, fixture.other, () => true);
-    await observer.goto(`/topic/${fixture.other}`); await ready(observer);
+    await openTopic(observer, fixture.other);
     expect((await otherRead).items).toEqual([]);
     await expect(incoming(observer)).toHaveCount(0);
     await noLeaks(observer, [question, reason, ...secrets]);
@@ -227,7 +227,7 @@ test("removing the recipient revokes the request everywhere, including Last-Even
     await expect(item.locator("p").first()).toHaveText(`To: ${handles[1]}`);
     await expect(item.locator("p").last()).toHaveText(pendingHidden);
     const readmitted = incomingRead(observer, fixture.topic, () => true);
-    await observer.goto(`/topic/${fixture.topic}`); await ready(observer);
+    await openTopic(observer, fixture.topic);
     expect((await readmitted).items).toEqual([]);
     await expect(incoming(observer)).toHaveCount(0);
     await noLeaks(observer, [question, reason]);
@@ -341,7 +341,7 @@ async function setup(browser: Browser) {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`); await ready(page);
+      await openTopic(page, topic);
     }
     const membership = (action: "admit" | "remove" | "relate", extra: string[] = []) =>
       run(["admin", "topic-member", action, "--topic", topic, "--actor-id", ownerId, "--member-handle", handles[1], ...extra]);

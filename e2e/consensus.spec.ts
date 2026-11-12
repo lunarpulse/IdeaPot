@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { reloadReflected } from "./support";
+import { decisionCommit, decisionPanel as panel, form, openTopic, readySurface, reloadReflected, signIn, submitForm, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -21,21 +21,20 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     const topic = seedTopic(directory, unique);
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
-      await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`);
-      await ready(page);
+      await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null });
+      await openTopic(page, topic, page => readySurface(panel(page)));
     }
     const [owner, member, consultant] = pages;
     const question = `What does this decision include ${unique}?`;
-    const add = await form(owner, "alignment-record", "Add key question");
+    const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill(question);
-    await commit(owner, add, "Add key question", "understanding");
-    for (const page of pages) await expect(page.locator('[data-component="alignment-record"]').getByRole("article").getByText(question, { exact: true })).toBeVisible();
+    await submitForm(owner, add, "Add key question", decisionCommit("understanding"));
+    for (const page of pages) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
     await reloadAgreement(owner);
     const wording = `Use a bounded pilot ${unique}`;
     const conditions = "Only reversible operations are included.";
     const uncertainty = "The pilot duration still needs review.";
-    const propose = await form(owner, "consensus-panel", "Propose decision wording");
+    const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByRole("button", { name: "Propose decision wording", exact: true }).click();
     await expect(propose.getByRole("status")).toHaveText("Enter decision wording. Your inputs are retained.");
     await expect(propose.getByLabel("Decision wording", { exact: true })).toHaveAttribute("aria-invalid", "true");
@@ -43,9 +42,9 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     await propose.getByLabel("Decision wording", { exact: true }).fill(wording);
     await propose.getByLabel("Conditions (optional)", { exact: true }).fill(conditions);
     await propose.getByLabel("Known uncertainty (optional)", { exact: true }).fill(uncertainty);
-    await commit(owner, propose, "Propose decision wording", "agreement");
+    await submitForm(owner, propose, "Propose decision wording", decisionCommit("agreement"));
     for (const page of pages) await expect(panel(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
-    const ownerStatement = await form(owner, "consensus-panel", "Your statement");
+    const ownerStatement = await form(panel(owner), "Your statement");
     await expect(ownerStatement.getByRole("combobox", { name: "Statement on this decision", exact: true })).toHaveValue("");
     // S-12 defaults apply to material registration and stances, not decision reasons.
     await expect(ownerStatement.getByRole("combobox", { name: "Reason visibility", exact: true })).toHaveValue("");
@@ -70,13 +69,13 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     const privateCheckReason = `Private alignment reason ${unique}`;
     await align(member, question, privateAnswer, privateCheckReason);
     const sharedReason = `Shared decision reason ${unique}`;
-    const memberStatement = await form(member, "consensus-panel", "Your statement");
+    const memberStatement = await form(panel(member), "Your statement");
     await fillStatement(memberStatement, "Agree", "RelatedMembers", sharedReason);
-    await commit(member, memberStatement, "Submit statement", "agreement");
+    await submitForm(member, memberStatement, "Submit statement", decisionCommit("agreement"));
     const privateReason = `Private hold reason ${unique}`;
-    const consultantStatement = await form(consultant, "consensus-panel", "Your statement");
+    const consultantStatement = await form(panel(consultant), "Your statement");
     await fillStatement(consultantStatement, "Hold", "Holder", privateReason);
-    await commit(consultant, consultantStatement, "Submit statement", "agreement");
+    await submitForm(consultant, consultantStatement, "Submit statement", decisionCommit("agreement"));
     const ownerPanel = panel(owner);
     await expect(ownerPanel.getByText("Not consensus — of 3 related members: 1 agree, 1 hold, 1 not stated", { exact: true })).toBeVisible();
     for (const reason of reasons) await expect(ownerPanel.getByText(reason, { exact: true })).toBeVisible();
@@ -105,10 +104,10 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     }
     await align(consultant, question, "I understand the pilot", "Understood independently");
     await fillStatement(consultantStatement, "Agree", "RelatedMembers", "The bounded pilot is appropriate");
-    await commit(consultant, consultantStatement, "Submit statement", "agreement");
+    await submitForm(consultant, consultantStatement, "Submit statement", decisionCommit("agreement"));
     await align(owner, question, "I understand the implementation scope", "Scope checked");
     await fillStatement(ownerStatement, "Agree", "RelatedMembers", "Implementation scope is explicit");
-    await commit(owner, ownerStatement, "Submit statement", "agreement");
+    await submitForm(owner, ownerStatement, "Submit statement", decisionCommit("agreement"));
     await expect(ownerStatement.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(ownerStatement.getByRole("combobox", { name: "Statement on this decision", exact: true })).not.toHaveAttribute("aria-describedby");
     await expect(ownerPanel.getByText("Consensus — all 3 related members agree to wording v1.", { exact: true })).toBeVisible();
@@ -130,7 +129,7 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     await expect(official).toContainText("Agreed by");
     for (const handle of handles) await expect(official).toContainText(handle);
     await expect(official).toContainText("This preview does not formalize the decision.");
-    const revise = await form(owner, "consensus-panel", "Revise wording");
+    const revise = await form(panel(owner), "Revise wording");
     await expect(revise.getByLabel("Decision wording", { exact: true })).toHaveValue(wording);
     await expect(revise.getByLabel("Conditions (optional)", { exact: true })).toHaveValue(conditions);
     await expect(revise.getByLabel("Known uncertainty (optional)", { exact: true })).toHaveValue(uncertainty);
@@ -140,7 +139,7 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     await expect(revise.getByLabel("Reason for revision", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(revise.getByLabel("Reason for revision", { exact: true })).toHaveAccessibleDescription("Enter a reason for revision.");
     await revise.getByLabel("Reason for revision", { exact: true }).fill("Clarify the review boundary");
-    await commit(owner, revise, "Revise wording", "agreement");
+    await submitForm(owner, revise, "Revise wording", decisionCommit("agreement"));
     await expect(ownerPanel.getByRole("heading", { name: /^Decision wording v2/ })).toBeVisible();
     const revised = await reloadAgreement(owner);
     expect(revised.decision).toMatchObject({ wording: `${wording}, with an explicit review`, conditions, uncertainty });
@@ -157,7 +156,7 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     await revise.getByLabel("Conditions (optional)", { exact: true }).fill("");
     await revise.getByLabel("Known uncertainty (optional)", { exact: true }).fill("");
     await revise.getByLabel("Reason for revision", { exact: true }).fill("Remove the pilot limitations explicitly");
-    await commit(owner, revise, "Revise wording", "agreement");
+    await submitForm(owner, revise, "Revise wording", decisionCommit("agreement"));
     expect((await reloadAgreement(owner)).decision).toMatchObject({ wording_version: 3, conditions: null, uncertainty: null });
   } finally {
     await Promise.all(contexts.map(context => context.close()));
@@ -172,19 +171,18 @@ test("S-08 retains competing drafts and recovers pinned versions only after expl
     const topic = seedTopic(directory, randomUUID());
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of [owner, member].entries()) {
-      await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`);
-      await ready(page);
+      await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null });
+      await openTopic(page, topic, page => readySurface(panel(page)));
     }
     const before = await reloadAgreement(owner);
-    const draft = await form(owner, "consensus-panel", "Propose decision wording");
+    const draft = await form(panel(owner), "Propose decision wording");
     await draft.getByLabel("Decision wording", { exact: true }).fill("Retained competing wording");
     await draft.getByLabel("Conditions (optional)", { exact: true }).fill("Retained draft condition");
-    const winner = await form(member, "consensus-panel", "Propose decision wording");
+    const winner = await form(panel(member), "Propose decision wording");
     await winner.getByLabel("Decision wording", { exact: true }).fill("Winning first proposal");
     await winner.getByLabel("Conditions (optional)", { exact: true }).fill("Winning condition");
     await winner.getByLabel("Known uncertainty (optional)", { exact: true }).fill("Winning uncertainty");
-    await commit(member, winner, "Propose decision wording", "agreement");
+    await submitForm(member, winner, "Propose decision wording", decisionCommit("agreement"));
     await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     await expect(draft.getByLabel("Decision wording", { exact: true })).toHaveValue("Retained competing wording");
     const rejected = owner.waitForResponse(response => response.url().includes("submit_agreement"));
@@ -193,19 +191,19 @@ test("S-08 retains competing drafts and recovers pinned versions only after expl
     expect(losing.topic_version).toBe(before.topic_version);
     await expect(draft.getByRole("status")).toContainText("Context changed since you loaded it");
     await reloadAgreement(owner);
-    const recovered = await form(owner, "consensus-panel", "Revise wording");
+    const recovered = await form(panel(owner), "Revise wording");
     await expect(recovered.getByLabel("Decision wording", { exact: true })).toHaveValue("Retained competing wording");
     await expect(recovered.getByLabel("Conditions (optional)", { exact: true })).toHaveValue("Retained draft condition");
     await recovered.getByLabel("Reason for revision", { exact: true }).fill("Use the retained proposal");
-    await commit(owner, recovered, "Revise wording", "agreement");
+    await submitForm(owner, recovered, "Revise wording", decisionCommit("agreement"));
     await expect(panel(member).getByRole("heading", { name: /^Decision wording v2/ })).toBeVisible();
-    const memberDraft = await form(member, "consensus-panel", "Revise wording");
+    const memberDraft = await form(panel(member), "Revise wording");
     await expect(memberDraft.getByLabel("Decision wording", { exact: true })).toHaveValue("Retained competing wording");
     await memberDraft.getByLabel("Decision wording", { exact: true }).fill("Member edit started on v2");
     await memberDraft.getByLabel("Reason for revision", { exact: true }).fill("Retain a stale edit");
     await recovered.getByLabel("Decision wording", { exact: true }).fill("Owner advances to v3");
     await recovered.getByLabel("Reason for revision", { exact: true }).fill("Advance while member is editing");
-    await commit(owner, recovered, "Revise wording", "agreement");
+    await submitForm(owner, recovered, "Revise wording", decisionCommit("agreement"));
     await expect(panel(member).getByRole("heading", { name: /^Decision wording v3/ })).toBeVisible();
     await expect(memberDraft.getByLabel("Decision wording", { exact: true })).toHaveValue("Member edit started on v2");
     const stale = member.waitForResponse(response => response.url().includes("submit_agreement"));
@@ -220,7 +218,7 @@ test("S-08 retains competing drafts and recovers pinned versions only after expl
     await expect(memberDraft.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(memberDraft.getByLabel("Reason for revision", { exact: true })).not.toHaveAttribute("aria-describedby");
     await memberDraft.getByLabel("Reason for revision", { exact: true }).fill("Retain a stale edit");
-    await commit(member, memberDraft, "Revise wording", "agreement");
+    await submitForm(member, memberDraft, "Revise wording", decisionCommit("agreement"));
     expect((await reloadAgreement(member)).decision).toMatchObject({ wording_version: 4, wording: "Member edit started on v2", conditions: "Retained draft condition" });
   } finally {
     await Promise.all(contexts.map(context => context.close()));
@@ -235,40 +233,39 @@ test("S-08 reuses outcome-unknown proposal and statement requests across live wo
     const topic = seedTopic(directory, randomUUID());
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of [owner, member].entries()) {
-      await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`);
-      await ready(page);
+      await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null });
+      await openTopic(page, topic, page => readySurface(panel(page)));
     }
-    const proposal = await form(owner, "consensus-panel", "Propose decision wording");
+    const proposal = await form(panel(owner), "Propose decision wording");
     await proposal.getByLabel("Decision wording", { exact: true }).fill("Proposal with a lost acknowledgement");
     await proposal.getByLabel("Conditions (optional)", { exact: true }).fill("Keep this condition");
     const lostProposal = await loseAcknowledgement(owner, proposal, "Propose decision wording");
     await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     await expect(panel(member).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
-    const revision = await form(member, "consensus-panel", "Revise wording");
+    const revision = await form(panel(member), "Revise wording");
     await revision.getByLabel("Decision wording", { exact: true }).fill("Newer wording before receipt recovery");
     await revision.getByLabel("Reason for revision", { exact: true }).fill("Advance while the proposal outcome is unknown");
-    await commit(member, revision, "Revise wording", "agreement");
+    await submitForm(member, revision, "Revise wording", decisionCommit("agreement"));
     await expect(panel(owner).getByRole("heading", { name: /^Decision wording v2/ })).toBeVisible();
     await reloadAgreement(owner);
     await expect(proposal.getByRole("status")).toContainText("Outcome unknown:");
     await expect(proposal.getByLabel("Decision wording", { exact: true })).toHaveValue("Proposal with a lost acknowledgement");
     await expect(proposal.getByLabel("Conditions (optional)", { exact: true })).toHaveValue("Keep this condition");
     const proposalRetry = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_agreement"));
-    const proposalResult = await commit(owner, proposal, "Propose decision wording", "agreement");
+    const proposalResult = await submitForm(owner, proposal, "Propose decision wording", decisionCommit("agreement"));
     expect((await proposalRetry).postData()).toBe(lostProposal.body);
     expect(proposalResult.target_id).toBe(lostProposal.result.target_id);
     const afterProposal = await reloadAgreement(owner);
     expect(afterProposal.decision).toMatchObject({ wording_version: 2, wording: "Newer wording before receipt recovery" });
     expect(afterProposal.decision!.earlier_versions).toHaveLength(1);
-    const statement = await form(owner, "consensus-panel", "Your statement");
+    const statement = await form(panel(owner), "Your statement");
     const reason = `Hold with a lost acknowledgement ${randomUUID()}`;
     await fillStatement(statement, "Hold", "Holder", reason);
     const lostStatement = await loseAcknowledgement(owner, statement, "Submit statement");
     await expect(panel(member).getByRole("row").filter({ hasText: "tracer_owner" })).toContainText("Hold (v2)");
     await revision.getByLabel("Decision wording", { exact: true }).fill("Wording v3 before statement recovery");
     await revision.getByLabel("Reason for revision", { exact: true }).fill("Advance after the statement committed");
-    await commit(member, revision, "Revise wording", "agreement");
+    await submitForm(member, revision, "Revise wording", decisionCommit("agreement"));
     await expect(panel(owner).getByRole("heading", { name: /^Decision wording v3/ })).toBeVisible();
     const beforeRetry = await reloadAgreement(owner);
     await expect(statement.getByRole("status")).toContainText("Outcome unknown:");
@@ -276,7 +273,7 @@ test("S-08 reuses outcome-unknown proposal and statement requests across live wo
     await expect(statement.getByRole("combobox", { name: "Statement on this decision", exact: true })).toHaveValue("Hold");
     await expect(statement.getByRole("combobox", { name: "Reason visibility", exact: true })).toHaveValue("Holder");
     const statementRetry = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_agreement"));
-    const statementResult = await commit(owner, statement, "Submit statement", "agreement");
+    const statementResult = await submitForm(owner, statement, "Submit statement", decisionCommit("agreement"));
     expect((await statementRetry).postData()).toBe(lostStatement.body);
     expect(statementResult.target_id).toBe(lostStatement.result.target_id);
     const afterRetry = await reloadAgreement(owner);
@@ -327,48 +324,14 @@ type AgreementSnapshot = {
 };
 const reloadAgreement = (page: Page) => reloadReflected<AgreementSnapshot>(page, panel(page), "Reload decision", "read_topic_agreement_reflected");
 
-function panel(page: Page) { return page.locator('[data-component="consensus-panel"]'); }
-async function ready(page: Page) {
-  const surface = page.locator('[data-component="consensus-panel"][data-hydrated="true"]');
-  await expect(surface).toBeVisible();
-  await expect(surface.locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
-  return surface;
-}
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-async function form(page: Page, component: string, name: string): Promise<Locator> {
-  const disclosure = page.locator(`[data-component="${component}"] details`).filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
-  return disclosure.getByRole("form", { name, exact: true });
-}
 async function fillStatement(target: Locator, position: string, audience: string, reason: string) {
   await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption(position);
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption(audience);
   await target.getByLabel("Reason", { exact: true }).fill(reason);
 }
 async function align(page: Page, question: string, answer: string, reason: string) {
-  const check = await form(page, "alignment-record", "Check understanding");
+  const check = await form(understanding(page), "Check understanding");
   await check.getByLabel(question, { exact: true }).fill(answer);
   await check.getByLabel("Reason", { exact: true }).fill(reason);
-  await commit(page, check, "Check understanding", "understanding");
-}
-async function commit(page: Page, target: Locator, name: string, kind: "understanding" | "agreement") {
-  const refresh = page.waitForResponse(response => response.ok() && response.url().includes(`read_topic_${kind}_reflected`));
-  const [response] = await Promise.all([
-    page.waitForResponse(value => value.request().method() === "POST" && value.url().includes(`submit_${kind}`)),
-    target.getByRole("button", { name, exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  const result = await response.json() as { target_id: string };
-  // A successful proposal replaces its form with the revision form.
-  if (name !== "Propose decision wording") await expect(target.getByRole("status")).toHaveText("Committed.");
-  await (await refresh).finished();
-  await ready(page);
-  return result;
+  await submitForm(page, check, "Check understanding", decisionCommit("understanding"));
 }

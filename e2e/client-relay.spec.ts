@@ -6,8 +6,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
   clientQuestion, clientRelay, clientRelayRead, clientRelayUnknown, cliLive, commandId, decisionPanel, disclosure, escape, events, fillClientAnswer, form,
-  freshCommand as fresh, live, noLeaks, notificationKeys, openClientRelay, poseClientQuestion, probe, ready, recordClientAnswer, reloadClientRelay, replay,
-  run, seedTopicAccounts, settledTopicText, signIn, utcDay, utcMidnight as midnight, uuid,
+  freshCommand as fresh, live, noLeaks, notificationKeys, openClientRelay, openTopic, poseClientQuestion, probe, recordClientAnswer, reflected, reloadClientRelay, replay,
+  routes, run, seedTopicAccounts, settledTopicText, signIn, topicLine, utcDay, utcMidnight as midnight, uuid,
 } from "./support";
 import type { ClientRelayResult } from "./support";
 
@@ -49,8 +49,6 @@ const answerKeys = ["channel", "quote", "recorded_at_micros", "recorder", "sourc
 const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
 
 const writtenBy = (handle: string, topic: number) => new RegExp(`^${escape(`Written by ${handle} at Topic v${topic} · `)}.+ UTC$`);
-/** The S-02 header line `Purpose v{p} · Topic v{t}`. */
-const topicLine = (page: Page) => page.locator('[data-component="topic-workbench"] > header > p').filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
 
 async function relayAt(page: Page, version: number, options?: { timeout: number }) {
   await expect(clientRelay(page).locator("[data-reflected-cursor] > p").first()).toHaveText(new RegExp(`^Topic v${version} · Read at .+ UTC$`), options);
@@ -73,16 +71,14 @@ test("a member who is not related keeps client questions and the owner records a
     const date = utcDay(-1);
 
     // Baselines from a freshly loaded S-02: its topic version line and the S-08 decision panel.
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+    await openTopic(owner, topic);
+    await reflected(decisionPanel(owner));
     const versionLine = await topicLine(owner).innerText();
     const a = Number(versionLine.match(/Topic v(\d+)$/)![1]);
     const decisionBefore = (await settledTopicText(owner, decisionPanel(owner))).replace(readAt, "Read at [read timestamp]");
 
     // The consultant opens S-11 from the S-02 link: no questions yet, at the current topic version.
-    await consultant.goto(`/topic/${topic}`);
-    await ready(consultant);
+    await openTopic(consultant, topic);
     const link = consultant.getByRole("link", { name: "Client relay (S-11)", exact: true });
     await expect(link).toHaveAttribute("id", "client-relay-link");
     await expect(link).toHaveAttribute("href", `/topics/${topic}/client-relay`);
@@ -196,9 +192,8 @@ test("a member who is not related keeps client questions and the owner records a
 
     // The topic is unchanged: both S-11 still read the same topic version, and a fresh S-02 shows the baselines.
     for (const page of fixture.pages) await relayAt(page, a);
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+    await openTopic(owner, topic);
+    await reflected(decisionPanel(owner));
     await expect(topicLine(owner)).toHaveText(versionLine);
     expect((await settledTopicText(owner, decisionPanel(owner))).replace(readAt, "Read at [read timestamp]")).toBe(decisionBefore);
   } finally { await fixture.close(); }
@@ -431,7 +426,7 @@ async function signInAll(pages: Page[]) {
 /** Opens S-11 of `topic` and returns the server's answer, which must render only the unknown-topic alert. */
 async function unavailable(page: Page, topic: string): Promise<string> {
   const answered = page.waitForResponse(candidate => candidate.url().includes("read_client_relay_reflected") && candidate.request().postDataJSON()?.topic_id === topic);
-  await page.goto(`/topics/${topic}/client-relay`);
+  await page.goto(routes.clientRelay(topic));
   const response = await answered;
   const body = await response.text();
   await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();

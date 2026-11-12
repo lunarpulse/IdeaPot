@@ -9,10 +9,11 @@ import {
   executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, haltedClosed, haltedOpen, haltedState, holds,
   impactAt, impactChange, impactRead, impactReview, impactScope, importArtifact, judgeScopeObjection, kinds, linkArtifact, live, missing,
   noLeaks, officialContent, officialize, opened, openDisclosure, openHeading, openImpactReview, openOfficialView, openPreview,
-  openRefinement, openSession, openTopicAttention, premiseStatus, previewOpener, previewRegion, probe, raiseScopeObjection,
-  readyUnderstanding, reconsiderationPanel, reconsiderationRecord, recordProgress, refinementRegion, registerExecution, relatedMembers,
-  reloadReflected, remaining, reofficializedLine, run, scopeJudgedLine, scopeObjection, seedPremiseClaims, seedTopicAccounts,
+  openRefinement, openSession, openTopic, openTopicAttention, premiseStatus, previewOpener, previewRegion, probe, raiseScopeObjection,
+  readyTopic, readyUnderstanding, reconsiderationPanel, reconsiderationRecord, recordProgress, refinementRegion, registerExecution, relatedMembers,
+  reloadReflected, remaining, reofficializedLine, routes, run, scopeJudgedLine, scopeObjection, seedPremiseClaims, seedTopicAccounts,
   settledTopicText, signIn, stateDecision, stateJudgment, submitRefinement, suggestWording, understanding, wordingClarification, workbench,
+  workbenchHeader, workbenchRoot,
   closedByOfficial,
   importedImpactText,
 } from "./support";
@@ -111,16 +112,13 @@ async function setup(browser: Browser, label: string, options: { other?: boolean
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
       if (index === 2 && other) {
-        await page.goto(`/topic/${other}`);
-        await readyUnderstanding(page);
-        otherBefore = (await settledTopicText(page, page.locator('[data-component="topic-workbench"]'))).replace(readAt, "Read at [read timestamp]");
+        await openTopic(page, other, readyUnderstanding);
+        otherBefore = (await settledTopicText(page, workbenchRoot(page))).replace(readAt, "Read at [read timestamp]");
       }
       const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-      await page.goto(`/topic/${topic}`);
+      await page.goto(routes.topic(topic));
       requests.push((await loaded).request());
-      await readyUnderstanding(page);
-      await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-      await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+      await readyTopic(page);
     }
     const fixture: DecisionFixture = {
       directory, unique, topic, pages, workbenchRequest: requests[0],
@@ -168,7 +166,7 @@ test("a premise change found by a related expert reopens the official decision, 
       const audit = await commit(observer, registration, "Register material");
       expect(audit.target_id).toBeTruthy();
       await expect(decisionPanel(observer).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a} ·`);
-      await expect(observer.locator('[data-component="topic-workbench"] > header')).toContainText(`Topic v${a}`);
+      await expect(workbenchHeader(observer)).toContainText(`Topic v${a}`);
       const executionReads = pages.map(page => executionsRead<ExecutionRead>(page, topic, value => value.executions.find(e => e.number === 1)?.state === "halted"));
       const attentionReads = pages.map((page, index) => attentionRead<AttentionList>(page, topic, list => attentionReasons(list).includes(index < 2 ? reconsiderationReason : premiseReason)));
       const review = await form(observer.locator(`#claim-${claims.q}`), "Review claim");
@@ -252,7 +250,7 @@ test("a premise change found by a related expert reopens the official decision, 
     const invariantCause = `Invariant “${invariantStatement}” was revised to v2`;
     await test.step("11–12: invariant revision joins the open reconsideration and records artifact impact only", async () => {
       const reads = [observer, member].map(page => impactRead<ImpactRead>(page, value => value.changes.length === 2));
-      await expect(owner.locator('[data-component="topic-workbench"] > header')).toContainText(`Topic v${t}`, live);
+      await expect(workbenchHeader(owner)).toContainText(`Topic v${t}`, live);
       const revise = await form(owner.locator(`#invariant-${invariant}`), "Revise invariant");
       await revise.getByLabel("Source", { exact: true }).fill(`Audit charter v2 ${unique}`);
       await revise.getByLabel("Applicability", { exact: true }).fill(`Every pilot decision and release ${unique}`);
@@ -532,7 +530,7 @@ test("a premise change found by a related expert reopens the official decision, 
       const answers: string[] = [];
       for (const id of [topic, randomUUID()]) {
         const answered = outsider!.waitForResponse(response => response.url().includes("read_impact_review_reflected") && response.request().postDataJSON()?.topic_id === id);
-        await outsider!.goto(`/topics/${id}/impact`);
+        await outsider!.goto(routes.impact(id));
         const response = await answered;
         const text = await response.text();
         answers.push(`${response.status()} ${text}`);
@@ -541,9 +539,8 @@ test("a premise change found by a related expert reopens the official decision, 
         expect(text).not.toContain(topic);
       }
       expect(answers[0]).toBe(answers[1]);
-      await consultant.goto(`/topic/${other}`);
-      await readyUnderstanding(consultant);
-      expect((await settledTopicText(consultant, consultant.locator('[data-component="topic-workbench"]'))).replace(readAt, "Read at [read timestamp]")).toBe(otherBefore);
+      await openTopic(consultant, other!, readyUnderstanding);
+      expect((await settledTopicText(consultant, workbenchRoot(consultant))).replace(readAt, "Read at [read timestamp]")).toBe(otherBefore);
       const otherRead = await openImpactReview<ImpactRead>(consultant, other!);
       await expect(consultant.locator("#impact-review-empty")).toHaveText(empty);
       expect(otherRead.value.changes).toEqual([]);

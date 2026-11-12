@@ -6,8 +6,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
   addMeaning, cliLive, commandId, conceptItem, conceptWarning, conceptsDescription, conceptsHeading, conceptsPanel, conceptsRead, conflict, containsJsonString, correctMeaning,
-  createConcept, disclosure, events, fillConcept, live, loseNextResponse, conceptMaterialChoice, meaningItem, noConcepts, noLeaks, openConcepts, probe, ready, recordClientAnswer,
-  poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, run, seedTopic, seedTopicAccounts, signIn, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench,
+  createConcept, disclosure, events, fillConcept, isOpen, live, loseNextResponse, conceptMaterialChoice, meaningItem, noConcepts, noLeaks, openConcepts, openTopic, probe, recordClientAnswer,
+  poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, routes, run, seedTopic, seedTopicAccounts, signIn, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench,
 } from "./support";
 import type { AddMeaningRequest, ConceptsRead, ConceptSourceChoice, ConceptSourceRead, CreateConceptRequest } from "./support";
 
@@ -91,8 +91,7 @@ const sourceLines = (locator: Locator) => locator.locator("dd ul > li");
 /** Opens S-06 by following the S-02 link and returns the read it applied. */
 async function openFromTopic(page: Page, topic: string) {
   return openConcepts(page, topic, async () => {
-    await page.goto(`/topic/${topic}`);
-    await ready(page);
+    await openTopic(page, topic);
     const link = page.locator("#concepts-link");
     await expect(link).toHaveText(conceptsHeading);
     await link.click();
@@ -103,7 +102,7 @@ async function openFromTopic(page: Page, topic: string) {
 /** The reflected-read request the page's S-06 sends for `topic` when it is opened, to replay with other bodies. */
 async function readRequest(page: Page, topic: string): Promise<Request> {
   const sent = page.waitForRequest(candidateRequest => candidateRequest.url().includes("read_concepts_reflected") && candidateRequest.postDataJSON()?.topic_id === topic);
-  await page.goto(`/topics/${topic}/concepts`);
+  await page.goto(routes.concepts(topic));
   return sent;
 }
 
@@ -156,7 +155,7 @@ test("two members record independent meanings of the same spelling and an indepe
     // Every form is a closed disclosure with the public-sharing warning right before its save action.
     const closed = disclosure(conceptsPanel(owner), "Create concept");
     await expect(closed).toHaveCount(1);
-    expect(await closed.evaluate(element => (element as HTMLDetailsElement).open)).toBe(false);
+    expect(await isOpen(closed)).toBe(false);
 
     // The browser refuses the same input as the server and sends nothing: a blank term and meaning, raw control characters (also at the edges) and an overlong term.
     let posted = 0;

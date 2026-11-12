@@ -5,7 +5,7 @@ import {
   agreeOnWording, alreadyAnswered, checkedBeforeRelay, clientAnswerFormName as answerForm, clientNoResponseForm, clientQuestion, clientRelay, clientRelayAt, clientRelayForm, clientRelayRead,
   clientRelayUnknown, clientUnconfirmed, cliLive, commandId, conflict, containsJsonString, disclosure, escape, events, fillClientNoResponse, fillClientRelay,
   form, freshCommand, live, loseNextResponse, noLeaks, noResponseKind, noResponseResult, noResponseTwice, noSuchRelay, notificationKeys, notRelayed,
-  officialContent, officialize, openClientRelay, openOfficialView, openPreview, openWorkbench, poseClientQuestion, probe, ready, reasonControl,
+  officialContent, officialize, openClientRelay, openOfficialView, openPreview, openTopic, openWorkbench, poseClientQuestion, probe, ready, reasonControl,
   recordClientAnswer, recordClientNoResponse, recordClientRelay, relayedKind, relayResult, reloadClientRelay, replay, run, seedTopicAccounts,
   setupDecisionTopic, stageKept, stageNoResponse, stageRelayed, statusLine, topicLine, utcDay, utcMidnight, uuid,
 } from "./support";
@@ -314,8 +314,7 @@ test("members relay questions and record a no response, a 400-day-old relay stay
     }
 
     // The topic stayed where the agreement left it and official version 1 is current, with no reconsideration.
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
+    await openTopic(owner, topic);
     await expect(topicLine(owner)).toHaveText(agreedLine);
     await openOfficialView(owner);
     const official = officialContent(owner);
@@ -655,8 +654,7 @@ test("a relay and a no response whose responses are lost are confirmed by resend
 
     // Relays and no responses do not move the topic.
     for (const page of [owner, consultant]) await clientRelayAt(page, a);
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
+    await openTopic(owner, topic);
     await expect(topicLine(owner)).toHaveText(versionLine);
   } finally { await fixture.close(); }
 });

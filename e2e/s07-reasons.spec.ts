@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
-import type { Locator, Page } from "@playwright/test";
-import { form } from "./support";
+import type { Page } from "@playwright/test";
+import { form, openTopic, readyUnderstandingVersion, resolutionCommit, signIn, submitForm, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const owner = "tracer_owner";
@@ -14,8 +14,6 @@ if (!cli || !password || !process.env.TRACER_OBSERVER_PASSWORD) throw new Error(
 const expect = baseExpect.configure({ timeout: 15_000 });
 const question = "What does the current evidence establish?";
 const genericReason = "Topic context changed — review your understanding again.";
-const workbench = (page: Page) => page.locator('[data-component="topic-workbench"]');
-const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
 
 test.describe("S-07 invalidation reasons survive a server-backed reload", () => {
   test.setTimeout(120_000);
@@ -33,7 +31,7 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
       const revision = await form(record, "Register new version");
       await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Public evidence version two") });
       await revision.getByLabel("Reason for new version", { exact: true }).fill("Correct the public evidence");
-      await submit(revision, "Register new version", "workbench");
+      await submitForm(page, revision, "Register new version", resolutionCommit("workbench"));
       await expect(record).toContainText("Version 2");
 
       await assertReloadedReason(page, before, `No longer current: “${title}” changed from v1 to v2 at Topic v${before + 1}. Reason: Correct the public evidence.`);
@@ -59,7 +57,7 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
       await raise.getByRole("combobox", { name: "Target cited evidence", exact: true }).selectOption(`${material}:1`);
       const reason = "Check the claim against the public evidence";
       await raise.getByLabel("Reason", { exact: true }).fill(reason);
-      await submit(raise, "Raise objection", "workbench");
+      await submitForm(page, raise, "Raise objection", resolutionCommit("workbench"));
       const objection = record.locator('[id^="objection-"]').filter({ has: page.getByText(reason, { exact: true }) });
       await expect(objection).toContainText("Reviewing");
       const resolve = await form(objection, "Resolve objection");
@@ -67,7 +65,7 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
       await resolve.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Verified fact");
       await resolve.getByLabel("Review result", { exact: true }).fill("The public evidence confirms the assertion");
       await resolve.getByRole("checkbox", { name: `${title} v1`, exact: true }).check();
-      await submit(resolve, "Resolve objection", "workbench");
+      await submitForm(page, resolve, "Resolve objection", resolutionCommit("workbench"));
       await expect(record).toContainText("Corrected after objection: Uncertainty → Verified fact; result The public evidence confirms the assertion");
 
       await assertReloadedReason(page, before, `A claim was corrected after an objection: “${body}” Uncertainty → Verified fact`);
@@ -92,7 +90,7 @@ test.describe("S-07 invalidation reasons survive a server-backed reload", () => 
       await revision.getByLabel("Source", { exact: true }).fill("Reviewed charter");
       await revision.getByLabel("Applicability", { exact: true }).fill("Every evidence-backed claim");
       await revision.getByLabel("Change reason", { exact: true }).fill("Make the original source version explicit");
-      await submit(revision, "Revise invariant", "workbench");
+      await submitForm(page, revision, "Revise invariant", resolutionCommit("workbench"));
       await expect(record.locator(":scope > p").first()).toHaveText(statement);
 
       await assertReloadedReason(page, before, `Invariant “${statement}” was revised to v2`);
@@ -125,36 +123,17 @@ function command(directory: string, topic_id: string, action: unknown): string {
   return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", owner, "--command", path], { encoding: "utf8", env: process.env })).target_id;
 }
 async function open(page: Page, topic: string) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(owner);
-  await page.getByLabel("Password", { exact: true }).fill(password!);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await page.goto(`/topic/${topic}`);
-  await ready(page);
-}
-async function ready(page: Page) {
-  await expect(workbench(page)).toHaveAttribute("data-hydrated", "true");
-  await expect(workbench(page)).toHaveAttribute("data-reflected-cursor", /.+/);
-  await expect(understanding(page)).toHaveAttribute("data-hydrated", "true");
-  await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
-}
-async function submit(target: Locator, name: string, module: "workbench" | "understanding") {
-  const response = target.page().waitForResponse(response => response.request().method() === "POST" && response.url().includes(`submit_${module}`));
-  await target.getByRole("button", { name, exact: true }).click();
-  expect((await response).ok()).toBe(true);
-  // Accepted resolution removes its form after the workbench refresh.
-  if (name !== "Resolve objection") await expect(target.getByRole("status")).toHaveText("Committed.");
+  await signIn(page, owner, password!, { waitHydrated: false });
+  await openTopic(page, topic, readyUnderstandingVersion);
 }
 async function align(page: Page): Promise<number> {
   const add = await form(understanding(page), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(question);
-  await submit(add, "Add key question", "understanding");
+  await submitForm(page, add, "Add key question", resolutionCommit("understanding"));
   const check = await form(understanding(page), "Check understanding");
   await check.getByLabel(question, { exact: true }).fill("Review the claim against the current public evidence and invariants");
   await check.getByLabel("Reason", { exact: true }).fill("Reviewed the present topic context");
-  await submit(check, "Check understanding", "understanding");
+  await submitForm(page, check, "Check understanding", resolutionCommit("understanding"));
   const version = Number((await understanding(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
   await expect(understanding(page).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
   await expect(understanding(page)).not.toContainText(genericReason);
@@ -163,7 +142,7 @@ async function align(page: Page): Promise<number> {
 }
 async function assertReloadedReason(page: Page, before: number, reason: string) {
   await page.reload();
-  await ready(page);
+  await readyUnderstandingVersion(page);
   const record = understanding(page);
   await expect(record.locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${before + 1} ·`);
   await expect(record.getByText(`Aligned at Topic v${before}.`, { exact: true })).toBeVisible();

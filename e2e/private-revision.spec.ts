@@ -5,14 +5,13 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { settledTopicText } from "./support";
+import { decisionPanel as panel, disclosureSummary, openTopic, readyDecisionHydrated, routes, settledTopicText, sharingPreview, signIn, workbenchHeader, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD];
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and both tracer passwords");
 const expect = baseExpect.configure({ timeout: 15_000 });
-const panel = (page: Page) => page.locator('[data-component="consensus-panel"]');
 
 test("Only-me revision stays private; active sharing blocks it until sharing stops", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -32,36 +31,27 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title, body: "# Private version one", audience: "Only me", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     const claim = workbench(directory, topic, { RecordClaim: { body: "Claim with private evidence", form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
-    for (const [index, page] of [owner, member].entries()) {
-      page.setDefaultTimeout(15_000);
-      await page.goto("/login");
-      await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
-      await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.waitForURL("**/");
-    }
-    await member.goto(`/topic/${other}`);
-    await ready(member);
+    for (const [index, page] of [owner, member].entries()) await signIn(page, handles[index], passwords[index]!, { waitHydrated: false });
+    await openTopic(member, other, readyDecisionHydrated);
     const otherVersion = await topicVersion(member);
     const otherText = await workbenchTextWithoutReadTime(member);
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
+    await openTopic(owner, topic, readyDecisionHydrated);
     // Capture the actual server-function request, rather than guessing its URL/encoding.
     const loaded = member.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-    await member.goto(`/topic/${topic}`);
-    await ready(member);
+    await member.goto(routes.topic(topic));
+    await readyDecisionHydrated(member);
     const request = (await loaded).request();
     const beforeDto = await dto(member, request);
     const beforeVersion = await topicVersion(member);
     const card = member.locator(`#claim-${claim}`);
     const beforeCard = await card.innerText();
-    const beforeText = await settledTopicText(member, member.locator('[data-component="topic-workbench"]'));
-    const beforeCursor = await member.locator('[data-component="topic-workbench"]').getAttribute("data-reflected-cursor");
+    const beforeText = await settledTopicText(member, workbenchRoot(member));
+    const beforeCursor = await workbenchRoot(member).getAttribute("data-reflected-cursor");
     await startProbe(member);
     await expect.poll(() => notifications(member)).toHaveLength(1);
     const initialNotifications = await notifications(member);
     const record = owner.locator(`#material-${material}`);
-    await record.locator("summary").filter({ hasText: /^Register new version$/ }).click();
+    await disclosureSummary(record, "Register new version").click();
     const revision = record.getByRole("form", { name: "Register new version", exact: true });
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Private version two") });
     await revision.getByLabel("Reason for new version", { exact: true }).fill("Private evidence corrected");
@@ -79,8 +69,8 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await expect(record.locator(":scope > pre")).toHaveText("# Private version two");
     expect(await dto(member, request)).toBe(beforeDto);
     expect(await card.innerText()).toBe(beforeCard);
-    expect(await settledTopicText(member, member.locator('[data-component="topic-workbench"]'))).toBe(beforeText);
-    expect(await member.locator('[data-component="topic-workbench"]').getAttribute("data-reflected-cursor")).toBe(beforeCursor);
+    expect(await settledTopicText(member, workbenchRoot(member))).toBe(beforeText);
+    expect(await workbenchRoot(member).getAttribute("data-reflected-cursor")).toBe(beforeCursor);
     expect(await topicVersion(member)).toBe(beforeVersion);
     expect(await notifications(member)).toEqual(initialNotifications);
     for (const surface of [await member.content(), await member.locator("body").ariaSnapshot()]) {
@@ -96,13 +86,13 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
 
     // Share is a sibling of the material article, not a descendant.
     await owner.locator(`#share-material-${material}`).click();
-    const preview = owner.locator('[data-component="sharing-preview"]');
+    const preview = sharingPreview(owner);
     await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
     await preview.getByRole("button", { name: "Share", exact: true }).click();
     await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
     await expect(member.locator(`#material-${material}`)).toContainText("Version 2");
     // Fresh pages settle server-backed baselines before the rejected command.
-    for (const page of [owner, member]) { await page.reload(); await ready(page); }
+    for (const page of [owner, member]) { await page.reload(); await readyDecisionHydrated(page); }
     const sharedBefore = await dto(member, request);
     const ownerBefore = await dto(owner, request);
     const result = spawnSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", commandFile(directory, topic, revise(material, 2))], { encoding: "utf8", env: process.env });
@@ -112,7 +102,7 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     // CLI errors intentionally hide the application message; prove no write.
     expect(await dto(owner, request)).toBe(ownerBefore);
     expect(await dto(member, request)).toBe(sharedBefore);
-    await member.reload(); await ready(member);
+    await member.reload(); await readyDecisionHydrated(member);
     await expect(member.locator(`#material-${material}`)).toContainText("Version 2");
     await expect(member.locator(`#material-${material}`)).not.toContainText("Version 3");
     const ownShares = owner.getByRole("region", { name: "Your shares", exact: true });
@@ -128,7 +118,7 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     workbench(directory, topic, revise(material, 2));
     await expect(owner.locator(`#material-${material}`)).toContainText("Version 3");
     await expect(owner.locator(`#claim-${claim}`).getByText("Cited material revised: v1 → v3 (your Only-me material) — review needed", { exact: true })).toBeVisible();
-    await member.goto(`/topic/${other}`); await ready(member);
+    await openTopic(member, other, readyDecisionHydrated);
     expect(await topicVersion(member)).toBe(otherVersion);
     expect(await workbenchTextWithoutReadTime(member)).toBe(otherText);
   } finally {
@@ -148,18 +138,14 @@ function commandFile(directory: string, topic_id: string, action: unknown) {
 function workbench(directory: string, topic: string, action: unknown): { target_id: string } {
   return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", commandFile(directory, topic, action)], { encoding: "utf8", env: process.env }));
 }
-async function ready(page: Page) {
-  await expect(page.locator('[data-component="topic-workbench"]')).toHaveAttribute("data-hydrated", "true");
-  await expect(panel(page)).toHaveAttribute("data-hydrated", "true");
-}
 async function topicVersion(page: Page) {
   return Number((await panel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
 }
 async function workbenchTextWithoutReadTime(page: Page) {
-  const workbench = page.locator('[data-component="topic-workbench"]');
+  const workbench = workbenchRoot(page);
   // The independent panels read asynchronously after navigation; compare only the settled page.
   await expect(workbench).not.toContainText("Reading shared content…");
-  const readTime = await workbench.locator(":scope > header > p").filter({ hasText: /^Read at / }).innerText();
+  const readTime = await workbenchHeader(page).locator(":scope > p").filter({ hasText: /^Read at / }).innerText();
   // Remove just the header's read-time presentation, not recorded event times.
   return (await settledTopicText(page, workbench)).replace(readTime, "Read at [read timestamp]");
 }

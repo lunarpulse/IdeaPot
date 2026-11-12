@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import type { Page, Request } from "@playwright/test";
+import type { Request } from "@playwright/test";
+import { openHome, routes, signIn } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -35,7 +36,7 @@ test("an older initial topic list cannot overwrite the post-submit refresh", asy
     }
   });
 
-  await signIn(page, ownerAccount);
+  await signIn(page, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
   await initialResponseReady;
   const topicTitle = `List generation topic ${Date.now()}`;
   await page.getByRole("textbox", { name: "Title" }).fill(topicTitle);
@@ -76,7 +77,7 @@ test("topic submission retries preserve the request and pending fields", async (
     }
   });
 
-  await signIn(page, ownerAccount);
+  await signIn(page, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
   const submittedTitle = `Retry topic ${Date.now()}`;
   await page.getByRole("textbox", { name: "Title" }).fill(submittedTitle);
   await page.getByRole("textbox", { name: "Purpose" }).fill("Retain this purpose across an unresolved response");
@@ -103,16 +104,6 @@ test("topic submission retries preserve the request and pending fields", async (
   expect(commandIds[2]).not.toBe(commandIds[1]);
 });
 
-
-async function signIn(page: Page, account: (typeof accounts)[number]) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(account.handle);
-  await page.getByLabel("Password").fill(account.password!);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-
 test("a topic opened by one account is visible only to its owner", async ({ browser }) => {
   const [ownerAccount, observerAccount] = accounts;
   const owner = await browser.newContext();
@@ -122,13 +113,13 @@ test("a topic opened by one account is visible only to its owner", async ({ brow
     const observerPage = await observer.newPage();
     const topicTitle = `Tracer private topic ${Date.now()}`;
 
-    await signIn(ownerPage, ownerAccount);
+    await signIn(ownerPage, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
     await ownerPage.getByRole("textbox", { name: "Title" }).fill(topicTitle);
     await ownerPage.getByRole("textbox", { name: "Purpose" }).fill("Owner-only tracer e2e topic");
     await ownerPage.getByRole("button", { name: "Open topic" }).click();
     await expect(ownerPage.getByRole("heading", { name: topicTitle })).toBeVisible();
 
-    await signIn(observerPage, observerAccount);
+    await signIn(observerPage, observerAccount.handle, observerAccount.password!, { defaultTimeout: null });
     await expect(observerPage.getByRole("heading", { name: topicTitle })).toHaveCount(0);
 
     const baseUrl = process.env.PLAYWRIGHT_BASE_URL ?? "http://app:8080";
@@ -156,7 +147,7 @@ test("anonymous OpenTopic uses its registered endpoint and cannot persist", asyn
   const origin = new URL(baseUrl).origin;
   const owner = await browser.newContext();
   try {
-    await page.goto("/");
+    await page.goto(routes.home());
     await expect(page).toHaveURL(/\/login$/);
     await page.getByRole("textbox", { name: "Account handle" }).fill(ownerAccount.handle);
     await page.getByLabel("Password").fill("incorrect-tracer-password");
@@ -184,7 +175,7 @@ test("anonymous OpenTopic uses its registered endpoint and cannot persist", asyn
     const topicTitle = `Anonymous private topic ${Date.now()}`;
     const successfulTitle = `Capture source topic ${Date.now()}`;
     const ownerPage = await owner.newPage();
-    await signIn(ownerPage, ownerAccount);
+    await signIn(ownerPage, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
     await ownerPage.getByRole("textbox", { name: "Title" }).fill(successfulTitle);
     await ownerPage.getByRole("textbox", { name: "Purpose" }).fill("Capture a real OpenTopic request");
     let captured: { url: string; body: string; contentType: string } | undefined;
@@ -221,8 +212,7 @@ test("anonymous OpenTopic uses its registered endpoint and cannot persist", asyn
     const events = await page.request.get(`${baseUrl}/api/events`);
     expect(events.status()).toBe(401);
 
-    await ownerPage.goto("/");
-    await expect(ownerPage.locator('main[data-hydrated="true"]')).toBeVisible();
+    await openHome(ownerPage);
     await expect(ownerPage.getByRole("heading", { name: successfulTitle })).toBeVisible();
     await expect(ownerPage.getByRole("heading", { name: topicTitle })).toHaveCount(0);
   } finally {

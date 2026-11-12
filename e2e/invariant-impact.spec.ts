@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { expectTopicVersionOf, form, importArtifact, settledTopicText } from "./support";
+import { aiStaleNotice, decisionPanel, expectTopicVersionOf, form, importArtifact, moduleCommit, openTopic, partialPerspectiveNotice, settledTopicText, signIn, submitForm, understanding, versionShown, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -14,9 +14,6 @@ if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI an
 const expect = baseExpect.configure({ timeout: 15_000 });
 const question = "What boundary does this decision preserve?";
 const staleReason = "Invariant revised";
-const workbench = (page: Page) => page.locator('[data-component="topic-workbench"]');
-const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
-const consensus = (page: Page) => page.locator('[data-component="consensus-panel"]');
 const answer = (page: Page, text: string) => page.getByRole("article").filter({ has: page.getByText(text, { exact: true }) });
 const summary = (page: Page, index: number) => page.getByRole("article").filter({ has: page.getByRole("heading", { name: `AI summary ${index}`, exact: true }) });
 const versions = [
@@ -32,11 +29,11 @@ test("invariant revision preserves history, invalidates current understanding an
   try {
     const { topic, other } = seed(directory);
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
-    await signIn(owner, 0); await signIn(member, 1);
+    await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
     await open(owner, topic);
-    const proposal = await form(workbench(owner), "Propose invariant");
+    const proposal = await form(workbenchRoot(owner), "Propose invariant");
     await fillInvariant(proposal, versions[0]);
-    const invariant = (await submit(proposal, "Propose invariant", "workbench")).target_id as string;
+    const invariant = (await submitForm(owner, proposal, "Propose invariant", moduleCommit("workbench"))).target_id as string;
     expect(invariant).toMatch(/^[0-9a-f-]{36}$/);
     const card = owner.locator(`#invariant-${invariant}`);
     await expect(card.locator(":scope > p").first()).toHaveText(versions[0].statement);
@@ -71,26 +68,26 @@ test("invariant revision preserves history, invalidates current understanding an
     await ask(owner, "Review the current invariant");
     const oldAnswer = answer(owner, "Review the current invariant");
     // A short invariant is the only perspective: no omission notice means it was included.
-    await expect(oldAnswer.locator('[data-component="partial-perspective"]')).toHaveCount(0);
-    await expect(oldAnswer.locator('[data-component="ai-stale"]')).toHaveCount(0);
+    await expect(partialPerspectiveNotice(oldAnswer)).toHaveCount(0);
+    await expect(aiStaleNotice(oldAnswer)).toHaveCount(0);
     await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     await compose(owner, 1);
-    await expect(summary(owner, 1).locator('[data-component="ai-stale"]')).toHaveCount(0);
-    await expect(consensus(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
-    await consensus(member).getByRole("button", { name: "Preview official content", exact: true }).click();
+    await expect(aiStaleNotice(summary(owner, 1))).toHaveCount(0);
+    await expect(decisionPanel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
+    await decisionPanel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
     await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toBeVisible();
     const before = await topicVersion(owner);
 
     await revise(card, versions[2]);
     for (const page of [owner, member]) {
-      await expect(consensus(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${before + 1} ·`);
+      await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${before + 1} ·`);
       await expect(understanding(page).getByText(`Invalidated at Topic v${before + 1}`, { exact: true })).toHaveCount(0);
       await expect(understanding(page).getByText(`Invariant “${versions[2].statement}” was revised to v3`, { exact: true })).toBeVisible();
-      await expect(consensus(page).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
-      await expect(consensus(page).getByRole("status").filter({ hasText: /^Not consensus —/ })).toBeVisible();
-      await expect(consensus(page).getByRole("button", { name: "Preview official content", exact: true })).toHaveAttribute("aria-disabled", "true");
+      await expect(decisionPanel(page).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
+      await expect(decisionPanel(page).getByRole("status").filter({ hasText: /^Not consensus —/ })).toBeVisible();
+      await expect(decisionPanel(page).getByRole("button", { name: "Preview official content", exact: true })).toHaveAttribute("aria-disabled", "true");
       for (const handle of handles) {
-        await expect(consensus(page).getByRole("row").filter({ hasText: handle })).toContainText(`Not stated at Topic v${before + 1} (earlier: Agree (v1) at Topic v${before})`);
+        await expect(decisionPanel(page).getByRole("row").filter({ hasText: handle })).toContainText(`Not stated at Topic v${before + 1} (earlier: Agree (v1) at Topic v${before})`);
       }
       const history = page.locator(`#invariant-${invariant}`).getByRole("region", { name: "Change history", exact: true });
       await expect(history.getByRole("listitem")).toHaveCount(3);
@@ -104,10 +101,10 @@ test("invariant revision preserves history, invalidates current understanding an
         else await expect(entry.getByText(/^Reason:/)).toHaveCount(0);
       }
     }
-    await expect(consensus(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
+    await expect(decisionPanel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
     await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toHaveCount(0);
-    await consensus(owner).getByText("Statement history", { exact: true }).click();
-    for (const handle of handles) await expect(consensus(owner).getByText(`${handle}: Agree (v1)`, { exact: true })).toBeVisible();
+    await decisionPanel(owner).getByText("Statement history", { exact: true }).click();
+    for (const handle of handles) await expect(decisionPanel(owner).getByText(`${handle}: Agree (v1)`, { exact: true })).toBeVisible();
 
     const facts = runCli(["admin", "artifact", "impacts", "--as", handles[0], "--topic", topic, "--invariant", invariant]);
     expect(facts).toHaveLength(1);
@@ -121,15 +118,15 @@ test("invariant revision preserves history, invalidates current understanding an
     for (const page of [owner, member]) {
       const current = await reloadRead(understanding(page), "Reload understanding", "read_topic_understanding_reflected");
       expect(current.my_checks[0]).toMatchObject({ topic_version: before, context_changed: true, invalidation: null });
-      const currentWorkbench = await reloadRead(workbench(page), "Reload workbench", "read_topic_workbench_reflected");
+      const currentWorkbench = await reloadRead(workbenchRoot(page), "Reload workbench", "read_topic_workbench_reflected");
       for (const surface of [JSON.stringify(currentWorkbench), await page.content(), await page.locator("body").ariaSnapshot()]) {
         expect(surface).not.toContain(linkedBody.split("\n")[0]);
         expect(surface).not.toContain(unrelatedBody.split("\n")[0]);
       }
     }
 
-    await expect(oldAnswer.locator('[data-component="ai-stale"]').getByText(staleReason, { exact: true })).toBeVisible();
-    await expect(summary(owner, 1).locator('[data-component="ai-stale"]').getByText(staleReason, { exact: true })).toBeVisible();
+    await expect(aiStaleNotice(oldAnswer).getByText(staleReason, { exact: true })).toBeVisible();
+    await expect(aiStaleNotice(summary(owner, 1)).getByText(staleReason, { exact: true })).toBeVisible();
     for (const name of ["Include Q&A 1", "Select Q&A 1 for sharing", "Select summary 1 for sharing"]) {
       await expect(owner.getByRole("checkbox", { name, exact: true })).toBeDisabled();
       await expect(owner.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
@@ -138,14 +135,14 @@ test("invariant revision preserves history, invalidates current understanding an
     await ask(owner, "Regenerate using the revised invariant");
     const fresh = answer(owner, "Regenerate using the revised invariant");
     await expect(fresh.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
-    await expect(fresh.locator('[data-component="partial-perspective"]')).toHaveCount(0);
-    await expect(fresh.locator('[data-component="ai-stale"]')).toHaveCount(0);
+    await expect(partialPerspectiveNotice(fresh)).toHaveCount(0);
+    await expect(aiStaleNotice(fresh)).toHaveCount(0);
     await expect(owner.getByRole("checkbox", { name: "Include Q&A 2", exact: true })).toBeEnabled();
     await owner.getByRole("checkbox", { name: "Include Q&A 2", exact: true }).check();
     await compose(owner, 2);
-    await expect(summary(owner, 2).locator('[data-component="ai-stale"]')).toHaveCount(0);
+    await expect(aiStaleNotice(summary(owner, 2))).toHaveCount(0);
     await expect(owner.getByRole("checkbox", { name: "Select summary 2 for sharing", exact: true })).toBeEnabled();
-    await expect(oldAnswer.locator('[data-component="ai-stale"]').getByText(staleReason, { exact: true })).toBeVisible();
+    await expect(aiStaleNotice(oldAnswer).getByText(staleReason, { exact: true })).toBeVisible();
 
     // Reload the unaffected topic through production reads: an unchanged open DOM alone is insufficient.
     await open(untouched, other);
@@ -153,9 +150,9 @@ test("invariant revision preserves history, invalidates current understanding an
     await expect(summary(untouched, 1)).toBeVisible();
     expect(await topicReads(untouched)).toEqual(otherReadsBefore);
     expect(await stableText(untouched)).toBe(otherBefore);
-    await expect(consensus(untouched).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
+    await expect(decisionPanel(untouched).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
     await expect(understanding(untouched)).not.toContainText("Topic context changed");
-    await expect(answer(untouched, "Unrelated topic question").locator('[data-component="ai-stale"]')).toHaveCount(0);
+    await expect(aiStaleNotice(answer(untouched, "Unrelated topic question"))).toHaveCount(0);
     await expect(untouched.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
     await expect(untouched.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeEnabled();
   } finally {
@@ -180,28 +177,11 @@ function seed(directory: string): { topic: string; other: string } {
     other: seeded.topics.find((entry: { key: string }) => entry.key === `b-${unique}`).topic_id,
   };
 }
-async function signIn(page: Page, index: number) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
-  await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-}
 async function open(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`);
-  await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
-  for (const panel of [understanding(page), consensus(page)]) await expect(panel.locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
+  await openTopic(page, topic);
+  for (const panel of [understanding(page), decisionPanel(page)]) await versionShown(panel);
   await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText("Nothing has been shared with you in this topic.");
   await expect(page.getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
-}
-async function submit(target: Locator, name: string, module: string) {
-  const response = target.page().waitForResponse(response => response.request().method() === "POST" && response.url().includes(`submit_${module}`));
-  await target.getByRole("button", { name, exact: true }).click();
-  const result = await response;
-  expect(result.ok()).toBe(true);
-  if (name !== "Propose decision wording") await expect(target.getByRole("status")).toHaveText("Committed.");
-  return result.json();
 }
 async function fillInvariant(target: Locator, version: typeof versions[number]) {
   await target.getByLabel("Statement", { exact: true }).fill(version.statement);
@@ -212,34 +192,34 @@ async function fillInvariant(target: Locator, version: typeof versions[number]) 
 async function revise(card: Locator, version: typeof versions[number]) {
   const target = await form(card, "Revise invariant");
   await fillInvariant(target, version);
-  await submit(target, "Revise invariant", "workbench");
+  await submitForm(target.page(), target, "Revise invariant", moduleCommit("workbench"));
   await expect(card.locator(":scope > p").first()).toHaveText(version.statement);
 }
 async function establishConsensus(owner: Page, member: Page) {
   const add = await form(understanding(owner), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(question);
-  await submit(add, "Add key question", "understanding");
+  await submitForm(owner, add, "Add key question", moduleCommit("understanding"));
   for (const page of [owner, member]) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
-  await expectTopicVersionOf(consensus(owner), understanding(owner));
-  const propose = await form(consensus(owner), "Propose decision wording");
+  await expectTopicVersionOf(decisionPanel(owner), understanding(owner));
+  const propose = await form(decisionPanel(owner), "Propose decision wording");
   await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed within the recorded provenance boundary");
-  await submit(propose, "Propose decision wording", "agreement");
+  await submitForm(owner, propose, "Propose decision wording", moduleCommit("agreement"));
   for (const page of [owner, member]) {
-    await expect(consensus(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
+    await expect(decisionPanel(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     const check = await form(understanding(page), "Check understanding");
     await check.getByLabel(question, { exact: true }).fill("Keep each original source and its version identifiable");
     await check.getByLabel("Reason", { exact: true }).fill(`Private understanding for ${page === owner ? handles[0] : handles[1]}`);
-    await submit(check, "Check understanding", "understanding");
-    const statement = await form(consensus(page), "Your statement");
+    await submitForm(page, check, "Check understanding", moduleCommit("understanding"));
+    const statement = await form(decisionPanel(page), "Your statement");
     await statement.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
     await statement.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
     await statement.getByLabel("Reason", { exact: true }).fill("Agree on the current topic version");
-    await submit(statement, "Submit statement", "agreement");
+    await submitForm(page, statement, "Submit statement", moduleCommit("agreement"));
   }
-  for (const page of [owner, member]) await expect(consensus(page).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
+  for (const page of [owner, member]) await expect(decisionPanel(page).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
 }
 async function topicVersion(page: Page) {
-  return Number((await consensus(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+  return Number((await decisionPanel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
 }
 async function ask(page: Page, text: string) {
   const start = page.getByRole("button", { name: "Open private session", exact: true });
@@ -268,9 +248,9 @@ async function reloadRead(root: Locator, button: string, endpoint: string) {
 }
 async function topicReads(page: Page) {
   const values = [
-    await reloadRead(workbench(page), "Reload workbench", "read_topic_workbench_reflected"),
+    await reloadRead(workbenchRoot(page), "Reload workbench", "read_topic_workbench_reflected"),
     await reloadRead(understanding(page), "Reload understanding", "read_topic_understanding_reflected"),
-    await reloadRead(consensus(page), "Reload decision", "read_topic_agreement_reflected"),
+    await reloadRead(decisionPanel(page), "Reload decision", "read_topic_agreement_reflected"),
   ];
   return JSON.stringify(values, (key, value) => key === "read_at_micros" ? undefined : value);
 }

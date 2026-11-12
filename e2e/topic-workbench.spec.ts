@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Page, Locator, Request } from "@playwright/test";
+import type { Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
+import { commit, disclosure, disclosureSummary, form, lastDisclosureSummary, openTopic, signIn, summaryOf, workbenchHeader } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -35,9 +36,8 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     const initialPolicy = getPolicy(cli, "tracer_owner", topic);
     const owner = await ownerContext.newPage();
     const member = await memberContext.newPage();
-    await signIn(owner, "tracer_owner", ownerPassword);
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
+    await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    await openTopic(owner, topic);
     await expect(owner.getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect(owner.getByText("tracer_observer: Product decisions", { exact: true })).toBeVisible();
     await expect(owner.getByText(/^Read at .* UTC$/)).toBeVisible();
@@ -56,7 +56,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await commit(owner, revisePurpose, "Revise purpose");
     await expect(revisePurpose.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(owner.getByText("Purpose v2", { exact: false })).toBeVisible();
-    await expect(owner.locator('[data-component="topic-workbench"] header').getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
+    await expect(workbenchHeader(owner).getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
 
     const propose = await form(owner, "Propose invariant");
     await propose.getByLabel("Statement").fill("Keep source provenance");
@@ -72,7 +72,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(proposedVersion.getByText(/^Changed by tracer_owner at .* UTC$/)).toBeVisible();
     await expect(proposedVersion.getByText(/^Reason:/)).toHaveCount(0);
     const reviseInvariant = invariants.getByRole("form", { name: "Revise invariant", exact: true });
-    await invariants.locator("summary").filter({ hasText: /^Revise invariant$/ }).click();
+    await disclosureSummary(invariants, "Revise invariant").click();
     await reviseInvariant.getByLabel("Statement").fill("Keep exact version provenance");
     await reviseInvariant.getByLabel("Source", { exact: true }).fill("Team charter");
     await reviseInvariant.getByLabel("Applicability").fill("Every claim");
@@ -184,9 +184,8 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
     await expect(relations.getByRole("alert")).toBeVisible();
 
-    await signIn(member, "tracer_observer", memberPassword);
-    await member.goto(`/topic/${topic}`);
-    await ready(member);
+    await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
+    await openTopic(member, topic);
     const summary = member.getByRole("region", { name: "Core summary", exact: true });
     await expect(summary).toContainText("unresolved");
     await expect(summary).toContainText("Conditional assumption");
@@ -194,7 +193,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(summary).toContainText("if-premise");
     await expect(summary.getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     await expect(member.locator(`#claim-${conditional}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
-    await expect(member.locator('[data-component="topic-workbench"] header').getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
+    await expect(workbenchHeader(member).getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
     const memberInvariantHistory = member.getByRole("region", { name: "Invariants", exact: true }).getByRole("region", { name: "Change history", exact: true });
     await expect(memberInvariantHistory.getByRole("listitem")).toHaveCount(2);
     const memberRevision = memberInvariantHistory.getByRole("listitem").filter({ has: member.getByRole("heading", { name: "Version 2", exact: true }) });
@@ -245,14 +244,14 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
 
     // Open the draft before the notification; its captured baseline must stay stale.
     const staleReviewArticle = member.locator(`#claim-${conditional}`);
-    await staleReviewArticle.locator(":scope > details").last().locator("summary").click();
+    await lastDisclosureSummary(staleReviewArticle).click();
     const staleReview = staleReviewArticle.getByRole("form", { name: "Review claim", exact: true });
     await expect(staleReview.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await staleReview.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     await staleReview.getByLabel("Review result").fill("Stale review draft");
     // Review appends history and retains the previous verification state.
     const review = owner.locator(`#claim-${conditional}`).getByRole("form", { name: "Review claim", exact: true });
-    await owner.locator(`#claim-${conditional} > details`).last().locator("summary").click();
+    await lastDisclosureSummary(owner.locator(`#claim-${conditional}`)).click();
     await expect(review.getByLabel(`${secretTitle} v1`, { exact: true })).toBeChecked();
     await expect(review.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await review.getByLabel("Verification state").selectOption({ label: "Verified fact" });
@@ -266,7 +265,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(owner.locator(`#claim-${conditional}`)).toContainText("Conditional assumption → Verified fact");
     await expect(owner.locator(`#claim-${conditional}`)).toContainText("Peak load measured");
     const ifReview = owner.locator(`#claim-${premise}`).getByRole("form", { name: "Review claim", exact: true });
-    await owner.locator(`#claim-${premise} > details`).last().locator("summary").click();
+    await lastDisclosureSummary(owner.locator(`#claim-${premise}`)).click();
     await ifReview.getByLabel("Verification state").selectOption({ label: "Verified fact" });
     await ifReview.getByLabel("Shared source v1", { exact: true }).check();
     await ifReview.getByLabel("Review result").fill("Cannot adopt hypothetical premise");
@@ -276,7 +275,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
 
     // A claim recorded without a condition can acquire one during review.
     const uncertainArticle = owner.locator(`#claim-${uncertainty}`);
-    await uncertainArticle.locator(":scope > details").last().locator("summary").click();
+    await lastDisclosureSummary(uncertainArticle).click();
     const conditionReview = uncertainArticle.getByRole("form", { name: "Review claim", exact: true });
     await conditionReview.getByLabel("Verification state").selectOption({ label: "Conditional assumption" });
     await conditionReview.getByLabel("Review result").fill("Needs a cost measurement");
@@ -292,8 +291,8 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await conditionReview.getByLabel("Review result").fill("Use the full operating year");
     await commit(owner, conditionReview, "Review claim");
     await expect(uncertainArticle.locator(":scope > p").filter({ hasText: /^Condition: Measure annual operating cost$/ })).toBeVisible();
-    const uncertainHistory = uncertainArticle.locator("details").filter({ has: owner.locator(":scope > summary", { hasText: /^Review history$/ }) });
-    await uncertainHistory.locator(":scope > summary").click();
+    const uncertainHistory = disclosure(uncertainArticle, "Review history");
+    await summaryOf(uncertainHistory).click();
     await expect(uncertainHistory.getByText("Condition: Measure monthly operating cost", { exact: true })).toBeVisible();
 
     await staleReview.getByRole("button", { name: "Review claim", exact: true }).click();
@@ -307,7 +306,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await revisePurpose.getByLabel("Purpose", { exact: true }).fill("Owner's newer scope");
     await revisePurpose.getByLabel("Change reason").fill("Refine scope again");
     await commit(owner, revisePurpose, "Revise purpose");
-    await expect(owner.locator('[data-component="topic-workbench"] header').getByText("Owner's newer scope", { exact: true })).toBeVisible();
+    await expect(workbenchHeader(owner).getByText("Owner's newer scope", { exact: true })).toBeVisible();
 
     // An unrelated Jimin commit refreshes the workbench but must not rebase that draft.
     const memberInvariant = await form(member, "Propose invariant");
@@ -315,7 +314,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await memberInvariant.getByLabel("Source", { exact: true }).fill("Team workflow");
     await memberInvariant.getByLabel("Applicability").fill("Concurrent edits");
     await commit(member, memberInvariant, "Propose invariant");
-    const memberHeader = member.locator('[data-component="topic-workbench"] header');
+    const memberHeader = workbenchHeader(member);
     await expect(memberHeader.getByText("Owner's newer scope", { exact: true })).toBeVisible();
     await expect(memberHeader.getByText(/^Purpose v3 · Topic v\d+$/)).toBeVisible();
     await expect(stalePurpose.getByLabel("Purpose", { exact: true })).toHaveValue("Stale purpose draft");
@@ -337,7 +336,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
 
     const originalInvariantId = await member.getByRole("region", { name: "Invariants", exact: true }).getByRole("article").filter({ hasText: "Keep exact version provenance" }).getAttribute("id");
     const memberOriginalInvariant = member.locator(`#${originalInvariantId}`);
-    await memberOriginalInvariant.locator("summary").filter({ hasText: /^Revise invariant$/ }).click();
+    await disclosureSummary(memberOriginalInvariant, "Revise invariant").click();
     const staleInvariant = memberOriginalInvariant.getByRole("form", { name: "Revise invariant", exact: true });
     await staleInvariant.getByLabel("Statement").fill("Stale invariant draft");
     await staleInvariant.getByLabel("Source", { exact: true }).fill("Member charter");
@@ -390,7 +389,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     // A different form's commit performs a real refresh, unlike a view-only round trip.
     await retryForm.getByLabel("Statement").fill("Refresh after lost purpose response");
     await commit(owner, retryForm, "Propose invariant");
-    const ownerHeader = owner.locator('[data-component="topic-workbench"] header');
+    const ownerHeader = workbenchHeader(owner);
     await expect(ownerHeader.getByText(/^Purpose v4 · Topic v\d+$/)).toBeVisible();
     await expect(ownerHeader.getByText("Purpose confirmed after response loss", { exact: true })).toBeVisible();
     await expect(ownerHeader.getByText(/^Changed by tracer_owner at .* UTC: Retry must not revise twice$/)).toBeVisible();
@@ -404,11 +403,11 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     // Existing S-03 remains independent and available below S-02.
     await expect(owner.getByRole("heading", { name: "Private AI facilitation", exact: true })).toBeVisible();
     await expect(owner.getByRole("button", { name: "Open private session", exact: true })).toBeVisible();
-    await member.goto(`/topic/${deniedTopic}`);
+    await openTopic(member, deniedTopic, null);
     await expect(member.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
     const deniedText = await member.locator("body").innerText();
     const deniedAria = await member.locator("body").ariaSnapshot();
-    await member.goto(`/topic/${randomUUID()}`);
+    await openTopic(member, randomUUID(), null);
     await expect(member.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
     expect(await member.locator("body").innerText()).toBe(deniedText);
     expect(await member.locator("body").ariaSnapshot()).toBe(deniedAria);
@@ -417,35 +416,3 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-async function ready(page: Page) {
-  await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
-}
-async function form(page: Page, name: string): Promise<Locator> {
-  // A form inside a closed <details> is hidden from role queries; locate its disclosure by summary.
-  const disclosure = page.locator("details").filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
-  return disclosure.getByRole("form", { name, exact: true });
-}
-async function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
-  // Register both listeners before submitting: the authorized read starts as soon as commit completes.
-  const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("submit_workbench")),
-    target.getByRole("button", { name, exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  const result = await response.json();
-  await expect(target.getByRole("status")).toHaveText("Committed.");
-  await (await refresh).finished();
-  await ready(page);
-  return result;
-}

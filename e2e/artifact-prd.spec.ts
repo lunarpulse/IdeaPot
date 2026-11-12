@@ -3,8 +3,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   agreeOnWording, artifactDraft, artifactForm, artifactPanel, artifactsRead, ask, commandId, containsJsonString, decisionPanel, disclosure, events, form, freshCommand, kinds, live,
-  generatePrd, loseNextResponse, noLeaks, notificationKeys, officializeFrom, openArtifacts, openOfficialView, openSession, probe, ready, reloadArtifacts, replay, seedPremiseClaims,
-  onlyIds, seedTopic, setupDecisionTopic, topicLine, workbench,
+  generatePrd, loseNextResponse, noLeaks, notificationKeys, officializeFrom, openArtifacts, openOfficialView, openSession, openTopic, probe, reflected, reloadArtifacts, replay,
+  routes, seedPremiseClaims, onlyIds, seedTopic, setupDecisionTopic, topicLine, workbench,
 } from "./support";
 import type { DecisionFixture, GenerateRequest, PremiseClaims } from "./support";
 
@@ -103,9 +103,8 @@ test("two current members read the same PRD draft and lineage of the official co
 
     // The S-08 panel, the official content and the topic version before anything is generated.
     // A fresh load, so the capture and the later one both come from a page with no form state left from setup.
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+    await openTopic(owner, topic);
+    await reflected(decisionPanel(owner));
     await expect(decisionPanel(owner)).not.toContainText("Loading decision");
     const decisionBefore = withoutReadAt(await decisionPanel(owner).innerText());
     const versionBefore = await topicLine(owner).innerText();
@@ -200,9 +199,8 @@ test("two current members read the same PRD draft and lineage of the official co
     }
 
     // Generating changed neither the S-08 panel, the official content nor the topic version.
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+    await openTopic(owner, topic);
+    await reflected(decisionPanel(owner));
     await expect(decisionPanel(owner)).not.toContainText("Loading decision");
     expect(withoutReadAt(await decisionPanel(owner).innerText())).toBe(decisionBefore);
     await expect(topicLine(owner)).toHaveText(versionBefore);
@@ -273,7 +271,7 @@ test("generation is refused without official content, for unsupported and contro
     expect([outsider.status, outsider.text]).toEqual([missing.status, missing.text]);
     expect(outsider.text).toContain("not found");
     expect(outsider.text).not.toContain(serverNoOfficial);
-    await observer.goto(`/topics/${empty}/artifacts`);
+    await observer.goto(routes.artifacts(empty));
     await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
     await noLeaks(observer, [emptyTitle, noOfficialReason, serverNoOfficial]);
 

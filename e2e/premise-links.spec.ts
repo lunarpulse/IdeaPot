@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attention, checkUnderstanding, decisionPanel, disclosure, events, expectTopicVersionOf, form, kinds, loseAgreementAcknowledgement, notificationKeys, officialContent,
-  opened, openOfficialView, premiseBox, premiseStatus, probe, readyUnderstanding, register, reloadReflected, replay, seedPremiseClaims, seedTopic, signIn, stateDecision,
-  submitTo, understanding, uuids, workbench,
+  attention, checkUnderstanding, decisionPanel, disclosure, events, expectTopicVersionOf, feedbackMessage, form, kinds, loseAgreementAcknowledgement, notificationKeys, officialContent,
+  opened, openOfficialView, premiseBox, premiseStatus, probe, readyTopic, register, reloadReflected, replay, routes, seedPremiseClaims, seedTopic, signIn, stateDecision,
+  submitTo, summaryOf, understanding, uuids, workbench,
 } from "./support";
 import type { PremiseClaims } from "./support";
 
@@ -87,7 +87,7 @@ test("a linked premise's chain change advances the topic for every member, and s
       await expect(changes).toHaveCount(1);
       await expect(changes).toContainText(changed);
       await expect(changes.locator("p")).toHaveText(`Chain: “${claims.text.p}” → “${claims.text.q}”`);
-      await expect(decisionPanel(page).locator('[data-component="feedback-message"]').getByText(changed, { exact: true })).toBeVisible();
+      await expect(feedbackMessage(decisionPanel(page)).getByText(changed, { exact: true })).toBeVisible();
       await expect(decisionPanel(page).getByText(consensusOn(1), { exact: true })).toHaveCount(0);
     }
     for (const page of [observer, consultant]) await expect(attention(page).getByText(attentionReason, { exact: true })).toBeVisible();
@@ -147,7 +147,7 @@ test("a revised Topic members material cited in the premise chain shows the prem
     const materialReason = `No longer current: “${claims.text.material}” changed from v1 to v2 at Topic v${t + 1}. Reason: ${reason}.`;
     const premiseChange = `Premise changed — review needed: “${claims.text.material}” changed from v1 to v2 at Topic v${changedAt}; it is cited by “${claims.text.q}”, on which decision premise “${claims.text.p}” depends.`;
     for (const page of fixture.pages) {
-      await expect(decisionPanel(page).locator('[data-component="feedback-message"] li')).toHaveText([materialReason, premiseChange]);
+      await expect(feedbackMessage(decisionPanel(page)).locator("li")).toHaveText([materialReason, premiseChange]);
       await expect(premiseStatus(page)).toHaveText(statusNeeded(1, changedAt));
     }
 
@@ -225,7 +225,7 @@ test("a revision replaces the premise set; former premises, citation-only review
       await expect(premises).toHaveCount(1);
       await expect(premises).toContainText(`${conditional}: “${claims.text.u}” Condition: ${claims.text.uCondition}`);
       const earlier = disclosure(decisionPanel(page), "Earlier wording versions");
-      await earlier.locator(":scope > summary").click();
+      await summaryOf(earlier).click();
       await expect(earlier.getByRole("article").getByText(`Premises: “${claims.text.p}”`, { exact: true })).toBeVisible();
     }
 
@@ -296,11 +296,9 @@ async function setup(browser: Browser, label: string, prepare: (directory: strin
       await signIn(page, handles[index], passwords[index]!);
       // Capture the real workbench read request rather than guessing its URL and encoding.
       const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-      await page.goto(`/topic/${topic}`);
+      await page.goto(routes.topic(topic));
       requests.push((await loaded).request());
-      await readyUnderstanding(page);
-      await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-      await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+      await readyTopic(page);
     }
     return {
       directory, unique, topic, claims, pages, workbenchRequest: requests[0],

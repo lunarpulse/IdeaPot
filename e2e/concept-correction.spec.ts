@@ -6,7 +6,7 @@ import {
   endKey, events, executionItem, executionRequest, fillConcept, generatePrd, haltedOpen, impactAt, impactChange, impactReview, linkItem, live, loseNextResponse, meaningItem, noLeaks,
   officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openHeading, openImpactReview, opened, openTopicAttention, poseClientQuestion, probe,
   reconsiderationPanel, recordClientAnswer, recordLink, recordProgress, registerExecution, reloadConcepts, replayText, retractLink, run, seedTopic, seedTopicAccounts, targetCandidate,
-  utcDay, uuid, workbench,
+  routes, utcDay, uuid, workbench,
 } from "./support";
 import type { ArtifactImpactRead, CorrectionImpactRead } from "./support";
 
@@ -467,7 +467,7 @@ test("an Only-me link source stays its owner's while every member reads the same
       expect(denied.text).not.toContain(outsideText);
     }
     expect((await replayText(owner, outsideConcepts.request, bodyFor(outsideConcepts.request, other))).text).toContain("correction_impact");
-    await observer.goto(`/topics/${other}/concepts`);
+    await observer.goto(routes.concepts(other));
     await expect(observer.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
     await noLeaks(observer, [outsideText]);
 

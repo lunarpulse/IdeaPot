@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { commit, form, ready } from "./support";
+import { commit, form, lastDisclosureSummary, openTopic, ready, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -78,9 +78,9 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     const topic = seedTopic(directory, `attachments-${unique}`, `Attachments ${unique}`);
     const owner = await ownerContext.newPage();
     const member = await memberContext.newPage();
-    await signIn(owner, "tracer_owner", ownerPassword);
-    await signIn(member, "tracer_observer", memberPassword);
-    for (const page of [owner, member]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
+    for (const page of [owner, member]) { await openTopic(page, topic); }
     const materials = member.getByRole("region", { name: "Materials", exact: true });
 
     const registration = await form(member, "Register material");
@@ -221,9 +221,9 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     const topic = seedTopic(directory, `extraction-${unique}`, `Extraction ${unique}`);
     const owner = await ownerContext.newPage();
     const member = await memberContext.newPage();
-    await signIn(owner, "tracer_owner", ownerPassword);
-    await signIn(member, "tracer_observer", memberPassword);
-    for (const page of [owner, member]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
+    for (const page of [owner, member]) { await openTopic(page, topic); }
 
     const registration = await form(member, "Register material");
     const file = registration.getByLabel("Material file", { exact: true });
@@ -330,7 +330,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await unconfirmedRevision.getByLabel("Reason for new version", { exact: true }).fill("Scanned copy of the brief");
     await commit(member, unconfirmedRevision, "Register new version");
     await expect(record).toContainText("tracer_observer · Version 3");
-    await claimRecord.locator(":scope > details").last().locator("summary").click();
+    await lastDisclosureSummary(claimRecord).click();
     const review = claimRecord.getByRole("form", { name: "Review claim", exact: true });
     await expect(review.getByLabel(new RegExp(`^${pdfTitle} v`))).toHaveCount(0);
     await review.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
@@ -364,9 +364,9 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     const topic = seedTopic(directory, `images-${unique}`, `Images ${unique}`);
     const owner = await ownerContext.newPage();
     const member = await memberContext.newPage();
-    await signIn(owner, "tracer_owner", ownerPassword);
-    await signIn(member, "tracer_observer", memberPassword);
-    for (const page of [owner, member]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
+    for (const page of [owner, member]) { await openTopic(page, topic); }
     const materials = member.getByRole("region", { name: "Materials", exact: true });
 
     const registration = await form(member, "Register material");
@@ -563,12 +563,4 @@ function seedTopic(directory: string, key: string, title: string): string {
   const topic = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
   if (!topic) throw new Error(`Seed CLI omitted topic ${key}`);
   return topic;
-}
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
 }

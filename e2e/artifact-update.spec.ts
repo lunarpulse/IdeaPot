@@ -5,7 +5,7 @@ import {
   artifactBadgeTexts, artifactBadges, artifactDraft, artifactMarkForm, artifactPanel, artifactsRead, artifactStatus, artifactUpdateForm, commandId, conflict, decisionPanel,
   decisionText, disclosure, events, freshCommand, generatePrd, kinds, live, loseNextResponse, markBoundary, markDraft, markFact, noLeaks, notificationKeys, officialize, officializedWithPremise,
   onlyIds, openArtifacts, openOfficialView, openPreview, openRefinement, openWorkbench, partsOf, probe, register, reloadArtifacts, replay, reviewedRequest, run, seedTopicAccounts,
-  stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, updateDraft, workbench,
+  routes, stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, updateDraft, workbench,
 } from "./support";
 import type { DecisionFixture, MarkRequest, PremiseClaims, UpdateRequest } from "./support";
 
@@ -458,7 +458,7 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     expect(outsiderMark.ok).toBe(false);
     expect([outsiderMark.status, outsiderMark.text]).toEqual([missingMark.status, missingMark.text]);
     expect(outsiderMark.text).toContain("not found");
-    await observer.goto(`/topics/${outside.topic}/artifacts`);
+    await observer.goto(routes.artifacts(outside.topic));
     await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
     await expect(artifactPanel(observer).locator("#artifact-drafts")).toHaveCount(0);
     await noLeaks(observer, [`Artifacts outside ${unique}`, markBoundary]);

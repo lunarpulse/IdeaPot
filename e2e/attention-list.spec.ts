@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { ask as askPrivately, attention, attentionItems, attentionRead as readAttention, commandId, composer, expectSelection, incoming, itemByKey, noLeaks, notificationsRegion, openSession, openSettings, privatePanel, ready, remaining, replay, requestPreview, run, saveSettings, settingsForm, signIn, useSettings } from "./support";
+import { answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, commandId, composer, expectSelection, hydrated, incoming, itemByKey, noLeaks, notificationsRegion, openHome, openSession, openSettings, openTopic, privatePanel, remaining, replay, requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, useSettings, versionShown } from "./support";
 import type { Delivery, Settings } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -50,7 +50,7 @@ const settingsLine = (settings: Settings) =>
 
 const announcement = (page: Page) => attention(page).locator("#attention-announcement");
 const itemsOfTopic = (page: Page, title: string) => attentionItems(page).filter({ has: page.getByText(`Topic: ${title}`, { exact: true }) });
-const sentItem = (page: Page, question: string) => page.locator('[data-component="sent-expert-requests"]').getByRole("listitem").filter({ hasText: `Question: ${question}` });
+const sentItem = (page: Page, question: string) => sentList(page).getByRole("listitem").filter({ hasText: `Question: ${question}` });
 
 test("the related expert's batched request item and everyone's unresolved dissent, with persistent read marks", async ({ browser }) => {
   test.setTimeout(240_000);
@@ -59,7 +59,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     // Baselines from the freshly loaded setup pages, before any setting changes.
     const sectionsBeforeSettings = [await memberSections(observer), await memberSections(consultant)];
     await fixture.applySettings();
-    for (const page of fixture.pages) await openTopic(page, fixture.topic);
+    for (const page of fixture.pages) await topicAttention(page, fixture.topic);
     expect([await memberSections(observer), await memberSections(consultant)]).toEqual(sectionsBeforeSettings);
 
     // The owner sends a unique request to R while R's S-02 list is already loaded.
@@ -88,7 +88,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     await expect(announcement(observer)).toHaveText("");
     expect(await announced(observer)).toEqual([]);
 
-    const home = await openHome(observer, list => list.items.some(item => item.item_key === request.item_key));
+    const home = await homeAttention(observer, list => list.items.some(item => item.item_key === request.item_key));
     expect(home.list.settings).toEqual(EXPERT_DAILY);
     const onHome = itemByKey(observer, request.item_key);
     await expect(onHome.locator("p")).toHaveText([requestLines[0], `Topic: ${fixture.title}`, ...requestLines.slice(1)]);
@@ -96,24 +96,24 @@ test("the related expert's batched request item and everyone's unresolved dissen
     await expect(attention(observer).getByText("Change them under Sharing settings in any of your topics.", { exact: true })).toBeVisible();
     for (const secret of secrets) expect(home.text).not.toContain(secret);
     await noLeaks(observer, secrets);
-    await openTopic(observer, fixture.topic, list => list.items.some(item => item.item_key === request.item_key));
+    await topicAttention(observer, fixture.topic, list => list.items.some(item => item.item_key === request.item_key));
 
     // Fence: a later public material proves the request commit precedes B's fresh reads.
     const fenceTitle = `Fence material ${fixture.unique}`;
     workbench(fixture, handles[0], { RegisterMaterial: { filename: "fence.md", title: fenceTitle, body: `# ${fenceTitle}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
-    const unrelated = await openTopic(consultant, fixture.topic);
+    const unrelated = await topicAttention(consultant, fixture.topic);
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
     expect(unrelated.list.items).toEqual([]);
     await expect(attention(consultant).getByText("Nothing needs your attention right now.", { exact: true })).toBeVisible();
-    const unrelatedHome = await openHome(consultant);
+    const unrelatedHome = await homeAttention(consultant);
     expect(unrelatedHome.list.items.filter(item => item.topic_id === fixture.topic)).toEqual([]);
     await expect(itemsOfTopic(consultant, fixture.title)).toHaveCount(0);
     for (const text of [unrelated.text, unrelatedHome.text]) {
       for (const secret of [...secrets, sent.request_id, request.item_key]) expect(text).not.toContain(secret);
     }
     await noLeaks(consultant, [...secrets, sent.request_id, request.item_key]);
-    await openTopic(consultant, fixture.topic);
+    await topicAttention(consultant, fixture.topic);
 
     // B objects to the owner's claim: the contributor's own review item, announced immediately.
     const claim = record(fixture, `Pilot evidence is sufficient ${fixture.unique}`, "Uncertainty", null);
@@ -151,16 +151,16 @@ test("the related expert's batched request item and everyone's unresolved dissen
     expect(await announced(owner)).toEqual([reviewAnnouncement, dissentAnnouncement]);
 
     // R marks the dissent read: it stays listed as Read for R only, and S-07/S-08 do not change.
-    await openTopic(observer, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
-    await openTopic(consultant, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
+    await topicAttention(observer, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
+    await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     const sectionsBeforeRead = [await memberSections(observer), await memberSections(consultant)];
     await markRead(observer, fixture.topic, unresolved.item_key);
     await expect(itemByKey(observer, request.item_key).locator("p").last()).toHaveText("Unread");
-    const reopened = await openTopic(observer, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
+    const reopened = await topicAttention(observer, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     expect(reopened.list.items.find(item => item.item_key === unresolved.item_key)?.read).toBe(true);
     await expect(itemByKey(observer, unresolved.item_key).locator("p").last()).toHaveText("Read");
     await expect(itemByKey(observer, unresolved.item_key).getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
-    const other = await openTopic(consultant, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
+    const other = await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     expect(other.list.items.find(item => item.item_key === unresolved.item_key)?.read).toBe(false);
     await expect(itemByKey(consultant, unresolved.item_key).locator("p").last()).toHaveText("Unread");
     expect([await memberSections(observer), await memberSections(consultant)]).toEqual(sectionsBeforeRead);
@@ -174,7 +174,7 @@ test("a changed conditional premise reaches every member until the conclusion is
   await withFixture(browser, async fixture => {
     const [owner, observer, consultant] = fixture.pages;
     await fixture.applySettings();
-    for (const page of fixture.pages) await openTopic(page, fixture.topic);
+    for (const page of fixture.pages) await topicAttention(page, fixture.topic);
     await openSession(owner);
     await ask(owner, `Private premise question ${fixture.unique}`);
     const sent = await sendRequest(owner, `Is the May start realistic ${fixture.unique}?`, `The plan depends on it ${fixture.unique}`);
@@ -223,25 +223,25 @@ test("a changed conditional premise reaches every member until the conclusion is
     await expect(attention(owner)).not.toContainText(answer);
     await expect.poll(() => announced(owner)).toContain(announcementOf("Expert requests", reasons.answered));
     await markRead(owner, fixture.topic, answerItem.item_key);
-    await openTopic(owner, fixture.topic, list => list.items.some(item => item.item_key === answerItem.item_key && item.read));
+    await topicAttention(owner, fixture.topic, list => list.items.some(item => item.item_key === answerItem.item_key && item.read));
     await expect(itemByKey(owner, answerItem.item_key).locator("p").last()).toHaveText("Read");
 
     // A dispute keeps the topic on R's S-01 until R loses access.
     const disputing = record(fixture, `A May start is unrealistic ${fixture.unique}`, "Uncertainty", null);
     workbench(fixture, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: conclusion, kind: "Disputes" } });
-    await openHome(observer, list => list.items.some(item => item.topic_id === fixture.topic && item.reason === reasons.dispute));
+    await homeAttention(observer, list => list.items.some(item => item.topic_id === fixture.topic && item.reason === reasons.dispute));
     await expect(itemsOfTopic(observer, fixture.title).filter({ has: observer.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
     await expect(attentionItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
 
     fixture.removeObserver();
     await expect(itemByKey(owner, answerItem.item_key)).toHaveCount(0);
-    const ownerAfter = await openTopic(owner, fixture.topic, list => list.items.some(item => item.reason === reasons.dispute));
+    const ownerAfter = await topicAttention(owner, fixture.topic, list => list.items.some(item => item.reason === reasons.dispute));
     expect(ownerAfter.list.items.map(item => item.item_key)).not.toContain(answerItem.item_key);
     await expect(itemByKey(owner, answerItem.item_key)).toHaveCount(0);
-    const observerHome = await openHome(observer);
+    const observerHome = await homeAttention(observer);
     expect(observerHome.list.items.filter(item => item.topic_id === fixture.topic)).toEqual([]);
     await expect(itemsOfTopic(observer, fixture.title)).toHaveCount(0);
-    await observer.goto(`/topic/${fixture.topic}`);
+    await openTopic(observer, fixture.topic, null);
     await expect(observer.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
     await expect(attention(observer)).toHaveCount(0);
   });
@@ -256,7 +256,7 @@ test("S-12 personal notification settings persist, never change the list, and do
     const disputing = record(fixture, `Pilot costs exceed the budget ${fixture.unique}`, "Uncertainty", null);
     workbench(fixture, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: disputed, kind: "Disputes" } });
     await useSettings(consultant, fixture.topic, IMMEDIATE);
-    const before = await openTopic(consultant, fixture.topic, list => list.items.some(item => item.reason === reasons.dispute));
+    const before = await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.reason === reasons.dispute));
     expect(before.list.settings).toEqual(IMMEDIATE);
     await expect(attention(consultant).getByRole("link", { name: "Notification settings", exact: true })).toHaveAttribute("href", `/topics/${fixture.topic}/sharing-settings#notification-settings-heading`);
 
@@ -277,9 +277,9 @@ test("S-12 personal notification settings persist, never change the list, and do
     const changesDaily: Settings = { expert_requests: "immediate", changes_affecting_me: "daily_summary" };
     await saveSettings(consultant, changesDaily);
     expect(await openSettings(consultant, fixture.topic)).toEqual(changesDaily);
-    const home = await openHome(consultant);
+    const home = await homeAttention(consultant);
     expect(home.list.settings).toEqual(changesDaily);
-    const after = await openTopic(consultant, fixture.topic, list => list.settings.changes_affecting_me === "daily_summary");
+    const after = await topicAttention(consultant, fixture.topic, list => list.settings.changes_affecting_me === "daily_summary");
     await expect(attention(consultant).getByText(settingsLine(changesDaily), { exact: true })).toBeVisible();
     expect(after.list.items.map(item => item.item_key).sort()).toEqual(before.list.items.map(item => item.item_key).sort());
 
@@ -287,7 +287,7 @@ test("S-12 personal notification settings persist, never change the list, and do
     const pages = [];
     for (const id of [fixture.other, randomUUID()]) {
       const response = consultant.waitForResponse(response => response.url().includes("/api/read_sharing_policy"));
-      await consultant.goto(`/topics/${id}/sharing-settings`);
+      await consultant.goto(routes.sharingSettings(id));
       await expect(consultant.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
       const denied = await response;
       expect(denied.ok()).toBe(false);
@@ -355,7 +355,7 @@ async function setup(browser: Browser): Promise<Fixture> {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`); await ready(page);
+      await openTopic(page, topic);
     }
     // Settings are personal and persist per account: each is read and changed
     // through a topic its account can still open (R may lose the first topic).
@@ -412,19 +412,18 @@ function record(fixture: Fixture, body: string, state: string, condition: string
 const attentionRead = (page: Page, scope: string | null, accept: (list: AttentionList) => boolean, timeout?: number) => readAttention<AttentionList>(page, scope, accept, timeout);
 
 /** Loads S-02 and waits for its first attention read; the list is then the baseline for live announcements. */
-async function openTopic(page: Page, topic: string, accept: (list: AttentionList) => boolean = () => true) {
+async function topicAttention(page: Page, topic: string, accept: (list: AttentionList) => boolean = () => true) {
   const read = attentionRead(page, topic, accept);
-  await page.goto(`/topic/${topic}`); await ready(page);
+  await openTopic(page, topic);
   const result = await read;
   await expect(attention(page).getByText(settingsLine(result.list.settings), { exact: true })).toBeVisible();
   return result;
 }
 
 /** Loads S-01. It reads every topic of the account, which grows with repeated suite runs. */
-async function openHome(page: Page, accept: (list: AttentionList) => boolean = () => true) {
+async function homeAttention(page: Page, accept: (list: AttentionList) => boolean = () => true) {
   const read = attentionRead(page, null, accept);
-  await page.goto("/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
+  await openHome(page);
   const result = await read;
   await expect(attention(page).getByText(settingsLine(result.list.settings), { exact: true })).toBeVisible({ timeout: 60_000 });
   return result;
@@ -435,8 +434,8 @@ async function memberSections(page: Page): Promise<string[]> {
   const texts: string[] = [];
   for (const id of ["understanding", "decision"]) {
     const section = page.locator(`section#${id}`);
-    await expect(section).toHaveAttribute("data-hydrated", "true");
-    await expect(section.locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
+    await hydrated(section);
+    await versionShown(section);
     texts.push((await section.innerText()).replace(readAt, "Read at [read timestamp]"));
   }
   return texts;
@@ -488,7 +487,7 @@ async function answerRequest(page: Page, sent: ExpertRequest, answer: string) {
   const answerForm = incoming(page).getByRole("form", { name: "Expert answer", exact: true });
   await answerForm.getByRole("textbox", { name: "Your answer", exact: true }).fill(answer);
   await answerForm.getByRole("button", { name: "Preview answer", exact: true }).click();
-  const preview = page.locator('[data-component="expert-answer-preview"]');
+  const preview = answerPreview(page);
   await expect(preview.getByText(`Answer: ${answer}`, { exact: true })).toBeVisible();
   const [response] = await Promise.all([
     page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("answer_expert_request")),

@@ -3,7 +3,7 @@ import {
   affectedUndetermined, artifactDraft, artifactImpactKeys, artifactImpacts, artifactPanel, artifactsRead, correctClientStatement, correctionRow, executionItem, executionRequest,
   generatedDrafts, generatedDraftsHeading, generatePrd, haltedOpen, haltedState, impactChange, impactLines, impactReview, impactReviewHeading, importArtifact, importedImpactText, importedImpacts,
   linkArtifact, live, noDraftImpacts, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openDraft, openImpactReview, recordClientOpinion,
-  recordLaterStatement, registerExecution, reloadArtifacts, run, seedTopicAccounts, utcDay, workbench,
+  recordLaterStatement, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, utcDay, workbench,
 } from "./support";
 import type { ArtifactImpactRead, ArtifactImport } from "./support";
 
@@ -212,7 +212,7 @@ test("a corrected and a superseded client statement a claim cited, and an open r
     // The correction is the first recorded cause after the official record: it opens reconsideration 1 in its own batch.
     expect(firstImpact).toMatchObject({ draft_version: 1, part: dissentPart, cause: "Client statement 1 was corrected: wording version 1 → 2.", reconsideration: { number: 1, status: "open" }, change_topic_version: correction.result.context_topic_version });
     const t = correction.result.context_topic_version!;
-    await owner.goto(`/topic/${topic}`);
+    await owner.goto(routes.topic(topic));
     await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted", live);
     await expect(owner.locator("#execution-1-state")).toHaveText(haltedState);
     await expect(executionRequest(owner, 1)).toHaveText(haltedOpen(t, 1, 1));
@@ -267,7 +267,7 @@ test("a corrected and a superseded client statement a claim cited, and an open r
     const revision = impactsOf(openedRead.drafts[0])[3];
     expect(revision).toMatchObject({ part: premisesPart, cause: invariantRevised(1, 2), reconsideration: { number: 1, status: "open" } });
     expect(revision.change_topic_version).toBeGreaterThan(later.result.context_topic_version!);
-    await owner.goto(`/topic/${topic}`);
+    await owner.goto(routes.topic(topic));
     await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted", live);
     await expect(executionRequest(owner, 1)).toHaveText(requests[0]);
     await expect(executionRequest(owner, 2)).toHaveText(requests[1]);
@@ -354,10 +354,10 @@ test("a draft from before any invariant shows an undetermined impact only, priva
     onlyIds(JSON.stringify(ownerLive.value.drafts), unique, []);
 
     // The observer is not a member of the outside topic: the same "not found" on S-10 and S-09, and the topic reads as before.
-    await observer.goto(`/topics/${outside.topic}/artifacts`);
+    await observer.goto(routes.artifacts(outside.topic));
     await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
     await noLeaks(observer, [impact.cause, "Artifact impact review"]);
-    await observer.goto(`/topics/${outside.topic}/impact`);
+    await observer.goto(routes.impact(outside.topic));
     await expect(impactReview(observer)).not.toContainText(generatedDraftsHeading);
     await noLeaks(observer, [impact.cause]);
     expect(stripRead((await openArtifacts<ArtifactsRead>(owner, outside.topic)).value)).toEqual(stripRead(outsideBefore));

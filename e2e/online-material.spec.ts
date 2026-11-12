@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
 import {
-  cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, live, noLeaks, notified, onlinePreview, onlineRegister,
-  openMembersFixture, openSession, probe, ready, register, replay, seedMembersTopic, signInMembers,
+  cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, live, noLeaks, notified, onlinePreview,
+  onlineRegister, openMembersFixture, openSession, openTopic, probe, ready, register, replay, routes, seedMembersTopic, signInMembers,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -67,7 +67,7 @@ async function open(browser: Browser, label: string): Promise<Online> {
     const { topic } = seedMembersTopic(fixture, label);
     await signInMembers(fixture.pages);
     const [owner, observer, consultant] = fixture.pages;
-    for (const page of [owner, observer]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    for (const page of [owner, observer]) { await openTopic(page, topic); }
     return { fixture, topic, owner, observer, consultant, paths: [] };
   } catch (error) {
     await fixture.close();
@@ -158,7 +158,7 @@ test("a member previews an allowed online document and registers it for themselv
     await expect(source.getByText(/^Unconfirmed: /)).toHaveCount(0);
     await expect(record.getByText(`Original location: ${address}`, { exact: true })).toBeVisible();
     await expect(record.getByText(`Original version: ${tracerDocument.etag}`, { exact: true })).toBeVisible();
-    await expect(record.locator("details > summary", { hasText: "Register new version" })).toHaveCount(0);
+    await expect(disclosureSummaryContaining(record, "Register new version")).toHaveCount(0);
     await record.getByRole("button", { name: "Open material", exact: true }).click();
     await expect(record.getByText("Stored copy", { exact: true })).toBeVisible();
     const storedCopy = record.locator("pre").filter({ hasText: copy.marker });
@@ -190,7 +190,7 @@ test("a member previews an allowed online document and registers it for themselv
       if (url.includes("/api/") && !url.includes("/api/events")) answers.push(response.text().catch(() => ""));
     };
     consultant.on("response", collect);
-    await consultant.goto(`/topic/${topic}`);
+    await consultant.goto(routes.topic(topic));
     await expect(consultant.getByRole("heading", { name: "Topic unavailable" })).toBeVisible();
     consultant.off("response", collect);
     expect(answers.length).toBeGreaterThan(0);

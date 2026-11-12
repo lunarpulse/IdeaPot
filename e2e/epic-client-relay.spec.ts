@@ -11,12 +11,12 @@ import {
   executionRequest, executionsRead, form, haltedClosed, haltedOpen, haltedState, impactAt, impactChange, interpretations, itemByKey, laterResult, live,
   noInterpretation, noLeaks, noRelayRecords, noResponseKind, notificationKeys, officialContent, officializeFrom, officialReview, onlyIds, openClientRelay,
   openHeading, openImpactReview, openOfficialView, openResultPreview, openTopicAttention, openWorkbench, opened, outcomeLabel, pastReview,
-  poseClientQuestion, probe, readAnswer, readResponse, readyUnderstanding, reconsiderationPanel, recheckAction, recordClientAnswer,
+  poseClientQuestion, probe, readAnswer, readResponse, readyTopic, reconsiderationPanel, recheckAction, recordClientAnswer,
   recordClientNoResponse, recordClientOpinion, recordClientRelay, recordClientReview, recordLaterStatement, recordResultRelay, registerExecution,
   relayCounts, relaySummary, relaySummaryRead, reloadClientRelay, reloadReflected, replay, resultBoundary, resultExcluded, resultRelay, reviewBinding,
-  reviewBoundary, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, reviewStatus, run, seedTopicAccounts, settledTopicText,
+  reviewBoundary, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, reviewStatus, routes, run, seedTopicAccounts, settledTopicText,
   signIn, stageKept, stageNoResponse, stageRelayed, stateDecision, statementChangedImpact, statementChanged, statementChangedReason, statementChoice,
-  statementCitations, statusLine, supersedeCause, teamInterpretation, topicLine, understanding, utcDay, workbenchRead,
+  statementCitations, statusLine, supersedeCause, teamInterpretation, topicLine, understanding, utcDay, workbenchRead, workbenchRoot, impactReview,
   clientOpinionKind, closedByOfficial, relayedKind,
 } from "./support";
 import type { AttentionLink, DecisionFixture } from "./support";
@@ -121,17 +121,15 @@ async function setup(browser: Browser, label: string) {
     const otherBefore = await otherState(mtab, other.topic);
     for (const page of pages) {
       const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-      await page.goto(`/topic/${topic}`);
+      await page.goto(routes.topic(topic));
       requests.push((await loaded).request());
-      await readyUnderstanding(page);
-      await expect(decisionPanel(page)).toHaveAttribute("data-hydrated", "true");
-      await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+      await readyTopic(page);
     }
     await openWorkbench(mtab, topic);
     const ctab = await contexts[2].newPage();
     await openClientRelay<ClientRelayView>(ctab, topic);
     const global = attentionRead<List>(outsider, null, () => true);
-    await outsider.goto("/");
+    await outsider.goto(routes.home());
     await global;
     await probe(outsider);
     const fixture: DecisionFixture = {
@@ -149,7 +147,7 @@ async function setup(browser: Browser, label: string) {
 /** The unrelated topic B as M sees it: S-02 text, attention keys, S-11 and S-09 reads, each with only its read time normalized. */
 async function otherState(page: Page, topic: string) {
   const attention = await openTopicAttention<List>(page, topic);
-  const text = (await settledTopicText(page, page.locator('[data-component="topic-workbench"]'))).replace(readAt, "Read at [read timestamp]");
+  const text = (await settledTopicText(page, workbenchRoot(page))).replace(readAt, "Read at [read timestamp]");
   const relay = await openClientRelay<ClientRelayView>(page, topic);
   const impact = await openImpactReview<ImpactRead>(page, topic);
   return { attention: attention.items.map(item => `${item.item_key} ${item.reason}`).sort(), text, relay: normalized(relay.value), impact: normalized(impact.value) };
@@ -159,11 +157,11 @@ async function otherState(page: Page, topic: string) {
 async function unavailable(page: Page, screen: "client-relay" | "impact", id: string): Promise<string> {
   const endpoint = screen === "impact" ? "read_impact_review_reflected" : "read_client_relay_reflected";
   const answered = page.waitForResponse(response => response.url().includes(endpoint) && response.request().postDataJSON()?.topic_id === id);
-  await page.goto(`/topics/${id}/${screen}`);
+  await page.goto(screen === "impact" ? routes.impact(id) : routes.clientRelay(id));
   const response = await answered;
   const text = await response.text();
   await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();
-  await expect(page.locator("section#client-questions, [data-component=\"impact-review\"] [data-reflected-cursor]")).toHaveCount(0);
+  await expect(page.locator("section#client-questions").or(impactReview(page).locator("[data-reflected-cursor]"))).toHaveCount(0);
   return `${response.status()} ${text}`;
 }
 
@@ -171,7 +169,7 @@ async function unavailable(page: Page, screen: "client-relay" | "impact", id: st
 async function outsiderSeesNothing(outsider: Page, topic: string) {
   expect(await kindsFor(outsider, topic)).toEqual([]);
   const global = attentionRead<List>(outsider, null, () => true);
-  await outsider.goto("/");
+  await outsider.goto(routes.home());
   expect((await global).list.items.filter(item => item.topic_id === topic)).toEqual([]);
   await probe(outsider);
 }
@@ -963,7 +961,7 @@ test("silence, a stale relay, a recorded no response, team agreement, officializ
       // The global S-01 list of every member holds no relay item of this topic.
       for (const page of pages) {
         const global = attentionRead<List>(page, null, () => true);
-        await page.goto("/");
+        await page.goto(routes.home());
         const { list } = await global;
         expect(relayItems(list).filter(item => item.topic_id === topic)).toEqual([]);
         absentFrom([list], [reasonText, ...reasonText.split("\n")]);

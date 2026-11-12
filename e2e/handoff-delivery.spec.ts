@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
-  artifactsRead, cliLive, commandId, conceptMaterialChoice, correctMeaning, createConcept, endKey, events, expectTopicVersionOf, form, generatePrd, handoffExport, handoffForm,
+  artifactsRead, cliLive, commandId, conceptMaterialChoice, correctMeaning, createConcept, disclosures, endKey, events, expectTopicVersionOf, form, generatePrd, handoffExport, handoffForm,
   handoffPanel, handoffPreview, handoffRead, handoffRecords, live, loseNextResponse, noLeaks, officializedWithPremise, openArtifacts, openConcepts, openHandoff,
-  openMembersFixture, probe, recordLink, recordRelation, register, reloadConcepts, run, seedMembersTopic, signInMembers, targetCandidate, utcDay, utcMidnight, workbench,
+  openMembersFixture, probe, recordLink, recordRelation, register, reloadConcepts, routes, run, seedMembersTopic, signInMembers, targetCandidate, utcDay, utcMidnight, workbench,
 } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -369,7 +369,7 @@ test("a member exports the previewed official record, PRD draft, two concepts an
     // Both members' rows are identical and in the fixed wording; a delivered export offers no further statement.
     for (const page of [owner, observer]) {
       await expect(recordPart(page, 1, "status")).toHaveText(deliveredLine(today, OWNER, 1));
-      await expect(record(page, 1).locator("details")).toHaveCount(0);
+      await expect(disclosures(record(page, 1))).toHaveCount(0);
     }
     const rows = await Promise.all([owner, observer].map(page => record(page, 1).innerText()));
     expect(withoutTimes(rows[0])).toBe(withoutTimes(rows[1]));
@@ -591,7 +591,7 @@ test("a member removed while their export's outcome is unknown gets Topic unavai
     for (const page of [consultant, observer]) {
       const [read] = await Promise.all([
         page.waitForResponse(candidate => candidate.url().includes("read_handoff_candidates_reflected")),
-        page.goto(`/topics/${topic}/handoff`),
+        page.goto(routes.handoff(topic)),
       ]);
       expect(read.ok()).toBe(false);
       const readText = await read.text();

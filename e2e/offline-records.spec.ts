@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { Page, Request } from "@playwright/test";
-import { commit, form, ready } from "./support";
+import type { Request } from "@playwright/test";
+import { commit, disclosureSummaryContaining, form, openTopic, permissionPanel, ready, sharingPreview, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -31,9 +31,9 @@ test("S-05 offline records: recorder, known time and participation context, quot
     const topic = seedTopic(directory, `offline-${unique}`, `Offline records ${unique}`);
     const owner = await ownerContext.newPage();
     const member = await memberContext.newPage();
-    await signIn(owner, "tracer_owner", ownerPassword);
-    await signIn(member, "tracer_observer", memberPassword);
-    for (const page of [owner, member]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
+    for (const page of [owner, member]) { await openTopic(page, topic); }
     const materials = member.getByRole("region", { name: "Materials", exact: true });
 
     const registration = await form(member, "Register material");
@@ -108,7 +108,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(missingGroup.getByRole("group", { name: "Recorder interpretation", exact: true })).toHaveCount(0);
     await expect(missingRecord).not.toContainText("[missing record]");
     // An offline record is never revised; a new record is registered instead.
-    await expect(missingRecord.locator("details > summary", { hasText: "Register new version" })).toHaveCount(0);
+    await expect(disclosureSummaryContaining(missingRecord, "Register new version")).toHaveCount(0);
 
     // A recorder explanation: the interpretation alone, never verified. The
     // input choice survives the previous commit.
@@ -201,8 +201,8 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await reasonField.fill(sharedReason);
     const privateMissing = await commit(member, registration, "Register material");
     await member.locator(`#share-material-${privateMissing.target_id}`).click();
-    const preview = member.locator('[data-component="sharing-preview"]');
-    await expect(preview.locator('[data-component="permission-panel"]')).toBeVisible();
+    const preview = sharingPreview(member);
+    await expect(permissionPanel(preview)).toBeVisible();
     await preview.getByRole("checkbox", { name: "tracer_owner", exact: true }).check();
     await expect(preview.getByRole("button", { name: "Share", exact: true })).toHaveAttribute("aria-disabled", "false");
     await preview.getByRole("button", { name: "Share", exact: true }).click();
@@ -232,12 +232,4 @@ function seedTopic(directory: string, key: string, title: string): string {
   const topic = seeded.topics.find((entry: { key: string }) => entry.key === key)?.topic_id;
   if (!topic) throw new Error(`Seed CLI omitted topic ${key}`);
   return topic;
-}
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
 }

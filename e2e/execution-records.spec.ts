@@ -7,7 +7,7 @@ import type { Browser, Page, Request } from "@playwright/test";
 import {
   cliLive, commandId, conflict, decisionPanel, differ, disclosure, escape, events, executionItem, executions, executionsRead, fillRegistration, form, holds, live,
   missing, noLeaks, notificationKeys, officialContent, officialTopic, openOfficialView, probe, recordProgress, registerExecution, reloadReflected, replay, run,
-  stateJudgment, uuid,
+  stateJudgment, summaryOf, uuid,
 } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
 
@@ -390,7 +390,7 @@ test("a judgment holds only when every required judge states the same one, a sto
       await expect(item.locator("#execution-1-state")).toHaveText(stateLines.resumed);
       await expect(item.locator("#execution-1-held")).toContainText(holds("Resume", 2, t));
       const earlier = disclosure(item, "Earlier judgments");
-      await earlier.locator(":scope > summary").click();
+      await summaryOf(earlier).click();
       await expect(earlier.locator("ol > li")).toHaveText([`Round 1: Stop at Topic v${t}`]);
     }
     await recordProgress<ProgressRequest>(observer, 1, `Contract countersigned ${unique}`, false);
@@ -493,7 +493,7 @@ test("required judges follow the current related members while recorded judgment
       await expect(item.locator("#execution-1-held ul > li")).toHaveCount(2);
       await expect(item).toHaveAttribute("data-execution-state", "stopped");
       const earlier = disclosure(item, "Earlier judgments");
-      await earlier.locator(":scope > summary").click();
+      await summaryOf(earlier).click();
       await expect(earlier.locator("ol > li")).toHaveText([`Round 2: Restrict at Topic v${t1}`, `Round 1: Maintain at Topic v${t0}`]);
     }
 

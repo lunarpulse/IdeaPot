@@ -432,3 +432,11 @@
 ## Deferred from: epic-connector-inputs 11.1–11.3 final review (2026-11-12)
 
 - 전송 계층 진단(예: `RUST_LOG=hyper_util=trace`의 `Http::connect; scheme=…, host=…, port=…`)이 connector 대상 호스트·포트를 stdout 로그 층에 남긴다. adapter 모듈에는 로그가 없지만 하위 HTTP connector가 tracing으로 내보낸다. OTLP 로그 브리지의 전송 대상 제외는 stdout 층에 적용되지 않는다. 운영 envelope의 OTel span-attribute deny processor(13.11)가 소유한다; 그 전에는 운영 `RUST_LOG`에 `hyper_util`·`reqwest` trace를 켜지 않는다(runbook에 적는다).
+
+## Deferred from: epic-experience-conformance 12.2 e2e helper consolidation (2026-11-12)
+
+- 12.13 정리 후보(한 항목): (a) 비구조 중복은 12.2가 옮기지 않았다 — `ask` 11벌, `topicVersion` 6벌, CLI `seed`/`workbench`/`register`, 문장 상수, fixture `open(browser, label)` 3벌(client-relay, concept-meanings, scope-objection), `signInAll`. (b) 변형 프리셋 통합: 12.2는 사본마다 대기 강도를 그대로 보존하는 프리셋(`workbenchCommit`, `understandingCommit`, `decisionCommit`, `topicCommit`, `panelCommit`, `clickCommit`, `proposalClickCommit`, `attributeStatusCommit`, `endpointCommit`, `moduleCommit`, `resolutionCommit`)과 준비 조합(`ready*` V1–V7), `signIn` 옵션(`defaultTimeout`, `waitHydrated`)을 두었다. 어떤 변형이 더 약한 대기(예: 응답 대기 없는 클릭 commit, 홈 hydration 없는 signIn)인지는 통합 시 하나씩 근거로 판단한다. (c) `e2e/support.ts` 분리(구조 helper 절을 별도 모듈로). (d) `data-reflected-cursor` 내용 읽기(`[data-reflected-cursor] > p`), 요소 id 선택자, `toHaveURL` 단언 금지는 이번 검사(R1–R8)에 넣지 않았다.
+
+## Deferred from: epic-experience-conformance 12.2 review (2026-11-12)
+
+- `e2e/check-helpers.mjs`는 계획대로 줄 단위 정규식이라 같은 결합이 다른 철자로 돌아오면 못 잡는다(작은따옴표·백틱 인자, `page.locator(`와 인자를 여러 줄로 나눔, `const tag = "details"; locator(tag)`, `"data-" + "component"` 연결). 12.12 경험 게이트가 이 검사를 흡수할 때 정적 분석(파싱된 호출과 상수 문자열 해석)으로 올릴지 정한다.

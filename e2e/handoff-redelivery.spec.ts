@@ -5,7 +5,7 @@ import {
   artifactsRead, changedHead, choose, cliLive, commandId, compareHeading, confirmBox, correctMeaning, createConcept, endKey, expectTopicVersionOf, form, generatePrd, handoffChanges as changes, handoffCompare as compare, handoffExport,
   handoffForm, handoffPanel, handoffRead, handoffRecord, handoffRecordPart as part, handoffRecords, live, loseNextResponse, noChange, noLeaks, noRecall, notified, notRecorded, officializedWithPremise, openArtifacts, openConcepts, openHandoff,
   prepareButton, previewedHandoff, probe, topicUnavailable as unavailable,
-  recordLink, recordRelation, reloadConcepts, retractRelation, run, seedTopicAccounts, selectBox, stateDelivery, targetCandidate, utcDay, workbench,
+  recordLink, recordRelation, reloadConcepts, retractRelation, routes, run, seedTopicAccounts, selectBox, stateDelivery, targetCandidate, utcDay, workbench,
 } from "./support";
 
 const OWNER = "tracer_owner";
@@ -346,7 +346,7 @@ test("a source withdrawn after delivery shows the withdrawn-sources count and th
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", "tracer_observer"]);
     const [denied] = await Promise.all([
       observer.waitForResponse(candidate => candidate.url().includes("read_handoff_candidates_reflected")),
-      observer.goto(`/topics/${topic}/handoff`),
+      observer.goto(routes.handoff(topic)),
     ]);
     expect(denied.ok()).toBe(false);
     const deniedText = await denied.text();

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { expectTopicVersionOf, form } from "./support";
+import { decisionPanel as panel, expectTopicVersionOf, form, openTopic, proposalClickCommit, signIn, submitForm, understanding, versionShown } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -14,8 +14,6 @@ if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI an
 const expect = baseExpect.configure({ timeout: 15_000 });
 const corrected = "Claim corrected after an objection";
 const limit = "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal";
-const panel = (page: Page) => page.locator('[data-component="consensus-panel"]');
-const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
 const answer = (page: Page, question: string) => page.getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
 const summary = (page: Page, index: number) => page.getByRole("article").filter({ has: page.getByRole("heading", { name: `AI summary ${index}`, exact: true }) });
 
@@ -29,7 +27,7 @@ test("raise, explicit maintained position and rejection record facts without cha
     const disputed = cite(directory, topic, material, "Distinct directed dissent");
     command(directory, topic, { RelateClaim: { claim_id: disputed, related_claim_id: claim, kind: "Disputes" } });
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
-    await signIn(owner, 0); await signIn(member, 1);
+    await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
     await open(member, other);
     const otherVersion = await topicVersion(member);
     await open(owner, topic); await open(member, topic);
@@ -40,7 +38,7 @@ test("raise, explicit maintained position and rejection record facts without cha
     const objection = await raise(record, "The cited conclusion needs a closer look", material);
     await expect(member.locator(`#${await objection.getAttribute("id")}`)).toContainText("Reviewing");
     const maintain = await form(objection, "Maintain objection");
-    await commit(maintain, "Maintain objection");
+    await submitForm(maintain.page(), maintain, "Maintain objection", proposalClickCommit);
     await expect(objection).toContainText(`${handles[0]} maintained their position`);
     await expect(objection.getByText("No reason recorded", { exact: true })).toHaveCount(1);
     const resolve = await form(objection, "Resolve objection");
@@ -77,19 +75,19 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     const otherMaterial = register(directory, other, "Unrelated evidence", "Topic members");
     const otherClaim = cite(directory, other, otherMaterial, "Unrelated claim stays uncertain");
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
-    await signIn(owner, 0); await signIn(member, 1);
+    await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
     await open(owner, other); await ask(owner, "Unrelated question");
     const otherVersion = await topicVersion(owner);
     const otherClaimBefore = await owner.locator(`#claim-${otherClaim}`).textContent();
     await open(owner, topic); await open(member, topic);
     const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill("What does the evidence establish?");
-    await commit(add, "Add key question");
+    await submitForm(add.page(), add, "Add key question", proposalClickCommit);
     for (const page of [owner, member]) await expect(understanding(page)).toContainText("What does the evidence establish?");
     await expectTopicVersionOf(panel(owner), understanding(owner));
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed after checking public evidence");
-    await commit(propose, "Propose decision wording");
+    await submitForm(propose.page(), propose, "Propose decision wording", proposalClickCommit);
     // A proposal replaces its form without a status; the next commit must not race it.
     await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     for (const page of [owner, member]) {
@@ -163,7 +161,7 @@ test("hidden citation exposes only a count to a second viewer and private eviden
     const material = register(directory, topic, secretTitle, "Only me");
     const claim = cite(directory, topic, material, "Claim with restricted citation");
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
-    await signIn(owner, 0); await signIn(member, 1);
+    await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
     await open(owner, topic); await open(member, topic);
     const before = await topicVersion(owner);
     const objection = await raise(owner.locator(`#claim-${claim}`), "Topic-visible reason without source contents", material);
@@ -221,25 +219,12 @@ function register(directory: string, topic: string, title: string, audience: str
 function cite(directory: string, topic: string, material_id: string, body: string) {
   return command(directory, topic, { RecordClaim: { body, form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } });
 }
-async function signIn(page: Page, index: number) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handles[index]);
-  await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-}
 async function open(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`);
-  await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
-  await expect(panel(page).locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
+  await openTopic(page, topic);
+  await versionShown(panel(page));
 }
 async function topicVersion(page: Page) {
   return Number((await panel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
-}
-async function commit(target: Locator, name: string) {
-  await target.getByRole("button", { name, exact: true }).click();
-  if (name !== "Propose decision wording") await expect(target.getByRole("status")).toContainText("Committed.");
 }
 async function raise(record: Locator, reason: string, material: string) {
   const target = await form(record, "Raise objection");
@@ -247,7 +232,7 @@ async function raise(record: Locator, reason: string, material: string) {
   await expect(target).toContainText("Target claim:");
   await target.getByRole("combobox", { name: "Target cited evidence", exact: true }).selectOption(`${material}:1`);
   await target.getByLabel("Reason", { exact: true }).fill(reason);
-  await commit(target, "Raise objection");
+  await submitForm(target.page(), target, "Raise objection", proposalClickCommit);
   const result = record.locator('[id^="objection-"]').filter({ has: record.page().getByText(reason, { exact: true }) });
   await expect(result).toContainText("Reviewing");
   return result;
@@ -256,14 +241,14 @@ async function align(page: Page) {
   const target = await form(understanding(page), "Check understanding");
   await target.getByLabel("What does the evidence establish?", { exact: true }).fill("The claim is still uncertain until reviewed");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed the current topic context");
-  await commit(target, "Check understanding");
+  await submitForm(target.page(), target, "Check understanding", proposalClickCommit);
 }
 async function agree(page: Page) {
   const target = await form(panel(page), "Your statement");
   await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
   await target.getByLabel("Reason", { exact: true }).fill("Agree on this version");
-  await commit(target, "Submit statement");
+  await submitForm(target.page(), target, "Submit statement", proposalClickCommit);
 }
 async function ask(page: Page, question: string) {
   const start = page.getByRole("button", { name: "Open private session", exact: true });

@@ -6,10 +6,10 @@ import {
   clientStatement, cliLive, commandId, commitWorkbench, conflict, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections,
   decisionPanel, disclosure, escape, events, executionItem, executionsRead, fillClientCorrection, fillLaterStatement, form, freshCommand, impactAt,
   impactChange, impactReview, interpretations, laterResult, live, noLeaks, noSuchClientStatement, nothingToCorrect, notificationKeys, notRecorder,
-  officialize, onlyIds, openClientRelay, opened, openImpactReview, openPreview, openTopicAttention, poseClientQuestion, probe, ready, readyUnderstanding,
+  officialize, onlyIds, openClientRelay, opened, openImpactReview, openPreview, openTopic, openTopicAttention, poseClientQuestion, probe, ready, readyUnderstanding,
   reasonControl, reconsiderationPanel, recordClientAnswer, recordClientOpinion, recordLaterStatement, registerExecution, reloadClientRelay, replay, run,
   loseNextResponse as loseNext, seedTopicAccounts, setupDecisionTopic, statementChanged, statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause,
-  supersedeRow, topicLine, topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead, workbenchUnknown,
+  routes, supersedeRow, topicLine, topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead, workbenchUnknown,
 } from "./support";
 import type { ClientCorrectionResult, ClientSupersessionResult } from "./support";
 
@@ -522,7 +522,7 @@ test("any member records what the client said later against a marked answer and 
 
     // S-02 offers statement 3 as current and statement 1 as superseded; the owner's S-07 names the later statement as the cause.
     const candidates = workbenchRead<WorkbenchView>(owner, value => value.client_statements?.length === 3);
-    await owner.goto(`/topic/${topic}`);
+    await owner.goto(routes.topic(topic));
     const offered = (await candidates).value.client_statements!;
     expect(offered.find(item => item.statement === 1)).toMatchObject({ version: 1, superseded_by: 3 });
     expect(offered.find(item => item.statement === 2)).toMatchObject({ version: 2 });
@@ -720,8 +720,7 @@ test("a correction and a later statement whose responses are lost are confirmed 
     await clientRelayAt(owner, a);
     const impact = await openImpactReview<ImpactReviewRead>(owner, topic);
     expect(impact.value.changes).toEqual([]);
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
+    await openTopic(owner, topic);
     await expect(topicLine(owner)).toHaveText(versionLine);
   } finally { await fixture.close(); }
 });

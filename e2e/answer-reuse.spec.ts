@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, commit, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, perspectiveReason, privatePanel, questionInput, ready, remaining, reuseCandidates as candidates, shareQaWith } from "./support";
+import { answerMarker, askButton, commit, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, hydrated, openSession, openTopic, perspectiveReason, privatePanel, questionInput, ready, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -30,7 +30,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
   const fixture = await setup(browser, 1);
   try {
     const [page] = fixture.pages;
-    await openSession(page, fixture.topic);
+    await openTopicSession(page, fixture.topic);
     await mode(page).selectOption("clarification");
     const question = `Review the recorded evidence ${randomUUID()}`;
     const first = await ask(page, question);
@@ -104,7 +104,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
     await expect(privatePanel(page).getByRole("article")).toHaveCount(2);
 
     // An identical question in another topic must not disclose the prior answer.
-    await openSession(page, fixture.other);
+    await openTopicSession(page, fixture.other);
     await mode(page).selectOption("clarification");
     expect(await find(page, repeated)).toEqual([]);
     await expect(candidates(page)).toHaveCount(0);
@@ -117,7 +117,7 @@ test("shared candidates show attribution and visible-change reasons without beco
   const fixture = await setup(browser, 3);
   try {
     const [owner, member, third] = fixture.pages;
-    await openSession(owner, fixture.topic);
+    await openTopicSession(owner, fixture.topic);
     await mode(owner).selectOption("clarification");
     const question = `Which evidence should we review ${randomUUID()}?`;
     const original = await ask(owner, question);
@@ -132,7 +132,7 @@ test("shared candidates show attribution and visible-change reasons without beco
     const committed = await commit(owner, record, "Record claim");
     await expect(owner.locator(`#claim-${committed.target_id}`)).toContainText(claimBody);
 
-    await openSession(member, fixture.topic);
+    await openTopicSession(member, fixture.topic);
     await mode(member).selectOption("clarification");
     const visible = await find(member, question);
     expect(visible).toHaveLength(1);
@@ -159,15 +159,15 @@ test("shared candidates show attribution and visible-change reasons without beco
     await expect(askButton(member)).toBeEnabled();
     await expect(remaining(member)).toHaveText(`Remaining questions: ${questionLimit}`);
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
-    await expect(member.locator('[data-component="alignment-record"]')).toHaveAttribute("data-hydrated", "true");
+    await hydrated(understanding(member));
     await expect(member.getByRole("button", { name: "Reload understanding", exact: true })).toBeVisible();
-    await expect(member.locator('[data-component="alignment-record"]').getByRole("article")).toHaveCount(0);
+    await expect(understanding(member).getByRole("article")).toHaveCount(0);
     await expect(member.getByText("Current stance", { exact: true })).toHaveCount(0);
     await expect(member.getByText("No decision wording yet.", { exact: true })).toBeVisible();
     expect(writes.requests).toEqual([]);
     writes.stop();
 
-    await openSession(third, fixture.topic);
+    await openTopicSession(third, fixture.topic);
     await mode(third).selectOption("clarification");
     expect(await find(third, question)).toEqual([]);
     await expect(candidates(third)).toHaveCount(0);
@@ -184,12 +184,12 @@ test("revoking a share after listing forces a fresh Use read with only neutral u
   const fixture = await setup(browser, 2);
   try {
     const [owner, member] = fixture.pages;
-    await openSession(owner, fixture.topic);
+    await openTopicSession(owner, fixture.topic);
     const question = `Review this shared answer ${randomUUID()}`;
     const original = await ask(owner, question);
     const marker = answerMarker(original.session);
     await shareTurn(owner);
-    await openSession(member, fixture.topic);
+    await openTopicSession(member, fixture.topic);
     expect(await find(member, question)).toHaveLength(1);
     const use = candidates(member).getByRole("button", { name: "Use this answer", exact: true });
     await expect(use).toBeVisible();
@@ -235,11 +235,11 @@ test("a committed public evidence revision excludes stale own and shared answers
     const material = workbench(fixture.directory, fixture.topic, { RegisterMaterial: { filename: "reuse-evidence.md", title: "Reuse evidence", body: "Original evidence for the reuse question", audience: "Topic members", original_location: "https://example.test/reuse-evidence", source_revision: null, authored_at_micros: null } });
     const claim = workbench(fixture.directory, fixture.topic, { RecordClaim: { body: "A short uncertain claim supported by reuse evidence", form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } });
     const [owner, member] = fixture.pages;
-    await openSession(owner, fixture.topic);
+    await openTopicSession(owner, fixture.topic);
     const question = `Review the cited reuse evidence ${randomUUID()}`;
     await ask(owner, question);
     await shareTurn(owner);
-    await openSession(member, fixture.topic);
+    await openTopicSession(member, fixture.topic);
     expect(await find(member, question)).toHaveLength(1);
     expect(await find(owner, question)).toHaveLength(1);
     await questionInput(owner).fill("");
@@ -286,13 +286,7 @@ async function setup(browser: Browser, count: number) {
     };
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
-      page.setDefaultTimeout(15_000);
-      await page.goto("/login");
-      await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handles[index]);
-      await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-      await page.waitForURL("**/");
-      await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
+      await signIn(page, handles[index], passwords[index]!);
     }
     return { directory, topic: topic("reuse"), other: topic("other"), pages, close: async () => { await Promise.all(contexts.map(context => context.close())); rmSync(directory, { recursive: true, force: true }); } };
   } catch (error) {
@@ -302,11 +296,9 @@ async function setup(browser: Browser, count: number) {
   }
 }
 
-async function openSession(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`); await ready(page);
-  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
-  if (await start.count()) await start.click();
-  await expect(askButton(page)).toBeEnabled();
+async function openTopicSession(page: Page, topic: string) {
+  await openTopic(page, topic);
+  await openSession(page);
 }
 
 async function ask(page: Page, question: string): Promise<{ session: Session; request: AskRequest }> {

@@ -5,7 +5,7 @@ import {
   artifactDraft, artifactsRead, attention, attentionRead, choose, cliLive, containsJsonString, correctMeaning, createConcept, deliveredChangedAction, deliveredChangedImpact,
   deliveredChangedReason, draftReviewAction, draftReviewImpact, draftReviewReason, generateKind, generatePrd, handoffExport, handoffPreview,
   handoffRead, handoffRecord, handoffRecordPart, itemByKey, kinds, knownKinds, live, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openSettings, prepareButton,
-  openTopicAttention, pendingAction, pendingImpact, pendingReason, probe, reloadArtifacts, replay, run, saveSettings, seedTopicAccounts, stateDelivery, updateDraft, useSettings, utcDay, uuid, workbench,
+  openTopicAttention, pendingAction, pendingImpact, pendingReason, probe, reloadArtifacts, replay, routes, run, saveSettings, seedTopicAccounts, stateDelivery, updateDraft, useSettings, utcDay, uuid, workbench,
 } from "./support";
 import type { AttentionLink } from "./support";
 
@@ -333,7 +333,7 @@ test("a withdrawn source leaves the draft without an item and the delivered item
     await expect(attention(consultant)).not.toContainText(claims.text.material);
     // The S-01 list links the same record from the home screen.
     const home = attentionRead<List>(owner, null, () => true);
-    await owner.goto("/");
+    await owner.goto(routes.home());
     expect((await home).list.items.filter(item => item.topic_id === topic).map(item => item.item_key)).toContain(changed.item_key);
     await expect(itemByKey(owner, changed.item_key).getByRole("link", { name: "Open the delivery record (S-10)", exact: true })).toHaveAttribute("href", `/topics/${topic}/handoff#handoff-record-1`);
 
@@ -343,7 +343,7 @@ test("a withdrawn source leaves the draft without an item and the delivered item
       owner: OWNER, title: `Attention outside ${unique}`, purpose: "Give the owner an account lookup", members: [], related: [{ handle: OWNER, reason: `Owns the outside topic ${unique}` }],
     });
     const scoped = attentionRead<List>(consultant, topic, () => true);
-    await consultant.goto(`/topic/${topic}`);
+    await consultant.goto(routes.topic(topic));
     const { request } = await scoped;
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", CONSULTANT]);
     await consultant.reload();
@@ -355,7 +355,7 @@ test("a withdrawn source leaves the draft without an item and the delivered item
     expect(await replay(consultant, request, { ...body, topic_id: randomUUID() })).toEqual(denied);
     for (const secret of [labels, pending.reason, changed.reason]) expect(denied.text).not.toContain(secret);
     const global = attentionRead<List>(consultant, null, () => true);
-    await consultant.goto("/");
+    await consultant.goto(routes.home());
     expect((await global).list.items.filter(item => item.topic_id === topic)).toEqual([]);
     for (const page of [owner, observer]) expect(only(await openTopicAttention<List>(page, topic))).toEqual(changed);
   } finally {

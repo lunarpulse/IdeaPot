@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Browser, Locator, Page, Request } from "@playwright/test";
-import { askButton, checkForm, checkOpener as opener, events, kinds, noLeaks, noUnderstanding, openSession, privatePanel, probe, questionInput, ready, remaining, replay, run, signIn } from "./support";
+import type { Browser, Page, Request } from "@playwright/test";
+import { askButton, breadthDepthChecks, checkForm, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openSession, openTopic, privatePanel, probe, questionInput, ready, remaining, replay, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -32,9 +32,7 @@ const limitation = "This check uses only records you can access. It is not a com
 const changedLine = "Related members changed since this check. Run a new check for a current view.";
 const everyoneLine = "Every related member's perspective appears in the records you can access.";
 const defaultImportance = "Importance: Normal (default — the AI does not rate importance)";
-const results = (page: Page) => privatePanel(page).locator('section[data-component="breadth-depth-check"]');
-const result = (page: Page, number: number) => results(page).filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
-const missingBlock = (section: Locator) => section.locator('[data-component="missing-member-perspectives"]');
+const result = (page: Page, number: number) => breadthDepthChecks(page).filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
 
 test("a private breadth and depth check shows requested and missing areas and missing related-member perspectives without creating alignment", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -120,7 +118,7 @@ test("a private breadth and depth check shows requested and missing areas and mi
       await expect(rows.nth(2 + index)).toHaveAttribute("data-coverage", "missing");
       for (const text of [defaultImportance, "Source: Designated by the AI"]) await expect(rows.nth(2 + index)).toContainText(text);
     }
-    const block = missingBlock(section);
+    const block = missingMemberPerspectives(section);
     await expect(block.getByText("Related members whose perspective is not in the records you can access: 1.", { exact: true })).toBeVisible();
     const link = block.getByRole("link", { name: `View ${handles[2]}'s participation reason`, exact: true });
     await expect(link).toHaveAttribute("href", `#related-member-${handles[2]}`);
@@ -175,7 +173,7 @@ test("a private breadth and depth check shows requested and missing areas and mi
     expect(foreign).toEqual(unknown);
     for (const secret of [...secrets, first.session_id]) expect(foreign.text).not.toContain(secret);
     await owner.reload(); await ready(owner);
-    await expect(results(owner)).toHaveCount(1);
+    await expect(breadthDepthChecks(owner)).toHaveCount(1);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
   } finally { await fixture.close(); }
@@ -197,7 +195,7 @@ test("related members who changed are shown without a reload and a new check ref
     expect(original.records_used.related_reasons).toBe(2);
     const one = result(owner, 1);
     await expect(one).toHaveCount(1);
-    await expect(missingBlock(one).getByRole("link", { name: `View ${handles[2]}'s participation reason`, exact: true })).toBeVisible();
+    await expect(missingMemberPerspectives(one).getByRole("link", { name: `View ${handles[2]}'s participation reason`, exact: true })).toBeVisible();
     await expect(one.getByText(changedLine, { exact: true })).toHaveCount(0);
 
     fixture.removeConsultant();
@@ -280,7 +278,7 @@ async function setup(browser: Browser) {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`); await ready(page);
+      await openTopic(page, topic);
     }
     return {
       directory, unique, topic, ownerId, pages,

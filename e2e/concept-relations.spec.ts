@@ -3,9 +3,9 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
   cliLive, commandId, conceptMaterialChoice, conceptStatementChoice, conceptsPanel, conceptsReadBody, conflict, duplicateLink, correctLink, correctRelation, createConcept, disclosure, duplicateRelation,
-  endKey, events, fillLink, fillRelation, fillRetraction, linkItem, live, loseNextResponse, noLeaks, openClientRelay, openConcepts, openMembersFixture, officialTopic, poseClientQuestion, probe, recordClientAnswer, recordLink,
-  recordRelation, register, relationConflict, relationItem, relationWarning, relationsHeading, relationsNote, relationsPanel, reloadConcepts, replayText, retractLink, retractRelation,
-  retractedRelation, run, seedMembersTopic, selfRelation, signInMembers, targetCandidate, targetUnavailable, utcDay, uuid, workbench, noRelations,
+  endKey, events, fillLink, fillRelation, fillRetraction, isOpen, linkItem, live, loseNextResponse, noLeaks, openClientRelay, openConcepts, openMembersFixture, openTopic, officialTopic, poseClientQuestion, probe, recordClientAnswer, recordLink,
+  recordRelation, register, relationConflict, relationItem, relationPrevious, relationWarning, relationsHeading, relationsNote, relationsPanel, reloadConcepts, replayText, retractLink, retractRelation,
+  retractedRelation, routes, run, seedMembersTopic, selfRelation, signInMembers, summaryOf, targetCandidate, targetUnavailable, utcDay, uuid, workbench, noRelations,
 } from "./support";
 import type {
   ConceptSourceChoice, ConceptsRead, CorrectLinkRequest, CorrectRelationRequest, LinkResult, MeaningLinkRead, RecordLinkRequest, RecordRelationRequest, RelationRead, RelationResult,
@@ -161,7 +161,7 @@ test("two independent meanings get a conditional directed relation and links to 
     // Every form is a closed disclosure with the public-sharing warning right before its save action.
     const closedForm = disclosure(relationsPanel(owner), "Record relation");
     await expect(closedForm).toHaveCount(1);
-    expect(await closedForm.evaluate(element => (element as HTMLDetailsElement).open)).toBe(false);
+    expect(await isOpen(closedForm)).toBe(false);
 
     // Two independent concepts of different recorders.
     const textA = `An account is the party that is billed ${tag}`;
@@ -311,7 +311,7 @@ test("two independent meanings get a conditional directed relation and links to 
     // The shared rows read word for word the same for both members, and nothing was inferred: no further relation, an unchanged decision and official record.
     for (const id of ["#link-1-current", "#link-2-current-target", "#relation-1-current"]) expect(await conceptsPanel(owner).locator(id).innerText()).toBe(await conceptsPanel(observer).locator(id).innerText());
     expect(linked.relations).toHaveLength(2);
-    await owner.goto(`/topic/${topic}`);
+    await openTopic(owner, topic, null);
     await expect(owner.locator("#decision-official-status")).toHaveText(`Official version 1 records decision wording v1 at Topic v${official.topicVersion}. Read it in the Official view of the topic workbench.`, live);
 
     // The claim moves on: the link keeps the version and state it recorded, and says what the target is now.
@@ -350,7 +350,7 @@ test("two independent meanings get a conditional directed relation and links to 
     expect(history.previous[0]).toMatchObject({ version: 1, relation_type: "depends_on", condition: relationCondition, recorded_by: OWNER, reason: null, sources: [{ kind: "statement", handle: 1 }] });
     for (const page of [owner, observer]) {
       await expect(relationItem(page, 1).locator("#relation-1-current > dt")).toHaveText(["Relation type", "From meaning", "To meaning", "Version", "Recorded by", "Change reason", "Sources"]);
-      await expect(relationItem(page, 1).locator("details#relation-1-previous > summary")).toHaveText("Previous versions");
+      await expect(summaryOf(relationPrevious(relationItem(page, 1), 1))).toHaveText("Previous versions");
       await expect(relationItem(page, 1).locator("#relation-1-v1-record > dd").first()).toHaveText("Depends on");
       await expect(relationItem(page, 1).locator("#relation-1-v1-record")).toContainText(relationCondition);
     }
@@ -510,7 +510,7 @@ test("a private source or an access change shows nothing to anyone else: no sour
 
     // A person with an account but no membership gets the one `not found`: no section, no relation, link or number; the commands and the read answer exactly as for an unknown topic.
     const consultantRead = consultant.waitForRequest(sent => sent.url().includes("read_concepts_reflected") && sent.postDataJSON()?.topic_id === topic);
-    await consultant.goto(`/topics/${topic}/concepts`);
+    await consultant.goto(routes.concepts(topic));
     const readRequest = await consultantRead;
     await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
     await expect(relationsPanel(consultant).locator("ol")).toHaveCount(0);

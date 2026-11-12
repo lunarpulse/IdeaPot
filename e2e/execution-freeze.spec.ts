@@ -8,7 +8,7 @@ import {
   attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, commandId, confirmNoChange, conflict, decisionPanel, differ, disclosure, events,
   executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, haltedClosed, haltedOpen, haltedState, holds, impactChange, live, missing,
   officialContent, officialize, officialTopic, openHeading, openImpactReview, openOfficialView, openPreview, probe, ready, reconsiderationPanel, recordProgress,
-  registerExecution, reloadReflected, replay, stateDecision, stateJudgment, statusLine, understanding, uuid, workbench,
+  registerExecution, reloadReflected, replay, routes, stateDecision, stateJudgment, statusLine, understanding, uuid, workbench,
 } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
 
@@ -490,7 +490,7 @@ async function refuse(page: Page, progress: ExecutionCommand<ProgressRequest>, n
 /** Reloads `page` on `topic` and returns the attention list its fresh load read. */
 async function freshAttention(page: Page, topic: string): Promise<AttentionList> {
   const loaded = attentionRead<AttentionList>(page, topic, () => true);
-  await page.goto(`/topic/${topic}`);
+  await page.goto(routes.topic(topic));
   const { list } = await loaded;
   await ready(page);
   return list;

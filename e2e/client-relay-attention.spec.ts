@@ -8,7 +8,7 @@ import {
   poseClientQuestion, probe, readAnswer, readResponse, recheckAction, recordClientAnswer, recordClientNoResponse,
   recordClientRelay, recordClientReview, recordResultRelay, relayCounts, relaySummary, relaySummaryRead, replay,
   reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, run, seedTopicAccounts,
-  setupDecisionTopic, stateDecision, statementChangedImpact, statusLine, understanding, utcDay, uuid,
+  routes, setupDecisionTopic, stateDecision, statementChangedImpact, statusLine, understanding, utcDay, uuid,
 } from "./support";
 import type { AttentionLink } from "./support";
 
@@ -289,7 +289,7 @@ test("silence only changes shared summary counts, hides outside topics and remov
       await noLeaks(page, [noResponseReason, ...noResponseReason.split("\n")]);
     }
     const global = attentionRead<List>(owner, null, () => true);
-    await owner.goto("/");
+    await owner.goto(routes.home());
     expect(relayItems((await global).list).filter(item => item.topic_id === topic)).toEqual([]);
     await openTopicAttention<List>(owner, topic);
     const summaryRequest = consultant.waitForResponse(response => response.ok() && response.url().includes("read_client_relay_summary_reflected"));

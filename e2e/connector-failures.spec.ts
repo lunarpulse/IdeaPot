@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, importAgain, live, noLeaks, notified, onlinePreview, onlineRegister,
-  openMembersFixture, probe, ready, register, seedMembersTopic, signInMembers,
+  cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, importAgain, live, noLeaks, notified,
+  onlinePreview, onlineRegister, openMembersFixture, openTopic, probe, register, seedMembersTopic, signInMembers,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -54,7 +54,7 @@ async function open(browser: Browser, label: string): Promise<Online> {
     const { topic } = seedMembersTopic(fixture, label);
     await signInMembers(fixture.pages);
     const [owner, observer] = fixture.pages;
-    for (const page of [owner, observer]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    for (const page of [owner, observer]) { await openTopic(page, topic); }
     return { fixture, topic, owner, observer, paths: [] };
   } catch (error) {
     await fixture.close();
@@ -269,7 +269,7 @@ test("an outage registered as unconfirmed survives a lost response, stays out of
     await expect(source.getByText("Version kind: ETag", { exact: true })).toBeVisible();
     await expect(source.getByRole("button", { name: "Import again", exact: true })).toHaveCount(0);
     await expect(record.getByText(`Original version: ${tracerDocument.etag}`, { exact: true })).toBeVisible();
-    await record.locator("details > summary", { hasText: "Version history" }).click();
+    await disclosureSummaryContaining(record, "Version history").click();
     await expect(record.getByText(`Unconfirmed: ${reasons.providerError}`, { exact: true })).toBeVisible();
     await record.getByRole("button", { name: "Open version 1", exact: true }).click();
     await expect(record.getByText(noStoredCopy, { exact: true })).toBeVisible();
@@ -290,8 +290,7 @@ test("a member's second import while their first is still fetching is refused at
     const { unique } = online.fixture;
     // The same member in a second tab; both tabs are `tracer_owner`.
     const second = await owner.context().newPage();
-    await second.goto(`/topic/${topic}`);
-    await ready(second);
+    await openTopic(second, topic);
     const slowPath = `/docs/slow-busy-${unique}.md`;
     const otherPath = `/docs/second-busy-${unique}.md`;
     // Two thirds of the fetch budget: slow enough to overlap the second tab, fast enough to complete.

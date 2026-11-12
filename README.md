@@ -1020,7 +1020,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 61 baseline specifications first;
+The `existing` Playwright project runs the 63 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1039,6 +1039,19 @@ private material/stance/AI content remain asserted. Defaults intentionally persi
 there is no policy-clear/reset API, and revoking an administrator does not erase
 them. For a focused run, use `--project=sharing-defaults --no-deps`; full-suite
 runs retain the project dependency and ordering.
+
+Specs reach screen structure only through the helpers in `e2e/support.ts`:
+moving between screens (`routes`, `openLogin`/`signIn`, `openHome`, `openTopic`),
+opening and submitting forms (`form`, `commit`, `submitForm` with its named
+presets), waiting for hydration and applied reads (`ready` and the other named
+readiness combinations), disclosures and the screen locators. A spec never
+writes a `data-component`/`data-hydrated` selector, a `<details>`/`<summary>`
+locator, a literal `goto` path or its own copy of one of those helpers, so a
+screen rework changes `e2e/support.ts` and nothing else. The static check
+`npm --prefix e2e run check:helpers` fails on such a spec (it is not part of the
+compose runs); `npm --prefix e2e run check:helpers:self-test` proves each rule
+fires on a planted violation and that helper modules and comments are ignored.
+To check only some specs, pass them: `node e2e/check-helpers.mjs e2e/<name>.spec.ts ...`.
 
 A **fresh, dedicated test database is still recommended** for a clean baseline
 and to exercise the genuinely unset-policy case. `docker compose run --rm`

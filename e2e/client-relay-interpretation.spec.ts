@@ -4,7 +4,7 @@ import type { Page, Request } from "@playwright/test";
 import {
   clientOpinionKind, clientOpinions, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientRelayUnknown, clientStatement, cliLive, commandId,
   commitWorkbench, conflict, disclosure, duplicateStatement, events, fillClientOpinion, form, impactChange, impactReview, interpretations, live, noInterpretation,
-  noLeaks, noSuchStatement, notificationKeys, onlyIds, openClientRelay, openImpactReview, poseClientQuestion, probe, ready, recordClientAnswer, recordClientOpinion,
+  noLeaks, noSuchStatement, notificationKeys, onlyIds, openClientRelay, openImpactReview, openTopic, poseClientQuestion, probe, ready, recordClientAnswer, recordClientOpinion,
   reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation, tooManyStatements, topicLine, utcDay,
   utcMidnight, uuid, workbenchRead, workbenchUnknown,
 } from "./support";
@@ -200,8 +200,7 @@ test("a member who is not related records a client answer and an opinion, two re
     const P = p.result.target_id;
 
     // The observer records claim Q, checking statement 2 before statement 1; the browser sends them in ascending order.
-    await observer.goto(`/topic/${topic}`);
-    await ready(observer);
+    await openTopic(observer, topic);
     const observed = await form(observer, "Record claim");
     await observed.getByLabel("Claim body", { exact: true }).fill(text.q);
     await observed.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Claim");
@@ -280,8 +279,7 @@ test("a member who is not related records a client answer and an opinion, two re
 
     // The observer reviews Q and unchecks statement 2: only that interpretation goes, and the statements stay as they were.
     const consultantSeesUncited = clientRelayRead<ClientRelayView>(consultant, value => citedBy(value, 2).length === 0 && citedBy(value, 1).length === 2);
-    await observer.goto(`/topic/${topic}`);
-    await ready(observer);
+    await openTopic(observer, topic);
     const narrowed = await form(observer.locator(`article#claim-${Q}`), "Review claim");
     const narrowedCite = statementCitations(narrowed);
     await expect(narrowedCite.getByRole("checkbox", { name: choices.answer, exact: true })).toBeChecked();
@@ -366,8 +364,7 @@ test("citations are checked against this topic's client relay: another topic's n
     expect(own.result).toMatchObject({ statement: 1 });
 
     // The consultant records claim C interpreting T's statement 1; its request R is the template for every refused retry below.
-    await consultant.goto(`/topic/${topic}`);
-    await ready(consultant);
+    await openTopic(consultant, topic);
     const record = await form(consultant, "Record claim");
     const body = `Finance is the client's whole scope ${unique}`;
     await record.getByLabel("Claim body", { exact: true }).fill(body);
@@ -517,8 +514,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
     expect(((await reloadClientRelay<ClientRelayView>(consultant)).opinions ?? []).map(item => item.statement)).toEqual([1]);
 
     // On S-02 a claim citing statement 1 commits but its response is lost; the form keeps its inputs and says the outcome is unknown.
-    await consultant.goto(`/topic/${topic}`);
-    await ready(consultant);
+    await openTopic(consultant, topic);
     let lostClaim: Lost | undefined;
     await consultant.route("**/*submit_workbench*", async route => {
       const response = await route.fetch();
@@ -586,8 +582,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
 
     // A review's citation baseline belongs to its draft, not the latest
     // reflected claim. Exercise both replacement and present-empty clearing.
-    await consultant.goto(`/topic/${topic}`);
-    await ready(consultant);
+    await openTopic(consultant, topic);
     for (const change of [
       { version: 2, before: [1], selected: [2], result: `Interpret the changed scope ${unique}` },
       { version: 3, before: [2], selected: [], result: `Withdraw the interpretation links ${unique}` },

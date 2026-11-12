@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
+import { commit, form, openSession, openTopic, partialPerspectiveNotice, ready, signIn, workbenchHeader, workbenchRoot } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -49,9 +50,8 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     if (!topic || !otherTopic) throw new Error("Seed CLI did not return both perspective-test topics");
 
     const member = await memberContext.newPage();
-    await signIn(member, "tracer_observer", memberPassword);
-    await member.goto(`/topic/${topic}`);
-    await ready(member);
+    await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
+    await openTopic(member, topic);
     const registration = await form(member, "Register material");
     await registration.getByLabel("Material title").fill(secretTitle);
     await registration.getByLabel("Material file").setInputFiles({
@@ -68,11 +68,10 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await memberClaim.getByLabel("Confirmation condition").fill("Measure load");
     await memberClaim.getByLabel(`${secretTitle} v1`, { exact: true }).check();
     const citedCondition = (await commit(member, memberClaim, "Record claim")).target_id;
-    await openSession(member);
+    await openSession(member, "always");
     await ask(member, privateQuestion);
 
-    await member.goto(`/topic/${otherTopic}`);
-    await ready(member);
+    await openTopic(member, otherTopic);
     const otherRecord = await form(member, "Record claim");
     await otherRecord.getByLabel("Claim body").fill(otherUncertainty);
     await otherRecord.getByLabel("Contribution form").selectOption({ label: "Claim" });
@@ -88,9 +87,8 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await commit(member, otherRelations, "Relate claims");
 
     const owner = await ownerContext.newPage();
-    await signIn(owner, "tracer_owner", ownerPassword);
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
+    await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    await openTopic(owner, topic);
     await expect(owner.getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect(owner.locator(`#claim-${citedCondition}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     const ownerRecord = await form(owner, "Record claim");
@@ -98,10 +96,10 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await ownerRecord.getByLabel("Contribution form").selectOption({ label: "Insight" });
     await ownerRecord.getByLabel("Verification state").selectOption({ label: "If premise" });
     const premise = (await commit(owner, ownerRecord, "Record claim")).target_id;
-    await openSession(owner);
+    await openSession(owner, "always");
     const completeQuestion = `Consider the current perspectives ${unique}`;
     const completeAnswer = await ask(owner, completeQuestion);
-    await expect(completeAnswer.locator('[data-component="partial-perspective"]')).toHaveCount(0);
+    await expect(partialPerspectiveNotice(completeAnswer)).toHaveCount(0);
     await expect(completeAnswer).not.toContainText("Some perspectives are missing.");
     const privateValues = [secretTitle, secretBody, privateMaterial, privateQuestion, otherTitle, otherTopic, otherUncertainty, otherUncertaintyId, otherPremise, otherPremiseId];
     await excludesPrivateContext(owner, privateValues);
@@ -146,7 +144,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     const facilitation = owner.getByRole("region", { name: "Private AI facilitation", exact: true });
     const restoredComplete = facilitation.getByRole("article").filter({ has: owner.getByText(completeQuestion, { exact: true }) });
     await expect(restoredComplete.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
-    await expect(restoredComplete.locator('[data-component="partial-perspective"]')).toHaveCount(0);
+    await expect(partialPerspectiveNotice(restoredComplete)).toHaveCount(0);
     const restoredPartial = facilitation.getByRole("article").filter({ has: owner.getByText(partialQuestion, { exact: true }) });
     await perspectiveNotice(restoredPartial, anchors, missingCounts);
     await expect(facilitation.getByRole("article")).toHaveCount(2);
@@ -160,7 +158,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
       await restoredPartial.getByRole("link", { name, exact: true }).click();
       // Native fragment scrolling can precede the refreshed navigation's scroll effect.
       const { cursor } = await (await detailRead).json();
-      await expect(owner.locator('[data-component="topic-workbench"]')).toHaveAttribute("data-reflected-cursor", cursor);
+      await expect(workbenchRoot(owner)).toHaveAttribute("data-reflected-cursor", cursor);
       await owner.evaluate(() => {
         const { promise, resolve } = Promise.withResolvers<void>();
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
@@ -182,7 +180,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
       action: { RevisePurpose: { purpose_version: 1, purpose: "Compare refreshed perspectives", reason: "External revision" } },
     }));
     execFileSync(cli, ["admin", "workbench", "--as", "tracer_owner", "--command", commandPath], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-    await expect(owner.locator('[data-component="topic-workbench"] header')).toContainText("Compare refreshed perspectives");
+    await expect(workbenchHeader(owner)).toContainText("Compare refreshed perspectives");
     await owner.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(owner.locator(`#invariant-${invariant}`)).not.toBeInViewport();
     await restoredPartial.getByRole("link", { name: "View condition 2", exact: true }).click();
@@ -217,10 +215,9 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
     if (!topic) throw new Error("Seed CLI did not return the stale-perspective topic");
 
     const owner = await context.newPage();
-    await signIn(owner, "tracer_owner", ownerPassword);
-    await owner.goto(`/topic/${topic}`);
-    await ready(owner);
-    await openSession(owner);
+    await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    await openTopic(owner, topic);
+    await openSession(owner, "always");
     // Hold live background reads to exercise a genuinely stale workbench even
     // though the normal SSE path would now refresh it automatically.
     let allowTargetRefresh = false;
@@ -231,8 +228,7 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
     });
 
     const writer = await context.newPage();
-    await writer.goto(`/topic/${topic}`);
-    await ready(writer);
+    await openTopic(writer, topic);
     const record = await form(writer, "Record claim");
     const longUncertainty = `New capacity uncertainty ${unique} ${"불".repeat(inputBudget + 1)}`;
     await record.getByLabel("Claim body").fill(longUncertainty);
@@ -261,44 +257,6 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
   }
 });
 
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-
-async function ready(page: Page) {
-  await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible();
-}
-
-async function form(page: Page, name: string): Promise<Locator> {
-  const disclosure = page.locator("details").filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
-  return disclosure.getByRole("form", { name, exact: true });
-}
-
-async function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
-  const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("submit_workbench")),
-    target.getByRole("button", { name, exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  const result = await response.json();
-  await expect(target.getByRole("status")).toHaveText("Committed.");
-  await (await refresh).finished();
-  await ready(page);
-  return result;
-}
-
-async function openSession(page: Page) {
-  await page.getByRole("button", { name: "Open private session", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
-}
-
 async function ask(page: Page, question: string): Promise<Locator> {
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
   const [response] = await Promise.all([
@@ -313,7 +271,7 @@ async function ask(page: Page, question: string): Promise<Locator> {
 }
 
 async function perspectiveNotice(answer: Locator, anchors: readonly (readonly [string, string])[], missingCounts: string) {
-  const notice = answer.locator('[data-component="partial-perspective"]');
+  const notice = partialPerspectiveNotice(answer);
   await expect(notice).toBeVisible();
   await expect(notice).toContainText("Some perspectives are missing.");
   await expect(notice.getByText(`Records not reflected in this answer: ${missingCounts}.`, { exact: true })).toBeVisible();

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
-import { adoptKeyQuestions, checkForm, checkOpener as opener, disagree, events, expectTopicVersionOf, form, kinds, latestCheck, noLeaks, openReview, openSession, privateBlock, probe, proposalsOf, readyUnderstanding as readyAll, reloadReflected, remaining, replay, reviewForm, run, runBreadthDepthCheck, signIn, submitUnderstanding, topicVersion, understand, understanding } from "./support";
+import { adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersionOf, form, kinds, latestCheck, noLeaks, openReview, openSession, openTopic, privateBlock, probe, proposalsOf, readyUnderstanding as readyAll, reloadReflected, remaining, replay, reviewForm, run, runBreadthDepthCheck, signIn, submitUnderstanding, topicVersion, understand, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -109,7 +109,7 @@ test("each member adds their own reviewed private key questions; another member 
 
     const block = proposalsOf(owner, 1);
     await expect(block).toHaveCount(1);
-    expect(await block.evaluate(element => element.nextElementSibling === null && element.parentElement?.getAttribute("data-component") === "breadth-depth-check")).toBe(true);
+    expect(await endsBreadthDepthCheck(block)).toBe(true);
     await expect(block.getByRole("heading", { name: "Proposed key questions for you", exact: true })).toBeVisible();
     await expect(block.getByText(currentProposals, { exact: true })).toBeVisible();
     await expect(block.getByText(generated, { exact: true })).toBeVisible();
@@ -453,7 +453,7 @@ async function setup(browser: Browser): Promise<Fixture> {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await page.goto(`/topic/${topic}`); await readyAll(page);
+      await openTopic(page, topic, readyAll);
     }
     const [owner, observer] = pages;
     const shared = `Shared key question ${unique}`;

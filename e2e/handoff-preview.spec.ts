@@ -4,7 +4,7 @@ import type { Page, Response } from "@playwright/test";
 import {
   artifactPanel, artifactsRead, cliLive, conceptMaterialChoice, correctMeaning, createConcept, disclosure, endKey, form, generatePrd, handoffForm, handoffPanel, handoffPreview,
   handoffRead, kinds, live, loseNextResponse, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openConcepts, openHandoff, probe, recordLink, recordRelation, register,
-  reloadConcepts, reloadReflected, replay, run, seedTopicAccounts, targetCandidate, uuid, workbench,
+  reloadConcepts, reloadReflected, replay, routes, run, seedTopicAccounts, targetCandidate, uuid, workbench,
 } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -471,7 +471,7 @@ test("an Only-me meaning source is never handed off: only its owner sees why it 
 
     // The consultant is no longer a member: the screen is the one `not found`, with nothing of the topic.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", CONSULTANT]);
-    await consultant.goto(`/topics/${topic}/handoff`);
+    await consultant.goto(routes.handoff(topic));
     await expect(unavailable(consultant)).toBeVisible(cliLive);
     await expect(consultant.locator("ul#handoff-items")).toHaveCount(0);
 

@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
   agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersionOf, form, impactChange, impactRead, impactReview, importArtifact,
-  linkArtifact, live, noLeaks, officialize, officialTopic, openImpactReview, openPreview, ready, readyUnderstanding, registerExecution, replay, seedPremiseClaims,
+  linkArtifact, live, noLeaks, officialize, officialTopic, openImpactReview, openPreview, openTopic, readyUnderstanding, registerExecution, replay, routes, seedPremiseClaims,
   seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench,
   importedImpactText,
 } from "./support";
@@ -235,8 +235,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     expect(shared(ownerRead.value)).toEqual(shared(read.value));
 
     // Both related members check again and agree: the new agreement replaces the current state, the row's past agreement stays.
-    await owner.goto(`/topic/${topic}`);
-    await readyUnderstanding(owner);
+    await openTopic(owner, topic, readyUnderstanding);
     for (const page of [owner, observer]) {
       await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t} ·`, live);
       await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t} ·`, live);
@@ -271,8 +270,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     expect(shared(ownerAgain.value)).toEqual(shared(observerRead.value));
 
     // The observer's Only-me revision shows only the observer's private S-02 line and makes no row anywhere.
-    await observer.goto(`/topic/${topic}`);
-    await ready(observer);
+    await openTopic(observer, topic);
     as(handles[1], { ReviseMaterial: { material_id: notes, version: 1, filename: "private-notes.md", body: `# ${text.notes} v2`, reason: `Private correction ${unique}` } });
     await expect(observer.locator(`#claim-${notesClaim}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible(cliLive);
     const fenced = [owner, consultant].map(page => impactRead<ImpactReviewRead>(page, () => true));
@@ -643,7 +641,7 @@ function claimVersion(read: WorkbenchRead, claim: string): number {
 /** Opens S-09 of `topic` and returns the server's answer, which must render only the unknown-topic alert. */
 async function unavailable(page: Page, topic: string): Promise<string> {
   const answered = page.waitForResponse(candidate => candidate.url().includes("read_impact_review_reflected") && candidate.request().postDataJSON()?.topic_id === topic);
-  await page.goto(`/topics/${topic}/impact`);
+  await page.goto(routes.impact(topic));
   const response = await answered;
   const body = await response.text();
   await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();

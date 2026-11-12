@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Locator, Page } from "@playwright/test";
-import { noLeaks } from "./support";
+import type { Page } from "@playwright/test";
+import { commit, form, noLeaks, openTopic, partialPerspectiveNotice, permissionPanel, ready, sharedMaterialMetadata, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -48,10 +48,10 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     const membership = (action: "admit" | "remove", handle: string) =>
       execFileSync(cli!, ["admin", "topic-member", action, "--topic", topic, "--actor-id", ownerId, "--member-handle", handle], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     const [owner, observer, consultant] = await Promise.all(contexts.map(context => context.newPage()));
-    await signIn(owner, "tracer_owner", passwords.tracer_owner!);
-    await signIn(observer, "tracer_observer", passwords.tracer_observer!);
-    await signIn(consultant, "tracer_consultant", passwords.tracer_consultant!);
-    for (const page of [owner, observer, consultant]) { await page.goto(`/topic/${topic}`); await ready(page); }
+    await signIn(owner, "tracer_owner", passwords.tracer_owner!, { defaultTimeout: null });
+    await signIn(observer, "tracer_observer", passwords.tracer_observer!, { defaultTimeout: null });
+    await signIn(consultant, "tracer_consultant", passwords.tracer_consultant!, { defaultTimeout: null });
+    for (const page of [owner, observer, consultant]) { await openTopic(page, topic); }
 
     const registration = await form(consultant, "Register material");
     await registration.getByLabel("Material title").fill(memoTitle);
@@ -64,15 +64,15 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     const material = await commit(consultant, registration, "Register material");
     await consultant.getByRole("region", { name: "Materials", exact: true }).getByRole("button", { name: "Share", exact: true }).click();
     await chooseRecipients(consultant, ["tracer_owner"]);
-    const consultantPreview = consultant.locator('[data-component="sharing-preview"]');
-    await expect(consultantPreview.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
-    await expect(consultantPreview.locator('[data-component="shared-material-metadata"]')).toContainText(memoRevision);
-    await expect(consultantPreview.locator('[data-component="shared-material-metadata"]')).toContainText("2026-10-01");
+    const consultantPreview = sharingPreview(consultant);
+    await expect(sharedMaterialMetadata(consultantPreview)).toContainText(memoLocation);
+    await expect(sharedMaterialMetadata(consultantPreview)).toContainText(memoRevision);
+    await expect(sharedMaterialMetadata(consultantPreview)).toContainText("2026-10-01");
     await confirmShare(consultant);
     await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
 
     await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
-    await expect(owner.getByRole("region", { name: "Shared with you", exact: true }).locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
+    await expect(sharedMaterialMetadata(owner.getByRole("region", { name: "Shared with you", exact: true }))).toContainText(memoLocation);
     await expect(owner.getByRole("region", { name: "Materials", exact: true })).toContainText("Shared with you by tracer_consultant");
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
@@ -132,10 +132,10 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await owner.getByRole("checkbox", { name: `Attach material: ${memoTitle}`, exact: true }).check();
     await owner.getByRole("button", { name: "Generate summary", exact: true }).click();
     await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toBeVisible();
-    await expect(owner.getByRole("article").filter({ has: owner.getByRole("heading", { name: "AI summary 1", exact: true }) }).locator('[data-component="partial-perspective"]')).toContainText("Some perspectives are missing.");
+    await expect(partialPerspectiveNotice(owner.getByRole("article").filter({ has: owner.getByRole("heading", { name: "AI summary 1", exact: true }) }))).toContainText("Some perspectives are missing.");
     await owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true }).check();
     await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
-    const preview = owner.locator('[data-component="sharing-preview"]');
+    const preview = sharingPreview(owner);
     await expect(preview.getByRole("heading", { name: "Review before sharing", exact: true })).toBeVisible();
     await expect(preview).toContainText(chosenInsight);
     await expect(preview).toContainText("Not shared:");
@@ -231,10 +231,10 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await confirmShare(owner);
     await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
     await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toBeVisible();
-    await expect(received.locator('[data-component="partial-perspective"]')).toContainText("Some perspectives are missing.");
-    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
-    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoRevision);
-    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText("2026-10-01");
+    await expect(partialPerspectiveNotice(received)).toContainText("Some perspectives are missing.");
+    await expect(sharedMaterialMetadata(received)).toContainText(memoLocation);
+    await expect(sharedMaterialMetadata(received)).toContainText(memoRevision);
+    await expect(sharedMaterialMetadata(received)).toContainText("2026-10-01");
 
     // Membership notifications invalidate both outgoing recipients and incoming shares.
     const consultantShares = consultant.getByRole("region", { name: "Your shares", exact: true });
@@ -244,13 +244,13 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(observerGrant).toHaveCount(0);
     membership("admit", "tracer_observer");
     await expect(observerGrant).toHaveCount(1);
-    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
+    await expect(sharedMaterialMetadata(received)).toContainText(memoLocation);
     membership("remove", "tracer_consultant");
     const ownerReceived = owner.getByRole("region", { name: "Shared with you", exact: true });
-    await expect(ownerReceived.locator('[data-component="shared-material-metadata"]')).toHaveCount(0);
+    await expect(sharedMaterialMetadata(ownerReceived)).toHaveCount(0);
     membership("admit", "tracer_consultant");
-    await expect(ownerReceived.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
-    await expect(received.locator('[data-component="shared-material-metadata"]')).toContainText(memoLocation);
+    await expect(sharedMaterialMetadata(ownerReceived)).toContainText(memoLocation);
+    await expect(sharedMaterialMetadata(received)).toContainText(memoLocation);
     await stopShare(consultant, memoBody, "tracer_observer");
     await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
     await expect(consultant.locator(`#material-${material.target_id}`)).not.toContainText("tracer_observer");
@@ -264,27 +264,9 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
   }
 });
 
-async function signIn(page: Page, handle: string, password: string) {
-  await page.goto("/login"); await page.getByRole("textbox", { name: "Account handle" }).fill(handle);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click(); await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-async function ready(page: Page) { await expect(page.locator('[data-component="topic-workbench"][data-hydrated="true"]')).toBeVisible(); }
-async function form(page: Page, name: string): Promise<Locator> {
-  const disclosure = page.locator("details").filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
-  if (!(await disclosure.evaluate(element => (element as HTMLDetailsElement).open))) await disclosure.locator(":scope > summary").click();
-  return disclosure.getByRole("form", { name, exact: true });
-}
-async function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
-  const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
-  const [response] = await Promise.all([page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("submit_workbench")), target.getByRole("button", { name, exact: true }).click()]);
-  expect(response.ok()).toBe(true); const value = await response.json();
-  await expect(target.getByRole("status")).toHaveText("Committed."); await (await refresh).finished(); await ready(page); return value;
-}
 async function chooseRecipients(page: Page, handles: string[]) {
-  const preview = page.locator('[data-component="sharing-preview"]');
-  await expect(preview.locator('[data-component="permission-panel"]')).toBeVisible();
+  const preview = sharingPreview(page);
+  await expect(permissionPanel(preview)).toBeVisible();
   for (const handle of ["tracer_owner", "tracer_observer", "tracer_consultant"]) {
     const checkbox = preview.getByRole("checkbox", { name: handle, exact: true });
     if (await checkbox.count()) await checkbox.setChecked(handles.includes(handle));
@@ -292,7 +274,7 @@ async function chooseRecipients(page: Page, handles: string[]) {
   await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(handles.length);
 }
 async function confirmShare(page: Page) {
-  const preview = page.locator('[data-component="sharing-preview"]');
+  const preview = sharingPreview(page);
   await expect(preview.getByRole("button", { name: "Share", exact: true })).toHaveAttribute("aria-disabled", "false");
   await preview.getByRole("button", { name: "Share", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, form, privatePanel, ready } from "./support";
+import { aiGeneratedNotice, commit, form, openSession, openTopic, permissionPanel, privatePanel, ready, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -29,8 +29,8 @@ test("unselected questions retain the ordinary answer without a facilitation mod
   try {
     const { approved } = seed(directory);
     const page = await context.newPage();
-    await signIn(page, 0);
-    await openSession(page, approved);
+    await signIn(page, handles[0], passwords[0]!);
+    await openTopicSession(page, approved);
     await expect(mode(page)).toHaveValue("");
     await expect(mode(page).locator("option:checked")).toHaveText("Choose explicitly");
     await expect(mode(page).locator("option")).toHaveText(["Choose explicitly", "Clarification", "Conflict detection", "Minority views", "Insight generation", "Socratic questioning"]);
@@ -46,13 +46,13 @@ test("unselected questions retain the ordinary answer without a facilitation mod
     for (const text of ["이 사안에서 확인된 내용을 바탕으로 살펴보세요.", "가능한 설명을 검토할 수 있습니다.", "추가 확인이 필요한 정보가 있습니다.", "어떤 근거를 더 확인하면 좋을까요?", "남은 불확실성을 구체화하기 위해서입니다."]) {
       await expect(result.getByText(text, { exact: true })).toBeVisible();
     }
-    await expect(result.locator('[data-component="ai-generated-notice"]')).toHaveText(generatedNotice);
+    await expect(aiGeneratedNotice(result)).toHaveText(generatedNotice);
     await expect(result.getByText(modeLabel, { exact: true })).toHaveCount(0);
     await expect(result.getByText(modelMarker, { exact: true })).toHaveCount(0);
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await page.reload();
     await ready(page);
-    await expect(result.locator('[data-component="ai-generated-notice"]')).toHaveText(generatedNotice);
+    await expect(aiGeneratedNotice(result)).toHaveText(generatedNotice);
     await expect(result.getByText(modeLabel, { exact: true })).toHaveCount(0);
     await expect(mode(page)).toHaveValue("");
   } finally {
@@ -74,8 +74,8 @@ for (const [value, label] of [
       const { approved } = seed(directory);
       const page = await context.newPage();
       page.setDefaultTimeout(15_000);
-      await signIn(page, 0);
-      await openSession(page, approved);
+      await signIn(page, handles[0], passwords[0]!);
+      await openTopicSession(page, approved);
       const claims = page.getByRole("region", { name: "Claims", exact: true }).locator('article[id^="claim-"]');
       const before = await claims.count();
       await mode(page).selectOption(value);
@@ -85,7 +85,7 @@ for (const [value, label] of [
       const result = answer(page, question);
       await expect(result.getByText(`Facilitation mode: ${label}`, { exact: true })).toBeVisible();
       await expect(result.getByText(`Facilitation mode: ${value}`, { exact: true })).toBeVisible();
-      await expect(result.locator('[data-component="ai-generated-notice"]')).toHaveText(generatedNotice);
+      await expect(aiGeneratedNotice(result)).toHaveText(generatedNotice);
       await expect(mode(page)).toHaveValue("");
       await page.reload();
       await ready(page);
@@ -114,8 +114,8 @@ test("explicit clarification reaches the model, persists on reopen and resets on
   try {
     const { approved } = seed(directory);
     const page = await context.newPage();
-    await signIn(page, 0);
-    await openSession(page, approved);
+    await signIn(page, handles[0], passwords[0]!);
+    await openTopicSession(page, approved);
     await expect(mode(page)).toHaveValue("");
     await mode(page).selectOption("clarification");
     const question = `Clarify the recorded evidence ${randomUUID()}`;
@@ -149,14 +149,14 @@ test("explicit clarification reaches the model, persists on reopen and resets on
     const result = answer(page, question);
     await expect(result.getByText(modeLabel, { exact: true })).toBeVisible();
     await expect(result.getByText(modelMarker, { exact: true })).toBeVisible();
-    await expect(result.locator('[data-component="ai-generated-notice"]')).toHaveText(generatedNotice);
+    await expect(aiGeneratedNotice(result)).toHaveText(generatedNotice);
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
 
     await page.reload();
     await ready(page);
     await expect(result.getByText(modeLabel, { exact: true })).toBeVisible();
     await expect(result.getByText(modelMarker, { exact: true })).toBeVisible();
-    await expect(result.locator('[data-component="ai-generated-notice"]')).toHaveText(generatedNotice);
+    await expect(aiGeneratedNotice(result)).toHaveText(generatedNotice);
     await expect(mode(page)).toHaveValue("");
   } finally {
     await context.close();
@@ -170,8 +170,8 @@ test("failed question retries retain command identity until the explicit mode ch
   try {
     const { approved } = seed(directory);
     const page = await context.newPage();
-    await signIn(page, 0);
-    await openSession(page, approved);
+    await signIn(page, handles[0], passwords[0]!);
+    await openTopicSession(page, approved);
     const question = `Retry the same private question ${randomUUID()}`;
     await questionInput(page).fill(question);
     type AskRequest = { command_id: string; question: string; facilitation_mode?: string };
@@ -215,15 +215,14 @@ test("another member cannot read a private turn and a shared recipient sees no p
   try {
     const { approved } = seed(directory);
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
-    await signIn(owner, 0);
-    await signIn(member, 1);
-    await openSession(owner, approved);
+    await signIn(owner, handles[0], passwords[0]!);
+    await signIn(member, handles[1], passwords[1]!);
+    await openTopicSession(owner, approved);
     await mode(owner).selectOption("clarification");
     const question = `Owner-only clarification question ${randomUUID()}`;
     const payload = await ask(owner, question);
     await expect(answer(owner, question).getByText(modeLabel, { exact: true })).toBeVisible();
-    await member.goto(`/topic/${approved}`);
-    await ready(member);
+    await openTopic(member, approved);
     await expect(member.getByRole("button", { name: "Open private session", exact: true })).toBeEnabled();
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
     for (const surface of [await member.content(), await member.locator("body").ariaSnapshot()]) {
@@ -232,11 +231,11 @@ test("another member cannot read a private turn and a shared recipient sees no p
 
     await owner.getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true }).check();
     await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
-    const preview = owner.locator('[data-component="sharing-preview"]');
-    await expect(preview.locator('[data-component="permission-panel"]')).toBeVisible();
+    const preview = sharingPreview(owner);
+    await expect(permissionPanel(preview)).toBeVisible();
     await preview.getByRole("checkbox", { name: handles[1], exact: true }).check();
     await expect(preview.getByText(modeLabel, { exact: true })).toHaveCount(0);
-    await expect(preview.locator('[data-component="ai-generated-notice"]')).toHaveText(generatedNotice);
+    await expect(aiGeneratedNotice(preview)).toHaveText(generatedNotice);
     const share = preview.getByRole("button", { name: "Share", exact: true });
     await expect(share).toBeEnabled();
     await expect(share).toHaveAttribute("aria-disabled", "false");
@@ -251,7 +250,7 @@ test("another member cannot read a private turn and a shared recipient sees no p
     expect(receivedWire).not.toContain('"facilitation_mode"');
     const received = member.getByRole("region", { name: "Shared with you", exact: true });
     await expect(received.getByText(question, { exact: true })).toBeVisible();
-    await expect(received.locator('[data-component="ai-generated-notice"]')).toHaveText(generatedNotice);
+    await expect(aiGeneratedNotice(received)).toHaveText(generatedNotice);
     await expect(received.getByRole("heading", { name: "Evidence", exact: true })).toBeVisible();
     await expect(received.getByText(modeLabel, { exact: true })).toHaveCount(0);
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
@@ -269,8 +268,8 @@ test("clarification consumes the existing question budget and the exhausted form
   try {
     const { approved } = seed(directory);
     const page = await context.newPage();
-    await signIn(page, 0);
-    await openSession(page, approved);
+    await signIn(page, handles[0], passwords[0]!);
+    await openTopicSession(page, approved);
     for (let index = 0; index < questionLimit; index += 1) {
       await expect(mode(page)).toBeEnabled();
       await expect(mode(page)).toHaveValue("");
@@ -301,8 +300,8 @@ test("choosing clarification cannot bypass processing approval and preserves the
   try {
     const { unapproved } = seed(directory);
     const page = await context.newPage();
-    await signIn(page, 0);
-    await openSession(page, unapproved);
+    await signIn(page, handles[0], passwords[0]!);
+    await openTopicSession(page, unapproved);
     await mode(page).selectOption("clarification");
     const question = `Question without processing approval ${randomUUID()}`;
     await questionInput(page).fill(question);
@@ -316,7 +315,7 @@ test("choosing clarification cannot bypass processing approval and preserves the
     await expect(questionInput(page)).toHaveValue(question);
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(0);
-    await expect(privatePanel(page).locator('[data-component="ai-generated-notice"]')).toHaveCount(0);
+    await expect(aiGeneratedNotice(privatePanel(page))).toHaveCount(0);
     await page.reload();
     await ready(page);
     await expect(askButton(page)).toBeEnabled();
@@ -344,21 +343,9 @@ function seed(directory: string): { approved: string; unapproved: string } {
   return { approved: id("approved"), unapproved: id("unapproved") };
 }
 
-async function signIn(page: Page, index: number) {
-  page.setDefaultTimeout(15_000);
-  await page.goto("/login");
-  await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(handles[index]);
-  await page.getByLabel("Password", { exact: true }).fill(passwords[index]!);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/");
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-}
-
-async function openSession(page: Page, topic: string) {
-  await page.goto(`/topic/${topic}`);
-  await ready(page);
-  await page.getByRole("button", { name: "Open private session", exact: true }).click();
-  await expect(askButton(page)).toBeEnabled();
+async function openTopicSession(page: Page, topic: string) {
+  await openTopic(page, topic);
+  await openSession(page, "always");
 }
 
 async function ask(page: Page, question: string) {

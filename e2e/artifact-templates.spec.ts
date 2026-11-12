@@ -4,7 +4,7 @@ import type { Browser, Page, Request } from "@playwright/test";
 import {
   artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftId, artifactDraftOf, artifactForm, artifactKinds, artifactMarkForm, artifactPanel, artifactStatus, artifactUpdateForm,
   artifactsRead, commandId, containsJsonString, decisionText, disclosure, draftSectionHeadings, form, freshCommand, generateKind, generatePrd, live, loseNextResponse, markBoundary, markConfirm,
-  markDraft, markFact, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openOfficialView, partsOf, reloadArtifacts, replay, seedTopic, submitGenerate, topicLine, updateDraft, workbench,
+  markDraft, markFact, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openOfficialView, partsOf, reloadArtifacts, replay, routes, seedTopic, submitGenerate, topicLine, updateDraft, workbench,
 } from "./support";
 import type { ArtifactKind, MarkRequest, UpdateRequest } from "./support";
 
@@ -438,7 +438,7 @@ test("an Architecture draft keeps the Only-me input and a non-member out, shares
     await refusals(generated.http, topicId => freshCommand(generated.sent, forged(topicId)));
     await refusals(updated.http, topicId => freshCommand(updated.sent, { ...forged(topicId), base_version: 1 }));
     await refusals(marked.http, topicId => freshCommand(marked.sent, { ...forged(topicId), version: 2 }));
-    await observer.goto(`/topics/${other}/artifacts`);
+    await observer.goto(routes.artifacts(other));
     await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
     await noLeaks(observer, [otherTitle, "Official content is required"]);
     // Nothing the refusals sent wrote a draft: the topic still has exactly its four events of drafts and the other topic none.
