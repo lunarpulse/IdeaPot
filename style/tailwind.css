@@ -335,3 +335,310 @@
     color: var(--color-ink-soft);
   }
 }
+
+/* ============================================================================
+ * DESIGN tokens (DESIGN.md frontmatter, A-V1) — consumed only by the migrated
+ * screens through the component classes below. The values are copied verbatim;
+ * `cargo xtask experience-check` compares them with DESIGN.md (rules C4, C5).
+ * They live in `:root` custom properties, NOT in `@theme`: the previous
+ * generation's `@theme` uses some of the same names with different values.
+ * Mapping: {colors.X} -> --ds-color-X, {spacing.X} -> --ds-space-X,
+ * {rounded.X} -> --ds-radius-X, {typography.R.P} -> --ds-type-R-P.
+ * ========================================================================== */
+@layer base {
+  /* @design-tokens begin */
+  :root {
+    --ds-color-primary: #155E55;
+    --ds-color-on-primary: #FFFFFF;
+    --ds-color-surface: #F6F8F7;
+    --ds-color-surface-raised: #FFFFFF;
+    --ds-color-ink-primary: #172321;
+    --ds-color-ink-secondary: #4B5855;
+    --ds-color-border: #D3DCD9;
+    --ds-color-control-border: #687873;
+    --ds-color-focus-ring: #005FCC;
+    --ds-color-warning: #765000;
+    --ds-color-error: #A12828;
+    --ds-color-success: #286344;
+    --ds-type-heading-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --ds-type-heading-size: 24px;
+    --ds-type-heading-weight: 650;
+    --ds-type-heading-line-height: 1.3;
+    --ds-type-body-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --ds-type-body-size: 16px;
+    --ds-type-body-weight: 400;
+    --ds-type-body-line-height: 1.55;
+    --ds-type-label-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --ds-type-label-size: 14px;
+    --ds-type-label-weight: 600;
+    --ds-type-label-line-height: 1.4;
+    --ds-type-meta-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --ds-type-meta-size: 13px;
+    --ds-type-meta-weight: 400;
+    --ds-type-meta-line-height: 1.45;
+    --ds-radius-sm: 4px;
+    --ds-radius-md: 8px;
+    --ds-space-1: 4px;
+    --ds-space-2: 8px;
+    --ds-space-3: 12px;
+    --ds-space-4: 16px;
+    --ds-space-5: 24px;
+    --ds-space-6: 32px;
+    --ds-space-control-min: 44px;
+    --ds-space-reading-max: 960px;
+    --ds-space-navigation-width: 240px;
+    --ds-space-assistant-width: 360px;
+    --ds-space-breakpoint-compact: 720px;
+    --ds-space-focus-width: 3px;
+  }
+  /* @design-tokens end */
+}
+
+/* DESIGN component classes. Migrated modules use only these classes (never
+ * Tailwind utilities); every rule reads `var(--ds-*)` only (rule C3). */
+@layer components {
+  /* @design-components begin */
+  .type-heading {
+    font-family: var(--ds-type-heading-family);
+    font-size: var(--ds-type-heading-size);
+    font-weight: var(--ds-type-heading-weight);
+    line-height: var(--ds-type-heading-line-height);
+  }
+  .type-body {
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .type-label {
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .type-meta {
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+
+  .screen {
+    flex: 1 1 auto;
+    overflow: auto;
+    box-sizing: border-box;
+    padding: var(--ds-space-5);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .screen-column {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-5);
+    width: 100%;
+    max-width: var(--ds-space-reading-max);
+    margin-inline: auto;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+  }
+  .stack-tight {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+  }
+  .section {
+    box-sizing: border-box;
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-md);
+    padding: var(--ds-space-4);
+  }
+  .item-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .item {
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+    padding: var(--ds-space-3);
+  }
+
+  .topic-link,
+  .link-control {
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: var(--ds-space-control-min);
+    min-width: var(--ds-space-control-min);
+    text-decoration: underline;
+  }
+  .topic-link {
+    color: var(--ds-color-ink-primary);
+  }
+  .link-control {
+    color: var(--ds-color-primary);
+  }
+
+  .action-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ds-space-3);
+  }
+  .action-control {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-height: var(--ds-space-control-min);
+    min-width: var(--ds-space-control-min);
+    padding: var(--ds-space-3) var(--ds-space-4);
+    background-color: var(--ds-color-primary);
+    color: var(--ds-color-on-primary);
+    border: 1px solid var(--ds-color-primary);
+    border-radius: var(--ds-radius-sm);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+    cursor: pointer;
+  }
+  .action-control--secondary {
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border-color: var(--ds-color-control-border);
+  }
+  .action-control--danger {
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-error);
+    border-color: var(--ds-color-control-border);
+  }
+  .action-control--blocked {
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-secondary);
+    border-color: var(--ds-color-control-border);
+    cursor: not-allowed;
+  }
+  .action-control:disabled {
+    cursor: progress;
+  }
+  .action-reason {
+    margin: 0;
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+
+  .input-control {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-1);
+  }
+  .input-control__label {
+    color: var(--ds-color-ink-primary);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .input-control__field {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--ds-space-control-min);
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-control-border);
+    border-radius: var(--ds-radius-sm);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .input-control__hint {
+    margin: 0;
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+  .input-control__error {
+    margin: 0;
+    color: var(--ds-color-error);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+
+  .feedback-message {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    margin: 0;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .feedback-message__symbol {
+    font-weight: 700;
+  }
+  .feedback-message--success .feedback-message__symbol {
+    color: var(--ds-color-success);
+  }
+  .feedback-message--error .feedback-message__symbol {
+    color: var(--ds-color-error);
+  }
+  .feedback-message--warning .feedback-message__symbol {
+    color: var(--ds-color-warning);
+  }
+  .feedback-message--info .feedback-message__symbol {
+    color: var(--ds-color-ink-secondary);
+  }
+
+  .locale-switch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ds-space-3);
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+
+  .action-control:focus-visible,
+  .input-control__field:focus-visible,
+  .topic-link:focus-visible,
+  .link-control:focus-visible,
+  .screen h1:focus-visible {
+    outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
+    outline-offset: var(--ds-space-1);
+  }
+  /* @design-components end */
+}

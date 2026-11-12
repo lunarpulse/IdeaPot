@@ -2,6 +2,7 @@
 #![allow(clippy::disallowed_types)]
 #![allow(clippy::disallowed_methods)]
 
+mod experience;
 mod gates;
 #[path = "../../crates/domain/tests/golden_support.rs"]
 mod golden_support;
@@ -20,6 +21,7 @@ fn main() {
         Some("check-license-headers") => cmd_check_license_headers(&args[2..]),
         Some("conformance") => cmd_conformance(),
         Some("observe") => observe::cmd_observe(&args[2..]),
+        Some("experience-check") => experience::cmd_experience_check(&args[2..]),
         Some(other) => {
             eprintln!("xtask: unknown subcommand '{other}'");
             print_usage();
@@ -34,8 +36,9 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!("usage: cargo xtask <verify | conformance | observe ... | regen-golden | check-license-headers [paths...]>");
+    eprintln!("usage: cargo xtask <verify | conformance | observe ... | experience-check [--self-test] | regen-golden | check-license-headers [paths...]>");
     eprintln!("       {}", observe::usage());
+    eprintln!("       {}", experience::usage());
 }
 
 /// Run a cargo subcommand with color forced off so output is machine-parseable.
@@ -225,6 +228,7 @@ fn cmd_verify() -> i32 {
     run("License headers", run_license_header_check());
     run("Gate registry consistency", run_gate_registry());
     run("A11y shell keyflow", run_a11y_shell_keyflow());
+    run("Experience static checks", experience::run_checks());
 
     // --- meta-guard: positive-control files exist with expected markers ---
 
@@ -259,6 +263,10 @@ fn cmd_verify() -> i32 {
     run(
         "PC: gate registry rejects missing membership",
         pc_gate_registry_membership(),
+    );
+    run(
+        "PC: experience checks reject planted violations",
+        experience::pc_self_test(),
     );
     run(
         "PC: gate registry rejects pending entry past epic watermark",

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
-import { openHome, routes, signIn } from "./support";
+import { openHome, openTopicForm, routes, signIn } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -39,6 +39,7 @@ test("an older initial topic list cannot overwrite the post-submit refresh", asy
   await signIn(page, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
   await initialResponseReady;
   const topicTitle = `List generation topic ${Date.now()}`;
+  await openTopicForm(page);
   await page.getByRole("textbox", { name: "Title" }).fill(topicTitle);
   await page.getByRole("textbox", { name: "Purpose" }).fill("The post-command refresh must win");
   await page.getByRole("button", { name: "Open topic" }).click();
@@ -79,6 +80,7 @@ test("topic submission retries preserve the request and pending fields", async (
 
   await signIn(page, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
   const submittedTitle = `Retry topic ${Date.now()}`;
+  await openTopicForm(page);
   await page.getByRole("textbox", { name: "Title" }).fill(submittedTitle);
   await page.getByRole("textbox", { name: "Purpose" }).fill("Retain this purpose across an unresolved response");
   await page.getByRole("button", { name: "Open topic" }).click();
@@ -114,6 +116,7 @@ test("a topic opened by one account is visible only to its owner", async ({ brow
     const topicTitle = `Tracer private topic ${Date.now()}`;
 
     await signIn(ownerPage, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
+    await openTopicForm(ownerPage);
     await ownerPage.getByRole("textbox", { name: "Title" }).fill(topicTitle);
     await ownerPage.getByRole("textbox", { name: "Purpose" }).fill("Owner-only tracer e2e topic");
     await ownerPage.getByRole("button", { name: "Open topic" }).click();
@@ -176,6 +179,7 @@ test("anonymous OpenTopic uses its registered endpoint and cannot persist", asyn
     const successfulTitle = `Capture source topic ${Date.now()}`;
     const ownerPage = await owner.newPage();
     await signIn(ownerPage, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
+    await openTopicForm(ownerPage);
     await ownerPage.getByRole("textbox", { name: "Title" }).fill(successfulTitle);
     await ownerPage.getByRole("textbox", { name: "Purpose" }).fill("Capture a real OpenTopic request");
     let captured: { url: string; body: string; contentType: string } | undefined;

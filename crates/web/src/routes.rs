@@ -30,8 +30,15 @@ use crate::components::app_header::AppHeader;
 use crate::components::command_palette::{CommandPalette, CommandRegistry};
 use crate::components::shell::{SheetPanel, Shell};
 use crate::concept::Concepts;
+use crate::home::Home;
 use crate::impact::ImpactReview;
+use crate::login::Login;
+use crate::page_title::PageTitle;
+use crate::refusal::{topic_read_refusal, TopicReadProblem};
 use crate::sharing_policy::SharingSettings;
+
+#[cfg(feature = "server")]
+use crate::refusal::refused;
 
 #[cfg(feature = "server")]
 use crate::app_state::app_state;
@@ -482,6 +489,29 @@ pub async fn load_topic_ai(
         .map(|(value, _)| value)
 }
 
+/// A refusal of a topic read. Every refusal branch of the topic read answers
+/// with this code, so a missing, an inaccessible and an unresolvable topic
+/// cannot be told apart.
+#[cfg(feature = "server")]
+pub(crate) fn topic_refused(message: &'static str) -> ServerFnError {
+    refused(message, ideapot_wire::MessageCodeWire::TopicUnavailable)
+}
+
+/// `persistence_failure` for the topic read: `NotFound` and `Denied` are
+/// refusals; every other failure stays a transient error.
+#[cfg(feature = "server")]
+pub(crate) fn topic_read_failure(
+    error: ideapot_application::PortError,
+    operation: &str,
+) -> ServerFnError {
+    use ideapot_application::PortError;
+    match error {
+        PortError::NotFound => topic_refused("not found"),
+        PortError::Denied => topic_refused("request denied"),
+        other => persistence_failure(other, operation),
+    }
+}
+
 #[cfg(feature = "server")]
 async fn load_topic_ai_snapshot(
     topic_id: String,
@@ -495,23 +525,23 @@ async fn load_topic_ai_snapshot(
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(|| topic_refused("unauthenticated"))?;
     let owner =
-        Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+        Uuid::parse_str(&principal.actor.id).map_err(|_| topic_refused("unauthenticated"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| topic_refused("not found"))?;
     let access = ideapot_application::AccessService::new(
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("not found"))?,
+            .ok_or_else(|| topic_refused("not found"))?,
     );
     if access
         .topic_access(owner, topic_id)
         .await
-        .map_err(|error| persistence_failure(error, "topic access"))?
+        .map_err(|error| topic_read_failure(error, "topic access"))?
         .is_none_or(|decision| !decision.allowed)
     {
-        return Err(ServerFnError::new("not found"));
+        return Err(topic_refused("not found"));
     }
     let reader = state
         .ai_session_read
@@ -520,28 +550,47 @@ async fn load_topic_ai_snapshot(
     let topic = reader
         .topic_content(topic_id)
         .await
-        .map_err(|error| persistence_failure(error, "topic"))?
-        .ok_or_else(|| ServerFnError::new("not found"))?;
+        .map_err(|error| topic_read_failure(error, "topic"))?
+        .ok_or_else(|| topic_refused("not found"))?;
     let mut position = topic.reflected_position;
     let mut session = None;
     for (session_id, session_owner) in reader
         .session_facts_for_topic(topic_id)
         .await
-        .map_err(|error| persistence_failure(error, "topic sessions"))?
+        .map_err(|error| topic_read_failure(error, "topic sessions"))?
     {
         if access
             .session_access(owner, topic_id, session_owner)
             .await
-            .map_err(|error| persistence_failure(error, "session access"))?
+            .map_err(|error| topic_read_failure(error, "session access"))?
             .is_some_and(|decision| decision.allowed)
         {
             if let Some(view) = reader
                 .session_content(session_id)
                 .await
-                .map_err(|error| persistence_failure(error, "session"))?
+                .map_err(|error| topic_read_failure(error, "session"))?
             {
                 position = position.min(view.authorization_position);
-                session = Some(session_payload(view).await?);
+                session = match session_payload(view).await {
+                    Ok(payload) => Some(payload),
+                    Err(error) => {
+                        // The payload failed: a lost topic access is a refusal,
+                        // any other cause stays the original (transient) error.
+                        let lost = match access.topic_access(owner, topic_id).await {
+                            Ok(decision) => decision.is_none_or(|decision| !decision.allowed),
+                            Err(
+                                ideapot_application::PortError::NotFound
+                                | ideapot_application::PortError::Denied,
+                            ) => true,
+                            Err(_) => false,
+                        };
+                        return Err(if lost {
+                            topic_refused("not found")
+                        } else {
+                            error
+                        });
+                    }
+                };
             }
             break;
         }
@@ -549,10 +598,10 @@ async fn load_topic_ai_snapshot(
     if access
         .topic_access(owner, topic_id)
         .await
-        .map_err(|error| persistence_failure(error, "topic access"))?
+        .map_err(|error| topic_read_failure(error, "topic access"))?
         .is_none_or(|decision| !decision.allowed)
     {
-        return Err(ServerFnError::new("not found"));
+        return Err(topic_refused("not found"));
     }
     Ok((
         (
@@ -1619,6 +1668,7 @@ fn AppLayout() -> Element {
 
     rsx! {
         div { class: "flex h-screen flex-col bg-surface-page font-ui text-ink",
+            PageTitle { route: route.clone() }
             AppHeader { dark_mode }
             if !matches!(route, Route::Login {}) {
                 crate::live_updates::LiveConnection {}
@@ -1698,207 +1748,6 @@ impl ChromeModal {
     }
 }
 
-/// Route component for `Home {}` — renders the session-list home page (the
-/// app entry surface). The `Routable` macro resolves the `Home` variant to
-/// this component by name.
-#[component]
-fn Home() -> Element {
-    rsx! { TopicHome {} }
-}
-#[component]
-fn TopicHome() -> Element {
-    #[cfg(feature = "web")]
-    let mut topics = use_signal(|| None::<Result<Vec<ideapot_wire::TopicListItemWire>, String>>);
-    #[cfg(not(feature = "web"))]
-    let topics = use_signal(|| None::<Result<Vec<ideapot_wire::TopicListItemWire>, String>>);
-    let mut title = use_signal(String::new);
-    let mut purpose = use_signal(String::new);
-    let mut error = use_signal(|| None::<String>);
-    let mut submitting = use_signal(|| false);
-    let mut pending_request = use_signal(|| None::<ideapot_wire::OpenTopicRequestWire>);
-    #[cfg(feature = "web")]
-    let mut list_generation = use_signal(|| 0u64);
-    #[cfg(feature = "web")]
-    let mut hydrated = use_signal(|| false);
-    #[cfg(not(feature = "web"))]
-    let hydrated = use_signal(|| false);
-    let reflected_cursor = use_signal(String::new);
-    #[cfg(feature = "web")]
-    {
-        let mut live = use_context::<crate::live_updates::LiveState>();
-        let mut reflected_cursor = reflected_cursor;
-        let minimum_cursor =
-            crate::live_updates::use_minimum(None, &[ideapot_wire::ChangeKind::Topic]);
-        use_effect(move || {
-            let minimum = minimum_cursor();
-            let generation = list_generation.peek().wrapping_add(1);
-            list_generation.set(generation);
-            spawn(async move {
-                let result =
-                    crate::live_updates::read_reflected(|| list_topics_reflected(minimum.clone()))
-                        .await;
-                if *list_generation.peek() != generation {
-                    return;
-                }
-                match result {
-                    Ok((items, cursor)) => {
-                        if minimum.is_some() {
-                            live.applied.set(Some(cursor.clone()));
-                        }
-                        reflected_cursor.set(cursor);
-                        topics.set(Some(Ok(items)));
-                    }
-                    Err(error) => topics.set(Some(Err(error.to_string()))),
-                }
-            });
-        });
-    }
-    rsx! {
-        main {
-            "data-hydrated": if hydrated() { "true" } else { "false" },
-            "data-reflected-cursor": "{reflected_cursor}",
-            onmounted: move |_| {
-                #[cfg(feature = "web")]
-                {
-                    hydrated.set(true);
-                }
-            },
-            class: "flex-1 overflow-auto bg-surface-page font-ui text-ink",
-            div { class: "mx-auto w-full max-w-3xl px-4 py-8",
-                h1 { class: "text-display text-ink", tabindex: "-1", "Topics" }
-                nav { class: "mt-2",
-                    Link {
-                        to: Route::Login {},
-                        class: "text-ui text-ink-soft underline",
-                        "Sign in"
-                    }
-                }
-                crate::attention::AttentionList {}
-                div { class: "mt-6 rounded border border-rule bg-surface-card p-4",
-                    h2 { class: "text-doc-h3 text-ink", "Open a topic" }
-                    div { class: "mt-4 flex flex-col gap-3",
-                        label { r#for: "topic-title", class: "text-doc-body text-ink", "Title" }
-                        input {
-                            id: "topic-title",
-                            value: "{title}",
-                            disabled: submitting(),
-                            oninput: move |event| title.set(event.value()),
-                            class: "rounded border border-border-default bg-surface-base p-3 text-ink",
-                        }
-                        label { r#for: "topic-purpose", class: "text-doc-body text-ink", "Purpose" }
-                        textarea {
-                            id: "topic-purpose",
-                            value: "{purpose}",
-                            disabled: submitting(),
-                            oninput: move |event| purpose.set(event.value()),
-                            class: "rounded border border-border-default bg-surface-base p-3 text-ink",
-                        }
-                        button {
-                            r#type: "button",
-                            disabled: submitting(),
-                            class: "w-fit rounded bg-accent-primary px-4 py-3 text-on-accent",
-                            onclick: move |_| {
-                                let title_value = title();
-                                let purpose_value = purpose();
-                                let retry = pending_request
-                                    .read()
-                                    .as_ref()
-                                    .filter(|request| {
-                                        request.title == title_value
-                                            && request.purpose == purpose_value
-                                    })
-                                    .cloned();
-                                let request = match retry {
-                                    Some(request) => request,
-                                    None => {
-                                        let request = ideapot_wire::OpenTopicRequestWire {
-                                            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
-                                            command_id: Uuid::now_v7(),
-                                            title: title_value,
-                                            purpose: purpose_value,
-                                        };
-                                        pending_request.set(Some(request.clone()));
-                                        request
-                                    }
-                                };
-                                submitting.set(true);
-                                error.set(None);
-                                spawn(async move {
-                                    match open_topic(request).await {
-                                        Ok(_) => {
-                                            pending_request.set(None);
-                                            title.set(String::new());
-                                            purpose.set(String::new());
-                                            #[cfg(feature = "web")]
-                                            {
-                                                let generation = list_generation() + 1;
-                                                list_generation.set(generation);
-                                                let result = crate::live_updates::read_reflected(|| list_topics_reflected(None))
-                                                    .await.map(|(items, _)| items)
-                                                    .map_err(|problem| problem.to_string());
-                                                if list_generation() == generation {
-                                                    topics.set(Some(result));
-                                                }
-                                            }
-                                        }
-                                        Err(problem) => error.set(Some(problem.to_string())),
-                                    }
-                                    submitting.set(false);
-                                });
-                            },
-                            "Open topic"
-                        }
-                    }
-                    if let Some(problem) = error() {
-                        p { role: "alert", class: "mt-3 text-doc-body text-danger", "{problem}" }
-                    }
-                }
-                h2 { class: "mt-8 text-doc-h3 text-ink", "Your topics" }
-                match &*topics.read_unchecked() {
-                    Some(Ok(items)) if items.is_empty() => rsx! {
-                        p { class: "mt-3 text-ui text-ink-soft", "No topics yet. Open one to get started." }
-                    },
-                    Some(Ok(items)) => rsx! {
-                        ul {
-                            class: "mt-4 flex flex-col gap-3",
-                            "data-cursor": "{items.last().map(|item| item.cursor.as_str()).unwrap_or(\"\")}",
-                            for item in items.iter() {
-                                li {
-                                    key: "{item.topic_id}",
-                                    "data-topic-id": "{item.topic_id}",
-                                    class: "rounded border border-rule bg-surface-card p-4",
-                                    h3 { class: "text-doc-h3 text-ink",
-                                        Link { to: Route::Topic { id: item.topic_id.to_string() }, class: "text-ink underline", "{item.title}" }
-                                    }
-                                    p { class: "mt-1 text-ui-meta text-ink-faint", "Version {item.version}" }
-                                }
-                            }
-                        }
-                    },
-                    Some(Err(_)) => rsx! {
-                        p { role: "alert", class: "mt-3 text-doc-body text-danger", "Topics could not be loaded." }
-                    },
-                    None => rsx! {
-                        p { role: "status", class: "mt-3 text-ui text-ink-soft", "Loading topics…" }
-                    },
-                }
-            }
-        }
-    }
-}
-
-/// These are the explicit denial mappings used by `load_topic_ai_snapshot` and
-/// `persistence_failure`; transport and other server failures are refresh
-/// errors. A 401 status code from the auth middleware is a denial even when
-/// its message text differs, so rendered protected state is cleared.
-fn topic_read_denied(error: &ServerFnError) -> bool {
-    matches!(
-        error,
-        ServerFnError::ServerError { message, .. }
-            if matches!(message.as_str(), "unauthenticated" | "not found" | "request denied")
-    ) || matches!(error, ServerFnError::ServerError { code: 401, .. })
-}
-
 pub(crate) fn private_question_input_disabled(
     current: Option<&AiSessionWire>,
     pending: bool,
@@ -1953,13 +1802,17 @@ fn Topic(id: String) -> Element {
     let mut expert_draft = use_signal(|| None::<crate::expert_request::ExpertDraft>);
     let mut expert_notice = use_signal(|| None::<String>);
 
-    let (refresh_failed, access_denied) = {
+    let (refresh_failed, refusal) = {
         let result = resource.read_unchecked();
         (
             matches!(&*result, Some(Err(_))),
-            matches!(&*result, Some(Err(error)) if topic_read_denied(error)),
+            match &*result {
+                Some(Err(error)) => topic_read_refusal(error),
+                _ => None,
+            },
         )
     };
+    let access_denied = refusal.is_some();
     if access_denied {
         if loaded_topic_id().is_some() {
             loaded_topic_id.set(None);
@@ -2359,19 +2212,7 @@ fn Topic(id: String) -> Element {
             }
         }
         None if refresh_failed => rsx! {
-            main { class: "flex-1 overflow-auto p-doc-padding",
-                h1 { class: "text-page-title text-ink", "Topic unavailable" }
-                p { class: "mt-3 text-doc-body text-ink-soft", "This topic could not be loaded." }
-                p { class: "mt-2 text-ui text-ink-soft", "If you believe you should have access, ask a workspace admin." }
-                if !access_denied {
-                    button {
-                        r#type: "button",
-                        class: "mt-3 rounded border border-border-default px-4 py-3 text-ink",
-                        onclick: move |_| resource.restart(),
-                        "Retry topic refresh"
-                    }
-                }
-            }
+            TopicReadProblem { refusal, onretry: move |_| resource.restart() }
         },
         None => rsx! {
             main { class: "flex-1 overflow-auto p-doc-padding",
@@ -2381,61 +2222,6 @@ fn Topic(id: String) -> Element {
     }
 }
 
-#[cfg(feature = "web")]
-fn login_error_in_url() -> bool {
-    web_sys::window()
-        .and_then(|window| window.location().search().ok())
-        .is_some_and(|search| search.contains("error=invalid"))
-}
-
-#[component]
-fn Login() -> Element {
-    #[cfg(feature = "web")]
-    let mut login_error = use_signal(|| false);
-    #[cfg(not(feature = "web"))]
-    let login_error = use_signal(|| false);
-    rsx! {
-        main {
-            class: "mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-6 p-doc-padding",
-            onmounted: move |_| {
-                #[cfg(feature = "web")]
-                login_error.set(login_error_in_url());
-            },
-            h1 { class: "text-page-title text-ink", "Sign in to IdeaPot" }
-            if login_error() {
-                p { role: "alert", class: "text-doc-body text-danger", "Invalid account handle or password. Please try again." }
-            }
-            form { method: "post", action: "/api/login", class: "flex flex-col gap-4",
-                div { class: "flex flex-col gap-1",
-                    label { r#for: "handle", class: "text-doc-body text-ink", "Account handle" }
-                    input {
-                        id: "handle",
-                        name: "handle",
-                        required: true,
-                        autocomplete: "username",
-                        class: "rounded border border-border-default bg-surface-base p-3 text-ink",
-                    }
-                }
-                div { class: "flex flex-col gap-1",
-                    label { r#for: "password", class: "text-doc-body text-ink", "Password" }
-                    input {
-                        id: "password",
-                        name: "password",
-                        r#type: "password",
-                        required: true,
-                        autocomplete: "current-password",
-                        class: "rounded border border-border-default bg-surface-base p-3 text-ink",
-                    }
-                }
-                button {
-                    r#type: "submit",
-                    class: "rounded bg-accent-primary px-4 py-3 text-on-accent",
-                    "Sign in"
-                }
-            }
-        }
-    }
-}
 /// Wraps `Shell` for the `/session/:id` route. The id is a UUID artifact stream id.
 #[component]
 fn Session(id: String) -> Element {
@@ -2665,42 +2451,6 @@ mod doorbell_tests {
         // before reaching later entries. In production every sequence_number
         // is a positive BIGSERIAL, so all ring.
         assert_eq!(take_recorded(), vec![3]);
-    }
-}
-
-#[cfg(test)]
-mod topic_read_tests {
-    use super::topic_read_denied;
-    use dioxus::prelude::ServerFnError;
-
-    #[test]
-    fn explicit_access_failure_mappings_clear_the_protected_topic() {
-        for message in ["unauthenticated", "not found", "request denied"] {
-            assert!(topic_read_denied(&ServerFnError::new(message)));
-        }
-    }
-
-    #[test]
-    fn a_401_status_from_the_auth_middleware_clears_the_protected_topic() {
-        assert!(topic_read_denied(&ServerFnError::ServerError {
-            message: "session expired elsewhere".into(),
-            code: 401,
-            details: None,
-        }));
-    }
-
-    #[test]
-    fn transient_refresh_failures_do_not_clear_the_protected_topic() {
-        for error in [
-            ServerFnError::new("topic access unavailable"),
-            ServerFnError::new("session unavailable"),
-            ServerFnError::new("request failed"),
-            ServerFnError::new("reflection pending"),
-            ServerFnError::Deserialization("not found".into()),
-            ServerFnError::Response("request denied".into()),
-        ] {
-            assert!(!topic_read_denied(&error));
-        }
     }
 }
 

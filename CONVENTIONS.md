@@ -104,9 +104,21 @@ block CSS custom properties auto-generate Tailwind utilities
 (`--color-surface-base` → `bg-surface-base`).
 
 **Source of truth:** the `colors:` and `typography:` YAML frontmatter in
-`_bmad-output/planning-artifacts/ux-designs/ux-IdeaPot-2026-06-21/DESIGN.md`.
-The `@theme` block is compiled from it. If a token is missing from the CSS,
-fix the source — not the other way around.
+`_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md`.
+The previous generation's `@theme` block was compiled from an older design and
+is left as is until the last surface migrates. If a token is missing from the
+CSS, fix the source — not the other way around.
+
+**DESIGN block (migrated screens).** `style/tailwind.css` also holds the DESIGN
+tokens as `--ds-*` custom properties between `/* @design-tokens begin */` and
+`end` (`{colors.X}` → `--ds-color-X`, `{spacing.X}` → `--ds-space-X`,
+`{rounded.X}` → `--ds-radius-X`, `{typography.R.P}` → `--ds-type-R-P`), with
+values copied verbatim from DESIGN.md, and the DESIGN component classes
+(`screen`, `action-control`, `input-control`, `feedback-message`, …) between
+`@design-components begin` and `end`, which read `var(--ds-*)` only. They are
+not in `@theme` because the previous generation uses some of the same names
+with other values. A migrated module uses only these component classes, never
+Tailwind utilities; `cargo xtask experience-check` enforces it.
 
 ### Constraints (enforced)
 
@@ -132,3 +144,29 @@ fix the source — not the other way around.
 5. **Closed color palette.** Only DESIGN.md-declared colors appear in `@theme`.
    The hex scanner enforces 6-digit `#RRGGBB` form (no 3-digit shorthand, no
    CSS named colors). Adding a color requires updating DESIGN.md first.
+
+## UI Text Catalog & Locale
+
+- Every user-visible sentence of a migrated module is a `Msg` of
+  `crates/web/src/i18n.rs`; `i18n/en.rs` and `i18n/ko.rs` map every variant with
+  a wildcard-free `match` (a missing Korean value fails to compile). Key names
+  are `<area><element><role>` (`SignInHeading`, `TopicUnavailableBody`); an
+  area is a product concept, never a surface code (`S-01`..`S-12`) or a storage
+  or transport word. Arguments are typed values and are never translated.
+- English values of sentences that existed before are byte-identical to the old
+  literals; there is no raw-text fallback.
+- The locale (`ip_locale` cookie, English default) only selects text, the page
+  title and `html lang`. It never appears in a `#[server]` function, a wire
+  DTO's content, an authorization decision or a context version
+  (static rules L1 and L2).
+- A refusal is a message code (`ideapot_wire::MessageCodeWire`) in the error
+  payload `data`, built by `refusal::refused`; the status and `message` stay
+  as they were and every refusal of one read carries the same data. The screen
+  chooses its sentence from the decoded code (`refusal::topic_read_refusal`),
+  never by comparing the message text. Another surface adds a variant and uses
+  `refused`.
+- `cargo xtask experience-check` checks the modules of `SCOPE` in
+  `xtask/src/experience.rs`: `app`, `controls`, `home`, `locale_switch`,
+  `login`, `page_title`, `refusal`, the catalog files and the attention-list
+  wording items. A surface entry adds its modules; entry 19 flips the scope to
+  every product module.

@@ -333,9 +333,25 @@ cargo xtask verify
 # Compare the shared persistence contract on memory, Turso 0.8.3 and PostgreSQL 18.6
 # Uses DATABASE_URL when set, otherwise Docker (postgres:18.6-alpine).
 cargo xtask conformance
+
+# Static experience checks of the migrated screens (catalog text, DESIGN classes,
+# DESIGN tokens, locale isolation); --self-test proves each rule fires on a planted violation
+cargo xtask experience-check
+cargo xtask experience-check --self-test
 ```
 
 For a comprehensive list of system packages and Rust dependencies, refer to [System and Crate Dependencies](docs/dependencies.md).
+
+`cargo xtask experience-check` covers only the migrated modules listed in `SCOPE`
+(`xtask/src/experience.rs`): a surface entry adds its modules there when it moves
+the screen to the catalog (`crates/web/src/i18n/`), the shared controls
+(`crates/web/src/controls.rs`) and the DESIGN component classes of the
+stylesheet's `@design-components` block, and a migrated module is never removed.
+Rules: C1–C5 (classes defined, no dynamic class, tokens declared and equal to
+DESIGN.md), T1–T4 (no literal user-visible text, no surface code `S-01`..`S-12`)
+and L1–L3 (the locale vocabulary stays in the locale files, which declare no
+`#[server]` function; no other tree under `crates/` carries a locale or language
+under another name). `cargo xtask verify` runs it and a positive control.
 
 `cargo xtask conformance` runs the same atomicity, ordering, idempotency,
 command-guard, and projection CAS scenarios on all three backends and requires
@@ -397,6 +413,25 @@ throwaway databases): `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_sharing`
 `DATABASE_URL` to make `pg_ledger`, `pg_projection`, `pg_constitution_store`, `pg_presence`,
 `changefeed` and the conformance test start a PostgreSQL 18 testcontainer instead, which
 needs Docker (on the host when working in the devcontainer).
+
+### UI text catalog and locale
+
+Every sentence of a migrated screen is a `Msg` in `crates/web/src/i18n.rs` with an
+English value (`i18n/en.rs`) and a Korean value (`i18n/ko.rs`); both are
+wildcard-free `match`es, so a key without a Korean value does not compile. To
+add a sentence: add the `Msg` variant, both values, the example in
+`Msg::EXAMPLES` and its `example_index` arm, and render it with `use_text()`.
+English is the default. The language is the `ip_locale` cookie (`en` or `ko`,
+`HttpOnly; SameSite=Lax; Max-Age=31536000`), changed by a form post to
+`POST /api/locale` (`locale`, `return_to`; same Origin check as every write,
+303 back to a same-origin path); an unknown cookie value is English. The server
+writes `<html lang>` from the cookie. `Accept-Language` is not read. Sentences
+the server composes (attention items, rejection reasons) stay English and are
+shown as catalog arguments. The locale only selects text: it never reaches a
+server function, authorization, content or a context version. The e2e specs
+fix English in `openLogin`. A refusal travels as a message code
+(`MessageCodeWire`) in the error payload `data`; the screen picks its sentence
+from the code, never from the message text.
 
 ## Attachment upload lifecycle (AD-12)
 
@@ -961,8 +996,9 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 64 spec files and 176 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 65 spec files and 180 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
+`experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
@@ -1020,7 +1056,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 63 baseline specifications first;
+The `existing` Playwright project runs the 64 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material

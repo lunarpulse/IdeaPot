@@ -12,6 +12,9 @@ ideapot-kernel = { workspace = true, features = ["test-utils"] }
 ideapot-application = { workspace = true }
 ideapot-adapters = { workspace = true, features = ["signing_key"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
 
 [dev-dependencies]
 ideapot-server = { path = "../crates/server" }

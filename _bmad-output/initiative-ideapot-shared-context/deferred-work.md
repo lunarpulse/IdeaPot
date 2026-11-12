@@ -440,3 +440,8 @@
 ## Deferred from: epic-experience-conformance 12.2 review (2026-11-12)
 
 - `e2e/check-helpers.mjs`는 계획대로 줄 단위 정규식이라 같은 결합이 다른 철자로 돌아오면 못 잡는다(작은따옴표·백틱 인자, `page.locator(`와 인자를 여러 줄로 나눔, `const tag = "details"; locator(tag)`, `"data-" + "component"` 연결). 12.12 경험 게이트가 이 검사를 흡수할 때 정적 분석(파싱된 호출과 상수 문자열 해석)으로 올릴지 정한다.
+
+## Deferred from: epic-experience-conformance 12.3 experience tracer (2026-11-12)
+
+- 12.3은 사안 읽기(`load_topic_ai_reflected`) 한 경로만 거절 코드로 옮겼다. 남은 `"not found"` 문자열 비교(각 표면 엔트리가 `MessageCodeWire`에 변형을 더해 `refused`로 바꾸거나 epic-locale-completion이 서버 문장 전체를 코드화한다): `agreement.rs:452,731`, `artifacts.rs:880`, `client_relay.rs:1354`, `command.rs:46`, `concept.rs:979`, `execution.rs:768`, `expert_request.rs:1080`, `impact.rs:457`, `official.rs:211`, `sharing_policy.rs:14,126,218`, `understanding.rs:122`, `wording_clarification.rs:141`, `wording_refinement.rs:178`, `workbench.rs:478,1342`, 그리고 `attention.rs`의 `UNAUTHENTICATED_MESSAGE`·`NOT_FOUND_MESSAGE` 비교(AttentionList). 기준: `grep -n '"not found"' crates/web/src/*.rs`.
+- `--ds-*` 토큰 이름은 엔트리 19가 이전 세대 `@theme`을 정리할 때 다시 본다. 헤더 chrome(테마 전환·팔레트)은 경험 바닥 단언 밖이다(엔트리 5). attention-list의 컨트롤·클래스는 이전 세대 그대로이고 경험 바닥에서 제외한다(엔트리 20).

@@ -11,6 +11,9 @@ pub mod changefeed;
 pub mod connectors;
 
 #[cfg(feature = "server")]
+pub mod locale;
+
+#[cfg(feature = "server")]
 pub mod realtime_truth;
 
 #[cfg(feature = "server")]
@@ -77,6 +80,7 @@ pub fn app_router_with_auth_state(
     let router = Router::new()
         .route(sse::SSE_PATH, get(sse::subscribe))
         .route("/api/login", post(auth::login))
+        .route(ideapot_wire::LOCALE_PATH, post(locale::set_locale))
         .route("/api/logout", post(auth::logout))
         .route(attachments::UPLOAD_PATH, post(attachments::upload))
         .route(attachments::ORIGINAL_PATH, get(attachments::original))
@@ -86,6 +90,7 @@ pub fn app_router_with_auth_state(
             auth_state,
             auth::authenticate_request,
         ))
+        .layer(middleware::from_fn(locale::html_lang))
         .merge(operational_routes())
         .layer(Extension(state));
     #[cfg(feature = "otel")]

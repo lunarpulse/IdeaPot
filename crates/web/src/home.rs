@@ -1,0 +1,327 @@
+//! The workspace home: the signed-in person's topic list, the attention list
+//! and an on-demand form that opens a topic. Text comes from the catalog; the
+//! controls are the shared ones.
+
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+
+use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
+use crate::i18n::{use_text, Msg};
+use crate::locale_switch::LocaleSwitch;
+use crate::routes::{open_topic, Route};
+
+#[cfg(feature = "web")]
+use crate::routes::list_topics_reflected;
+
+/// Route component for `Home {}` — renders the topic-list home page (the app
+/// entry surface). The `Routable` macro resolves the `Home` variant to this
+/// component by name.
+#[component]
+pub fn Home() -> Element {
+    rsx! { TopicHome {} }
+}
+
+/// How the last open-topic attempt ended, for the form's feedback line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenOutcome {
+    /// The server answered with a refusal (its sentence is shown as given).
+    Rejected(String),
+    /// No answer arrived: the request is retained and sent again unchanged.
+    Unknown,
+}
+
+/// What the focus moves to after the form opens or closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusTarget {
+    TitleField,
+    Toggle,
+}
+
+/// The topic list in its loading, failed, empty and loaded states.
+#[component]
+pub(crate) fn TopicsList(
+    topics: Option<Result<Vec<ideapot_wire::TopicListItemWire>, String>>,
+) -> Element {
+    let t = use_text();
+    match topics {
+        Some(Ok(items)) if items.is_empty() => rsx! {
+            p { "{t.get(Msg::TopicsEmpty)}" }
+        },
+        Some(Ok(items)) => rsx! {
+            ul {
+                class: "item-list",
+                "data-cursor": "{items.last().map(|item| item.cursor.as_str()).unwrap_or(\"\")}",
+                for item in items.iter() {
+                    li {
+                        key: "{item.topic_id}",
+                        "data-topic-id": "{item.topic_id}",
+                        class: "item",
+                        h3 { class: "type-label",
+                            Link {
+                                to: Route::Topic { id: item.topic_id.to_string() },
+                                class: "topic-link",
+                                "{item.title}"
+                            }
+                        }
+                        p { class: "type-meta", "{t.get(Msg::TopicVersion(item.version))}" }
+                    }
+                }
+            }
+        },
+        Some(Err(_)) => rsx! {
+            FeedbackMessage {
+                id: "topics-load-failed",
+                tone: Tone::Error,
+                text: t.get(Msg::TopicsLoadFailed).into_owned(),
+            }
+        },
+        None => rsx! {
+            FeedbackMessage {
+                id: "topics-loading",
+                tone: Tone::Info,
+                text: t.get(Msg::TopicsLoading).into_owned(),
+            }
+        },
+    }
+}
+
+/// The feedback line of the last open-topic attempt.
+#[component]
+pub(crate) fn OpenOutcomeMessage(outcome: Option<OpenOutcome>) -> Element {
+    let t = use_text();
+    match outcome {
+        Some(OpenOutcome::Rejected(reason)) => rsx! {
+            FeedbackMessage {
+                id: "open-topic-outcome",
+                tone: Tone::Error,
+                text: t.get(Msg::OpenTopicRejected(reason)).into_owned(),
+            }
+        },
+        Some(OpenOutcome::Unknown) => rsx! {
+            FeedbackMessage {
+                id: "open-topic-outcome",
+                tone: Tone::Error,
+                text: t.get(Msg::OpenTopicUnknown).into_owned(),
+            }
+        },
+        None => rsx! {},
+    }
+}
+
+#[component]
+fn TopicHome() -> Element {
+    let t = use_text();
+    #[cfg(feature = "web")]
+    let mut topics = use_signal(|| None::<Result<Vec<ideapot_wire::TopicListItemWire>, String>>);
+    #[cfg(not(feature = "web"))]
+    let topics = use_signal(|| None::<Result<Vec<ideapot_wire::TopicListItemWire>, String>>);
+    let mut title = use_signal(String::new);
+    let mut purpose = use_signal(String::new);
+    let mut outcome = use_signal(|| None::<OpenOutcome>);
+    let mut submitting = use_signal(|| false);
+    let mut pending_request = use_signal(|| None::<ideapot_wire::OpenTopicRequestWire>);
+    let mut form_open = use_signal(|| false);
+    let mut focus_target = use_signal(|| None::<FocusTarget>);
+    let mut title_field = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut toggle = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    #[cfg(feature = "web")]
+    let mut list_generation = use_signal(|| 0u64);
+    #[cfg(feature = "web")]
+    let mut hydrated = use_signal(|| false);
+    #[cfg(not(feature = "web"))]
+    let hydrated = use_signal(|| false);
+    let reflected_cursor = use_signal(String::new);
+    #[cfg(feature = "web")]
+    {
+        let mut live = use_context::<crate::live_updates::LiveState>();
+        let mut reflected_cursor = reflected_cursor;
+        let minimum_cursor =
+            crate::live_updates::use_minimum(None, &[ideapot_wire::ChangeKind::Topic]);
+        use_effect(move || {
+            let minimum = minimum_cursor();
+            let generation = list_generation.peek().wrapping_add(1);
+            list_generation.set(generation);
+            spawn(async move {
+                let result =
+                    crate::live_updates::read_reflected(|| list_topics_reflected(minimum.clone()))
+                        .await;
+                if *list_generation.peek() != generation {
+                    return;
+                }
+                match result {
+                    Ok((items, cursor)) => {
+                        if minimum.is_some() {
+                            live.applied.set(Some(cursor.clone()));
+                        }
+                        reflected_cursor.set(cursor);
+                        topics.set(Some(Ok(items)));
+                    }
+                    Err(error) => topics.set(Some(Err(error.to_string()))),
+                }
+            });
+        });
+    }
+    // Focus moves after the render that shows or hides the form: a hidden
+    // field cannot take focus.
+    use_effect(move || {
+        let Some(target) = focus_target() else {
+            return;
+        };
+        focus_target.set(None);
+        let field = match target {
+            FocusTarget::TitleField => title_field.peek().clone(),
+            FocusTarget::Toggle => toggle.peek().clone(),
+        };
+        if let Some(field) = field {
+            spawn(async move {
+                let _ = field.set_focus(true).await;
+            });
+        }
+    });
+    rsx! {
+        main {
+            "data-hydrated": if hydrated() { "true" } else { "false" },
+            "data-reflected-cursor": "{reflected_cursor}",
+            onmounted: move |_| {
+                #[cfg(feature = "web")]
+                {
+                    hydrated.set(true);
+                }
+            },
+            class: "screen",
+            div { class: "screen-column",
+                h1 { class: "type-heading", tabindex: "-1", "{t.get(Msg::HomeHeading)}" }
+                nav {
+                    Link {
+                        to: Route::Login {},
+                        class: "link-control",
+                        "{t.get(Msg::HomeSignInLink)}"
+                    }
+                }
+                crate::attention::AttentionList {}
+                section { class: "section stack", "aria-labelledby": "your-topics-heading",
+                    h2 { id: "your-topics-heading", class: "type-heading",
+                        "{t.get(Msg::YourTopicsHeading)}"
+                    }
+                    TopicsList { topics: topics() }
+                }
+                div { class: "action-row",
+                    ActionControl {
+                        id: "open-topic-toggle",
+                        label: t.get(Msg::OpenTopicAction).into_owned(),
+                        kind: ActionKind::Primary,
+                        expanded: form_open(),
+                        controls: "open-topic-form".to_string(),
+                        described_by: "open-topic-description".to_string(),
+                        onmounted: move |event: MountedEvent| toggle.set(Some(event.data())),
+                        onclick: move |_| {
+                            let open = !form_open();
+                            form_open.set(open);
+                            focus_target.set(Some(if open {
+                                FocusTarget::TitleField
+                            } else {
+                                FocusTarget::Toggle
+                            }));
+                        },
+                    }
+                    p { id: "open-topic-description", class: "type-meta",
+                        "{t.get(Msg::OpenTopicDescription)}"
+                    }
+                }
+                div { id: "open-topic-form", class: "section stack", hidden: !form_open(),
+                    InputControl {
+                        id: "topic-title",
+                        label: t.get(Msg::TopicTitleLabel).into_owned(),
+                        value: title(),
+                        disabled: submitting(),
+                        oninput: move |event: FormEvent| title.set(event.value()),
+                        onmounted: move |event: MountedEvent| title_field.set(Some(event.data())),
+                    }
+                    InputControl {
+                        id: "topic-purpose",
+                        label: t.get(Msg::TopicPurposeLabel).into_owned(),
+                        multiline: true,
+                        value: purpose(),
+                        disabled: submitting(),
+                        oninput: move |event: FormEvent| purpose.set(event.value()),
+                    }
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "open-topic-submit",
+                            label: t.get(Msg::OpenTopicSubmit).into_owned(),
+                            kind: ActionKind::Primary,
+                            busy: submitting(),
+                            busy_label: t.get(Msg::OpenTopicWorking).into_owned(),
+                            onclick: move |_| {
+                                let title_value = title();
+                                let purpose_value = purpose();
+                                let retry = pending_request
+                                    .read()
+                                    .as_ref()
+                                    .filter(|request| {
+                                        request.title == title_value
+                                            && request.purpose == purpose_value
+                                    })
+                                    .cloned();
+                                let request = match retry {
+                                    Some(request) => request,
+                                    None => {
+                                        let request = ideapot_wire::OpenTopicRequestWire {
+                                            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+                                            command_id: Uuid::now_v7(),
+                                            title: title_value,
+                                            purpose: purpose_value,
+                                        };
+                                        pending_request.set(Some(request.clone()));
+                                        request
+                                    }
+                                };
+                                submitting.set(true);
+                                outcome.set(None);
+                                spawn(async move {
+                                    match open_topic(request).await {
+                                        Ok(_) => {
+                                            pending_request.set(None);
+                                            title.set(String::new());
+                                            purpose.set(String::new());
+                                            #[cfg(feature = "web")]
+                                            {
+                                                let generation = list_generation() + 1;
+                                                list_generation.set(generation);
+                                                let result = crate::live_updates::read_reflected(|| list_topics_reflected(None))
+                                                    .await.map(|(items, _)| items)
+                                                    .map_err(|problem| problem.to_string());
+                                                if list_generation() == generation {
+                                                    topics.set(Some(result));
+                                                }
+                                            }
+                                        }
+                                        // The server answered: show its sentence. Anything
+                                        // else is an unknown outcome; the retained request
+                                        // goes out again unchanged.
+                                        Err(ServerFnError::ServerError { message, .. }) => {
+                                            outcome.set(Some(OpenOutcome::Rejected(message)));
+                                        }
+                                        Err(_) => outcome.set(Some(OpenOutcome::Unknown)),
+                                    }
+                                    submitting.set(false);
+                                });
+                            },
+                        }
+                        ActionControl {
+                            id: "open-topic-close",
+                            label: t.get(Msg::OpenTopicClose).into_owned(),
+                            kind: ActionKind::Secondary,
+                            onclick: move |_| {
+                                form_open.set(false);
+                                focus_target.set(Some(FocusTarget::Toggle));
+                            },
+                        }
+                    }
+                    OpenOutcomeMessage { outcome: outcome() }
+                }
+                LocaleSwitch { return_to: "/" }
+            }
+        }
+    }
+}

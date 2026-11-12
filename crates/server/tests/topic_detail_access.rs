@@ -2,6 +2,7 @@
 //! A membership removal during a detail read must discard the protected response.
 #![cfg(feature = "server")]
 
+use dioxus::prelude::ServerFnError;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -271,4 +272,34 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         .expect_err("missing topic has no protected response");
     assert_eq!(denied.to_string(), missing.to_string());
     assert!(denied.to_string().contains("not found"));
+
+    // Removed member, missing topic and a malformed id are the same coded refusal:
+    // status, message and `data` are identical, so no refusal reveals which it was.
+    let malformed = load_topic_ai("not-a-topic".to_owned())
+        .await
+        .expect_err("a malformed id has no protected response");
+    assert_eq!(denied.to_string(), malformed.to_string());
+    let mut codes = Vec::new();
+    let mut shapes = Vec::new();
+    for refusal in [&denied, &missing, &malformed] {
+        let ServerFnError::ServerError {
+            message,
+            code,
+            details,
+        } = refusal
+        else {
+            panic!("a refusal is a server error: {refusal:?}");
+        };
+        assert_eq!(message, "not found");
+        assert_eq!(*code, 500);
+        let details = details.as_ref().expect("a refusal carries its code");
+        codes.push(ideapot_wire::refusal_code(details));
+        shapes.push(details.to_string());
+    }
+    assert_eq!(
+        codes,
+        vec![Some(ideapot_wire::MessageCodeWire::TopicUnavailable); 3]
+    );
+    assert_eq!(shapes[0], shapes[1]);
+    assert_eq!(shapes[1], shapes[2]);
 }

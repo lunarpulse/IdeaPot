@@ -3,13 +3,13 @@ title: '경험 tracer: 로그인과 공간 홈에서 카탈로그·로케일·�
 type: 'feature'
 ticket: '3'
 created: '2026-11-12'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'fe730582d366424b0a4634c4087eb476a936c3bb'
 route: 'full'
 route_source: 'pinned'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'thorough'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -140,9 +140,38 @@ deferred: []
 
 ## Implementation Notes
 
+**B1 (wire·카탈로그·server).** `crates/wire/src/{locale,message}.rs`(새, `lib.rs` 모듈 줄), `crates/web/src/{i18n.rs,i18n/en.rs,i18n/ko.rs}`(새), `app.rs`(`use_server_cached(request_locale)` + `use_context_provider`), `crates/server/src/locale.rs`(새: `set_locale`, `html_lang`, 스트림 재작성), `auth.rs`(`cookie_secure()` 접근자, `/api/locale` 보호 예외와 테스트), `lib.rs`(라우트·layer). 계획 밖 결정: `Msg::EXAMPLES`는 테스트 전용 const이고(인자는 빈 값) 와일드카드 없는 `example_index`로 누락을 막는다. `html_lang`은 HTML 응답의 `content-length`를 항상 지우고, 압축된 본문은 건드리지 않으며, 64 KiB 안에 `<html` 여는 태그가 없으면 그대로 통과시킨다. `set_locale`은 `en`·`ko`만 쿠키를 바꾼다(그 밖 값은 쿠키 없이 303). 보수적 선택.
+
+**B2 (토큰·컨트롤).** `style/tailwind.css` 끝에 `@design-tokens`·`@design-components` 블록(이전 세대 규칙·`@theme` 무변경), `crates/web/src/controls.rs`(`ActionControl`·`InputControl`·`FeedbackMessage`). 계획 밖 결정: ① 컨트롤과 두 enum을 `pub`(+`pub mod controls`)으로 두었다 — `#[allow(clippy::...)]`·`dead_code` 허용 없이 아직 쓰이지 않는 변형(`Danger`, `Success`, `Warning`)을 공용 API로 유지하기 위해서다. ② 포커스 이동을 위해 `ActionControl`·`InputControl`에 `onmounted` prop을 더했다(계획의 시그니처에 없음). ③ `aria-describedby`는 `join_ids`로 이어 붙인다(T3가 공백 있는 리터럴을 거부하므로).
+
+**B3 (화면·거절 경로·attention).** 새 `login.rs`·`home.rs`·`locale_switch.rs`·`page_title.rs`·`refusal.rs`·`locale_ssr_tests.rs`, `routes.rs`(Home/TopicHome/Login/`topic_read_denied`·테스트 삭제, `topic_refused`·`topic_read_failure` 도입, `Topic`은 `topic_read_refusal`·`TopicReadProblem` 사용, `AppLayout`에 `PageTitle`), `attention.rs`(문구 카탈로그, 라벨 helper에 `Text` 인자), `topic_detail_access.rs`(세 거절의 코드·형태 동일 단언). 계획 밖 결정: ① `session_payload` 오류는 접근 재확인 뒤 접근 상실이면 거절, 아니면 원래 오류(계획대로)이고 재확인 자체가 `NotFound`/`Denied`면 거절로 본다. ② 홈은 `ServerError{message}`를 거절 문장으로, 그 밖 오류를 결과 불명으로 나눈다(메시지 비교 없음). ③ `AttentionList`의 `"unauthenticated"`/`"not found"` 비교 리터럴은 정적 검사 T3 때문에 범위 밖 상수(`UNAUTHENTICATED_MESSAGE`, `NOT_FOUND_MESSAGE`)로 올렸다(비교 자체는 계획대로 유지, deferred-work에 기록). ④ `Login`·`Home`은 `Route`가 공개 enum이라 `pub`.
+
+**B4 (정적 검사).** `xtask/src/experience.rs`(새, `syn` 토큰 걸음 + 계획의 C1–C5·T1–T4·L1·L2), `main.rs`(디스패치·usage·verify 두 항목), `xtask/Cargo.toml`(`syn`·`proc-macro2`에 더해 `quote` — `ToTokens` 필요, Cargo.lock은 이미 있던 버전으로 갱신). 계획 밖 결정: ① 범위 항목에 이름이 없는 항목이 있으면 규칙 `SCOPE`로 보고한다(범위 목록이 낡는 것을 막음). ② 범위 항목에 `app.rs`(Both)와 카탈로그 두 파일(T4만)을 계획대로 넣었다. ③ 자체 시험은 픽스처 줄의 `// expect:RULE` 표식과 출력의 (규칙, 줄) 정확 일치로 본다. ④ 각 규칙을 실제 소스에 한 번씩 심어 보고되는지 확인한 뒤 되돌렸다.
+
+**B5 (e2e·문서).** `e2e/support.ts`(`openLogin` 영어 쿠키, `expectPrimaryAction`·`expectContrast`·`expectMinTarget`·`expectFocusRing`·`expectExperienceFloor`·`reportDefaultViewBudget`·`openTopicForm`·`openTopicFromHome`), `playwright.config.ts`(`locale: "en-US"`, `testMatch`), `tracer.spec.ts`(폼 열기 줄 네 곳), `experience-tracer.spec.ts`(새, 테스트 4개), `README.md`, `CONVENTIONS.md`, `deferred-work.md`. 계획 밖 결정: 경험 단언은 한 번의 페이지 내 측정(`inspectInPage`)으로 모든 컨트롤을 훑고, 제외 영역은 임시 `data-experience-excluded` 표식으로 뺀다.
+
 ## Plan Change Log
 
+- 2026-11-12 구현: `Msg::EXAMPLES`를 테스트 전용 const로, 컨트롤 모듈과 enum을 `pub`으로, `ActionControl`·`InputControl`에 `onmounted` prop을 더했다(위 B2 참고).
+- 2026-11-12 구현: `xtask`에 `quote` 의존성과 `SCOPE` 규칙(없는 범위 항목 보고)을 더했다.
+- 2026-11-12 구현: `AttentionList`의 비교 리터럴을 범위 밖 상수로 올렸다.
+- 2026-11-12 구현(관찰로 바로잡음): 실제 Dioxus 오류 payload는 `{"message":"error running server function: not found (details: Some(…))","code":500,"data":{"ServerError":{"message":"not found","code":500,"details":{"schema_version":1,"code":"TopicUnavailable"}}}}`이다. I/O 표의 응답 본문 예시는 `data`가 `details`를 바로 담는 것으로 적었으나 `data`는 직렬화된 `ServerFnError` 전체다(최상위 `message`는 Display라 details를 포함한다). 불변식(세 거절 본문이 바이트까지 같음, 코드 `TopicUnavailable`, HTTP 500, `ServerError.message == "not found"`)은 그대로이고 e2e T3는 `data.ServerError`를 비교한다. 의도 계약 블록은 고치지 않았다.
+- 2026-11-12 리뷰 반영: 정적 규칙 L3(다른 이름의 로케일, wire 포함)과 실제 진입점 통합 양성 대조를 더했고, `UiLocale::from_cookie_fields`를 공용 쿠키 읽기로 두었다. 정적 규칙 L1·L2의 `crates/web`·`crates/server` 범위는 그대로다.
+- 2026-11-12 게이트 반영: Turso 재실행에서 `experience-tracer.spec.ts:89`의 `expectPrimaryAction`이 홈 토글을 "outside the viewport"·"covered by another element"로 보고했다. 토글은 S-01 시안처럼 attention과 사안 목록 뒤에 있고 두 목록이 클라이언트에서 늦게 채워져 스크롤 뒤 측정 전에 위치가 밀렸다. `expectPrimaryAction`이 스크롤과 측정을 `toPass`(10 s)로 다시 재며, 가려지거나 화면 밖이거나 반투명한 행동은 여전히 실패한다.
+
 ## Review Triage Log
+
+- 2026-11-12 리뷰 반영(gpt-6.1-sol·terra 등), 모두 확인 뒤 반영:
+  - P1 `html_lang`은 첫 `Cookie` 필드만 읽었다. `UiLocale::from_cookie_fields`(wire, 모든 필드·첫 일치 우선)를 만들어 `html_lang`과 `request_locale`이 같은 읽기를 쓴다. 분리된 `Cookie` 필드 시험(server 미들웨어, web 요청 단위 `App` 렌더) 추가.
+  - P2 `<html` 탐색이 주석·`<script>`/`<style>` 원문 안의 것을 잡았다. `find_root_tag`가 주석과 원문 텍스트를 건너뛰고(청크 경계에서는 불완전으로 대기) 시험(주석이 청크에 걸침 포함) 추가.
+  - P3 전체 파일 범위가 `mod`를 건너뛰었다. 비테스트 인라인 모듈로 내려가며 자체 시험에 중첩 모듈 픽스처 추가.
+  - P4 e2e 단언: 테두리 없는 컨트롤은 채움 대비로 경계를 잰다(버튼은 항상 경계 검사), 요소·조상 `opacity`<1은 거절, 렌더됐지만 크기가 없는 컨트롤은 위반으로 보고, `present` 옵션으로 기대한 컨트롤이 보이는지 먼저 단언. 기존 4개 테스트 안에서 `page.setContent` 음성 대조(작은 목표·낮은 대비·불투명도 0.1·테두리 없는 보조 버튼·무너진 기대 행동·포커스 링 없음이 throw, 적합한 컨트롤은 통과) 추가.
+  - P5 로케일 불변 시험이 거절·빈 목록만 비교했다. 관찰자가 직접 연 접근 가능한 사안을 만들어 목록 본문과 그 사안 읽기 본문, 거절 본문을 영어·한국어에서 비교한다. 일부 반박: 요구한 "커서를 지우지 않고 비교"는 불가능하다 — 커서는 인코딩마다 새 nonce를 쓰는 암호화 토큰이라 변하지 않은 상태의 두 읽기도 바이트가 다르다(실측: 같은 목록의 커서 문자열이 다름). 그래서 커서는 존재·비어 있지 않음만 단언하고 id·제목·버전과 나머지는 정확히 비교한다.
+  - P6 (a) 임시 작업 공간에 위반을 심고 실제 진입점(`check_workspace_at`)을 통과시키는 통합 양성 대조(범위·스타일시트·허용 목록 안팎·모든 규칙). (b) L3 신설: 허용 목록 밖 `crates/{server,wire,application,domain,kernel,adapters}/src`의 비테스트 코드에서 식별자 `locale`·`ui_locale`·`lang`·`language`·`display_language`·`accept_language`와 문자열 `ip_locale`을 거절(코드 언어 이름 `language`를 쓰는 `render.rs` 두 파일만 예외). wire DTO도 포함.
+  - P7 (a) 거절 SSR 시험이 실제 분기 결과(`topic_read_failure`의 NotFound·Denied, `topic_refused`)를 쓴다. (b) 로그인 오류·목록 상태·열기 결과·거절·일시 실패·홈 `main`·attention 섹션의 한국어 전체 문장 단언(서버 문장 인자만 영어 예외). (c) 이전 영어 바이트를 `git show HEAD`에서 손으로 옮긴 표로 고정. (d) `FullstackContext` 범위 안에서 `App`을 렌더해 쿠키 로케일을 확인.
+  - P8 gzip 본문 통과(헤더 유지)와 64 KiB 탐색 한계 앞뒤 시험 추가.
+  - P9 가드 제거 확인: 인코딩 건너뛰기, `SCOPE` 규칙, `refusal.rs`의 401·일시 실패 분기, `/api/locale`의 Origin 검사를 각각 한 번 제거해 시험이 실패함을 보고 복원했다.
+  - 계획 밖 결정: 홈 목록·열기 결과·로그인 본문을 컴포넌트(`TopicsList`·`OpenOutcomeMessage`·`LoginBody`)로 뺐다(상태별 SSR 시험용). 목록 항목의 `Link`는 라우터 없는 SSR에서 못 그려 적재 상태 전체 문장은 단위로 단언하지 못한다(빈·실패·로딩 상태와 카탈로그 `TopicVersion`으로 갈음).
 
 ## Design Notes
 
@@ -291,3 +320,11 @@ export async function openTopicFromHome(page: Page, title: string, purpose: stri
 17. e2e는 새 spec 하나(테스트 4개)로 65 files / 180 tests가 된다. 로케일 불변 테스트는 한국어 화면을 거치지만 문구는 단언하지 않는다.
 18. 기본 보기 예산은 1440×900에서 재고 테스트 첨부와 `[budget]` 콘솔 줄로만 보고한다(공유 e2e DB의 사안 수 때문에 홈 길이·탭 정지는 실행마다 다를 수 있다).
 19. 작업은 B1–B5 다섯 배치로 나누고 배치마다 검증 명령을 통과한 뒤 넘어간다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `fe73058`.
+- 게이트(`/tmp/ideapot-32-gates.sh`): fmt, clippy(기본·s3·extract), workspace test 3062, local/s3 blob, extraction, pg_ignored, conformance(3 backend), `xtask verify`(experience-check와 양성 대조 포함), wasm build·clippy, license 모두 통과.
+- e2e: 전체 실행 두 번씩(PG·Turso) 매번 실패 1건과 그 때문에 실행되지 않은 `sharing-defaults` 1건. PG `invariant-impact.spec.ts:25`(goto 15 s 시간 초과)와 `artifact-attention.spec.ts:74`(context changed 경쟁), Turso `stale.spec.ts:18`은 알려진 부하 flake로 다른 실행에서 통과했고, Turso `experience-tracer.spec.ts:89`는 위 Plan Change Log의 측정 경쟁으로 helper를 고쳤다. 고친 뒤 새 스택 표적 실행(네 spec 15 tests + `sharing-defaults.spec --no-deps` 1 test)이 PG·Turso 모두 통과했다. 그 밖의 테스트는 전체 실행에서 두 스택 모두 통과했다(180 tests / 65 files per stack).
+- 기본 보기 예산(보고만): sign-in 길이 900px, 입력 2(예산 1 초과, 보고만), 행동 2, 탭 정지 3. home 길이 900px, 입력 0, 행동 2, 탭 정지 2.
+- 리뷰: thorough lens(gpt-6.1-sol·terra, 구현자 sonnet-5.5와 다름). 위 Review Triage Log.

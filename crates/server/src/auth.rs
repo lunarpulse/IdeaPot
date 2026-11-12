@@ -40,6 +40,10 @@ impl AuthState {
             cookie_secure,
         }
     }
+
+    pub(crate) fn cookie_secure(&self) -> bool {
+        self.cookie_secure
+    }
 }
 
 pub async fn login(
@@ -153,7 +157,10 @@ fn is_protected_path(path: &str) -> bool {
     path == "/"
         || path.starts_with("/session/")
         || path.starts_with("/topic/")
-        || (path.starts_with("/api/") && path != "/api/login" && path != "/api/logout")
+        || (path.starts_with("/api/")
+            && path != "/api/login"
+            && path != "/api/logout"
+            && path != ideapot_wire::LOCALE_PATH)
         || path == crate::sse::SSE_PATH
 }
 
@@ -226,6 +233,8 @@ mod tests {
         assert!(!is_protected_path("/login"));
         assert!(!is_protected_path("/api/login"));
         assert!(!is_protected_path("/api/logout"));
+        assert!(!is_protected_path("/api/locale"));
+        assert!(is_protected_path("/api/locale/other"));
         assert!(!is_protected_path("/_dioxus/app.js"));
     }
 

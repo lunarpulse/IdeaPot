@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
-import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
+import type { Browser, Locator, Page, Request, Response, TestInfo } from "@playwright/test";
 
 type ProbeNotification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 /** One frame the independent notification stream (`probe`) recorded. */
@@ -137,7 +137,12 @@ export type SignInOptions = {
   waitHydrated?: boolean;
 };
 
+/** The app's origin as the specs reach it. */
+const baseUrl = process.env.PLAYWRIGHT_BASE_URL ?? "http://app:8080";
+
+/** Visits the sign-in screen with the display language fixed to English (the specs assert catalog English; the language switch is exercised by its own spec). */
 export async function openLogin(page: Page): Promise<void> {
+  await page.context().addCookies([{ name: "ip_locale", value: "en", url: baseUrl }]);
   await page.goto(routes.login());
 }
 
@@ -175,6 +180,263 @@ export async function reloadWorkbench(page: Page, settle: (page: Page) => Promis
   await page.getByRole("button", { name: "Reload workbench", exact: true }).click();
   await (await refresh).finished();
   await settle(page);
+}
+
+// ---- Experience contract ------------------------------------------------------------------------------------------------------
+// The floor every migrated screen meets (EXPERIENCE.md Accessibility Floor, DESIGN.md contrast and focus targets): visible, 44px
+// targets, visible focus ring, WCAG contrast. Measured in the page on computed styles, so a token or class regression fails here.
+type FloorMode = "floor" | "text" | "boundary" | "target" | "ring";
+
+/** Runs in the page and must stay self-contained. Returns one sentence per violated measurement. */
+function inspectInPage(root: Element, spec: { mode: FloorMode }): string[] {
+  type Rgb = [number, number, number];
+  const problems: string[] = [];
+  const describe = (element: Element) => `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""} "${(element.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 30)}"`;
+  const channels = (value: string): number[] | null => {
+    const match = /^rgba?\((.+)\)$/.exec(value);
+    if (!match) return null;
+    const numbers = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    return numbers.length >= 3 && numbers.every(Number.isFinite) ? numbers : null;
+  };
+  const over = (top: number[], bottom: Rgb): Rgb => {
+    const alpha = top.length > 3 ? top[3] : 1;
+    return [0, 1, 2].map(index => top[index] * alpha + bottom[index] * (1 - alpha)) as Rgb;
+  };
+  const luminance = (color: Rgb) => {
+    const [r, g, b] = color.map(value => {
+      const scaled = value / 255;
+      return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a: Rgb, b: Rgb) => {
+    const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (light + 0.05) / (dark + 0.05);
+  };
+  /** The opaque colour behind `element`'s content (own background included when `own`); a string when it cannot be measured. */
+  const backdrop = (element: Element, own: boolean): Rgb | string => {
+    const chain: Element[] = [];
+    for (let node: Element | null = own ? element : element.parentElement; node; node = node.parentElement) chain.unshift(node);
+    let color: Rgb = [255, 255, 255];
+    for (const node of chain) {
+      const style = getComputedStyle(node);
+      if (style.backgroundImage !== "none") return `a background image on ${describe(node)} cannot be measured`;
+      const background = channels(style.backgroundColor);
+      if (!background) return `an unreadable background ${style.backgroundColor} on ${describe(node)}`;
+      color = over(background, color);
+    }
+    return color;
+  };
+  /** An element or an ancestor that is not fully opaque cannot be measured: reject it. */
+  const opaque = (element: Element) => {
+    let opacity = 1;
+    for (let node: Element | null = element; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+    if (opacity < 0.999) problems.push(`${describe(element)}: opacity ${opacity.toFixed(2)} (element or ancestor)`);
+    return opacity >= 0.999;
+  };
+  const checkText = (element: Element) => {
+    if (!opaque(element)) return;
+    const style = getComputedStyle(element);
+    const background = backdrop(element, true);
+    const foreground = channels(style.color);
+    if (typeof background === "string" || !foreground) {
+      problems.push(`${describe(element)}: text contrast not measurable (${typeof background === "string" ? background : style.color})`);
+      return;
+    }
+    const size = parseFloat(style.fontSize);
+    const weight = Number(style.fontWeight) || 400;
+    const needed = size >= 24 || (size >= 18.66 && weight >= 700) ? 3 : 4.5;
+    const got = ratio(over(foreground, background), background);
+    if (got < needed) problems.push(`${describe(element)}: text contrast ${got.toFixed(2)} is below ${needed}`);
+  };
+  const sides = ["Top", "Right", "Bottom", "Left"];
+  const boundarySide = (style: CSSStyleDeclaration) => sides.find(side => style.getPropertyValue(`border-${side.toLowerCase()}-style`) !== "none" && parseFloat(style.getPropertyValue(`border-${side.toLowerCase()}-width`)) > 0);
+  const checkBoundary = (element: Element) => {
+    if (!opaque(element)) return;
+    const style = getComputedStyle(element);
+    const side = boundarySide(style);
+    if (!side) {
+      // A borderless control is bounded by its fill alone.
+      const fill = channels(style.backgroundColor);
+      const around = backdrop(element, false);
+      if (!fill || typeof around === "string" || (fill.length > 3 && fill[3] === 0) || ratio(over(fill, around), around) < 3) problems.push(`${describe(element)}: no visible boundary`);
+      return;
+    }
+    const color = channels(style.getPropertyValue(`border-${side.toLowerCase()}-color`));
+    const adjacent = backdrop(element, false);
+    if (!color || typeof adjacent === "string") {
+      problems.push(`${describe(element)}: boundary contrast not measurable`);
+      return;
+    }
+    const got = ratio(over(color, adjacent), adjacent);
+    if (got < 3) problems.push(`${describe(element)}: boundary contrast ${got.toFixed(2)} is below 3`);
+  };
+  const checkTarget = (element: Element) => {
+    const box = element.getBoundingClientRect();
+    if (box.width < 43.99 || box.height < 43.99) problems.push(`${describe(element)}: target ${Math.round(box.width)}x${Math.round(box.height)} is below 44x44`);
+  };
+  const checkRing = (element: Element) => {
+    if (!opaque(element)) return;
+    (element as HTMLElement).focus();
+    if (document.activeElement !== element) {
+      problems.push(`${describe(element)}: cannot take focus`);
+      return;
+    }
+    if (!element.matches(":focus-visible")) problems.push(`${describe(element)}: focus is not shown as keyboard focus`);
+    const style = getComputedStyle(element);
+    const color = channels(style.outlineColor);
+    const adjacent = backdrop(element, false);
+    if (style.outlineStyle === "none" || parseFloat(style.outlineWidth) < 3) problems.push(`${describe(element)}: focus outline ${style.outlineStyle} ${style.outlineWidth} is below 3px`);
+    else if (!color || typeof adjacent === "string") problems.push(`${describe(element)}: focus outline contrast not measurable`);
+    else if (ratio(over(color, adjacent), adjacent) < 3) problems.push(`${describe(element)}: focus outline contrast is below 3`);
+    (element as HTMLElement).blur();
+  };
+  const visible = (element: Element) => {
+    const box = element.getBoundingClientRect();
+    return box.width > 1 && box.height > 1 && (element as HTMLElement).checkVisibility({ checkVisibilityCSS: true });
+  };
+  const excluded = (element: Element) => element.closest("[data-experience-excluded]") !== null;
+
+  if (spec.mode === "text") checkText(root);
+  else if (spec.mode === "boundary") checkBoundary(root);
+  else if (spec.mode === "target") checkTarget(root);
+  else if (spec.mode === "ring") checkRing(root);
+  else {
+    const candidates = Array.from(root.querySelectorAll("button, a[href], input, select, textarea, summary")).filter(element => !(element instanceof HTMLInputElement && element.type === "hidden") && !excluded(element));
+    const controls: Element[] = [];
+    for (const element of candidates) {
+      if (!(element as HTMLElement).checkVisibility({ checkVisibilityCSS: true })) continue;
+      if (!visible(element)) {
+        problems.push(`${describe(element)}: rendered but without a usable size`);
+        continue;
+      }
+      controls.push(element);
+    }
+    for (const element of controls) {
+      checkTarget(element);
+      if (!(element as HTMLButtonElement).disabled) checkRing(element);
+      checkText(element);
+      const tag = element.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") checkBoundary(element);
+    }
+    const texts = Array.from(root.querySelectorAll("h1, h2, h3, p, label, li, span")).filter(element => visible(element) && !excluded(element) && Array.from(element.childNodes).some(node => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""));
+    for (const element of texts) checkText(element);
+  }
+  return problems;
+}
+
+/** Runs one measurement; `exclude` regions (outside this entry's floor) are marked for the pass and unmarked after. */
+async function floorProblems(target: Locator, mode: FloorMode, exclude: Locator[] = []): Promise<string[]> {
+  for (const region of exclude) await region.evaluateAll(elements => elements.forEach(element => element.setAttribute("data-experience-excluded", "")));
+  try {
+    return await target.evaluate(inspectInPage, { mode });
+  } finally {
+    for (const region of exclude) await region.evaluateAll(elements => elements.forEach(element => element.removeAttribute("data-experience-excluded")));
+  }
+}
+
+/** The primary action is shown and usable: visible, enabled (or blocked with a stated reason), outside a closed disclosure, inside the viewport, not covered, fully opaque. */
+export async function expectPrimaryAction(action: Locator): Promise<void> {
+  await expect(action).toBeVisible();
+  if ((await action.getAttribute("aria-disabled")) === "true") await expect(action).toHaveAttribute("aria-describedby", /.+/);
+  else await expect(action).toBeEnabled();
+  // Client-loaded sections above the action can still be growing: scroll and measure again until the layout holds still. A truly covered, off-screen, translucent or disclosed action keeps failing until the timeout.
+  await expect(async () => {
+    await action.scrollIntoViewIfNeeded();
+    const problems = await action.evaluate((element): string[] => {
+      const found: string[] = [];
+      for (let node = element.parentElement; node; node = node.parentElement) {
+        if (node.tagName === "DETAILS" && !(node as HTMLDetailsElement).open) found.push("inside a closed disclosure");
+      }
+      const box = element.getBoundingClientRect();
+      if (box.left < 0 || box.top < 0 || box.right > window.innerWidth || box.bottom > window.innerHeight) found.push("outside the viewport");
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (!top || !(top === element || element.contains(top))) found.push("covered by another element");
+      let opacity = 1;
+      for (let node: Element | null = element; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+      if (opacity !== 1) found.push(`opacity ${opacity}`);
+      if (getComputedStyle(element).visibility !== "visible") found.push("not visible");
+      return found;
+    });
+    expect(problems, "primary action").toEqual([]);
+  }).toPass({ timeout: 10_000 });
+}
+
+/** Text (`kind: "text"`: 4.5:1, or 3:1 for large text) or the control boundary (`"boundary"`: 3:1 against the surface next to it), measured on computed styles with the ancestors' backgrounds composited. */
+export async function expectContrast(element: Locator, kind: "text" | "boundary"): Promise<void> {
+  expect(await floorProblems(element, kind), `${kind} contrast`).toEqual([]);
+}
+
+/** The control's box is at least 44px wide and tall. */
+export async function expectMinTarget(control: Locator): Promise<void> {
+  expect(await floorProblems(control, "target"), "target size").toEqual([]);
+}
+
+/** After a key press (keyboard modality), focusing the control shows a 3px outline with 3:1 contrast. */
+export async function expectFocusRing(control: Locator): Promise<void> {
+  await control.page().keyboard.press("Shift");
+  expect(await floorProblems(control, "ring"), "focus ring").toEqual([]);
+}
+
+/** Every visible action and input in `scope` meets the target, focus and contrast floor, and its visible text meets the contrast floor; `exclude` regions are outside this floor. */
+export async function expectExperienceFloor(scope: Locator, options: { exclude?: Locator[]; present?: Locator[] } = {}): Promise<void> {
+  // The controls this state is expected to offer are shown before anything is measured, so a control that vanished or collapsed fails.
+  for (const control of options.present ?? []) await expect(control).toBeVisible({ timeout: 2_000 });
+  await scope.page().keyboard.press("Shift");
+  expect(await floorProblems(scope, "floor", options.exclude ?? []), "experience floor").toEqual([]);
+}
+
+/** Measures the default state at 1440x900 against the default view budget (EXPERIENCE.md, D65) and reports it; the budget does not fail the test. */
+export async function reportDefaultViewBudget(page: Page, testInfo: TestInfo, screen: string, primary: Locator): Promise<void> {
+  const previous = page.viewportSize();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  try {
+    const target = await primary.elementHandle();
+    const measured = await page.locator("main").evaluate((main, action) => {
+      const shown = (element: Element) => element.getBoundingClientRect().width > 0 && (element as HTMLElement).checkVisibility({ checkVisibilityCSS: true });
+      const within = (selector: string) => Array.from(main.querySelectorAll(selector)).filter(shown);
+      const tabbable = within("button:not([disabled]), a[href], input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), summary");
+      const box = main.getBoundingClientRect();
+      return {
+        length: Math.max(document.documentElement.scrollHeight, Math.round(box.top + main.scrollHeight)),
+        inputs: within("input:not([type=hidden]), select, textarea").length,
+        buttons: within("button").length,
+        tabStops: tabbable.indexOf(action as Element) + 1,
+      };
+    }, target);
+    const limits = { length: 2700, inputs: 1, buttons: 8, tabStops: 15 };
+    const verdict = (key: keyof typeof limits) => (measured[key] > 0 || key === "inputs" || key === "length") && measured[key] <= limits[key] ? "within" : "over";
+    const report = { screen, viewport: "1440x900", measured, limits, verdict: Object.fromEntries((Object.keys(limits) as (keyof typeof limits)[]).map(key => [key, verdict(key)])) };
+    await testInfo.attach(`budget-${screen}`, { body: JSON.stringify(report, null, 2), contentType: "application/json" });
+    console.log(`[budget] ${screen}: length ${measured.length}px (<= ${limits.length}), inputs ${measured.inputs} (<= ${limits.inputs}), buttons ${measured.buttons} (<= ${limits.buttons}), tab stops to the primary action ${measured.tabStops} (<= ${limits.tabStops})`);
+  } finally {
+    if (previous) await page.setViewportSize(previous);
+  }
+}
+
+/** Opens the home's on-demand topic form (when closed) and checks that focus moved to its title input. */
+export async function openTopicForm(page: Page): Promise<void> {
+  const toggle = page.getByRole("button", { name: "Open a topic", exact: true });
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  if ((await toggle.getAttribute("aria-expanded")) === "false") {
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(title).toBeFocused();
+  }
+  await expect(title).toBeVisible();
+}
+
+/** Opens a topic through the home form and returns its id. */
+export async function openTopicFromHome(page: Page, title: string, purpose: string): Promise<string> {
+  await openTopicForm(page);
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill(title);
+  await page.getByRole("textbox", { name: "Purpose", exact: true }).fill(purpose);
+  const opened = page.waitForResponse(response => response.request().method() === "POST" && /\/api\/open_topic(?!_)/.test(new URL(response.url()).pathname));
+  await page.getByRole("button", { name: "Open topic", exact: true }).click();
+  const response = await opened;
+  expect(response.ok()).toBe(true);
+  const result: { topic_id: string } = await response.json();
+  return result.topic_id;
 }
 
 // Disclosures. A form inside a closed <details> is hidden from role queries; locate its disclosure by summary.

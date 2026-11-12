@@ -7,6 +7,7 @@
 //! announced: they never remove an item, and nothing here records
 //! understanding, stance or agreement. All state lives in memory under the
 //! epoch-keyed protected routes, so an access recheck clears it.
+use crate::i18n::{use_text, Msg, Text};
 use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -16,6 +17,7 @@ use ideapot_wire::{
     MarkAttentionReadWire, NotificationDeliveryWire, NotificationSettingsWire,
     SetNotificationSettingsWire,
 };
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 /// Every change that can create, change or end an attention item.
@@ -163,69 +165,61 @@ pub async fn mark_attention_read(request: MarkAttentionReadWire) -> Result<(), S
     .map_err(attention_failure)
 }
 
-pub(crate) fn category_label(category: AttentionCategoryWire) -> &'static str {
-    match category {
-        AttentionCategoryWire::ExpertRequests => "Expert requests",
-        AttentionCategoryWire::ChangesAffectingMe => "Changes that affect you",
-        AttentionCategoryWire::DissentAndPremises => "Dissent and conditional premises",
-    }
+pub(crate) fn category_label(t: Text, category: AttentionCategoryWire) -> Cow<'static, str> {
+    t.get(match category {
+        AttentionCategoryWire::ExpertRequests => Msg::AttentionCategoryExpertRequests,
+        AttentionCategoryWire::ChangesAffectingMe => Msg::AttentionCategoryChanges,
+        AttentionCategoryWire::DissentAndPremises => Msg::AttentionCategoryDissent,
+    })
 }
 
-pub(crate) fn importance_label(importance: AttentionImportanceWire) -> &'static str {
-    match importance {
-        AttentionImportanceWire::High => "Important",
-        AttentionImportanceWire::Normal => "Normal",
-    }
+pub(crate) fn importance_label(t: Text, importance: AttentionImportanceWire) -> Cow<'static, str> {
+    t.get(match importance {
+        AttentionImportanceWire::High => Msg::AttentionImportanceHigh,
+        AttentionImportanceWire::Normal => Msg::AttentionImportanceNormal,
+    })
 }
 
-pub(crate) fn delivery_label(delivery: NotificationDeliveryWire) -> &'static str {
-    match delivery {
-        NotificationDeliveryWire::Immediate => "Immediately",
-        NotificationDeliveryWire::DailySummary => "Once a day",
-    }
+pub(crate) fn delivery_label(t: Text, delivery: NotificationDeliveryWire) -> Cow<'static, str> {
+    t.get(match delivery {
+        NotificationDeliveryWire::Immediate => Msg::AttentionDeliveryImmediate,
+        NotificationDeliveryWire::DailySummary => Msg::AttentionDeliveryDaily,
+    })
 }
 
-fn settings_line(settings: &NotificationSettingsWire) -> String {
-    format!(
-        "Notifications: Expert requests — {} · Changes that affect you — {} · Dissent and conditional premises — Always immediately",
-        delivery_label(settings.expert_requests),
-        delivery_label(settings.changes_affecting_me),
-    )
+fn settings_line(t: Text, settings: &NotificationSettingsWire) -> String {
+    t.get(Msg::AttentionSettings {
+        expert_requests: delivery_label(t, settings.expert_requests).into_owned(),
+        changes: delivery_label(t, settings.changes_affecting_me).into_owned(),
+    })
+    .into_owned()
 }
 
-fn summary_line(summary: &AttentionSummaryWire) -> String {
-    format!(
-        "Daily summary for {} UTC — {}: {} item(s) from that day still need your attention.",
-        summary.day,
-        category_label(summary.category),
-        summary.count,
-    )
+fn summary_line(t: Text, summary: &AttentionSummaryWire) -> String {
+    t.get(Msg::AttentionSummary {
+        day: summary.day.clone(),
+        category: category_label(t, summary.category).into_owned(),
+        count: summary.count,
+    })
+    .into_owned()
 }
 
-fn premise_line(premise: &AttentionPremiseWire) -> String {
-    let was = match premise
-        .previous_state
-        .as_deref()
-        .filter(|previous| *previous != premise.state)
-    {
-        Some(previous) => format!(" (was {previous})"),
-        None => String::new(),
-    };
-    format!(
-        "Premise: {}{was} · Condition: {}",
-        premise.state,
-        premise.condition.as_deref().unwrap_or("Unknown"),
-    )
+fn premise_line(t: Text, premise: &AttentionPremiseWire) -> String {
+    t.get(Msg::AttentionPremise {
+        state: premise.state.clone(),
+        previous: premise
+            .previous_state
+            .clone()
+            .filter(|previous| *previous != premise.state),
+        condition: premise.condition.clone(),
+    })
+    .into_owned()
 }
 
 /// An empty text means the current decision wording has no conditions.
-fn conditions_line(conditions: &str) -> String {
-    let conditions = if conditions.is_empty() {
-        "None"
-    } else {
-        conditions
-    };
-    format!("Conditions: {conditions}")
+fn conditions_line(t: Text, conditions: &str) -> String {
+    t.get(Msg::AttentionConditions(conditions.to_owned()))
+        .into_owned()
 }
 
 /// S-01 links open the item's topic screen; S-02 links stay on it. Impact,
@@ -276,6 +270,7 @@ fn delivers_immediately(
 /// announce the most recent item that appears for the first time and is to be
 /// announced immediately, and otherwise clear the announcement.
 pub(crate) fn announce(
+    t: Text,
     seen: Option<&BTreeSet<String>>,
     list: &AttentionListWire,
 ) -> (String, BTreeSet<String>) {
@@ -295,11 +290,11 @@ pub(crate) fn announce(
                 })
         })
         .map(|item| {
-            format!(
-                "New for you: {} — {}",
-                category_label(item.category),
-                item.reason
-            )
+            t.get(Msg::AttentionNewForYou {
+                category: category_label(t, item.category).into_owned(),
+                reason: item.reason.clone(),
+            })
+            .into_owned()
         })
         .unwrap_or_default();
     let mut next = seen.cloned().unwrap_or_default();
@@ -307,10 +302,17 @@ pub(crate) fn announce(
     (text, next)
 }
 
+/// Server messages that hide the section (S-01 without a session, S-02
+/// without access). They stay string comparisons until this surface migrates
+/// to coded refusals (see the deferred-work list).
+const UNAUTHENTICATED_MESSAGE: &str = "unauthenticated";
+const NOT_FOUND_MESSAGE: &str = "not found";
+
 /// S-01 (`topic_id` absent, every topic) or S-02 (that topic only).
 #[component]
 pub fn AttentionList(topic_id: Option<String>) -> Element {
     let home = topic_id.is_none();
+    let t = use_text();
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum = crate::live_updates::use_minimum(topic_id.clone(), ATTENTION_KINDS);
     let mut reload = use_signal(|| 0_u64);
@@ -344,7 +346,11 @@ pub fn AttentionList(topic_id: Option<String>) -> Element {
     let response = resource.read();
     // S-01 without a session and S-02 without access show no section: the
     // topic screen already says the topic is unavailable.
-    let hidden_message = if home { "unauthenticated" } else { "not found" };
+    let hidden_message = if home {
+        UNAUTHENTICATED_MESSAGE
+    } else {
+        NOT_FOUND_MESSAGE
+    };
     let hidden = matches!(
         &*response,
         Some(Err(ServerFnError::ServerError { message, .. })) if message == hidden_message
@@ -353,7 +359,7 @@ pub fn AttentionList(topic_id: Option<String>) -> Element {
         Some(Ok(value)) => {
             if applied.peek().as_ref() != Some(value) {
                 applied.set(Some(value.clone()));
-                let (text, next) = announce(seen.peek().as_ref(), &value.0);
+                let (text, next) = announce(t, seen.peek().as_ref(), &value.0);
                 seen.set(Some(next));
                 announcement.set(text);
                 snapshot.set(Some(value.0.clone()));
@@ -438,6 +444,7 @@ fn AttentionSection(
     onretry: EventHandler<()>,
     oncommitted: EventHandler<()>,
 ) -> Element {
+    let t = use_text();
     let ui = MarkUi {
         pending: use_signal(|| false),
         outcome: use_signal(|| None),
@@ -450,40 +457,40 @@ fn AttentionSection(
             class: "mt-6 rounded border border-rule bg-surface-card p-4",
             "aria-labelledby": "attention-heading",
             "data-component": "attention-list",
-            h2 { id: "attention-heading", class: "text-doc-h3 text-ink", "Needs your attention" }
+            h2 { id: "attention-heading", class: "text-doc-h3 text-ink", "{t.get(Msg::AttentionHeading)}" }
             p { class: "mt-2 text-ui text-ink-soft",
-                "Only you can see this list. It shows what you can act on now. Marking an item as read does not remove it, and nothing here records understanding, stance or agreement."
+                "{t.get(Msg::AttentionIntro)}"
             }
             p { id: "attention-announcement", "aria-live": "polite", class: "mt-2 text-doc-body text-ink", "{announcement}" }
             if failed {
-                p { role: "alert", class: "mt-3 text-doc-body text-danger", "Attention items could not be loaded." }
+                p { role: "alert", class: "mt-3 text-doc-body text-danger", "{t.get(Msg::AttentionLoadFailed)}" }
                 button {
                     r#type: "button",
                     class: "mt-2 rounded border border-border-default px-4 py-3 text-ink",
                     onclick: move |_| onretry.call(()),
-                    "Retry attention items"
+                    "{t.get(Msg::AttentionRetry)}"
                 }
             }
             if let Some(list) = list {
-                p { class: "mt-3 text-ui text-ink-soft", "{settings_line(&list.settings)}" }
+                p { class: "mt-3 text-ui text-ink-soft", "{settings_line(t, &list.settings)}" }
                 if home {
-                    p { class: "text-ui text-ink-soft", "Change them under Sharing settings in any of your topics." }
+                    p { class: "text-ui text-ink-soft", "{t.get(Msg::AttentionChangeHint)}" }
                 } else if let Some(scope) = list.scope_topic_id {
                     p { class: "text-ui",
-                        a { class: "underline", href: "/topics/{scope}/sharing-settings#notification-settings-heading", "Notification settings" }
+                        a { class: "underline", href: "/topics/{scope}/sharing-settings#notification-settings-heading", "{t.get(Msg::AttentionNotificationSettingsLink)}" }
                     }
                 }
                 if !list.summaries.is_empty() {
-                    ul { "aria-label": "Daily summaries", class: "mt-3 flex flex-col gap-1",
+                    ul { "aria-label": "{t.get(Msg::AttentionDailySummariesLabel)}", class: "mt-3 flex flex-col gap-1",
                         for summary in list.summaries.iter() {
-                            li { class: "text-doc-body", "{summary_line(summary)}" }
+                            li { class: "text-doc-body", "{summary_line(t, summary)}" }
                         }
                     }
                 }
                 if list.items.is_empty() {
-                    p { class: "mt-3 text-doc-body", "Nothing needs your attention right now." }
+                    p { class: "mt-3 text-doc-body", "{t.get(Msg::AttentionNothing)}" }
                 } else {
-                    ul { "aria-label": "Attention items", class: "mt-3 flex flex-col gap-4",
+                    ul { "aria-label": "{t.get(Msg::AttentionItemsLabel)}", class: "mt-3 flex flex-col gap-4",
                         for item in list.items.iter() {
                             AttentionItem {
                                 key: "{item.item_key}",
@@ -506,15 +513,15 @@ fn AttentionSection(
                             let keys: Vec<String> = list.items.iter().filter(|item| !item.read).map(|item| item.item_key.clone()).collect();
                             move |_| ui.mark(scope, keys.clone())
                         },
-                        "Mark all as read"
+                        "{t.get(Msg::AttentionMarkAll)}"
                     }
                 }
             } else if !failed {
-                p { class: "mt-3 text-doc-body text-ink-soft", "Loading attention items…" }
+                p { class: "mt-3 text-doc-body text-ink-soft", "{t.get(Msg::AttentionLoading)}" }
             }
             match (ui.outcome)() {
-                Some(true) => rsx! { p { role: "status", class: "mt-3 text-doc-body text-ink-soft", "Marked as read." } },
-                Some(false) => rsx! { p { role: "alert", class: "mt-3 text-doc-body text-danger", "Could not mark as read. Try again." } },
+                Some(true) => rsx! { p { role: "status", class: "mt-3 text-doc-body text-ink-soft", "{t.get(Msg::AttentionMarked)}" } },
+                Some(false) => rsx! { p { role: "alert", class: "mt-3 text-doc-body text-danger", "{t.get(Msg::AttentionMarkFailed)}" } },
                 None => rsx! {},
             }
         }
@@ -529,24 +536,25 @@ fn AttentionItem(
     pending: bool,
     ui: MarkUi,
 ) -> Element {
+    let t = use_text();
     let reason_id = format!("attention-reason-{}", item.item_key);
     let heading = format!(
         "{} · {}",
-        importance_label(item.importance),
-        category_label(item.category)
+        importance_label(t, item.importance),
+        category_label(t, item.category)
     );
     let key = item.item_key.clone();
     rsx! {
         li { class: "rounded border border-rule p-3", "data-item-key": "{item.item_key}",
             p { class: "font-semibold", "{heading}" }
-            if home { p { "Topic: {item.topic_title}" } }
-            p { id: "{reason_id}", "Reason: {item.reason}" }
-            p { "Impact: {item.impact}" }
-            p { "Needed action: {item.action}" }
-            if let Some(premise) = &item.premise { p { "{premise_line(premise)}" } }
-            if let Some(conditions) = &item.conditions { p { "{conditions_line(conditions)}" } }
-            p { class: "text-ui-meta text-ink-faint", "Since {utc(item.since_micros)}" }
-            p { if item.read { "Read" } else { "Unread" } }
+            if home { p { "{t.get(Msg::AttentionTopic(item.topic_title.clone()))}" } }
+            p { id: "{reason_id}", "{t.get(Msg::AttentionReason(item.reason.clone()))}" }
+            p { "{t.get(Msg::AttentionImpact(item.impact.clone()))}" }
+            p { "{t.get(Msg::AttentionAction(item.action.clone()))}" }
+            if let Some(premise) = &item.premise { p { "{premise_line(t, premise)}" } }
+            if let Some(conditions) = &item.conditions { p { "{conditions_line(t, conditions)}" } }
+            p { class: "text-ui-meta text-ink-faint", "{t.get(Msg::AttentionSince(utc(item.since_micros)))}" }
+            p { if item.read { "{t.get(Msg::AttentionRead)}" } else { "{t.get(Msg::AttentionUnread)}" } }
             for link in item.links.iter() {
                 a { class: "block underline", href: "{link_href(home, item.topic_id, link)}", "{link.label}" }
             }
@@ -557,7 +565,7 @@ fn AttentionItem(
                     "aria-describedby": "{reason_id}",
                     disabled: pending,
                     onclick: move |_| ui.mark(scope, vec![key.clone()]),
-                    "Mark as read"
+                    "{t.get(Msg::AttentionMarkRead)}"
                 }
             }
         }
@@ -693,6 +701,10 @@ mod tests {
     use super::*;
 
     const TITLE: &str = "Pilot onboarding topic";
+
+    fn en() -> Text {
+        Text::new(crate::i18n::UiLocale::En)
+    }
 
     fn render<P: Clone + 'static>(root: fn(P) -> Element, props: P) -> String {
         let mut vdom = VirtualDom::new_with_props(root, props);
@@ -936,7 +948,7 @@ mod tests {
             condition: Some("C2-x".into()),
         };
         assert_eq!(
-            premise_line(&unchanged),
+            premise_line(en(), &unchanged),
             "Premise: If premise · Condition: C2-x"
         );
         let first = AttentionPremiseWire {
@@ -944,10 +956,10 @@ mod tests {
             ..unchanged
         };
         assert_eq!(
-            premise_line(&first),
+            premise_line(en(), &first),
             "Premise: If premise · Condition: C2-x"
         );
-        assert_eq!(conditions_line(""), "Conditions: None");
+        assert_eq!(conditions_line(en(), ""), "Conditions: None");
         let mut decision = item("d", AttentionCategoryWire::DissentAndPremises, 1);
         decision.conditions = Some(String::new());
         let html = render_section(false, list(None, immediate(), vec![decision]));
@@ -1037,7 +1049,7 @@ mod tests {
             immediate(),
             vec![item("a", AttentionCategoryWire::DissentAndPremises, 5)],
         );
-        let (text, seen) = announce(None, &current);
+        let (text, seen) = announce(en(), None, &current);
         assert_eq!(text, "");
         assert!(seen.contains(&"a".repeat(64)));
     }
@@ -1049,7 +1061,7 @@ mod tests {
             immediate(),
             vec![item("a", AttentionCategoryWire::ExpertRequests, 50)],
         );
-        let (_, seen) = announce(None, &first);
+        let (_, seen) = announce(en(), None, &first);
         let mut quiet = item("q", AttentionCategoryWire::ExpertRequests, 99);
         quiet.announce = false;
         let next = list(
@@ -1062,10 +1074,10 @@ mod tests {
                 item("b", AttentionCategoryWire::ExpertRequests, 5),
             ],
         );
-        let (text, seen) = announce(Some(&seen), &next);
+        let (text, seen) = announce(en(), Some(&seen), &next);
         assert_eq!(text, "New for you: Changes that affect you — Reason c.");
         // The same items on the next read are no longer new.
-        let (again, _) = announce(Some(&seen), &next);
+        let (again, _) = announce(en(), Some(&seen), &next);
         assert_eq!(again, "");
     }
 
@@ -1075,18 +1087,20 @@ mod tests {
             NotificationDeliveryWire::DailySummary,
             NotificationDeliveryWire::DailySummary,
         );
-        let (_, seen) = announce(None, &list(None, daily, Vec::new()));
+        let (_, seen) = announce(en(), None, &list(None, daily, Vec::new()));
         let mut expert = item("e", AttentionCategoryWire::ExpertRequests, 10);
         expert.announce = false;
         // Even a stray announce flag does not override a daily summary.
         let changes = item("c", AttentionCategoryWire::ChangesAffectingMe, 20);
         let (text, _) = announce(
+            en(),
             Some(&seen),
             &list(None, daily, vec![expert.clone(), changes.clone()]),
         );
         assert_eq!(text, "");
         let dissent = item("d", AttentionCategoryWire::DissentAndPremises, 1);
         let (text, _) = announce(
+            en(),
             Some(&seen),
             &list(None, daily, vec![expert, changes, dissent]),
         );
@@ -1283,5 +1297,129 @@ mod tests {
             }
             assert_quiet(&html);
         }
+    }
+
+    #[component]
+    fn KoreanSection(home: bool, list: Option<AttentionListWire>, failed: bool) -> Element {
+        use_context_provider(|| crate::i18n::UiLocale::Ko);
+        rsx! { SectionHarness { home, list, failed, announcement: String::new() } }
+    }
+
+    fn text_of(html: &str) -> String {
+        let mut text = String::new();
+        let mut in_tag = false;
+        for ch in html.chars() {
+            match ch {
+                '<' => {
+                    in_tag = true;
+                    text.push(' ');
+                }
+                '>' => in_tag = false,
+                _ if !in_tag => text.push(ch),
+                _ => {}
+            }
+        }
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Everything the section says itself is Korean; only what the server
+    /// composed (titles, reasons, link labels, premise states) stays English.
+    #[test]
+    fn the_korean_section_has_no_english_outside_server_content() {
+        let mut decision = item("a", AttentionCategoryWire::DissentAndPremises, 1_000_000);
+        decision.premise = Some(AttentionPremiseWire {
+            state: "If premise".into(),
+            previous_state: Some("Fact".into()),
+            condition: Some("C2-x".into()),
+        });
+        decision.conditions = Some(String::new());
+        let mut shown = list(
+            None,
+            settings(
+                NotificationDeliveryWire::Immediate,
+                NotificationDeliveryWire::DailySummary,
+            ),
+            vec![
+                decision.clone(),
+                item("b", AttentionCategoryWire::ExpertRequests, 2_000_000),
+            ],
+        );
+        shown.summaries = vec![AttentionSummaryWire {
+            category: AttentionCategoryWire::ExpertRequests,
+            day: "2026-11-12".into(),
+            count: 2,
+        }];
+        let html = render(
+            KoreanSection,
+            KoreanSectionProps {
+                home: true,
+                list: Some(shown),
+                failed: false,
+            },
+        );
+        let text = text_of(&html);
+        for korean in [
+            "내게 필요한 행동",
+            "알림: 전문가 요청 — 즉시 · 나에게 영향을 주는 변경 — 하루에 한 번 · 반대 의견과 조건부 전제 — 항상 즉시",
+            "내 사안 어디에서든 공유 설정에서 바꿀 수 있습니다.",
+            "2026-11-12 UTC 일일 요약 — 전문가 요청: 그날의 항목 2개가 아직 내 행동을 기다립니다.",
+            "중요 · 반대 의견과 조건부 전제",
+            "이유: Reason a.",
+            "영향: Impact a.",
+            "필요한 행동: Action a.",
+            "전제: If premise (이전: Fact) · 조건: C2-x",
+            "조건: 없음",
+            "읽지 않음",
+            "읽음으로 표시",
+            "모두 읽음으로 표시",
+        ] {
+            assert!(text.contains(korean), "{korean} missing: {text}");
+        }
+        let mut residue = text;
+        for server in [
+            TITLE,
+            "Reason a.",
+            "Reason b.",
+            "Impact a.",
+            "Impact b.",
+            "Action a.",
+            "Action b.",
+            "Open the request",
+            "2026-11-12",
+            "If premise",
+            "Fact",
+            "C2-x",
+            "UTC",
+        ] {
+            residue = residue.replace(server, " ");
+        }
+        residue = residue.replace(&crate::workbench::utc(1_000_000), " ");
+        residue = residue.replace(&crate::workbench::utc(2_000_000), " ");
+        assert!(
+            !residue.chars().any(|c| c.is_ascii_alphabetic()),
+            "English text outside server content: {residue}"
+        );
+
+        // The failed and loading states.
+        let failed = render(
+            KoreanSection,
+            KoreanSectionProps {
+                home: true,
+                list: None,
+                failed: true,
+            },
+        );
+        let text = text_of(&failed);
+        assert!(text.contains("행동 항목을 불러오지 못했습니다."), "{text}");
+        assert!(text.contains("행동 항목 다시 불러오기"), "{text}");
+        let loading = render(
+            KoreanSection,
+            KoreanSectionProps {
+                home: true,
+                list: None,
+                failed: false,
+            },
+        );
+        assert!(text_of(&loading).contains("행동 항목을 불러오는 중…"));
     }
 }
