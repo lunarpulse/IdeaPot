@@ -143,7 +143,8 @@ test("a missing secret file is no request, an installed one authenticates every 
     await expect(record.getByRole("heading", { name: title, exact: true })).toBeVisible();
     const source = record.getByRole("group", { name: "Online source", exact: true });
     await expect(source.getByText("Source: Fake authenticated docs", { exact: true })).toBeVisible();
-    await expect(source.getByText("Version kind: ETag", { exact: true })).toBeVisible();
+    // The provider's ETag is not trusted as the version marker on an authenticated connection: the content digest is.
+    await expect(source.getByText("Version kind: content digest", { exact: true })).toBeVisible();
     await expect(source.getByText(/^Unconfirmed: /)).toHaveCount(0);
 
     // The provider now accepts only `tokB` while the file still holds `tokA`: denied, the file re-read, the same value, no retry.

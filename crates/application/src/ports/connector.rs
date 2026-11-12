@@ -94,16 +94,30 @@ impl ConnectorSecret {
         contains(haystack, self.0.as_bytes())
     }
 
-    /// Whether `field` (an `ETag`, an address, a redirect target) carries the
-    /// secret in any of the forms [`secret_forms`] lists, also after one round
-    /// of percent-decoding.
+    /// Whether `field` (an address, a redirect target) carries the secret in
+    /// any of the forms [`secret_forms`] lists, also after percent-decoding
+    /// to a fixed point (at most [`MAX_DECODE_ROUNDS`] rounds, so a doubly or
+    /// triply encoded reflection is seen).
     pub fn appears_in_field(&self, field: &str) -> bool {
-        let decoded = percent_decode(field);
-        secret_forms(&self.0).iter().any(|form| {
-            contains(field.as_bytes(), form.as_bytes()) || contains(&decoded, form.as_bytes())
-        })
+        let forms = secret_forms(&self.0);
+        let mut view = field.as_bytes().to_vec();
+        for _ in 0..=MAX_DECODE_ROUNDS {
+            if forms.iter().any(|form| contains(&view, form.as_bytes())) {
+                return true;
+            }
+            let next = percent_decode(&view);
+            if next == view {
+                return false;
+            }
+            view = next;
+        }
+        false
     }
 }
+
+/// Percent-decoding rounds a field is put through when looking for the
+/// secret.
+const MAX_DECODE_ROUNDS: usize = 4;
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()
@@ -112,8 +126,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window == needle)
 }
 
-fn percent_decode(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
+fn percent_decode(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
@@ -154,28 +167,99 @@ fn base64(bytes: &[u8], url_safe: bool) -> String {
     out
 }
 
+fn base32(bytes: &[u8], upper: bool, padded: bool) -> String {
+    let alphabet: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::new();
+    for chunk in bytes.chunks(5) {
+        let mut block = [0u8; 5];
+        block[..chunk.len()].copy_from_slice(chunk);
+        let value = block
+            .iter()
+            .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
+        let symbols = (chunk.len() * 8).div_ceil(5);
+        for index in 0..8 {
+            if index < symbols {
+                out.push(char::from(
+                    alphabet[((value >> (35 - 5 * index)) & 31) as usize],
+                ));
+            } else if padded {
+                out.push('=');
+            }
+        }
+    }
+    if upper {
+        out
+    } else {
+        out.to_ascii_lowercase()
+    }
+}
+
+/// An encoded form shorter than this is too ambiguous to look for (a one-byte
+/// secret's hex or base64 would match almost any address); only the plain
+/// secret itself is always looked for.
+const MIN_ENCODED_FORM: usize = 8;
+
 /// Every form a secret could take in a short structured field or a stored
-/// text: plain, lower-case hex, percent-encoded (both cases) and base64 in
-/// both alphabets at each of the three byte alignments, reduced to the
-/// characters the secret alone determines. The one enumeration the echo guards
-/// and the tests share; forms that come out empty are left out.
+/// text: the plain value; hex (lower and upper, plain and `:`/`-`/space
+/// delimited); percent-encoded (both cases); base32 (both cases, unpadded and
+/// padded); base64 in both alphabets, whole and at each of three byte
+/// alignments reduced to the characters the secret alone determines. Encoded
+/// forms shorter than [`MIN_ENCODED_FORM`] characters are left out, so a
+/// very short secret is only looked for verbatim. The one enumeration the
+/// echo guards and the tests share.
 pub fn secret_forms(secret: &str) -> Vec<String> {
     let bytes = secret.as_bytes();
-    let mut forms = vec![
-        secret.to_owned(),
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
-        bytes.iter().map(|byte| format!("%{byte:02X}")).collect(),
-        bytes.iter().map(|byte| format!("%{byte:02x}")).collect(),
-    ];
+    let hex = |upper: bool, separator: &str| -> String {
+        bytes
+            .iter()
+            .map(|byte| {
+                if upper {
+                    format!("{byte:02X}")
+                } else {
+                    format!("{byte:02x}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(separator)
+    };
+    let mut encoded: Vec<String> = Vec::new();
+    for upper in [false, true] {
+        for separator in ["", ":", "-", " "] {
+            encoded.push(hex(upper, separator));
+        }
+        encoded.push(
+            bytes
+                .iter()
+                .map(|byte| {
+                    if upper {
+                        format!("%{byte:02X}")
+                    } else {
+                        format!("%{byte:02x}")
+                    }
+                })
+                .collect(),
+        );
+        for padded in [false, true] {
+            encoded.push(base32(bytes, upper, padded));
+        }
+    }
     for url_safe in [false, true] {
+        encoded.push(base64(bytes, url_safe));
         for offset in 0..3usize {
             let mut shifted = vec![b'.'; offset];
             shifted.extend_from_slice(bytes);
-            let encoded = base64(&shifted, url_safe);
-            forms.push(encoded[(offset * 8).div_ceil(6)..(shifted.len() * 8) / 6].to_owned());
+            let text = base64(&shifted, url_safe);
+            encoded.push(text[(offset * 8).div_ceil(6)..(shifted.len() * 8) / 6].to_owned());
         }
     }
-    forms.retain(|form| !form.is_empty());
+    let mut forms = vec![secret.to_owned()];
+    forms.extend(
+        encoded
+            .into_iter()
+            .filter(|form| form.trim_end_matches('=').len() >= MIN_ENCODED_FORM),
+    );
+    forms.sort();
+    forms.dedup();
     forms
 }
 
@@ -218,7 +302,7 @@ pub trait ConnectorCredentialPort: Send + Sync {
 
 /// One document fetch inside the web budget. It may carry the connection's
 /// secret; `Debug` only (a secret-bearing request cannot be serialized).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct WebFetchRequest<'a> {
     pub connection: &'a WebConnection,
     pub address: &'a CheckedAddress,
@@ -226,6 +310,10 @@ pub struct WebFetchRequest<'a> {
     /// Present only for a connection that authenticates; sent only to that
     /// connection's allowed origins.
     pub credential: Option<&'a ConnectorSecret>,
+    /// Every credential this fetch has read (the earlier value after a
+    /// rotation retry, besides `credential`): none of them may appear in any
+    /// request address, so a provider-chosen redirect cannot carry one.
+    pub forbidden: &'a [&'a ConnectorSecret],
 }
 
 /// A fetched document, before normalization. The bytes are within
@@ -415,5 +503,81 @@ mod tests {
         let sentences: std::collections::BTreeSet<_> =
             problems.iter().map(|problem| problem.describe()).collect();
         assert_eq!(sentences.len(), problems.len());
+    }
+
+    /// Independently written samples of one secret (`tokenABCD1234`), made with
+    /// other tools, not derived from `secret_forms`.
+    #[test]
+    fn hand_written_encodings_of_a_secret_are_found_in_a_field() {
+        let secret = ConnectorSecret::new("tokenABCD1234".into()).unwrap();
+        let samples = [
+            // hex, upper and lower
+            "746f6b656e4142434431323334",
+            "746F6B656E4142434431323334",
+            // delimited hex
+            "74:6f:6b:65:6e:41:42:43:44:31:32:33:34",
+            "74-6F-6B-65-6E-41-42-43-44-31-32-33-34",
+            "74 6f 6b 65 6e 41 42 43 44 31 32 33 34",
+            // base32, upper, lower, padded and not
+            "ORXWWZLOIFBEGRBRGIZTI===",
+            "ORXWWZLOIFBEGRBRGIZTI",
+            "orxwwzloifbegrbrgizti===",
+            "orxwwzloifbegrbrgizti",
+            // base64 (and its URL-safe twin, identical here)
+            "dG9rZW5BQkNEMTIzNA==",
+            "dG9rZW5BQkNEMTIzNA",
+            // percent, once, twice and three times
+            "%74%6f%6b%65%6e%41%42%43%44%31%32%33%34",
+            "%2574%256f%256b%2565%256e%2541%2542%2543%2544%2531%2532%2533%2534",
+            "%252574%25256f%25256b%252565%25256e%252541%252542%252543%252544%252531%252532%252533%252534",
+            // the secret itself inside a path or query
+            "tokenABCD1234",
+        ];
+        for sample in samples {
+            for field in [
+                format!("/docs/{sample}"),
+                format!("https://a.test/x?k={sample}&y=1"),
+                format!("\"{sample}\""),
+            ] {
+                assert!(secret.appears_in_field(&field), "{field}");
+            }
+        }
+        // Near misses and unrelated text are not reflections.
+        for field in [
+            "/docs/746f6b656e414243443132333",
+            "/docs/746f6b656e41424344313233ZZ",
+            "/docs/ORXWWZLOIFBEGRBRGIZT",
+            "%2574%256f%256b",
+            "https://a.test/docs/tokenABCD123",
+            "https://a.test/docs/plain.md",
+        ] {
+            assert!(!secret.appears_in_field(field), "{field}");
+        }
+    }
+
+    #[test]
+    fn short_secrets_are_only_looked_for_verbatim_and_innocent_fields_pass() {
+        for value in ["Z", "zq", "k9", "x"] {
+            let secret = ConnectorSecret::new(value.into()).unwrap();
+            // Only the plain value is a form: no one-character base64 or
+            // two-character hex fragments.
+            assert_eq!(secret_forms(value), vec![value.to_owned()], "{value}");
+            for field in [
+                "https://b.test/doc",
+                "https://a.example/path/page.md?x=1",
+                "\"v1\"",
+                "https://a.test:8080/docs/70-61",
+            ] {
+                if !field.contains(value) {
+                    assert!(!secret.appears_in_field(field), "{value} {field}");
+                }
+            }
+            assert!(secret.appears_in_field(&format!("/docs/{value}")));
+        }
+        // A mid-length secret keeps its complete encodings but not tiny
+        // alignment fragments.
+        let forms = secret_forms("abcdef");
+        assert!(forms.contains(&"616263646566".to_owned()));
+        assert!(forms.iter().all(|form| form == "abcdef" || form.len() >= 8));
     }
 }

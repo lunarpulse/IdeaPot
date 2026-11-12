@@ -3,6 +3,9 @@ name = "ideapot-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# The fake source is a second binary; plain `cargo run -p ideapot-server` keeps
+# meaning the server.
+default-run = "ideapot-server"
 
 [[bin]]
 name = "ideapot-server"

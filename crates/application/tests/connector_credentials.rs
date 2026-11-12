@@ -30,11 +30,11 @@ use ideapot_application::{
         log_capture::LogCapture,
     },
     AccessReadPort, Actor, ActorKind, CommandExecutionGuard, CommitBatch, CommitPort,
-    CommitReceipt, ConnectorAdmission, ConnectorIssue, ConnectorPorts, CredentialProblem,
-    DomainEvent, FetchedBody, IdempotencyKey, MaterialRegistered, MembershipAction,
-    MembershipRequest, OnlineFormat, OpenTopicRequest, PortError, Principal, TopicAccessSnapshot,
-    TopicWorkbenchService, Uuid, WebFetchOutcome, WorkbenchError, WorkbenchReadPort,
-    WorkbenchSnapshot,
+    CommitReceipt, ConnectorAdmission, ConnectorIssue, ConnectorPorts, ConnectorVersion,
+    CredentialProblem, DomainEvent, FetchedBody, IdempotencyKey, MaterialRegistered,
+    MembershipAction, MembershipRequest, OnlineFormat, OpenTopicRequest, PortError, Principal,
+    TopicAccessSnapshot, TopicWorkbenchService, Uuid, WebFetchOutcome, WorkbenchError,
+    WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::connector::{
@@ -506,18 +506,15 @@ async fn a_bearer_connection_reads_the_file_once_per_fetch_and_registers_like_an
     );
     assert_eq!(with.connection, "fake-auth-docs");
     assert_eq!(with.issue, None);
+    // On a connection that authenticates the provider's ETag is not trusted as
+    // the version marker: the content digest is.
+    assert_eq!(with.version, Some(ConnectorVersion::ContentDigest));
+    assert_eq!(without.version, Some(ConnectorVersion::ETag));
     assert_eq!(
-        (
-            with.kind,
-            with.boundary,
-            with.version,
-            with.format,
-            with.body_sha256
-        ),
+        (with.kind, with.boundary, with.format, with.body_sha256),
         (
             without.kind,
             without.boundary,
-            without.version,
             without.format,
             without.body_sha256
         )
@@ -1491,8 +1488,7 @@ async fn encoded_reflections_in_the_etag_or_address_are_invalid_and_near_misses_
     // Near misses (the last character changed) are ordinary values.
     for form in &forms {
         let mut near = form.clone();
-        near.pop();
-        near.push('~');
+        near.replace_range(form.len() / 2..form.len() / 2 + 1, "~");
         let address = format!("{AUTH_DOC}#{near}");
         w.stub.script(
             AUTH_DOC,
@@ -1514,4 +1510,95 @@ async fn encoded_reflections_in_the_etag_or_address_are_invalid_and_near_misses_
         w.preview(OWNER, "fake-auth-docs", AUTH_DOC).await.unwrap(),
         OnlineMaterialPreviewWire::Fetched { .. }
     ));
+}
+
+// ── A member removed during the fetch gets nothing ────────────────────────
+
+#[tokio::test]
+async fn a_member_removed_while_the_fetch_is_pending_receives_no_preview() {
+    for failing in [false, true] {
+        let w = World::new().await;
+        if failing {
+            w.stub
+                .script(PLAIN_DOC, WebFetchOutcome::Failed(ConnectorIssue::NotFound));
+        } else {
+            w.stub
+                .script(PLAIN_DOC, fetched(PLAIN_DOC, RAW_BODY, Some(ETAG)));
+        }
+        // The control: while still a member, the observer gets the preview.
+        assert!(w.preview(OBSERVER, "fake-docs", PLAIN_DOC).await.is_ok());
+        // The owner removes the observer while the next fetch is in flight.
+        let (store, clock, topic) = (w.store.clone(), w.clock.clone(), w.topic);
+        w.stub.on_fetch(Box::new(move || {
+            let (store, clock) = (store.clone(), clock.clone());
+            Box::pin(async move {
+                handle_membership(
+                    store.as_ref(),
+                    store.clone(),
+                    &FakeId::new(7_000_000, 7_000),
+                    clock.as_ref(),
+                    &human(OWNER),
+                    MembershipRequest {
+                        command_id: Uuid::now_v7(),
+                        topic_id: topic,
+                        member_id: id(OBSERVER),
+                        action: MembershipAction::Remove,
+                    },
+                )
+                .await
+                .unwrap();
+            }) as Pin<Box<dyn Future<Output = ()> + Send>>
+        }));
+        let fetches = w.fetches();
+        assert_eq!(
+            w.preview(OBSERVER, "fake-docs", PLAIN_DOC).await,
+            Err(WorkbenchError::NotFound),
+            "unconfirmed variant: {failing}"
+        );
+        assert_eq!(w.fetches(), fetches + 1, "the fetch did happen");
+    }
+}
+
+// ── A credential in the member's own address is a policy refusal ──────────
+
+#[tokio::test]
+async fn an_address_that_carries_the_credential_is_refused_before_any_request() {
+    let a = planted();
+    let w = World::new().await;
+    w.serve(&[&a], &a);
+    let events = w.events();
+    let forms = ideapot_application::secret_forms(&a);
+    for form in &forms {
+        let address = format!("http://auth-docs.connector-fake.test:8090/docs/{form}");
+        assert_eq!(
+            w.preview(OWNER, "fake-auth-docs", &address).await,
+            Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED)),
+            "{form}"
+        );
+        assert_eq!(
+            w.register(
+                OWNER,
+                w.request(
+                    "fake-auth-docs",
+                    &address,
+                    OnlineExpectationWire::Unconfirmed
+                )
+            )
+            .await,
+            Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED)),
+            "{form}"
+        );
+    }
+    assert_eq!(w.fetches(), 0);
+    assert_eq!(w.events(), events);
+    assert!(w.material_events().is_empty());
+    assert!(w
+        .batches()
+        .iter()
+        .all(|batch| batch.content_writes.is_empty()
+            || batch
+                .content_writes
+                .iter()
+                .all(|write| !write.body.contains(&a))));
+    assert_secret_absent(&[&a], &w.stored());
 }

@@ -117,6 +117,7 @@ impl Lab {
                 address: &checked,
                 budget,
                 credential: None,
+                forbidden: &[],
             })
             .await
     }
@@ -776,6 +777,7 @@ async fn a_redirect_target_that_resolves_to_a_blocked_address_is_refused_without
             address: &checked,
             budget: &budget(),
             credential: None,
+            forbidden: &[],
         })
         .await;
     assert_eq!(outcome, WebFetchOutcome::Refused);
@@ -814,6 +816,7 @@ async fn the_operational_guard_refuses_loopback_names_and_literals() {
             address: &checked,
             budget: &budget(),
             credential: None,
+            forbidden: &[],
         })
         .await;
     assert_eq!(outcome, WebFetchOutcome::Refused);
@@ -842,6 +845,7 @@ async fn a_connection_that_is_not_the_configured_one_is_refused() {
                 address: &checked,
                 budget: &budget(),
                 credential: None,
+                forbidden: &[],
             })
             .await,
         WebFetchOutcome::Refused
@@ -855,6 +859,7 @@ async fn a_connection_that_is_not_the_configured_one_is_refused() {
                 address: &checked,
                 budget: &budget(),
                 credential: None,
+                forbidden: &[],
             })
             .await,
         WebFetchOutcome::Refused
@@ -1003,6 +1008,7 @@ async fn fetch_raw(
             address: &checked,
             budget: &budget(),
             credential: None,
+            forbidden: &[],
         })
         .await
 }

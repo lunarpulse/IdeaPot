@@ -251,6 +251,7 @@ impl WebFetcher {
             address,
             budget,
             credential,
+            forbidden,
         } = request;
         let mut current = address.clone();
         let mut redirects = 0u32;
@@ -261,11 +262,21 @@ impl WebFetcher {
             if !matches!(url.scheme(), "http" | "https") {
                 return WebFetchOutcome::Refused;
             }
-            // A hop whose address carries the credential in any form (a
-            // provider-chosen redirect such as `/docs/<token>`) is never
-            // requested: the token would travel in the request line.
-            if credential.is_some_and(|secret| secret.appears_in_field(current.request_url())) {
-                return WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse);
+            // An address that carries any credential of this fetch in any form
+            // is never requested: the token would travel in the request line.
+            // The member's own address is a policy refusal (nothing is
+            // recorded or shown); a provider-chosen redirect hop is an invalid
+            // response.
+            if credential
+                .into_iter()
+                .chain(forbidden.iter().copied())
+                .any(|secret| secret.appears_in_field(current.request_url()))
+            {
+                return if redirects == 0 {
+                    WebFetchOutcome::Refused
+                } else {
+                    WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse)
+                };
             }
             // Names go through the guard resolver; IP literals do not, so
             // they meet the same table here. (Url parsing has already turned
@@ -565,6 +576,7 @@ mod tests {
                             address: &address,
                             budget: &budget,
                             credential: Some(secret),
+                            forbidden: &[],
                         },
                     )
                     .await

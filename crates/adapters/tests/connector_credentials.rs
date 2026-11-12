@@ -196,6 +196,7 @@ impl Lab {
                 address: &checked,
                 budget: &budget(),
                 credential,
+                forbidden: &[],
             })
             .await
     }
@@ -307,6 +308,7 @@ async fn a_credentialed_request_carries_no_value_in_its_debug_text() {
         address: &checked,
         budget: &budget(),
         credential: Some(&secret),
+        forbidden: &[],
     };
     let text = format!("{request:?} {secret:?}");
     assert!(text.contains("ConnectorSecret([redacted])"), "{text}");
@@ -474,6 +476,7 @@ async fn an_atomic_rotation_under_concurrent_fetches_never_presents_a_partial_va
                         address: &checked,
                         budget: &budget(),
                         credential: Some(&secret),
+                        forbidden: &[],
                     })
                     .await;
                 assert!(
@@ -742,8 +745,7 @@ async fn a_redirect_that_carries_the_token_is_never_requested() {
     }
     // A near miss is an ordinary hop.
     let mut near = token.clone();
-    near.pop();
-    near.push('~');
+    near.replace_range(token.len() / 2..token.len() / 2 + 1, "~");
     lab.docs.put(&format!("/docs/{near}"), markdown("# Near\n"));
     lab.docs.put(
         "/docs/start-near.md",
@@ -779,8 +781,7 @@ async fn encoded_reflections_in_the_etag_are_invalid_and_near_misses_are_not() {
             "{form}"
         );
         let mut near = form.clone();
-        near.pop();
-        near.push('~');
+        near.replace_range(form.len() / 2..form.len() / 2 + 1, "~");
         lab.docs.put(
             "/docs/etag.md",
             DocumentSpec {
@@ -799,4 +800,91 @@ async fn encoded_reflections_in_the_etag_are_invalid_and_near_misses_are_not() {
         );
     }
     lab.secrets.remove().await;
+}
+
+#[tokio::test]
+async fn a_credential_in_the_initial_address_is_a_refusal_and_an_old_value_is_never_a_hop() {
+    let lab = lab().await;
+    let (a, b) = (planted(), planted());
+    lab.secrets.install(&b).await;
+    let fetcher = lab.fetcher().await;
+    let name = SecretFileName::new(FILE).unwrap();
+    let current = fetcher.credentials().read(&name).await.unwrap();
+    let old = ConnectorSecret::new(a.clone()).unwrap();
+    let connection = lab.config.web("fake-auth-docs").unwrap();
+    for form in ideapot_application::secret_forms(&b) {
+        // The member's own address carrying the current credential: refused
+        // (not recordable), with no request.
+        let path = format!("/docs/{form}");
+        lab.docs.put(&path, markdown("# Own\n"));
+        assert_eq!(
+            send_with(
+                connection,
+                &fetcher,
+                &current,
+                lab.url("auth-docs", &path),
+                &[]
+            )
+            .await,
+            WebFetchOutcome::Refused,
+            "{form}"
+        );
+        assert_eq!(lab.docs.hits(&path), 0);
+    }
+    // After a rotation the previous value is forbidden in every hop: the
+    // provider redirects the retry to a path that carries it.
+    for form in ideapot_application::secret_forms(&a) {
+        let hop = format!("/docs/{form}");
+        lab.docs.put(&hop, markdown("# Old\n"));
+        lab.docs
+            .put("/docs/rotated.md", redirect(&lab.url("auth-docs", &hop)));
+        assert_eq!(
+            send_with(
+                connection,
+                &fetcher,
+                &current,
+                lab.url("auth-docs", "/docs/rotated.md"),
+                &[&old, &current]
+            )
+            .await,
+            WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse),
+            "{form}"
+        );
+        assert_eq!(lab.docs.hits(&hop), 0, "no request carried the old value");
+        // The control: without the old value forbidden the hop is requested.
+        let allowed = send_with(
+            connection,
+            &fetcher,
+            &current,
+            lab.url("auth-docs", "/docs/rotated.md"),
+            &[],
+        )
+        .await;
+        // (A space cannot be a served path, so that form has no control.)
+        assert!(
+            form.contains(' ') || matches!(allowed, WebFetchOutcome::Fetched(_)),
+            "{form}"
+        );
+        lab.docs.put(&hop, markdown("# Old\n"));
+    }
+    lab.secrets.remove().await;
+}
+
+async fn send_with(
+    connection: &ideapot_application::connectors_config::WebConnection,
+    fetcher: &WebFetcher,
+    current: &ConnectorSecret,
+    address: String,
+    forbidden: &[&ConnectorSecret],
+) -> WebFetchOutcome {
+    let checked = check_address(connection, &address).unwrap();
+    fetcher
+        .fetch_web(WebFetchRequest {
+            connection,
+            address: &checked,
+            budget: &budget(),
+            credential: Some(current),
+            forbidden,
+        })
+        .await
 }

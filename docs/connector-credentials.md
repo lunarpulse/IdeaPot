@@ -51,6 +51,9 @@ names a secret **file**, never a value:
   (`IDEAPOT_CONNECTOR_SECRETS_DIR must not be writable by its group or by others`
   for the last case), and unset or not a directory stops it with
   `IDEAPOT_CONNECTOR_SECRETS_DIR must name a directory when a connector needs credentials`.
+  The directory handle opened at startup is judged again on **every** read: a
+  directory that becomes writable by group or others afterwards makes the read
+  fail as `The connection has no usable credentials`.
   A secret **file** that is missing or unusable does **not** stop startup (see
   below), so a late deployment or a rotation in progress is allowed.
 
@@ -119,13 +122,23 @@ only.
   and only to the connection's allowed origins: every redirect hop is checked
   again, so a redirect out of the connection is refused with no request to the
   target. The value is never put in a URL, a query or a body.
-- A response that carries the value back verbatim in its body, or in any common
-  encoding (plain, hex, percent-encoded, base64) in its `ETag` or final address,
-  is an **invalid response** and nothing of it is kept; so is a redirect whose
-  target address carries the value in any of those forms (the hop is never
-  requested). After a rotation retry, both the old and the new value stay
-  forbidden in the answer. Re-encoded echoes inside a document body are not
-  detected (deferred).
+- A response that carries the value back verbatim in its body is an **invalid
+  response** and nothing of it is kept. The final address, and every redirect
+  target, are checked for the value in its plain form and in common encodings
+  (hex in both cases and with `:`, `-` or space between bytes; percent-encoded;
+  base32 and base64, whole and at each byte alignment), after percent-decoding
+  to a fixed point (up to four rounds): such a hop is never requested. After a
+  rotation retry, the old and the new value both stay forbidden in every hop
+  and in the answer. Encoded forms shorter than 8 characters are not looked for,
+  so a very short secret is only matched verbatim: use a long random token.
+- The provider's `ETag` is free text a provider could use to reflect a value in a
+  form no list can close, so on a connection that authenticates it is **not
+  used**: the stored and displayed version is the content digest
+  (`Version kind: content digest`). Connections without credentials keep the
+  ETag. Re-encoded echoes inside a document body are not detected (deferred).
+- An address the member types that already carries the credential in any of
+  those forms is refused like any address outside the allowed sources (nothing
+  is requested, shown or recorded).
 - One monotonic time limit (`web.timeout_ms`) covers the secret reads and both
   requests together. A secret file that cannot be read in time is
   `The connection has no usable credentials`; a re-read or retry that would run

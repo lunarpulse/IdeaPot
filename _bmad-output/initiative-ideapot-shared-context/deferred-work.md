@@ -428,3 +428,7 @@
 - Teams 대화 범위 connector(`epic-connector-inputs/story-connector-teams-plan.md`, 엔트리 10 dropped). 재진입 조건: 실제 사안 파일럿에서 필요가 확인되고, DF-3 결정이 있으며(2026-11-12 결정됨, D82), 실제 서비스 연결로 확인할 수 있을 때. 재진입은 새 엔트리로 인셉션한다 (D63, D72).
 - OIDC와 검색 provider: 파일럿에 두지 않는다. 파일럿 뒤에 다시 본다 (D82).
 - connector 자료의 AI 맥락 포함과 그 opt-in: 파일럿에서 하지 않는다. 다시 검토할 때 숨은 문자 거절 집합을 먼저 정한다 (D82).
+
+## Deferred from: epic-connector-inputs 11.1–11.3 final review (2026-11-12)
+
+- 전송 계층 진단(예: `RUST_LOG=hyper_util=trace`의 `Http::connect; scheme=…, host=…, port=…`)이 connector 대상 호스트·포트를 stdout 로그 층에 남긴다. adapter 모듈에는 로그가 없지만 하위 HTTP connector가 tracing으로 내보낸다. OTLP 로그 브리지의 전송 대상 제외는 stdout 층에 적용되지 않는다. 운영 envelope의 OTel span-attribute deny processor(13.11)가 소유한다; 그 전에는 운영 `RUST_LOG`에 `hyper_util`·`reqwest` trace를 켜지 않는다(runbook에 적는다).

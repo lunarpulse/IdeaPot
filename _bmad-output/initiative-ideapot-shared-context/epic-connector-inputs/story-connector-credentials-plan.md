@@ -184,6 +184,16 @@ baseline `bb77ceb`(11.1·11.2 커밋 뒤)의 실제 이름에 맞춰 구현했�
 - T1 e2e 누출 오라클이 모든 인코딩 형태(`secretForms`)로 응답·DOM·SSE·CLI를 검사하고, 각 표면에 기대 내용이 있음(응답 본문 문자열, SSE 프레임 ≥1)을 먼저 단언한다. T2 `http` 자격 증명 런타임 가드는 `web.rs` 단위 테스트가 파서를 우회해 직접 검증(가드 없는 대조군은 `ProviderError`). T3 `from_env` 삭제. T4 `CredentialsMissing`이 admitted start로 세어짐(창 1, 두 번째 미리보기는 읽기 0). T5 어댑터 테스트는 공유 `secret_forms`. T6 import-again digest의 세 상태(A·B 손 오라클, 파일 없음=batch 0, 파일 삭제·폐기 뒤 같은 요청 replay). T7 `connectorSecret`은 실패 시 staged 파일을 지우고 `connectorSecretsCleanup`이 `.staged-*`까지 정리한다.
 - 이월(구현 안 함): 본문 텍스트의 변환 에코 탐지, 실제 HTTP middleware 서버 테스트, 제공자별 분류, 전역 OTel span 필터.
 
+2026-11-12 최종 리뷰 반영(11.3):
+- A3 [P1] 구성원이 입력한 **첫 주소**가 credential을 어떤 형태로든 담으면 어댑터(`redirects == 0`)와 서비스 `fetch_once` 모두 기록 불가 `Refused`(정책 거절)로 끝낸다(요청 0, DTO·ledger·content에 주소 없음). redirect hop만 `InvalidResponse`다.
+- A4 [P1] `WebFetchRequest.forbidden`(이번 가져오기에서 읽은 모든 credential)을 도입해 어댑터가 **모든 hop**을 전부에 대해 검사한다(회전 뒤 옛 값 A로의 redirect 포함). 서비스는 재시도에 `[A, B]`를 넘긴다.
+- A5 [P1] `secret_forms`에 대문자 hex, `:`·`-`·공백 구분 hex, base32(대소문자·패딩 유무)를 추가하고 percent 해제를 고정점까지(최대 4회) 반복한다. 구조적 수정: `auth: bearer` 연결에서는 제공자 ETag를 버전 표지로 쓰지 않고 항상 콘텐츠 digest를 쓴다(서비스 `attempt`가 `etag = None`). 무인증 연결은 ETag 그대로. 테스트는 다른 도구로 손으로 만든 표본(대문자 hex, base32, 이중·삼중 percent)을 포함하고 e2e `secretForms`도 같은 집합이다. runbook·README 갱신.
+- A6 [P2] `/proc/self/fd` 링크를 **수정 없이** 먼저 판정하고, ` (deleted)` 접미사는 열린 파일의 `nlink == 0`(실제로 unlink됨)일 때만 제거한다. 테스트: `<dir> (deleted)`라는 이름의 실제 바깥 파일은 `OutsideDirectory`.
+- A7 [P2] `WebFetchRequest`에서 `Clone, Copy`를 제거(`Debug`만).
+- A8 [P3] `open()`에서 연 디렉터리 핸들을 보관하고 **매 읽기**마다 `fstat`로 그룹·기타 쓰기 가능 여부를 다시 판정한다(`PermissionsTooOpen` → 서비스에서 `CredentialsMissing`). 테스트: 열린 뒤 chmod.
+- A9 [P2] 인코딩 형태는 길이 8자 미만이면 찾지 않는다(원문은 항상 찾음): 1바이트·짧은 secret이 base64 조각 1글자로 무고한 주소를 거절하던 문제 해소. 계약의 최소 길이는 그대로이며 짧은 secret은 원문 일치로만 방어된다(runbook에 긴 무작위 토큰 권고).
+- 이월(기록만): 전송 계층 진단(`hyper_util` TRACE의 host/port)은 13.11의 OTel deny processor 소관. 사용자 승인 필요 두 건(ETag·최종 주소·hop 부분 철회 이월, 쓰기 가능 secrets 디렉터리 시작 거절)은 그대로 둔다.
+
 ## Design Notes
 
 **왜 env가 아니라 파일인가.** env 값은 재시작 없이 바뀌지 않고 `docker inspect`·`/proc/<pid>/environ`·자식 프로세스로 퍼진다. 파일을 가져오기마다 읽으면 회전이 파일 교체 하나로 끝나고, 값의 수명이 요청 하나로 줄어든다. 읽기 비용은 8 KiB 이하 metadata+read로 가져오기 예산에 비해 무시할 수준이다. 캐시가 없으므로 "오래된 secret" 상태가 존재하지 않는다.

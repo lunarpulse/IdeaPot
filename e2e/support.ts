@@ -2518,21 +2518,41 @@ export function connectorSecretsCleanup(name: string): void {
 }
 
 /**
- * Every form a secret could take in a response, page or event: plain, hex, percent-encoded (both cases) and base64 in both alphabets
- * at each of three byte alignments, reduced to the characters the secret alone determines (the same set as the Rust `secret_forms`).
+ * Every form a secret could take in a response, page or event: the plain value; hex (both cases, plain and `:`/`-`/space delimited);
+ * percent-encoded (both cases); base32 (both cases, unpadded and padded); base64 in both alphabets, whole and at each of three byte
+ * alignments reduced to the characters the secret alone determines. Encoded forms shorter than 8 characters are left out (the same
+ * set as the Rust `secret_forms`).
  */
 export function secretForms(secret: string): string[] {
   const bytes = Buffer.from(secret, "utf8");
-  const forms = [secret, bytes.toString("hex"), [...bytes].map(byte => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`).join(""), [...bytes].map(byte => `%${byte.toString(16).padStart(2, "0")}`).join("")];
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const base32 = (padded: boolean) => {
+    let out = "";
+    for (let start = 0; start < bytes.length; start += 5) {
+      const chunk = bytes.subarray(start, start + 5);
+      let value = 0n;
+      for (let index = 0; index < 5; index++) value = (value << 8n) | BigInt(chunk[index] ?? 0);
+      const symbols = Math.ceil((chunk.length * 8) / 5);
+      for (let index = 0; index < 8; index++) out += index < symbols ? alphabet[Number((value >> BigInt(35 - 5 * index)) & 31n)] : padded ? "=" : "";
+    }
+    return out;
+  };
+  const encoded: string[] = [];
+  for (const upper of [false, true]) {
+    const byteText = (byte: number) => (upper ? byte.toString(16).toUpperCase() : byte.toString(16)).padStart(2, "0");
+    for (const separator of ["", ":", "-", " "]) encoded.push([...bytes].map(byteText).join(separator));
+    encoded.push([...bytes].map(byte => `%${byteText(byte)}`).join(""));
+    for (const padded of [false, true]) encoded.push(upper ? base32(padded) : base32(padded).toLowerCase());
+  }
   for (const url of [false, true]) {
+    const alphabetFor = (text: string) => (url ? text.replace(/\+/g, "-").replace(/\//g, "_") : text);
+    encoded.push(alphabetFor(bytes.toString("base64").replace(/=+$/, "")));
     for (const offset of [0, 1, 2]) {
       const shifted = Buffer.concat([Buffer.alloc(offset, 0x2e), bytes]);
-      let encoded = shifted.toString("base64");
-      if (url) encoded = encoded.replace(/\+/g, "-").replace(/\//g, "_");
-      forms.push(encoded.slice(Math.ceil((offset * 8) / 6), Math.floor((shifted.length * 8) / 6)));
+      encoded.push(alphabetFor(shifted.toString("base64")).slice(Math.ceil((offset * 8) / 6), Math.floor((shifted.length * 8) / 6)));
     }
   }
-  return forms.filter(form => form.length > 0);
+  return [secret, ...encoded.filter(form => form.replace(/=+$/, "").length >= 8)];
 }
 
 /**

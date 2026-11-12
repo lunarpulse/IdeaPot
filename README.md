@@ -1472,6 +1472,8 @@ with CRLF/CR as LF, no control characters other than tab and newline, not empty
 and at most `web.max_chars` characters. The response bytes are not kept. The
 version is the document's ETag (printable ASCII, at most 256 characters) or,
 without one, `sha256:<hex>` of the stored text; `Last-Modified` is not used.
+On a connection that authenticates (`auth: bearer`) the provider's ETag is never
+trusted as the marker: the version is always the content digest.
 
 A fetch that fails shows **Could not fetch: {reason}.** with one of **The source
 did not answer in time**, **The document exceeds the size limit**, **The

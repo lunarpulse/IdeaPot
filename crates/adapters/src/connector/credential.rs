@@ -67,9 +67,18 @@ impl std::error::Error for SecretsDirProblem {}
 /// Reads connection secrets from the operator's directory.
 #[derive(Debug, Default)]
 pub struct FileCredentialStore {
-    /// The canonical secrets directory; `None` when no connection needs
-    /// credentials (every read is then `NotFound`).
-    dir: Option<PathBuf>,
+    /// The canonical secrets directory and the handle opened on it at start;
+    /// `None` when no connection needs credentials (every read is then
+    /// `NotFound`).
+    dir: Option<SecretsDir>,
+}
+
+#[derive(Debug)]
+struct SecretsDir {
+    path: PathBuf,
+    /// Judged on every read: a directory that has become writable by its group
+    /// or by others makes the read fail closed.
+    handle: tokio::fs::File,
 }
 
 fn needs_credentials(config: &ConnectorsConfig) -> bool {
@@ -112,14 +121,36 @@ impl FileCredentialStore {
         if !metadata.is_dir() {
             return Err(SecretsDirProblem::NotUsable);
         }
-        if dir_is_writable_by_others(&metadata) {
+        let handle = tokio::fs::File::open(&dir)
+            .await
+            .map_err(|_| SecretsDirProblem::NotUsable)?;
+        let opened = handle
+            .metadata()
+            .await
+            .map_err(|_| SecretsDirProblem::NotUsable)?;
+        if !opened.is_dir() {
+            return Err(SecretsDirProblem::NotUsable);
+        }
+        if dir_is_writable_by_others(&metadata) || dir_is_writable_by_others(&opened) {
             return Err(SecretsDirProblem::Writable);
         }
-        Ok(Self { dir: Some(dir) })
+        Ok(Self {
+            dir: Some(SecretsDir { path: dir, handle }),
+        })
     }
 
     async fn read_file(&self, name: &SecretFileName) -> Result<Vec<u8>, CredentialProblem> {
-        let dir = self.dir.as_deref().ok_or(CredentialProblem::NotFound)?;
+        let secrets = self.dir.as_ref().ok_or(CredentialProblem::NotFound)?;
+        // The directory is judged again on every read.
+        let directory = secrets
+            .handle
+            .metadata()
+            .await
+            .map_err(|_| CredentialProblem::Unreadable)?;
+        if dir_is_writable_by_others(&directory) {
+            return Err(CredentialProblem::PermissionsTooOpen);
+        }
+        let dir = secrets.path.as_path();
         let file = open_nonblocking(&dir.join(name.as_str())).await?;
         verify_opened(&file, dir).await?;
         read_bounded(file).await
@@ -145,21 +176,28 @@ async fn open_nonblocking(path: &Path) -> Result<tokio::fs::File, CredentialProb
 /// a file opened from anywhere else is refused whatever happened before.
 async fn verify_opened(file: &tokio::fs::File, dir: &Path) -> Result<(), CredentialProblem> {
     use std::os::fd::AsRawFd;
-    // The kernel's own path of the open file (no links, no `..`). A file the
-    // operator has just replaced by rename shows as `<path> (deleted)`: it is
-    // still the complete old value inside the directory, so the suffix goes.
-    let link = tokio::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
-        .await
-        .map_err(|_| CredentialProblem::Unreadable)?;
-    let text = link.to_string_lossy();
-    let real = Path::new(text.strip_suffix(" (deleted)").unwrap_or(&text));
-    if !real.starts_with(dir) {
-        return Err(CredentialProblem::OutsideDirectory);
-    }
     let opened = file
         .metadata()
         .await
         .map_err(|_| CredentialProblem::Unreadable)?;
+    // The kernel's own path of the open file (no links, no `..`), judged as it
+    // is. Only a file that is really unlinked (no name left: the operator has
+    // just replaced it by rename) shows `<path> (deleted)`; then, and only
+    // then, the suffix goes, because it is still the complete old value
+    // inside the directory. A different file that merely has such a name is
+    // judged by its own path.
+    let link = tokio::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .await
+        .map_err(|_| CredentialProblem::Unreadable)?;
+    let text = link.to_string_lossy();
+    let unlinked = std::os::unix::fs::MetadataExt::nlink(&opened) == 0;
+    let real = match text.strip_suffix(" (deleted)") {
+        Some(stripped) if unlinked => Path::new(stripped),
+        _ => Path::new(&*text),
+    };
+    if !real.starts_with(dir) {
+        return Err(CredentialProblem::OutsideDirectory);
+    }
     if !opened.is_file() {
         return Err(CredentialProblem::NotRegularFile);
     }
@@ -224,7 +262,7 @@ impl ConnectorCredentialPort for FileCredentialStore {
 impl FileCredentialStore {
     /// The canonical directory, for tests that compose paths.
     pub fn directory(&self) -> Option<&Path> {
-        self.dir.as_deref()
+        self.dir.as_ref().map(|dir| dir.path.as_path())
     }
 }
 
@@ -596,6 +634,45 @@ mod tests {
             .unwrap();
         assert_eq!(verify_opened(&file, &canonical).await, Ok(()));
         assert_eq!(read_bounded(file).await.unwrap(), b"tokA\n");
+        dir.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn an_outside_file_literally_named_like_a_deleted_one_is_still_outside() {
+        let dir = Dir::new().await;
+        let canonical = tokio::fs::canonicalize(&dir.0).await.unwrap();
+        // `<dir> (deleted)` next to the directory: a regular, linked file.
+        let lookalike = PathBuf::from(format!("{} (deleted)", canonical.display()));
+        tokio::fs::write(&lookalike, b"tokOut\n").await.unwrap();
+        tokio::fs::set_permissions(&lookalike, std::fs::Permissions::from_mode(0o600))
+            .await
+            .unwrap();
+        let file = open_nonblocking(&lookalike).await.unwrap();
+        assert_eq!(
+            verify_opened(&file, &canonical).await,
+            Err(CredentialProblem::OutsideDirectory)
+        );
+        let _ = tokio::fs::remove_file(&lookalike).await;
+        dir.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn a_directory_that_becomes_writable_fails_every_later_read_closed() {
+        let dir = Dir::new().await;
+        let store = dir.store().await;
+        dir.put("tok", b"tokA\n", 0o600).await;
+        assert_eq!(value(&store, "tok").await.as_deref(), Ok("tokA"));
+        tokio::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o777))
+            .await
+            .unwrap();
+        assert_eq!(
+            value(&store, "tok").await,
+            Err(CredentialProblem::PermissionsTooOpen)
+        );
+        tokio::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        assert_eq!(value(&store, "tok").await.as_deref(), Ok("tokA"));
         dir.cleanup().await;
     }
 }

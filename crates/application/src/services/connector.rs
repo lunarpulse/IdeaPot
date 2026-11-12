@@ -135,6 +135,14 @@ async fn fetch_once(
     credential: Option<&ConnectorSecret>,
     forbidden: &[&ConnectorSecret],
 ) -> WebFetchOutcome {
+    // The member's own address must not carry a credential in any form: a
+    // policy refusal before any request, so it is never echoed or recorded.
+    if forbidden
+        .iter()
+        .any(|secret| secret.appears_in_field(address.request_url()))
+    {
+        return WebFetchOutcome::Refused;
+    }
     let outcome = ports
         .fetch
         .fetch_web(WebFetchRequest {
@@ -142,6 +150,7 @@ async fn fetch_once(
             address,
             budget,
             credential,
+            forbidden,
         })
         .await;
     match outcome {
@@ -252,10 +261,18 @@ async fn attempt(
     match outcome {
         WebFetchOutcome::Refused => Err(not_allowed()),
         WebFetchOutcome::Failed(issue) => Ok(Attempt::Failed(issue)),
-        WebFetchOutcome::Fetched(body) => Ok(match document(body, budget) {
-            Ok(document) => Attempt::Fetched(document),
-            Err(issue) => Attempt::Failed(issue),
-        }),
+        WebFetchOutcome::Fetched(mut body) => {
+            // A provider-chosen `ETag` is a free-text field that could carry a
+            // credential in a form no check can enumerate: on a connection
+            // that authenticates, the version is the content digest instead.
+            if matches!(connection.auth, ConnectorAuth::Bearer { .. }) {
+                body.etag = None;
+            }
+            Ok(match document(body, budget) {
+                Ok(document) => Attempt::Fetched(document),
+                Err(issue) => Attempt::Failed(issue),
+            })
+        }
     }
 }
 
@@ -320,7 +337,11 @@ pub async fn preview_online_material(
         let normalized = normalize_address(&request.address).map_err(refused)?;
         authorize(ports, principal_id, topic_id).await?;
         let (connection, address) = admitted(ports.fetch, connection_id, normalized)?;
-        let preview = match attempt(ports, principal_id, connection, &address).await? {
+        let attempted = attempt(ports, principal_id, connection, &address).await?;
+        // The fetch may have taken a while: a member removed meanwhile must not
+        // receive what it fetched (nothing of it, fetched or unconfirmed).
+        authorize(ports, principal_id, topic_id).await?;
+        let preview = match attempted {
             Attempt::Fetched(document) => {
                 let collected_at_micros = ports.clock.now_micros();
                 let shown = address.display();

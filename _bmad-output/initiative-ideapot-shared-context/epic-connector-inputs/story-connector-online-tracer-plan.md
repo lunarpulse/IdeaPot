@@ -163,6 +163,7 @@ deferred: []
 ## Review Triage Log
 
 - 11.1 리뷰 반영(구현자): (P1) 늦게 도착한 미리보기는 요청한 연결·주소가 현재 필드와 같을 때만 게시(`preview_is_current`). (P2) 인가 실패(`Topic unavailable`)는 재시도 요청·command id를 지우지 않고 미확정 복구로 남김(`resets_identity`). (P3) `TopicWorkbenchService::original`이 `malformed()`면 `Unavailable`. (P4) redirect hop의 query는 사용자 주소와 같이 거절(`Refused`, 대상 요청 0); 이전 "query를 따라가는" 변경 로그 항목 삭제. (P5) 빈 본문(미확인)에는 `Stored copy` 머리말 없음. (P6) 저장된 AI 요약이 온라인 자료를 참조하면 공유 거절 테스트, 손상 자료의 `RecordClaim`·`ReviseMaterial`·원본 읽기 `Unavailable` 테스트, `connector_from_path` 단위 테스트(미설정·빈 값·유효·읽기 실패·잘못된 파일, 내용 비노출).
+- 2026-11-12 최종 리뷰(11.1): (A1 P1) 미리보기는 `attempt()` 뒤에 현재 topic 접근을 다시 판정해(`authorize`) 가져오는 동안 제거된 구성원에게 본문·주소·출처·버전도, 미확인 미리보기도 돌려주지 않는다(`NotFound`); 등록·`Import again`은 선언된 topic version 충돌로 이미 막혀 있다. 테스트: stub hook이 가져오는 중 구성원을 제거(fetched·unconfirmed 두 변형, 대조군 포함). (A2 P2) `crates/server/Cargo.toml`에 `default-run = "ideapot-server"`를 추가해 두 번째 `[[bin]]`(`ideapot-connector-fake`) 때문에 `cargo run -p ideapot-server`가 모호해지지 않게 했다(`cargo metadata`로 확인).
 
 ## Design Notes
 
@@ -253,3 +254,8 @@ compose 서비스 블록(삽입):
 - 새 golden 2개(`workbench_material_registered_web{,_unconfirmed}`), 기존 golden 5개는 byte-identical. 새 이벤트 variant·migration 없음(`MaterialRegistered.connector` 선택 필드).
 - 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3(edge/intent/blind/gap, 두 chunk). P2 3건과 계약 이탈 1건(redirect query) 포함 6개 PATCH 반영, 보류 항목은 `deferred-work.md`(동시성 한도→11.2, `Cf` 문자→11.2, fake feature 방어 심층화, 테스트 2건).
 - 환경: 사용자의 observability 작업은 커밋에서 제외했다. 공유 파일(README, docker-compose, Cargo.lock, crates/server/{Cargo.toml,src/main.rs})은 스냅샷 대비 이 스토리 hunk만 스테이징했다. e2e wasm-opt가 이미지 빌드 중 SIGABRT를 냈으나 빌드는 진행되어 통과했다.
+
+## Final Review (2026-11-12)
+
+- `bmad-code-review`(gpt-6.1-sol, glm-5.3, 확정 커밋 `9381ac0` 대상): 발견 2건 반영(구성원 제거 뒤 느린 가져오기 응답의 재인가, `default-run`), 1건 `deferred-work.md`(전송 계층 진단이 대상 호스트를 로그에 남김 → 13.11).
+- 최종 게이트(수정 라운드 뒤): workspace test 3014 passed, fmt·clippy·conformance(memory/Turso/PG)·wasm·license 통과, Turso e2e 176 통과, PG e2e는 전체 실행 두 번에서 `artifact-attention:74`·`topic-workbench:15`·`invariant-impact:28`(부하 flake)이 번갈아 실패했고 같은 스펙들은 새 스택 단독 repeat 2회 12/12 통과했다.
