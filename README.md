@@ -169,62 +169,105 @@ Sign in again in each browser profile after resetting.
 The server always serves unauthenticated `GET /health`. `GET /metrics`
 (Prometheus text) and OTLP export need the `otel` feature, which the Docker
 images enable; a plain `cargo run -p ideapot-server` needs `--features otel`
-for metrics/export. OTLP export of traces, logs and metrics is off unless
-`OTEL_EXPORTER_OTLP_ENDPOINT` is non-empty; stdout logs follow `RUST_LOG`
-(default `info`).
+for metrics/export. OTLP (HTTP/protobuf) export of traces, logs and metrics is
+off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is non-empty; a set endpoint the
+exporters cannot use stops startup. Stdout logs follow `RUST_LOG` (default
+`info`).
 
-```bash
-# Compose: set OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 in .env, then
-docker compose --profile observability up -d --build app lgtm
+Every signal carries one resource identity: `service.name` (`OTEL_SERVICE_NAME`,
+default `ideapot-server`), `service.namespace` (default `ideapot`) and a fresh
+per-process `service.instance.id` (pin one with
+`OTEL_RESOURCE_ATTRIBUTES=service.instance.id=<id>`). The server prints it once
+at startup:
 
-# Native server: start an LGTM stack, then point the server at it
-docker run -d --name lgtm -p 3000:3000 -p 127.0.0.1:4318:4318 grafana/otel-lgtm:0.38.0
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 cargo run -p ideapot-server --features otel
+```text
+INFO ideapot_server::otel: observability initialized service.name=ideapot-server service.namespace=ideapot service.instance.id=1a30820b-56e4-49ed-8260-7c658bc91cb1 otlp_export=true
 ```
 
-Open Grafana at <http://localhost:3000> and use Explore with the Tempo, Loki
-and Prometheus data sources (`service.name` = `ideapot-server`). Inside the
-devcontainer, the MagicPot compose `lgtm` service is reachable at
-`http://lgtm:4318`.
+SIGTERM/SIGINT flushes the pending spans, logs and a final metric export
+before the process exits (status 143/130); a second signal exits at once.
+
+Pick one of three modes:
+
+| Mode | Server `OTEL_EXPORTER_OTLP_ENDPOINT` | `GRAFANA_URL` | `GRAFANA_TOKEN_FILE` |
+|---|---|---|---|
+| Shared LGTM, host | `http://127.0.0.1:4318` | `http://127.0.0.1:3000` | token file (required) |
+| Shared LGTM, MagicPot devcontainer | `http://k3d-dev-server-0:31818` | `http://k3d-dev-server-0:31300` | token file (required) |
+| Local fixture (`observability` profile) | `http://lgtm:4318` (compose app) or `http://localhost:4318` (native) | `http://localhost:3000` | unset (anonymous) |
+| Disabled | unset or empty | — | — |
+
+The shared LGTM's Grafana has no anonymous access: ask its operator for a
+Viewer service-account token, store it outside git (for example
+`./.grafana-token`, which is ignored, mode 0600) and export
+`GRAFANA_TOKEN_FILE` with its path. The local fixture stays for runs that cannot
+reach the shared stack, notably Compose nested inside the devcontainer's DinD,
+which cannot resolve `k3d-dev-server-0`; its Grafana and OTLP ports bind to
+127.0.0.1 only. On the host they are the same ports the shared-LGTM bridge
+uses, so run the fixture there only while the bridge is down.
+
+```bash
+# Shared LGTM, native server on the host
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 cargo run -p ideapot-server --features otel
+export GRAFANA_URL=http://127.0.0.1:3000 GRAFANA_TOKEN_FILE=$PWD/.grafana-token
+
+# Local fixture with Compose: set OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 in .env, then
+docker compose --profile observability up -d --build app lgtm
+```
+
+In Grafana Explore (Tempo, Loki, Prometheus) filter by `service.name` and
+`service.instance.id`; Prometheus series carry `job="ideapot/ideapot-server"`,
+`instance=<service.instance.id>`, `service_name`, `service_namespace` and
+`service_instance_id`, Loki streams carry `service_name` and
+`service_instance_id`.
 
 ### Querying from the terminal (agents)
 
 `cargo xtask observe` wraps Grafana's read-only datasource proxy (Tempo, Loki,
 Prometheus) so agents can check a journey without a browser. It targets
-`GRAFANA_URL` (default `http://localhost:3000`, anonymous LGTM access) and
-prints span names, labels and log lines only, one item per line.
+`GRAFANA_URL` (default `http://localhost:3000`) and prints span names, labels
+and log lines only, one item per line. With `GRAFANA_TOKEN_FILE` set, every
+request sends the file's trimmed contents as `Authorization: Bearer`; a
+missing, unreadable or empty file is a one-line error before any request (no
+anonymous fallback). Unset or empty = anonymous.
 
 ```bash
 cargo xtask observe spans [--service ideapot-server]   # root + nested span names and counts (TraceQL)
 cargo xtask observe logs --grep "backpressure"          # newest 50 matching lines (LogQL, last 1 hour)
 cargo xtask observe metrics --query commands_total      # series labels + values (PromQL)
-cargo xtask observe verify [--with-provider] [--since-seconds 900]  # PASS/FAIL, exit 1 on FAIL
+cargo xtask observe verify --instance <service.instance.id> [--with-provider] [--since-seconds 900]  # PASS/FAIL, exit 1 on FAIL
 ```
 
-Agent workflow: start LGTM and the `otel` server, run one journey (for example
-one Playwright spec), then run `cargo xtask observe verify`. It asserts the
-spans `http.request`, `command`, `sse.connection` and `acquire_command_guard`,
-a trace containing both `http.request` and `command` (order implied by span
-parenting), plus the `commands_total` metric; `--with-provider` also requires
-`provider_requests_total` (only present when the journey called a model),
-otherwise it is printed as SKIP. Span checks only look at the last
-`--since-seconds` (default 900); metric checks are process-global (series carry
-no server identity) and unwindowed. `logs` uses Loki's default 1-hour lookback.
-Expected output:
+Agent workflow: start the `otel` server, copy `service.instance.id` from its
+startup line, run one journey (for example one Playwright spec), then run
+`cargo xtask observe verify --instance <id>`. `verify` has no unscoped mode:
+without `--instance` it exits 1 with a hint. Every check is limited to that one
+server process: the spans `http.request`, `command`, `sse.connection` and
+`acquire_command_guard` (PostgreSQL backend) of that `service.name` +
+`service.instance.id` within the last `--since-seconds` (default 900), one such
+trace containing both `http.request` and `command` (order implied by span
+parenting), and a `commands_total` series of that instance with a value above
+0; `--with-provider` also requires `provider_requests_total` (only present when
+the journey called a model), otherwise it is printed as SKIP. Checks not yet
+visible are re-polled every 5 s for up to 75 s, because metrics are exported
+every ~60 s and Tempo's TraceQL search trails ingestion, so `verify` may run
+right after the journey. Exploratory `spans`, `logs` and `metrics` stay
+unscoped by instance and exit 0 on empty results; `logs` uses Loki's default
+1-hour lookback. Expected output (after any `waiting for N check(s)` lines):
 
 ```text
+SKIP provider_requests_total (--with-provider)
 PASS span name=http.request
 PASS span name=command
 PASS span name=sse.connection
 PASS span name=acquire_command_guard
 PASS chain http.request→command
-SKIP provider_requests_total (--with-provider)
 PASS metric name=commands_total
-verify PASS service-spans=ideapot-server metrics=global
+verify PASS service=ideapot-server instance=<service.instance.id> since-seconds=900
 ```
 
-If Grafana is down, every subcommand prints one line with the start hint and
-exits 1.
+If Grafana is unreachable, every subcommand prints one line naming
+`GRAFANA_URL` and exits 1; a 401/403 prints one line naming
+`GRAFANA_TOKEN_FILE` (never the token) and exits 1.
 
 ## 🖥️ Desktop Mode (Native WebView)
 

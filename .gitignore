@@ -27,6 +27,8 @@ playwright-report/
 .env.k3d
 .env.k3d.*
 !.env.k3d.example
+# Grafana service-account token for `cargo xtask observe` (GRAFANA_TOKEN_FILE)
+.grafana-token
 
 # AI framekworks not tracked - volatile
 _bmad/

@@ -161,12 +161,16 @@ fn main() {
         // Process-wide tracing subscriber + meter provider, installed before
         // any runtime (and before dioxus' default logger, which then yields).
         #[cfg(feature = "otel")]
-        let _observability = ideapot_server::otel::init_observability();
+        let observability = ideapot_server::otel::init_observability();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
             .build()
             .expect("server startup runtime must be available");
+        // `dioxus::serve` never returns, so SIGTERM/SIGINT is the real exit
+        // path; flush pending telemetry there.
+        #[cfg(feature = "otel")]
+        observability.flush_on_termination(&runtime);
         // AD-12: development runs on the Turso backend, operations on
         // PostgreSQL. The env-driven selection keeps `pg` the default so no
         // existing deployment changes behavior.

@@ -55,7 +55,9 @@ services:
       # config/attachment-lifecycle.json; set to /config/<file>.json to override.
       IDEAPOT_ATTACHMENT_LIFECYCLE_PATH: ${IDEAPOT_ATTACHMENT_LIFECYCLE_PATH:-}
       # Empty/unset = OTLP export off. With `--profile observability`, set
-      # OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 in .env.
+      # OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 in .env (local fixture).
+      # The server logs its service.instance.id at startup for
+      # `cargo xtask observe verify --instance`.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       IP: 0.0.0.0
       PORT: 8080
@@ -370,11 +372,14 @@ services:
       app-e2e-turso:
         condition: service_started
 
+  # Isolated local LGTM fixture (anonymous Grafana). Use it where the shared
+  # LGTM is not reachable, e.g. Compose nested inside the devcontainer's DinD,
+  # which cannot resolve k3d-dev-server-0. Loopback-only on the host.
   lgtm:
     profiles: ["observability"]
     image: grafana/otel-lgtm:0.38.0
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
       - "127.0.0.1:4318:4318"
 
 volumes:

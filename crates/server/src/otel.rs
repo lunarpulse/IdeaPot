@@ -7,10 +7,17 @@
 //!   the same provider additionally pushes OTLP metrics when the endpoint is set.
 //! * [`observe_request`]: one span, one log event and request metrics per HTTP
 //!   request, so a single request is visible in traces, logs and metrics.
+//! * One resource identity shared by traces, logs and metrics: `service.name`
+//!   (`OTEL_SERVICE_NAME`, default `ideapot-server`), `service.namespace`
+//!   (default `ideapot`) and a per-process `service.instance.id` (fresh UUID
+//!   unless `OTEL_RESOURCE_ATTRIBUTES` pins one), logged once at startup so
+//!   `cargo xtask observe verify --instance` can scope to this process.
 //!
 //! The OTLP exporters use `http-proto` over a blocking reqwest client on their
 //! own export threads; an unreachable endpoint only produces export errors in
-//! those threads — the server keeps serving.
+//! those threads — the server keeps serving. A configured endpoint whose
+//! exporters cannot be built stops startup instead of silently running
+//! without export.
 
 use std::sync::LazyLock;
 
@@ -24,11 +31,15 @@ use opentelemetry::{
     global,
     metrics::{Counter, Histogram},
     trace::TracerProvider as _,
-    KeyValue,
+    Key, KeyValue,
 };
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::{
-    logs::SdkLoggerProvider, metrics::SdkMeterProvider, trace::SdkTracerProvider, Resource,
+    logs::SdkLoggerProvider,
+    metrics::SdkMeterProvider,
+    resource::{EnvResourceDetector, ResourceDetector as _},
+    trace::SdkTracerProvider,
+    Resource,
 };
 use prometheus::{Encoder, Registry, TextEncoder};
 use tracing::Instrument;
@@ -39,27 +50,142 @@ use tracing_subscriber::{
 /// Env key that switches the OTLP exporters on (empty/unset = off).
 pub const OTLP_ENDPOINT_ENV: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
+/// Default `service.name`; also the instrumentation scope name.
 pub(crate) const SERVICE_NAME: &str = "ideapot-server";
+const SERVICE_NAMESPACE: &str = "ideapot";
 
 /// Prometheus registry served by `GET /metrics`.
 static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
 
-/// Keeps the SDK providers alive; dropping it flushes and shuts them down.
-pub struct ObservabilityGuard {
+/// The resource attributes that identify one server process in every signal.
+#[derive(Debug, PartialEq, Eq)]
+struct ServiceIdentity {
+    name: String,
+    namespace: String,
+    instance_id: String,
+}
+
+impl ServiceIdentity {
+    /// `OTEL_SERVICE_NAME` wins over `service.name` in
+    /// `OTEL_RESOURCE_ATTRIBUTES` (OTel spec order); namespace and instance id
+    /// come from `OTEL_RESOURCE_ATTRIBUTES` when present. Without an explicit
+    /// instance id, `fresh_instance_id` makes one for this process.
+    fn resolve(
+        service_name_env: Option<&str>,
+        env_attributes: &Resource,
+        fresh_instance_id: impl FnOnce() -> String,
+    ) -> Self {
+        let attribute = |key: &'static str| {
+            env_attributes
+                .get(&Key::from_static_str(key))
+                .map(|value| value.to_string())
+                .filter(|value| !value.trim().is_empty())
+        };
+        Self {
+            name: service_name_env
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| attribute("service.name"))
+                .unwrap_or_else(|| SERVICE_NAME.to_owned()),
+            namespace: attribute("service.namespace")
+                .unwrap_or_else(|| SERVICE_NAMESPACE.to_owned()),
+            instance_id: attribute("service.instance.id").unwrap_or_else(fresh_instance_id),
+        }
+    }
+
+    fn from_env() -> Self {
+        Self::resolve(
+            std::env::var("OTEL_SERVICE_NAME").ok().as_deref(),
+            &EnvResourceDetector::new().detect(),
+            || uuid::Uuid::new_v4().to_string(),
+        )
+    }
+
+    /// SDK-detected attributes (telemetry.sdk.*, other `OTEL_RESOURCE_ATTRIBUTES`)
+    /// with this identity layered on top.
+    fn resource(&self) -> Resource {
+        Resource::builder()
+            .with_attributes([
+                KeyValue::new("service.name", self.name.clone()),
+                KeyValue::new("service.namespace", self.namespace.clone()),
+                KeyValue::new("service.instance.id", self.instance_id.clone()),
+            ])
+            .build()
+    }
+}
+
+/// Cloneable handles to the SDK providers so a signal handler can flush them.
+#[derive(Clone)]
+struct Providers {
     tracer: Option<SdkTracerProvider>,
     logger: Option<SdkLoggerProvider>,
     meter: SdkMeterProvider,
 }
 
-impl Drop for ObservabilityGuard {
-    fn drop(&mut self) {
-        if let Some(tracer) = self.tracer.take() {
+impl Providers {
+    /// Exports pending span/log batches and a final metric collection, then
+    /// stops the providers. Each step is bounded by the SDK's shutdown timeout.
+    fn shutdown(&self) {
+        if let Some(tracer) = &self.tracer {
             let _ = tracer.shutdown();
         }
-        if let Some(logger) = self.logger.take() {
+        if let Some(logger) = &self.logger {
             let _ = logger.shutdown();
         }
         let _ = self.meter.shutdown();
+    }
+}
+
+/// Keeps the SDK providers alive; dropping it flushes and shuts them down.
+pub struct ObservabilityGuard {
+    providers: Providers,
+}
+
+impl Drop for ObservabilityGuard {
+    fn drop(&mut self) {
+        self.providers.shutdown();
+    }
+}
+
+impl ObservabilityGuard {
+    /// `dioxus::serve` never returns and installs no signal handler, so
+    /// SIGTERM/SIGINT would end the process without dropping this guard and
+    /// lose the pending span/log batches and the last metric interval. On the
+    /// first signal this flushes the providers and exits with the conventional
+    /// `128 + signal` status; a second signal exits without waiting.
+    pub fn flush_on_termination(&self, runtime: &tokio::runtime::Runtime) {
+        let providers = self.providers.clone();
+        runtime.spawn(async move {
+            let Some(status) = termination_signal().await else {
+                return;
+            };
+            tracing::info!(status, "termination signal received; flushing telemetry");
+            let flush = tokio::task::spawn_blocking(move || providers.shutdown());
+            tokio::select! {
+                _ = flush => {}
+                _ = termination_signal() => {}
+            }
+            std::process::exit(status);
+        });
+    }
+}
+
+/// Waits for SIGINT (or SIGTERM on Unix); returns the `128 + signal` exit
+/// status, or `None` when no handler could be installed.
+async fn termination_signal() -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate()).ok()?;
+        let mut interrupt = signal(SignalKind::interrupt()).ok()?;
+        tokio::select! {
+            _ = terminate.recv() => Some(143),
+            _ = interrupt.recv() => Some(130),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await.ok().map(|()| 130)
     }
 }
 
@@ -70,15 +196,16 @@ fn otlp_endpoint() -> Option<String> {
 }
 
 /// Install the process-wide subscriber and meter provider. Call once from
-/// `main`, before any runtime starts. If the OTLP exporters cannot be built
-/// from the configured endpoint, one error is logged and the server continues
-/// with stdout logs and `/metrics` only.
+/// `main`, before any runtime starts.
 ///
 /// # Panics
 ///
-/// Panics when a global subscriber was already installed.
+/// Panics when a global subscriber was already installed, or when
+/// `OTEL_EXPORTER_OTLP_ENDPOINT` is set but the OTLP exporters cannot be built
+/// from it (an explicit export request is never silently dropped).
 pub fn init_observability() -> ObservabilityGuard {
-    let resource = Resource::builder().with_service_name(SERVICE_NAME).build();
+    let identity = ServiceIdentity::from_env();
+    let resource = identity.resource();
 
     let prometheus_reader = opentelemetry_prometheus::exporter()
         .with_registry(REGISTRY.clone())
@@ -89,20 +216,15 @@ pub fn init_observability() -> ObservabilityGuard {
         .with_reader(prometheus_reader);
 
     let Some(_endpoint) = otlp_endpoint() else {
-        return init_without_export(meter_builder.build());
+        let guard = init_without_export(meter_builder.build());
+        log_identity(&identity, false);
+        return guard;
     };
 
-    let (span_exporter, log_exporter, metric_exporter) = match build_otlp_exporters() {
-        Ok(exporters) => exporters,
-        Err(error) => {
-            let guard = init_without_export(meter_builder.build());
-            tracing::error!(
-                %error,
-                "OTLP exporters could not be built from {OTLP_ENDPOINT_ENV}; export disabled"
-            );
-            return guard;
-        }
-    };
+    let (span_exporter, log_exporter, metric_exporter) =
+        build_otlp_exporters().unwrap_or_else(|error| {
+            panic!("OTLP exporters could not be built from {OTLP_ENDPOINT_ENV}: {error}")
+        });
 
     let tracer = SdkTracerProvider::builder()
         .with_resource(resource.clone())
@@ -135,11 +257,25 @@ pub fn init_observability() -> ObservabilityGuard {
         .with(log_layer)
         .init();
 
+    log_identity(&identity, true);
     ObservabilityGuard {
-        tracer: Some(tracer),
-        logger: Some(logger),
-        meter,
+        providers: Providers {
+            tracer: Some(tracer),
+            logger: Some(logger),
+            meter,
+        },
     }
+}
+
+/// The one startup line operators copy `--instance` from.
+fn log_identity(identity: &ServiceIdentity, otlp_export: bool) {
+    tracing::info!(
+        service.name = %identity.name,
+        service.namespace = %identity.namespace,
+        service.instance.id = %identity.instance_id,
+        otlp_export,
+        "observability initialized"
+    );
 }
 
 fn env_filter() -> EnvFilter {
@@ -154,9 +290,11 @@ fn init_without_export(meter: SdkMeterProvider) -> ObservabilityGuard {
         .with(tracing_subscriber::fmt::layer())
         .init();
     ObservabilityGuard {
-        tracer: None,
-        logger: None,
-        meter,
+        providers: Providers {
+            tracer: None,
+            logger: None,
+            meter,
+        },
     }
 }
 
@@ -260,4 +398,50 @@ pub async fn metrics() -> Response {
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_attributes(pairs: &[(&'static str, &'static str)]) -> Resource {
+        Resource::builder_empty()
+            .with_attributes(pairs.iter().map(|(k, v)| KeyValue::new(*k, *v)))
+            .build()
+    }
+
+    #[test]
+    fn identity_defaults_to_a_fresh_instance_of_ideapot_server() {
+        let identity = ServiceIdentity::resolve(Some(""), &env_attributes(&[]), || "fresh".into());
+        assert_eq!(
+            identity,
+            ServiceIdentity {
+                name: "ideapot-server".into(),
+                namespace: "ideapot".into(),
+                instance_id: "fresh".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn identity_honors_explicit_env_settings() {
+        let attributes = env_attributes(&[
+            ("service.name", "from-attributes"),
+            ("service.namespace", "team"),
+            ("service.instance.id", "pinned"),
+        ]);
+        let identity = ServiceIdentity::resolve(Some("from-env"), &attributes, || {
+            panic!("a pinned instance id must not be replaced")
+        });
+        assert_eq!(
+            identity,
+            ServiceIdentity {
+                name: "from-env".into(),
+                namespace: "team".into(),
+                instance_id: "pinned".into(),
+            }
+        );
+        let identity = ServiceIdentity::resolve(None, &attributes, String::new);
+        assert_eq!(identity.name, "from-attributes");
+    }
 }

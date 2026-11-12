@@ -40,6 +40,7 @@ opentelemetry-prometheus = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 prometheus = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
 
 [features]
 default = ["server"]
@@ -73,6 +74,8 @@ otel = [
     "dep:tracing-opentelemetry",
     "dep:tracing-subscriber",
     "dep:prometheus",
+    "dep:uuid",
+    "tokio/signal",
 ]
 
 web = ["dioxus/web", "ideapot-web/web"]
