@@ -3,7 +3,7 @@ title: 'connector 자료의 공유·파생 경계: S-04 미리보기, AI 맥락�
 type: 'feature'
 ticket: '5'
 created: '2026-11-11'
-status: 'ready-for-dev'
+status: draft
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: 'Git 최신 버전과 검토 버전 구분'
 type: 'feature'
 ticket: '8'
 created: '2026-11-11'
-status: 'ready-for-dev'
+status: draft
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'

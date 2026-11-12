@@ -1,0 +1,77 @@
+---
+type: epic
+title: "파일럿 준비: 실자료 gate"
+parent: initiative-ideapot-shared-context
+covers: []
+after: []
+assignee: ""
+risk: high
+---
+
+# 파일럿 준비: 실자료 gate
+
+## Description
+
+실제 팀 자료를 넣기 전에 갖춰야 하는 결정, 배포, 복구, 승인 화면, 보안 잔여, 평가 절차를 한 epic이 맡는다. 지금까지 이 일들은 열린 결정(DF-2, DF-3, DF-8)과 이월 기록으로만 있었고 소유 epic이 없었다. 새 capability를 만들지 않는다.
+
+## Outcome
+
+제품 오너와 운영자가 실제 팀 자료를 넣어도 되는 조건을 하나씩 확인한다. 신호는 initiative Done when 4(실자료 전의 결정과 선행 epic)와 이 epic의 Done when이다.
+
+## Requirements
+
+- P1: 실자료 전에 사용자가 정할 결정을 날짜와 함께 기록한다: DF-2(복구 뒤 현재 상태를 다시 적용하는 기준 포함), DF-3(승인 변경의 대체·추가 의미 포함), DF-8, OQ-1, OQ-3, OQ-4(실사용 한도 값), OQ-5(실제 입력 예산), OQ-7, UX-1, UX-2, connector 자료의 AI 맥락 포함 여부와 그 전제인 숨은 문자 거절 집합, OTel span 속성 거부 processor의 처리, hosted CI에 쓸 remote — `spec-ideapot-shared-context/open-decisions.md` 해당 행; change §4.4 E-3 rebase 규칙 4; deferred-work "epic-connector-inputs 11.2 review (2026-11-12)"·"epic-connector-inputs 11.3 (2026-11-11)".
+- P2: 파일럿 배포 프로필은 HTTPS로 제공하고 세션 쿠키에 Secure를 붙이며, RustFS endpoint(DF-8)와 결정된 한도·예산 값을 버전 있는 설정으로 주입한다. 환경 승격, 배포·롤백과 migration 순서·호환, 관측·alert 기준을 운영 문서로 둔다 — architecture Deferred "배포·운영 envelope", Consistency Conventions 인증·컨테이너·설정; D62.
+- P3: 백업 주기·보존·책임자를 정하고, 복구한 사본이 현재 권한·철회·삭제 상태를 다시 적용한 뒤에만 읽기를 제공함을 복구 연습으로 확인한다. secret의 발급·회전·폐기 절차를 둔다 — architecture Consistency Conventions 사본·백업·Secrets, Deferred "배포·운영 envelope".
+- P4: provider 데이터 처리 승인의 현재 범위·승인자·설정이 화면에 보이고 권한자만 바꾼다. 새 승인이 이전 허용 범위를 대체하는지 더하는지를 한 가지로 고정한다. 승인 없는 전송은 막는다 — open-decisions UX-2·DF-3; AD-11; architecture Deferred "provider 데이터 처리 승인"; change §4.4 E-6의 13.4 비고.
+- P5: 모델 호출에서 제품 지시와 구성원이 기록한 텍스트를 분리해 보낸다 — deferred-work "Deferred from: code review of story-untitled-6-plan (2026-10-19)".
+- P6: advisory-lock guard 연결을 한도가 있는 pool 소유 아래 두고, SSE 인가는 통지 정책 스냅샷으로 판정한다 — deferred-work "Deferred from: epic-team-demo retrospective (2026-10-24)" retro actions 6·10.
+- P7: 이전 세대 `/session` 화면만 쓰던 서버 함수를 런타임 접근면에서 뺀다. 파일은 삭제하지 않는다 — change §2.4 legacy; spec Constraints 기존 코드(D32).
+- P8: conformance, gate, compose e2e가 hosted CI에서 통과한 실행 기록을 남긴다 — deferred-work 같은 절의 "hosted-CI evidence pending"; architecture Deferred "Turso adapter 착수".
+- P9: SM-1–SM-3과 SM-C1–SM-C3을 당사자 검토로 확인하는 평가 절차 문서와 실제 모델 점검표를 둔다. 숨은 행동 수집을 하지 않는다 — spec Success signal·Assumptions A4; PRD §8; open-decisions OQ-3.
+
+## Done when
+
+1. open-decisions의 DF-2, DF-3, DF-8, OQ-1, OQ-4, OQ-5, OQ-7, UX-1, UX-2가 날짜 있는 결정이고 OQ-3의 평가 표본과 확인 방법이 정해져 있다.
+2. 파일럿 배포 프로필이 HTTPS와 Secure 쿠키로 뜨고, 운영 문서의 절차대로 migration을 포함한 배포와 롤백을 한 번씩 수행했다.
+3. 백업을 뜬 뒤 생긴 철회와 구성원 제거가 복구 뒤에도 적용돼 있음을 복구 연습으로 확인했고, secret 회전을 한 번 수행했다.
+4. 데이터 처리 승인의 범위와 권한자가 화면에 보이고 승인 없는 범위의 모델 전송이 막힌다.
+5. 프롬프트 분리, 연결 bounding, 통지 스냅샷, legacy 접근면 축소가 테스트로 확인되고 hosted CI의 통과 기록이 있다.
+6. 평가 절차 문서가 있고 실제 모델 점검표를 합성 사안으로 한 번 수행했다.
+
+## Boundaries
+
+배포 프로필, 운영 절차, 보안 잔여, 승인 화면, 평가 절차다.
+
+Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), connector(epic-connector-inputs), 화면 구조와 경험 게이트(epic-experience-conformance), AI 동작(epic-facilitation-initiative), 서버 문장의 코드 전달과 한국어 기본 전환(epic-locale-completion), OIDC와 검색 provider의 구현(DF-3 결정이 요구하면 엔트리를 더한다), 실제 사안 파일럿의 수행(epic-pilot-run).
+
+## References
+
+- change — _bmad-output/initiative-ideapot-shared-context/change-ux-conformance-pilot-first/change-ux-conformance-pilot-first.md, §2.4 기술 영향·§4.4 E-3·E-6·§5.4
+- decisions — _bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/open-decisions.md, DF-2·DF-3·DF-8·OQ-1·OQ-3·OQ-4·OQ-5·OQ-7·UX-1·UX-2
+- constraint — _bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md, AD-8·AD-11·AD-12, Consistency Conventions(사본·백업, Secrets, 설정, 컨테이너, 인증), Deferred(배포·운영 envelope, provider 데이터 처리 승인)
+- spec — _bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/spec-ideapot-shared-context.md, Constraints(provider, 기존 코드, 증거 경계)·Success signal·Assumptions A4
+- prd — _bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md, §8
+- deferred — _bmad-output/initiative-ideapot-shared-context/deferred-work.md, "code review of story-untitled-6-plan (2026-10-19)"·"epic-team-demo retrospective (2026-10-24)"·"epic-connector-inputs inception (2026-11-11)"·"epic-connector-inputs 11.2 review (2026-11-12)"·"epic-connector-inputs 11.3 (2026-11-11)"
+- decisions — _bmad-output/initiative-ideapot-shared-context/forge-ideapot-shared-context/decisions.md, D60·D62
+
+## Notes
+
+- Waits on epic-experience-conformance because: 승인 화면은 공용 컨트롤과 경험 게이트 위에 놓이고, legacy 접근면 축소는 a11y 게이트가 제품 화면으로 옮겨진 뒤(12.12)에 하며, hosted CI는 compose e2e job을 돌리고, 평가 절차는 내부 사용 기록(12.14)을 입력으로 쓴다.
+- Waits on epic-facilitation-initiative because: 프롬프트 분리는 그 epic이 더한 초안 제안·자동 질문 호출과 가짜 모델까지 덮어야 하고(14.8 뒤), 승인 화면은 그 epic이 바꾼 S-12(14.6, 14.7) 뒤에 놓이며, 실제 모델 점검표는 진행 상태와 한도 소진을 확인하고 평가 절차는 내부 사용 2회차 기록(14.10)을 입력으로 쓴다.
+- Waits on epic-locale-completion because: 평가 절차와 실제 모델 점검(엔트리 9)은 팀이 실제로 쓸 한국어 기본 화면으로 한다.
+- Decision: 파일럿 배포(DF-8, DF-2, DF-3 실자료 gate)는 이 epic이 맡는다 (사용자 결정, 2026-11-12).
+- Decision: 화면 정합, AI 주도성, 한국어 기본 로케일 뒤, connector의 남은 엔트리와 원문 삭제 앞에 둔다. 실제 팀 자료는 이 epic, epic-locale-completion, epic-connector-inputs, epic-audit-and-deletion이 끝난 뒤에 넣는다 (사용자 결정, 2026-11-12).
+- Guard: epic-connector-inputs 엔트리 5(connector 자료를 인용한 기록의 AI 맥락·외부 전달 제외) 전에는 e2e 프로필 밖 배포에서 `IDEAPOT_CONNECTORS_CONFIG`를 설정하지 않는다. 엔트리 2의 커밋된 파일럿 프로필은 connector 연결 설정을 두지 않고, epic-connector-inputs 엔트리 14가 커밋하지 않는 override로 시험 연결을 더한다.
+- Note: 이 epic이 더하는 거절과 사용자 문장(엔트리 4의 승인 화면과 전송 차단 거절, 엔트리 7의 응답)은 12.3의 경로대로 닫힌 코드로 전달하고 문장은 카탈로그(영어·한국어)에서 고른다.
+- Open question: DF-3 결정이 실자료 전에 OIDC나 검색 provider를 요구하면 그 구현 엔트리를 이 epic에 더한다. 엔트리 1 뒤에 정한다.
+- Open question: 복구 뒤 "현재" 권한·철회·삭제 상태를 무엇으로 다시 적용하는가(최신 시점까지의 복구인지, 별도 철회 기록인지). 엔트리 1이 DF-2와 함께 정하고 엔트리 3이 그 기준으로 연습한다. 삭제가 백업 사본에 이르는 방식은 epic-audit-and-deletion의 인셉션에서 엔트리 3의 절차와 맞춘다.
+- Open question: `crates/server/src/otel.rs`의 전역 span 속성 거부 processor(`authorization`·`cookie`·`url.query`·`url.full`)는 소유 epic이 없다(deferred-work "epic-connector-inputs 11.3", 사용자 확인 필요 항목). 엔트리 1에서 이 epic의 엔트리로 더할지 정한다.
+- Open question: 엔트리 1의 결정들은 서로 다른 시점에 닫힐 수 있다. 엔트리 1을 닫는 기준은 Done when 1이며, 늦게 닫히는 결정이 있으면 그 결정만 기다리는 엔트리에 `unknown`으로 옮긴다.
+- Assumption: tracer는 엔트리 2다. 파일럿 프로필 하나를 HTTPS로 띄워 로그인과 사안 열기까지 확인한다. 엔트리 1은 결정(hitl)이라 앞에 둔다. 운영 envelope(설정 주입, 배포·롤백, migration 순서, 관측·alert)은 엔트리 11로 나눴다.
+- Assumption: 제안서 초안 13.6의 retro action 5(오류 계약의 타입 변환)는 epic-locale-completion으로 옮겼다. 서버 문장의 코드 전달이 그 계약이다. 남은 두 수정은 코드와 검사가 달라 엔트리 6(advisory-lock)과 12(통지 스냅샷)로 나눴다.
+- Assumption: OQ-5(실제 입력 예산), 승인 변경의 대체·추가 의미, 복구 기준, 숨은 문자 거절 집합, span 속성 processor, hosted CI remote를 엔트리 1의 결정 묶음에 더했다. 제안서 초안 13.1의 목록에는 없었다.
+- Assumption: 엔트리 2, 11, 3, 8, 9는 hitl이다. 인증서와 호스트 이름 준비, 배포·롤백 수행, 복구 연습과 secret 회전, remote에 올리기, 실제 모델로 점검표 수행은 사람이 한다.
+- Assumption: 닫는 통합 e2e suite를 따로 두지 않는다. 각 엔트리의 검사와 hosted CI 실행(엔트리 8)이 그 역할을 한다.
+- Assumption: 엔트리 1(결정), 6, 12는 선행 조건이 없어 epic 12·14가 진행 중일 때도 시작할 수 있다. 결정은 일찍 내릴수록 좋고, 6과 12는 다른 엔트리와 같은 코드를 건드리지 않는다. 엔트리 2, 11, 3(배포 프로필과 운영 절차), 7, 8도 epic-locale-completion과 같은 코드를 건드리지 않아 그 epic을 기다리지 않는다. 엔트리 4(S-12와 새 거절)와 5(모든 모델 호출 경로)는 그 epic이 문장을 옮기는 서비스와 겹치므로 기다린다. 한 checkout에 cargo 실행 에이전트 하나 규칙으로 순서대로 실행한다. 진행 상태의 전달 방식(A-3)이 SSE로 정해지면 12와 epic-facilitation-initiative 엔트리 1이 같은 인가 경로를 건드리므로 그때 둘의 순서를 정한다.
+- Decision: 이 breakdown(엔트리 12개와 순서)과 위 Assumption 줄의 선택을 승인했다. Open question 줄은 열려 있다 (사용자 승인, 2026-11-12).

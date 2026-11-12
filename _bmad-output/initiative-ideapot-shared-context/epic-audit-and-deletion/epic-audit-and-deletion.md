@@ -24,6 +24,7 @@ risk: high
 2. 삭제 진행·미완료 상태가 화면에 보인다(UX-1 결정 후).
 3. stream별 hash chain과 서명된 checkpoint가 두 backend에서 같은 해시로 기록된다.
 4. 변조된 이벤트를 검증 명령이 찾아낸다.
+5. 삭제와 검증 흐름이 파일럿 배포 프로필과 PG·Turso compose e2e로 확인되고 삭제 화면이 spec의 경험 게이트를 통과한다.
 
 ## Boundaries
 
@@ -40,4 +41,8 @@ risk: high
 - Waits on epic-inputs-and-change because: RustFS `BlobStorePort` adapter와 모든 파일·오프라인 입력의 의존 파생물 추적이 있어야 삭제를 끝까지 확인한다.
 - Waits on epic-connector-inputs because: connector 입력의 의존 파생물 추적이 있어야 삭제를 끝까지 확인한다.
 - Waits on epic-backend-parity because: 두 backend가 같은 해시를 내는지 확인하려면 Turso adapter가 필요하다.
+- Waits on epic-pilot-readiness because: OQ-7·UX-1 결정과 배포 프로필이 그 epic에서 정해진다 (2026-11-12).
+- Waits on epic-experience-conformance because: 삭제 진행·미완료 화면은 문구 카탈로그·공용 컨트롤 위에 놓이고 경험 게이트를 통과해야 한다. 새 거절과 문장은 코드로 전달한다 (2026-11-12).
+- Open question: 삭제가 백업 사본에 이르는 방식. epic-pilot-readiness 엔트리 3의 백업·복구 절차와 맞춘다. 이 epic의 인셉션 전.
 - Open question: OQ-7 보존·실삭제 정책, UX-1 삭제 진행·미완료 화면. 이 epic의 인셉션 전.
+- Note: Teams connector는 이월됐다. 재진입할 때 자기 스토리에서 삭제 추적을 더한다 (2026-11-12, D63).

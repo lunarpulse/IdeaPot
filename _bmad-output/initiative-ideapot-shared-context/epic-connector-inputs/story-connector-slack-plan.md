@@ -3,7 +3,7 @@ title: 'Slack 대화 범위 connector: 발화자·시각·범위·접근 경계�
 type: 'feature'
 ticket: '9'
 created: '2026-11-11'
-status: 'ready-for-dev'
+status: draft
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'

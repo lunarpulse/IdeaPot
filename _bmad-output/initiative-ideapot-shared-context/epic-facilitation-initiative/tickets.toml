@@ -1,0 +1,122 @@
+# tickets.toml — epic-facilitation-initiative의 엔트리 (에픽 14 인셉션, 사용자 승인 2026-11-12, change-ux-conformance-pilot-first §4.4 E-6·부록 C)
+# 표의 순서가 build 순서다. id는 순서가 아니다.
+
+[[entry]]
+id = 1
+type = "story"
+title = "진행 상태 tracer: 비공개 질문 하나에 단계와 경과 표시"
+description = "아키텍처가 정한 전달 방식으로 비공개 AI 질문 하나의 진행을 서버가 실제로 지난 단계의 닫힌 코드와 경과만으로 요청자에게 알리고 `web`이 12.3의 카탈로그에서 단계 문구를 골라 S-03 보조 패널에 포커스를 빼앗지 않는 텍스트 안내로 보이며, 단계 구분은 이 엔트리의 계획에서 서버 경로를 읽어 정하고(예: 맥락 조립, 모델 대기, 검증과 저장), 실패·시간 초과·한도 소진을 진행과 구분해 보존된 입력·다시 시도 경로와 함께 알리며, 단계 계약이 AI가 아닌 서버 작업(epic-connector-inputs 엔트리 6의 connector 가져오기)에도 쓰이게 하고, 가짜 모델의 지연·시간 초과 시나리오와 test-kit의 단계 hook을 더한다."
+verify = "가짜 모델과 단계 hook으로 각 단계를 지연시키면 요청자의 패널에 단계가 순서대로 보이고 완료 뒤 사라지며, 진행 신호에 문장 없이 단계 코드만 있고 질문·답·기록 식별자가 없으며 질문 자체의 이벤트 외에 ledger 이벤트가 늘지 않고 다른 구성원에게 아무 신호도 가지 않으며, 시간 초과 시나리오가 성공이 아닌 오류로 입력을 남긴 채 보임이 서버 테스트와 두 사용자 e2e로 확인된다."
+unknown = "A-3: AI 작업과 connector 가져오기의 진행 상태 전달 방식을 아키텍처 spine에 정했는가 (bmad-architecture, change-ux-conformance-pilot-first §4.2 A-3)."
+covers = ["E1"]
+after = ["12.9", "12.12", "12.13"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "진행 상태를 모든 AI 작업에 적용"
+description = "1의 진행 상태 규약을 모델을 부르는 나머지 세 호출(요약, 폭과 깊이 점검과 그 안의 개별화 질문 제안, 문구 명료화)과 개인 질문 경로의 이의 응답에 적용하고 각 작업이 실제로 지나는 단계만 표시하게 한다."
+verify = "모델을 부르는 네 호출 지점 모두가 지연된 가짜 모델에서 단계 표시를 보이고 표시 없는 모델 호출이 없음이 호출 지점 목록 대조와 e2e로 확인되며 화면이 경험 게이트를 통과한다."
+covers = ["E1"]
+after = [1, "4.8", "5.6"]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 3
+type = "story"
+title = "초안 제안 공통 규약: 비공개 파생물, 사람의 채택, 생성 표시"
+description = "AI 초안 제안을 요청자의 비공개 파생물로 보이고 채택은 사람이 내용을 확인하고 실행하는 명령으로만 기록하며, 제안마다 생성 표시·근거 사용 기록·'일부 관점이 빠짐'을 유지하는 공통 규약과 화면 표현을 두고 기존 핵심 질문 채택과 문구 제안을 이 규약으로 맞춘다."
+verify = "핵심 질문 제안과 문구 제안이 같은 제안 표시와 채택 흐름을 쓰고, 채택 전에는 ledger에 사람의 기록이 생기지 않으며 다른 구성원에게 제안이 보이지 않고, 근거가 바뀌면 제안이 최신 아님으로 표시됨이 application 테스트와 두 사용자 e2e로 확인된다."
+covers = ["E2"]
+after = [2, "4.9", "5.6"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "자료에서 주장 초안 제안"
+description = "구성원이 고른 자료에서 AI가 3의 규약으로 주장 초안을 근거 인용과 함께 제안하고, 구성원이 형태와 검증 상태를 직접 골라 채택한 것만 주장으로 기록되며 AI는 '검증된 사실'을 미리 고르지 않는다."
+verify = "가짜 모델의 제안이 인용 위치와 함께 비공개로 보이고 채택 폼의 검증 상태가 비어 있으며, 채택한 제안만 주장으로 기록되고 AI 제안에서 왔음이 계보에 남으며 요청자가 인용할 수 없는 자료에서는 제안이 생기지 않음이 application 테스트와 e2e로 확인된다."
+covers = ["E3"]
+after = [3]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 5
+type = "story"
+title = "자동 질문 경로: 명시적 시작과 AI가 구성원에게 내는 관점별 질문"
+description = "자동화 한도가 설정된 세션에서 구성원이 명시적으로 시작하면 AI가 그 구성원의 관점과 전문성에 맞춘 질문을 사안·이유·대상·공개 범위와 함께 하나씩 내고, 질문마다 한도를 기존 원자적 차감 경로(AD-2)로 줄이며 한도가 다하면 기존 소진 정지로 멈추고, 기존 답으로 풀리는 질문은 4.3의 재사용 판단으로 다시 묻지 않으며, 자동 질문과 그 답은 비공개 파생물로 남아 사람의 채택 명령 없이는 이해 확인 질문 집합이나 이해 정렬에 들어가지 않고 무응답을 이해나 동의로 바꾸지 않으며, 시작 거절을 포함한 새 거절과 상태는 닫힌 코드로 전달해 문구를 카탈로그에서 고른다."
+verify = "자동화 한도가 설정되지 않았으면 시작이 거절되고, 시작 뒤 가짜 모델의 질문이 이유·공개 범위와 함께 비공개로 도착해 질문마다 잔여가 줄며 한도에서 멈추고, 답하지 않은 질문이 미해결로 남으며 이해 확인 질문·이해 정렬·입장·동의 기록이 생기지 않음이 application 테스트, 메모리·PG·Turso conformance와 e2e로 확인된다."
+unknown = "자동 질문의 한도는 기존 세션 질문 한도와 같은 하나인가, 별도의 자동화 한도인가 (D61은 구성원이 직접 보낸 질문을 차감하지 않는다고 적고 코드는 구성원이 시작한 모든 모델 호출을 차감한다; 사용자 결정)."
+covers = ["E4", "E5"]
+after = [4, "4.3", "4.4", "4.9"]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+
+[[entry]]
+id = 9
+type = "story"
+title = "자기 질문·하위 호출의 한도 합산과 다음 확인 대상"
+description = "AI의 자기 질문과 하위 퍼실리테이터 호출이 5와 같은 한도를 원자적으로 차감하게 하고, 소진되면 미해결 상태와 함께 다음 확인 대상을 기록해 보이며, 기존의 한도 상향 뒤 소유자 명시 재개가 자동 진행을 스스로 잇지 않고 새 명시 시작을 요구하게 한다."
+verify = "자기 질문과 하위 호출을 섞은 가짜 모델 시나리오에서 합산 차감이 한도를 넘지 않고 동시 요청에서도 초과가 없으며, 소진 뒤 다음 확인 대상이 보이고 재개만으로는 자동 질문이 이어지지 않음이 application 테스트와 메모리·PG·Turso conformance로 확인된다."
+unknown = "자기 질문과 하위 호출이 무엇이고 누가 시작하며 한 번의 사용자 행동에 모델이 여러 번 호출될 수 있는가 (지금은 모든 모델 호출이 요청 하나에 응답 하나다; 아키텍처 담당과 사용자)."
+covers = ["E4"]
+after = [5]
+hitl = false
+risk = "high"
+plan_checkpoint = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "한도와 자동화의 설정 표시: S-12의 정책 값, S-03의 자동 진행 상태"
+description = "S-12에 자동화 한도의 적용 단위·값·전문가 대상 질문 포함(2026-10-31 결정)·재개 권한을 읽기로 보이고 S-03에 설정 경로와 자동 진행의 현재 상태를 더하며, 기존의 잔여·소진·재개 표시는 그대로 두고 값은 버전 있는 설정에서 읽는다."
+verify = "설정 값을 바꾼 배포에서 S-12와 S-03이 같은 값을 보이고 S-03이 자동 진행의 시작 전·진행 중·소진을 구분해 보이며, 다른 구성원의 세션 잔여는 보이지 않고 화면이 경험 게이트를 통과함이 두 사용자 e2e로 확인된다."
+covers = ["E6"]
+after = [9]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/epic-facilitation-depth.md"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Refactor sweep"
+description = "이 epic에서 건드린 AI 세션·폭과 깊이 점검·문구 명료화 서비스, 모델 호출 경로, 진행 상태 전달, S-03과 S-12 화면, 가짜 모델의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
+verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
+covers = []
+after = [1, 2, 3, 4, 5, 9, 6]
+hitl = false
+risk = "low"
+references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "에픽 통합 e2e suite: 진행 상태, 초안 채택, 자동 질문의 시작에서 소진·재개까지"
+description = "PG·Turso compose 배포 프로필에서 지연 단계가 있는 가짜 모델로 A-X1-F2의 질문 단계를 다중 사용자 여정으로 이어 진행 상태 표시, 핵심 질문·주장 초안의 채택, 자동 질문의 명시 시작·차감·소진 정지·명시 재개와 S-12·S-03의 한도 표시를 확인한다."
+verify = "PG·Turso compose에서 여정이 비공개 경계, 진행 신호의 내용 부재, 채택 전 기록 없음, 한도 초과 없음, 무응답의 미해결 유지와 함께 외부 네트워크 없이 통과한다."
+covers = ["E1", "E2", "E3", "E4", "E5", "E6"]
+after = [7, "4.11"]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/tickets.toml"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "합성 사안 내부 사용 2회차: 초안 제안과 자동 질문의 SM-C1 확인 기록"
+description = "팀이 epic-experience-conformance 엔트리 14와 같은 준비(합성 사안, 팀 계정, 데이터 처리 승인, 쓴 모델 기록)로 초안 제안과 자동 질문을 직접 써 본 뒤, 참가자가 질문·알림 부담이 늘지 않았는지(SM-C1)와 진행 상태 표시가 기다림을 설명했는지를 확인한 결과를 기록한다."
+verify = "참가자별 SM-C1 확인 결과와 발견 사항, 쓴 모델이 이 epic의 Notes에 날짜와 함께 있다."
+covers = ["E7"]
+after = [8, "12.14"]
+hitl = true
+risk = "medium"

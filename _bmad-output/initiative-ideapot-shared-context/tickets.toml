@@ -1,4 +1,5 @@
 # IdeaPot Shared Context 파일럿 — epics in build order (approved 2026-10-14, D59)
+# 2026-11-12 change-ux-conformance-pilot-first: epic 12·14·15·13·16 추가, epic 11 rebase, 순서 12 → 14 → 15 → 13 → 11 → 8 → 16
 
 [[epic]]
 id = 1
@@ -63,15 +64,50 @@ covers = ["CAP-26", "CAP-27", "CAP-28", "CAP-29"]
 after = [{ epic = 5, needs = "공식 내용 읽기(5.1)·재논의 사실(5.8)·실행 정지 판정(5.9)·KF-3 suite(5.12)" }, { epic = 3, needs = "불변 조건 변경의 산출물 영향 사실(3.13)" }, { epic = 6, needs = "TopicCommandPorts(6.2)·고객 진술 영향(6.5)·attention(6.9)·KF-1 중계 suite(6.11)" }, { epic = 4, needs = "attention·주장 재검토 판정(4.7)" }]
 
 [[epic]]
+id = 12
+slug = "epic-experience-conformance"
+title = "경험 정합: 사안 화면 단순화, 시각 계약, 문구·로케일, 보기 모드"
+covers = ["CAP-17"]
+after = [{ epic = 7, needs = "S-02..S-12 화면과 e2e suite(7.13)" }]
+
+[[epic]]
+id = 14
+slug = "epic-facilitation-initiative"
+title = "AI 주도성: 진행 상태 표시, 초안 제안, 자동 질문 경로"
+covers = ["I4", "CAP-8", "CAP-10", "CAP-11"]
+after = [{ epic = 12, needs = "보조 패널(12.9)·공용 컨트롤·문구 카탈로그·경험 게이트(12.12)·Refactor sweep(12.13)·내부 사용 1회차의 준비(12.14)" }, { epic = 4, needs = "기존 답 재사용 판단(4.3)·질문 한도의 원자적 차감(4.4)·AI 폭·깊이 점검(4.8)·개별화 질문과 핵심 질문 채택(4.9)·통합 suite(4.11)" }, { epic = 5, needs = "AI 공식 표현 명료화 제안(5.6)" }]
+
+[[epic]]
+id = 15
+slug = "epic-locale-completion"
+title = "한국어 기본 로케일 완성: 서버 문장의 코드 전달"
+covers = []
+after = [{ epic = 12, needs = "문구 카탈로그·로케일·거절 코드 전달 경로(12.3)와 경험 게이트(12.12)" }, { epic = 14, needs = "진행 단계 이름과 새 AI 문장이 코드로 전달됨(14.8)" }]
+
+[[epic]]
+id = 13
+slug = "epic-pilot-readiness"
+title = "파일럿 준비: 실자료 gate"
+covers = []
+after = [{ epic = 12, needs = "경험 게이트·a11y 게이트의 제품 화면 전환·CI compose e2e job(12.12)·내부 사용 기록(12.14)" }, { epic = 14, needs = "S-12 한도 표시와 정리(14.7)·초안 제안과 자동 질문의 모델 호출·통합 suite(14.8)·내부 사용 2회차 기록(14.10)" }, { epic = 15, needs = "한국어 기본 로케일(평가 절차와 실제 모델 점검을 팀이 쓸 화면으로)" }]
+
+[[epic]]
 id = 11
 slug = "epic-connector-inputs"
-title = "외부 connector 입력: Git·Slack/Teams·온라인"
+title = "외부 connector 입력: 온라인·GitHub·Slack"
 covers = ["I2"]
-after = [{ epic = 3, needs = "입력 채널·출처·미확인 모델(3.2)·변경 원인 기록(3.8)과 CLI 지정 관리자(3.15)" }, { epic = 5, needs = "재논의 반응(5.8)" }, { epic = 4, needs = "attention list(4.7)" }, { epic = 7, needs = "출처 폐쇄형 외부 전달 적격성(7.8)·attention 항목(7.11)·KF 통합 suite(7.13)" }]
+after = [{ epic = 3, needs = "입력 채널·출처·미확인 모델(3.2)·변경 원인 기록(3.8)과 CLI 지정 관리자(3.15)" }, { epic = 5, needs = "재논의 반응(5.8)" }, { epic = 4, needs = "attention list(4.7)" }, { epic = 7, needs = "출처 폐쇄형 외부 전달 적격성(7.8)·attention 항목(7.11)·KF 통합 suite(7.13)" }, { epic = 12, needs = "사안 구성·공용 컨트롤·문구 카탈로그·경험 게이트(12.12)" }, { epic = 14, needs = "진행 상태 표시 규약(14.1)" }, { epic = 13, needs = "DF-3 결정(13.1)·파일럿 배포 프로필(13.2)·secret 운영 절차(13.3)와 epic 13 전체(13.10)" }]
 
 [[epic]]
 id = 8
 slug = "epic-audit-and-deletion"
 title = "원문 삭제 완료와 ledger 변조 탐지"
 covers = []
-after = [{ epic = 3, needs = "RustFS BlobStorePort adapter와 파일·오프라인 입력의 의존 파생물 추적" }, { epic = 2, needs = "Turso adapter(두 backend 동일 해시)" }, { epic = 11, needs = "connector 입력의 의존 파생물 추적" }]
+after = [{ epic = 3, needs = "RustFS BlobStorePort adapter와 파일·오프라인 입력의 의존 파생물 추적" }, { epic = 2, needs = "Turso adapter(두 backend 동일 해시)" }, { epic = 11, needs = "connector 입력의 의존 파생물 추적" }, { epic = 13, needs = "OQ-7·UX-1 결정(13.1)·배포 프로필(13.2)·백업 절차(13.3)" }, { epic = 12, needs = "문구 카탈로그·공용 컨트롤·경험 게이트(12.12)" }]
+
+[[epic]]
+id = 16
+slug = "epic-pilot-run"
+title = "실제 사안 파일럿: 당사자 검토로 성공 신호 확인"
+covers = []
+after = [{ epic = 13, needs = "실자료 전의 결정·파일럿 배포 프로필·백업과 복구·승인 화면·평가 절차(13.10)" }, { epic = 15, needs = "한국어 기본 로케일" }, { epic = 11, needs = "GitHub·Slack 연결 확인과 공유·파생 경계(11.13)" }, { epic = 8, needs = "원문 삭제 완료와 ledger 변조 탐지" }]

@@ -36,18 +36,21 @@ spec의 CAP-1–CAP-29를 그대로 쓴다. 두 epic이 나눠 맡는 capability
 1. CAP-1–CAP-29가 파일럿 팀 환경에서 동작한다.
 2. 실제 사안 검토에서 SM-1–SM-3을 확인하고, 당사자가 SM-C1–SM-C3 역효과가 없음을 확인한다.
 3. PostgreSQL과 Turso adapter가 같은 conformance suite를 CI에서 통과한다.
-4. 실제 팀 자료를 넣기 전에 데이터 처리 승인 기준(DF-3)과 HTTPS·운영 envelope(DF-2)이 정해져 있다.
+4. 실제 팀 자료를 넣기 전에 데이터 처리 승인 기준(DF-3)과 HTTPS·운영 envelope(DF-2)을 포함한 epic-pilot-readiness 엔트리 1의 결정이 모두 기록돼 있고, epic-pilot-readiness, epic-locale-completion, epic-connector-inputs, epic-audit-and-deletion이 끝나 있다.
+5. 화면을 가진 모든 표면이 spec의 경험 게이트를 통과하고, 합성 사안 내부 사용에서 SM-C1·SM-C2를 당사자가 확인했다.
 
 ## Boundaries
 
 spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Tracer path: 첫 epic의 KF-2 축약 흐름(로그인 → S-02 → S-03 → S-04 → 이해 확인 → S-08 → 최신 아님).
 
-- Touch point: OpenAI API(`gpt-6-luna`) — 데모 데이터 처리 결정 범위의 모델 호출; owner: epic-team-demo, 이후 epic-facilitation-depth
-- Touch point: 파일럿 배포 시 endpoint 주입(DF-8) — 사용자 네트워크 RustFS의 첨부 bucket 설정; owner: 아래 파일럿 배포 Open question
+- Touch point: OpenAI API(`gpt-6-luna`) — 데이터 처리 결정 범위의 모델 호출; owner: epic-team-demo, epic-facilitation-depth, epic-facilitation-initiative(초안 제안·자동 질문의 새 호출), epic-pilot-readiness(프롬프트 분리, 데이터 처리 승인)
+- Touch point: 파일럿 배포 시 endpoint 주입(DF-8) — 사용자 네트워크 RustFS의 첨부 bucket 설정; owner: epic-pilot-readiness
 - Touch point: Git 호스트 — connector 문서 가져오기·권한 확인; owner: epic-connector-inputs
-- Touch point: Slack/Teams API — 대화 가져오기·접근 경계 확인; owner: epic-connector-inputs
+- Touch point: Slack API — 대화 가져오기·접근 경계 확인; owner: epic-connector-inputs. Teams API는 이월했고 재인셉션 때 소유 epic을 정한다
 - Touch point: 온라인 자료 출처 — 웹 자료 가져오기; owner: epic-connector-inputs
 - Touch point: 사설망 Docker 호스트 — 데모 compose 배포; owner: epic-team-demo
+- Touch point: 파일럿 배포 호스트와 TLS 인증서 — HTTPS 파일럿 프로필; owner: epic-pilot-readiness
+- Touch point: hosted CI — epic-pilot-readiness 엔트리 1에서 정할 remote; owner: epic-pilot-readiness
 
 ## References
 
@@ -56,6 +59,7 @@ spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Trac
 - architecture — _bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md, AD-1–AD-15
 - design — _bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md, DESIGN.md, mockups/
 - decisions — _bmad-output/initiative-ideapot-shared-context/forge-ideapot-shared-context/decisions.md, D52–D62
+- change — _bmad-output/initiative-ideapot-shared-context/change-ux-conformance-pilot-first/change-ux-conformance-pilot-first.md, §2.1·§4.4·§5.4
 
 ## Notes
 
@@ -67,6 +71,10 @@ spec capability 경계로 자른다. spec의 Non-goals는 범위 밖이다. Trac
 - Decision: 에픽 6은 에픽 5의 공식 내용 읽기·원인 어휘 확장 규약·재논의 반응(`reconsideration::react`, 실행 정지 포함)·topic 명령 prelude와 에픽 4의 attention list·`claim_review_need`를 이어 쓴다. 고객 계정·고객용 화면 없이 구성원이 고객 진술을 기록한다 (에픽 6 인셉션 제안, 2026-11-04, 사용자 승인 2026-11-11).
 - Decision: 에픽 7은 3.13의 불변 조건 산출물 영향, 5.1·5.8·5.9의 공식 내용·재논의·실행 정지, 6의 명령 규약·고객 진술 영향과 4.7 attention을 이어 쓴다. 선택 산출물·개념·외부 전달과 KF-1–3을 13개 엔트리로 계획한다 (에픽 7 인셉션, 사용자 승인 2026-11-08).
 - Decision: 에픽 11은 3.2·3.8·3.15의 입력·출처·미확인 모델·원인 기록·CLI 관리자, 5.8 재논의 반응, 4.7·7.11 attention, 7.8 출처 폐쇄형 외부 전달 적격성과 7.13 KF suite를 이어 쓰므로 initiative 순서에서 에픽 7 뒤(에픽 8 앞)로 옮긴다. 온라인 자료 tracer·운영자 소유 연결 secret·사안별 관리자 범위 허용·가짜 connector 서버를 기본안으로 13개 엔트리를 계획한다. Git 호스트·Slack/Teams API·온라인 자료 출처 touch point는 v1에서 가짜 서버로만 검증하고 실제 연결은 DF-3 뒤로 둔다 (에픽 11 인셉션 제안, 2026-11-11, 사용자 승인 2026-11-11).
-- Open question: 파일럿 배포(DF-8 사용자 네트워크 RustFS endpoint, DF-2 HTTPS·운영 envelope, DF-3 실자료 gate)를 맡을 epic이 없다. 첫 실제 팀 자료 파일럿 전에 소유 epic을 정한다 (사용자 결정, 2026-10-28).
-- Open question: DF-3 실제 팀 자료의 데이터 처리 승인 기준, OIDC, 검색 provider. 실제 팀 자료 전.
+- Decision: 파일럿 배포(DF-8, DF-2, DF-3 실자료 gate)는 epic-pilot-readiness가 맡는다 (사용자 결정, 2026-11-12).
+- Decision: 순서를 epic-experience-conformance → epic-facilitation-initiative → epic-pilot-readiness → epic-connector-inputs(남은 엔트리) → epic-audit-and-deletion → 실제 사안 파일럿으로 바꾼다. epic-connector-inputs는 GitHub와 Slack을 유지하고 Teams를 이월한다. 29개 capability 범위는 유지한다 (사용자 결정, 2026-11-12, D63). 순서는 아래 두 결정이 epic-locale-completion과 epic-pilot-run을 더해 고쳤다.
+- Decision: CAP-17의 경험 잔여(기본 보기, 시각 계약, `web` 문구의 카탈로그와 로케일, 보기 모드, 경험 게이트)는 epic-experience-conformance가, CAP-9(I4)·CAP-10·CAP-11의 AI 주도성 잔여(진행 상태, 초안 제안, 자동 질문)는 epic-facilitation-initiative가 맡는다. 에픽 1과 에픽 4가 전달한 부분은 그대로다 (change-ux-conformance-pilot-first, 사용자 승인 2026-11-12). 주장 초안 제안을 CAP-8의 잔여로 epic-facilitation-initiative의 covers에 더한 것은 그 epic Notes의 Assumption이다. epic-locale-completion은 capability가 아니라 UI 언어 제약(change §4.1 S-3, §4.2 A-2)을 이행하므로 covers가 비어 있다.
+- Decision: 구조를 먼저 발표한다. 서버가 만드는 문장의 코드 전달과 한국어 기본 전환은 epic-locale-completion으로 나눠 epic-facilitation-initiative 뒤, epic-pilot-readiness 앞에 둔다. 그 전까지 기본 로케일은 영어다 (사용자 결정, 2026-11-12).
+- Decision: 실제 사안 파일럿을 티켓 트리의 닫는 hitl 항목으로 둔다. epic-pilot-run이 맡고 epic-pilot-readiness, epic-locale-completion, epic-connector-inputs, epic-audit-and-deletion을 기다린다. 순서는 12 → 14 → 15 → 13 → 11 → 8 → 16이다 (사용자 결정, 2026-11-12).
+- Open question: DF-3 실제 팀 자료의 데이터 처리 승인 기준, OIDC, 검색 provider. 실제 팀 자료 전. 결정은 epic-pilot-readiness 엔트리 1이다.
 - Open question: OQ-1–OQ-9, OQ-11, DF-8, UX-1, UX-2는 spec의 open-decisions.md에 결정 주체와 시점이 있다.

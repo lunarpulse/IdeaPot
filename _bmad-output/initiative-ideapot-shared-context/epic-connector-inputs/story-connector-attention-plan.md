@@ -3,7 +3,7 @@ title: 'connector 변경 attention과 알림'
 type: 'feature'
 ticket: '11'
 created: '2026-11-11'
-status: 'ready-for-dev'
+status: draft
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'

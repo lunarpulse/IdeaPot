@@ -3,7 +3,7 @@ title: 'Git 문서 connector: 허용된 repo·경로·revision 등록'
 type: 'feature'
 ticket: '7'
 created: '2026-11-11'
-status: 'ready-for-dev'
+status: draft
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'

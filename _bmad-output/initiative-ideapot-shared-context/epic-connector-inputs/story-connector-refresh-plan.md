@@ -3,7 +3,7 @@ title: '새로고침과 원본 변경·철회·접근 상실의 에픽 3 원인 
 type: 'feature'
 ticket: '6'
 created: '2026-11-11'
-status: 'ready-for-dev'
+status: draft
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'

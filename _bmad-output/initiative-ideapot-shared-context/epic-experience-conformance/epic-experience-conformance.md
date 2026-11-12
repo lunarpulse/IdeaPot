@@ -1,0 +1,88 @@
+---
+type: epic
+title: "경험 정합: 사안 화면 단순화, 시각 계약, 문구·로케일, 보기 모드"
+parent: initiative-ideapot-shared-context
+covers: [CAP-17]
+after: []
+assignee: ""
+risk: high
+---
+
+# 경험 정합: 사안 화면 단순화, 시각 계약, 문구·로케일, 보기 모드
+
+## Description
+
+완료된 epic 1–7의 화면을 승인된 UX 계약(EXPERIENCE, DESIGN)에 맞춘다. 사안 화면은 현재 판단·핵심 근거·남은 불확실성·필요한 행동을 먼저 보이고, 모든 행동과 입력은 보이는 공용 컨트롤이며, `web`의 사용자 문구는 문구 카탈로그(영어, 한국어)에서 온다. 도메인 규칙·이벤트·권한 판정은 바꾸지 않는다. 서버가 만드는 문장의 코드 전달과 한국어 기본 전환은 epic-locale-completion이 맡는다. 근거와 변경 목록은 change-ux-conformance-pilot-first에 있다.
+
+## Outcome
+
+구성원이 사안을 열면 핵심을 먼저 보고 필요한 행동을 찾으며, 합성 사안 내부 사용에서 참가자가 SM-C1(읽기·질문·알림 부담)과 SM-C2(이견·불확실성 보존)를 직접 확인한다.
+
+## Requirements
+
+모든 줄은 CAP-17의 경험 잔여다. 제약에서 온 줄은 그 제약을 함께 적는다.
+
+- E1 (CAP-17): 사안 화면의 기본 보기는 현재 판단·핵심 근거·남은 불확실성·내게 필요한 행동을 먼저 보이고, 작성 폼·이력·출처 상세는 주문형으로 연다. 탐색 구성과 기본 보기 예산의 범위는 UX-3 결정을 따른다 (spec CAP-17·NFR-3; EXPERIENCE context-summary·detail-disclosure; change §4.3 U-3).
+- E2 (CAP-17): 요약과 접힌 상태가 미해결 이견·조건·불확실성·근거 접근 한계의 존재와 상세 경로를 지우지 않는다 (spec CAP-17 success·SM-C2; EXPERIENCE context-summary·detail-disclosure).
+- E3 (CAP-17): 이해 정렬·개인 입장·결정 표명·합의의 분리를 고지문이 아니라 구조(구성원별 상태 표, 기호와 이름이 있는 상태)로 보인다 (spec Constraints 상태 독립; EXPERIENCE alignment-record·consensus-panel·claim-record).
+- E4 (CAP-17): 스타일시트는 DESIGN의 토큰만 정의하고, 모든 행동·입력·상세·결과 표시는 공용 컨트롤(action-control, input-control, detail-disclosure, feedback-message)을 쓴다. 정의되지 않은 토큰 클래스는 없다. EXPERIENCE의 19개 명명 컴포넌트가 화면에 대응된다 (DESIGN; EXPERIENCE Component Patterns·Token references·Accessibility Floor; change §4.3 U-4).
+- E5 (CAP-17): 작성 폼은 오류를 한 번에 보이고 첫 오류로 포커스를 옮기며, 조건부 필드를 필요한 때에만 보이고, 서버 commit 확인 뒤 닫고 새 항목으로 이동한다. 검증 실패와 결과 불명에서 입력을 보존한다 (EXPERIENCE input-control·feedback-message·Interaction Primitives; AD-13).
+- E6 (CAP-17): `web`이 가진 사용자 문구·접근성 이름·페이지 제목은 `web`의 문구 카탈로그 한 곳에서 오고 영어와 한국어를 갖는다. 로케일은 권한·내용·맥락 버전을 바꾸지 않는다. 내부 표면 코드(S-01..S-12)와 저장·전송 용어를 사용자 문구에 쓰지 않는다. 서버의 거절을 코드로 받아 `web`이 문장을 고르는 계약은 tracer가 한 경로로 증명하고, 나머지 서버 문장과 한국어 기본 전환은 epic-locale-completion이 맡는다. 그 전까지 기본 로케일은 영어다 (change §4.1 S-3, §4.2 A-2, §4.3 U-2).
+- E7 (CAP-17): 앱 셸은 workspace-nav와 context-header, 신원 표시와 로그아웃, AD-8 판정을 거친 페이지 제목, 없는 경로·오류 화면을 갖는다. 이전 세대의 `/session` 작업 화면·명령 팔레트·다크 모드 전환은 노출하지 않고 파일은 보존한다 (EXPERIENCE workspace-nav·context-header; spec Non-goals 다크 모드·Constraints 기존 코드; change §4.1 S-2).
+- E8 (CAP-17): 간단보기/전체작업 전환은 보기 모드 계약을 따른다. 간단보기는 읽기 전용이고 전환은 모든 폭에서 명시 행동이며 모드는 권한을 바꾸지 않는다 (EXPERIENCE 보기 모드 계약; spec Constraints 화면과 기기; change §4.1 S-1).
+- E9 (CAP-17): 화면을 바꾸는 스토리의 완료에는 경험 게이트 통과가 포함된다. 주요 행동의 가시성, DESIGN의 대비 목표, `{spacing.control-min}`, 정의되지 않은 토큰 클래스 0, `web`의 카탈로그 밖 문구 0은 차단 기준이다. 기본 보기 예산은 UX-3의 범위와 비교해 보고만 한다. e2e의 표면 이동과 폼 열기는 `e2e/support.ts`의 공용 helper로만 하고 영어 로케일로 고정한다. CI는 compose e2e를 돌린다 (change §4.1 S-4, §4.2 A-1; architecture Consistency Conventions UI e2e).
+- E10 (CAP-17): 팀이 합성 사안으로 KF-2를 내부에서 수행하고 팀 발표를 하며, 참가자가 SM-C1과 SM-C2를 확인한 결과를 기록한다. 실제 팀 자료는 쓰지 않는다 (change §4.1 S-7).
+
+## Done when
+
+1. 사안 화면이 UX-3에서 정한 구성 안에 있고, 기본 보기가 현재 판단·핵심 근거·남은 불확실성·필요한 행동을 먼저 보인다.
+2. 미해결 이견·조건·근거 접근 한계가 있는 사안에서 요약과 접힌 상태가 그 존재와 상세 경로를 보인다.
+3. 스타일시트에 DESIGN 토큰만 있고, `web`의 사용자 문구가 모두 카탈로그에서 오며(영어, 한국어), 화면과 접근성 이름에 내부 표면 코드가 없다.
+4. 간단보기/전체작업 전환이 보기 모드 계약대로 동작하고 모드가 서버의 권한 판정을 바꾸지 않는다.
+5. 경험 게이트의 차단 기준이 모든 표면에서 통과하고 예산 보고가 나오며, PG·Turso compose 배포 프로필 e2e 전체가 통과한다.
+6. 합성 사안 내부 사용과 팀 발표를 마치고 참가자의 SM-C1·SM-C2 확인 결과가 기록돼 있다.
+
+## Boundaries
+
+`web` delivery 계층, 스타일시트, e2e helper와 게이트다. 두 가지만 그 밖에 걸친다. tracer(엔트리 3)의 거절 코드 한 경로가 기존 HTTP 오류 envelope를 통해 wire·server에 걸치고, 엔트리 19가 `application`이 만드는 사용자 문장의 표면 코드 문자열과 그 단언만 고친다.
+
+Not: 도메인 규칙·이벤트·ledger·권한 판정의 변경, 새 capability, 서버가 만드는 문장(거절, attention 항목, 변경 원인, 영향·비교 행)의 코드 전달과 한국어 기본 전환(epic-locale-completion), AI 동작과 진행 상태(epic-facilitation-initiative), 배포·보안 잔여(epic-pilot-readiness), connector의 새 화면 기능(epic-connector-inputs), 삭제 진행 화면(epic-audit-and-deletion, UX-1). 이전 세대 파일은 삭제하지 않는다(D32).
+
+## References
+
+- change — _bmad-output/initiative-ideapot-shared-context/change-ux-conformance-pilot-first/change-ux-conformance-pilot-first.md, §1.3 증거·§2.4 기술 영향·§4.1–§4.4·부록 C
+- spec — _bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/spec-ideapot-shared-context.md, CAP-17·Constraints(NFR-1, NFR-3, 상태 독립, 화면과 기기, 서버 권위, UI e2e)·Non-goals
+- design — _bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md, Component Patterns·State Patterns·Interaction Primitives·Accessibility Floor·보기 모드 계약
+- design — _bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md, 토큰과 A-V1
+- design — _bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/mockups/, S-02·S-03·S-04·S-08 시안(참고이며 계약이 우선한다)
+- constraint — _bmad-output/initiative-ideapot-shared-context/architecture-ideapot-shared-context/architecture-ideapot-shared-context.md, AD-8·AD-13·AD-15와 Consistency Conventions 오류·UI e2e
+- decisions — _bmad-output/initiative-ideapot-shared-context/forge-ideapot-shared-context/decisions.md, D28–D30·D32·D53·D59
+- deferred — _bmad-output/initiative-ideapot-shared-context/deferred-work.md, "New story candidates (refactor sweep 1.13, 2026-10-23)"의 CI compose e2e job
+
+## Notes
+
+- Waits on epic-artifacts-and-handoff because: S-02..S-12 화면과 e2e suite 전체가 그 epic까지에서 만들어졌다.
+- Decision: 사안 안의 탐색 구성은 이 epic의 엔트리 1(UX 설계 세션)에서 UX 디자이너와 이해관계자가 정한다. 단계별 구성은 후보이며 채택하지 않았다 (사용자 결정, 2026-11-12).
+- Decision: 기본 보기 예산은 "쓸 수 있되 너무 적지도 많지도 않게"다. 수치 범위는 엔트리 1이 정하고, 객관적 결함은 차단하며 예산 범위는 내부 사용에서 확인되기 전까지 보고만 한다. 차단으로 올리는 것은 사용자 결정이다 (사용자 결정, 2026-11-12).
+- Decision: 간단보기/전체작업 전환을 이 epic에서 만든다. 데모 epic이 닫혀 D59의 "데모 뒤"가 충족됐다 (사용자 결정, 2026-11-12).
+- Decision: 문구 카탈로그를 도입해 영어와 한국어를 두고 e2e는 영어 로케일로 고정한다. 한국어가 기본, 영어가 두 번째 로케일이라는 목표는 그대로이며 기본 전환은 아래 결정대로 epic-locale-completion이 한다. 이 epic에서 기본 로케일은 영어다 (사용자 결정, 2026-11-12).
+- Decision: 구조를 먼저 발표한다. 이 epic은 화면 구조·시각·게이트와 `web` 문구의 카탈로그화(영어, 한국어)까지 하고, 서버 문장의 코드 전달과 한국어 기본 전환은 epic-locale-completion으로 나눠 epic-facilitation-initiative 뒤에 둔다. 그 전까지 기본 로케일은 영어이고 한국어는 고를 수 있으나 서버가 만든 문장은 영어로 남는다 (사용자 결정, 2026-11-12). 근거: 서버가 만드는 영어 문장이 application 서비스에 약 465개(attention 항목 91개 포함), 거절이 약 190곳이고 `web` 문자열이 약 1,690개, e2e 선택자가 1,252개다(검증의 정규식 근사치).
+- Decision: 다크 모드 전환, 이전 세대 `/session` 화면, 명령 팔레트를 제품 화면에 노출하지 않는다. 파일은 삭제하지 않는다 (사용자 결정, 2026-11-12).
+- Decision: 실제 팀 자료와 개인 식별 정보가 없는 합성 사안으로 팀 내부 사용을 허용한다 (사용자 결정, 2026-11-12).
+- Open question: UX-3 사안 안의 탐색 구성과 기본 보기 예산의 범위, 작업 모드의 시작값과 보존 방식. 엔트리 1이 닫고 엔트리 5 이후가 기다린다.
+- Assumption: 위 결정의 D63–D70 번호와 spec·아키텍처·UX 문서의 보완(change §4.1–§4.3, §4.5)은 아직 해당 문서에 반영되지 않았다. 반영 전에는 change 문서가 이 epic의 요구 출처다.
+- Assumption: tracer는 엔트리 3이다. 로그인과 공간 홈 두 화면에서 카탈로그·로케일·거절 코드·토큰·공용 컨트롤·경험 단언·정적 검사를 한 경로로 잇는다. 엔트리 1은 결정(hitl)이고 엔트리 2는 제품 코드를 바꾸지 않는 e2e 정리라서 tracer 앞에 둔다. 1과 2는 서로 기다리지 않는다.
+- Assumption: 순서는 2 → 3 → 5 → 6 → 8 → 15 → 7 → 9 → 11 → 16 → 20 → 17 → 18 → 10 → 19 → 12 → 13 → 14다. 3 이후의 엔트리는 같은 `web` 파일과 e2e helper를 건드리므로 한 줄로 실행한다. 보기 모드(10)는 모든 표면 뒤에 두어 한 번에 적용한다.
+- Assumption: 표면별 세로 나눔이다. 각 표면 엔트리(6, 15, 7, 9, 11, 16, 20, 17, 18)가 그 표면의 구조, 명명 컴포넌트, DESIGN 토큰과 공용 컨트롤, 폼 규약, 카탈로그 문구(영어·한국어), 경험 단언을 함께 끝낸다. 화면마다 e2e를 한 번만 고치기 위해서다. 제안서 초안의 12.3(문구 카탈로그)과 12.4(시각 토큰과 공용 컨트롤)는 tracer(3)와 표면 엔트리로 나뉘었고 id 4는 쓰지 않는다. 초안의 12.11(보조 표면)은 11, 16, 20, 17, 18로 나뉘었고 S-05는 6에서 15로 나왔으며, 초안의 12.12(게이트)에서 잔여 정리(19)가 나왔다.
+- Assumption: 폼 규약(8)은 6 뒤에 S-02의 주장 작성 폼에서 증명한다. S-01의 사안 열기 폼에는 필드 검증 규칙이 없고, 규칙을 더하면 이 epic이 하지 않는 도메인 변경이 된다. 그래서 S-02는 6(구조)과 8(폼 동작)에서 두 번 손본다.
+- Assumption: 명명 컴포넌트의 소유는 가장 먼저 쓰는 엔트리다. 3이 action-control·input-control·feedback-message, 5가 workspace-nav·context-header, 6이 context-summary·context-views·claim-record·detail-disclosure, 15가 source-record·permission-panel, 7이 alignment-record·consensus-panel, 9가 private-facilitator·sharing-preview, 11이 relation-list, 16이 impact-review, 20이 attention-list, 17이 artifact-panel이다. 뒤의 엔트리는 앞에서 만든 컴포넌트를 쓴다.
+- Assumption: 로케일 선택은 쿠키에 둔다. 계정에 두면 새 이벤트가 필요하고 이 epic은 이벤트를 바꾸지 않는다. 한국어 화면의 검증은 `web` SSR 테스트로 하고 e2e는 영어로 고정한다.
+- Assumption: 이전 세대 토큰은 제품 화면 약 470곳에서 쓰이므로 표면 엔트리가 자기 화면에서 DESIGN 토큰으로 바꾸고, 스타일시트에서 걷어 내는 일은 엔트리 19가 모든 표면 뒤에 한다. 보존하는 이전 세대 모듈은 정적 검사 범위에서 이름으로 제외한다.
+- Assumption: 닫는 통합 e2e suite를 따로 두지 않는다. 엔트리 12의 경험 게이트와 기존 PG·Turso compose e2e 전체가 그 역할을 한다. 엔트리 14(내부 사용)는 Refactor sweep 뒤에 둔다.
+- Assumption: epic-connector-inputs의 엔트리 1–3을 닫은 뒤 엔트리 2를 시작한다. 그 엔트리들이 S-05 화면과 e2e 스펙을 건드리기 때문이다. epic-connector-inputs가 initiative 순서에서 이 epic 뒤에 있어 `after`로 적지 않고, 한 checkout에 cargo 실행 에이전트 하나 규칙(AGENTS.md)으로 지킨다.
+- Assumption: 엔트리 19개는 보통 범위(8–12)를 넘는다. 한 lane, 한 소유자, 한 checkout이라 한 epic으로 둔다. 나눈다면 엔트리 9 뒤(주 흐름 표면까지)가 경계다.
+- Source conflict: spec Non-goals(다크 모드) — 다크 모드는 범위 밖 vs 헤더의 전환 컨트롤이 동작한다. 엔트리 5가 노출을 없앤다.
+- Source conflict: DESIGN 토큰 — `primary`, `control-border`, `control-min` 등이 계약 vs `style/tailwind.css`에 정의가 없고 `bg-accent-primary`·`text-on-accent`·`border-border-default` 클래스가 정의 없이 쓰인다. 엔트리 3과 표면 엔트리가 맞추고 19가 닫는다.
+- Source conflict: EXPERIENCE Component Patterns — 19개 명명 컴포넌트 vs `workspace-nav`, `context-header`, `context-summary`, `context-views`, `claim-record`, `relation-list`, `source-record`, `private-facilitator`, `action-control`, `input-control`이 구현에 없다. 위 소유 목록대로 갖춘다.
+- Source conflict: `xtask` a11y 게이트 — 이전 세대 스타일시트 내용(`--font-document`, `--font-mono`, epistemic badge)과 홈의 "Sign in" 링크, 명령 팔레트를 요구한다 vs 엔트리 5가 그것들을 없앤다. 엔트리 5가 게이트의 CSS 기준과 셸·홈 테스트를 다시 쓴다.
+- Decision: 이 breakdown(엔트리 19개와 순서)과 위 Assumption 줄의 선택을 승인했다. 문서 미반영 상태와 규모 근사치를 적은 Assumption 줄은 사실 기록으로 남는다 (사용자 승인, 2026-11-12).

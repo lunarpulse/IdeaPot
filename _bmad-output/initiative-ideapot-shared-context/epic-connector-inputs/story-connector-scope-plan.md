@@ -3,7 +3,7 @@ title: '사안별 connector 범위 허용과 원본 권한 비확대'
 type: 'feature'
 ticket: '4'
 created: '2026-11-11'
-status: 'ready-for-dev'
+status: draft
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'

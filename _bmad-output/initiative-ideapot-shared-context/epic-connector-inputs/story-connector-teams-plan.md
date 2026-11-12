@@ -3,7 +3,7 @@ title: 'Teams 대화 범위 connector'
 type: 'feature'
 ticket: '10'
 created: '2026-11-11'
-status: 'ready-for-dev'
+status: dropped
 baseline_revision: ''
 route: 'full'
 route_source: 'auto'
