@@ -1,5 +1,10 @@
-{ "version": 1, "basis": "fixture", "connections": [
+{ "version": 2, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
-    "network": "private", "origins": ["http://connector-fake:8090"] },
+    "network": "private", "origins": ["http://connector-fake:8090"],
+    "auth": { "scheme": "none" } },
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
-    "network": "public", "origins": ["http://public-web.connector-fake.test:8090"] } ] }
+    "network": "public", "origins": ["http://public-web.connector-fake.test:8090"],
+    "auth": { "scheme": "none" } },
+  { "id": "fake-auth-docs", "kind": "web", "label": "Fake authenticated docs", "boundary": "connection_internal",
+    "network": "private", "origins": ["http://auth-docs.connector-fake.test:8090"],
+    "auth": { "scheme": "bearer", "secret_file": "fake-auth-docs-token" }, "allow_http_credentials": true } ] }

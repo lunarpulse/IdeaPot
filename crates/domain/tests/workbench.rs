@@ -1047,6 +1047,11 @@ fn the_connector_issue_vocabulary_is_closed_with_fixed_tags_and_sentences() {
             "ConnectionNotConfigured",
             "The connection is not configured",
         ),
+        (
+            CredentialsMissing,
+            "CredentialsMissing",
+            "The connection has no usable credentials",
+        ),
     ];
     for (issue, tag, sentence) in table {
         assert_eq!(serde_json::to_value(issue).unwrap(), tag);

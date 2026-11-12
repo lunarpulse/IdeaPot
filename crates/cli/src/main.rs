@@ -1,3 +1,5 @@
+mod connectors_check;
+
 use ideapot_adapters::auth::AccountStore;
 use ideapot_adapters::determinism::{SystemClock, UuidV7Id};
 use ideapot_adapters::pg::topic_store::PgTopicStore;
@@ -24,14 +26,15 @@ async fn main() {
         Some("admin") => admin(&args[2..]).await,
         Some("seed") => seed(&args[2..]).await,
         Some("blob-bucket") => blob_bucket(&args[2..]).await,
+        Some("connectors") => connectors(&args[2..]).await,
         Some(cmd) => {
             eprintln!("ideapot-cli: unknown subcommand '{cmd}'");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · migrate · seed");
             std::process::exit(1);
         }
         None => {
             eprintln!("ideapot-cli: subcommand required");
-            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · migrate · seed");
+            eprintln!("Available: admin account|session-limit|topic-member|data-processing|workbench|artifact|sharing · blob-bucket create · connectors check · migrate · seed");
             std::process::exit(1);
         }
     };
@@ -68,6 +71,21 @@ async fn blob_bucket(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         }
         _ => Err("expected: blob-bucket create".into()),
     }
+}
+
+/// `connectors check`: reports each connection's credential state without a
+/// value (see `connectors_check`); the exit status is the verdict.
+async fn connectors(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let config = std::env::var("IDEAPOT_CONNECTORS_CONFIG").ok();
+    let secrets = std::env::var("IDEAPOT_CONNECTOR_SECRETS_DIR").ok();
+    let report = connectors_check::run(args, config.as_deref(), secrets.as_deref()).await;
+    for line in &report.stdout {
+        println!("{line}");
+    }
+    for line in &report.stderr {
+        eprintln!("{line}");
+    }
+    std::process::exit(report.code)
 }
 
 fn turso_backend() -> bool {

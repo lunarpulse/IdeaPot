@@ -21,7 +21,7 @@ s3 = ["dep:object_store", "dep:tokio", "tokio/time"]
 # PDF·DOCX text extraction (entry 5): pure Rust, untrusted input behind limits.
 extract = ["dep:pdf-extract", "dep:zip", "dep:quick-xml", "dep:tokio", "tokio/time", "tokio/sync", "tokio/rt"]
 # Online-material fetcher (epic 11): reqwest behind a guard resolver and manual redirects.
-connector = ["dep:reqwest", "dep:hyper", "dep:tokio", "tokio/time", "tokio/net"]
+connector = ["dep:reqwest", "dep:hyper", "dep:tokio", "tokio/time", "tokio/net", "tokio/io-util"]
 # In-process fake online source (test-kit and adapter tests only; never in an operational build).
 connector-fake = ["connector", "dep:axum", "dep:futures-util", "tokio/macros", "tokio/rt", "tokio/sync"]
 
@@ -71,6 +71,9 @@ quick-xml = { version = "0.41", optional = true }
 # Domain types are accessed via ideapot-application re-exports.
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "process"] }
 tracing = { workspace = true }
+# `tracing-log` bridges `reqwest`'s `log` records so the credential tests can
+# capture them next to `hyper-util`'s tracing events.
+tracing-subscriber = { workspace = true, features = ["tracing-log"] }
 sqlx = { workspace = true }
 # testcontainers: version pinned to match testcontainers-modules 0.11
 testcontainers = { version = "0.23" }
@@ -183,6 +186,11 @@ required-features = ["llm"]
 [[test]]
 name = "connector_web"
 path = "tests/connector_web.rs"
+required-features = ["connector", "connector-fake"]
+
+[[test]]
+name = "connector_credentials"
+path = "tests/connector_credentials.rs"
 required-features = ["connector", "connector-fake"]
 
 [[test]]

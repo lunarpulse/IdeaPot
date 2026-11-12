@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 ideapot-application = { workspace = true }
-ideapot-adapters = { workspace = true, features = ["pg", "turso", "local_fs", "s3", "extract"] }
+ideapot-adapters = { workspace = true, features = ["pg", "turso", "local_fs", "s3", "extract", "connector"] }
 turso = { version = "=0.8.3", default-features = false }
 ideapot-kernel = { workspace = true }
 ideapot-wire = { workspace = true }

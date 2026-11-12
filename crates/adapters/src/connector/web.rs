@@ -17,6 +17,13 @@
 //! inside `web.timeout_ms`; the body is bounded by `Content-Length` and by
 //! the bytes actually received.
 //!
+//! A `bearer` connection's secret arrives with the request (the application
+//! reads the file once per fetch). It is sent as a sensitive `Authorization`
+//! header on every hop that passed the origin re-check, so a redirect out of
+//! the connection never carries it, never over `http` unless the connection
+//! allows it, and never in a URL. A 200 whose body, `ETag` or final address
+//! contains the secret is an invalid response and is kept nowhere.
+//!
 //! Failures are closed values: no status, header, address or body text
 //! leaves this module, and nothing here logs.
 
@@ -33,13 +40,18 @@ use ideapot_application::connectors_config::{
 };
 use ideapot_application::input_budget::WebBudget;
 use ideapot_application::{
-    ConnectorFetchPort, ConnectorIssue, FetchedBody, OnlineFormat, WebFetchOutcome, WebFetchRequest,
+    ConnectorCredentialPort, ConnectorFetchPort, ConnectorIssue, FetchedBody, OnlineFormat,
+    WebFetchOutcome, WebFetchRequest,
 };
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING};
+use reqwest::header::{
+    HeaderMap, HeaderValue, ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING,
+};
 use reqwest::{redirect, Client, StatusCode, Url};
 
 use super::address::ip_allowed;
+use super::auth;
+use super::credential::FileCredentialStore;
 
 /// A name resolved to at least one address the policy refuses.
 #[derive(Debug)]
@@ -147,7 +159,10 @@ fn malformed_head(error: &reqwest::Error) -> bool {
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
         if let Some(hyper) = cause.downcast_ref::<hyper::Error>() {
-            return hyper.is_parse() || hyper.is_parse_status() || hyper.is_parse_too_large();
+            // `is_parse` covers every parse kind (invalid head, status, head
+            // too large); the narrower predicates need hyper's server feature,
+            // which a build without the fake source does not enable.
+            return hyper.is_parse();
         }
         source = cause.source();
     }
@@ -170,6 +185,7 @@ fn refused_by_guard(error: &reqwest::Error) -> bool {
 pub struct WebFetcher {
     config: ConnectorsConfig,
     clients: BTreeMap<String, (Client, Guard)>,
+    credentials: FileCredentialStore,
 }
 
 fn build_client(guard: Guard, names: Arc<dyn NameLookup>) -> Result<Client, String> {
@@ -192,13 +208,20 @@ fn build_client(guard: Guard, names: Arc<dyn NameLookup>) -> Result<Client, Stri
 }
 
 impl WebFetcher {
-    /// One guarded client per configured connection.
-    pub fn new(config: ConnectorsConfig) -> Result<Self, String> {
-        Self::build(config, Arc::new(SystemLookup), Guard::operational)
+    /// One guarded client per configured connection, reading secrets from
+    /// `credentials`.
+    pub fn new(config: ConnectorsConfig, credentials: FileCredentialStore) -> Result<Self, String> {
+        Self::build(
+            config,
+            credentials,
+            Arc::new(SystemLookup),
+            Guard::operational,
+        )
     }
 
     fn build(
         config: ConnectorsConfig,
+        credentials: FileCredentialStore,
         names: Arc<dyn NameLookup>,
         guard: impl Fn(NetworkPolicy) -> Guard,
     ) -> Result<Self, String> {
@@ -210,7 +233,11 @@ impl WebFetcher {
                 (build_client(guard, names.clone())?, guard),
             );
         }
-        Ok(Self { config, clients })
+        Ok(Self {
+            config,
+            clients,
+            credentials,
+        })
     }
 
     async fn run(
@@ -223,6 +250,7 @@ impl WebFetcher {
             connection,
             address,
             budget,
+            credential,
         } = request;
         let mut current = address.clone();
         let mut redirects = 0u32;
@@ -232,6 +260,12 @@ impl WebFetcher {
             };
             if !matches!(url.scheme(), "http" | "https") {
                 return WebFetchOutcome::Refused;
+            }
+            // A hop whose address carries the credential in any form (a
+            // provider-chosen redirect such as `/docs/<token>`) is never
+            // requested: the token would travel in the request line.
+            if credential.is_some_and(|secret| secret.appears_in_field(current.request_url())) {
+                return WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse);
             }
             // Names go through the guard resolver; IP literals do not, so
             // they meet the same table here. (Url parsing has already turned
@@ -244,7 +278,22 @@ impl WebFetcher {
             if literal.is_some_and(|ip| !guard.permits(ip)) {
                 return WebFetchOutcome::Refused;
             }
-            let response = match client.get(url).send().await {
+            let mut builder = client.get(url);
+            if let Some(secret) = credential {
+                // Only a hop that passed the origin check gets here. Never
+                // over `http` unless the operator allowed it for this
+                // connection (config validation already requires that).
+                if current.request_url().starts_with("http://")
+                    && !connection.allow_http_credentials
+                {
+                    return WebFetchOutcome::Refused;
+                }
+                let Some(header) = auth::bearer(secret) else {
+                    return WebFetchOutcome::Failed(ConnectorIssue::CredentialsMissing);
+                };
+                builder = builder.header(AUTHORIZATION, header);
+            }
+            let response = match builder.send().await {
                 Ok(response) => response,
                 Err(error) if refused_by_guard(&error) => return WebFetchOutcome::Refused,
                 Err(error) if error.is_timeout() => {
@@ -282,7 +331,17 @@ impl WebFetcher {
                 continue;
             }
             return match status {
-                StatusCode::OK => read_body(response, &current, budget).await,
+                StatusCode::OK => {
+                    let outcome = read_body(response, &current, budget).await;
+                    match (outcome, credential) {
+                        (WebFetchOutcome::Fetched(body), Some(secret))
+                            if body.echoes(&[secret]) =>
+                        {
+                            WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse)
+                        }
+                        (outcome, _) => outcome,
+                    }
+                }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                     WebFetchOutcome::Failed(ConnectorIssue::AccessDenied)
                 }
@@ -393,6 +452,10 @@ impl ConnectorFetchPort for WebFetcher {
         &self.config
     }
 
+    fn credentials(&self) -> &dyn ConnectorCredentialPort {
+        &self.credentials
+    }
+
     async fn fetch_web(&self, request: WebFetchRequest<'_>) -> WebFetchOutcome {
         let Some((client, guard)) = self.clients.get(&request.connection.id) else {
             return WebFetchOutcome::Refused;
@@ -433,9 +496,86 @@ impl WebFetcher {
                 Box::pin(async move { found })
             }
         }
-        Self::build(config, Arc::new(Script(resolver)), |policy| Guard {
-            policy,
-            allow_loopback: true,
-        })
+        Self::build(
+            config,
+            FileCredentialStore::unconfigured(),
+            Arc::new(Script(resolver)),
+            |policy| Guard {
+                policy,
+                allow_loopback: true,
+            },
+        )
+    }
+
+    /// The same fetcher reading secrets from `credentials`.
+    pub fn with_credentials(mut self, credentials: FileCredentialStore) -> Self {
+        self.credentials = credentials;
+        self
+    }
+}
+
+#[cfg(all(test, feature = "connector-fake"))]
+mod tests {
+    use super::*;
+    use ideapot_application::connectors_config::check_address;
+    use ideapot_application::ConnectorSecret;
+
+    fn budget() -> WebBudget {
+        WebBudget {
+            max_bytes: 1_048_576,
+            max_chars: 200_000,
+            timeout_ms: 3_000,
+            max_redirects: 3,
+        }
+    }
+
+    /// The runtime `http` guard, reached directly because the config parser
+    /// refuses such a connection first: a bearer connection with an `http`
+    /// origin and no `allow_http_credentials` is refused before any request.
+    /// Nothing listens on the port, so a request that was made would come
+    /// back as a provider error instead.
+    #[tokio::test]
+    async fn credentials_never_go_over_http_unless_the_connection_allows_it() {
+        let config = ConnectorsConfig::parse(
+            r#"{"version":2,"basis":"b","connections":[{"id":"c1","kind":"web","label":"L",
+            "boundary":"connection_internal","network":"private","origins":["http://auth.test:1"],
+            "auth":{"scheme":"bearer","secret_file":"tok"},"allow_http_credentials":true}]}"#,
+        )
+        .unwrap();
+        let fetcher = WebFetcher::for_loopback_fixture(config.clone()).unwrap();
+        let (client, guard) = fetcher.clients.get("c1").unwrap();
+        let allowed = config.web("c1").unwrap().clone();
+        let mut forbidden = allowed.clone();
+        forbidden.allow_http_credentials = false;
+        let secret = ConnectorSecret::new("tokA".into()).unwrap();
+        let run = |connection: &ideapot_application::connectors_config::WebConnection| {
+            let address = check_address(connection, "http://auth.test:1/x").unwrap();
+            let budget = budget();
+            let (client, guard) = (client.clone(), *guard);
+            let fetcher = &fetcher;
+            let connection = connection.clone();
+            let secret = &secret;
+            async move {
+                fetcher
+                    .run(
+                        &client,
+                        guard,
+                        WebFetchRequest {
+                            connection: &connection,
+                            address: &address,
+                            budget: &budget,
+                            credential: Some(secret),
+                        },
+                    )
+                    .await
+            }
+        };
+        assert_eq!(run(&forbidden).await, WebFetchOutcome::Refused);
+        // The control: with the flag the request is attempted (and fails to
+        // connect), so the refusal above came from the guard.
+        assert_eq!(
+            run(&allowed).await,
+            WebFetchOutcome::Failed(ConnectorIssue::ProviderError)
+        );
     }
 }

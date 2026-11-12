@@ -153,7 +153,10 @@ pub use ports::ai_session::{
 };
 pub use ports::anchoring::{AnchorReceipt, AnchorRequest, AnchoringError, AnchoringPort};
 pub use ports::blob_store::{BlobStoreError, BlobStorePort};
-pub use ports::connector::{ConnectorFetchPort, FetchedBody, WebFetchOutcome, WebFetchRequest};
+pub use ports::connector::{
+    secret_forms, ConnectorCredentialPort, ConnectorFetchPort, ConnectorSecret, CredentialProblem,
+    FetchedBody, SecretFileName, WebFetchOutcome, WebFetchRequest, MAX_SECRET_BYTES,
+};
 pub use ports::constitution_store::{ConstitutionStoreError, ConstitutionStorePort};
 pub use ports::determinism::{ClockPort, IdPort, RngPort};
 pub use ports::extraction::{position_marked, ExtractionOutcome, ExtractionPort, PositionUnit};

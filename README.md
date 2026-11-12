@@ -918,11 +918,12 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 63 spec files and 173 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 64 spec files and 176 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
+`connector-credentials.spec.ts` (authenticated online documents: a missing, installed, revoked, rotated and world-readable secret file, a rotation retry under two members, and providers that reflect the token),
 `withdrawal.spec.ts` (material withdrawal, original-location loss and independent-review limits),
 `private-revision.spec.ts` (Only-me revision privacy and active-share boundaries),
 `ai-stale.spec.ts` (AI derivative staleness, blocked reuse, regeneration and private-cause recipient isolation),
@@ -1510,9 +1511,10 @@ shortly.** These limits are per server process; several instances do not add
 up. A replay is never refused by them.
 
 The operator configures the sources in a versioned JSON file named by
-`IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 1, "basis": …,
+`IDEAPOT_CONNECTORS_CONFIG` (no secrets): `{"version": 2, "basis": …,
 "connections": [{"id", "kind": "web", "label", "boundary": "public_web" |
-"connection_internal", "network": "public" | "private", "origins": [...]}]}`.
+"connection_internal", "network": "public" | "private", "origins": [...],
+"auth": {"scheme": "none"} | {"scheme": "bearer", "secret_file": "<name>"}}]}`.
 Unknown keys are refused; ids are unique slugs (`[a-z0-9-]`, at most 40
 characters, no leading or trailing `-`), labels have 1–80 characters without
 control characters, and each of the at most 32 connections has 1–32 origins
@@ -1521,6 +1523,11 @@ only and no user name, query or fragment. Unset or empty means no online
 sources; a file that does not parse stops the server at startup without
 printing its content. The production `app` service sets none; the e2e profiles
 use `config/connectors-e2e.json`.
+
+Authenticated connections (`auth: bearer`) read an operator-owned secret file
+from `IDEAPOT_CONNECTOR_SECRETS_DIR` once per fetch; see
+[`docs/connector-credentials.md`](docs/connector-credentials.md) for the
+configuration, rotation, revocation and diagnosis (`ideapot-cli connectors check`).
 
 `attachments.spec.ts` covers the corrupt (header-only) PDF as unconfirmed,
 download, both channels' size and signature errors, the 404 for a member who

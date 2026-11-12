@@ -291,6 +291,63 @@ async fn online_material_reaches_only_its_registrant() {
     }
 }
 
+/// An online material the registrant recorded because the connection had no
+/// usable credentials.
+fn credentials_missing(position: u64) -> SequencedEvent {
+    let mut sequenced = online_material(position, true);
+    let DomainEvent::MaterialRegistered(event) = &mut sequenced.recorded.event else {
+        unreachable!("material fixture")
+    };
+    event.connector.as_mut().expect("online fixture").issue =
+        Some(ideapot_application::ConnectorIssue::CredentialsMissing);
+    let stored = sequenced.recorded.event.clone();
+    sequenced.recorded.header.payload = canonicalize(&stored);
+    sequenced
+}
+
+#[tokio::test]
+async fn a_credentials_missing_material_notifies_only_its_registrant_and_only_with_a_cursor() {
+    // Member 1 is not the registrant: only the positive control arrives.
+    let (state, _, _) = fixture(vec![credentials_missing(1), material(2, false)], 2);
+    let mut body = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        next_notification(&mut body).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    assert_eq!(
+        next_notification(&mut body).await.kind,
+        ChangeKind::Material
+    );
+    assert!(tokio::time::timeout(Duration::from_millis(20), body.next())
+        .await
+        .is_err());
+    // The registrant's frame is a kind and a cursor: no connection, reason or
+    // address, whatever the issue.
+    let (state, _, _) = fixture_as(vec![credentials_missing(1)], 1, 2);
+    let mut body = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    let mut frames = String::new();
+    while let Ok(Some(Ok(bytes))) =
+        tokio::time::timeout(Duration::from_millis(200), body.next()).await
+    {
+        frames.push_str(std::str::from_utf8(&bytes).unwrap());
+    }
+    assert!(frames.contains("event: change"), "{frames}");
+    assert!(frames.contains("\"kind\":\"material\""), "{frames}");
+    for hidden in ["fake-docs", "credentials", "Credentials", "usable", "issue"] {
+        assert!(!frames.contains(hidden), "{hidden}: {frames}");
+    }
+}
+
 #[tokio::test]
 async fn invalid_wrong_key_and_future_cursors_recheck_at_head_without_replay() {
     let other_key = ChaChaCursorToken::new([8; 32])

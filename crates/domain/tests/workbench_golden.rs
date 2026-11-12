@@ -240,6 +240,38 @@ fn workbench_events_replay_static_canonical_goldens() {
             include_str!("golden/workbench_material_registered_web_unconfirmed.canonical.hex"),
         ),
         (
+            "workbench_material_registered_web_credentials_missing",
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                topic_id: id(1),
+                material_id: id(41),
+                title: r(42, 1),
+                body: r(43, 1),
+                original_location: Some(r(44, 1)),
+                source_revision: None,
+                authored_at_micros: None,
+                audience: MaterialAudience::Registrant,
+                registered_by: id(2),
+                attachment: None,
+                offline: None,
+                connector: Some(ConnectorSource {
+                    kind: ConnectorKind::Web,
+                    connection: "fake-auth-docs".into(),
+                    provider: r(45, 1),
+                    boundary: SourceBoundary::ConnectionInternal,
+                    collected_at_micros: 1_700_000_000_000_001,
+                    version: None,
+                    format: None,
+                    body_sha256: None,
+                    issue: Some(ConnectorIssue::CredentialsMissing),
+                    revision: None,
+                }),
+            }),
+            include_str!(
+                "golden/workbench_material_registered_web_credentials_missing.canonical.hex"
+            ),
+        ),
+        (
             "material_revised_web",
             DomainEvent::MaterialRevised(MaterialRevised {
                 schema_version: 1,

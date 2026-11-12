@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
@@ -2454,10 +2454,12 @@ export type FakeDocument = {
   status?: number; content_type?: string; body?: string; etag?: string | null; delay_ms?: number; size_bytes?: number; location?: string | null;
   /** Further response headers (a test plants markers here) and a body given as standard base64 bytes (not necessarily UTF-8). */
   headers?: Record<string, string>; body_base64?: string;
+  /** Credentials (entry 3): only a request presenting one of these `Authorization: Bearer` values gets the document (401 otherwise), after waiting `hold_ms`; `echo_authorization` makes the fake reflect the presented token. */
+  accept_bearer?: string[]; hold_ms?: number; echo_authorization?: boolean;
 };
 
 /** Calls the fake source's control API for the document path `path` (starting with `/`). */
-async function fakeControl(method: "PUT" | "DELETE" | "GET", kind: "documents" | "hits", path: string, document?: FakeDocument) {
+async function fakeControl(method: "PUT" | "DELETE" | "GET", kind: "documents" | "hits" | "auth", path: string, document?: FakeDocument) {
   if (!path.startsWith("/")) throw new Error(`A fake document path starts with /: ${path}`);
   const response = await fetch(`${connectorControl}/__control/${kind}${path}`, {
     method, headers: document ? { "Content-Type": "application/json" } : {}, body: document ? JSON.stringify(document) : undefined,
@@ -2480,6 +2482,71 @@ export async function fakeRemove(path: string): Promise<void> {
 export async function fakeHits(path: string): Promise<number> {
   const { hits } = await (await fakeControl("GET", "hits", path)).json() as { hits: number };
   return hits;
+}
+
+/** What the fake's authentication judged for `path`: counts only, never a token. */
+export async function fakeAuthStats(path: string): Promise<{ accepted: number; rejected: number; missing: number; pending: number }> {
+  return await (await fakeControl("GET", "auth", path)).json() as { accepted: number; rejected: number; missing: number; pending: number };
+}
+
+/**
+ * Installs (or, for `null`, deletes) the operator's secret file `name` in the directory the server reads
+ * (`IDEAPOT_E2E_CONNECTOR_SECRETS_DIR`, a volume Playwright may write and the app mounts read-only): a staging file in the same
+ * directory with `mode`, then an atomic rename — how an operator rotates without a restart.
+ */
+export function connectorSecret(name: string, value: string | null, mode = 0o600): void {
+  const directory = process.env.IDEAPOT_E2E_CONNECTOR_SECRETS_DIR;
+  if (!directory) throw new Error("Set IDEAPOT_E2E_CONNECTOR_SECRETS_DIR");
+  const target = join(directory, name);
+  if (value === null) { rmSync(target, { force: true }); return; }
+  const staged = join(directory, `.staged-${randomUUID()}`);
+  try {
+    writeFileSync(staged, `${value}\n`, { mode });
+    chmodSync(staged, mode);
+    renameSync(staged, target);
+  } catch (error) {
+    rmSync(staged, { force: true });
+    throw error;
+  }
+}
+
+/** Removes the secret file `name` and every staging file a failed or interrupted rotation left in the volume. */
+export function connectorSecretsCleanup(name: string): void {
+  connectorSecret(name, null);
+  const directory = process.env.IDEAPOT_E2E_CONNECTOR_SECRETS_DIR!;
+  for (const entry of readdirSync(directory)) if (entry.startsWith(".staged-")) rmSync(join(directory, entry), { force: true });
+}
+
+/**
+ * Every form a secret could take in a response, page or event: plain, hex, percent-encoded (both cases) and base64 in both alphabets
+ * at each of three byte alignments, reduced to the characters the secret alone determines (the same set as the Rust `secret_forms`).
+ */
+export function secretForms(secret: string): string[] {
+  const bytes = Buffer.from(secret, "utf8");
+  const forms = [secret, bytes.toString("hex"), [...bytes].map(byte => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`).join(""), [...bytes].map(byte => `%${byte.toString(16).padStart(2, "0")}`).join("")];
+  for (const url of [false, true]) {
+    for (const offset of [0, 1, 2]) {
+      const shifted = Buffer.concat([Buffer.alloc(offset, 0x2e), bytes]);
+      let encoded = shifted.toString("base64");
+      if (url) encoded = encoded.replace(/\+/g, "-").replace(/\//g, "_");
+      forms.push(encoded.slice(Math.ceil((offset * 8) / 6), Math.floor((shifted.length * 8) / 6)));
+    }
+  }
+  return forms.filter(form => form.length > 0);
+}
+
+/**
+ * Collects the body of every non-streaming response `page` receives from now on (the notification stream never ends and is covered by
+ * `events`). `settled()` waits for every body and returns them, so a test can assert that a value is in none of them.
+ */
+export function captureResponses(page: Page): { settled: () => Promise<string[]> } {
+  const bodies: Promise<string>[] = [];
+  page.on("response", response => {
+    const type = response.headers()["content-type"] ?? "";
+    if (type.includes("text/event-stream") || !/json|text|html|javascript|xml/.test(type)) return;
+    bodies.push(response.text().catch(() => ""));
+  });
+  return { settled: async () => await Promise.all(bodies) };
 }
 
 export type OnlinePreviewRequest = { topic_id: string; connection: string; address: string };

@@ -48,13 +48,13 @@ async fn lab() -> Lab {
         let _ = axum_serve(listener, router).await;
     });
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 1, "basis": "fixture", "connections": [
+        r#"{{ "version": 2, "basis": "fixture", "connections": [
           {{ "id": "fake-docs", "kind": "web", "label": "Fake team docs",
              "boundary": "connection_internal", "network": "private",
-             "origins": ["http://connector-fake:{port}"] }},
+             "auth": {{"scheme": "none"}}, "origins": ["http://connector-fake:{port}"] }},
           {{ "id": "fake-public", "kind": "web", "label": "Fake public web",
              "boundary": "public_web", "network": "public",
-             "origins": ["http://public-web.connector-fake.test:{port}"] }} ] }}"#
+             "auth": {{"scheme": "none"}}, "origins": ["http://public-web.connector-fake.test:{port}"] }} ] }}"#
     ))
     .unwrap();
     Lab {
@@ -116,6 +116,7 @@ impl Lab {
                 connection,
                 address: &checked,
                 budget,
+                credential: None,
             })
             .await
     }
@@ -743,10 +744,10 @@ async fn a_redirect_target_that_resolves_to_a_blocked_address_is_refused_without
     // name resolves to a private address.
     let port = lab.port;
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 1, "basis": "fixture", "connections": [
+        r#"{{ "version": 2, "basis": "fixture", "connections": [
           {{ "id": "two-names", "kind": "web", "label": "Two names",
              "boundary": "public_web", "network": "public",
-             "origins": ["http://first.docs.test:{port}", "http://second.docs.test:{port}"] }} ] }}"#
+             "auth": {{"scheme": "none"}}, "origins": ["http://first.docs.test:{port}", "http://second.docs.test:{port}"] }} ] }}"#
     ))
     .unwrap();
     let fetcher = WebFetcher::with_fixture_resolver(config.clone(), |host| match host {
@@ -774,6 +775,7 @@ async fn a_redirect_target_that_resolves_to_a_blocked_address_is_refused_without
             connection,
             address: &checked,
             budget: &budget(),
+            credential: None,
         })
         .await;
     assert_eq!(outcome, WebFetchOutcome::Refused);
@@ -790,12 +792,16 @@ async fn the_operational_guard_refuses_loopback_names_and_literals() {
     let router = docs.documents_router();
     tokio::spawn(async move { axum_serve(listener, router).await });
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 1, "basis": "fixture", "connections": [
+        r#"{{ "version": 2, "basis": "fixture", "connections": [
           {{ "id": "local", "kind": "web", "label": "Local", "boundary": "connection_internal",
-             "network": "private", "origins": ["http://localhost:{port}"] }} ] }}"#
+             "network": "private", "auth": {{"scheme": "none"}}, "origins": ["http://localhost:{port}"] }} ] }}"#
     ))
     .unwrap();
-    let fetcher = WebFetcher::new(config.clone()).unwrap();
+    let fetcher = WebFetcher::new(
+        config.clone(),
+        ideapot_adapters::connector::FileCredentialStore::unconfigured(),
+    )
+    .unwrap();
     let connection = config.web("local").unwrap();
     let checked = check_address(
         connection,
@@ -807,6 +813,7 @@ async fn the_operational_guard_refuses_loopback_names_and_literals() {
             connection,
             address: &checked,
             budget: &budget(),
+            credential: None,
         })
         .await;
     assert_eq!(outcome, WebFetchOutcome::Refused);
@@ -834,6 +841,7 @@ async fn a_connection_that_is_not_the_configured_one_is_refused() {
                 connection: &forged,
                 address: &checked,
                 budget: &budget(),
+                credential: None,
             })
             .await,
         WebFetchOutcome::Refused
@@ -846,6 +854,7 @@ async fn a_connection_that_is_not_the_configured_one_is_refused() {
                 connection: &unknown,
                 address: &checked,
                 budget: &budget(),
+                credential: None,
             })
             .await,
         WebFetchOutcome::Refused
@@ -969,9 +978,9 @@ async fn raw_source(reply: &'static [u8]) -> u16 {
 /// A fetcher for one private connection whose origin is `origin` on `port`.
 fn single(scheme: &str, port: u16) -> (WebFetcher, ConnectorsConfig) {
     let config = ConnectorsConfig::parse(&format!(
-        r#"{{ "version": 1, "basis": "fixture", "connections": [
+        r#"{{ "version": 2, "basis": "fixture", "connections": [
           {{ "id": "raw", "kind": "web", "label": "Raw", "boundary": "connection_internal",
-             "network": "private", "origins": ["{scheme}://connector-fake:{port}"] }} ] }}"#
+             "network": "private", "auth": {{"scheme": "none"}}, "origins": ["{scheme}://connector-fake:{port}"] }} ] }}"#
     ))
     .unwrap();
     let fetcher = WebFetcher::with_fixture_resolver(config.clone(), |_| {
@@ -993,6 +1002,7 @@ async fn fetch_raw(
             connection,
             address: &checked,
             budget: &budget(),
+            credential: None,
         })
         .await
 }

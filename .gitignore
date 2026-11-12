@@ -37,3 +37,4 @@ graphify-out/
 
 # Keep tooling dirs tracked
 !.sqlx/
+/secrets/

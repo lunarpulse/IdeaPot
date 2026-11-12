@@ -227,7 +227,7 @@ test("an outage registered as unconfirmed survives a lost response, stays out of
     register(directory, topic, fenceOne);
     await expect(owner.getByRole("heading", { name: fenceOne, exact: true })).toBeVisible(cliLive);
     await expect.poll(() => notified(observer, topic, "material"), cliLive).toBe(1);
-    expect(await notified(owner, topic, "material"), "the failed import was not notified; only the fence was").toBe(3);
+    await expect.poll(() => notified(owner, topic, "material"), { ...cliLive, message: "the failed import was not notified; only the fence was" }).toBe(3);
 
     // The outage ends. The import's success commits but its response is lost: the retry returns the same version 2 with no second fetch.
     await fakeDocument(path, copy.document);

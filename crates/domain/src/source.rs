@@ -380,6 +380,10 @@ pub enum ConnectorIssue {
     /// A recorded material's connection is no longer configured. Only ever
     /// a response sentence: it is never stored (stored events are refused).
     ConnectionNotConfigured,
+    /// The connection has no usable credentials: the operator's secret file
+    /// is missing or unusable. Recordable: the server observed it and made
+    /// no request.
+    CredentialsMissing,
 }
 
 impl ConnectorIssue {
@@ -395,6 +399,7 @@ impl ConnectorIssue {
             Self::ProviderError => "The source could not be reached or reported an error",
             Self::InvalidResponse => "The source sent a response that could not be read",
             Self::ConnectionNotConfigured => "The connection is not configured",
+            Self::CredentialsMissing => "The connection has no usable credentials",
         }
     }
 }
@@ -411,6 +416,7 @@ impl CanonicalEncode for ConnectorIssue {
             Self::RateLimited => "RateLimited",
             Self::InvalidResponse => "InvalidResponse",
             Self::ConnectionNotConfigured => "ConnectionNotConfigured",
+            Self::CredentialsMissing => "CredentialsMissing",
         });
     }
 }

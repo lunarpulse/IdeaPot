@@ -401,3 +401,15 @@
 - connector 등록·개정 event의 "legacy identity"(이전 바이트의 event id/해시가 그대로임) 전용 테스트는 기존 golden과 decode 테스트로 갈음했다.
 - 정규화의 숨은 문자 거절 집합(11.2 결정: 061C, 200B, 200E/F, 202A–E, 2060–64, 2066–69, FEFF, E0000–E007F)에는 U+00AD, U+180E, 아랍어 Cf(0600–0605, 06DD, 070F, 08E2), variation selector(FE00–FE0F, E0100–E01EF; 숨은 prompt injection 수단)가 빠져 있다. 저장 의미가 바뀌는 결정이라 11.12 정규화 정리 또는 AI 맥락을 여는 결정(DF-3) 전에 정한다.
 - admission은 fail-fast·무대기이므로 구성원 4명이 슬롯을 계속 점유하면 다른 구성원이 거절된다(문서화된 설계). DF-3 파일럿 값 결정 때 점유 계산(구성원 한도 × 구성원 수 vs 프로세스 한도)으로 크기를 정하거나 연결별 구성원 한도를 추가한다.
+
+## Deferred from: epic-connector-inputs 11.3 (2026-11-11)
+
+- `crates/server/src/otel.rs`의 전역 span 속성 거부 processor(`authorization`·`cookie`·`url.query`·`url.full` 키 제거)는 사용자 관측 작업(`otel.rs`) 커밋 뒤 별도 작업이다. 11.3은 `otel.rs`를 고치지 않고 connector 코드가 필드를 만들지 않음·`ConnectorSecret` 타입·민감 헤더·TRACE 캡처 테스트로 span·로그 비노출을 강제한다. **사용자 확인 필요 항목.**
+- 변형된 secret 반향 탐지: 11.3은 사용한 secret 바이트가 성공 응답의 본문·`ETag`·최종 주소에 그대로 있을 때만 거절한다. base64·percent·부분 반향 등은 탐지하지 않는다.
+- 실제 제공자별 401/403 분류 검증(GitHub·Slack·Graph의 거부·권한 없음 응답): D9에 따라 hitl 파일럿 배포 작업이다. 11.3은 가짜 서버로만 검증한다.
+- 비 Unix 플랫폼에서의 secret 파일 모드 검사: 11.3은 Linux 컨테이너만 지원하고 비 Unix에서는 자격 증명 연결을 시작 실패로 거부한다.
+
+## Deferred from: epic-connector-inputs 11.3 review (2026-11-12)
+
+- 본문 텍스트에 대한 변환(percent·base64·hex·부분) 에코 탐지는 승인된 이월이다. 11.3은 ETag·최종 주소·redirect hop URL에는 인코딩 형식 전수를 적용하고 본문은 verbatim만 검사한다. 본문 변환 탐지는 제공자가 본문에 비밀을 변형해 반사하는 시나리오가 실제로 확인되면 정규화 단계에서 추가한다.
+- 서버 접근 테스트는 server function 직접 호출이다(저장소 관례). 실제 HTTP middleware·요청 span 경로에서의 secret 부재는 e2e와 TRACE 캡처로만 덮인다.

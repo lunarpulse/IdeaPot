@@ -59,21 +59,21 @@ const THIRD: u128 = 3;
 const OUTSIDER: u128 = 99;
 const NOW_MS: i64 = 1_700_000_000_000;
 
-const CONFIG: &str = r#"{ "version": 1, "basis": "fixture", "connections": [
+const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
-    "network": "private", "origins": ["http://connector-fake:8090"] },
+    "network": "private", "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] },
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
-    "network": "public", "origins": ["http://public-web.connector-fake.test:8090"] } ] }"#;
+    "network": "public", "auth": {"scheme": "none"}, "origins": ["http://public-web.connector-fake.test:8090"] } ] }"#;
 
 /// `fake-docs` is gone; `fake-public` remains.
-const CONFIG_WITHOUT_DOCS: &str = r#"{ "version": 1, "basis": "fixture", "connections": [
+const CONFIG_WITHOUT_DOCS: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
   { "id": "fake-public", "kind": "web", "label": "Fake public web", "boundary": "public_web",
-    "network": "public", "origins": ["http://public-web.connector-fake.test:8090"] } ] }"#;
+    "network": "public", "auth": {"scheme": "none"}, "origins": ["http://public-web.connector-fake.test:8090"] } ] }"#;
 
 /// `fake-docs` now allows another origin only.
-const CONFIG_MOVED: &str = r#"{ "version": 1, "basis": "fixture", "connections": [
+const CONFIG_MOVED: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
-    "network": "private", "origins": ["http://moved.connector-fake:8090"] } ] }"#;
+    "network": "private", "auth": {"scheme": "none"}, "origins": ["http://moved.connector-fake:8090"] } ] }"#;
 
 const DOC: &str = "http://connector-fake:8090/docs/tracer.md";
 const OTHER: &str = "http://connector-fake:8090/docs/other.md";
@@ -135,6 +135,7 @@ fn sentence(issue: ConnectorIssue) -> &'static str {
         ConnectorIssue::RateLimited => "The source asked to slow down",
         ConnectorIssue::InvalidResponse => "The source sent a response that could not be read",
         ConnectorIssue::ConnectionNotConfigured => "The connection is not configured",
+        ConnectorIssue::CredentialsMissing => "The connection has no usable credentials",
     }
 }
 

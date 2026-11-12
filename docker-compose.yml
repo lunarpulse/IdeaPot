@@ -175,6 +175,7 @@ services:
       default:
         aliases:
           - public-web.connector-fake.test
+          - auth-docs.connector-fake.test
 
   app-e2e:
     profiles: ["e2e"]
@@ -196,11 +197,15 @@ services:
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
       IDEAPOT_CONNECTORS_CONFIG: /config/connectors-e2e.json
+      # Operator-owned connector secrets (docs/connector-credentials.md): a
+      # read-only directory; Playwright rotates the files in the same volume.
+      IDEAPOT_CONNECTOR_SECRETS_DIR: /run/secrets/ideapot-connectors
       <<: *e2e-s3-env
     # Playwright reaches app-e2e through the internal Compose network.
     # app-e2e intentionally has no host port mapping.
     volumes:
       - ./config:/config:ro
+      - connector-secrets-e2e:/run/secrets/ideapot-connectors:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -256,6 +261,10 @@ services:
       IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
       AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
       PLAYWRIGHT_BASE_URL: http://app-e2e:8080
+      IDEAPOT_E2E_CONNECTOR_SECRETS_DIR: /connector-secrets
+      # `connectors check` reads the same files the server reads.
+      IDEAPOT_CONNECTOR_SECRETS_DIR: /connector-secrets
+      IDEAPOT_CONNECTORS_CONFIG: /config/connectors-e2e.json
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
       TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
@@ -270,6 +279,7 @@ services:
       - ./demo:/demo:ro
       # attachments.spec.ts reads pdf/docx/image.max_bytes from the versioned input budget.
       - ./config:/config:ro
+      - connector-secrets-e2e:/connector-secrets
     depends_on:
       app-e2e:
         condition: service_started
@@ -303,6 +313,7 @@ services:
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
       IDEAPOT_CONNECTORS_CONFIG: /config/connectors-e2e.json
+      IDEAPOT_CONNECTOR_SECRETS_DIR: /run/secrets/ideapot-connectors
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
       TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
@@ -314,6 +325,7 @@ services:
       - ./e2e:/e2e:ro
       - ./demo:/demo:ro
       - ./config:/config:ro
+      - connector-secrets-turso-e2e:/run/secrets/ideapot-connectors:ro
     depends_on:
       rustfs-turso-init:
         condition: service_completed_successfully
@@ -338,6 +350,9 @@ services:
       IDEAPOT_CONTEXT_INPUT_BUDGET: ${IDEAPOT_E2E_CONTEXT_INPUT_BUDGET:-1500}
       AI_TEST_SCENARIO: ${AI_TEST_SCENARIO:-fixed-answer}
       PLAYWRIGHT_BASE_URL: http://app-e2e-turso:8080
+      IDEAPOT_E2E_CONNECTOR_SECRETS_DIR: /connector-secrets
+      IDEAPOT_CONNECTOR_SECRETS_DIR: /connector-secrets
+      IDEAPOT_CONNECTORS_CONFIG: /config/connectors-e2e.json
       TRACER_OWNER_PASSWORD: ${TRACER_OWNER_PASSWORD:?Set TRACER_OWNER_PASSWORD in .env}
       TRACER_OBSERVER_PASSWORD: ${TRACER_OBSERVER_PASSWORD:?Set TRACER_OBSERVER_PASSWORD in .env}
       TRACER_CONSULTANT_PASSWORD: ${TRACER_CONSULTANT_PASSWORD:?Set TRACER_CONSULTANT_PASSWORD in .env}
@@ -349,6 +364,7 @@ services:
       - ./e2e:/e2e
       - ./demo:/demo:ro
       - ./config:/config:ro
+      - connector-secrets-turso-e2e:/connector-secrets
       - turso-e2e-data:/data
     depends_on:
       app-e2e-turso:
@@ -367,3 +383,5 @@ volumes:
   turso-e2e-data:
   rustfs-e2e-data:
   rustfs-turso-e2e-data:
+  connector-secrets-e2e:
+  connector-secrets-turso-e2e:

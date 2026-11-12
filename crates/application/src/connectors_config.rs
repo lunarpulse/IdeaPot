@@ -5,16 +5,24 @@
 //! [`ConnectorsConfig::parse`].
 //!
 //! ```json
-//! { "version": 1, "basis": "fixture", "connections": [
+//! { "version": 2, "basis": "fixture", "connections": [
 //!   { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
 //!     "boundary": "connection_internal", "network": "private",
-//!     "origins": ["http://connector-fake:8090"] } ] }
+//!     "origins": ["http://connector-fake:8090"],
+//!     "auth": { "scheme": "none" } } ] }
 //! ```
+//!
+//! Every connection names how it authenticates: `{"scheme":"none"}` or
+//! `{"scheme":"bearer","secret_file":"<name>"}`. The name is a file inside
+//! the operator's `IDEAPOT_CONNECTOR_SECRETS_DIR`; the value never appears
+//! here. A `bearer` connection with an `http` origin needs an explicit
+//! `"allow_http_credentials": true` (test fakes only).
 //!
 //! An origin is scheme, host and port exactly; its host is a domain name
 //! (never an IP literal) and carries no path, userinfo, query or fragment.
-//! The config holds no secret. A parse error never echoes the file's text.
+//! The config holds no secret and a parse error never echoes the file's text.
 
+use crate::ports::connector::SecretFileName;
 use ideapot_domain::source::{connection_id_is_valid, SourceBoundary};
 use ideapot_wire::connector::{
     ONLINE_ADDRESS_CONTROL, ONLINE_ADDRESS_EMPTY, ONLINE_ADDRESS_MAX_CHARS,
@@ -25,7 +33,7 @@ use serde::Deserialize;
 use url::{Host, Url};
 
 /// Highest config version this build understands.
-pub const SUPPORTED_VERSION: u32 = 1;
+pub const SUPPORTED_VERSION: u32 = 2;
 const MAX_CONNECTIONS: usize = 32;
 const MAX_ORIGINS: usize = 32;
 const MAX_LABEL_CHARS: usize = 80;
@@ -85,6 +93,16 @@ impl Origin {
     }
 }
 
+/// How a connection authenticates. Holds a secret file's name, never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectorAuth {
+    /// No credentials: nothing is read and no authorization is sent.
+    None,
+    /// `Authorization: Bearer <secret>`, the secret read per fetch from the
+    /// file of this name.
+    Bearer { secret_file: SecretFileName },
+}
+
 /// One operator-configured web connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebConnection {
@@ -93,6 +111,9 @@ pub struct WebConnection {
     pub boundary: SourceBoundary,
     pub network: NetworkPolicy,
     pub origins: Vec<Origin>,
+    pub auth: ConnectorAuth,
+    /// Credentials may go to this connection's `http` origins (test fakes).
+    pub allow_http_credentials: bool,
 }
 
 impl WebConnection {
@@ -132,6 +153,17 @@ struct RawConnection {
     boundary: RawBoundary,
     network: RawNetwork,
     origins: Vec<String>,
+    auth: RawAuth,
+    #[serde(default)]
+    allow_http_credentials: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAuth {
+    scheme: String,
+    #[serde(default)]
+    secret_file: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -222,6 +254,42 @@ impl ConnectorsConfig {
                 }
                 origins.push(origin);
             }
+            // Errors name the connection id only, never a name or a value.
+            let auth = match (
+                connection.auth.scheme.as_str(),
+                &connection.auth.secret_file,
+            ) {
+                ("none", None) => ConnectorAuth::None,
+                ("bearer", Some(name)) => {
+                    let secret_file = SecretFileName::new(name).ok_or_else(|| {
+                        fail(&format!(
+                            "connector {}: invalid secret file name",
+                            connection.id
+                        ))
+                    })?;
+                    if !connection.allow_http_credentials
+                        && origins.iter().any(|origin| origin.scheme == "http")
+                    {
+                        return Err(fail(&format!(
+                            "connector {}: credentials over http need allow_http_credentials",
+                            connection.id
+                        )));
+                    }
+                    ConnectorAuth::Bearer { secret_file }
+                }
+                ("bearer", None) => {
+                    return Err(fail(&format!(
+                        "connector {}: invalid secret file name",
+                        connection.id
+                    )))
+                }
+                _ => {
+                    return Err(fail(&format!(
+                        "connector {}: unsupported auth scheme",
+                        connection.id
+                    )))
+                }
+            };
             connections.push(WebConnection {
                 id: connection.id,
                 label: connection.label,
@@ -234,6 +302,8 @@ impl ConnectorsConfig {
                     RawNetwork::Private => NetworkPolicy::Private,
                 },
                 origins,
+                auth,
+                allow_http_credentials: connection.allow_http_credentials,
             });
         }
         Ok(Self { connections })
@@ -427,13 +497,14 @@ pub fn check_redirect(
 mod tests {
     use super::*;
 
-    const CONFIG: &str = r#"{ "version": 1, "basis": "fixture", "connections": [
+    const CONFIG: &str = r#"{ "version": 2, "basis": "fixture", "connections": [
       { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
         "boundary": "connection_internal", "network": "private",
-        "origins": ["http://connector-fake:8090"] },
+        "origins": ["http://connector-fake:8090"], "auth": {"scheme": "none"} },
       { "id": "fake-public", "kind": "web", "label": "Fake public web",
         "boundary": "public_web", "network": "public",
-        "origins": ["https://Docs.Example.test/", "http://public-web.connector-fake.test:8090"] } ] }"#;
+        "origins": ["https://Docs.Example.test/", "http://public-web.connector-fake.test:8090"],
+        "auth": {"scheme": "none"} } ] }"#;
 
     fn config() -> ConnectorsConfig {
         ConnectorsConfig::parse(CONFIG).unwrap()
@@ -463,15 +534,16 @@ mod tests {
     fn invalid_configs_are_refused_without_echoing_values() {
         let secret = "SECRET-VALUE-9f3";
         let one = |connection: &str| {
-            format!(r#"{{"version":1,"basis":"b","connections":[{connection}]}}"#)
+            format!(r#"{{"version":2,"basis":"b","connections":[{connection}]}}"#)
         };
-        let good = r#""id":"a","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["http://a.test"]"#;
+        let good = r#""id":"a","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["http://a.test"],"auth":{"scheme":"none"}"#;
         let with = |from: &str, to: &str| one(&format!("{{{}}}", good.replace(from, to)));
         let cases = vec![
             "not json".to_owned(),
-            r#"{"version":2,"basis":"b","connections":[]}"#.into(),
-            r#"{"version":1,"basis":" ","connections":[]}"#.into(),
-            r#"{"version":1,"basis":"b","connections":[],"extra":1}"#.into(),
+            r#"{"version":1,"basis":"b","connections":[]}"#.into(),
+            r#"{"version":3,"basis":"b","connections":[]}"#.into(),
+            r#"{"version":2,"basis":" ","connections":[]}"#.into(),
+            r#"{"version":2,"basis":"b","connections":[],"extra":1}"#.into(),
             one(&format!("{{{good},\"token\":\"{secret}\"}}")),
             with(r#""id":"a""#, r#""id":"A""#),
             with(r#""id":"a""#, r#""id":"a/b""#),
@@ -511,18 +583,18 @@ mod tests {
             assert!(!error.contains("a.test"), "{error}");
         }
         // Duplicate ids and too many connections.
-        let dup = format!(r#"{{"version":1,"basis":"b","connections":[{{{good}}},{{{good}}}]}}"#);
+        let dup = format!(r#"{{"version":2,"basis":"b","connections":[{{{good}}},{{{good}}}]}}"#);
         assert!(ConnectorsConfig::parse(&dup).is_err());
         let many = (0..33)
             .map(|index| {
                 format!(
-                    r#"{{"id":"c{index}","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["http://a.test"]}}"#
+                    r#"{{"id":"c{index}","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["http://a.test"],"auth":{{"scheme":"none"}}}}"#
                 )
             })
             .collect::<Vec<_>>()
             .join(",");
         assert!(ConnectorsConfig::parse(&format!(
-            r#"{{"version":1,"basis":"b","connections":[{many}]}}"#
+            r#"{{"version":2,"basis":"b","connections":[{many}]}}"#
         ))
         .is_err());
         let origins = (0..33)
@@ -533,7 +605,92 @@ mod tests {
             ConnectorsConfig::parse(&with(r#"["http://a.test"]"#, &format!("[{origins}]")))
                 .is_err()
         );
-        assert!(ConnectorsConfig::parse(r#"{"version":1,"basis":"b","connections":[]}"#).is_ok());
+        assert!(ConnectorsConfig::parse(r#"{"version":2,"basis":"b","connections":[]}"#).is_ok());
+    }
+
+    fn with_auth(origin: &str, auth: &str, extra: &str) -> String {
+        format!(
+            r#"{{"version":2,"basis":"b","connections":[{{"id":"conn-1","kind":"web","label":"L","boundary":"public_web","network":"public","origins":["{origin}"]{auth}{extra}}}]}}"#
+        )
+    }
+
+    #[test]
+    fn auth_is_required_and_names_a_secret_file_without_a_value() {
+        // A bearer connection over https needs nothing else.
+        let ok = ConnectorsConfig::parse(&with_auth(
+            "https://a.test",
+            r#","auth":{"scheme":"bearer","secret_file":"docs-token"}"#,
+            "",
+        ))
+        .unwrap();
+        assert_eq!(
+            ok.web("conn-1").unwrap().auth,
+            ConnectorAuth::Bearer {
+                secret_file: SecretFileName::new("docs-token").unwrap()
+            }
+        );
+        // Over http it needs the explicit flag.
+        let http = |extra: &str| {
+            with_auth(
+                "http://a.test",
+                r#","auth":{"scheme":"bearer","secret_file":"docs-token"}"#,
+                extra,
+            )
+        };
+        assert!(ConnectorsConfig::parse(&http(r#","allow_http_credentials":true"#)).is_ok());
+        for refused in [http(""), http(r#","allow_http_credentials":false"#)] {
+            assert_eq!(
+                ConnectorsConfig::parse(&refused).unwrap_err(),
+                "connectors config: connector conn-1: credentials over http need allow_http_credentials"
+            );
+        }
+        // No credentials over http is the normal case.
+        let none = with_auth("http://a.test", r#","auth":{"scheme":"none"}"#, "");
+        assert_eq!(
+            ConnectorsConfig::parse(&none)
+                .unwrap()
+                .web("conn-1")
+                .unwrap()
+                .auth,
+            ConnectorAuth::None
+        );
+        let name = "connectors config: connector conn-1: invalid secret file name";
+        let scheme = "connectors config: connector conn-1: unsupported auth scheme";
+        for (auth, expected) in [
+            (r#","auth":{"scheme":"bearer","secret_file":"../x"}"#, name),
+            (r#","auth":{"scheme":"bearer","secret_file":"a/b"}"#, name),
+            (r#","auth":{"scheme":"bearer","secret_file":"A"}"#, name),
+            (r#","auth":{"scheme":"bearer","secret_file":""}"#, name),
+            (
+                r#","auth":{"scheme":"bearer","secret_file":".hidden"}"#,
+                name,
+            ),
+            (r#","auth":{"scheme":"bearer"}"#, name),
+            (r#","auth":{"scheme":"basic","secret_file":"x"}"#, scheme),
+            (r#","auth":{"scheme":"oauth_client_credentials"}"#, scheme),
+            (r#","auth":{"scheme":"NONE"}"#, scheme),
+            (r#","auth":{"scheme":"none","secret_file":"x"}"#, scheme),
+        ] {
+            assert_eq!(
+                ConnectorsConfig::parse(&with_auth("https://a.test", auth, "")).unwrap_err(),
+                expected,
+                "{auth}"
+            );
+        }
+        // A missing `auth`, an unknown key inside it and a version 1 file
+        // are refused as invalid documents.
+        for text in [
+            with_auth("https://a.test", "", ""),
+            with_auth(
+                "https://a.test",
+                r#","auth":{"scheme":"none","token":"abc"}"#,
+                "",
+            ),
+        ] {
+            let error = ConnectorsConfig::parse(&text).unwrap_err();
+            assert!(error.starts_with("connectors config: not a valid config document"));
+            assert!(!error.contains("abc"));
+        }
     }
 
     fn address(raw: &str) -> Result<String, AddressProblem> {

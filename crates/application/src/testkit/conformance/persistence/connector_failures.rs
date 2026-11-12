@@ -41,10 +41,10 @@ pub(super) async fn connector_failures(
     };
     let config = || {
         ConnectorsConfig::parse(
-            r#"{ "version": 1, "basis": "fixture", "connections": [
+            r#"{ "version": 2, "basis": "fixture", "connections": [
               { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
                 "boundary": "connection_internal", "network": "private",
-                "origins": ["http://connector-fake:8090"] } ] }"#,
+                "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] } ] }"#,
         )
         .unwrap()
     };
@@ -432,4 +432,9 @@ pub(super) async fn connector_failures(
         );
         transcript.push_str(&format!("connector_failures: {name} unavailable\n"));
     }
+    // Entry 3's scenario runs from here, boxed for the same stack reason.
+    Box::pin(super::connector_credentials::connector_credentials(
+        h, owner, member, transcript,
+    ))
+    .await;
 }

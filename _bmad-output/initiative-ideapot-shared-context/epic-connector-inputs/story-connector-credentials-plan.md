@@ -3,13 +3,13 @@ title: 'connector 자격 증명 소유·저장·회전과 비노출'
 type: 'feature'
 ticket: '3'
 created: '2026-11-11'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'bb77ceb55c8720c76aa1048f8013f5d5b7102183'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -126,9 +126,63 @@ deferred: []
 
 ## Implementation Notes
 
+baseline `bb77ceb`(11.1·11.2 커밋 뒤)의 실제 이름에 맞춰 구현했다. 계획의 보안·행동 계약(Intent Contract)은 모순 없이 그대로 지켰고, 계획과 달라진 점은 아래 Plan Change Log에 적었다.
+
+**재확인한 이름(11.1·11.2 이후).** `ConnectorPorts { commit, reads, access, fetch, ids, content, admission, clock }`는 그대로이고 자격 증명 port는 `ConnectorFetchPort::credentials()`로 닿는다(`AppState`·`ConnectorPorts` 리터럴 변경 없음). 서비스는 wire DTO를 직접 받으므로(11.1) 자격 증명 단계는 세 명령(`preview`·`register`·`import_again`)이 모두 지나는 `services/connector.rs::attempt` 한 곳에 들어갔다. admission은 프로세스 static + `ConnectorPorts.admission`(11.2)이라 허가(`admit`) 하나가 파일 읽기와 재시도를 함께 덮는다. 정규화는 `normalize_address`/`admit` 분리(11.1)를 그대로 쓰므로 비구성원·replay·정책 거절은 `attempt`에 닿기 전에 끝난다.
+
+**파일(층별).**
+- domain: `source.rs`(`ConnectorIssue::CredentialsMissing`: 태그·`describe()`·canonical), 새 golden 정확히 하나 `workbench_material_registered_web_credentials_missing.canonical.hex`(기존 hex 불변), `tests/workbench.rs`(고정표에 행 추가)·`tests/workbench_golden.rs`(사례 추가). decode 검증(`try_from`)은 새 값을 다른 issue와 같게 다룬다(`ConnectionNotConfigured`만 저장 금지).
+- application: `ports/connector.rs`(`ConnectorSecret`·`CredentialProblem`·`SecretFileName`·`ConnectorCredentialPort`, `ConnectorFetchPort::credentials()`, `WebFetchRequest.credential`, `FetchedBody::echoes`), `connectors_config.rs`(v2, `ConnectorAuth`, `WebConnection.auth`·`allow_http_credentials`), `services/connector.rs`(`attempt`·`fetch_once`), `lib.rs`, `testkit/connector_stub.rs`(스크립트 credential store·제공자 인증·횟수 기록·반향 모드), `testkit/inspection.rs`(`secret_forms`·`assert_secret_absent` 공용), conformance `persistence/connector_credentials.rs`(새; `connector_failures` 시나리오 끝에서 `Box::pin`), 테스트 `tests/connector_credentials.rs`(13), 기존 테스트·conformance의 설정 문자열을 v2로.
+- adapters: `connector/credential.rs`(`FileCredentialStore`·`SecretsDirProblem`), `connector/auth.rs`(`bearer` = 코드베이스에서 `expose()`를 부르는 유일한 production 지점; 소스 스캔 단위 테스트가 고정), `connector/web.rs`(hop마다 헤더·http 가드·성공 echo 방어), `connector/fake.rs`(`accept_bearer`·`hold_ms`·`echo_authorization`·`GET /__control/auth/{path}`), `Cargo.toml`(`connector` feature에 `tokio/io-util`, dev-dependency `tracing-subscriber`에 `tracing-log` feature), 테스트 `tests/connector_credentials.rs`(7)·credential 단위 7·auth 단위 2.
+- server: `connectors.rs`(`connector_from_path(path, secrets_dir)`; `main.rs`는 건드리지 않았다 — `connector_from_env`가 두 env를 읽는다), `tests/connector_credential_access.rs`(1), `sse/tests.rs`(1).
+- cli: `connectors check`(`connectors_check.rs`, 단위 4), `Cargo.toml`(adapters `connector` feature).
+- e2e·compose·문서: `config/connectors-e2e.json`(v2 + `fake-auth-docs`), `e2e/connector-credentials.spec.ts`(3 tests), `e2e/support.ts`(`connectorSecret`·`fakeAuthStats`·`captureResponses`, `FakeDocument`에 세 키), `e2e/playwright.config.ts`(testMatch), `docker-compose.yml`, `docs/connector-credentials.md`, `README.md`, `.gitignore`, `deferred-work.md`.
+
+**사용자 WIP 공유 파일의 내가 바꾼 줄(오케스트레이터가 snapshot→현재 diff로 stage).** `docker-compose.yml`: connector-fake alias 한 줄; `app-e2e`·`app-e2e-turso`에 `IDEAPOT_CONNECTOR_SECRETS_DIR` env와 `connector-secrets-*:/run/secrets/ideapot-connectors:ro` 볼륨; `playwright`·`playwright-turso`에 env 세 줄(`IDEAPOT_E2E_CONNECTOR_SECRETS_DIR`·`IDEAPOT_CONNECTOR_SECRETS_DIR`·`IDEAPOT_CONNECTORS_CONFIG`)과 `connector-secrets-*:/connector-secrets` 볼륨; 최하단 `volumes:`에 두 볼륨(모두 줄 추가). `README.md`: e2e 수치 문장(63/173 → 64/176), `connector-credentials.spec.ts` 설명 한 줄, 연결 설정 문단의 `version: 1` → `2`와 `auth` 서술(옛 문장이 틀려져 최소 수정), runbook 링크 문단. `.gitignore`: `/secrets/` 한 줄 추가. `Cargo.lock`: adapters dev-dependency `tracing-subscriber`의 `tracing-log` feature로 lock이 갱신됐다(`tracing-log 0.2.0`은 이미 lock에 있는 crate). `crates/server/Cargo.toml`·`main.rs`·`otel.rs`·`.env.example`·`xtask`는 건드리지 않았다.
+
+**결정(계획이 열어 둔 것·보수적 선택).**
+- **읽기 시점.** `attempt`는 admission permit을 잡은 뒤에야 파일을 읽는다. permit은 재시도까지 하나가 덮는다(구성원 빈도 창에 시작 하나).
+- **재시도 마감(리뷰 후 정정: ClockPort 산술 제거).** 단조 마감 하나(`tokio::time::Instant`)가 읽기·요청·재읽기·재시도를 모두 덮는다. 남은 시간이 0이면 재시도하지 않고 `AccessDenied`를 유지한다. 재시도의 `WebBudget.timeout_ms`는 남은 시간이다. 재읽기 실패(파일 삭제·불량)는 첫 거부 관찰을 유지한다(`AccessDenied`).
+- **echo 방어 위치.** `FetchedBody::echoes`(본문·`etag`·`final_address`의 secret 바이트) 하나를 어댑터(계획 위치)와 서비스 `fetch_once`가 함께 쓴다. 서비스 쪽은 다른 port 구현(엔트리 7·9)이나 stub이 반향해도 아무것도 저장되지 않게 하는 깔때기다.
+- **`ConnectorSecret::appears_in`.** 계획의 `expose`·`same_value`에 반향 탐지용 `appears_in(&[u8])`를 더했다(값을 내보내지 않는다).
+- **FileCredentialStore 검사 순서(리뷰 후 정정).** 파일을 먼저 `O_NONBLOCK`으로 열고(심볼릭 링크 허용) 열린 fd로 판정한다: `/proc/self/fd/<fd>` 실제 경로가 디렉터리 안 → 정규 파일 → 모드 → 크기(줄바꿈 포함 8192 초과는 `TooLarge`) → `take(8193)` 읽기 → 개행 하나 제거 → `ConnectorSecret::new`. 디렉터리는 canonical이고 그룹·기타가 쓸 수 없어야 한다.
+- **설정 오류 문장.** 계획의 고정 문장에 기존 접두사 `connectors config: `를 붙였다(`connectors config: connector {id}: invalid secret file name` 등; 모든 파서 오류가 같은 접두사를 쓰므로 시작 로그 표면이 하나다). `none`에 `secret_file`이 있으면 `unsupported auth scheme`, `bearer`에 `secret_file`이 없으면 `invalid secret file name`이다. `allow_http_credentials: true`가 `none` 연결에 있어도 거절하지 않는다(무해).
+- **stub 제공자 인증.** 허용 집합은 `auth: bearer` 연결에만 적용된다(`auth: none` 연결의 요청은 허용 집합과 무관하게 `Presented::Missing`으로 기록되고 판정되지 않는다).
+- **`connectors check`.** 인자는 정확히 `check`, 설정·사용법 오류 exit 2, 준비 안 됨·디렉터리 문제 exit 1. 디렉터리 미설정은 CLI 고정 문장(`connector secrets directory is not set (IDEAPOT_CONNECTOR_SECRETS_DIR)`), 디렉터리 불량은 시작 실패 문장을 stderr로 쓴다.
+- **server 테스트.** 11.1 `online_material_access.rs`와 같이 HTTP 소켓이 아니라 server function을 직접 호출한다(기존 방식 유지). SSE는 프레임이 종류·cursor뿐임을 `sse/tests.rs` 단위 테스트로 `CredentialsMissing` 등록에 대해 고정했다.
+- **TRACE 캡처(adapters).** `reqwest`는 `log` 크레이트로만 쓰므로 dev-dependency `tracing-subscriber`의 `tracing-log` feature로 브리지해 `reqwest`·`hyper_util` 이벤트를 양성 대조로 캡처한다. 캡처는 이 테스트 binary의 유일한 전역 subscriber이고, fake 서버는 별도 스레드 런타임에서 돈다. `hyper` 자체는 tracing feature가 꺼져 있어 `hyper_util`(연결·풀)이 캡처 대상이다. 헤더 민감 표시는 `auth.rs` 단위 테스트(`Debug` = `Sensitive`, `build()`된 요청의 `is_sensitive()`)가 고정한다.
+
+**테스트.** 신규 42개 + 확장: application `connector_credentials` 13, ports 단위 5, 설정 단위 1(+기존 케이스 v2), conformance `connector_credentials` 시나리오 1(memory·Turso·PG 모두 통과: persistence_conformance 1, Turso 7, PG 1), adapters `connector_credentials` 7·credential 단위 7·auth 단위 2, server `connector_credential_access` 1·sse 1·connectors 1, cli 4, domain 고정표 행·golden 사례 1개 추가(domain 129+ 통과, 새 golden 1·기존 hex 변경 0). 변이 확인: echo 방어·`same_value`·남은 시간 검사·재읽기 조건을 각각 끄면 해당 테스트가 실패함을 한 번씩 확인했다(서비스 4곳, 어댑터 echo 1곳).
+
+**e2e.** `connector-credentials.spec.ts` 정확히 3 tests(64 spec / 63 existing / stack당 176; README 수치 63/173에서 +1/+3). PG 게이트 override로 `connector-credentials`·`online-material`·`connector-failures` 10 tests 통과, `connector-credentials` `--repeat-each=4` 12 tests 통과, `topic-workbench`·`sharing`·`attachments`·`live-updates` 6 tests 통과. Turso e2e 프로필과 전체 suite는 실행하지 않았다(conformance만 Turso 통과). 첫 e2e 빌드에서 11.2 코드의 `hyper::Error::is_parse_too_large`가 `hyper`의 `server` feature 없는 빌드(운영 `ideapot-server --features otel`)에서 컴파일되지 않음을 발견해 `is_parse()` 하나로 고쳤다(`is_parse`가 head 길이·status 오류를 모두 포함; 로컬 워크스페이스 빌드는 connector-fake가 feature를 켜서 가려져 있었다).
+
 ## Plan Change Log
 
+- 2026-11-11 구현 중 변경: 계획 작성 시점(11.1·11.2 이전)의 이름을 코드에 맞춰 바꿨다 — `ConnectorFetchPort::credentials()`(계획 그대로), `WebFetcher::new(config, FileCredentialStore)`와 `with_credentials`(계획의 "WebFetcher가 store를 소유"), `connector_from_path(path, secrets_dir)`(main.rs 변경 없음), wire DTO를 서비스가 직접 받는 구조에 맞춘 단일 `attempt` 깔때기.
+- `ConnectorSecret::appears_in`·`FetchedBody::echoes` 추가, echo 방어를 어댑터와 서비스 깔때기 양쪽에 둠(계획은 어댑터만).
+- `ConnectorsConfig` 오류 문장에 `connectors config: ` 접두사 유지, `SecretFileName`은 `ports/connector.rs`에 정의(config가 import).
+- 재시도 마감은 `ClockPort` 기반 남은 시간(`WebBudget.timeout_ms` 축소 복사)으로 구현.
+- `FileCredentialStore`: `open(config, dir)`·`from_env`·`unconfigured()`; 디렉터리 문제는 `SecretsDirProblem`(NotSet/NotUsable, 같은 고정 문장). 열린 핸들 `metadata`로 판정.
+- 공용 testkit `inspection::{secret_forms, assert_secret_absent}`를 application 안에 더해 application·server·conformance 테스트가 공유(adapters 테스트는 testkit feature 없이 자체 사본).
+- `README.md`의 연결 설정 문단을 v2로 고침(계획의 "링크 한 줄과 수치 줄만"보다 한 문단 더).
+- 11.2의 `malformed_head`가 `hyper::Error::is_parse_too_large()`(hyper `server` feature 필요)를 써서 fake 없는 운영 빌드가 깨짐 → `is_parse()`로 교체(동작 동일: `Kind::Parse(_)` 전체).
+- 리뷰 반영(Review Triage Log): open-first containment, 금지 값 집합·형태 열거 단일화, 단조 마감(`tokio::time`), 디렉터리 쓰기 가능 거절(`SecretsDirProblem::Writable`), `.dockerignore`, 전 crate 소스 스캔.
+- 새 외부 crate 없음: `tracing-subscriber`는 workspace 선언 crate(dev-dependency, `tracing-log` feature만 추가; `tracing-log`는 이미 lock에 있음).
+
+
 ## Review Triage Log
+
+2026-11-12 리뷰(gpt-6.1-sol, glm-5.3) 처리 — 모두 코드에서 확인한 뒤 반영:
+- S1 [P1] 열린 파일에 containment 결합: 이제 파일을 **먼저 `O_NONBLOCK`으로 연 뒤** `/proc/self/fd/<fd>`의 `readlink`(rename으로 교체된 파일의 ` (deleted)` 접미사 제거)가 정규화된 디렉터리 안인지, 이어서 같은 fd의 `fstat`(정규 파일·모드·크기)를 판정한다. 경로 canonicalize→재열기 구조를 없앴다. 시험 가능한 seam `verify_opened(&File, dir)`; 단위 테스트: 밖에서 연 파일은 사전 검사 없이도 `OutsideDirectory`, 디렉터리 구성요소를 밖으로 바꾼 링크, FIFO 교체(2초 timeout 안에 `NotRegularFile`), 열린 뒤 rename으로 교체된 파일은 완전한 옛 값. deferred-work의 TOCTOU 항목은 삭제했다. 첫 구현의 canonicalize(/proc/self/fd) 방식이 회전 중 `Unreadable`을 내는 것을 동시 회전 테스트가 잡아 `readlink`로 바꿨다.
+- S2 [P1] 재시도 응답은 옛 값 A와 새 값 B를 모두 금지 값으로 검사한다(`fetch_once(..., forbidden)`). 회귀: 거부→회전→옛 토큰 반향.
+- S3 [P1/P2] `web.rs`는 매 hop 요청 전에 hop 주소(원문·percent 해제본)에 secret의 어느 형태든 있으면 요청하지 않고 `InvalidResponse`로 끝낸다. 테스트: 같은 origin redirect의 경로에 모든 형태(원문·percent)를 실어도 hop 요청 0, near miss는 정상.
+- S4 [P1, 축소] 형태 열거를 `ports/connector.rs::secret_forms` 한 곳으로 옮겨 가드(`ConnectorSecret::appears_in_field`: ETag·최종 주소·hop URL, percent 해제 포함, 어댑터·서비스 양쪽)와 테스트 helper(`inspection::secret_forms`, 어댑터 테스트)가 공유한다. 본문은 계속 verbatim만(승인된 이월). 테스트: 모든 형태의 ETag·주소·Location 거절, 마지막 글자만 바꾼 near miss 통과, 본문의 변환 반향은 통과(이월 고정).
+- S5 [P2] 마감: 서비스 `attempt`가 `tokio::time::Instant` 마감 하나(`web.timeout_ms`)를 만들고 첫 읽기·첫 요청·재읽기·재시도를 모두 `timeout_at`으로 자른다(ClockPort 산술 제거; 시계가 멈추거나 역행해도 총 시간 ≤ 한도). 첫 읽기가 시간 안에 안 끝나면 `CredentialsMissing`(요청 0), 재읽기가 늦으면 첫 거부 유지, 재시도가 한도를 넘으면 `TimedOut`. 재시도 `WebBudget.timeout_ms`는 남은 시간이다. 모순된 주석을 고쳤다. 테스트(`start_paused`): 남은 시간 [3000, 3000/2000/10], 느린 재읽기, 느린 첫 읽기, 거짓 시계.
+- S6 [P3] `open()`은 그룹·기타가 쓸 수 있는 디렉터리(`mode & 0o022`)를 `SecretsDirProblem::Writable`(고정 문장)로 거절. 0755·0750·0700 통과, 0775·0777·1777 거절. runbook 갱신. e2e named volume(0755 root)·k8s 마운트 모양은 통과한다.
+- S7 [P1] `.dockerignore`에 `secrets`·`/secrets`·`**/secrets` 추가, runbook에 "Git·Docker build context 밖" 문장.
+- S8 [P3] 소스 스캔 테스트를 모든 crate·xtask의 `src` 트리로 넓히고 허용 목록(auth.rs, testkit/connector_stub.rs)을 명시했다(새 호출 지점은 실패).
+- T1 e2e 누출 오라클이 모든 인코딩 형태(`secretForms`)로 응답·DOM·SSE·CLI를 검사하고, 각 표면에 기대 내용이 있음(응답 본문 문자열, SSE 프레임 ≥1)을 먼저 단언한다. T2 `http` 자격 증명 런타임 가드는 `web.rs` 단위 테스트가 파서를 우회해 직접 검증(가드 없는 대조군은 `ProviderError`). T3 `from_env` 삭제. T4 `CredentialsMissing`이 admitted start로 세어짐(창 1, 두 번째 미리보기는 읽기 0). T5 어댑터 테스트는 공유 `secret_forms`. T6 import-again digest의 세 상태(A·B 손 오라클, 파일 없음=batch 0, 파일 삭제·폐기 뒤 같은 요청 replay). T7 `connectorSecret`은 실패 시 staged 파일을 지우고 `connectorSecretsCleanup`이 `.staged-*`까지 정리한다.
+- 이월(구현 안 함): 본문 텍스트의 변환 에코 탐지, 실제 HTTP middleware 서버 테스트, 제공자별 분류, 전역 OTel span 필터.
 
 ## Design Notes
 
@@ -168,3 +222,13 @@ deferred: []
 12. compose는 e2e 두 프로필만 named volume으로 배선한다(Playwright가 rw로 무작위 토큰을 원자 교체, 앱은 ro). 운영 `app` 배선은 runbook의 override 예시로 두고 committed `app`·`daemon` 서비스는 바꾸지 않는다. 무재시작 회전에는 디렉터리 마운트를, compose 단일 파일 secret은 재생성 또는 제자리 덮어쓰기 회전을 안내한다.
 13. 사용자 미커밋 파일 중 `docker-compose.yml`·`.gitignore`에는 줄 추가만, `README.md`에는 사용자 Observability 절 밖의 링크 한 줄 추가와 e2e 수치 줄 갱신만, `main.rs`는 엔트리 1 `WebFetcher` 조립 줄만 하고, runbook 본문은 새 `docs/connector-credentials.md`에 둔다. `otel.rs`·`.env.example`·`xtask`는 건드리지 않는다.
 14. 새 browser spec 1개·정확히 3 tests로 엔트리 2 후 63 / 62 / 173에서 64 spec files / 63 existing / backend stack당 176 tests를 목표로 한다. 새 golden은 `CredentialsMissing` 미확인 등록 하나다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `bb77ceb`.
+- 게이트: fmt, clippy(workspace, s3, extract), workspace test 3008 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG), xtask verify, wasm build/clippy, license 통과.
+- e2e: README 기준 64 spec files / 63 `existing` / 176 tests per stack. 전체 실행 두 번(총 4 stage)에서 PG는 `invariant-impact.spec.ts:28`(page.goto 15 s timeout, 11.1·11.2에서도 기록된 부하 flake)만, Turso는 `topic-workbench.spec.ts:15`(90 s, 문서화된 전체 실행 한정 flake)와 한 번 `connector-failures.spec.ts:152`(알림 수를 폴링 없이 단언하던 11.2 테스트 경쟁 — `expect.poll`로 고침)만 실패했고 나머지 174/173은 통과했다. 실패한 스펙 `invariant-impact`·`connector-failures`·`connector-credentials`를 새 PG 스택에서 `--repeat-each=3`으로 돌려 신규 3 spec(connector-credentials)은 단독 2/3 순환 통과했다; 3번째 순환의 2개 실패는 11.2가 이월한 "e2e 스펙 간 구성원 시작 빈도 창 공유"(60회/60초)가 repeat 실행에서 드러난 것이고(`You have started too many imports recently`) 제품 결함이 아니다. 전체 stage에서는 발생하지 않았다.
+- 새 golden 1개(`workbench_material_registered_web_credentials_missing`), 기존 golden byte-identical. 새 이벤트 variant·migration 없음.
+- 리뷰: 구현자 sonnet-5.5와 다른 gpt-6.1-sol, glm-5.3(edge/intent/blind/gap, 두 chunk). P1 4건(심볼릭 링크 TOCTOU, 회전 뒤 이전 secret 에코, redirect URL에 secret 반사, `.dockerignore`의 secrets 누락)과 P2 마감 시간 포함 15개 PATCH 반영, 각 새 가드는 한 번 제거해 테스트 실패를 확인했다. 보류 항목은 `deferred-work.md`.
+- 11.2에서 넘어온 결함 1건을 함께 고쳤다: 운영 Docker 빌드에서 `hyper::Error::is_parse_too_large`가 hyper `server` feature가 필요해 실패하던 것(`is_parse()`로 대체, 분류 동일).
+- 환경: 사용자의 observability 작업은 커밋에서 제외했다. 공유 파일(README, docker-compose.yml, Cargo.lock, .gitignore)은 원본 기준 hunk 선택으로 이 스토리 hunk만 스테이징했다.

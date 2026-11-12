@@ -32,6 +32,7 @@ mod client_relay_result_review;
 mod client_relay_review;
 mod client_relay_support;
 mod concept;
+mod connector_credentials;
 mod connector_failures;
 mod delivery;
 mod delivery_export;

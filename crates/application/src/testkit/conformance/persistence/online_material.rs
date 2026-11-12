@@ -37,10 +37,10 @@ pub(super) async fn online_material(
     };
     let stub = StubConnectorFetch::new(
         ConnectorsConfig::parse(
-            r#"{ "version": 1, "basis": "fixture", "connections": [
+            r#"{ "version": 2, "basis": "fixture", "connections": [
               { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
                 "boundary": "connection_internal", "network": "private",
-                "origins": ["http://connector-fake:8090"] } ] }"#,
+                "auth": {"scheme": "none"}, "origins": ["http://connector-fake:8090"] } ] }"#,
         )
         .unwrap(),
     );

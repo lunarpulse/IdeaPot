@@ -25,9 +25,13 @@ mod normalize;
 use super::topic_command::{member_snapshot, person, raw_line, topic_command_key};
 use super::workbench::{allowed_materials, commit_workbench_batch, Fold, WorkbenchBatch};
 use super::workbench::{content, domain_error, WorkbenchError};
-use crate::connectors_config::{admit, normalize_address, AddressProblem, WebConnection};
-use crate::input_budget::input_budget;
-use crate::ports::connector::{ConnectorFetchPort, WebFetchOutcome, WebFetchRequest};
+use crate::connectors_config::{
+    admit, normalize_address, AddressProblem, ConnectorAuth, WebConnection,
+};
+use crate::input_budget::{input_budget, WebBudget};
+use crate::ports::connector::{
+    ConnectorFetchPort, ConnectorSecret, WebFetchOutcome, WebFetchRequest,
+};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ConnectorIssue,
     ConnectorKind, ConnectorSource, ContentDigest, DomainEvent, ExpectedStreamVersion, IdPort,
@@ -52,6 +56,8 @@ use ideapot_wire::connector::{
 };
 use normalize::{document, Document};
 use std::collections::BTreeMap;
+use std::time::Duration;
+use tokio::time::{timeout_at, Instant};
 
 const SERVICE: &str = "connector";
 const SOURCES: &str = "ListOnlineSources";
@@ -117,8 +123,51 @@ enum Attempt {
     Failed(ConnectorIssue),
 }
 
+/// One fetch with the secret the connection needs (if any), judged before
+/// normalization. A document that carries any of `forbidden` back (the value
+/// sent and every value read earlier in this attempt) is not a document:
+/// nothing is kept of a response that echoes a credential.
+async fn fetch_once(
+    ports: &ConnectorPorts<'_>,
+    connection: &WebConnection,
+    address: &crate::connectors_config::CheckedAddress,
+    budget: &WebBudget,
+    credential: Option<&ConnectorSecret>,
+    forbidden: &[&ConnectorSecret],
+) -> WebFetchOutcome {
+    let outcome = ports
+        .fetch
+        .fetch_web(WebFetchRequest {
+            connection,
+            address,
+            budget,
+            credential,
+        })
+        .await;
+    match outcome {
+        WebFetchOutcome::Fetched(body) if body.echoes(forbidden) => {
+            WebFetchOutcome::Failed(ConnectorIssue::InvalidResponse)
+        }
+        outcome => outcome,
+    }
+}
+
 /// One fetch inside the web budget, then normalization. A refusal is an
 /// error and never an [`Attempt`]; a failure is a recordable reason.
+///
+/// A `bearer` connection's secret file is read here and nowhere else: once
+/// per fetch, after authorization, replay, the policy check and admission,
+/// and just before the request (so a refused request never touches the
+/// file). A file that cannot be used, or is not read within the time limit,
+/// is `CredentialsMissing` with no request sent. A provider denial reads the
+/// file once more and, only when the value changed (the operator rotated it
+/// meanwhile), tries once more inside the same permit; an unchanged value, a
+/// failed or late re-read and a spent time limit all stay `AccessDenied`.
+///
+/// One monotonic deadline (`web.timeout_ms` from the admitted start) bounds
+/// the credential reads and both requests together, whatever the application
+/// clock does: every await below is cut at it. The value is dropped when
+/// this function returns.
 async fn attempt(
     ports: &ConnectorPorts<'_>,
     member: Uuid,
@@ -133,15 +182,74 @@ async fn attempt(
         .admission
         .admit(member, &connection.id, ports.clock.now_micros())
         .map_err(|refusal| WorkbenchError::Invalid(refusal.message().into()))?;
-    match ports
-        .fetch
-        .fetch_web(WebFetchRequest {
+    let deadline = Instant::now() + Duration::from_millis(budget.timeout_ms);
+    let timed_out = || WebFetchOutcome::Failed(ConnectorIssue::TimedOut);
+    let first = match &connection.auth {
+        ConnectorAuth::None => None,
+        ConnectorAuth::Bearer { secret_file } => {
+            match timeout_at(deadline, ports.fetch.credentials().read(secret_file)).await {
+                Ok(Ok(secret)) => Some(secret),
+                _ => return Ok(Attempt::Failed(ConnectorIssue::CredentialsMissing)),
+            }
+        }
+    };
+    let mut outcome = match timeout_at(
+        deadline,
+        fetch_once(
+            ports,
             connection,
             address,
             budget,
-        })
-        .await
+            first.as_ref(),
+            &first.iter().collect::<Vec<_>>(),
+        ),
+    )
+    .await
     {
+        Ok(outcome) => outcome,
+        Err(_) => timed_out(),
+    };
+    if let (
+        WebFetchOutcome::Failed(ConnectorIssue::AccessDenied),
+        ConnectorAuth::Bearer { secret_file },
+        Some(first),
+    ) = (&outcome, &connection.auth, first.as_ref())
+    {
+        if let Ok(Ok(second)) =
+            timeout_at(deadline, ports.fetch.credentials().read(secret_file)).await
+        {
+            let left_ms = u64::try_from(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX);
+            if !first.same_value(&second) && left_ms > 0 {
+                let retry_budget = WebBudget {
+                    timeout_ms: left_ms,
+                    ..budget.clone()
+                };
+                // Both values stay forbidden in the retry's response.
+                outcome = match timeout_at(
+                    deadline,
+                    fetch_once(
+                        ports,
+                        connection,
+                        address,
+                        &retry_budget,
+                        Some(&second),
+                        &[first, &second],
+                    ),
+                )
+                .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(_) => timed_out(),
+                };
+            }
+        }
+    }
+    match outcome {
         WebFetchOutcome::Refused => Err(not_allowed()),
         WebFetchOutcome::Failed(issue) => Ok(Attempt::Failed(issue)),
         WebFetchOutcome::Fetched(body) => Ok(match document(body, budget) {

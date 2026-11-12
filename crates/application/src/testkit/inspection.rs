@@ -36,6 +36,31 @@ pub fn json_keys(json: &str) -> Vec<String> {
         .collect()
 }
 
+pub use crate::ports::connector::secret_forms;
+
+/// Asserts that no form of any secret occurs in any named surface. A surface
+/// list that is empty or holds only empty surfaces fails: an absence check
+/// over nothing proves nothing.
+pub fn assert_secret_absent(secrets: &[&str], surfaces: &[(String, Vec<u8>)]) {
+    assert!(
+        surfaces.iter().any(|(_, bytes)| !bytes.is_empty()),
+        "no surface was inspected"
+    );
+    for secret in secrets {
+        for form in secret_forms(secret) {
+            for (place, bytes) in surfaces {
+                assert!(
+                    !bytes
+                        .windows(form.len())
+                        .any(|window| window == form.as_bytes()),
+                    "{place} holds a form of a secret ({} bytes)",
+                    form.len()
+                );
+            }
+        }
+    }
+}
+
 std::thread_local! {
     static COMMON_IMPACT_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
