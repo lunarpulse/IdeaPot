@@ -7,7 +7,7 @@ paradigm: 'Rust hexagonal (ports & adapters / clean architecture), SOLID; event-
 scope: 독립적으로 구현하는 IdeaPot 기능 사이의 권한·공유 맥락·출처/버전·변경 영향·AI 실행·영속화·입출력 일관성
 status: final
 created: 2026-10-13
-updated: 2026-10-14
+updated: 2026-11-12
 binds: [FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-13, FR-14, FR-15, FR-16, FR-17, FR-18, FR-19, FR-20, FR-21, FR-22, FR-23, FR-24, FR-25, FR-26, FR-27, FR-28, FR-29, NFR-1, NFR-2, NFR-3, NFR-4, NFR-5, NFR-6]
 sources:
   - ../prd-ideapot-shared-context/prd-ideapot-shared-context.md
@@ -118,7 +118,7 @@ flowchart BT
 
 - **Binds:** 모든 AI 답변·요약·분석·질문 생성, FR-3, FR-8–FR-10, FR-22, NFR-5, NFR-6
 - **Prevents:** AI가 사람 확인 상태를 대행하는 분기, 운영 로그 만료로 영향 분석 불가, 자동 질문의 한도 우회
-- **Rule:** AI 출력 본문은 `ContentStorePort`에 파생물로 저장하고, 출력마다 근거 사용 이벤트를 ledger에 남긴다: 출력 ID, 호출 목적, 수신자, 모델 ID와 조립 규칙 버전, 사용한 근거 `ContentRef`·이벤트 ID, 당시 권한 판정의 ledger 위치, 접근 불가로 빠진 근거의 개수와 이유. 사용 기록 조회도 AD-8을 따른다. 근거가 철회·정정되면 사용 기록으로 영향받은 출력을 찾아 새 사용을 막거나 재검토로 표시한다. AI의 제안은 명령으로만 처리되며 이해 정렬·입장·동의·합의는 사람의 명령으로만 기록된다. 자동 질문·자기 질문·하위 퍼실리테이터 호출은 시작 전에 설정된 하나의 유한 한도를 공유하며, 한도 차감과 소진은 AD-2 경로에서 기록한다. 한도가 설정되지 않으면 자동 시작하지 않는다.
+- **Rule:** AI 출력 본문은 `ContentStorePort`에 파생물로 저장하고, 출력마다 근거 사용 이벤트를 ledger에 남긴다: 출력 ID, 호출 목적, 수신자, 모델 ID와 조립 규칙 버전, 사용한 근거 `ContentRef`·이벤트 ID, 당시 권한 판정의 ledger 위치, 접근 불가로 빠진 근거의 개수와 이유. 사용 기록 조회도 AD-8을 따른다. 근거가 철회·정정되면 사용 기록으로 영향받은 출력을 찾아 새 사용을 막거나 재검토로 표시한다. AI의 제안은 명령으로만 처리되며 이해 정렬·입장·동의·합의는 사람의 명령으로만 기록된다. 구성원이 보낸 질문, 자동 질문, 자기 질문, 하위 호출은 시작 전에 설정된 하나의 유한한 세션 한도를 공유하며, 한도 차감과 소진은 AD-2 경로에서 기록한다(사용자 결정, 2026-11-12). 한도가 설정되지 않으면 자동 시작하지 않는다. 자기 질문은 AI가 다음 질문을 정하려고 하는 추가 모델 호출이고 하위 호출은 한 요청이 범위를 나눠 모델을 여러 번 부르는 것이다. 둘 다 구성원이 명시적으로 시작한 자동 진행 안에서만 서버가 차례로 실행하고 호출마다 차감한다. 자동 진행 밖의 요청은 모델 호출 1회다. 별도 역할의 하위 에이전트를 두지 않는다.
 
 ### AD-11 — 교체 가능한 외부 provider [ADOPTED]
 
@@ -161,11 +161,13 @@ flowchart BT
 | Migration | backend별 `NNNN_name.sql` 순번. 두 backend의 migration은 같은 순번으로 같은 논리 스키마 변경을 담는다 |
 | 오류 | `domain`은 모듈별 타입 오류, port는 공통 `PortError`(`Conflict`, `NotFound`, `Unavailable`, `Denied`) 계열로 mapping. HTTP 오류 envelope는 하나 |
 | 로그·추적 | 로그·trace·오류 메시지·metric·provider telemetry에 원문, AI prompt, AI 출력 본문, embedding 원값, 비공개 검색 질의·결과, 보호된 캐시 내용, 접근 불가 근거의 제목을 넣지 않고 ID와 내용 없는 운영 메타데이터만 넣는다 |
-| 사본·백업 | 서버 캐시, 로컬 Turso 파일, snapshot, 백업 등 모든 영속·복구 가능한 사본은 원본의 접근 경계와 보존·삭제 상태를 물려받는다. 복원 후에는 현재 권한·철회·삭제 상태를 다시 적용한 뒤에만 읽기를 제공한다. 보호된 실제 팀 자료를 덜 보호된 개발 사본에 넣지 않는다 |
+| 사본·백업 | 서버 캐시, 로컬 Turso 파일, snapshot, 백업 등 모든 영속·복구 가능한 사본은 원본의 접근 경계와 보존·삭제 상태를 물려받는다. 복원 후에는 현재 권한·철회·삭제 상태를 다시 적용한 뒤에만 읽기를 제공한다. 그 기준은 백업과 따로 보관하는 철회·삭제 기록(내용 없이 대상 ID와 시각)이며 복원 뒤 그 기록을 다시 적용한다(사용자 결정, 2026-11-12, D81). 보호된 실제 팀 자료를 덜 보호된 개발 사본에 넣지 않는다 |
 | Secrets | secret은 코드·이미지·로그·저장소에 두지 않고 환경별 secret 저장소나 설정으로 주입한다 |
 | 설정 | 자동화 한도, 입력 예산, 기본 공유값은 버전 있는 설정으로 관리하고 코드에 숫자를 박지 않는다 |
 | Feature | crate feature는 kebab-case(`turso`, `pg`, `s3`, `test-kit`) |
-| UI e2e | Playwright Test로 쓰고 TypeScript는 테스트 코드에만 쓴다. 시드는 버전 있는 CLI 시드 규약 하나(`/app/cli seed --fixture <파일> --json`, fixture schema와 사람·사안·content handle·결과 버전·최종 cursor token을 담는 JSON 결과)로만 하며 AD-2 경로를 거친다. 이 규약은 첫 기능 e2e 전에 정한다. 각 e2e 테스트는 자기 DB, 앱 인스턴스, 가짜 `ModelPort`·`ClockPort` 상태를 갖거나 셋을 한 test identity로 나눈다. 가짜 응답과 시계 조작은 테스트 전용 시나리오 설정 하나로 하고 테스트마다 초기화하며, 운영 composition root는 이 설정과 가짜 adapter를 켤 수 없다. 선택자는 역할과 접근 가능한 이름이 먼저이고 `data-component`는 보조다. sleep 대신 hydration 완료 표식과 화면에 반영된 cursor(AD-15)를 기다린다. 비공개 경계는 두 사용자의 브라우저 context로 DOM·접근성 트리·페이지 제목에서 확인한다. CI는 compose `e2e` profile로 돌린다 |
+| UI e2e | Playwright Test로 쓰고 TypeScript는 테스트 코드에만 쓴다. 시드는 버전 있는 CLI 시드 규약 하나(`/app/cli seed --fixture <파일> --json`, fixture schema와 사람·사안·content handle·결과 버전·최종 cursor token을 담는 JSON 결과)로만 하며 AD-2 경로를 거친다. 이 규약은 첫 기능 e2e 전에 정한다. 각 e2e 테스트는 자기 DB, 앱 인스턴스, 가짜 `ModelPort`·`ClockPort` 상태를 갖거나 셋을 한 test identity로 나눈다. 가짜 응답과 시계 조작은 테스트 전용 시나리오 설정 하나로 하고 테스트마다 초기화하며, 운영 composition root는 이 설정과 가짜 adapter를 켤 수 없다. 선택자는 역할과 접근 가능한 이름이 먼저이고 `data-component`는 보조다. sleep 대신 hydration 완료 표식과 화면에 반영된 cursor(AD-15)를 기다린다. 비공개 경계는 두 사용자의 브라우저 context로 DOM·접근성 트리·페이지 제목에서 확인한다. CI는 compose `e2e` profile로 돌린다. 표면 이동과 폼 열기는 `e2e/support.ts`의 공용 helper로만 하고 스펙 파일에 복사하지 않는다. 테스트는 영어 로케일로 고정한다. 화면을 바꾸는 스토리는 경험 단언(주요 행동의 가시성과 대비, 터치 목표 크기, 카탈로그 밖 문구 없음)을 포함한다 |
+| UI 문구·로케일 | 사용자 문구는 `web`의 문구 카탈로그 한 곳에서 온다. 로케일은 한국어와 영어다. 기본 로케일은 epic-locale-completion이 서버 문장을 코드 전달로 옮길 때까지 영어이고 그 뒤 한국어다. 접근성 이름·페이지 제목·알림 문구도 카탈로그를 쓰며 AD-8 판정은 로케일과 무관하게 적용한다. 서버가 돌려주는 거절·오류와 읽기 모델의 사용자 문장은 코드와 인자로 전달하고 문장은 `web`이 고른다. 로케일은 권한·내용·맥락 버전을 바꾸지 않는다. 모델에는 화면 로케일의 언어로 답하라는 지시만 더하고, 구성원이 다른 언어를 요청하면 그 요청을 따르며, 인용한 자료 원문은 번역하지 않는다(사용자 결정, 2026-11-12) |
+| 진행 상태 | AI 작업과 connector 가져오기의 진행 상태는 그 작업을 시작한 HTTP 요청의 응답 스트림으로만 보낸다(사용자 결정, 2026-11-12). 응답은 서버가 실제로 지난 단계의 닫힌 코드와 경과를 차례로 보내고 마지막에 결과를 보낸다. 진행 신호는 ledger에 쓰지 않고 AD-15의 SSE 채널로 보내지 않으며 요청자 밖으로 나가지 않는다. 신호에 내용·문장·기록 식별자를 넣지 않고 단계 문구는 `web`이 카탈로그에서 고른다(AD-8). 진행 표시는 완료나 성공을 뜻하지 않으며 실패·시간 초과·한도 소진은 진행과 구분해 알린다(AD-13). 연결이 끊겨도 작업의 commit 결과는 달라지지 않고, 다시 연 화면은 일반 조회로 결과를 읽는다. 단계 코드의 형식은 `wire`의 버전 있는 DTO다 |
 | 컨테이너 | 앱은 다단계 Dockerfile로 만든 이미지 하나이며 `/app/server`(웹 포함), `/app/daemon`, `/app/cli` 실행 파일을 둔다. ENTRYPOINT는 두지 않고 기본 CMD는 `/app/server`이며, compose와 docker run은 절대 경로 실행 파일과 그 인자로 바꾼다. DB·객체 저장소 endpoint 등 설정은 환경 변수 한 곳에서 읽는다. Docker Compose가 앱과 PostgreSQL을 띄우고, 객체 저장소는 사용자 네트워크의 RustFS endpoint를 설정으로 주입한다. secret은 커밋하지 않는 env 파일이나 compose secret으로 넣는다 |
 | 인증 | 데모의 로컬 계정은 관리자 CLI로만 만들고 재설정한다. 비밀번호는 계정별 salt의 Argon2id로 저장한다. 서버가 발급하는 세션은 HttpOnly·SameSite=Strict 쿠키이며 만료와 서버 측 폐기가 있고, HTTPS로 제공하면 Secure를 붙인다. 쿠키로 인증하는 쓰기에는 CSRF 방어를 둔다. 비밀번호와 세션 값은 로그에 남기지 않으며 요청 주체는 서버 세션에서만 얻는다(AD-8). 사설망 HTTP 데모(D62)에서는 Secure를 쓸 수 없어 비밀번호와 세션이 평문으로 오가므로 데모 계정 비밀번호는 데모 전용이다 |
 
@@ -279,16 +281,16 @@ flowchart LR
 
 | 항목 | 지금 정하지 않는 이유와 재검토 시점 |
 | --- | --- |
-| 배포·운영 envelope | 컨테이너와 Docker Compose로 정했다(Consistency Conventions의 컨테이너 행). 데모는 사설망(192.168.x.x) Docker 호스트에서 HTTP로 제공한다(D62). HTTPS 전환 시점과 방식, 환경 승격 경계, 배포·롤백 절차와 migration 순서·호환, 백업 주기·보존·복구 검증과 책임자, 운영 로그·metric·trace·alert 기준, secret 발급·회전·폐기는 실제 팀 자료 사용 전에 정한다. 사본·백업·Secrets 규칙은 지금부터 적용한다 |
-| provider 데이터 처리 승인 | 데모의 데이터 처리 결정(D60): provider OpenAI, 모델 `gpt-6-luna`, 목적은 데모, 승인자는 사용자, 적용 범위는 커밋된 데모 fixture(합성·공개 자료, 실제 팀 내용과 개인 식별 정보 제외)로 만든 데모 공간 하나다. 처리 설정은 응답 저장 끔(`store: false`)과 OpenAI 호스팅 도구(web search, file search, code interpreter 등) 미사용이다. 2026-10-14 OpenAI 문서 기준 API 데이터는 기본적으로 학습에 쓰이지 않고 abuse monitoring 로그는 최대 30일 보관되며, Zero Data Retention은 사전 승인이 필요해 쓰지 않는다. 실제 팀 자료를 보내기 전에 사용자가 승인 주체와 최소 기준(학습 사용, 보존 기간, 저장 지역, 로그·캐시, 하위 처리자)을 정한다(보존 기간은 OQ-7) |
-| 원문 삭제 후 파생 본문 처리와 감사 참조 보존 | AD-4가 의존 사본의 사용 중지와 미완료 표시를 고정한다. 파생 본문의 삭제 또는 암호학적 소거, 사용 기록 등 감사 이벤트에 ID를 얼마나 남길지는 OQ-7과 함께 실제 팀 자료 사용 전에 정한다. 그 전에는 원문 삭제로 파생물·감사 참조까지 지웠다고 주장하지 않는다 |
-| 모델·검색·graph·memory·인증 provider 선택 | 데모는 OpenAI `gpt-6-luna`(D60)와 테스트용 가짜 `ModelPort`를 쓰고 검색·embedding·graph·memory provider를 두지 않는다(`ContextAssembler`가 사안 범위 projection을 직접 조회). 인증은 관리자 CLI로 만드는 로컬 계정 `IdentityPort` adapter다. OIDC와 검색 provider는 데모 뒤 해당 스토리와 실제 팀 자료 투입 전에 정한다 |
-| 원문 보존·실삭제 정책 (OQ-7) | AD-4가 삭제를 가능하게 한다. 실제 팀 자료 사용 전 사용자 결정 |
+| 배포·운영 envelope | 컨테이너와 Docker Compose로 정했다(Consistency Conventions의 컨테이너 행). 데모는 사설망(192.168.x.x) Docker 호스트에서 HTTP로 제공한다(D62). 파일럿은 사설망을 유지하고 내부 CA 인증서로 HTTPS를 제공하며 compose reverse proxy에서 TLS를 끝낸다. 운영은 단일 호스트 최소 운영이다: 환경은 데모와 파일럿, 이미지 tag 고정과 수동 승격, 이전 tag로 롤백, PostgreSQL 덤프와 blob 사본, 파일럿 전 복구 연습 1회, 책임자는 사용자, 관측은 OTel 스택과 헬스 체크, span 속성 거부 processor, secret 회전은 파일 교체다(사용자 결정, 2026-11-12, D81). 백업 주기·보존 기간과 alert 기준 값은 epic-pilot-readiness 13.11·13.3이 실제 환경에서 정한다. hosted CI는 GitHub 비공개 저장소와 GitHub Actions다(D81). 사본·백업·Secrets 규칙은 지금부터 적용한다. 소유 epic은 epic-pilot-readiness다(2026-11-12) |
+| provider 데이터 처리 승인 | 데모의 데이터 처리 결정(D60): provider OpenAI, 모델 `gpt-6-luna`, 목적은 데모, 승인자는 사용자, 적용 범위는 커밋된 데모 fixture(합성·공개 자료, 실제 팀 내용과 개인 식별 정보 제외)로 만든 데모 공간 하나다. 처리 설정은 응답 저장 끔(`store: false`)과 OpenAI 호스팅 도구(web search, file search, code interpreter 등) 미사용이다. 2026-10-14 OpenAI 문서 기준 API 데이터는 기본적으로 학습에 쓰이지 않고 abuse monitoring 로그는 최대 30일 보관되며, Zero Data Retention은 사전 승인이 필요해 쓰지 않는다. 실제 팀 자료의 승인 주체는 운영자(사용자)이고 사안별로 승인한다. 최소 기준은 학습 미사용, 응답 저장 끔과 호스팅 도구 미사용, abuse 로그 최대 30일 수용, 하위 처리자 목록을 승인 전에 확인하고 기록하는 것이다. 새 승인은 이전 허용 범위를 대체하고 이전 승인은 이력으로 남는다. connector 자료는 파일럿에서 AI 맥락에 넣지 않는다(사용자 결정, 2026-11-12, D82) |
+| 원문 삭제 후 파생 본문 처리와 감사 참조 보존 | AD-4가 의존 사본의 사용 중지와 미완료 표시를 고정한다. 원문을 삭제하면 그 원문에서 나온 파생 본문도 실제로 지우고 감사 이벤트에는 내용 없이 ID만 남긴다(사용자 결정, 2026-11-12, D82). 구현은 epic-audit-and-deletion이며 그 전에는 원문 삭제로 파생물까지 지웠다고 주장하지 않는다 |
+| 모델·검색·graph·memory·인증 provider 선택 | 데모는 OpenAI `gpt-6-luna`(D60)와 테스트용 가짜 `ModelPort`를 쓰고 검색·embedding·graph·memory provider를 두지 않는다(`ContextAssembler`가 사안 범위 projection을 직접 조회). 인증은 관리자 CLI로 만드는 로컬 계정 `IdentityPort` adapter다. OIDC와 검색 provider는 파일럿에 두지 않고 파일럿 뒤에 다시 본다(사용자 결정, 2026-11-12, D82) |
+| 원문 보존·실삭제 정책 (OQ-7) | AD-4가 삭제를 가능하게 한다. 정책은 요청 삭제다: 삭제를 요청할 때까지 보존하고, 외부로 나간 사본의 회수와 자동 갱신 통지를 약속하지 않으며 전달 기록에 표시한다(사용자 결정, 2026-11-12, D82) |
 | 개념 온톨로지의 표현·엄밀성·외부 교환 형식 (OQ-6) | 개념·관계·해석의 변경도 상태 변경이므로 AD-2·AD-4에 따라 `concept` 모듈의 ledger 이벤트로 기록한다. 표현 형식·엄밀성·교환 형식은 정하지 않았으며 첫 FR-28/FR-29 스토리 전에 결정한다 |
-| 자동화 한도 값, 입력 예산, 처리 시간·자료 크기 (OQ-4, OQ-5) | 버전 있는 설정으로 둔다. 데모 값은 개인 AI 세션당 10이며 AI의 자동 질문·자기 질문·하위 호출이 차감하고, 재개는 관리자 CLI의 새 한도 설정 뒤 세션 소유자의 명시 재개다(D61). 파일럿 실사용 값과 입력 예산·처리 시간·자료 크기는 실제 자료로 정한다 |
+| 자동화 한도 값, 입력 예산, 처리 시간·자료 크기 (OQ-4, OQ-5) | 버전 있는 설정으로 둔다. 데모 값은 개인 AI 세션당 10이며 구성원 질문·자동 질문·자기 질문·하위 호출이 모두 차감하고(사용자 결정, 2026-11-12; D61의 구성원 질문 미차감을 대체), 재개는 관리자 CLI의 새 한도 설정 뒤 세션 소유자의 명시 재개다(D61). 파일럿 실사용 값과 입력 예산·처리 시간·자료 크기는 실제 자료로 정한다 |
 | ledger 변조 탐지(hash chain) | stream별 체인과 저장 payload·체인 링크를 검증하는 projection rebuild는 구현됐다(epic 2 entries 2, 7, 10); 세 backend는 공유 canonical/hash 규약을 쓴다. 기존 ID 이전 시 봉투와 체인을 재계산했다는 사실은 이전 전 기록의 진위를 소급 보장하지 않는다. DB 밖에 남기는 서명된 checkpoint와 운영 보관·검증 정책은 아직 미정이며 별도 작업이다 |
 | 서비스 분리 | 단일 서비스를 유지한다. 측정된 부하나 격리 요구가 생기면 AD-1 경계로 분리를 재검토한다 |
 | Turso adapter 착수 — 구현 완료 | epic 2에서 Turso 0.8.3의 Commit/Ledger/Content/Projection 계약과 메모리·PostgreSQL 18.6·Turso conformance 비교를 구현했다. 개발 runtime과 native/Compose 데모 e2e도 통과한다. 서버·CLI 공유 파일 실행은 명시적 실험 multiprocess WAL과 process-shared 명령 guard를 쓰는 개발 전용 경계다. CI job은 구성·로컬 검증됐으나 이 checkout에서 hosted CI 실행은 관찰하지 않았다 |
-| RustFS adapter 착수 — suite·e2e 적용 | 에픽 3 엔트리 4에서 `object_store` 0.14.2 기반 S3 `BlobStorePort`를 붙였다. 시작 시 bucket versioning·object lock·기본 retention을 서명 요청으로 읽어 켜져 있거나 읽을 수 없으면 시작을 거부한다. `BlobStorePort`·첨부 수명 suite(CI conformance job)와 PG·Turso compose e2e 프로필은 tag·digest로 고정한 로컬 RustFS 1.0.4를 쓴다. 기본 `app`·`daemon` 프로필은 로컬 파일 blob을 유지한다. 사용자 네트워크 인스턴스의 endpoint와 버전(DF-8)은 파일럿 배포 단계에서 확인한다 (사용자 결정, 2026-10-28) |
-| 초기 기본 공유 설정 관리자 배정 (OQ-1) | AD-8은 기본값 이벤트만 고정한다. 관리자는 CLI로 지정하며 OQ-1은 실제 팀 온보딩만 막는다. 제품 오너를 자동 관리자로 두지 않는다 (사용자 결정, 2026-10-28) |
+| RustFS adapter 착수 — suite·e2e 적용 | 에픽 3 엔트리 4에서 `object_store` 0.14.2 기반 S3 `BlobStorePort`를 붙였다. 시작 시 bucket versioning·object lock·기본 retention을 서명 요청으로 읽어 켜져 있거나 읽을 수 없으면 시작을 거부한다. `BlobStorePort`·첨부 수명 suite(CI conformance job)와 PG·Turso compose e2e 프로필은 tag·digest로 고정한 로컬 RustFS 1.0.4를 쓴다. 기본 `app`·`daemon` 프로필은 로컬 파일 blob을 유지한다. 사용자 네트워크 인스턴스는 호스트의 k3d에 설치하며 endpoint와 버전(DF-8)은 파일럿 배포 때 epic-pilot-readiness 13.2·13.11이 기록한다 (사용자 결정, 2026-10-28, 2026-11-12) |
+| 초기 기본 공유 설정 관리자 배정 (OQ-1) | AD-8은 기본값 이벤트만 고정한다. 관리자는 CLI로 지정하며 OQ-1은 실제 팀 온보딩만 막는다. 제품 오너를 자동 관리자로 두지 않는다 (사용자 결정, 2026-10-28). 파일럿 관리자는 운영자(사용자)다 (사용자 결정, 2026-11-12, D82) |
 | 사안별 검증·이해 충분성 기준 (OQ-9) | AD-6이 보류 규칙을 고정한다. 기준은 사용자와 관련 전문가가 해당 사안의 검증·이해 정렬을 시작할 때 정한다 |

@@ -480,6 +480,123 @@
 - HTTP에서는 세션 쿠키에 Secure 속성을 쓸 수 없어 비밀번호와 세션이 사설망 안에서 평문으로 오갑니다. 데모는 데모 fixture와 데모 전용 비밀번호만 쓰는 조건으로 이 위험을 받아들입니다.
 - 출처: U55의 `hosting on a docker in the 192.168. https later. now http.`
 
+### D63 — 파일럿 우선, connector 재편
+
+- 남은 입력 확장보다 화면 정합과 파일럿 준비를 먼저 합니다. Slack과 GitHub 연동은 유지합니다: epic-connector-inputs는 엔트리 1–3을 지금 닫고, 남은 엔트리를 파일럿 준비 뒤로 옮겨 이 변경의 규약 위에서 다시 계획하며 실제 서비스 연결로 확인합니다. Teams는 이월합니다. 29개 capability 범위는 유지합니다.
+- 출처: U61의 `epic 11 보류와 파일럿 우선 순서: approved. if the epic 11 is not in the directrion modify or retire it.`
+
+### D64 — 사안 화면 구성은 UX 세션에서 정함
+
+- 단계별 화면 구성은 후보이며 채택하지 않았습니다. UX 엔지니어와 다른 이해관계자와 논의해 정합니다. 결과는 D73입니다.
+- 출처: U61의 `단계별 화면 구성 채택 talk to UX engineer and other stake holders`
+
+### D65 — 기본 보기 예산과 경험 게이트
+
+- 기본 보기는 쓸 수 있되 너무 적지도 많지도 않게 합니다. 수치 범위는 UX 세션이 정합니다(D74). 객관적 결함은 차단하고 예산 범위는 내부 사용에서 확인되기 전까지 보고만 합니다.
+- 출처: U61의 `기본 보기 예산 수치와 게이트의 차단 여부 , usable not too minimal or too much.`
+
+### D66 — 간단보기/전체작업 전환을 이번에 만듦
+
+- 데모 epic이 닫혔으므로 D59의 "데모 뒤"가 충족됐습니다. D29–D30의 보기 모드 계약 그대로 epic-experience-conformance가 만듭니다.
+- 출처: U61의 `간단보기/전체작업 전환을 이번에 만들지 after demo`
+
+### D67 — UI 언어
+
+- 문구 카탈로그를 도입하고 한국어를 기본, 영어를 두 번째 로케일로 둡니다. e2e는 영어 로케일로 고정합니다. 한국어 기본 전환의 시점은 D71이 고쳤습니다.
+- 출처: U61의 `UI 언어: estabilish it this time`
+
+### D68 — 다크 모드와 legacy 화면 미노출
+
+- 다크 모드 전환, `/session` 작업 화면, 명령 팔레트를 제품 화면에 노출하지 않습니다. D32대로 파일은 삭제하지 않습니다.
+- 출처: U61의 `다크 모드·legacy 화면 미노출 add that in.`
+
+### D69 — 합성 사안 내부 사용 허용
+
+- 실제 팀 자료와 개인 식별 정보가 없는 합성 사안으로 팀 내부 사용을 허용합니다. D62의 HTTP 조건(데모 전용 비밀번호)은 그대로이며, 모델 전송은 사안별 데이터 처리 승인을 거칩니다.
+- 출처: U61의 `합성 사안 내부 사용 허용 allowed`
+
+### D70 — AI 초안 제안, 자동 질문 경로, 진행 상태
+
+- AI 초안 제안의 범위와 자동 질문 경로를 구현합니다. 실제 모델의 품질과 지연은 받아들일 만하지만 진행 상태 표시가 없어, AI가 무엇을 하는지 알리고 상태를 통지합니다. 이해 정렬·입장·동의·합의는 계속 사람의 명령으로만 기록합니다(AD-10).
+- 출처: U61의 `AI 초안 제안 범위와 자동 질문 경로 implement it properly.`, `quality is good. latency is acceptable , but no indication of what the agent is doing so user is wondering. inform and notify the status more.`
+
+### D71 — 구조를 먼저, 한국어 기본 전환은 epic-locale-completion
+
+- 화면 구조와 카탈로그를 먼저 발표합니다. 서버가 만드는 사용자 문장의 코드 전달과 한국어 기본 전환은 epic-locale-completion으로 나눠 epic-facilitation-initiative 뒤, epic-pilot-readiness 앞에 둡니다. 그 전까지 기본 로케일은 영어입니다.
+- 출처: U63(티켓 편성 중 양식 응답).
+
+### D72 — 실제 사안 파일럿을 티켓 트리에 둠, Teams 엔트리 내림
+
+- 실제 사안 파일럿을 티켓 트리의 닫는 hitl 항목(epic-pilot-run)으로 둡니다. 순서는 12 → 14 → 15 → 13 → 11 → 8 → 16입니다.
+- epic-connector-inputs의 Teams 엔트리는 내리고 계획 파일은 보존합니다. 남은 엔트리의 계획은 draft로 되돌려 시작 전에 다시 계획합니다.
+- 출처: U63(티켓 편성 중 양식 응답), U64의 `approved , commit`
+
+### D73 — 사안 안의 탐색 구성: 개요 + 작업 영역 (UX-3)
+
+- 사안은 개요와 작업 영역으로 구성합니다. 개요 맨 위에 차단하지 않는 "다음 한 걸음" 안내를 두고, 이해와 입장·결정 영역에서 떠나지 않고 근거를 펼쳐 봅니다. 단계별 구성과 고정 섹션 내비게이션이 있는 단일 화면은 채택하지 않았습니다.
+- 주 흐름 영역은 근거와 주장, 이해와 입장, 결정 셋입니다. 영향·산출물·개념·고객 중계는 구분선 아래에 두고, 내게 필요한 행동이 있으면 개요의 "필요한 행동"에 올립니다. 영역 목록은 내비게이션 안에 둡니다.
+- 개요의 영역별 상태 줄은 내 상태와 권한 안의 개수만 보입니다. 다른 구성원의 이름은 영역 안에서만 보입니다.
+- 원탁은 역할을 맡은 AI 관점이었고 실제 이해관계자 의견이 아닙니다. 실제 확인은 내부 사용에서 합니다.
+- 출처: U69의 `composition: C_plus`, `areas: fixed_main3`, U70의 `status_line: self_and_counts`
+
+### D74 — 기본 보기 예산의 범위
+
+- 1440×900의 기본 상태에서 화면 길이 2,700px 이하, 기본 보기의 입력 1 이하, 행동 8 이하, 본문부터 주요 행동까지 탭 정지 15 이하입니다. 내부 사용에서 확인되기 전까지는 보고만 합니다.
+- 탭 정지는 건너뛰기 링크로 본문에 들어온 뒤부터 셉니다. 영역 목록이 내비게이션에 들어가 문서 처음부터 세면 구성만으로 15에 가깝기 때문입니다.
+- 범위는 시안(약 1,940px, 입력 0, 버튼 4, 탭 12)과 2026-11-12 구현(5,283px, 입력 40, 버튼 29, 탭 68) 사이에서 잡은 제안이며 사용성 측정이 아닙니다.
+- 출처: U69의 `budget: mid`, U70의 `tab_count: from_main`
+
+### D75 — 작업 모드는 전체작업으로 시작하고 마지막 선택을 기억
+
+- 작업 모드는 전체작업으로 시작하고, 구성원이 바꾼 마지막 선택을 그 브라우저의 쿠키에 기억합니다. 폭·확대·기기로 시작값을 고르지 않습니다.
+- 출처: U69의 `mode_default: full_remember`
+
+### D76 — A-V1 값 유지, 시안 범위
+
+- A-V1 시각 값은 그대로 두고, 값이 실제 화면에 적용된 뒤(12.3) 한 번 더 봅니다. 바꿀 값은 12.5가 반영합니다. A-V1의 미검증 지위는 그대로입니다.
+- S-01 시안을 더하고 S-02·S-03·S-04·S-08 시안을 새 구성으로 갱신합니다. 영역 화면 시안은 따로 만들지 않습니다.
+- 출처: U69의 `visual: keep_review_later`, `mockups: [update4, add_s01]`
+
+### D77 — AI 작업 진행 상태는 요청 응답 스트림으로 (A-3)
+
+- AI 작업과 connector 가져오기의 진행 상태는 그 작업을 시작한 HTTP 요청의 응답 스트림으로만 보냅니다. 서버가 실제로 지난 단계의 닫힌 코드와 경과를 차례로 보내고 마지막에 결과를 보냅니다.
+- ledger에 쓰지 않고 AD-15의 SSE 채널로 보내지 않으며 요청자 밖으로 나가지 않습니다. 화면을 떠나면 진행 표시는 끊기지만 결과의 commit은 달라지지 않습니다.
+- 출처: U70의 `a3: request_stream`
+
+### D78 — 세션 한도 하나 (D61 일부 대체)
+
+- 구성원이 보낸 질문, 자동 질문, 자기 질문, 하위 호출이 모두 개인 AI 세션의 한도 하나를 AD-2 경로로 차감합니다. D61의 "구성원이 직접 보낸 질문은 차감하지 않습니다"를 대체합니다. 지금 코드의 차감 방식이 이 결정과 맞습니다.
+- 출처: U70의 `limit: one`
+
+### D79 — 자기 질문과 하위 호출의 정의
+
+- 자기 질문은 구성원이 명시적으로 시작한 자동 진행 안에서 AI가 다음 질문을 정하려고 하는 추가 모델 호출(답 검토, 후속 질문 생성)입니다. 하위 호출은 한 요청이 범위를 나눠 모델을 여러 번 부르는 것입니다.
+- 서버가 차례로 실행하고 호출마다 1을 차감합니다. 자동 진행 밖의 요청은 모델 호출 1회입니다. 별도 역할의 하위 에이전트는 두지 않습니다.
+- 출처: U70의 `selfq: server_loop`
+
+### D80 — 한국어 로케일의 AI 답변 언어
+
+- 화면 로케일의 언어로 답하도록 모델에 지시합니다. 구성원이 질문에서 다른 언어를 요청하면 따르고, 인용한 자료 원문은 번역하지 않습니다. 로케일은 맥락 조립의 내용·권한·버전을 바꾸지 않습니다.
+- 출처: U70의 `ai_lang: locale`
+
+### D81 — 파일럿 배포와 운영 (DF-2, DF-8, 13.1)
+
+- HTTPS는 사설망을 유지하고 내부 CA 인증서로 제공합니다. 참가자 기기마다 CA 신뢰를 한 번 설치합니다.
+- 운영은 단일 호스트 최소 운영입니다: 환경은 데모와 파일럿, 이미지 tag 고정과 수동 승격, 이전 tag로 롤백, PostgreSQL 덤프와 blob 사본, 파일럿 전 복구 연습 1회, 책임자는 사용자, 관측은 OTel 스택과 헬스 체크, secret 회전은 파일 교체입니다. 주기·보존 기간 값은 실제 환경에서 정합니다.
+- 복구 뒤에는 백업과 따로 보관한 철회·삭제 기록(내용 없이 대상 ID와 시각)을 다시 적용한 다음에만 읽기를 엽니다.
+- RustFS는 호스트의 k3d에 설치할 인스턴스이며(아직 설치 전) endpoint와 버전은 파일럿 배포 때 기록합니다.
+- OTel span 속성 거부 processor는 epic-pilot-readiness 엔트리 11에 넣습니다. hosted CI는 GitHub 비공개 저장소와 GitHub Actions입니다.
+- 출처: U71의 `https: internal_ca`, `ops: minimal_single_host`, `restore: tombstone_log`, `rustfs: at_deploy`, `k3d of the host will have it. not yet installed yet.`, `otel: in_13`, `ci: github_private`
+
+### D82 — 실제 팀 자료의 데이터·정책 (DF-3, OQ-1, OQ-3, OQ-4, OQ-5, OQ-7, UX-1, UX-2, 13.1)
+
+- 데이터 처리 승인 주체는 운영자(사용자)이고 사안별로 승인합니다. 최소 기준은 학습 미사용, 응답 저장 끔과 호스팅 도구 미사용, abuse 로그 최대 30일 수용, 하위 처리자 목록의 사전 확인과 기록입니다. 새 승인은 이전 허용 범위를 대체하고 이전 승인은 이력으로 남습니다.
+- OIDC와 검색 provider는 파일럿에 두지 않습니다. connector 자료는 파일럿에서 AI 맥락에 넣지 않습니다.
+- OQ-1: 운영자를 관리자 CLI로 지정합니다. OQ-3: 실제 사안 1건, 참가자 확인표와 진행자 관찰 기록이며 수치 목표와 상용화 판단은 두지 않습니다. OQ-4: 실사용 값은 내부 사용 2회차의 소진 기록을 보고 정하고 그때까지 10입니다. OQ-5: 파일럿 자료의 표본을 재서 정합니다.
+- OQ-7: 요청 삭제입니다. 삭제하면 원문과 그 원문에서 나온 파생 본문을 실제로 지우고 감사 이벤트에는 ID만 남깁니다. 외부로 나간 사본의 회수와 자동 갱신 통지는 약속하지 않습니다.
+- UX-1과 UX-2는 해당 스토리의 수용 기준으로 정합니다.
+- 출처: U72의 `approver: operator`, `criteria: [no_training, store_false, abuse_log_ok, subprocessors]`, `approval_mode: replace`, `providers: none_for_pilot`, `oq1: operator`, `oq3: one_topic_checklist`, `oq4: after_internal_use`, `oq5: measure_sample`, `oq7: delete_on_request`, `ux12: story_ac`, `connector_ai: exclude_pilot`
+
 ## AI가 제안했지만 사용자 승인으로 취급하지 않는 사항
 
 - AI 추론, 당사자의 확인, 팀의 합의를 구분하는 명시적 상태 모델. 출처: A04–A05.
@@ -517,6 +634,7 @@
 - 현재 spec 단계(2026-10-14): [spec](../spec-ideapot-shared-context/spec-ideapot-shared-context.md)이 PRD·부록·이 결정 기록을 흡수하고 DESIGN·EXPERIENCE·아키텍처 spine을 companion으로 채택했습니다. `CONVENTIONS.md`는 legacy 규칙이 섞여 있어 companion에서 뺐고, 이름 규칙만 아키텍처 spine이 참조합니다. CAP-1–29는 FR-1–29와 1:1입니다. U54로 첫 마일스톤(2주 팀 데모), 스택, UI e2e 제약을 더했고 아키텍처 계약은 AD-1–AD-15입니다.
 - 현재 아키텍처 단계(U54): D53–D58을 반영해 AD-1·AD-2·AD-4·AD-11·AD-12를 고치고 AD-15(SSE 변경 알림)를 더했습니다. 검토 gate(rubric, current-tech, adversarial, privacy-integrity)의 지적을 반영했고 lint는 0건입니다.
 - 현재 티켓 단계(U55, 2026-10-14): 승인된 epic 8개의 envelope와 initiative `tickets.toml`, 데모 epic의 스토리 14개를 썼습니다. `tickets.py status`는 문제 0건이고 시작 가능한 스토리는 1.1(플랫폼 tracer)입니다. repo store에서는 commit이 publish이며 아직 commit하지 않았습니다. 다음은 1.1을 `bmad-build`로 시작하는 것입니다. Rust 코드는 아직 작성하지 않았습니다.
+- 경험 정합과 파일럿 우선 단계(U56–U72, 2026-11-12): 제품 오너가 화면이 복잡하고 AI 진행 상태가 보이지 않는다고 판단해 [변경 제안](../change-ux-conformance-pilot-first/change-ux-conformance-pilot-first.md)을 승인했습니다(D63–D72). 티켓 트리를 12 → 14 → 15 → 13 → 11 → 8 → 16으로 다시 편성해 commit했습니다(`a197247`). 12.1 UX 세션(D73–D76), AI 경로 결정(D77–D80), 13.1 결정 묶음(D81–D82)을 spec·아키텍처·UX·open-decisions·epic Notes에 반영했습니다. 문서 반영은 아직 commit하지 않았습니다.
 - 이후 사용자 발화와 BMad의 제품 논의 응답은 원래 언어로 `discussion.md` 끝에 추가합니다. 기존 탐색·브리프·[PRD 로그](../prd-ideapot-shared-context/.memlog.md)·[UX 로그](../ux-ideapot-shared-context/.memlog.md)를 보존하고 새 아키텍처의 결정·제약·가정·질문은 해당 canonical memlog에 시간 순서로 추가합니다. 과거 기록을 다시 쓰지 않고 변경된 판단은 새 항목으로 남깁니다.
 - 새 세션에서 재개할 때 이 문서와 아키텍처 작업의 memlog를 읽고, 확인한 입력·미결정 질문에서 이어갑니다. 현행 코드 조사 결과를 채택된 기술·정책 또는 상위 AD로 오인하지 않습니다.
 - `discussion.md`에는 이번 저장 시점까지의 제품 대화가 담겨 있습니다. 자동 채팅 수집기나 외부 채널 연동을 설치한 것은 아닙니다. 이후 대화 기록은 BMad가 작업 중 명시적으로 추가해야 합니다.

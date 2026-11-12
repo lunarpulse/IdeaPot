@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>S-08 합의와 공식화 — IdeaPot</title>
+<title>결정 영역 시안 — IdeaPot</title>
 <style>
-/* Governing spine: DESIGN Layout & Spacing (A-V1), Components rows workspace-nav/context-header/context-views/alignment-record/consensus-panel/action-control/input-control/feedback-message; EXPERIENCE Voice and Tone, Component Patterns consensus-panel/alignment-record/context-header/context-views/action-control/input-control, 행동 분리 규칙, State Patterns Stale/changed, KF-1 steps 6–8, KF-2 steps 6–7, KF-3 step 6. */
+/* Governing spine: DESIGN Layout & Spacing (A-V1), Components rows workspace-nav/context-header/context-views/context-summary/detail-disclosure/alignment-record/consensus-panel/action-control/input-control/feedback-message/impact-review; EXPERIENCE 사안 안의 탐색 구성 (떠나지 않고 근거 보기, 기본 보기와 주문형), 기본 보기 예산, 보기 모드 계약, Voice and Tone, Component Patterns context-summary/detail-disclosure/consensus-panel/alignment-record/context-header/context-views/action-control/input-control, 행동 분리 규칙, State Patterns Stale/changed, KF-1 steps 6–8, KF-2 steps 6–7, KF-3 step 6. */
 :root{
   --primary:#155E55; --on-primary:#FFFFFF; --surface:#F6F8F7; --surface-raised:#FFFFFF;
   --ink-primary:#172321; --ink-secondary:#4B5855; --border:#D3DCD9; --control-border:#687873;
@@ -68,10 +68,16 @@ main{padding:var(--s5);min-width:0}
 .private-group{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s4);margin-left:var(--s3)}
 .pin{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 var(--s1);border-radius:var(--r-sm);background:var(--ink-primary);color:var(--on-primary);font:600 12px/1 var(--font);vertical-align:middle}
 .sym{font-weight:600}
+/* Shell v2 (ux3-mockup-brief.md §3) */
+.skip-link{display:block;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.nav-group{margin-top:var(--s4)}
+.nav-topic{padding:var(--s1) var(--s3);color:var(--ink-primary)}
+.nav-divider{margin:var(--s2) 0 var(--s1);padding:var(--s2) var(--s3) 0;border-top:1px solid var(--border)}
+.area-status{list-style:none;padding:0;display:grid;gap:var(--s2)}
+.area-status li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2);align-items:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
 /* Screen-specific composition */
-.app{min-height:0}.workspace-nav .nav-group{margin-bottom:var(--s5)}
-.workspace-nav .nav-heading{padding:var(--s2) var(--s3);color:var(--ink-primary)}
-.workspace-nav .account{margin-top:var(--s6);padding:var(--s3);border-top:1px solid var(--border)}
+.app{min-height:0}
+.frame-caption{max-width:1440px;margin:var(--s6) auto var(--s2)}
 .reading{margin:0 auto}.context-head{display:grid;gap:var(--s3)}
 .context-head h1{font:650 24px/1.3 var(--font)}
 .context-meta{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s5)}
@@ -79,70 +85,258 @@ main{padding:var(--s5);min-width:0}
 .views a{display:inline-flex;min-height:var(--control-min);align-items:center;padding:var(--s2) var(--s3);text-decoration:none;color:var(--ink-secondary);border:1px solid transparent;border-radius:var(--r-sm)}
 .views a[aria-current="page"]{background:var(--surface-raised);color:var(--primary);border-color:var(--border);font-weight:600}
 .mode{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2);align-items:center}
+.basis-list{display:grid;gap:var(--s2)}
+.basis-list div{display:grid;grid-template-columns:120px minmax(0,1fr);gap:var(--s3);padding:var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
+.basis-list dt{font:600 14px/1.4 var(--font)}
+.disclosure{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-sm);padding:0 var(--s3)}
+.disclosure summary{min-height:var(--control-min);padding:var(--s3) 0;cursor:pointer;font:600 14px/1.4 var(--font);color:var(--primary)}
+.disclosure summary .t-meta{font-weight:400}
+.disclosure[open] summary{border-bottom:1px solid var(--border)}
+.disclosure:not([open]) .if-open,.disclosure[open] .if-closed{display:none}
+.detail-body{display:grid;gap:var(--s2);padding:var(--s3) 0}
 .decision-table{width:100%;border-collapse:collapse;table-layout:fixed}
 .decision-table th,.decision-table td{text-align:left;vertical-align:top;padding:var(--s3);border-bottom:1px solid var(--border);overflow-wrap:anywhere}
 .decision-table th{font:600 14px/1.4 var(--font);background:var(--surface)}
 .decision-table td:first-child{font-weight:600}
 .table-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:var(--r-sm)}
-.expression{border-top:1px solid var(--border);padding-top:var(--s4)}
-.expression fieldset{border:0;display:grid;gap:var(--s2)}
+.decision-actions{border-top:1px solid var(--border);padding-top:var(--s4)}
+.action-group{display:grid;gap:var(--s2);justify-items:start}
+.reason-lead{color:var(--error);font-weight:600}
+.expression{justify-self:stretch;border-top:1px solid var(--border);padding-top:var(--s4)}
+.expression fieldset{border:0;padding:0;display:grid;gap:var(--s2)}
 .expression legend{font-weight:600;margin-bottom:var(--s2)}
 .expression-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s4)}
 .field textarea{min-height:100px;resize:vertical}
 .actions{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center}
-.stale-frame{margin-top:var(--s6);border-top:2px dashed var(--border);padding-top:var(--s5)}
 .stale-content{display:grid;gap:var(--s4)}
 .version-diff{display:grid;gap:var(--s2)}
 .version-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:var(--s3);padding:var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
-@media(max-width:720px){.mock-page{padding:var(--s3)}.frame{width:100%}.app{display:block}.workspace-nav{border-right:0;border-bottom:1px solid var(--border)}main{padding:var(--s3)}.reading{width:100%}.expression-grid{grid-template-columns:1fr}.decision-table{min-width:760px}.table-wrap{overflow-x:auto}.version-row{grid-template-columns:1fr}.context-meta{display:grid;gap:var(--s1)}}
+@media(max-width:720px){.mock-page{padding:var(--s3)}.frame{width:100%}.app{display:block}.workspace-nav{border-right:0;border-bottom:1px solid var(--border)}main{padding:var(--s3)}.reading{width:100%}.expression-grid{grid-template-columns:1fr}.decision-table{min-width:760px}.table-wrap{overflow-x:auto}.version-row,.basis-list div{grid-template-columns:1fr}.context-meta{display:grid;gap:var(--s1)}}
 </style>
 </head>
 <body>
 <div class="mock-page">
-  <header class="mock-notice"><p class="t-label">S-08 합의·공식화 시안</p><p class="t-body">S-08 시안 — 참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47.</p><p class="t-meta">시점: 준호(전문가) · 데이터 출처: key-screens-brief.md §5 · 두 번째 영역은 최신 아님 상태의 대안 프레임입니다.</p></header>
-  <section class="frame" aria-label="S-08 기본 합의 화면, 노트북 프레임">
+  <header class="mock-notice"><p class="t-label">결정 영역 시안 (S-08 합의·공식화)</p><p class="t-body">S-08 시안 — 참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47, UX-3 구성으로 갱신 2026-11-12.</p><p class="t-meta">시점: 준호(전문가) · 데이터 출처: key-screens-brief.md §5, ux3-mockup-brief.md §5 · 결정 영역은 S-08의 배치입니다(EXPERIENCE 사안 안의 탐색 구성). 프레임 1은 기본 상태, 프레임 2는 표명 작성을 연 상태, 프레임 3은 최신 아님 상태의 대안 프레임입니다.</p></header>
+
+  <p class="frame-caption t-label">프레임 1 — 1440px · 전체작업 · 결정 영역 · 기본 상태</p>
+  <section class="frame" aria-label="결정 영역 기본 상태, 1440px 전체작업 프레임">
     <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
+    <a class="skip-link" href="#main-a">본문으로 건너뛰기</a>
     <div class="app">
-      <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
-        <div class="nav-group"><p class="nav-heading">공간</p><ul><li><a href="#frame-one">IdeaPot 내부 파일럿</a></li></ul></div>
-        <div class="nav-group"><p class="nav-heading">사안</p><ul><li><a href="#frame-one" aria-current="page">파일럿 1차 범위: 입력 채널 <span class="t-meta">현재 위치</span></a></li><li><a href="#frame-one">공유 기본값 관리자 지정</a></li><li><a href="#frame-one">질문 예산 정책</a></li></ul></div>
-        <div class="account"><p>로그인: 준호(전문가)</p><p><a href="#frame-one">내 알림 설정</a></p></div>
-      </nav>
-      <main id="frame-one">
+<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+<p class="t-label">공간</p>
+<ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
+<p class="t-label nav-group">현재 사안</p>
+<p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
+<ul aria-label="이 사안의 영역">
+<li><a href="#">개요</a></li>
+<li><a href="#">근거와 주장</a></li>
+<li><a href="#">이해와 입장</a></li>
+<li><a href="#" aria-current="page">결정 <span>현재 위치</span></a></li>
+</ul>
+<p class="t-meta nav-divider">그 밖</p>
+<ul aria-label="이 사안의 그 밖 영역">
+<li><a href="#">영향</a></li>
+<li><a href="#">산출물</a></li>
+<li><a href="#">개념</a></li>
+<li><a href="#">고객 중계</a></li>
+</ul>
+<p class="t-label nav-group">다른 사안</p>
+<ul><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
+      <main id="main-a">
         <div class="reading">
           <header class="panel context-head" data-component="context-header">
             <h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1>
             <p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p>
             <div class="context-meta"><span>IdeaPot 내부 파일럿 · 관련 구성원 3명 (지민 제품 오너, 민서 컨설턴트, 준호 전문가)</span><span>맥락 v14 · 최신 · 10:42 확인</span></div>
-            <nav class="views" data-component="context-views" aria-label="콘텐츠 뷰"><a href="#frame-one" aria-current="page">탐색 <span>· 선택됨</span></a><a href="#frame-one">공식</a></nav>
+            <nav class="views" data-component="context-views" aria-label="콘텐츠 뷰"><a href="#main-a" aria-current="page">탐색 <span>· 선택됨</span></a><a href="#main-a">공식</a></nav>
             <div class="mode"><p>작업 모드: <strong>전체작업</strong></p><div data-component="action-control"><button class="btn secondary" type="button">간단보기로 전환</button></div></div>
           </header>
-          <section class="panel roomy stack" data-component="consensus-panel" aria-labelledby="consensus-title">
-            <div class="stack"><h2 class="t-heading" id="consensus-title">결정 문구 v3 <span class="t-meta">· 맥락 v14</span></h2><p class="t-body">“1차 파일럿은 MD·PDF 파일과 Git 문서를 받는다. Slack은 내보내기 권한 범위를 확인한 뒤 2차에서 다시 검토한다.”</p><div><h3 class="t-label">조건</h3><p>Slack 내보내기 권한 범위를 확인하기 전에는 Slack 자료를 근거로 쓰지 않는다.</p></div><div><h3 class="t-label">불확실성</h3><p><span class="sym" aria-hidden="true">◇</span> 조건부 가정 확인되지 않음 — “팀 결정의 대부분은 문서에 남아 있다.”</p></div></div>
-            <section class="stack" data-component="alignment-record" aria-labelledby="members-title"><h3 class="t-label" id="members-title">관련 구성원과 참여 이유</h3><div class="table-wrap"><table class="decision-table"><thead><tr><th scope="col">구성원</th><th scope="col">이해 정렬 (S-07 기록)</th><th scope="col">이 결정에 대한 표명</th><th scope="col">이유</th></tr></thead><tbody>
+
+          <section class="panel roomy stack" data-component="context-summary" aria-labelledby="basis-title-a">
+            <h2 class="t-heading" id="basis-title-a">이 결정이 기대는 근거</h2>
+            <p class="t-meta">결정 문구 v3 · 맥락 v14 기준의 근거·조건·이견 요약</p>
+            <dl class="basis-list">
+              <div><dt>근거</dt><dd><span class="sym" aria-hidden="true">✓</span> 검증된 사실 — PRD v1.0 FR-2 입력 목록 · 공유됨</dd></div>
+              <div><dt>근거</dt><dd>파일럿 준비 회의 메모 v3 · 지민 작성, 사안 구성원에게 공유</dd></div>
+              <div><dt>조건</dt><dd><span class="sym" aria-hidden="true">◇</span> 조건부 가정 확인되지 않음 — “팀 결정의 대부분은 문서에 남아 있다.” 확인할 근거: 최근 결정 기록 표본 검토.</dd></div>
+              <div><dt>이견</dt><dd><span class="sym" aria-hidden="true">≠</span> 준호(나)의 이견 · 이유 공유됨 — “Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.” 이 이견은 개인 입장 기록이며, 결정 문구 v3에 대한 내 표명은 아직 없습니다.</dd></div>
+              <div><dt>접근 한계</dt><dd><span class="sym" aria-hidden="true">⊘</span> 접근할 수 없는 근거 1개 — 이 자료에 접근할 수 없어 근거를 독립 검토하지 못했습니다.</dd></div>
+            </dl>
+            <details class="disclosure" data-component="detail-disclosure">
+              <summary><span class="if-closed">근거 상세 보기</span><span class="if-open">근거 상세 접기</span> <span class="t-meta">· 이 자리에서 펼칩니다. 열거나 접어도 작성 중인 표명은 지워지지 않습니다.</span></summary>
+              <div class="detail-body">
+                <p class="t-meta">상세는 열 때 현재 권한을 다시 확인합니다.</p>
+                <p><strong>PRD v1.0 FR-2</strong> — 공유됨, 준호 열람 가능. <span class="sym" aria-hidden="true">✓</span> 검증된 사실: “PRD FR-2는 Git 문서, PDF·MD·DOCX, 이미지, Slack·Teams, 온라인·오프라인 자료와 직접 기여를 요구한다.” 지민(제품 오너)의 제안 “1차 파일럿은 MD·PDF 파일과 Git 문서부터 받는다.”의 근거입니다.</p>
+                <p><strong>파일럿 준비 회의 메모 v3</strong> — 지민 작성, 사안 구성원에게 공유. v2에서 v3로 바뀌었고, 판단 1개 재검토가 필요합니다. 재검토는 영향 영역에서 합니다.</p>
+                <p><span class="sym" aria-hidden="true">◇</span> <strong>조건부 가정</strong> — “팀 결정의 대부분은 문서에 남아 있다.” 상태: 확인되지 않음. 확인할 근거: 최근 결정 기록 표본 검토. 제안은 이 가정에 의존합니다.</p>
+                <p><span class="sym" aria-hidden="true">◌</span> <strong>if 전제</strong> — “Slack을 쓰지 않았다면 팀이 결정을 문서에 더 남겼을 것이다.” 원리상 확인할 수 없어 참으로 채택하지 않습니다.</p>
+                <p><span class="sym" aria-hidden="true">?</span> <strong>불확실성</strong> — “Slack 내보내기 권한으로 가져올 수 있는 범위가 확인되지 않았다.” 연결: OQ-5.</p>
+                <p><span class="sym" aria-hidden="true">≠</span> <strong>준호(나)의 이견</strong> — 이유 공유됨: “Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.”</p>
+                <p><span class="sym" aria-hidden="true">⊘</span> <strong>접근할 수 없는 근거 1개</strong> — 제목과 소유자는 표시하지 않습니다.</p>
+              </div>
+            </details>
+          </section>
+
+          <section class="panel roomy stack" data-component="consensus-panel" aria-labelledby="consensus-title-a">
+            <div class="stack"><h2 class="t-heading" id="consensus-title-a">결정 문구 v3 <span class="t-meta">· 맥락 v14</span></h2><p class="t-body">“1차 파일럿은 MD·PDF 파일과 Git 문서를 받는다. Slack은 내보내기 권한 범위를 확인한 뒤 2차에서 다시 검토한다.”</p><div><h3 class="t-label">조건</h3><p>Slack 내보내기 권한 범위를 확인하기 전에는 Slack 자료를 근거로 쓰지 않는다.</p></div><div><h3 class="t-label">불확실성</h3><p><span class="sym" aria-hidden="true">◇</span> 조건부 가정 확인되지 않음 — “팀 결정의 대부분은 문서에 남아 있다.”</p></div></div>
+            <section class="stack" data-component="alignment-record" aria-labelledby="members-title-a"><h3 class="t-label" id="members-title-a">관련 구성원과 참여 이유</h3><div class="table-wrap"><table class="decision-table"><thead><tr><th scope="col">구성원</th><th scope="col">이해 정렬 (이해와 입장 영역 기록)</th><th scope="col">이 결정에 대한 표명</th><th scope="col">표명 이유</th></tr></thead><tbody>
               <tr><td>지민<br><span class="t-meta">제품 오너 · 범위 결정</span></td><td>정렬 확인됨 (v14)</td><td>동의 (v3)</td><td>“1차 일정 안에서 검증 가능한 입력부터 시작한다.”</td></tr>
-              <tr><td>민서<br><span class="t-meta">컨설턴트 · 자료 경로</span></td><td>준호의 권한으로 확인할 수 없음</td><td>보류 (v3)</td><td>이유는 공유되지 않았습니다.</td></tr>
+              <tr><td>민서<br><span class="t-meta">컨설턴트 · 자료 경로</span></td><td>확인할 수 없음<br><span class="t-meta">내 권한으로 확인할 수 없는 기록</span></td><td>보류 (v3)</td><td>이유는 공유되지 않았습니다.</td></tr>
               <tr><td>준호 (나)<br><span class="t-meta">전문가 · 입력 연동 구현</span></td><td>정렬 확인됨 (v14)</td><td>미표명</td><td>—</td></tr>
-            </tbody></table></div><p class="t-body"><strong>합의 아님 — 관련 구성원 3명 중 동의 1, 보류 1, 미표명 1</strong></p><p>정렬 확인은 이해에 관한 기록이며, 이 결정에 대한 동의를 뜻하지 않습니다.</p></section>
-            <form class="expression stack" data-component="input-control" aria-label="준호의 결정 표명 입력"><h3 class="t-label">준호의 표명</h3><fieldset><legend>이 결정에 대한 표명</legend><label class="choice"><input type="radio" name="stance" value="agree"> 동의</label><label class="choice"><input type="radio" name="stance" value="disagree"> 이견</label><label class="choice"><input type="radio" name="stance" value="hold"> 보류</label></fieldset>
-              <div class="expression-grid"><label class="field" for="reason"><span class="t-label">이유</span><textarea id="reason" aria-describedby="reason-scope">이유를 입력하세요.</textarea></label><fieldset><legend>이유 공개 범위</legend><label class="choice"><input type="radio" name="visibility" value="private" checked> 나만</label><label class="choice"><input type="radio" name="visibility" value="members"> 이 결정의 관련 구성원</label></fieldset></div><p class="t-meta" id="reason-scope">정렬 확인은 동의가 아닙니다. 제출해도 서버가 확인하기 전에는 표명이 저장된 것으로 표시되지 않습니다.</p><div class="actions" data-component="action-control"><button class="btn" type="button">표명 제출</button></div>
-            </form>
-            <section class="stack" aria-labelledby="official-title"><h3 class="t-label" id="official-title">공식화</h3><p>공식 내용은 관련 구성원의 명시 동의가 모인 뒤에만 미리볼 수 있습니다.</p><div class="actions" data-component="action-control"><button class="btn blocked" type="button" aria-disabled="true" aria-describedby="official-reason">공식 내용 미리보기</button></div><p id="official-reason">관련 구성원의 명시 동의가 모이지 않음. 침묵이나 제품 오너 단독 선언은 합의가 아닙니다.</p></section>
+            </tbody></table></div><p class="t-body"><strong>상태: 합의 아님 — 관련 구성원 3명 중 동의 1, 보류 1, 미표명 1</strong></p><p>정렬 확인은 이해에 관한 기록이며, 이 결정에 대한 동의를 뜻하지 않습니다.</p></section>
+            <section class="decision-actions stack" aria-labelledby="actions-title-a">
+              <h3 class="t-label" id="actions-title-a">다음 행동</h3>
+              <div class="action-group" data-component="action-control"><button class="btn" type="button" aria-expanded="false" aria-describedby="express-hint-a">표명 작성</button><p class="t-meta" id="express-hint-a">결정 문구 v3에 대한 동의·이견·보류와 이유를 이 자리에서 작성합니다. 위의 근거 요약은 그대로 남습니다.</p></div>
+              <div class="action-group" data-component="action-control"><button class="btn blocked" type="button" aria-disabled="true" aria-describedby="official-reason-a">공식화</button><p id="official-reason-a"><span class="reason-lead"><span class="sym" aria-hidden="true">✕</span> 공식화할 수 없음: 합의 아님.</span> 관련 구성원의 명시 동의가 모이지 않았습니다. 침묵이나 제품 오너 단독 선언은 합의가 아닙니다. 다음 단계: 결정 문구 v3에 대한 내 표명을 작성할 수 있습니다. 명시 동의가 모이면 공식 내용을 미리본 뒤 공식화합니다.</p></div>
+            </section>
           </section>
         </div>
       </main>
     </div>
   </section>
 
-  <section class="frame stale-frame" aria-label="S-08 최신 아님 상태 대안 프레임">
+  <p class="frame-caption t-label">프레임 2 — 1440px · 전체작업 · 결정 영역 · 표명 작성을 연 상태</p>
+  <section class="frame" aria-label="결정 영역 표명 작성을 연 상태, 1440px 전체작업 프레임">
+    <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
+    <a class="skip-link" href="#main-b">본문으로 건너뛰기</a>
+    <div class="app">
+<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+<p class="t-label">공간</p>
+<ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
+<p class="t-label nav-group">현재 사안</p>
+<p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
+<ul aria-label="이 사안의 영역">
+<li><a href="#">개요</a></li>
+<li><a href="#">근거와 주장</a></li>
+<li><a href="#">이해와 입장</a></li>
+<li><a href="#" aria-current="page">결정 <span>현재 위치</span></a></li>
+</ul>
+<p class="t-meta nav-divider">그 밖</p>
+<ul aria-label="이 사안의 그 밖 영역">
+<li><a href="#">영향</a></li>
+<li><a href="#">산출물</a></li>
+<li><a href="#">개념</a></li>
+<li><a href="#">고객 중계</a></li>
+</ul>
+<p class="t-label nav-group">다른 사안</p>
+<ul><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
+      <main id="main-b">
+        <div class="reading">
+          <header class="panel context-head" data-component="context-header">
+            <h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1>
+            <p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p>
+            <div class="context-meta"><span>IdeaPot 내부 파일럿 · 관련 구성원 3명 (지민 제품 오너, 민서 컨설턴트, 준호 전문가)</span><span>맥락 v14 · 최신 · 10:42 확인</span></div>
+            <nav class="views" data-component="context-views" aria-label="콘텐츠 뷰"><a href="#main-b" aria-current="page">탐색 <span>· 선택됨</span></a><a href="#main-b">공식</a></nav>
+            <div class="mode"><p>작업 모드: <strong>전체작업</strong></p><div data-component="action-control"><button class="btn secondary" type="button">간단보기로 전환</button></div></div>
+          </header>
+
+          <section class="panel roomy stack" data-component="context-summary" aria-labelledby="basis-title-b">
+            <h2 class="t-heading" id="basis-title-b">이 결정이 기대는 근거</h2>
+            <p class="t-meta">결정 문구 v3 · 맥락 v14 기준의 근거·조건·이견 요약</p>
+            <dl class="basis-list">
+              <div><dt>근거</dt><dd><span class="sym" aria-hidden="true">✓</span> 검증된 사실 — PRD v1.0 FR-2 입력 목록 · 공유됨</dd></div>
+              <div><dt>근거</dt><dd>파일럿 준비 회의 메모 v3 · 지민 작성, 사안 구성원에게 공유</dd></div>
+              <div><dt>조건</dt><dd><span class="sym" aria-hidden="true">◇</span> 조건부 가정 확인되지 않음 — “팀 결정의 대부분은 문서에 남아 있다.” 확인할 근거: 최근 결정 기록 표본 검토.</dd></div>
+              <div><dt>이견</dt><dd><span class="sym" aria-hidden="true">≠</span> 준호(나)의 이견 · 이유 공유됨 — “Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.” 이 이견은 개인 입장 기록이며, 결정 문구 v3에 대한 내 표명은 아직 없습니다.</dd></div>
+              <div><dt>접근 한계</dt><dd><span class="sym" aria-hidden="true">⊘</span> 접근할 수 없는 근거 1개 — 이 자료에 접근할 수 없어 근거를 독립 검토하지 못했습니다.</dd></div>
+            </dl>
+            <details class="disclosure" data-component="detail-disclosure">
+              <summary><span class="if-closed">근거 상세 보기</span><span class="if-open">근거 상세 접기</span> <span class="t-meta">· 이 자리에서 펼칩니다. 열거나 접어도 작성 중인 표명은 지워지지 않습니다.</span></summary>
+              <div class="detail-body">
+                <p class="t-meta">상세는 열 때 현재 권한을 다시 확인합니다.</p>
+                <p><strong>PRD v1.0 FR-2</strong> — 공유됨, 준호 열람 가능. <span class="sym" aria-hidden="true">✓</span> 검증된 사실: “PRD FR-2는 Git 문서, PDF·MD·DOCX, 이미지, Slack·Teams, 온라인·오프라인 자료와 직접 기여를 요구한다.” 지민(제품 오너)의 제안 “1차 파일럿은 MD·PDF 파일과 Git 문서부터 받는다.”의 근거입니다.</p>
+                <p><strong>파일럿 준비 회의 메모 v3</strong> — 지민 작성, 사안 구성원에게 공유. v2에서 v3로 바뀌었고, 판단 1개 재검토가 필요합니다. 재검토는 영향 영역에서 합니다.</p>
+                <p><span class="sym" aria-hidden="true">◇</span> <strong>조건부 가정</strong> — “팀 결정의 대부분은 문서에 남아 있다.” 상태: 확인되지 않음. 확인할 근거: 최근 결정 기록 표본 검토. 제안은 이 가정에 의존합니다.</p>
+                <p><span class="sym" aria-hidden="true">◌</span> <strong>if 전제</strong> — “Slack을 쓰지 않았다면 팀이 결정을 문서에 더 남겼을 것이다.” 원리상 확인할 수 없어 참으로 채택하지 않습니다.</p>
+                <p><span class="sym" aria-hidden="true">?</span> <strong>불확실성</strong> — “Slack 내보내기 권한으로 가져올 수 있는 범위가 확인되지 않았다.” 연결: OQ-5.</p>
+                <p><span class="sym" aria-hidden="true">≠</span> <strong>준호(나)의 이견</strong> — 이유 공유됨: “Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.”</p>
+                <p><span class="sym" aria-hidden="true">⊘</span> <strong>접근할 수 없는 근거 1개</strong> — 제목과 소유자는 표시하지 않습니다.</p>
+              </div>
+            </details>
+          </section>
+
+          <section class="panel roomy stack" data-component="consensus-panel" aria-labelledby="consensus-title-b">
+            <div class="stack"><h2 class="t-heading" id="consensus-title-b">결정 문구 v3 <span class="t-meta">· 맥락 v14</span></h2><p class="t-body">“1차 파일럿은 MD·PDF 파일과 Git 문서를 받는다. Slack은 내보내기 권한 범위를 확인한 뒤 2차에서 다시 검토한다.”</p><div><h3 class="t-label">조건</h3><p>Slack 내보내기 권한 범위를 확인하기 전에는 Slack 자료를 근거로 쓰지 않는다.</p></div><div><h3 class="t-label">불확실성</h3><p><span class="sym" aria-hidden="true">◇</span> 조건부 가정 확인되지 않음 — “팀 결정의 대부분은 문서에 남아 있다.”</p></div></div>
+            <section class="stack" data-component="alignment-record" aria-labelledby="members-title-b"><h3 class="t-label" id="members-title-b">관련 구성원과 참여 이유</h3><div class="table-wrap"><table class="decision-table"><thead><tr><th scope="col">구성원</th><th scope="col">이해 정렬 (이해와 입장 영역 기록)</th><th scope="col">이 결정에 대한 표명</th><th scope="col">표명 이유</th></tr></thead><tbody>
+              <tr><td>지민<br><span class="t-meta">제품 오너 · 범위 결정</span></td><td>정렬 확인됨 (v14)</td><td>동의 (v3)</td><td>“1차 일정 안에서 검증 가능한 입력부터 시작한다.”</td></tr>
+              <tr><td>민서<br><span class="t-meta">컨설턴트 · 자료 경로</span></td><td>확인할 수 없음<br><span class="t-meta">내 권한으로 확인할 수 없는 기록</span></td><td>보류 (v3)</td><td>이유는 공유되지 않았습니다.</td></tr>
+              <tr><td>준호 (나)<br><span class="t-meta">전문가 · 입력 연동 구현</span></td><td>정렬 확인됨 (v14)</td><td>미표명</td><td>—</td></tr>
+            </tbody></table></div><p class="t-body"><strong>상태: 합의 아님 — 관련 구성원 3명 중 동의 1, 보류 1, 미표명 1</strong></p><p>정렬 확인은 이해에 관한 기록이며, 이 결정에 대한 동의를 뜻하지 않습니다.</p></section>
+            <section class="decision-actions stack" aria-labelledby="actions-title-b">
+              <h3 class="t-label" id="actions-title-b">다음 행동</h3>
+              <div class="action-group">
+                <div data-component="action-control"><button class="btn secondary" type="button" aria-expanded="true" aria-controls="expression-form-b">표명 작성 <span>· 열림</span></button></div>
+                <form class="expression stack" id="expression-form-b" data-component="input-control" aria-labelledby="expression-title-b">
+                  <h4 class="t-label" id="expression-title-b">준호(나)의 표명 — 대상: 결정 문구 v3 · 맥락 v14</h4>
+                  <p class="t-meta" id="stance-scope-b">표명(동의·이견·보류)은 이 결정의 관련 구성원이 확인합니다. 이유는 아래 공개 범위를 따릅니다.</p>
+                  <fieldset aria-describedby="stance-scope-b"><legend>이 결정에 대한 표명</legend><label class="choice"><input type="radio" name="stance-b" value="agree"> 동의</label><label class="choice"><input type="radio" name="stance-b" value="disagree"> 이견</label><label class="choice"><input type="radio" name="stance-b" value="hold"> 보류</label></fieldset>
+                  <div class="expression-grid"><label class="field" for="reason-b"><span class="t-label">이유</span><textarea id="reason-b" aria-describedby="reason-scope-b"></textarea></label><fieldset><legend>이유 공개 범위</legend><label class="choice"><input type="radio" name="visibility-b" value="private" checked> 나만</label><label class="choice"><input type="radio" name="visibility-b" value="members"> 이 결정의 관련 구성원</label></fieldset></div>
+                  <p class="t-meta" id="reason-scope-b">정렬 확인은 동의가 아닙니다. 제출해도 서버가 확인하기 전에는 표명이 저장된 것으로 표시되지 않습니다.</p>
+                  <div class="actions" data-component="action-control"><button class="btn" type="button">표명 제출</button></div>
+                </form>
+              </div>
+              <div class="action-group" data-component="action-control"><button class="btn blocked" type="button" aria-disabled="true" aria-describedby="official-reason-b">공식화</button><p id="official-reason-b"><span class="reason-lead"><span class="sym" aria-hidden="true">✕</span> 공식화할 수 없음: 합의 아님.</span> 관련 구성원의 명시 동의가 모이지 않았습니다. 침묵이나 제품 오너 단독 선언은 합의가 아닙니다. 다음 단계: 결정 문구 v3에 대한 내 표명을 작성할 수 있습니다. 명시 동의가 모이면 공식 내용을 미리본 뒤 공식화합니다.</p></div>
+            </section>
+          </section>
+        </div>
+      </main>
+    </div>
+  </section>
+
+  <p class="frame-caption t-label">프레임 3 — 1440px · 전체작업 · 결정 영역 · 최신 아님 (대안 프레임)</p>
+  <section class="frame" aria-label="결정 영역 최신 아님 상태 대안 프레임">
     <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널 · 변경된 맥락</div>
-    <div class="app"><nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안"><div class="nav-group"><p class="nav-heading">공간</p><ul><li><a href="#frame-one">IdeaPot 내부 파일럿</a></li></ul></div><div class="nav-group"><p class="nav-heading">사안</p><ul><li><a href="#stale-frame" aria-current="page">파일럿 1차 범위: 입력 채널 <span class="t-meta">현재 위치</span></a></li><li><a href="#stale-frame">공유 기본값 관리자 지정</a></li><li><a href="#stale-frame">질문 예산 정책</a></li></ul></div><div class="account"><p>로그인: 준호(전문가)</p><p><a href="#stale-frame">내 알림 설정</a></p></div></nav>
-      <main id="stale-frame"><div class="reading"><header class="panel context-head" data-component="context-header"><h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><div class="context-meta"><span>IdeaPot 내부 파일럿 · 관련 구성원 3명</span><span>맥락 v15 · <span class="tag warning"><span class="sym" aria-hidden="true">↻</span> 최신 아님</span></span></div><nav class="views" data-component="context-views" aria-label="콘텐츠 뷰"><a href="#stale-frame" aria-current="page">탐색 · 선택됨</a><a href="#stale-frame">공식</a></nav><div class="mode"><p>작업 모드: <strong>전체작업</strong></p><div data-component="action-control"><button class="btn secondary" type="button">간단보기로 전환</button></div></div></header>
+    <a class="skip-link" href="#main-c">본문으로 건너뛰기</a>
+    <div class="app">
+<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+<p class="t-label">공간</p>
+<ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
+<p class="t-label nav-group">현재 사안</p>
+<p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
+<ul aria-label="이 사안의 영역">
+<li><a href="#">개요</a></li>
+<li><a href="#">근거와 주장</a></li>
+<li><a href="#">이해와 입장</a></li>
+<li><a href="#" aria-current="page">결정 <span>현재 위치</span></a></li>
+</ul>
+<p class="t-meta nav-divider">그 밖</p>
+<ul aria-label="이 사안의 그 밖 영역">
+<li><a href="#">영향</a></li>
+<li><a href="#">산출물</a></li>
+<li><a href="#">개념</a></li>
+<li><a href="#">고객 중계</a></li>
+</ul>
+<p class="t-label nav-group">다른 사안</p>
+<ul><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
+      <main id="main-c"><div class="reading"><header class="panel context-head" data-component="context-header"><h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><div class="context-meta"><span>IdeaPot 내부 파일럿 · 관련 구성원 3명</span><span>맥락 v15 · <span class="tag warning"><span class="sym" aria-hidden="true">↻</span> 최신 아님</span></span></div><nav class="views" data-component="context-views" aria-label="콘텐츠 뷰"><a href="#main-c" aria-current="page">탐색 · 선택됨</a><a href="#main-c">공식</a></nav><div class="mode"><p>작업 모드: <strong>전체작업</strong></p><div data-component="action-control"><button class="btn secondary" type="button">간단보기로 전환</button></div></div></header>
         <section class="panel roomy stale-content" data-component="feedback-message" aria-labelledby="stale-title"><div class="notice warning"><p class="lead" id="stale-title"><span class="sym" aria-hidden="true">↻</span> 최신 아님 — 맥락이 v15로 바뀜</p><p>결정 문구 v3의 미리보기와 공식화는 무효입니다. 이 버전에서는 공식화할 수 없습니다.</p></div><section class="stack" data-component="impact-review" aria-labelledby="change-title"><h2 class="t-label" id="change-title">변경 근거와 재검토 범위</h2><div class="version-diff"><div class="version-row"><strong>근거</strong><span>“파일럿 준비 회의 메모” v3 → v4</span></div><div class="version-row"><strong>영향</strong><span>이전 표명은 지워지지 않으며 v3에 대한 기록으로 남습니다. v15에 재사용하지 않습니다.</span></div><div class="version-row"><strong>범위</strong><span>영향받은 부분만 재검토합니다.</span></div></div></section><p>결정 문구 v3 및 이전 미리보기는 v15를 대표하지 않습니다. 최신 내용에 대한 명시적 재검토가 필요합니다.</p><div class="actions" data-component="action-control"><button class="btn secondary" type="button">변경 영향 보기</button><button class="btn" type="button">최신 내용으로 다시 검토</button></div></section>
       </div></main>
     </div>
   </section>
-  <aside class="mock-annotations"><h2 class="t-label">시안 주석 — spine 연결</h2><ol><li><span class="pin">1</span> DESIGN Components: consensus-panel row; EXPERIENCE Component Patterns: consensus-panel — 결정 의미·버전·조건·불확실성·참여 이유, 표명 및 미해결 상태.</li><li><span class="pin">2</span> EXPERIENCE Component Patterns: alignment-record; 행동 분리 규칙 — S-07 이해 정렬과 결정 표명을 별도 열·단계로 둠. 경험 주석은 민서의 정렬 확인 한계와 이유 공개 경계, Voice and Tone “이유는 공유되지 않았습니다.”를 반영.</li><li><span class="pin">3</span> EXPERIENCE Voice and Tone; KF-1 steps 6–8, KF-2 steps 6–7 — 명시 표명과 관련 구성원 동의가 공식화보다 앞선다. 제출 후 서버 확인 전 성공 상태를 보이지 않음.</li><li><span class="pin">4</span> EXPERIENCE State Patterns — Stale/changed; KF-2 failure paths, KF-3 steps 2, 6; Component Patterns: impact-review — 변경 원인→영향→부분 재검토, v3 표명 보존 및 v15에 재사용 금지.</li><li><span class="pin">5</span> DESIGN Layout &amp; Spacing (A-V1) — 노트북 프레임 1440px, 내비게이션 240px, 주 콘텐츠 읽기 폭 최대 960px; 720px 미만 단일 열. 보조 대화 패널은 열지 않음.</li><li><span class="pin">6</span> 예시 값: 해당 없음. 시나리오의 구성원 수·표명 수와 버전은 brief §5 데이터이며 정책 수치가 아님.</li><li><span class="pin">7</span> spine 밖 배치 선택: 결정 조건·불확실성을 문구 바로 아래 한 열로 배치; 구성원 표를 네 개의 분리 열로 렌더링하고 작은 화면에서는 가로 스크롤; 내 표명 입력을 구성원 표 다음에 배치; 공식화 차단 이유를 버튼과 인접 배치; 최신 아님 상태를 같은 파일의 별도 아래 프레임으로 배치.</li></ol></aside>
+
+  <aside class="mock-annotations"><h2 class="t-label">시안 주석 — spine 연결</h2><ol>
+    <li><span class="pin">1</span> EXPERIENCE 사안 안의 탐색 구성 — 영역 목록: 결정 영역(S-08)을 workspace-nav의 현재 사안 아래에 두고 “현재 위치”를 표시. 주 흐름과 “그 밖”은 구분선과 텍스트 라벨로 나누고 번호·진행 막대·완료 표시를 붙이지 않음. 본문 위 탭 줄 없음. 영역을 옮겨도 사안, 콘텐츠 뷰(탐색/공식), 작업 모드는 그대로. shell v2는 ux3-mockup-brief.md §3 그대로.</li>
+    <li><span class="pin">2</span> EXPERIENCE 사안 안의 탐색 구성 — 떠나지 않고 근거 보기; Component Patterns context-summary·detail-disclosure; DESIGN Components detail-disclosure — “이 결정이 기대는 근거”를 결정 영역 위쪽에 두고 그 자리에서 펼침. 열기/접기 텍스트와 방향 기호(브라우저 기본 표식), 열거나 접어도 작성 중인 표명을 지우지 않는다는 문구. 요약과 접힌 상태 모두 준호의 이견, 미확인 조건부 가정, ⊘ 접근할 수 없는 근거 1개를 유지하며 접근할 수 없는 근거는 개수와 한계로만 보임.</li>
+    <li><span class="pin">3</span> EXPERIENCE 사안 안의 탐색 구성 — 기본 보기와 주문형 — 프레임 1(기본 상태)은 요약·상태·주요 행동만 보이고 작성 폼을 열지 않음. 표명 작성 폼은 주문형이며 프레임 2(표명 작성을 연 상태)에서만 보임. 폼을 연 뒤에도 근거 요약은 위에 남음.</li>
+    <li><span class="pin">4</span> DESIGN Components: consensus-panel row; EXPERIENCE Component Patterns: consensus-panel — 결정 문구·버전·조건·불확실성·관련 구성원과 참여 이유, 각 표명과 “상태: 합의 아님”. 침묵이나 단독 선언을 합의 배지로 표현하지 않음.</li>
+    <li><span class="pin">5</span> EXPERIENCE 행동 분리 규칙; Component Patterns alignment-record — 이해 정렬과 결정 표명을 서로 다른 열에 둠. 민서의 정렬은 “확인할 수 없음”(권한 한계)으로, 보류 이유는 Voice and Tone의 “이유는 공유되지 않았습니다.”로 표시. 준호의 이견(개인 입장)과 결정 문구 v3에 대한 표명(미표명)을 구분해 적음.</li>
+    <li><span class="pin">6</span> EXPERIENCE Component Patterns action-control; key-screens-brief.md 규칙 9; KF-1 steps 6–8, KF-2 steps 6–7 — 공식화는 aria-disabled + aria-describedby로 인접 이유(합의 아님)와 다음 단계(내 표명 작성, 명시 동의가 모이면 공식 내용 미리보기 후 공식화)를 연결. 공식화는 결과 미리보기 후 명시 실행.</li>
+    <li><span class="pin">7</span> EXPERIENCE Component Patterns input-control (프레임 2) — 대상(결정 문구 v3 · 맥락 v14), 표명의 확인 범위와 이유 공개 범위를 입력 전에 밝힘. 서버 확인 전에는 저장된 것으로 표시하지 않음.</li>
+    <li><span class="pin">8</span> EXPERIENCE State Patterns — Stale / changed (프레임 3); KF-2 failure paths, KF-3 steps 2, 6; Component Patterns: impact-review — 변경 원인→영향→부분 재검토, 오래된 버전(v3)은 공식화할 수 없고 최신 내용에서 다시 확인. v3 표명은 보존하되 v15에 재사용하지 않음. 프레임 3의 본문은 기존 시안 그대로이며 shell만 v2로 바꿈.</li>
+    <li><span class="pin">9</span> DESIGN Layout &amp; Spacing (A-V1) — 노트북 프레임 1440px, 내비게이션 240px, 주 콘텐츠 읽기 폭 최대 960px; 720px 미만 단일 열. 보조 대화 패널은 열지 않음. EXPERIENCE 기본 보기 예산(보고만 한다): 길이 2,700px 이하, 입력 1 이하, 버튼 8 이하, 탭 정지 15 이하. 탭 정지는 건너뛰기 링크 다음 &lt;main&gt; 시작부터 주요 행동까지 세며 내비게이션은 세지 않음(사용자 결정 2026-11-12). 측정값(한글 글꼴이 없는 headless Chromium, 1440×900 — 높이는 근사값): 기본 상태 1440px — 길이 약 1,717px, 입력 0, 버튼 3, 본문부터 주요 행동(표명 작성)까지 탭 정지 5로 범위 안. 표명 작성을 연 상태 — 약 2,187px(주문형을 연 상태라 예산 프레임 아님).</li>
+    <li><span class="pin">10</span> 예시 값: 해당 없음. 구성원 수·표명 수와 버전은 key-screens-brief.md §5 및 ux3-mockup-brief.md §5의 시나리오 데이터이며 정책 수치가 아님.</li>
+    <li><span class="pin">11</span> spine 밖 배치 선택: 근거 요약을 “근거·조건·이견·접근 한계” 라벨 행으로 배치하고 detail-disclosure를 요약 패널 안 맨 아래에 둠; 상세 열기 문구를 열림/닫힘에 따라 “근거 상세 보기/접기”로 바꿈; 결정 조건·불확실성을 문구 바로 아래 한 열로 배치; 구성원 표를 네 개의 분리 열로 렌더링하고 작은 화면에서는 가로 스크롤; “다음 행동”을 consensus-panel 끝에 두고 표명 작성 → 공식화 순서로 배치; 표명 작성 폼은 여는 버튼 바로 아래에서 그 자리에 열리며 여는 버튼은 열린 동안 보조 스타일과 “· 열림” 표식으로 바뀜; 공식화 차단 이유를 버튼 바로 아래에 둠; 최신 아님 상태와 연 상태를 같은 파일의 별도 프레임으로 배치하고 프레임 밖 캡션으로 상태를 밝힘.</li>
+  </ol></aside>
 </div>
 </body>
 </html>

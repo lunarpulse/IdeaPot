@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdeaPot 내부 파일럿 — IdeaPot</title>
+<style>
+/* Spine: DESIGN Layout & Spacing (A-V1), Components — workspace-nav/context-header/context-summary/attention-list/action-control, 공통 포커스·상태·가독성; EXPERIENCE Information Architecture — S-01 Workspace overview, 사안 안의 탐색 구성(UX-3: S-01은 공간 수준), 기본 보기 예산, Voice and Tone, Component Patterns — workspace-nav/context-header/context-summary/attention-list/action-control, 행동 분리 규칙, State Patterns — Empty, Access denied, Interaction Primitives, Accessibility Floor, 보기 모드 계약. */
+:root{
+  --primary:#155E55; --on-primary:#FFFFFF; --surface:#F6F8F7; --surface-raised:#FFFFFF;
+  --ink-primary:#172321; --ink-secondary:#4B5855; --border:#D3DCD9; --control-border:#687873;
+  --focus-ring:#005FCC; --warning:#765000; --error:#A12828; --success:#286344;
+  --font:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  --control-min:44px; --reading-max:960px; --nav-w:240px; --assistant-w:360px;
+  --compact:720px; --focus-w:3px; --r-sm:4px; --r-md:8px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--surface);color:var(--ink-primary);font:400 16px/1.55 var(--font)}
+h1,h2,h3,h4,p,ul,ol,dl,dd,fieldset{margin:0}
+ul,ol{padding-left:var(--s5)}
+.t-heading{font:650 24px/1.3 var(--font)}
+.t-body{font:400 16px/1.55 var(--font)}
+.t-label{font:600 14px/1.4 var(--font)}
+.t-meta{font:400 13px/1.45 var(--font);color:var(--ink-secondary)}
+a{color:var(--primary);text-decoration:underline;text-underline-offset:2px}
+:focus-visible{outline:var(--focus-w) solid var(--focus-ring);outline-offset:var(--s1)}
+.mock-page{padding:var(--s6) var(--s5)}
+.mock-notice,.mock-annotations{max-width:1440px;margin:0 auto var(--s5);padding:var(--s4);background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-md)}
+.mock-annotations{margin-top:var(--s5)}
+.mock-annotations ol{display:grid;gap:var(--s2)}
+.frame{width:1440px;margin:0 auto;background:var(--surface);border:1px solid var(--control-border);border-radius:var(--r-md);overflow:hidden}
+.frame.compact{width:390px}
+.frame-bar{display:flex;gap:var(--s2);align-items:center;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:400 13px/1.45 var(--font);color:var(--ink-secondary)}
+.app{display:grid;grid-template-columns:var(--nav-w) minmax(0,1fr);min-height:880px}
+.app.with-assistant{grid-template-columns:var(--nav-w) minmax(0,1fr) var(--assistant-w)}
+.app.single{display:block;min-height:0}
+.workspace-nav{background:var(--surface);color:var(--ink-secondary);font:600 14px/1.4 var(--font);padding:var(--s3);border-right:1px solid var(--border)}
+.workspace-nav ul{list-style:none;padding:0;display:grid;gap:var(--s1)}
+.workspace-nav a{display:flex;flex-direction:column;justify-content:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border-radius:var(--r-sm);color:var(--ink-secondary);text-decoration:none}
+.workspace-nav a[aria-current="page"]{background:var(--surface-raised);color:var(--primary);border:1px solid var(--border)}
+main{padding:var(--s5);min-width:0}
+.reading{max-width:var(--reading-max);display:grid;gap:var(--s5)}
+.panel{background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s4)}
+.panel.roomy{padding:var(--s5)}
+.row{background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--r-sm);padding:var(--s3)}
+.stack{display:grid;gap:var(--s3)}
+.inline{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center}
+.tag{display:inline-flex;gap:var(--s1);align-items:center;padding:0 var(--s2);border:1px solid var(--control-border);border-radius:var(--r-sm);font:600 14px/1.4 var(--font);color:var(--ink-primary);background:var(--surface-raised)}
+.tag.warning{color:var(--warning);border-color:var(--warning)}
+.tag.error{color:var(--error);border-color:var(--error)}
+.tag.success{color:var(--success);border-color:var(--success)}
+.notice{border:1px solid var(--control-border);border-left-width:var(--s1);border-radius:var(--r-sm);padding:var(--s3);background:var(--surface-raised)}
+.notice.warning{border-color:var(--warning)}
+.notice.error{border-color:var(--error)}
+.notice.success{border-color:var(--success)}
+.notice .lead{font:600 14px/1.4 var(--font)}
+.notice.warning .lead{color:var(--warning)}
+.notice.error .lead{color:var(--error)}
+.notice.success .lead{color:var(--success)}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s3);border-radius:var(--r-sm);font:600 14px/1.4 var(--font);background:var(--primary);color:var(--on-primary);border:1px solid var(--primary);cursor:pointer}
+.btn.secondary{background:var(--surface-raised);color:var(--ink-primary);border-color:var(--control-border)}
+.btn.danger{background:var(--surface-raised);color:var(--error);border-color:var(--control-border)}
+.btn.blocked,.btn[aria-disabled="true"]{background:var(--surface);color:var(--ink-secondary);border-color:var(--control-border);cursor:not-allowed}
+.field{display:grid;gap:var(--s1)}
+.field input,.field textarea,.field select{font:400 16px/1.55 var(--font);color:var(--ink-primary);background:var(--surface-raised);border:1px solid var(--control-border);border-radius:var(--r-sm);padding:var(--s3);min-height:var(--control-min)}
+.choice{display:flex;gap:var(--s2);align-items:center;min-height:var(--control-min)}
+.private-group{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s4);margin-left:var(--s3)}
+.pin{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 var(--s1);border-radius:var(--r-sm);background:var(--ink-primary);color:var(--on-primary);font:600 12px/1 var(--font);vertical-align:middle}
+.sym{font-weight:600}
+/* Shell v2 (ux3-mockup-brief §3) */
+.skip-link{display:block;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.nav-group{margin-top:var(--s4)}
+.nav-topic{padding:var(--s1) var(--s3);color:var(--ink-primary)}
+.nav-divider{margin:var(--s2) 0 var(--s1);padding:var(--s2) var(--s3) 0;border-top:1px solid var(--border)}
+.area-status{list-style:none;padding:0;display:grid;gap:var(--s2)}
+.area-status li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2);align-items:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
+/* Screen-specific composition: S-01 공간 홈 */
+.frame-caption{padding:var(--s3) var(--s4);border-bottom:1px solid var(--border);background:var(--surface-raised)}
+.frame-gap{margin-top:var(--s6)}
+.app-content{min-width:0}
+.context-header{background:var(--surface-raised);padding:var(--s4) var(--s5);border-bottom:1px solid var(--border);display:grid;gap:var(--s2)}
+.context-header h1{font:650 24px/1.3 var(--font)}
+.header-actions{display:flex;flex-wrap:wrap;gap:var(--s3);align-items:center}
+.mode{padding:var(--s2) var(--s3);border:1px solid var(--control-border);border-radius:var(--r-sm)}
+.section-title{font:650 20px/1.35 var(--font);margin-bottom:var(--s3)}
+.item-list{list-style:none;padding:0;display:grid;gap:var(--s2)}
+.item{border:1px solid var(--border);border-radius:var(--r-sm);padding:var(--s3);display:grid;gap:var(--s1)}
+.item h3{font:600 16px/1.45 var(--font)}
+.item h3 a,.item .go{display:inline-flex;align-items:center;min-height:var(--control-min)}
+.action-row{display:flex;flex-wrap:wrap;gap:var(--s3);align-items:center}
+.compact-top{display:flex;align-items:center;gap:var(--s2)}
+.compact-nav-button{display:inline-flex;align-items:center;justify-content:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--control-border);border-radius:var(--r-sm);background:var(--surface-raised);color:var(--ink-primary);font:600 14px/1.4 var(--font)}
+.frame.compact main{padding:var(--s3)}
+.frame.compact .reading{gap:var(--s3)}
+.frame.compact .context-header{padding:var(--s3)}
+.frame.compact .context-header h1{font-size:21px}
+.frame.compact .panel.roomy{padding:var(--s4)}
+.empty-start{display:grid;gap:var(--s3)}
+</style>
+</head>
+<body>
+<div class="mock-page">
+<section class="mock-notice" aria-label="시안 안내"><h2 class="t-label">S-01 Workspace overview 시안</h2><p>참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47, UX-3 구성으로 갱신 2026-11-12.</p><p class="t-meta">시점: 준호(전문가). 공간 홈은 사안의 영역이 아니라 공간 수준 화면이다. 데이터 출처: key-screens-brief.md §4–§5, ux3-mockup-brief.md §3·§5, open-decisions.md OQ-1·OQ-4의 항목 문구(값은 쓰지 않음). 프레임: 1 노트북 전체작업 기본 상태, 2 390px 간단보기, 3 390px 사안이 없는 공간(Empty).</p></section>
+
+<section class="frame" aria-labelledby="frame-a-title">
+<p class="frame-caption t-label" id="frame-a-title">프레임 1 — 1440px · 작업 모드 전체작업 · 공간 홈 기본 상태</p>
+<div class="frame-bar" aria-hidden="true">IdeaPot — IdeaPot 내부 파일럿</div>
+<a class="skip-link" href="#main-a">본문으로 건너뛰기</a>
+<div class="app">
+<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+<p class="t-label">공간</p>
+<ul><li><a href="#" aria-current="page">IdeaPot 내부 파일럿 <span>공간 홈</span> <span>현재 위치</span></a></li></ul>
+<p class="t-label nav-group">사안</p>
+<ul aria-label="이 공간의 사안"><li><a href="#">파일럿 1차 범위: 입력 채널</a></li><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
+<div class="app-content">
+<header class="context-header" data-component="context-header">
+<p class="t-meta">공간 홈</p>
+<h1>IdeaPot 내부 파일럿</h1>
+<p class="t-meta">관련 구성원 3명</p>
+<div class="header-actions"><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
+</header>
+<main id="main-a"><div class="reading">
+<section class="panel roomy" data-component="attention-list" aria-labelledby="attention-a"><h2 class="section-title" id="attention-a">내게 필요한 행동</h2>
+<ol class="item-list">
+<li class="item"><p>지민이 결정 문구 v3에 대한 표명을 요청했습니다. 이유: 관련 구성원(입력 연동 구현).</p><p class="t-meta">사안: 파일럿 1차 범위: 입력 채널</p><a class="go" href="#">결정 영역에서 동의·이견·보류 표명</a></li>
+<li class="item"><p>근거 “파일럿 준비 회의 메모”가 v2에서 v3로 바뀌었습니다. 영향: 판단 1개 재검토 필요.</p><p class="t-meta">사안: 파일럿 1차 범위: 입력 채널</p><a class="go" href="#">영향 영역에서 재검토</a></li>
+</ol></section>
+<section class="panel" data-component="context-summary" aria-labelledby="topics-a"><h2 class="section-title" id="topics-a">사안</h2>
+<ul class="item-list">
+<li class="item"><h3><a href="#">파일럿 1차 범위: 입력 채널</a></h3><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p>내 상태: 내 이해 정렬 확인됨(맥락 v14) · 결정 문구 v3에 내 표명 없음 · 내 이견 1개(이유 공유됨)</p><p class="t-meta">남은 것: 결정 문구 v3 합의 아님(동의 1, 보류 1, 미표명 1) · <span class="sym" aria-hidden="true">◇</span> 확인되지 않은 조건부 가정 1개 · <span class="sym" aria-hidden="true">⊘</span> 접근할 수 없는 근거 1개</p></li>
+<li class="item"><h3><a href="#">공유 기본값 관리자 지정</a></h3><p>목적: 초기 기본 공유 설정 관리 권한의 실제 배정을 정한다.</p><p>내 상태: 내게 필요한 행동 없음</p></li>
+<li class="item"><h3><a href="#">질문 예산 정책</a></h3><p>목적: 파일럿 실사용 질문 한도 값과 전문가 대상 질문의 포함 범위를 정한다.</p><p>내 상태: 내게 필요한 행동 없음</p></li>
+</ul></section>
+<div class="action-row" data-component="action-control"><button class="btn" type="button" aria-describedby="new-topic-a">새 사안 열기</button><p class="t-meta" id="new-topic-a">이 공간(IdeaPot 내부 파일럿)에 사안을 엽니다. 작성 양식은 누르면 열립니다.</p></div>
+</div></main>
+</div>
+</div>
+</section>
+
+<section class="frame compact frame-gap" aria-labelledby="frame-b-title">
+<p class="frame-caption t-label" id="frame-b-title">프레임 2 — 390px · 작업 모드 간단보기 · 읽기 전용</p>
+<div class="frame-bar" aria-hidden="true">IdeaPot — IdeaPot 내부 파일럿</div>
+<a class="skip-link" href="#main-b">본문으로 건너뛰기</a>
+<div class="app single"><div class="app-content">
+<header class="context-header" data-component="context-header">
+<div class="compact-top"><button class="compact-nav-button" type="button" aria-expanded="false" data-component="workspace-nav">탐색 열기</button><span class="t-meta">공간 홈</span></div>
+<h1>IdeaPot 내부 파일럿</h1>
+<p class="t-meta">관련 구성원 3명</p>
+<p class="mode">작업 모드: 간단보기 · 읽기 전용</p>
+<p id="mode-note-b">간단보기는 읽기 전용입니다. 표명하거나 새 사안을 열려면 직접 “전체작업으로 전환”을 선택하세요.</p>
+<div class="header-actions"><button class="btn secondary" type="button" aria-describedby="mode-note-b">전체작업으로 전환</button></div>
+</header>
+<main id="main-b"><div class="reading">
+<section class="panel" data-component="attention-list" aria-labelledby="attention-b"><h2 class="section-title" id="attention-b">내게 필요한 행동</h2>
+<ol class="item-list">
+<li class="item"><p>지민이 결정 문구 v3에 대한 표명을 요청했습니다. 이유: 관련 구성원(입력 연동 구현).</p><p class="t-meta">사안: 파일럿 1차 범위: 입력 채널 · 표명은 전체작업에서 할 수 있습니다.</p><a class="go" href="#">결정 영역 보기</a></li>
+<li class="item"><p>근거 “파일럿 준비 회의 메모”가 v2에서 v3로 바뀌었습니다. 영향: 판단 1개 재검토 필요.</p><p class="t-meta">사안: 파일럿 1차 범위: 입력 채널</p><a class="go" href="#">영향 영역 보기</a></li>
+</ol></section>
+<section class="panel" data-component="context-summary" aria-labelledby="topics-b"><h2 class="section-title" id="topics-b">사안</h2>
+<ul class="item-list">
+<li class="item"><h3><a href="#">파일럿 1차 범위: 입력 채널</a></h3><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p>내 상태: 내 이해 정렬 확인됨(맥락 v14) · 결정 문구 v3에 내 표명 없음 · 내 이견 1개(이유 공유됨)</p><p class="t-meta">남은 것: 결정 문구 v3 합의 아님(동의 1, 보류 1, 미표명 1) · <span class="sym" aria-hidden="true">◇</span> 확인되지 않은 조건부 가정 1개 · <span class="sym" aria-hidden="true">⊘</span> 접근할 수 없는 근거 1개</p></li>
+<li class="item"><h3><a href="#">공유 기본값 관리자 지정</a></h3><p>목적: 초기 기본 공유 설정 관리 권한의 실제 배정을 정한다.</p><p>내 상태: 내게 필요한 행동 없음</p></li>
+<li class="item"><h3><a href="#">질문 예산 정책</a></h3><p>목적: 파일럿 실사용 질문 한도 값과 전문가 대상 질문의 포함 범위를 정한다.</p><p>내 상태: 내게 필요한 행동 없음</p></li>
+</ul></section>
+</div></main>
+</div></div>
+</section>
+
+<section class="frame compact frame-gap" aria-labelledby="frame-c-title">
+<p class="frame-caption t-label" id="frame-c-title">프레임 3 — 390px · 작업 모드 전체작업 · 사안이 아직 없는 공간(Empty)</p>
+<div class="frame-bar" aria-hidden="true">IdeaPot — IdeaPot 내부 파일럿</div>
+<a class="skip-link" href="#main-c">본문으로 건너뛰기</a>
+<div class="app single"><div class="app-content">
+<header class="context-header" data-component="context-header">
+<div class="compact-top"><button class="compact-nav-button" type="button" aria-expanded="false" data-component="workspace-nav">탐색 열기</button><span class="t-meta">공간 홈</span></div>
+<h1>IdeaPot 내부 파일럿</h1>
+<p class="t-meta">관련 구성원 3명</p>
+<div class="header-actions"><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
+</header>
+<main id="main-c"><div class="reading">
+<section class="panel roomy" data-component="context-summary" aria-labelledby="topics-c"><h2 class="section-title" id="topics-c">사안</h2>
+<div class="empty-start"><p>이 공간에는 아직 사안이 없습니다.</p><p class="t-meta">사안을 열면 여기에 목적과 내 상태가 보입니다.</p>
+<div class="action-row" data-component="action-control"><button class="btn" type="button" aria-describedby="new-topic-c">새 사안 열기</button><p class="t-meta" id="new-topic-c">이 공간(IdeaPot 내부 파일럿)에 첫 사안을 엽니다. 작성 양식은 누르면 열립니다.</p></div>
+</div></section>
+</div></main>
+</div></div>
+</section>
+
+<section class="mock-annotations" aria-label="시안 주석"><h2 class="t-label">주석 — spine 연결</h2><ol>
+<li><span class="pin">1</span> EXPERIENCE Information Architecture — S-01 Workspace overview: 공간 열기로 진입, 현재 공간·사안 목적, 관련 구성원, 필요한 행동과 진입점. “다른 고객/공간 데이터를 합치지 않음”: 세 프레임 모두 공간 IdeaPot 내부 파일럿 하나의 사안·알림·상태만 보이며 다른 공간의 사안·개수·알림을 섞지 않는다.</li>
+<li><span class="pin">2</span> EXPERIENCE 사안 안의 탐색 구성(UX-3) — “S-01과 S-12는 공간 수준”. workspace-nav는 ux3-mockup-brief §3의 S-01 형태: 공간(현재 위치는 공간 홈 하나에만 aria-current="page"와 “현재 위치”), 사안 세 개, 로그인·내 알림 설정·로그아웃. 사안을 아직 열지 않았으므로 영역 목록과 “현재 사안”·“다른 사안” 구분이 없다. 건너뛰기 링크는 프레임마다 다른 id(main-a, main-b, main-c)를 가리킨다.</li>
+<li><span class="pin">3</span> EXPERIENCE Component Patterns — attention-list(S-01/02/09) / DESIGN Components — attention-list: “내게 필요한 행동”은 ux3-mockup-brief §5의 두 항목 그대로이며, 각 항목에 사안 이름과 해당 영역 링크를 둔다. 첫 항목이 다음 한 걸음이다(사안 안의 탐색 구성 — 다음 한 걸음). 안내는 차단이 아니며, 사안 목록과 모든 영역은 그대로 열 수 있다.</li>
+<li><span class="pin">4</span> EXPERIENCE Component Patterns — context-summary(S-01) / 사안 안의 탐색 구성 — 영역별 상태 한 줄: 사안마다 이름(여는 링크), 목적 한 줄, 내 상태 한 줄. 상태 줄에는 준호 자신의 상태와 권한 안의 개수만 있고 다른 구성원 이름은 없다. 행동 분리 규칙대로 이해 정렬(확인됨)과 결정 표명(없음)을 따로 적어 서로 추론하지 않게 했고, “합의 아님”을 개수와 함께 둔다. 요약이 지우지 않는 것: 준호의 이견 1개(이유 공유됨), ◇ 확인되지 않은 조건부 가정 1개, ⊘ 접근할 수 없는 근거 1개(제목·소유자 없음, State Patterns — Access denied).</li>
+<li><span class="pin">5</span> 공유 기본값 관리자 지정·질문 예산 정책의 목적 줄은 open-decisions.md OQ-1(“초기 기본 공유 설정 관리 권한의 실제 배정”), OQ-4(“파일럿 실사용 질문 한도 값과 전문가 대상 질문의 포함 범위”)의 항목 문구만 옮겼다. 데모 값·경계 문구는 쓰지 않았다. 두 사안의 상태는 “내게 필요한 행동 없음”만 적었다.</li>
+<li><span class="pin">6</span> EXPERIENCE Component Patterns — action-control / 사안 안의 탐색 구성 — 기본 보기와 주문형: “새 사안 열기”는 이 화면의 주요 행동이며 작성 양식은 주문형이라 기본 상태에 열지 않는다(ux3-mockup-brief §2-3). 대상 공간을 버튼 옆 설명에 적었다.</li>
+<li><span class="pin">7</span> EXPERIENCE 보기 모드 계약 — 프레임 2는 간단보기 · 읽기 전용: 사안 이동과 영역 보기 링크만 두고 “새 사안 열기”와 표명 행동을 두지 않는다. 쓰기는 명시적 “전체작업으로 전환”으로 안내한다. nav는 “탐색 열기” 버튼으로 접는다(Accessibility Floor — 축소 내비게이션). 작업 모드는 콘텐츠 뷰와 다른 이름으로 헤더에 표시한다.</li>
+<li><span class="pin">8</span> EXPERIENCE State Patterns — Empty(S-01 공간/사안): “아직 없음”을 문장으로 말하고 시작 행동 하나(“새 사안 열기”)만 둔다. 접근 불가처럼 보이지 않도록 ✕·⊘ 기호, --error·--warning 색, 권한 문구를 쓰지 않았다(State Patterns — 접속/권한 실패 상태는 빈 상태와 시각·문구상 구별). 시작 행동은 권한이 있을 때만 보인다. 이 프레임은 작업 모드 전체작업이다(간단보기에서는 시작 행동 대신 전환 안내가 된다).</li>
+<li><span class="pin">9</span> EXPERIENCE 기본 보기 예산(보고만, 마크업에서 센 값): 프레임 1 — 입력 0, 버튼 2(간단보기로 전환, 새 사안 열기), 주요 행동 “새 사안 열기”까지 탭 정지는 main 시작부터 6(행동 링크 2, 사안 링크 3, 버튼), 프레임 처음(건너뛰기 링크 포함, 사용하지 않음)부터 14(건너뛰기 1, nav 6, 헤더 버튼 1, main 6). 길이는 측정하지 않았다(한글 글꼴 없음). 프레임 2 — 입력 0, 버튼 2(탐색 열기, 전체작업으로 전환), 주요 쓰기 행동 없음. 프레임 3 — 입력 0, 버튼 3(탐색 열기, 간단보기로 전환, 새 사안 열기), main 시작부터 1, 프레임 처음부터 4.</li>
+<li><span class="pin">10</span> 예시 값: 프레임 3은 Empty 상태를 보이기 위한 예시다. 같은 공간 이름과 “관련 구성원 3명”을 그대로 썼고, 준호에게 사안을 열 권한이 있다고 가정했다. 사안 생성 권한은 시나리오 데이터에 없다. 그 밖의 수(이견 1개, 동의 1·보류 1·미표명 1, 맥락 v14 등)는 시나리오 데이터다.</li>
+<li><span class="pin">11</span> spine 밖 배치 선택: (a) 공간 홈에는 탐색/공식 콘텐츠 뷰(context-views)를 두지 않았다. 콘텐츠 뷰는 사안 안(S-02/08)의 전환이고 공간 홈에는 보일 사안 내용이 없어서다. (b) context-header는 main 밖에 두고, main은 내게 필요한 행동 → 사안 목록 → 새 사안 열기의 한 열 순서다. 사안 개요(요약 → 내게 필요한 행동 → 영역별 상태)와 달리 공간 홈은 공간 전체 요약이 없으므로 필요한 행동을 먼저 둔다. (c) 사안 이름 자체를 여는 링크로 두어 사안마다 탭 정지 하나. (d) 각 알림 항목에 “사안: …” 줄을 따로 둠. (e) 390px에서 전체작업 전환 안내를 본문 끝이 아니라 헤더의 전환 버튼 바로 위에 두고 aria-describedby로 연결. (f) 간단보기의 알림 링크 문구를 “… 영역 보기”로 바꿔 쓰기 행동처럼 읽히지 않게 함. (g) Empty 프레임은 390px 전체작업으로 둠. (h) 프레임 제목은 프레임 바 위의 캡션으로 둠.</li>
+<li><span class="pin">12</span> spine 공백: IA의 S-01 행은 “제약”을 공간 홈 내용에 넣지만, 두 brief는 공간 수준 제약 값이나 자리를 정하지 않았다. 시나리오의 불변 조건(D26, AD-11)은 사안의 불변 조건으로 주어져 있어 공간 홈에 옮기지 않았다. 19개 컴포넌트로 표현하지 못한 패턴은 없다. 390px의 “탐색 열기” 버튼은 접힌 workspace-nav의 루트로 표시했다.</li>
+</ol><p class="t-meta">프레임 밖 한계: 정적 HTML이라 링크 이동, 탐색 열기, 모드 전환, 양식 열기는 동작하지 않는다. Cold load·Error·Offline·Stale 상태와 다른 공간 전환은 이 시안에 그리지 않았다.</p></section>
+</div>
+</body>
+</html>

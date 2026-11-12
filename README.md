@@ -1,6 +1,6 @@
 # IdeaPot
 
-A collaborative document convergence platform with deterministic event sourcing. Built with **Dioxus 0.7** and **Axum**.
+A web workspace where an expert team builds shared context from incomplete requests and materials, develops understanding and agreement through two-way questions with an AI facilitator, and produces actionable artifacts. Built with **Dioxus 0.7** and **Axum**.
 
 ---
 

@@ -1565,3 +1565,135 @@ D59–D62로 승인, 데모 모델 OpenAI `gpt-6-luna`, 질문 한도 10의 해�
 HTTP에서는 세션 쿠키에 Secure를 쓸 수 없어 비밀번호와 세션이 사설망 안에서 평문으로 오간다는 위험을 알리고, 데모 fixture와 데모 전용 비밀번호만 쓰는 조건으로 기록했습니다. 아키텍처 인증 규약과 Deferred, spec 열린 결정을 그에 맞게 고쳤습니다.
 
 initiative envelope와 `tickets.toml`, epic 8개의 envelope, 데모 epic의 스토리 14개를 썼고 `tickets.py status`는 문제 없이 1.1을 시작 가능으로 보입니다. 승인 뒤 epic-audit-and-deletion에 epic-backend-parity 의존을 더했습니다. repo store의 publish는 commit이라 사용자의 commit 요청을 기다립니다.
+
+## U56 — 사용자: UX·UI 독립 비평 요청 (2026-11-12)
+
+```text
+critique the UX and UI of the project independently. how can we make it more user friendly and ergonomic and intuitive?
+```
+
+## U57 — 사용자: 방향 전반의 비평 요청
+
+```text
+critique more general on the ux and ui and the direction of the project. does the project serve what it promised? we are going to make it providing values and its objectives elegantly and clearly
+```
+
+## U58 — 사용자: 방향 제안 요청
+
+```text
+provide suggestions to the directions to meet the best correctness and maximising the values for the objectives of the project. we are going to feed the thoughts into bmad-course-correction workflow to make an initiative do due deligence and scouting by sending scout agents.  display the response in Korean in this session.
+```
+
+## U59 — 사용자: 현재 화면에 대한 판단
+
+```text
+from my view of the current UI is: too complex. too many things layouted in the page in non-intuitive way. hard to use and not ergonomic.
+```
+
+## A64 — BMad: 비평과 방향 제안
+
+실행 관찰(1440×900, 데모 시드, 가짜 모델)로 사안 화면이 5,283px, 탭 정지 123, 입력 40, 버튼 29이고 주요 행동 "Record claim"이 탭 정지 68번째임을 확인했습니다. 규칙은 약속대로 지키지만 약속의 목적과 우아한 경험은 아직 전달하지 못하며 결과는 검증된 적이 없다고 판단했습니다. 승인된 UX 계약을 따르는 화면 정합, AI 진행 상태 표시, 파일럿 우선 순서를 제안했습니다.
+
+## U60 — 사용자: 오케스트레이터에게 11.3 뒤 정지 지시
+
+```text
+stop after 11.3 . course correction on the way
+```
+
+## U61 — 사용자: 제안 항목별 결정과 핵심 질문
+
+```text
+epic 11 보류와 파일럿 우선 순서: approved. if the epic 11 is not in the directrion modify or retire it.
+ 단계별 화면 구성 채택 talk to UX engineer and other stake holders
+기본 보기 예산 수치와 게이트의 차단 여부 , usable not too minimal or too much.
+간단보기/전체작업 전환을 이번에 만들지 after demo
+UI 언어: estabilish it this time
+다크 모드·legacy 화면 미노출 add that in.
+합성 사안 내부 사용 허용 allowed
+ AI 초안 제안 범위와 자동 질문 경로 implement it properly.
+6. not yet any thing . waiting for this.
+ 실제 모델의 답변 품질·지연·거절 동작: quality is good. latency is acceptable , but no indication of what the agent is doing so user is wondering. inform and notify the status more.
+
+the important question is: does the project actually deliver what it promissed ? does it fulfil the objectives of the project correctly (and elegant ux)?
+proceed to bmad-correct-course
+```
+
+## A65 — BMad: Sprint Change Proposal
+
+`change-ux-conformance-pilot-first.md`를 썼습니다. 판정은 "아직 아니다"이며 문제는 무엇을 만들지가 아니라 어떻게 보이고 어떤 순서로 만드는지라고 정리했습니다. epic 3개(경험 정합, AI 주도성, 파일럿 준비) 신설, epic 11과 8 수정, spec·아키텍처·UX 보완을 제안했고 D63–D70 초안을 붙였습니다.
+
+## U62 — 사용자: 티켓 편성 요청
+
+```text
+/skill:bmad-ticket epic 12, 13, 14 and modification of epic 11 and epic 8
+```
+
+## U63 — 사용자: 티켓 편성 중 결정 (양식 응답)
+
+양식 응답이라 원문 문장은 없습니다. 선택: 구조를 먼저 발표하고 서버 문장의 코드 전달과 한국어 기본 전환은 별도 epic으로 나눔(그 전까지 기본 로케일 영어), 실제 사안 파일럿을 트리의 닫는 항목으로 둠, Teams 엔트리를 내림, 남은 connector 계획을 draft로 되돌림.
+
+## A66 — BMad: 티켓 트리 재편성
+
+epic 12(19개), 14(10개), 15(envelope), 13(12개), 16(1개)을 쓰고 epic 11·8을 고쳤습니다. 순서는 12 → 14 → 15 → 13 → 11 → 8 → 16입니다. 독립 검증 두 차례 뒤 `tickets.py status`가 문제 0건이었고, 제안서와 달라진 점을 부록 C에 적었습니다.
+
+## U64 — 사용자: 승인과 commit
+
+```text
+approved , commit
+```
+
+## U65 — 사용자: 오케스트레이션 재개 프롬프트 요청
+
+```text
+provide a prompt that continues orchestration with the changed plan
+```
+
+## U66 — 사용자: 다음에 할 일
+
+```text
+what else can we do next?
+```
+
+## U67 — 사용자: 12.1을 어디서 할지
+
+```text
+did the prompt contain the 12.1 to be done in orchestrator session? do we need to do it in this session and let the orchestrator continue after 12.1
+```
+
+## A67 — BMad: commit, 재개 프롬프트, 다음 순서
+
+`a197247`로 commit하고 오케스트레이터용 영어 프롬프트(11.1–11.3 마무리, 문서 보완, 빌드 루프, 멈춤 조건)를 냈습니다. 12.1은 사람이 정해야 하는 hitl 엔트리라 이 세션에서 하고 오케스트레이터는 그 뒤를 잇자고 답했습니다.
+
+## U68 — 사용자: 12.1, 사용자 결정, 문서 보완, epic 15 사전 결정
+
+```text
+lets do 12.1  then lets do 사용자 결정이 있어야 풀리는 것을 and 문서 보완 and epic 15 pre determination.
+```
+
+## U69 — 사용자: 12.1 결정 (양식 응답)
+
+```text
+{"composition": "C_plus", "areas": "fixed_main3", "budget": "mid", "mode_default": "full_remember", "visual": "keep_review_later", "mockups": ["update4", "add_s01"]}
+```
+
+## U70 — 사용자: 12.1 후속, AI 경로, AI 답변 언어 (양식 응답)
+
+```text
+{"tab_count": "from_main", "status_line": "self_and_counts", "a3": "request_stream", "limit": "one", "selfq": "server_loop", "ai_lang": "locale"}
+```
+
+## U71 — 사용자: 13.1 배포·운영 (양식 응답)
+
+```text
+{"https": "internal_ca", "ops": "minimal_single_host", "restore": "tombstone_log", "rustfs": "at_deploy", "rustfs_detail": "k3d of the host will have it. not yet installed yet.", "otel": "in_13", "ci": "github_private"}
+```
+
+## U72 — 사용자: 13.1 데이터·정책 (양식 응답)
+
+```text
+{"approver": "operator", "criteria": ["no_training", "store_false", "abuse_log_ok", "subprocessors"], "approval_mode": "replace", "providers": "none_for_pilot", "oq1": "operator", "oq3": "one_topic_checklist", "oq4": "after_internal_use", "oq5": "measure_sample", "oq7": "delete_on_request", "ux12": "story_ac", "connector_ai": "exclude_pilot"}
+```
+
+## A68 — BMad: 12.1 세션, 결정 기록, 문서 보완
+
+세 가지 구성안(단계별, 고정 섹션 내비 단일 화면, 개요 + 작업 영역)과 기준점, 역할을 맡은 AI 관점의 원탁을 보였습니다. 원탁은 실제 이해관계자 의견이 아닙니다. 선택을 EXPERIENCE·DESIGN에 반영하고 S-01 시안을 더하며 S-02·S-03·S-04·S-08 시안을 갱신했습니다. 문서 처음부터 센 탭 정지가 새 내비게이션만으로 15에 가까워 셈법을 다시 물었습니다. A-3, 한도, 자기 질문, AI 답변 언어, 13.1 결정 묶음을 D73–D82로 기록하고 spec·아키텍처·open-decisions·epic Notes·티켓의 `unknown`을 고쳤습니다.

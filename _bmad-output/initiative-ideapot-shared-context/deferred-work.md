@@ -83,15 +83,20 @@
 - Decide presence-library retirement in a separate AD; source: `epic-team-demo/story-sse-plan.md`.
 - Implement I7 updates to requirements, constraints, desired outputs and product owner; source: `epic-team-demo/story-tracer-plan.md:159` (no existing entry covers these).
 - Add a CI compose e2e job; sources: architecture Consistency Conventions, UI e2e ("CI runs the compose e2e profile"), and `.github/workflows/ci.yml` (no e2e job).
+  - **Planned (epic-experience-conformance entry 12, 2026-11-12).**
 - Repair the license gate: `cargo about generate --workspace about.hbs` fails on `webpki-roots` 1.0.8 (`CDLA-Permissive-2.0` is not in `about.toml` `accepted`), and `NOTICE` predates the Dioxus migration (it still lists Leptos and no Dioxus crates). Accepting a new license is a policy decision. Found by the refactor sweep (1.13) and present at its baseline `309ba3bf4d63b6706638b0be2f09ee660019f78f`; the sweep only updated the `async-trait` and `syn` lines for its lockfile bump. **Resolved (epic 3 entry 1, 2026-10-28, `df02a42`):** the user accepted `CDLA-Permissive-2.0`, `cfg_block` (turso_core) is clarified as Apache-2.0 in `about.toml` and `deny.toml`, and `NOTICE` is regenerated with the CI-pinned tools; see `epic-inputs-and-change/story-gate-plan.md`.
 
 ## Deferred from: epic-team-demo retrospective (2026-10-24)
 
 - **Resolved (epic 2 entry 11):** `partial-perspective.spec.ts` now waits for the matching rendered detail-read cursor and completed navigation before manually scrolling away. A controlled held-read probe demonstrates the old completion-order race; both original off-screen assertions and timeouts remain. Baseline and fixed scoped repeats each passed 20/20; the natural flake was not observed during those baseline repeats. See `epic-backend-parity/story-refactor-sweep-plan.md`.
 - Security story (retro actions 1–2): carry a revocable authentication context into SSE delivery and terminate expired/revoked sessions' connections (`crates/server/src/sse/mod.rs:147-208`); distinguish HTTP 401 from transient refresh failures so rendered private UI clears on auth failure (`crates/server/src/auth.rs`, `web/src/routes.rs`, `web/src/live_updates.rs`); re-adjudicate processing approval immediately before the provider call and recheck claim-stream versions before inference (`crates/application/src/services/ai_session.rs`).
+  - **Resolved (epic-platform-hardening entry 1, 2026-10-25).**
 - **Implemented (epic 2 entries 7, 9, 10); hosted-CI evidence pending:** PostgreSQL and Turso runtime rebuilds verify recorded payload hashes/links; CI conformance includes the ignored `pg_workbench` rebuild scenarios. Exact local CI-step dry-runs and final ignored PG suites pass. This checkout has no remote, so no hosted GitHub Actions log is claimed. Sources: `epic-backend-parity/story-projectionstoreport-pg-plan.md`, `story-ci-backend-conformance-pg-workbench-plan.md`, `story-turso-e2e-plan.md`.
+  - **Planned (epic-pilot-readiness entry 8, 2026-11-12):** hosted CI on a private GitHub repository with GitHub Actions (D81).
 - Error-contract and resource fixes (retro actions 5–6): replace string-equality error classification at the web boundary with typed translation (`web/src/workbench.rs:616-624`, `understanding.rs:117`, `agreement.rs:210`); keep advisory-lock guard connections under bounded pool ownership (`pg/topic_store.rs:824-846`).
+  - **Planned (2026-11-12):** typed error translation (retro action 5) → epic-locale-completion; advisory-lock guard bounding (retro action 6) → epic-pilot-readiness entry 6.
 - Notification-policy snapshot for SSE authorization instead of per-event full-history workbench reads (retro action 10, platform epic). Source: `services/access.rs` notifications.
+  - **Planned (epic-pilot-readiness entry 12, 2026-11-12).**
 
 ## Deferred from: story 10.1 build (2026-10-25)
 
@@ -314,6 +319,7 @@
 - 비소유자는 내부에서 보이는 개념이 후보에 없다는 사실로 제한된 출처가 있음을 추론할 수 있다(출처의 정체·개수는 알 수 없음). 모든 구성원에게 같은 후보 목록을 주기 위한 선택이다.
 - 최종 recheck는 per-stream 버전이 아니라 전역 ledger head(`authorization_position`)를 비교한다. 포트가 concept stream 버전을 노출하지 않고 두 번째 snapshot은 "전체 snapshot 1 + 가벼운 recheck 1" 계약을 깨기 때문이다. 같은 짧은 구간의 무관한 쓰기도 `Conflict`로 보여 다시 미리보기를 요구할 수 있다. 정확한 per-stream 확인은 포트 변경이 필요하다.
 - 요청마다 전체 fold를 두 번(`Context::of`와 `collect`) 수행하고, 허용될 수 없는 항목의 본문도 읽는다. `text()` helper가 둘이고 11개 거절 문장이 application과 web에 따로 있다(wire로 올리기), `citable_materials`가 `material_common_visible`의 조건을 중복한다, 테스트 전용 `read_handoff_candidates`가 production에 노출된다(7.12).
+  - **Planned (epic-locale-completion, 2026-11-12):** 거절 문장은 서버가 코드로 보내고 `web`이 카탈로그에서 고른다(아키텍처 UI 문구·로케일 행).
 - 이동한 공식·초안 버전의 e2e와 서버 함수 경유의 전체 요청 Conflict e2e가 없다(application·web 테스트가 다룸). 자유 텍스트(목적·대상·본문)는 구조적 식별자만 제거하며 UUID·handle·시각 문자열이 본문에 들어 있는지는 검사하지 않는다.
 - `cargo test -p ideapot-server`의 SSE lib 테스트가 한 번 1500초 hang했고 같은 테스트가 곧 5초에 통과했다. 원인 미확인.
 
@@ -400,16 +406,25 @@
 - Import again의 브라우저 Reload·인가 상실(구성원 제거 뒤 재시도) 회귀 테스트는 application/server 테스트로만 덮여 있다.
 - connector 등록·개정 event의 "legacy identity"(이전 바이트의 event id/해시가 그대로임) 전용 테스트는 기존 golden과 decode 테스트로 갈음했다.
 - 정규화의 숨은 문자 거절 집합(11.2 결정: 061C, 200B, 200E/F, 202A–E, 2060–64, 2066–69, FEFF, E0000–E007F)에는 U+00AD, U+180E, 아랍어 Cf(0600–0605, 06DD, 070F, 08E2), variation selector(FE00–FE0F, E0100–E01EF; 숨은 prompt injection 수단)가 빠져 있다. 저장 의미가 바뀌는 결정이라 11.12 정규화 정리 또는 AI 맥락을 여는 결정(DF-3) 전에 정한다.
+  - **파일럿에서는 필요 없음 (2026-11-12, D82):** connector 자료를 파일럿에서 AI 맥락에 넣지 않으므로 이 집합을 넓히지 않는다. AI 맥락 포함을 다시 검토하거나 11.12에서 정규화를 정리할 때 함께 정한다.
 - admission은 fail-fast·무대기이므로 구성원 4명이 슬롯을 계속 점유하면 다른 구성원이 거절된다(문서화된 설계). DF-3 파일럿 값 결정 때 점유 계산(구성원 한도 × 구성원 수 vs 프로세스 한도)으로 크기를 정하거나 연결별 구성원 한도를 추가한다.
 
 ## Deferred from: epic-connector-inputs 11.3 (2026-11-11)
 
 - `crates/server/src/otel.rs`의 전역 span 속성 거부 processor(`authorization`·`cookie`·`url.query`·`url.full` 키 제거)는 사용자 관측 작업(`otel.rs`) 커밋 뒤 별도 작업이다. 11.3은 `otel.rs`를 고치지 않고 connector 코드가 필드를 만들지 않음·`ConnectorSecret` 타입·민감 헤더·TRACE 캡처 테스트로 span·로그 비노출을 강제한다. **사용자 확인 필요 항목.**
+  - **Planned (epic-pilot-readiness entry 11, 2026-11-12, D81).**
 - 변형된 secret 반향 탐지: 11.3은 사용한 secret 바이트가 성공 응답의 본문·`ETag`·최종 주소에 그대로 있을 때만 거절한다. base64·percent·부분 반향 등은 탐지하지 않는다.
 - 실제 제공자별 401/403 분류 검증(GitHub·Slack·Graph의 거부·권한 없음 응답): D9에 따라 hitl 파일럿 배포 작업이다. 11.3은 가짜 서버로만 검증한다.
+  - **Planned (epic-connector-inputs entry 14, 2026-11-12):** 실제 GitHub·Slack 연결 확인. Graph(Teams)는 이월(D72).
 - 비 Unix 플랫폼에서의 secret 파일 모드 검사: 11.3은 Linux 컨테이너만 지원하고 비 Unix에서는 자격 증명 연결을 시작 실패로 거부한다.
 
 ## Deferred from: epic-connector-inputs 11.3 review (2026-11-12)
 
 - 본문 텍스트에 대한 변환(percent·base64·hex·부분) 에코 탐지는 승인된 이월이다. 11.3은 ETag·최종 주소·redirect hop URL에는 인코딩 형식 전수를 적용하고 본문은 verbatim만 검사한다. 본문 변환 탐지는 제공자가 본문에 비밀을 변형해 반사하는 시나리오가 실제로 확인되면 정규화 단계에서 추가한다.
 - 서버 접근 테스트는 server function 직접 호출이다(저장소 관례). 실제 HTTP middleware·요청 span 경로에서의 secret 부재는 e2e와 TRACE 캡처로만 덮인다.
+
+## Deferred from: change-ux-conformance-pilot-first (2026-11-12)
+
+- Teams 대화 범위 connector(`epic-connector-inputs/story-connector-teams-plan.md`, 엔트리 10 dropped). 재진입 조건: 실제 사안 파일럿에서 필요가 확인되고, DF-3 결정이 있으며(2026-11-12 결정됨, D82), 실제 서비스 연결로 확인할 수 있을 때. 재진입은 새 엔트리로 인셉션한다 (D63, D72).
+- OIDC와 검색 provider: 파일럿에 두지 않는다. 파일럿 뒤에 다시 본다 (D82).
+- connector 자료의 AI 맥락 포함과 그 opt-in: 파일럿에서 하지 않는다. 다시 검토할 때 숨은 문자 거절 집합을 먼저 정한다 (D82).

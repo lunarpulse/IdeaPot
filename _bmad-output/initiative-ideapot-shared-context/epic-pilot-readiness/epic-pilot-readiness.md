@@ -64,14 +64,16 @@ Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), conn
 - Decision: 화면 정합, AI 주도성, 한국어 기본 로케일 뒤, connector의 남은 엔트리와 원문 삭제 앞에 둔다. 실제 팀 자료는 이 epic, epic-locale-completion, epic-connector-inputs, epic-audit-and-deletion이 끝난 뒤에 넣는다 (사용자 결정, 2026-11-12).
 - Guard: epic-connector-inputs 엔트리 5(connector 자료를 인용한 기록의 AI 맥락·외부 전달 제외) 전에는 e2e 프로필 밖 배포에서 `IDEAPOT_CONNECTORS_CONFIG`를 설정하지 않는다. 엔트리 2의 커밋된 파일럿 프로필은 connector 연결 설정을 두지 않고, epic-connector-inputs 엔트리 14가 커밋하지 않는 override로 시험 연결을 더한다.
 - Note: 이 epic이 더하는 거절과 사용자 문장(엔트리 4의 승인 화면과 전송 차단 거절, 엔트리 7의 응답)은 12.3의 경로대로 닫힌 코드로 전달하고 문장은 카탈로그(영어·한국어)에서 고른다.
-- Open question: DF-3 결정이 실자료 전에 OIDC나 검색 provider를 요구하면 그 구현 엔트리를 이 epic에 더한다. 엔트리 1 뒤에 정한다.
-- Open question: 복구 뒤 "현재" 권한·철회·삭제 상태를 무엇으로 다시 적용하는가(최신 시점까지의 복구인지, 별도 철회 기록인지). 엔트리 1이 DF-2와 함께 정하고 엔트리 3이 그 기준으로 연습한다. 삭제가 백업 사본에 이르는 방식은 epic-audit-and-deletion의 인셉션에서 엔트리 3의 절차와 맞춘다.
-- Open question: `crates/server/src/otel.rs`의 전역 span 속성 거부 processor(`authorization`·`cookie`·`url.query`·`url.full`)는 소유 epic이 없다(deferred-work "epic-connector-inputs 11.3", 사용자 확인 필요 항목). 엔트리 1에서 이 epic의 엔트리로 더할지 정한다.
-- Open question: 엔트리 1의 결정들은 서로 다른 시점에 닫힐 수 있다. 엔트리 1을 닫는 기준은 Done when 1이며, 늦게 닫히는 결정이 있으면 그 결정만 기다리는 엔트리에 `unknown`으로 옮긴다.
+- Decision: DF-3 — OIDC와 검색 provider는 파일럿에 두지 않는다. 로컬 계정과 지금의 직접 조회로 하고 파일럿 뒤에 다시 본다. 이 epic에 구현 엔트리를 더하지 않는다 (사용자 결정, 2026-11-12, D82).
+- Decision: 복구 뒤 "현재" 상태의 기준 — 철회·삭제 기록(내용 없이 대상 ID와 시각)을 백업과 따로 보관하고, 복구 뒤 그 기록을 다시 적용한 다음에만 읽기를 연다. 엔트리 3이 이 기준으로 연습한다. 삭제가 백업 사본에 이르는 방식은 epic-audit-and-deletion 인셉션에서 엔트리 3의 절차와 맞춘다 (사용자 결정, 2026-11-12, D81).
+- Decision: OTel span 속성 거부 processor(`authorization`·`cookie`·`url.query`·`url.full`)는 엔트리 11(운영 envelope)에 넣는다 (사용자 결정, 2026-11-12, D81).
+- Decision: hosted CI remote는 GitHub 비공개 저장소와 GitHub Actions다. 지금의 `.github/workflows/ci.yml`·`determinism.yml`을 쓴다. 저장소에는 아직 git remote가 없어 엔트리 8에서 사용자가 만든다 (사용자 결정, 2026-11-12, D81).
+- Decision: connector 자료는 파일럿에서 AI 맥락에 넣지 않는다. 지금의 제외를 유지하고 "일부 관점이 빠짐"으로 표시하므로 숨은 문자 거절 집합은 정하지 않는다 (사용자 결정, 2026-11-12, D82).
+- Decision: 엔트리 1의 결정 묶음 — HTTPS는 사설망 유지와 내부 CA 인증서, 운영 envelope은 단일 호스트 최소 운영, DF-8은 호스트의 k3d에 설치할 RustFS를 파일럿 배포 때(엔트리 2, 11) 기록, DF-3 승인 주체는 운영자(사용자)이고 최소 기준은 학습 미사용·응답 저장 끔과 호스팅 도구 미사용·abuse 로그 최대 30일 수용·하위 처리자 목록 확인과 기록, 새 승인은 이전 범위를 대체, OQ-1은 운영자를 CLI로 지정, OQ-3은 실제 사안 1건의 참가자 확인표와 진행자 관찰, OQ-4 값은 내부 사용 2회차(14.10)의 소진 기록을 보고 정하고 그때까지 10, OQ-5는 파일럿 자료 표본을 재서 엔트리 11에서 정함, OQ-7은 요청 삭제, UX-1·UX-2는 해당 스토리의 수용 기준. 세부는 open-decisions.md와 decisions.md D81–D82 (사용자 결정, 2026-11-12).
 - Assumption: tracer는 엔트리 2다. 파일럿 프로필 하나를 HTTPS로 띄워 로그인과 사안 열기까지 확인한다. 엔트리 1은 결정(hitl)이라 앞에 둔다. 운영 envelope(설정 주입, 배포·롤백, migration 순서, 관측·alert)은 엔트리 11로 나눴다.
 - Assumption: 제안서 초안 13.6의 retro action 5(오류 계약의 타입 변환)는 epic-locale-completion으로 옮겼다. 서버 문장의 코드 전달이 그 계약이다. 남은 두 수정은 코드와 검사가 달라 엔트리 6(advisory-lock)과 12(통지 스냅샷)로 나눴다.
 - Assumption: OQ-5(실제 입력 예산), 승인 변경의 대체·추가 의미, 복구 기준, 숨은 문자 거절 집합, span 속성 processor, hosted CI remote를 엔트리 1의 결정 묶음에 더했다. 제안서 초안 13.1의 목록에는 없었다.
 - Assumption: 엔트리 2, 11, 3, 8, 9는 hitl이다. 인증서와 호스트 이름 준비, 배포·롤백 수행, 복구 연습과 secret 회전, remote에 올리기, 실제 모델로 점검표 수행은 사람이 한다.
 - Assumption: 닫는 통합 e2e suite를 따로 두지 않는다. 각 엔트리의 검사와 hosted CI 실행(엔트리 8)이 그 역할을 한다.
-- Assumption: 엔트리 1(결정), 6, 12는 선행 조건이 없어 epic 12·14가 진행 중일 때도 시작할 수 있다. 결정은 일찍 내릴수록 좋고, 6과 12는 다른 엔트리와 같은 코드를 건드리지 않는다. 엔트리 2, 11, 3(배포 프로필과 운영 절차), 7, 8도 epic-locale-completion과 같은 코드를 건드리지 않아 그 epic을 기다리지 않는다. 엔트리 4(S-12와 새 거절)와 5(모든 모델 호출 경로)는 그 epic이 문장을 옮기는 서비스와 겹치므로 기다린다. 한 checkout에 cargo 실행 에이전트 하나 규칙으로 순서대로 실행한다. 진행 상태의 전달 방식(A-3)이 SSE로 정해지면 12와 epic-facilitation-initiative 엔트리 1이 같은 인가 경로를 건드리므로 그때 둘의 순서를 정한다.
+- Assumption: 엔트리 1(결정), 6, 12는 선행 조건이 없어 epic 12·14가 진행 중일 때도 시작할 수 있다. 결정은 일찍 내릴수록 좋고, 6과 12는 다른 엔트리와 같은 코드를 건드리지 않는다. 엔트리 2, 11, 3(배포 프로필과 운영 절차), 7, 8도 epic-locale-completion과 같은 코드를 건드리지 않아 그 epic을 기다리지 않는다. 엔트리 4(S-12와 새 거절)와 5(모든 모델 호출 경로)는 그 epic이 문장을 옮기는 서비스와 겹치므로 기다린다. 한 checkout에 cargo 실행 에이전트 하나 규칙으로 순서대로 실행한다. 진행 상태 전달은 SSE가 아닌 요청 응답 스트림으로 정해져(D77) 12와 epic-facilitation-initiative 엔트리 1은 서로의 순서를 정할 필요가 없다.
 - Decision: 이 breakdown(엔트리 12개와 순서)과 위 Assumption 줄의 선택을 승인했다. Open question 줄은 열려 있다 (사용자 승인, 2026-11-12).

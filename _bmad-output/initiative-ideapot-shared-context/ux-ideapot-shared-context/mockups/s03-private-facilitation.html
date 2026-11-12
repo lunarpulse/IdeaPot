@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>S-03 비공개 퍼실리테이션 — IdeaPot</title>
 <style>
-/* Governing spine: DESIGN Components private-facilitator, action-control, input-control, context-header, claim-record; DESIGN Layout & Spacing. EXPERIENCE Component Patterns private-facilitator, input-control, action-control; Voice and Tone; State Patterns 일부 관점이 빠짐; Interaction Primitives 질문 예산; KF-1/KF-2 S-03 steps; OQ-4/OQ-5. */
+/* Governing spine: DESIGN Components private-facilitator, action-control, input-control, context-header, context-summary, claim-record, detail-disclosure, source-record, workspace-nav; DESIGN Layout & Spacing. EXPERIENCE 사안 안의 탐색 구성 (UX-3, 근거와 주장 영역 + S-03 보조 패널); 기본 보기 예산; 보기 모드 계약; Component Patterns private-facilitator, context-summary, detail-disclosure, input-control, action-control; Voice and Tone; State Patterns 일부 관점이 빠짐; Interaction Primitives 질문 예산·비모달 패널; KF-1/KF-2 S-03 steps; OQ-4/OQ-5. */
 :root{
   --primary:#155E55; --on-primary:#FFFFFF; --surface:#F6F8F7; --surface-raised:#FFFFFF;
   --ink-primary:#172321; --ink-secondary:#4B5855; --border:#D3DCD9; --control-border:#687873;
@@ -69,8 +69,14 @@ main{padding:var(--s5);min-width:0}
 .pin{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 var(--s1);border-radius:var(--r-sm);background:var(--ink-primary);color:var(--on-primary);font:600 12px/1 var(--font);vertical-align:middle}
 .sym{font-weight:600}
 /* Screen-specific additions */
-.nav-space{font-weight:650;padding:var(--s2) var(--s3)}
-.nav-foot{margin-top:var(--s5);padding:var(--s3);border-top:1px solid var(--border)}
+.skip-link{display:block;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.nav-group{margin-top:var(--s4)}
+.nav-topic{padding:var(--s1) var(--s3);color:var(--ink-primary)}
+.nav-divider{margin:var(--s2) 0 var(--s1);padding:var(--s2) var(--s3) 0;border-top:1px solid var(--border)}
+.area-status{list-style:none;padding:0;display:grid;gap:var(--s2)}
+.area-status li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2);align-items:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
+.disclosure summary{min-height:var(--control-min);padding:var(--s3) 0;cursor:pointer}
+.disclosure ul{list-style:none;padding:0;display:grid;gap:var(--s2);margin-top:var(--s2)}
 .context-card{display:grid;gap:var(--s3)}
 .context-card h1{font:650 24px/1.3 var(--font)}
 .mode{border:1px solid var(--border);padding:var(--s2) var(--s3);border-radius:var(--r-sm)}
@@ -101,23 +107,40 @@ main{padding:var(--s5);min-width:0}
 <body>
 <div class="mock-page">
   <section class="mock-notice" aria-label="시안 안내">
-    <h1 class="t-heading">S-03 — 비공개 퍼실리테이션</h1>
-    <p>참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47.</p>
-    <p>시점: 준호(전문가). 데이터 출처: key-screens-brief.md §5 시나리오 데이터 및 S-03에 명시된 질문·답변 상태.</p>
+    <h1 class="t-heading">S-03 — 비공개 퍼실리테이션 (근거와 주장 영역에서 연 보조 패널)</h1>
+    <p>S-03 시안 — 참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47, UX-3 구성으로 갱신 2026-11-12.</p>
+    <p>시점: 준호(전문가). 데이터 출처: key-screens-brief.md §5 시나리오 데이터, ux3-mockup-brief.md §5 영역별 상태 값, S-03에 명시된 질문·답변 상태.</p>
+    <p>구성(UX-3): 사안은 개요 + 작업 영역이다. S-03은 영역이 아니라 어느 영역에서나 여는 보조 패널이며, 이 시안은 근거와 주장 영역(S-02의 주장·관계, S-05)에서 연 상태다. 본문은 그 영역의 기본 보기를 짧게 보이고, 패널은 본문 옆 360px 열에 있어 본문을 가리지 않는다.</p>
   </section>
-  <section class="frame" aria-label="S-03 기본 상태 노트북 프레임">
+  <h2 class="alt-heading t-heading" id="open-frame-title">연 상태 — 근거와 주장 영역 + 개인 질문 패널 (노트북 1440px)</h2>
+  <section class="frame" aria-labelledby="open-frame-title">
     <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
+    <a class="skip-link" href="#main-a">본문으로 건너뛰기</a>
     <div class="app with-assistant">
       <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
-        <div class="nav-space">IdeaPot 내부 파일럿</div>
-        <ul>
-          <li><a href="#current">파일럿 1차 범위: 입력 채널 <span>현재 위치</span></a></li>
-          <li><a href="#share-default">공유 기본값 관리자 지정</a></li>
-          <li><a href="#budget-policy">질문 예산 정책</a></li>
-        </ul>
-        <div class="nav-foot">로그인: 준호(전문가)<br><a href="#notifications">내 알림 설정</a></div>
-      </nav>
-      <main id="current">
+<p class="t-label">공간</p>
+<ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
+<p class="t-label nav-group">현재 사안</p>
+<p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
+<ul aria-label="이 사안의 영역">
+<li><a href="#">개요</a></li>
+<li><a href="#" aria-current="page">근거와 주장 <span>현재 위치</span></a></li>
+<li><a href="#">이해와 입장</a></li>
+<li><a href="#">결정</a></li>
+</ul>
+<p class="t-meta nav-divider">그 밖</p>
+<ul aria-label="이 사안의 그 밖 영역">
+<li><a href="#">영향</a></li>
+<li><a href="#">산출물</a></li>
+<li><a href="#">개념</a></li>
+<li><a href="#">고객 중계</a></li>
+</ul>
+<p class="t-label nav-group">다른 사안</p>
+<ul><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
+      <main id="main-a">
         <div class="reading">
           <header class="panel context-card" data-component="context-header">
             <h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1>
@@ -127,19 +150,34 @@ main{padding:var(--s5);min-width:0}
             <div class="inline" data-component="context-views"><span class="tag">탐색 · 선택됨</span><span class="tag">공식</span></div>
             <div class="inline"><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
           </header>
-          <section class="panel" data-component="context-summary">
-            <h2 class="t-label">현재 판단 요약</h2>
+          <section class="panel stack" data-component="context-summary" aria-labelledby="area-summary-title">
+            <h2 class="t-label" id="area-summary-title">근거와 주장 요약</h2>
             <p>제안: 1차 파일럿은 MD·PDF 파일과 Git 문서부터 받는다. Slack은 내보내기 권한 범위를 확인한 뒤 2차에서 다시 검토한다.</p>
+            <p>이 제안은 확인되지 않은 조건부 가정에 의존합니다.</p>
             <p class="t-meta">PRD FR-2는 Slack·Teams를 포함한 입력을 요구한다. 범위 제안은 검토 중이며, 이견과 접근 한계를 함께 확인한다.</p>
+            <p class="t-meta">자료 2개 · 주장과 조건 6개 · 접근할 수 없는 근거 1개</p>
+            <p><span class="sym" aria-hidden="true">⊘</span> 접근할 수 없는 근거 1개 · 이 자료에 접근할 수 없어 근거를 독립 검토하지 못했습니다.</p>
           </section>
           <section class="stack" aria-label="탐색 중인 주장">
             <article class="claim" data-component="claim-record"><p><span class="sym" aria-hidden="true">✓</span> 검증된 사실 · PRD FR-2는 Git 문서, PDF·MD·DOCX, 이미지, Slack·Teams, 온라인·오프라인 자료와 직접 기여를 요구한다.</p></article>
             <article class="claim" data-component="claim-record"><p><span class="sym" aria-hidden="true">◇</span> 조건부 가정 · 팀 결정의 대부분은 문서에 남아 있다. 확인되지 않음.</p></article>
+            <article class="claim" data-component="claim-record"><p><span class="sym" aria-hidden="true">?</span> 불확실성 · Slack 내보내기 권한으로 가져올 수 있는 범위가 확인되지 않았다. 연결: OQ-5.</p></article>
             <article class="claim" data-component="claim-record"><p><span class="sym" aria-hidden="true">≠</span> 이견(준호) · Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.</p></article>
+          </section>
+          <details class="panel disclosure" data-component="detail-disclosure">
+            <summary class="t-label">자료 2개 보기</summary>
+            <ul>
+              <li class="row" data-component="source-record">PRD v1.0 FR-2 · 공유됨</li>
+              <li class="row" data-component="source-record">파일럿 준비 회의 메모 v3 · 지민 작성 · 사안 구성원에게 공유</li>
+            </ul>
+            <p class="t-meta"><span class="sym" aria-hidden="true">⊘</span> 접근할 수 없는 근거 1개는 제목과 소유자를 표시하지 않습니다.</p>
+          </details>
+          <section class="inline" data-component="action-control" aria-label="개인 질문">
+            <button class="btn secondary" type="button" aria-expanded="true" aria-controls="fac-panel">개인 질문 닫기</button>
           </section>
         </div>
       </main>
-      <aside class="assistant" data-component="private-facilitator" aria-labelledby="fac-title">
+      <aside class="assistant" id="fac-panel" data-component="private-facilitator" aria-labelledby="fac-title">
         <header class="stack">
           <h2 id="fac-title">개인 질문 · AI 퍼실리테이터</h2>
           <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
@@ -155,7 +193,7 @@ main{padding:var(--s5);min-width:0}
         <section class="budget" data-component="feedback-message">
           <h3 class="t-label">이번 세션 질문 예산</h3>
           <p class="answer-status"><span aria-hidden="true">…</span> 남은 질문 2개</p>
-          <p class="t-meta">예산 설정은 <a href="#budget-policy">질문 예산 정책 설정(S-12)</a>에서 확인합니다.</p>
+          <p class="t-meta">예산 설정은 <a href="#budget-policy">공간 설정의 질문 예산 정책</a>에서 확인합니다.</p>
         </section>
         <section class="msg private-group">
           <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
@@ -189,7 +227,7 @@ main{padding:var(--s5);min-width:0}
         <section data-component="action-control">
           <p class="scope"><span class="sym" aria-hidden="true">■</span> 비공개 내용은 명시적으로 선택할 때만 공유</p>
           <button class="btn secondary" type="button">공유할 내용 선택</button>
-          <p class="t-meta">S-04 미리보기에서 선택한 내용과 수신 범위를 확인합니다.</p>
+          <p class="t-meta">공유 미리보기에서 선택한 내용과 수신 범위를 확인합니다.</p>
         </section>
       </aside>
     </div>
@@ -198,7 +236,7 @@ main{padding:var(--s5);min-width:0}
   <h2 class="alt-heading t-heading">대체 상태 — S-03 패널</h2>
   <div class="alt-grid">
     <section class="frame compact" aria-label="범위를 나눠 처리 중">
-      <div class="frame-bar" aria-hidden="true">IdeaPot — S-03 대체 상태</div>
+      <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
       <aside class="assistant compact-panel" data-component="private-facilitator">
         <h2>개인 질문 · AI 퍼실리테이터</h2>
         <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
@@ -211,7 +249,7 @@ main{padding:var(--s5);min-width:0}
       </aside>
     </section>
     <section class="frame compact" aria-label="질문 예산 소진">
-      <div class="frame-bar" aria-hidden="true">IdeaPot — S-03 대체 상태</div>
+      <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
       <aside class="assistant compact-panel" data-component="private-facilitator">
         <h2>개인 질문 · AI 퍼실리테이터</h2>
         <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
@@ -220,7 +258,7 @@ main{padding:var(--s5);min-width:0}
           <p class="answer-status"><span aria-hidden="true">…</span> 질문 예산 소진</p>
           <p>자동 질문이 멈췄습니다. 미해결 질문이 남아 있습니다.</p>
           <p>재개하려면 새 질문 한도를 명시적으로 설정해야 합니다. 자동 갱신되지 않습니다.</p>
-          <a href="#budget-policy">질문 예산 설정(S-12)</a>
+          <a href="#budget-policy">공간 설정의 질문 예산 정책</a>
         </section>
       </aside>
     </section>
@@ -232,9 +270,14 @@ main{padding:var(--s5);min-width:0}
       <li>EXPERIENCE State Patterns — “일부 관점이 빠짐”: 답변 첫 상태 표식 ◐와 문구, 반영하지 못한 미해결 이견·조건 및 기록 상세 경로. Voice and Tone 표 문구를 따름.</li>
       <li>EXPERIENCE Interaction Primitives — 질문 예산: 남은 질문·소진, 동일 한도 적용, 자동 진행 정지와 명시적 재개 경로.</li>
       <li>DESIGN Components 표 — private-facilitator 행: 머리말 및 메시지/입력 가까이 범위 표시, 비공개 그룹 분리, 공유 전환 명시. input-control/action-control 행도 적용.</li>
-      <li>DESIGN Layout &amp; Spacing: 1440px 프레임에 240px nav, 주 콘텐츠와 360px 보조 패널을 나란히 배치. 720px 미만에서는 고정 폭 없이 흐름에 쌓음. 대체 패널은 각 360px.</li>
+      <li>DESIGN Layout &amp; Spacing: 1440px 프레임에 건너뛰기 링크, 240px nav, 주 콘텐츠, 360px 보조 패널을 세 열로 나란히 배치해 패널이 본문을 가리지 않음. 720px 미만에서는 고정 폭 없이 흐름에 쌓음. 대체 패널은 각 360px.</li>
+      <li>EXPERIENCE 사안 안의 탐색 구성(UX-3): nav는 ux3-mockup-brief.md §3 shell v2를 그대로 쓰고, 현재 위치는 “근거와 주장”(S-02의 주장·관계, S-05)이다. S-03은 영역이 아니라 어느 영역에서나 여는 보조 패널이므로 nav에 항목이 없다. 영역을 옮겨도 사안·콘텐츠 뷰(탐색)·작업 모드(전체작업)는 그대로다.</li>
+      <li>EXPERIENCE 사안 안의 탐색 구성 — 기본 보기와 주문형: 패널 뒤 본문은 근거와 주장 영역의 기본 보기를 짧게 보인다(context-summary, 주장 기록 4개, 접힌 자료 상세). 본문에는 작성 폼을 열지 않았다. 요약은 준호의 이견, 확인되지 않은 조건부 가정과 그 의존, 불확실성(OQ-5), 접근할 수 없는 근거 1개를 유지한다. 영역 상태 값 “자료 2개 · 주장과 조건 6개 · 접근할 수 없는 근거 1개”는 ux3-mockup-brief.md §5 값이다. 질문 입력은 패널(주문형 영역) 안에만 있다.</li>
+      <li>EXPERIENCE Interaction Primitives — 비모달 패널: 본문의 “개인 질문 닫기”(aria-expanded, aria-controls)가 패널을 연 호출 컨트롤이며 패널 바로 앞 읽기 순서에 둔다. 닫으면 포커스가 이 컨트롤로 돌아간다는 동작은 정적 시안에서 보이지 않는다.</li>
+      <li>EXPERIENCE 기본 보기 예산(보고만; 길이 2,700px 이하, 입력 1 이하, 버튼 8 이하, 탭 정지 15 이하): 측정 조건은 보조 패널 닫힘이므로 이 패널 연 프레임은 예산 기준 프레임이 아니다. 참고 수치 — 패널을 연 1440px 프레임: 길이 약 1,651px(상위 에이전트가 한글 글꼴 없는 headless Chromium, 1440×900에서 측정한 근사값). 본문: 입력 0, 버튼 2(간단보기로 전환, 개인 질문 닫기); 패널: 입력 2(목적 라디오 1묶음 5개, 질문 장문 입력 1), 버튼 2(질문하기, 공유할 내용 선택). 탭 정지는 건너뛰기 링크로 본문에 들어온 뒤부터 세고 내비게이션과 헤더의 정지는 세지 않는다: “질문하기”까지 8(자료 2개 보기, 개인 질문 닫기, 목적 라디오, 질문 예산 정책 링크, 기록 보기, OQ-5, 질문 입력, 질문하기).</li>
+      <li>Voice and Tone: 프레임 안 문구에서 내부 표면 코드를 뺐다. “S-04 미리보기” → “공유 미리보기”, “질문 예산 정책 설정(S-12)” → “공간 설정의 질문 예산 정책”. 대체 상태 프레임 바도 사안 이름으로 바꿨다.</li>
       <li>질문 예산 수치 “남은 질문 2개”는 OQ-4 미결 정책의 예시 값이며 제품 정책으로 확정되지 않았습니다.</li>
-      <li>spine 밖 배치 선택: 목적 선택지를 세로 라디오 목록으로 배치; 답변의 근거·가설·미확인 영역을 세로 순서로 나열; 두 대체 상태를 패널 두 열로 제시; S-02 축약 본문은 헤더·요약·주장 세 행으로 표시.</li>
+      <li>spine 밖 배치 선택: 목적 선택지를 세로 라디오 목록으로 배치; 답변의 근거·가설·미확인 영역을 세로 순서로 나열; 두 대체 상태를 패널 두 열로 제시; 패널 뒤 본문은 헤더 → 근거와 주장 요약(영역 상태 줄 포함) → 주장 기록 4개(✓ ◇ ? ≠) → “자료 2개 보기” 접힌 상세 → 패널 호출 컨트롤 순서; 접힌 상세 안의 자료는 source-record 두 줄; S-12의 제품 이름은 spine에 한국어 이름이 없어 “공간 설정”으로 적음.</li>
     </ol>
   </section>
 </div>

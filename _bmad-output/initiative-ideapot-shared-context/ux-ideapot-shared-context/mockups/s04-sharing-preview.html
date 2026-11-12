@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>S-04 공유 미리보기 — IdeaPot</title>
 <style>
-/* Governing spine: DESIGN A-V1 Layout & Spacing; DESIGN Components sharing-preview, permission-panel, feedback-message, action-control; EXPERIENCE Component Patterns sharing-preview, permission-panel, feedback-message, action-control; State Patterns 일부 관점이 빠짐; Interaction Primitives 미리보기·취소; KF-1 step 4 / KF-2 step 3 / A-X1-F1 step 5; FR-14 wording. */
+/* Governing spine: DESIGN A-V1 Layout & Spacing; DESIGN Components sharing-preview, permission-panel, feedback-message, action-control; EXPERIENCE 사안 안의 탐색 구성 (UX-3), 기본 보기 예산; EXPERIENCE Component Patterns sharing-preview, permission-panel, feedback-message, action-control; State Patterns 일부 관점이 빠짐; Interaction Primitives 미리보기·취소; KF-1 step 4 / KF-2 step 3 / A-X1-F1 step 5; FR-14 wording. */
 :root{
   --primary:#155E55; --on-primary:#FFFFFF; --surface:#F6F8F7; --surface-raised:#FFFFFF;
   --ink-primary:#172321; --ink-secondary:#4B5855; --border:#D3DCD9; --control-border:#687873;
@@ -78,23 +78,48 @@ main{padding:var(--s5);min-width:0}
 .meta-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:var(--s3);align-items:start}
 .actions{display:flex;gap:var(--s2);flex-wrap:wrap}
 .frame-caption{padding:var(--s3) var(--s4);border-top:1px solid var(--border);background:var(--surface-raised)}
+.skip-link{display:block;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.nav-group{margin-top:var(--s4)}
+.nav-topic{padding:var(--s1) var(--s3);color:var(--ink-primary)}
+.nav-divider{margin:var(--s2) 0 var(--s1);padding:var(--s2) var(--s3) 0;border-top:1px solid var(--border)}
+.area-status{list-style:none;padding:0;display:grid;gap:var(--s2)}
+.area-status li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2);align-items:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
 @media(max-width:1450px){.frame{width:100%}}
 @media(max-width:720px){.mock-page{padding:var(--s4) var(--s2)}.app{display:block;min-height:0}.workspace-nav{border-right:0;border-bottom:1px solid var(--border)}main{padding:var(--s3)}.meta-row{grid-template-columns:1fr;gap:0}.panel.roomy{padding:var(--s4)}}
 </style>
 </head>
 <body>
 <div class="mock-page">
-  <aside class="mock-notice"><p class="t-label">S-04 공유 미리보기 시안 — 참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47.</p><p class="t-meta">시점: 준호(전문가). 시나리오 데이터 출처: key-screens-brief §5 및 이 작업의 S-04 확정 데이터.</p></aside>
+  <aside class="mock-notice"><p class="t-label">S-04 공유 미리보기 시안 — 참고 자료. DESIGN.md·EXPERIENCE.md와 다르면 계약이 우선한다. A-V1 시각 값과 사용성, 렌더링 접근성은 검증되지 않았다. U52/D47, UX-3 구성으로 갱신 2026-11-12.</p><p class="t-meta">시점: 준호(전문가). 공유 미리보기는 사안의 영역이 아니라 공유할 항목에서 여는 확인 화면이다. 이 시안은 근거와 주장 영역(S-02 주장·관계)의 준호 통찰에서 진입하므로 영역 목록의 현재 위치는 근거와 주장이다. 시나리오 데이터 출처: key-screens-brief §5 및 이 작업의 S-04 확정 데이터.</p></aside>
 
   <section class="frame" aria-labelledby="frame-one-title">
     <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
+    <a class="skip-link" href="#main-a">본문으로 건너뛰기</a>
     <div class="app">
       <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
-        <p class="t-label">IdeaPot 내부 파일럿</p><p class="t-meta" style="margin:8px 0 12px">사안</p>
-        <ul><li><a href="#frame-one-title" aria-current="page">파일럿 1차 범위: 입력 채널<span class="t-meta">현재 위치</span></a></li><li><a href="#frame-one-title">공유 기본값 관리자 지정</a></li><li><a href="#frame-one-title">질문 예산 정책</a></li></ul>
-        <div style="margin-top:32px"><p class="t-meta">로그인: 준호(전문가)</p><a href="#frame-one-title">내 알림 설정</a></div>
-      </nav>
-      <main>
+<p class="t-label">공간</p>
+<ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
+<p class="t-label nav-group">현재 사안</p>
+<p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
+<ul aria-label="이 사안의 영역">
+<li><a href="#">개요</a></li>
+<li><a href="#" aria-current="page">근거와 주장 <span>현재 위치</span></a></li>
+<li><a href="#">이해와 입장</a></li>
+<li><a href="#">결정</a></li>
+</ul>
+<p class="t-meta nav-divider">그 밖</p>
+<ul aria-label="이 사안의 그 밖 영역">
+<li><a href="#">영향</a></li>
+<li><a href="#">산출물</a></li>
+<li><a href="#">개념</a></li>
+<li><a href="#">고객 중계</a></li>
+</ul>
+<p class="t-label nav-group">다른 사안</p>
+<ul><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
+      <main id="main-a">
         <div class="reading">
           <header class="header-card" data-component="context-header">
             <div class="header-line"><div><h1 class="t-heading">파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><p>첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p></div><span class="tag">맥락 v14 · 최신 · 10:42 확인</span></div>
@@ -102,7 +127,7 @@ main{padding:var(--s5);min-width:0}
             <div class="inline" data-component="context-views"><span class="tag" style="border-color:var(--primary);color:var(--primary)">탐색 · 선택됨</span><span class="tag">공식</span><span class="t-label">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
           </header>
           <section class="panel roomy stack" data-component="sharing-preview" aria-labelledby="frame-one-title">
-            <div class="header-line"><div><p class="t-meta">S-04 · S-03 “공유할 내용 선택”에서 이어짐</p><h2 class="t-heading" id="frame-one-title">공유 전에 내용 확인</h2></div><span class="tag">미리보기</span></div>
+            <div class="header-line"><div><p class="t-meta">근거와 주장 · 준호의 통찰에서 연 공유 미리보기</p><h2 class="t-heading" id="frame-one-title">공유 전에 내용 확인</h2></div><span class="tag">미리보기</span></div>
             <p>아래 내용이 이 사안의 수신자에게 읽기 권한으로 공유됩니다.</p>
             <section class="preview-section" aria-labelledby="selected-content-title"><h3 class="t-label label-rule" id="selected-content-title">선택한 공유 내용</h3>
               <article class="content-card" data-component="claim-record"><div class="inline"><span class="tag">원문 · 통찰</span><span class="t-meta">작성자: 준호</span></div><p>Slack 결정 스레드는 1차에서 오프라인·직접 기록 경로로 받는 방안을 검토하자.</p></article>
@@ -112,7 +137,7 @@ main{padding:var(--s5);min-width:0}
             <section class="panel stack" data-component="permission-panel" aria-labelledby="scope-title"><h3 class="t-label label-rule" id="scope-title">수신자·범위·권한</h3><dl class="meta-list"><div class="meta-row"><dt class="t-label">수신자</dt><dd>사안 관련 구성원: 지민(제품 오너), 민서(컨설턴트)</dd></div><div class="meta-row"><dt class="t-label">범위</dt><dd>이 사안</dd></div><div class="meta-row"><dt class="t-label">권한</dt><dd>읽기</dd></div></dl><p class="t-label">☑ 모든 수신자가 파생 요약의 모든 입력을 볼 수 있습니다.</p><p class="t-meta">실제로 적용될 권한: 위 수신자에게 이 사안 범위의 선택 내용 읽기</p></section>
             <section class="notice" aria-label="공유 후 읽기 경계"><p class="t-label">공유 중단 경계</p><p>나중에 공유를 중단하면 새 조회에는 현재 권한이 적용됩니다. 이미 읽은 내용은 회수되지 않습니다.</p></section>
             <div class="actions" data-component="action-control"><button class="btn" type="button">공유</button><button class="btn secondary" type="button">수정으로 돌아가기</button><button class="btn secondary" type="button">취소</button></div>
-            <p class="t-meta">취소는 비파괴적이며 저장된 선택을 버리지 않습니다.</p>
+            <p class="t-meta">취소하면 이 미리보기를 연 근거와 주장 영역의 준호 통찰로 돌아갑니다. 취소는 비파괴적이며 저장된 선택을 버리지 않습니다.</p>
           </section>
         </div>
       </main>
@@ -122,13 +147,32 @@ main{padding:var(--s5);min-width:0}
 
   <section class="frame" aria-labelledby="frame-two-title" style="margin-top:24px">
     <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
+    <a class="skip-link" href="#main-b">본문으로 건너뛰기</a>
     <div class="app">
       <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
-        <p class="t-label">IdeaPot 내부 파일럿</p><p class="t-meta" style="margin:8px 0 12px">사안</p>
-        <ul><li><a href="#frame-two-title" aria-current="page">파일럿 1차 범위: 입력 채널<span class="t-meta">현재 위치</span></a></li><li><a href="#frame-two-title">공유 기본값 관리자 지정</a></li><li><a href="#frame-two-title">질문 예산 정책</a></li></ul>
-        <div style="margin-top:32px"><p class="t-meta">로그인: 준호(전문가)</p><a href="#frame-two-title">내 알림 설정</a></div>
-      </nav>
-      <main>
+<p class="t-label">공간</p>
+<ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
+<p class="t-label nav-group">현재 사안</p>
+<p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
+<ul aria-label="이 사안의 영역">
+<li><a href="#">개요</a></li>
+<li><a href="#" aria-current="page">근거와 주장 <span>현재 위치</span></a></li>
+<li><a href="#">이해와 입장</a></li>
+<li><a href="#">결정</a></li>
+</ul>
+<p class="t-meta nav-divider">그 밖</p>
+<ul aria-label="이 사안의 그 밖 영역">
+<li><a href="#">영향</a></li>
+<li><a href="#">산출물</a></li>
+<li><a href="#">개념</a></li>
+<li><a href="#">고객 중계</a></li>
+</ul>
+<p class="t-label nav-group">다른 사안</p>
+<ul><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
+      <main id="main-b">
         <div class="reading">
           <header class="header-card" data-component="context-header">
             <div class="header-line"><div><h1 class="t-heading">파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><p>첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p></div><span class="tag">맥락 v14 · 최신 · 10:42 확인</span></div>
@@ -136,7 +180,7 @@ main{padding:var(--s5);min-width:0}
             <div class="inline" data-component="context-views"><span class="tag" style="border-color:var(--primary);color:var(--primary)">탐색 · 선택됨</span><span class="tag">공식</span><span class="t-label">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
           </header>
           <section class="panel roomy stack" data-component="sharing-preview" aria-labelledby="frame-two-title">
-            <div class="header-line"><div><p class="t-meta">S-04 · 파생물 입력 권한 확인</p><h2 class="t-heading" id="frame-two-title">공유 미리보기 — 수신자 권한 불일치</h2></div><span class="tag">미리보기</span></div>
+            <div class="header-line"><div><p class="t-meta">근거와 주장 · 준호의 통찰에서 연 공유 미리보기 · 파생물 입력 권한 확인</p><h2 class="t-heading" id="frame-two-title">공유 미리보기 — 수신자 권한 불일치</h2></div><span class="tag">미리보기</span></div>
             <p>아래 내용과 접근 범위를 확인합니다. 권한 불일치가 있어 공유는 차단되었습니다.</p>
             <section class="preview-section" aria-labelledby="selected-content-two"><h3 class="t-label label-rule" id="selected-content-two">선택한 공유 내용</h3>
               <article class="content-card" data-component="claim-record"><div class="inline"><span class="tag">원문 · 통찰</span><span class="t-meta">작성자: 준호</span></div><p>Slack 결정 스레드는 1차에서 오프라인·직접 기록 경로로 받는 방안을 검토하자.</p></article>
@@ -162,7 +206,9 @@ main{padding:var(--s5);min-width:0}
     <li><span class="pin">5</span> EXPERIENCE State Patterns — 일부 관점이 빠짐: 텍스트·형태 표식 ◐, 공유 후에도 유지. 미해결 이견 1개와 조건 1개, 기록 보기 경로를 함께 표기.</li>
     <li><span class="pin">6</span> EXPERIENCE Component Patterns — sharing-preview: 나중에 공유 중단해도 이미 읽은 내용은 회수되지 않음. 새 조회에는 현재 권한 적용.</li>
     <li><span class="pin">7</span> 예시 값: 없음. 정책 수치나 새 상태/행동은 추가하지 않았습니다.</li>
-    <li><span class="pin">8</span> spine 밖 배치 선택: (a) 하나의 1440px 프레임 안에서 공유 미리보기의 읽기 순서를 선택물 → 제외 항목 → 수신자/범위/권한 → 읽기 경계 → 행동으로 배열. (b) 두 번째 프레임을 같은 미리보기의 load-bearing 차단 상태로 아래에 배치해 대안 상태를 나란히 비교하지 않고 순차 제시. (c) 각 프레임에서 맥락 헤더를 미리보기 바로 위에 둠. (d) 입력 목록과 제외 경계를 개별 카드로 구획. (e) 작은 화면은 한 열로 순차 재배치합니다.</li>
+    <li><span class="pin">8</span> spine 밖 배치 선택: (a) 하나의 1440px 프레임 안에서 공유 미리보기의 읽기 순서를 선택물 → 제외 항목 → 수신자/범위/권한 → 읽기 경계 → 행동으로 배열. (b) 두 번째 프레임을 같은 미리보기의 load-bearing 차단 상태로 아래에 배치해 대안 상태를 나란히 비교하지 않고 순차 제시. (c) 각 프레임에서 맥락 헤더를 미리보기 바로 위에 둠. (d) 입력 목록과 제외 경계를 개별 카드로 구획. (e) 작은 화면은 한 열로 순차 재배치합니다. (f) 진입 경로를 "근거와 주장 · 준호의 통찰에서 연 공유 미리보기"라는 한 줄로 미리보기 제목 위에 둠(기존 "S-04 · S-03 공유할 내용 선택에서 이어짐"을 대체). (g) 공유 미리보기는 영역이 아니므로 영역 목록에 따로 넣지 않고, 진입한 항목의 영역(근거와 주장)을 현재 위치로 표시. (h) 취소 시 돌아갈 곳(미리보기를 연 준호의 통찰)을 취소 안내 문구에 적음. 차단 프레임은 기존 행동(수정으로 돌아가기, 수신자에서 지민 제외)을 그대로 두고 취소 버튼을 더하지 않았습니다.</li>
+    <li><span class="pin">9</span> EXPERIENCE 사안 안의 탐색 구성(UX-3) — S-04는 공유할 항목에서 진입하는 확인 화면이며 새 논리 표면·컴포넌트가 아님. workspace-nav는 shell v2(ux3-mockup-brief §3): 건너뛰기 링크, 현재 사안 아래 영역 목록(주 흐름 / 구분선과 "그 밖"), 현재 위치는 근거와 주장 하나. 영역에 번호·진행 표시 없음. 영역을 옮겨도 사안·콘텐츠 뷰(탐색)·작업 모드(전체작업)는 유지. 공유 차단은 영역 잠금이 아니라 action-control의 인접 이유와 다음 행동으로 알림.</li>
+    <li><span class="pin">10</span> EXPERIENCE 기본 보기 예산(보고만 한다): 범위는 길이 2,700px 이하, 입력 1 이하, 버튼 8 이하, 탭 정지 15 이하. 탭 정지는 건너뛰기 링크 뒤 main 시작부터 주요 행동까지 세며, main 앞의 건너뛰기 링크와 내비게이션 정지는 세지 않는다(2026-11-12 결정). 1440×900 headless Chromium 측정값(한글 글꼴 없음, 높이는 근사값): 허용 프레임 — 길이 약 1,250px, 입력 0, 버튼 4, 본문부터 주요 행동 "공유"까지 탭 정지 2. 차단 프레임 — 길이 약 1,268px; 마크업에서 센 값은 입력 0, 버튼 4, 본문부터 주요 행동(aria-disabled 공유)까지 탭 정지 2. 두 프레임 모두 범위 안이다.</li>
     <li>시나리오 수(비공개 문답 3개, 수신자 2명)는 제공된 시나리오 데이터이며 정책 예시 값이 아닙니다.</li>
   </ol></aside>
 </div>

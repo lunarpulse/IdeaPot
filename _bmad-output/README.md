@@ -4,12 +4,9 @@ BMAD planning, design, test, and implementation artifacts for IdeaPot, version-c
 
 ## What is IdeaPot?
 
-A **universal team convergence engine for AI-generated artifacts**. AI increasingly produces first-draft artifacts (PRDs, ADRs, design docs, RFCs, policies) faster than teams can converge on them. IdeaPot owns that new bottleneck: structured, accountable, AI-assisted convergence with full provenance.
+A web workspace where an expert team builds shared context from incomplete requests and materials, develops understanding and agreement through two-way questions with an AI facilitator, and produces actionable artifacts. The current product definition, spec, UX and architecture contracts and the ticket tree live in `initiative-ideapot-shared-context/` (start with `brief-ideapot-shared-context/` and `spec-ideapot-shared-context/`).
 
-- **Wedge:** BMAD-method workflow outputs (first adapter).
-- **Ceiling:** any AI-drafted artifact a team must converge on.
-
-Replaces the manual loop: local BMAD + AI → Confluence → Teams meeting → manual comment collection → AI re-edit → repeat.
+The previous-generation description (a convergence engine for AI-generated artifacts) and its planning documents are preserved in `planning-artifacts/` and are not the current product definition.
 
 ## Repository Layout
 
