@@ -89,13 +89,16 @@ main{padding:var(--s5);min-width:0}
 .frame-title{max-width:1440px;margin:var(--s5) auto var(--s2)}
 .frame-title.for-compact{max-width:390px}
 .guidance{margin-top:var(--s3)}
-.skip-link{display:block;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.skip-link{display:flex;align-items:center;min-height:var(--control-min);padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
 .nav-group{margin-top:var(--s4)}
 .nav-topic{padding:var(--s1) var(--s3);color:var(--ink-primary)}
 .nav-divider{margin:var(--s2) 0 var(--s1);padding:var(--s2) var(--s3) 0;border-top:1px solid var(--border)}
+.nav-sub{padding:var(--s2) var(--s3) var(--s1)}
 .area-status{list-style:none;padding:0;display:grid;gap:var(--s2)}
 .area-status li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2);align-items:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
-.compact-nav-button{display:none}
+.area-status a{display:inline-flex;align-items:center;justify-content:center;min-height:var(--control-min);min-width:var(--control-min);padding:0 var(--s2)}
+details[data-component="detail-disclosure"]>summary{display:list-item;min-height:var(--control-min);padding:var(--s3) 0;cursor:pointer}
+.compact-nav-button{display:none;align-items:center;justify-content:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--control-border);border-radius:var(--r-sm);background:var(--surface-raised);color:var(--ink-primary);font:600 14px/1.4 var(--font)}
  .frame.compact{width:390px;max-width:100%}
  .frame.compact .app{display:block;min-height:0}
  .frame.compact .app-content{min-width:0}
@@ -103,7 +106,7 @@ main{padding:var(--s5);min-width:0}
  .frame.compact .reading{gap:var(--s3)}
  .frame.compact .context-header{padding:var(--s3)}
  .frame.compact .context-header h1{font-size:21px}
- .frame.compact .compact-nav-button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:var(--s2) var(--s3);border:1px solid var(--control-border);border-radius:var(--r-sm);background:var(--surface-raised);color:var(--ink-primary);font:600 14px/1.4 var(--font)}
+ .frame.compact .compact-nav-button{display:inline-flex}
  .frame.compact .mobile-header-top{display:flex;align-items:center;gap:var(--s2);margin-bottom:var(--s3)}
  .frame.compact .context-views{gap:var(--s1)}
  .frame.compact .view-option{flex:1;justify-content:center}
@@ -112,6 +115,7 @@ main{padding:var(--s5);min-width:0}
  .desktop-frame{width:100%}
  .desktop-frame .app{grid-template-columns:minmax(0,1fr)}
  .desktop-frame .workspace-nav{display:none}
+ .desktop-frame .compact-nav-button{display:inline-flex;margin-bottom:var(--s3)}
  .desktop-frame main{padding:var(--s3)}
  .desktop-frame .context-header{padding:var(--s3)}
  .desktop-frame .context-header h1{font-size:21px}
@@ -128,12 +132,13 @@ main{padding:var(--s5);min-width:0}
 <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
 <a class="skip-link" href="#main-a">본문으로 건너뛰기</a>
 <div class="app">
-<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안" id="a-nav">
 <p class="t-label">공간</p>
 <ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
 <p class="t-label nav-group">현재 사안</p>
 <p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
-<ul aria-label="이 사안의 영역">
+<p class="t-meta nav-sub" id="a-nav-main">주 흐름</p>
+<ul aria-labelledby="a-nav-main">
 <li><a href="#" aria-current="page">개요 <span>현재 위치</span></a></li>
 <li><a href="#">근거와 주장</a></li>
 <li><a href="#">이해와 입장</a></li>
@@ -151,11 +156,12 @@ main{padding:var(--s5);min-width:0}
 <p class="t-meta nav-group">로그인: 준호(전문가)</p>
 <ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
 </nav>
-<div class="app-content"><header class="context-header" data-component="context-header"><p class="t-meta">IdeaPot 내부 파일럿 · 관련 구성원 3명(지민 제품 오너, 민서 컨설턴트, 준호 전문가)</p><h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><div class="header-meta"><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p class="t-meta">맥락 v14 · 최신 · 10:42 확인</p></div><div class="header-actions"><div class="context-views" data-component="context-views" aria-label="콘텐츠 뷰"><span class="view-option selected">탐색 · 선택됨</span><span class="view-option">공식</span></div><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div></header>
-<main id="main-a"><div class="reading">
+<div class="app-content"><header class="context-header" data-component="context-header"><button class="compact-nav-button" type="button" aria-expanded="false" aria-controls="a-nav">탐색 열기</button><p class="t-meta">IdeaPot 내부 파일럿 · 관련 구성원 3명(지민 제품 오너, 민서 컨설턴트, 준호 전문가)</p><h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><div class="header-meta"><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p class="t-meta">맥락 v14 · 최신 · 10:42 확인</p></div><div class="header-actions"><div class="context-views" data-component="context-views" aria-label="콘텐츠 뷰"><span class="view-option selected">탐색 · 선택됨</span><span class="view-option">공식</span></div><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div></header>
+<main id="main-a" tabindex="-1" aria-label="개요"><div class="reading">
+<p class="notice" data-component="attention-list"><strong>다음 한 걸음:</strong> 지민이 결정 문구 v3에 대한 표명을 요청했습니다. 이유: 관련 구성원(입력 연동 구현). <a href="#">결정 영역에서 동의·이견·보류 표명</a></p>
 <section class="panel roomy" data-component="context-summary" aria-labelledby="a-summary-title"><h2 class="section-title" id="a-summary-title">현재 맥락</h2><div class="summary-order"><p><strong>현재 목적</strong><br>첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p><strong>현재 판단</strong><br>지민 제안: “1차 파일럿은 MD·PDF 파일과 Git 문서부터 받는다.” 이 판단은 <a href="#b-conditional">확인되지 않은 조건부 가정에 의존</a>합니다.</p><p><strong>이견·한계</strong><br><span aria-hidden="true" class="sym">≠</span> 준호의 이견(이유 공유됨): “Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.” <a href="#">이해와 입장 영역에서 이견 기록 보기</a><br><span aria-hidden="true" class="sym">◇</span> 조건부 가정 “팀 결정의 대부분은 문서에 남아 있다”는 아직 확인되지 않았습니다. 확인할 근거: 최근 결정 기록 표본 검토.<br><span aria-hidden="true" class="sym">?</span> Slack 내보내기 권한 범위가 확인되지 않았습니다(OQ-5).<br><span aria-hidden="true" class="sym">⊘</span> 접근할 수 없는 근거 1개.</p></div></section>
 <section class="panel" data-component="attention-list" aria-labelledby="a-attention-title"><h2 class="section-title" id="a-attention-title">내게 필요한 행동</h2><ul class="stack"><li><strong>다음 한 걸음:</strong> 지민이 결정 문구 v3에 대한 표명을 요청했습니다. 이유: 관련 구성원(입력 연동 구현). <a href="#">결정 영역에서 동의·이견·보류 표명</a></li><li>근거 “파일럿 준비 회의 메모”가 v2에서 v3로 바뀌었습니다. 영향: 판단 1개 재검토 필요. <a href="#">영향 영역에서 검토</a></li></ul><p class="t-meta guidance">순서가 아니라 안내입니다. 따르지 않아도 모든 영역과 허용된 행동을 그대로 쓸 수 있습니다.</p></section>
-<section class="panel" data-component="context-summary" aria-label="영역별 상태"><h2 class="section-title" aria-hidden="true">영역별 상태</h2><ul class="area-status"><li><span><strong>근거와 주장</strong> · 자료 2개 · 주장과 조건 6개 · <span aria-hidden="true" class="sym">⊘</span> 접근할 수 없는 근거 1개</span><a href="#main-b" aria-label="근거와 주장 영역 열기">열기</a></li><li><span><strong>이해와 입장</strong> · 내 이해 정렬 확인됨(맥락 v14) · 내 이견 1개(이유 공유됨)</span><a href="#" aria-label="이해와 입장 영역 열기">열기</a></li><li><span><strong>결정</strong> · 결정 문구 v3 · 합의 아님 · 동의 1, 보류 1, 미표명 1 · 내 표명 없음</span><a href="#" aria-label="결정 영역 열기">열기</a></li></ul></section>
+<section class="panel" data-component="context-summary" aria-labelledby="a-status-title"><h2 class="section-title" id="a-status-title">영역별 상태</h2><ul class="area-status"><li><span><strong>근거와 주장</strong> · 자료 2개 · 주장과 조건 6개 · <span aria-hidden="true" class="sym">⊘</span> 접근할 수 없는 근거 1개</span><a href="#main-b" aria-label="근거와 주장 영역 열기">열기</a></li><li><span><strong>이해와 입장</strong> · 내 이해 정렬 확인됨(맥락 v14) · 내 이견 1개(이유 공유됨)</span><a href="#" aria-label="이해와 입장 영역 열기">열기</a></li><li><span><strong>결정</strong> · 결정 문구 v3 · 합의 아님 · 동의 1, 보류 1, 미표명 1 · 내 표명 없음</span><a href="#" aria-label="결정 영역 열기">열기</a></li></ul></section>
 <section class="panel" data-component="action-control" aria-label="개요의 행동"><div class="action-row"><button class="btn" type="button" aria-expanded="false" aria-describedby="a-ai-note">AI에게 비공개로 묻기</button></div><p class="t-meta guidance" id="a-ai-note">질문과 답변은 기본 비공개입니다(D26). 다른 구성원에게 보이려면 공유 미리보기에서 따로 선택합니다.</p></section>
 </div></main></div></div></section>
 <p class="frame-title">프레임 ② — 1440px · 전체작업 · 근거와 주장 영역 · 기본 상태(폼 닫힘)</p>
@@ -163,12 +169,13 @@ main{padding:var(--s5);min-width:0}
 <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
 <a class="skip-link" href="#main-b">본문으로 건너뛰기</a>
 <div class="app">
-<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안" id="b-nav">
 <p class="t-label">공간</p>
 <ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
 <p class="t-label nav-group">현재 사안</p>
 <p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
-<ul aria-label="이 사안의 영역">
+<p class="t-meta nav-sub" id="b-nav-main">주 흐름</p>
+<ul aria-labelledby="b-nav-main">
 <li><a href="#">개요</a></li>
 <li><a href="#" aria-current="page">근거와 주장 <span>현재 위치</span></a></li>
 <li><a href="#">이해와 입장</a></li>
@@ -186,8 +193,8 @@ main{padding:var(--s5);min-width:0}
 <p class="t-meta nav-group">로그인: 준호(전문가)</p>
 <ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
 </nav>
-<div class="app-content"><header class="context-header" data-component="context-header"><p class="t-meta">IdeaPot 내부 파일럿 · 관련 구성원 3명(지민 제품 오너, 민서 컨설턴트, 준호 전문가)</p><h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><div class="header-meta"><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p class="t-meta">맥락 v14 · 최신 · 10:42 확인</p></div><div class="header-actions"><div class="context-views" data-component="context-views" aria-label="콘텐츠 뷰"><span class="view-option selected">탐색 · 선택됨</span><span class="view-option">공식</span></div><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div></header>
-<main id="main-b"><div class="reading">
+<div class="app-content"><header class="context-header" data-component="context-header"><button class="compact-nav-button" type="button" aria-expanded="false" aria-controls="b-nav">탐색 열기</button><p class="t-meta">IdeaPot 내부 파일럿 · 관련 구성원 3명(지민 제품 오너, 민서 컨설턴트, 준호 전문가)</p><h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><div class="header-meta"><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p class="t-meta">맥락 v14 · 최신 · 10:42 확인</p></div><div class="header-actions"><div class="context-views" data-component="context-views" aria-label="콘텐츠 뷰"><span class="view-option selected">탐색 · 선택됨</span><span class="view-option">공식</span></div><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div></header>
+<main id="main-b" tabindex="-1" aria-label="근거와 주장"><div class="reading">
 <section class="panel" data-component="context-summary" aria-labelledby="b-summary-title"><h2 class="section-title" id="b-summary-title">근거와 주장 요약</h2><div class="summary-order"><p><strong>현재 판단</strong><br>지민 제안: “1차 파일럿은 MD·PDF 파일과 Git 문서부터 받는다.” 이 판단은 <a href="#b-conditional">확인되지 않은 조건부 가정에 의존</a>합니다.</p><p><strong>이견·한계</strong><br><span aria-hidden="true" class="sym">≠</span> 준호의 이견(이유 공유됨): “Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.” <a href="#">이해와 입장 영역에서 보기</a><br><span aria-hidden="true" class="sym">?</span> Slack 내보내기 권한 범위 미확인(OQ-5).<br><span aria-hidden="true" class="sym">⊘</span> 접근할 수 없는 근거 1개. 이 자료에 접근할 수 없어 근거를 독립 검토하지 못했습니다.</p><p class="t-meta">자료 2개 · 주장과 조건 6개</p></div></section>
 <section class="panel" aria-labelledby="claims-title"><h2 class="section-title" id="claims-title">주장과 조건</h2><ul class="claims" data-component="claim-record">
 <li class="claim"><h3>제안 · 지민(제품 오너)</h3><p>“1차 파일럿은 MD·PDF 파일과 Git 문서부터 받는다.”</p><p class="t-meta">상태: 제안 · 근거: <a href="#b-prd">PRD v1.0 FR-2</a> (✓ 검증된 사실)</p></li>
@@ -204,13 +211,39 @@ main{padding:var(--s5);min-width:0}
 <p class="frame-title for-compact">프레임 ③ — 390px · 간단보기 · 개요(읽기 전용)</p>
 <section class="frame compact mobile-only" aria-label="390px 간단보기 프레임: 개요"><div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
 <a class="skip-link" href="#main-c">본문으로 건너뛰기</a>
-<div class="app single"><div class="app-content"><header class="context-header" data-component="context-header"><div class="mobile-header-top"><button class="compact-nav-button" type="button" aria-label="탐색 열기">탐색 열기</button><span class="t-meta">IdeaPot 내부 파일럿 · 현재 영역: 개요</span></div><p class="t-meta">관련 구성원 3명</p><h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><div class="header-meta"><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p>맥락 v14 · 최신 · 10:42 확인</p><p class="mode">작업 모드: 간단보기 · 읽기 전용</p></div><div class="context-views" data-component="context-views" aria-label="콘텐츠 뷰"><span class="view-option selected">탐색 · 선택됨</span><span class="view-option">공식</span></div><button class="btn secondary" type="button">전체작업으로 전환</button></header>
-<main id="main-c"><div class="reading">
+<div class="app single"><div class="app-content"><header class="context-header" data-component="context-header"><div class="mobile-header-top"><button class="compact-nav-button" type="button" aria-expanded="false" aria-controls="c-nav">탐색 열기</button><span class="t-meta">IdeaPot 내부 파일럿 · 현재 영역: 개요</span></div>
+<nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안" id="c-nav" hidden>
+<p class="t-label">공간</p>
+<ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
+<p class="t-label nav-group">현재 사안</p>
+<p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
+<p class="t-meta nav-sub" id="c-nav-main">주 흐름</p>
+<ul aria-labelledby="c-nav-main">
+<li><a href="#" aria-current="page">개요 <span>현재 위치</span></a></li>
+<li><a href="#">근거와 주장</a></li>
+<li><a href="#">이해와 입장</a></li>
+<li><a href="#">결정</a></li>
+</ul>
+<p class="t-meta nav-divider">그 밖</p>
+<ul aria-label="이 사안의 그 밖 영역">
+<li><a href="#">영향</a></li>
+<li><a href="#">산출물</a></li>
+<li><a href="#">개념</a></li>
+<li><a href="#">고객 중계</a></li>
+</ul>
+<p class="t-label nav-group">다른 사안</p>
+<ul><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
+<p class="t-meta">관련 구성원 3명</p><h1>파일럿 1차 범위: 어떤 입력 채널부터 받을까</h1><div class="header-meta"><p>목적: 첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p>맥락 v14 · 최신 · 10:42 확인</p><p class="mode">작업 모드: 간단보기 · 읽기 전용</p></div><div class="context-views" data-component="context-views" aria-label="콘텐츠 뷰"><span class="view-option selected">탐색 · 선택됨</span><span class="view-option">공식</span></div><button class="btn secondary" type="button">전체작업으로 전환</button></header>
+<main id="main-c" tabindex="-1" aria-label="개요"><div class="reading">
+<p class="notice" data-component="attention-list"><strong>다음 한 걸음:</strong> 지민이 결정 문구 v3에 대한 표명을 요청했습니다. 이유: 관련 구성원(입력 연동 구현). 필요한 행동: 결정 영역에서 동의·이견·보류 표명. <a href="#">결정 영역 열기</a></p>
 <section class="panel" data-component="context-summary" aria-labelledby="c-summary-title"><h2 class="section-title" id="c-summary-title">현재 맥락</h2><div class="summary-order"><p><strong>현재 목적</strong><br>첫 내부 파일럿에서 받을 입력 채널과 순서를 정한다.</p><p><strong>현재 판단</strong><br>지민 제안: “1차 파일럿은 MD·PDF 파일과 Git 문서부터 받는다.” 이 판단은 <a href="#b-conditional">확인되지 않은 조건부 가정에 의존</a>합니다.</p><p><strong>이견·한계</strong><br><span aria-hidden="true" class="sym">≠</span> 준호의 이견(이유 공유됨): “Slack 스레드를 빼면 결정 이유의 상당 부분을 놓친다.” <a href="#">이견 기록 보기</a><br><span aria-hidden="true" class="sym">◇</span> 조건부 가정 “팀 결정의 대부분은 문서에 남아 있다”는 아직 확인되지 않았습니다. 확인할 근거: 최근 결정 기록 표본 검토.<br><span aria-hidden="true" class="sym">?</span> Slack 내보내기 권한 범위 미확인(OQ-5).<br><span aria-hidden="true" class="sym">⊘</span> 접근할 수 없는 근거 1개.</p></div></section>
 <section class="panel" data-component="attention-list" aria-labelledby="c-attention-title"><h2 class="section-title" id="c-attention-title">내게 필요한 행동</h2><ul class="stack"><li><strong>다음 한 걸음:</strong> 지민이 결정 문구 v3에 대한 표명을 요청했습니다. 이유: 관련 구성원(입력 연동 구현). 필요한 행동: 결정 영역에서 동의·이견·보류 표명. <a href="#">결정 영역 열기</a></li><li>근거 “파일럿 준비 회의 메모”가 v2에서 v3로 바뀌었습니다. 영향: 판단 1개 재검토 필요. <a href="#">영향 영역 열기</a></li></ul><p class="t-meta guidance">순서가 아니라 안내입니다. 따르지 않아도 모든 영역을 열어 읽을 수 있습니다.</p><p class="notice guidance">간단보기는 읽기 전용입니다. 표명 같은 쓰기나 이의 제기가 필요하면 위의 “전체작업으로 전환”을 직접 선택하세요.</p></section>
-<section class="panel" data-component="context-summary" aria-label="영역별 상태"><h2 class="section-title" aria-hidden="true">영역별 상태</h2><ul class="area-status"><li><span><strong>근거와 주장</strong> · 자료 2개 · 주장과 조건 6개 · <span aria-hidden="true" class="sym">⊘</span> 접근할 수 없는 근거 1개</span><a href="#main-b" aria-label="근거와 주장 영역 열기">열기</a></li><li><span><strong>이해와 입장</strong> · 내 이해 정렬 확인됨(맥락 v14) · 내 이견 1개(이유 공유됨)</span><a href="#" aria-label="이해와 입장 영역 열기">열기</a></li><li><span><strong>결정</strong> · 결정 문구 v3 · 합의 아님 · 동의 1, 보류 1, 미표명 1 · 내 표명 없음</span><a href="#" aria-label="결정 영역 열기">열기</a></li></ul></section>
+<section class="panel" data-component="context-summary" aria-labelledby="c-status-title"><h2 class="section-title" id="c-status-title">영역별 상태</h2><ul class="area-status"><li><span><strong>근거와 주장</strong> · 자료 2개 · 주장과 조건 6개 · <span aria-hidden="true" class="sym">⊘</span> 접근할 수 없는 근거 1개</span><a href="#main-b" aria-label="근거와 주장 영역 열기">열기</a></li><li><span><strong>이해와 입장</strong> · 내 이해 정렬 확인됨(맥락 v14) · 내 이견 1개(이유 공유됨)</span><a href="#" aria-label="이해와 입장 영역 열기">열기</a></li><li><span><strong>결정</strong> · 결정 문구 v3 · 합의 아님 · 동의 1, 보류 1, 미표명 1 · 내 표명 없음</span><a href="#" aria-label="결정 영역 열기">열기</a></li></ul></section>
 </div></main></div></div></section>
-<section class="mock-annotations"><h2 class="t-label">주석 — spine 연결</h2><ol><li><span class="pin">1</span> EXPERIENCE 사안 안의 탐색 구성 (UX-3, 2026-11-12) — 프레임 ①③ 개요 = S-02 기본 보기: context-summary → attention-list “내게 필요한 행동” → 영역별 상태 한 줄 순서, 작성 폼 없음. 프레임 ② 근거와 주장 = S-02 주장·관계 + S-05. 영역 목록은 workspace-nav의 현재 사안 아래, 주 흐름과 “그 밖”은 구분선과 텍스트 라벨로 나눔. 번호·진행 막대·완료 표시 없음.</li><li><span class="pin">2</span> EXPERIENCE 사안 안의 탐색 구성 — 다음 한 걸음: attention-list 첫 항목이 준호에게 필요한 행동 하나를 문장으로 말하고 결정 영역(S-08)으로 연결. 둘째 항목은 영향 영역(S-09). 안내는 차단이 아니라는 문장을 함께 둠.</li><li><span class="pin">3</span> EXPERIENCE 사안 안의 탐색 구성 — 영역별 상태 한 줄: context-summary의 일부(aria-label “영역별 상태”). 준호 자신의 상태와 권한 안의 개수만 적고, 다른 구성원 이름은 넣지 않음. 이해 정렬·이견·표명·합의는 각각 따로 적어 서로 추론하지 않게 함.</li><li><span class="pin">4</span> EXPERIENCE 사안 안의 탐색 구성 — 기본 보기와 주문형: 프레임 ②의 “주장 기록”·“근거 등록”·“AI에게 비공개로 묻기”는 폼·보조 패널을 여는 버튼(aria-expanded="false")이며 폼은 이 시안에 없음. 근거 상세는 detail-disclosure로 접혀 있음. 요약과 접힌 상태 모두 준호의 이견, 미확인 조건부 가정, 접근할 수 없는 근거 1개를 유지.</li><li><span class="pin">5</span> DESIGN Components / EXPERIENCE Component Patterns — workspace-nav, context-header, context-views, context-summary(현재 맥락·영역별 상태·근거와 주장 요약), attention-list, claim-record, relation-list, detail-disclosure, action-control. context-summary의 이견 상세 경로(이해와 입장 영역)와 조건부 가정 의존 링크를 유지.</li><li><span class="pin">6</span> EXPERIENCE State Patterns — Access denied(⊘ 개수만, 제목·소유자 없음), Stale / changed(회의 메모 v2→v3 알림). EXPERIENCE Voice and Tone — 사용자 문구에 표면 코드 대신 영역 이름(“결정 영역”, “영향 영역”). D26·AD-11·OQ-5는 시나리오 데이터의 출처 표기라 유지.</li><li><span class="pin">7</span> EXPERIENCE 보기 모드 계약 — 프레임 ③ 간단보기는 읽기 전용. 콘텐츠 뷰 전환·영역 이동·허용 상세 열기는 링크로 남기고, AI 질문·근거 등록·표명 버튼은 두지 않음. 쓰기·이의 제기는 명시적 “전체작업으로 전환”으로 안내. 영역을 옮겨도 사안·콘텐츠 뷰·작업 모드는 유지.</li><li><span class="pin">8</span> EXPERIENCE 기본 보기 예산(D65, 보고만 한다) — 범위: 길이 2,700px 이하, 입력 1 이하, 버튼 8 이하, 탭 정지 15 이하. 탭 정지는 건너뛰기 링크 다음 &lt;main&gt; 시작부터 그 화면의 주요 행동까지 세며 내비게이션과 헤더의 정지는 세지 않음(사용자 결정 2026-11-12). 측정값(headless Chromium, 1440×900, 한글 글꼴 없음 — 높이는 근사값): 프레임 ① 개요 — 길이 약 1,176px, 입력 0, 버튼 2, 본문부터 주요 행동(AI에게 비공개로 묻기)까지 탭 정지 8. 프레임 ② 근거와 주장 — 길이 약 1,732px, 입력 0, 버튼 4, 본문부터 주요 행동(주장 기록)까지 탭 정지 7. 두 프레임 모두 범위 안.</li><li>예시 값: 없음. 모든 수와 상태는 key-screens-brief.md §5와 ux3-mockup-brief.md §5의 시나리오 데이터.</li><li>spine 밖 배치 선택: 개요의 주요 행동 “AI에게 비공개로 묻기”를 영역별 상태 아래 action-control 한 줄로 둠. 영역별 상태의 “열기”는 줄마다 오른쪽 링크(접근성 이름에 영역 이름 포함). 근거와 주장 영역은 짧은 요약 → 주장 6개 → 의존 관계 → 접힌 근거 상세 → 행동 순서의 한 열. 개요의 조건부 가정 링크는 근거와 주장 영역의 해당 주장으로 연결. 390px는 nav를 44px “탐색 열기” 버튼으로 접고 헤더 메타에 “현재 영역: 개요”를 텍스트로 둠. 간단보기 안내는 별도 컴포넌트를 만들지 않고 attention-list 안의 notice로 둠. 콘텐츠 뷰는 기존 시안처럼 표시만 하고 조작 컨트롤로 그리지 않음.</li></ol><p>프레임 밖 한계: HTML 정적 시안이므로 버튼·링크 이동, 폼 열기, 보조 패널 열기 동작은 구현하지 않음. 조건부 가정 검토 시점, OQ-5 범위, 미결정 정책 수치는 spine에서 정해지지 않아 값으로 만들지 않음.</p></section>
+<section class="mock-annotations"><h2 class="t-label">주석 — spine 연결</h2><ol><li><span class="pin">1</span> EXPERIENCE 사안 안의 탐색 구성 (UX-3, 2026-11-12) — 프레임 ①③ 개요 = S-02 기본 보기: 맨 위 “다음 한 걸음” 한 문장 → context-summary → attention-list “내게 필요한 행동” → 영역별 상태 한 줄 순서, 작성 폼 없음. 프레임 ② 근거와 주장 = S-02 주장·관계 + S-05. 영역 목록은 workspace-nav의 현재 사안 아래. 개요와 주 흐름 세 영역은 보이는 “주 흐름” 라벨(목록과 aria-labelledby 연결), 그 밖 영역은 구분선과 “그 밖” 라벨로 나눔. 번호·진행 막대·완료 표시 없음.</li><li><span class="pin">2</span> EXPERIENCE 사안 안의 탐색 구성 — 다음 한 걸음: 개요 맨 위 문장과 attention-list 첫 항목이 같은 내용(준호에게 필요한 행동 하나, 결정 영역(S-08)으로 연결). 같은 항목을 두 번 세지 않음. 둘째 항목은 영향 영역(S-09). 안내는 차단이 아니라는 문장을 함께 둠. 다음 한 걸음이 앞서도 바로 아래 요약이 이견·조건·불확실성·접근 한계를 유지.</li><li><span class="pin">3</span> EXPERIENCE 사안 안의 탐색 구성 — 영역별 상태 한 줄: context-summary의 일부(보이는 h2 “영역별 상태”를 aria-labelledby로 연결). 준호 자신의 상태와 권한 안의 개수만 적고, 다른 구성원 이름은 넣지 않음. 이해 정렬·이견·표명·합의는 각각 따로 적어 서로 추론하지 않게 함.</li><li><span class="pin">4</span> EXPERIENCE 사안 안의 탐색 구성 — 기본 보기와 주문형: 프레임 ②의 “주장 기록”·“근거 등록”·“AI에게 비공개로 묻기”는 폼·보조 패널을 여는 버튼(aria-expanded="false")이며 폼은 이 시안에 없음. 근거 상세는 detail-disclosure로 접혀 있음. 요약과 접힌 상태 모두 준호의 이견, 미확인 조건부 가정, 접근할 수 없는 근거 1개를 유지.</li><li><span class="pin">5</span> DESIGN Components / EXPERIENCE Component Patterns — workspace-nav, context-header, context-views, context-summary(현재 맥락·영역별 상태·근거와 주장 요약), attention-list(개요 맨 위 다음 한 걸음 포함), claim-record, relation-list, detail-disclosure, action-control. context-summary의 이견 상세 경로(이해와 입장 영역)와 조건부 가정 의존 링크를 유지.</li><li><span class="pin">6</span> EXPERIENCE State Patterns — Access denied(⊘ 개수만, 제목·소유자 없음), Stale / changed(회의 메모 v2→v3 알림). EXPERIENCE Voice and Tone — 사용자 문구에 표면 코드 대신 영역 이름(“결정 영역”, “영향 영역”). D26·AD-11·OQ-5는 시나리오 데이터의 출처 표기라 유지.</li><li><span class="pin">7</span> EXPERIENCE 보기 모드 계약 — 프레임 ③ 간단보기는 읽기 전용. 콘텐츠 뷰 전환·영역 이동·허용 상세 열기는 링크로 남기고, AI 질문·근거 등록·표명 버튼은 두지 않음. 쓰기·이의 제기는 명시적 “전체작업으로 전환”으로 안내. 영역을 옮겨도 사안·콘텐츠 뷰·작업 모드는 유지.</li><li><span class="pin">8</span> EXPERIENCE 기본 보기 예산(D65, 보고만 한다) — 범위: 길이 2,700px 이하, 입력 1 이하, 버튼 8 이하, 탭 정지 15 이하. 탭 정지는 건너뛰기 링크 다음 &lt;main&gt; 시작부터 그 화면의 주요 행동까지 세며 내비게이션과 헤더의 정지는 세지 않음(사용자 결정 2026-11-12). 측정값(headless Chromium, 1440×900, 한글 글꼴 없음 — 높이는 근사값): 프레임 ① 개요 — 길이 약 1,176px, 입력 0, 버튼 2, 본문부터 주요 행동(AI에게 비공개로 묻기)까지 탭 정지 8. 프레임 ② 근거와 주장 — 길이 약 1,732px, 입력 0, 버튼 4, 본문부터 주요 행동(주장 기록)까지 탭 정지 7. 측정 뒤 바뀐 점(마크업 기준 셈, 다시 측정하지 않음): 프레임 ① 맨 위에 다음 한 걸음 링크가 더해져 탭 정지 9, 입력·버튼은 그대로. 두 프레임 모두 다음 한 걸음 문장과 44px 건너뛰기 링크·“열기” 링크·근거 상세 요약 크기로 길이가 조금 늘었음. 헤더의 “탐색 열기” 버튼은 720px 미만에서만 보이므로 1440px 셈에 들지 않음. 셈한 값은 모두 범위 안.</li><li><span class="pin">9</span> EXPERIENCE Interaction Primitives — 접힌 탐색(열린 상태 주석): “탐색 열기”는 aria-expanded와 aria-controls로 같은 workspace-nav(프레임 ③ id c-nav, 정적 시안에서는 hidden)를 가리킴. 열린 탐색은 비모달이라 배경을 계속 탐색할 수 있음. 열면 aria-expanded="true"가 되고 “주 흐름”·“그 밖” 라벨과 현재 위치가 그대로 보임. Escape나 다시 누르기로 닫으면 포커스가 “탐색 열기” 버튼으로 돌아감. 영역을 고르면 탐색이 닫히고 포커스가 새 영역의 이름 있는 본문 진입점(main의 aria-label·tabindex="-1", 예: “근거와 주장”)으로 옮겨지며 페이지 제목과 현재 위치도 함께 바뀜. 프레임 ①②는 720px 미만에서 CSS가 nav를 숨기므로 같은 버튼이 헤더 맨 앞에 나타나 각 nav(a-nav, b-nav)를 엶.</li><li><span class="pin">10</span> DESIGN Layout & Spacing / EXPERIENCE Accessibility Floor — 독립 조작의 목표 크기: 건너뛰기 링크, 영역별 상태의 “열기” 링크, 근거 상세 요약에 최소 44×44px과 정렬을 줌. 문장 안 링크는 문장 흐름을 유지하는 예외로 둠.</li><li>예시 값: 없음. 모든 수와 상태는 key-screens-brief.md §5와 ux3-mockup-brief.md §5의 시나리오 데이터.</li><li>spine 밖 배치 선택: 개요의 다음 한 걸음은 attention-list로 표시한 notice 한 줄. 개요의 주요 행동 “AI에게 비공개로 묻기”를 영역별 상태 아래 action-control 한 줄로 둠. 영역별 상태의 “열기”는 줄마다 오른쪽 링크(접근성 이름에 영역 이름 포함). 근거와 주장 영역은 짧은 요약 → 주장 6개 → 의존 관계 → 접힌 근거 상세 → 행동 순서의 한 열. 개요의 조건부 가정 링크는 근거와 주장 영역의 해당 주장으로 연결. 390px는 nav를 44px “탐색 열기” 버튼으로 접고, 닫힌 nav를 버튼 바로 뒤에 hidden으로 두며, 헤더 메타에 “현재 영역: 개요”를 텍스트로 둠. 근거 상세 요약은 열림/닫힘 표식을 지키려고 display:list-item(블록 수준)으로 둠. 간단보기 안내는 별도 컴포넌트를 만들지 않고 attention-list 안의 notice로 둠. 콘텐츠 뷰는 기존 시안처럼 표시만 하고 조작 컨트롤로 그리지 않음.</li></ol><p>프레임 밖 한계: HTML 정적 시안이므로 버튼·링크 이동, 폼 열기, 보조 패널 열기, 탐색 열기·닫기 동작은 구현하지 않음. 조건부 가정 검토 시점, OQ-5 범위, 미결정 정책 수치는 spine에서 정해지지 않아 값으로 만들지 않음.</p></section>
 </div>
 </body>
 </html>

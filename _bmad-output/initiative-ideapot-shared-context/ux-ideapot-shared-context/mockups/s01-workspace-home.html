@@ -69,7 +69,7 @@ main{padding:var(--s5);min-width:0}
 .pin{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 var(--s1);border-radius:var(--r-sm);background:var(--ink-primary);color:var(--on-primary);font:600 12px/1 var(--font);vertical-align:middle}
 .sym{font-weight:600}
 /* Shell v2 (ux3-mockup-brief §3) */
-.skip-link{display:block;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.skip-link{display:flex;align-items:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
 .nav-group{margin-top:var(--s4)}
 .nav-topic{padding:var(--s1) var(--s3);color:var(--ink-primary)}
 .nav-divider{margin:var(--s2) 0 var(--s1);padding:var(--s2) var(--s3) 0;border-top:1px solid var(--border)}
@@ -87,7 +87,7 @@ main{padding:var(--s5);min-width:0}
 .item-list{list-style:none;padding:0;display:grid;gap:var(--s2)}
 .item{border:1px solid var(--border);border-radius:var(--r-sm);padding:var(--s3);display:grid;gap:var(--s1)}
 .item h3{font:600 16px/1.45 var(--font)}
-.item h3 a,.item .go{display:inline-flex;align-items:center;min-height:var(--control-min)}
+.item h3 a,.item .go{display:inline-flex;align-items:center;min-height:var(--control-min);min-width:var(--control-min)}
 .action-row{display:flex;flex-wrap:wrap;gap:var(--s3);align-items:center}
 .compact-top{display:flex;align-items:center;gap:var(--s2)}
 .compact-nav-button{display:inline-flex;align-items:center;justify-content:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--control-border);border-radius:var(--r-sm);background:var(--surface-raised);color:var(--ink-primary);font:600 14px/1.4 var(--font)}
@@ -111,8 +111,8 @@ main{padding:var(--s5);min-width:0}
 <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
 <p class="t-label">공간</p>
 <ul><li><a href="#" aria-current="page">IdeaPot 내부 파일럿 <span>공간 홈</span> <span>현재 위치</span></a></li></ul>
-<p class="t-label nav-group">사안</p>
-<ul aria-label="이 공간의 사안"><li><a href="#">파일럿 1차 범위: 입력 채널</a></li><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-label nav-group" id="nav-topics-a">사안</p>
+<ul aria-labelledby="nav-topics-a"><li><a href="#">파일럿 1차 범위: 입력 채널</a></li><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
 <p class="t-meta nav-group">로그인: 준호(전문가)</p>
 <ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
 </nav>
@@ -147,7 +147,15 @@ main{padding:var(--s5);min-width:0}
 <a class="skip-link" href="#main-b">본문으로 건너뛰기</a>
 <div class="app single"><div class="app-content">
 <header class="context-header" data-component="context-header">
-<div class="compact-top"><button class="compact-nav-button" type="button" aria-expanded="false" data-component="workspace-nav">탐색 열기</button><span class="t-meta">공간 홈</span></div>
+<div class="compact-top"><button class="compact-nav-button" type="button" aria-expanded="false" aria-controls="nav-b">탐색 열기</button><span class="t-meta">공간 홈</span></div>
+<nav class="workspace-nav" id="nav-b" data-component="workspace-nav" aria-label="공간과 사안" hidden>
+<p class="t-label">공간</p>
+<ul><li><a href="#" aria-current="page">IdeaPot 내부 파일럿 <span>공간 홈</span> <span>현재 위치</span></a></li></ul>
+<p class="t-label nav-group" id="nav-topics-b">사안</p>
+<ul aria-labelledby="nav-topics-b"><li><a href="#">파일럿 1차 범위: 입력 채널</a></li><li><a href="#">공유 기본값 관리자 지정</a></li><li><a href="#">질문 예산 정책</a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
 <h1>IdeaPot 내부 파일럿</h1>
 <p class="t-meta">관련 구성원 3명</p>
 <p class="mode">작업 모드: 간단보기 · 읽기 전용</p>
@@ -176,7 +184,13 @@ main{padding:var(--s5);min-width:0}
 <a class="skip-link" href="#main-c">본문으로 건너뛰기</a>
 <div class="app single"><div class="app-content">
 <header class="context-header" data-component="context-header">
-<div class="compact-top"><button class="compact-nav-button" type="button" aria-expanded="false" data-component="workspace-nav">탐색 열기</button><span class="t-meta">공간 홈</span></div>
+<div class="compact-top"><button class="compact-nav-button" type="button" aria-expanded="false" aria-controls="nav-c">탐색 열기</button><span class="t-meta">공간 홈</span></div>
+<nav class="workspace-nav" id="nav-c" data-component="workspace-nav" aria-label="공간과 사안" hidden>
+<p class="t-label">공간</p>
+<ul><li><a href="#" aria-current="page">IdeaPot 내부 파일럿 <span>공간 홈</span> <span>현재 위치</span></a></li></ul>
+<p class="t-meta nav-group">로그인: 준호(전문가)</p>
+<ul><li><a href="#">내 알림 설정</a></li><li><a href="#">로그아웃</a></li></ul>
+</nav>
 <h1>IdeaPot 내부 파일럿</h1>
 <p class="t-meta">관련 구성원 3명</p>
 <div class="header-actions"><span class="mode">작업 모드: 전체작업</span><button class="btn secondary" type="button">간단보기로 전환</button></div>
@@ -202,7 +216,8 @@ main{padding:var(--s5);min-width:0}
 <li><span class="pin">9</span> EXPERIENCE 기본 보기 예산(보고만, 마크업에서 센 값): 프레임 1 — 입력 0, 버튼 2(간단보기로 전환, 새 사안 열기), 주요 행동 “새 사안 열기”까지 탭 정지는 main 시작부터 6(행동 링크 2, 사안 링크 3, 버튼), 프레임 처음(건너뛰기 링크 포함, 사용하지 않음)부터 14(건너뛰기 1, nav 6, 헤더 버튼 1, main 6). 길이는 측정하지 않았다(한글 글꼴 없음). 프레임 2 — 입력 0, 버튼 2(탐색 열기, 전체작업으로 전환), 주요 쓰기 행동 없음. 프레임 3 — 입력 0, 버튼 3(탐색 열기, 간단보기로 전환, 새 사안 열기), main 시작부터 1, 프레임 처음부터 4.</li>
 <li><span class="pin">10</span> 예시 값: 프레임 3은 Empty 상태를 보이기 위한 예시다. 같은 공간 이름과 “관련 구성원 3명”을 그대로 썼고, 준호에게 사안을 열 권한이 있다고 가정했다. 사안 생성 권한은 시나리오 데이터에 없다. 그 밖의 수(이견 1개, 동의 1·보류 1·미표명 1, 맥락 v14 등)는 시나리오 데이터다.</li>
 <li><span class="pin">11</span> spine 밖 배치 선택: (a) 공간 홈에는 탐색/공식 콘텐츠 뷰(context-views)를 두지 않았다. 콘텐츠 뷰는 사안 안(S-02/08)의 전환이고 공간 홈에는 보일 사안 내용이 없어서다. (b) context-header는 main 밖에 두고, main은 내게 필요한 행동 → 사안 목록 → 새 사안 열기의 한 열 순서다. 사안 개요(요약 → 내게 필요한 행동 → 영역별 상태)와 달리 공간 홈은 공간 전체 요약이 없으므로 필요한 행동을 먼저 둔다. (c) 사안 이름 자체를 여는 링크로 두어 사안마다 탭 정지 하나. (d) 각 알림 항목에 “사안: …” 줄을 따로 둠. (e) 390px에서 전체작업 전환 안내를 본문 끝이 아니라 헤더의 전환 버튼 바로 위에 두고 aria-describedby로 연결. (f) 간단보기의 알림 링크 문구를 “… 영역 보기”로 바꿔 쓰기 행동처럼 읽히지 않게 함. (g) Empty 프레임은 390px 전체작업으로 둠. (h) 프레임 제목은 프레임 바 위의 캡션으로 둠.</li>
-<li><span class="pin">12</span> spine 공백: IA의 S-01 행은 “제약”을 공간 홈 내용에 넣지만, 두 brief는 공간 수준 제약 값이나 자리를 정하지 않았다. 시나리오의 불변 조건(D26, AD-11)은 사안의 불변 조건으로 주어져 있어 공간 홈에 옮기지 않았다. 19개 컴포넌트로 표현하지 못한 패턴은 없다. 390px의 “탐색 열기” 버튼은 접힌 workspace-nav의 루트로 표시했다.</li>
+<li><span class="pin">12</span> spine 공백: IA의 S-01 행은 “제약”을 공간 홈 내용에 넣지만, 두 brief는 공간 수준 제약 값이나 자리를 정하지 않았다. 시나리오의 불변 조건(D26, AD-11)은 사안의 불변 조건으로 주어져 있어 공간 홈에 옮기지 않았다. 19개 컴포넌트로 표현하지 못한 패턴은 없다.</li>
+<li><span class="pin">13</span> 390px 접힌 탐색의 열린 상태(EXPERIENCE Interaction Primitives — 접힌 탐색, Accessibility Floor — 축소 내비게이션): “탐색 열기”는 aria-expanded="false"와 aria-controls로 같은 프레임의 hidden workspace-nav(nav-b, nav-c)를 가리킨다. 열면 비모달이며 버튼이 aria-expanded="true"가 되고 nav가 버튼 바로 아래에 펼쳐진다. 배경은 계속 탐색할 수 있다. Escape로 닫으면 포커스가 “탐색 열기” 버튼으로 돌아간다. 공간이나 사안을 고르면 nav가 닫히고 포커스는 새 화면의 제목으로 옮겨진다. 공간 홈의 nav에는 영역 목록이 없어 “주 흐름”·“그 밖” 라벨이 없고, “사안” 목록은 보이는 라벨에 aria-labelledby로 이름을 연결했다. 프레임 3은 사안이 없으므로 nav에 사안 목록이 없다. 이 파일은 720px 미만에서 nav를 CSS로 숨기는 프레임이 없다. 닫힌 nav는 탭 정지와 버튼 수에 들어가지 않아 pin 9의 값은 그대로다.</li>
 </ol><p class="t-meta">프레임 밖 한계: 정적 HTML이라 링크 이동, 탐색 열기, 모드 전환, 양식 열기는 동작하지 않는다. Cold load·Error·Offline·Stale 상태와 다른 공간 전환은 이 시안에 그리지 않았다.</p></section>
 </div>
 </body>

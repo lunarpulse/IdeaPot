@@ -46,3 +46,4 @@ risk: high
 - Open question: 삭제가 백업 사본에 이르는 방식. epic-pilot-readiness 엔트리 3의 백업·복구 절차와 맞춘다. 이 epic의 인셉션 전.
 - Open question: OQ-7 보존·실삭제 정책, UX-1 삭제 진행·미완료 화면. 이 epic의 인셉션 전.
 - Note: Teams connector는 이월됐다. 재진입할 때 자기 스토리에서 삭제 추적을 더한다 (2026-11-12, D63).
+- Decision: OQ-7은 요청 삭제로 정해졌다(D82). Done when 1의 "사용 중지되거나 제거"는 AD-4 개정(2026-11-12)에 따라 사용 차단 뒤 원문과 의존 파생 본문의 실제 제거 확인을 요구한다. 삭제 화면은 UX-1대로 이 epic의 수용 기준이다. 삭제는 복구용 기록(architecture 사본·백업 행)을 같은 AD-2 batch로 내보내고 그 내구 반영까지 완료에 포함하며 epic-pilot-readiness 3과 같은 codec을 쓴다.

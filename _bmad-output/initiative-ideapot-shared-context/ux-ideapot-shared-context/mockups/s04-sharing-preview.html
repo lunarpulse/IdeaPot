@@ -78,12 +78,15 @@ main{padding:var(--s5);min-width:0}
 .meta-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:var(--s3);align-items:start}
 .actions{display:flex;gap:var(--s2);flex-wrap:wrap}
 .frame-caption{padding:var(--s3) var(--s4);border-top:1px solid var(--border);background:var(--surface-raised)}
-.skip-link{display:block;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.skip-link{display:flex;align-items:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
 .nav-group{margin-top:var(--s4)}
 .nav-topic{padding:var(--s1) var(--s3);color:var(--ink-primary)}
 .nav-divider{margin:var(--s2) 0 var(--s1);padding:var(--s2) var(--s3) 0;border-top:1px solid var(--border)}
 .area-status{list-style:none;padding:0;display:grid;gap:var(--s2)}
 .area-status li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2);align-items:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
+.nav-flow{padding:var(--s2) var(--s3) 0}
+.link-control{display:inline-flex;align-items:center;min-height:var(--control-min);min-width:var(--control-min);font:600 14px/1.4 var(--font)}
+.summary-body{display:grid;gap:var(--s2);padding:var(--s3);border-left:var(--s1) solid var(--border);background:var(--surface)}
 @media(max-width:1450px){.frame{width:100%}}
 @media(max-width:720px){.mock-page{padding:var(--s4) var(--s2)}.app{display:block;min-height:0}.workspace-nav{border-right:0;border-bottom:1px solid var(--border)}main{padding:var(--s3)}.meta-row{grid-template-columns:1fr;gap:0}.panel.roomy{padding:var(--s4)}}
 </style>
@@ -101,7 +104,8 @@ main{padding:var(--s5);min-width:0}
 <ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
 <p class="t-label nav-group">현재 사안</p>
 <p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
-<ul aria-label="이 사안의 영역">
+<p class="t-meta nav-flow" id="nav-flow-a">주 흐름</p>
+<ul aria-labelledby="nav-flow-a">
 <li><a href="#">개요</a></li>
 <li><a href="#" aria-current="page">근거와 주장 <span>현재 위치</span></a></li>
 <li><a href="#">이해와 입장</a></li>
@@ -131,10 +135,10 @@ main{padding:var(--s5);min-width:0}
             <p>아래 내용이 이 사안의 수신자에게 읽기 권한으로 공유됩니다.</p>
             <section class="preview-section" aria-labelledby="selected-content-title"><h3 class="t-label label-rule" id="selected-content-title">선택한 공유 내용</h3>
               <article class="content-card" data-component="claim-record"><div class="inline"><span class="tag">원문 · 통찰</span><span class="t-meta">작성자: 준호</span></div><p>Slack 결정 스레드는 1차에서 오프라인·직접 기록 경로로 받는 방안을 검토하자.</p></article>
-              <article class="content-card" data-component="source-record"><div class="inline"><span class="tag">파생물 · AI 답변 요약</span><span class="tag warning"><span class="sym" aria-hidden="true">◐</span> 일부 관점이 빠짐</span></div><p>이 표시는 공유 후에도 유지됩니다.</p><p class="t-label">요약에 사용된 입력</p><ul><li>준호의 비공개 문답 3개</li><li>PRD FR-2</li><li>파일럿 준비 회의 메모 v3</li></ul><p class="t-meta">요약에 반영하지 못한 기록: 미해결 이견 1개, 조건 1개. 기록 보기</p></article>
+              <article class="content-card" data-component="source-record"><div class="inline"><span class="tag">파생물 · AI 답변 요약</span><span class="tag warning"><span class="sym" aria-hidden="true">◐</span> 일부 관점이 빠짐</span></div><p>이 표시는 공유 후에도 유지됩니다.</p><p class="t-label" id="summary-body-title">공유될 요약 본문</p><div class="summary-body" role="group" aria-labelledby="summary-body-title"><p><span class="sym" aria-hidden="true">✓</span> 검증된 사실: PRD FR-2는 Git 문서, PDF·MD·DOCX, 이미지, Slack·Teams, 온라인·오프라인 자료와 직접 기여를 요구한다.</p><p>1차 파일럿을 MD·PDF 파일과 Git 문서부터 받자는 제안은 아래 조건부 가정에 의존한다.</p><p><span class="sym" aria-hidden="true">◇</span> 조건부 가정(확인되지 않음): 팀 결정의 대부분은 문서에 남아 있다. 확인할 근거: 최근 결정 기록 표본 검토.</p><p><span class="sym" aria-hidden="true">?</span> 불확실성: Slack 내보내기 권한으로 가져올 수 있는 범위가 확인되지 않았다(OQ-5).</p><p><span class="sym" aria-hidden="true">⊘</span> 한계: 접근할 수 없는 근거 1개는 이 요약에 반영되지 않았다.</p></div><p class="t-label">요약에 사용된 입력</p><ul><li>PRD FR-2</li><li>파일럿 준비 회의 메모 v3</li><li>이 사안에 공유된 주장·조건</li></ul><p class="t-meta">요약에 반영하지 못한 기록: 미해결 이견 1개, 조건 1개.</p><a class="link-control" href="#">요약에 반영하지 못한 기록 보기</a></article>
               <div class="notice"><p class="t-label">제외 항목</p><p>선택하지 않은 비공개 문답 원문 3개는 공유되지 않습니다.</p></div>
             </section>
-            <section class="panel stack" data-component="permission-panel" aria-labelledby="scope-title"><h3 class="t-label label-rule" id="scope-title">수신자·범위·권한</h3><dl class="meta-list"><div class="meta-row"><dt class="t-label">수신자</dt><dd>사안 관련 구성원: 지민(제품 오너), 민서(컨설턴트)</dd></div><div class="meta-row"><dt class="t-label">범위</dt><dd>이 사안</dd></div><div class="meta-row"><dt class="t-label">권한</dt><dd>읽기</dd></div></dl><p class="t-label">☑ 모든 수신자가 파생 요약의 모든 입력을 볼 수 있습니다.</p><p class="t-meta">실제로 적용될 권한: 위 수신자에게 이 사안 범위의 선택 내용 읽기</p></section>
+            <section class="panel stack" data-component="permission-panel" aria-labelledby="scope-title"><h3 class="t-label label-rule" id="scope-title">수신자·범위·권한</h3><dl class="meta-list"><div class="meta-row"><dt class="t-label">수신자</dt><dd>사안 관련 구성원: 지민(제품 오너), 민서(컨설턴트)</dd></div><div class="meta-row"><dt class="t-label">범위</dt><dd>이 사안</dd></div><div class="meta-row"><dt class="t-label">권한</dt><dd>읽기</dd></div></dl><p class="t-label">☑ 모든 수신자가 파생 요약의 모든 입력을 볼 수 있습니다. 이 요약의 입력은 이 사안에 공유된 자료와 주장·조건뿐이며, 준호의 비공개 문답 원문 3개는 이 요약의 입력이 아니어서 비공개로 남습니다.</p><p class="t-meta">실제로 적용될 권한: 위 수신자에게 이 사안 범위의 선택 내용 읽기</p></section>
             <section class="notice" aria-label="공유 후 읽기 경계"><p class="t-label">공유 중단 경계</p><p>나중에 공유를 중단하면 새 조회에는 현재 권한이 적용됩니다. 이미 읽은 내용은 회수되지 않습니다.</p></section>
             <div class="actions" data-component="action-control"><button class="btn" type="button">공유</button><button class="btn secondary" type="button">수정으로 돌아가기</button><button class="btn secondary" type="button">취소</button></div>
             <p class="t-meta">취소하면 이 미리보기를 연 근거와 주장 영역의 준호 통찰로 돌아갑니다. 취소는 비파괴적이며 저장된 선택을 버리지 않습니다.</p>
@@ -154,7 +158,8 @@ main{padding:var(--s5);min-width:0}
 <ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
 <p class="t-label nav-group">현재 사안</p>
 <p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
-<ul aria-label="이 사안의 영역">
+<p class="t-meta nav-flow" id="nav-flow-b">주 흐름</p>
+<ul aria-labelledby="nav-flow-b">
 <li><a href="#">개요</a></li>
 <li><a href="#" aria-current="page">근거와 주장 <span>현재 위치</span></a></li>
 <li><a href="#">이해와 입장</a></li>
@@ -203,12 +208,12 @@ main{padding:var(--s5);min-width:0}
     <li><span class="pin">2</span> EXPERIENCE Component Patterns — permission-panel: 실제 적용 대상·범위·수신자 권한을 표시. 이 시안은 선택된 공유에 적용될 읽기 권한을 미리 보여 줍니다.</li>
     <li><span class="pin">3</span> FR-14 wording — “다른 사용자의 입력과 결과물 접근 권한을 준수하고, 권한이 없는 데이터는 공유, 검색, 답변 생성에 사용하지 않는다.” 민서 메모 소유자의 공유 없이는 지민 포함 파생 요약 공유를 차단합니다 (D39/D45).</li>
     <li><span class="pin">4</span> EXPERIENCE Interaction Primitives — 공유 전 미리보기에서 명시 실행; 취소/Escape는 안전하게 보존된 선택을 삭제하지 않음. “취소”는 비파괴적이며 저장된 선택을 유지합니다.</li>
-    <li><span class="pin">5</span> EXPERIENCE State Patterns — 일부 관점이 빠짐: 텍스트·형태 표식 ◐, 공유 후에도 유지. 미해결 이견 1개와 조건 1개, 기록 보기 경로를 함께 표기.</li>
+    <li><span class="pin">5</span> EXPERIENCE State Patterns — 일부 관점이 빠짐: 텍스트·형태 표식 ◐, 공유 후에도 유지. 미해결 이견 1개와 조건 1개를 표기하고, 허용 프레임의 상세 경로는 이름 있는 링크 “요약에 반영하지 못한 기록 보기”(독립 컨트롤, 44px 이상)로 둔다. 상세를 닫고 돌아오면 미리보기의 선택을 유지하고 포커스를 이 링크로 돌린다(Interaction Primitives — 닫기 시 호출 컨트롤 복귀; 정적 시안에서는 동작하지 않음).</li>
     <li><span class="pin">6</span> EXPERIENCE Component Patterns — sharing-preview: 나중에 공유 중단해도 이미 읽은 내용은 회수되지 않음. 새 조회에는 현재 권한 적용.</li>
     <li><span class="pin">7</span> 예시 값: 없음. 정책 수치나 새 상태/행동은 추가하지 않았습니다.</li>
-    <li><span class="pin">8</span> spine 밖 배치 선택: (a) 하나의 1440px 프레임 안에서 공유 미리보기의 읽기 순서를 선택물 → 제외 항목 → 수신자/범위/권한 → 읽기 경계 → 행동으로 배열. (b) 두 번째 프레임을 같은 미리보기의 load-bearing 차단 상태로 아래에 배치해 대안 상태를 나란히 비교하지 않고 순차 제시. (c) 각 프레임에서 맥락 헤더를 미리보기 바로 위에 둠. (d) 입력 목록과 제외 경계를 개별 카드로 구획. (e) 작은 화면은 한 열로 순차 재배치합니다. (f) 진입 경로를 "근거와 주장 · 준호의 통찰에서 연 공유 미리보기"라는 한 줄로 미리보기 제목 위에 둠(기존 "S-04 · S-03 공유할 내용 선택에서 이어짐"을 대체). (g) 공유 미리보기는 영역이 아니므로 영역 목록에 따로 넣지 않고, 진입한 항목의 영역(근거와 주장)을 현재 위치로 표시. (h) 취소 시 돌아갈 곳(미리보기를 연 준호의 통찰)을 취소 안내 문구에 적음. 차단 프레임은 기존 행동(수정으로 돌아가기, 수신자에서 지민 제외)을 그대로 두고 취소 버튼을 더하지 않았습니다.</li>
-    <li><span class="pin">9</span> EXPERIENCE 사안 안의 탐색 구성(UX-3) — S-04는 공유할 항목에서 진입하는 확인 화면이며 새 논리 표면·컴포넌트가 아님. workspace-nav는 shell v2(ux3-mockup-brief §3): 건너뛰기 링크, 현재 사안 아래 영역 목록(주 흐름 / 구분선과 "그 밖"), 현재 위치는 근거와 주장 하나. 영역에 번호·진행 표시 없음. 영역을 옮겨도 사안·콘텐츠 뷰(탐색)·작업 모드(전체작업)는 유지. 공유 차단은 영역 잠금이 아니라 action-control의 인접 이유와 다음 행동으로 알림.</li>
-    <li><span class="pin">10</span> EXPERIENCE 기본 보기 예산(보고만 한다): 범위는 길이 2,700px 이하, 입력 1 이하, 버튼 8 이하, 탭 정지 15 이하. 탭 정지는 건너뛰기 링크 뒤 main 시작부터 주요 행동까지 세며, main 앞의 건너뛰기 링크와 내비게이션 정지는 세지 않는다(2026-11-12 결정). 1440×900 headless Chromium 측정값(한글 글꼴 없음, 높이는 근사값): 허용 프레임 — 길이 약 1,250px, 입력 0, 버튼 4, 본문부터 주요 행동 "공유"까지 탭 정지 2. 차단 프레임 — 길이 약 1,268px; 마크업에서 센 값은 입력 0, 버튼 4, 본문부터 주요 행동(aria-disabled 공유)까지 탭 정지 2. 두 프레임 모두 범위 안이다.</li>
+    <li><span class="pin">8</span> spine 밖 배치 선택: (a) 하나의 1440px 프레임 안에서 공유 미리보기의 읽기 순서를 선택물 → 제외 항목 → 수신자/범위/권한 → 읽기 경계 → 행동으로 배열. (b) 두 번째 프레임을 같은 미리보기의 load-bearing 차단 상태로 아래에 배치해 대안 상태를 나란히 비교하지 않고 순차 제시. (c) 각 프레임에서 맥락 헤더를 미리보기 바로 위에 둠. (d) 입력 목록과 제외 경계를 개별 카드로 구획. (e) 작은 화면은 한 열로 순차 재배치합니다. (f) 진입 경로를 "근거와 주장 · 준호의 통찰에서 연 공유 미리보기"라는 한 줄로 미리보기 제목 위에 둠(기존 "S-04 · S-03 공유할 내용 선택에서 이어짐"을 대체). (g) 공유 미리보기는 영역이 아니므로 영역 목록에 따로 넣지 않고, 진입한 항목의 영역(근거와 주장)을 현재 위치로 표시. (h) 취소 시 돌아갈 곳(미리보기를 연 준호의 통찰)을 취소 안내 문구에 적음. 차단 프레임은 기존 행동(수정으로 돌아가기, 수신자에서 지민 제외)을 그대로 두고 취소 버튼을 더하지 않았습니다. (i) 허용 프레임의 파생 요약 카드에 공유될 요약 본문을 그대로 보인다(일관성 리뷰 C7). 본문은 key-screens-brief §5의 값만으로 만들었다: 검증된 사실(PRD FR-2), 제안과 그 의존, 확인되지 않은 조건부 가정과 확인할 근거, 불확실성(OQ-5), 접근할 수 없는 근거 1개. 준호의 이견과 조건은 본문에 넣지 않은 대신 ◐ 표시와 “반영하지 못한 기록” 개수·링크로 남는다. (j) 허용 프레임의 요약 입력은 공유 가능한 자료(PRD FR-2, 파일럿 준비 회의 메모 v3)와 이 사안에 공유된 주장·조건으로 하고, 준호의 비공개 문답 원문 3개는 이 요약의 입력이 아니어서 비공개로 남는다는 문장을 권한 패널에 두어 “모든 입력을 볼 수 있음”과 “비공개 원문 제외”의 모순을 풀었다. 차단 프레임의 입력 목록(준호의 비공개 문답 3개 포함)은 이번 수정 범위 밖이라 바꾸지 않았다.</li>
+    <li><span class="pin">9</span> EXPERIENCE 사안 안의 탐색 구성(UX-3) — S-04는 공유할 항목에서 진입하는 확인 화면이며 새 논리 표면·컴포넌트가 아님. workspace-nav는 shell v2(ux3-mockup-brief §3): 건너뛰기 링크, 현재 사안 아래 영역 목록, 현재 위치는 근거와 주장 하나. 주 흐름 목록에는 보이는 라벨 “주 흐름”을 aria-labelledby로 연결하고, 그 밖 목록은 구분선과 “그 밖” 라벨로 나눈다. 영역에 번호·진행 표시 없음. 영역을 옮겨도 사안·콘텐츠 뷰(탐색)·작업 모드(전체작업)는 유지. 공유 차단은 영역 잠금이 아니라 action-control의 인접 이유와 다음 행동으로 알림. 독립 링크(건너뛰기 링크, 기록 보기 링크, 내비게이션 링크)는 최소 44×44px 대상 크기를 갖는다.</li>
+    <li><span class="pin">10</span> EXPERIENCE 기본 보기 예산(보고만 한다): 범위는 길이 2,700px 이하, 입력 1 이하, 버튼 8 이하, 탭 정지 15 이하. 탭 정지는 건너뛰기 링크 뒤 main 시작부터 주요 행동까지 세며, main 앞의 건너뛰기 링크와 내비게이션 정지는 세지 않는다(2026-11-12 결정). 1440×900 headless Chromium 측정값(한글 글꼴 없음, 높이는 근사값, 요약 본문과 기록 보기 링크를 더하기 전): 허용 프레임 — 길이 약 1,250px; 차단 프레임 — 길이 약 1,268px. 요약 본문을 더한 뒤의 허용 프레임 길이는 다시 측정하지 않았다(늘어남). 마크업에서 센 값: 허용 프레임 — 입력 0, 버튼 4, 본문부터 주요 행동 "공유"까지 탭 정지 3(간단보기로 전환, 요약에 반영하지 못한 기록 보기, 공유). 차단 프레임 — 입력 0, 버튼 4, 본문부터 주요 행동(aria-disabled 공유)까지 탭 정지 2. 세어 본 값은 모두 범위 안이다.</li>
     <li>시나리오 수(비공개 문답 3개, 수신자 2명)는 제공된 시나리오 데이터이며 정책 예시 값이 아닙니다.</li>
   </ol></aside>
 </div>

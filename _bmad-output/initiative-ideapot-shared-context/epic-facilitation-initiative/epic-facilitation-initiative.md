@@ -73,3 +73,5 @@ Not: 화면 구조와 보조 패널(epic-experience-conformance), 모델 프롬�
 - Assumption: 내부 사용 2회차(엔트리 10)를 더했다. 제안서 §3.3이 자동 질문의 부담을 내부 사용에서 확인한다고 적었는데 1회차는 이 epic보다 앞이다. Refactor sweep과 통합 suite 뒤에 둔다.
 - Assumption: 엔트리는 같은 AI 세션 서비스, 가짜 모델, 모델 응답 schema, S-03 화면을 건드리므로 1 → 2 → 3 → 4 → 5 → 9 → 6 순서의 한 줄로 실행한다.
 - Decision: 이 breakdown(엔트리 10개와 순서)과 위 Assumption 줄의 선택(CAP-8 추가, 내부 사용 2회차 포함)을 승인했다. 문서 미반영 상태를 적은 Assumption 줄은 사실 기록으로 남고 Unknown 줄은 열려 있다 (사용자 승인, 2026-11-12).
+- Requirement (spine review 2026-11-12, adversarial·privacy): 엔트리 1의 검사는 (a) 첫 프레임 전 인가와 없는 대상·범위 밖 대상의 같은 거절, 실행 중 권한 상실의 추가 단계 중단, (b) 허용 자료를 고정하고 숨은 자료만 바꿔도 단계열과 노출 메타데이터가 같음, (c) `Progress`와 정확히 한 번의 `Completed`로 된 `wire` union 하나와 단계 registry 소유 한 곳(11.6은 확장만), (d) 스트림이 끊겨도 commit이 취소되지 않고 `Completed` 없는 끊김은 결과 불명으로 조회됨을 포함한다. Dioxus 0.7.9의 `JsonStream` 항목 framing을 쓴다(raw 텍스트 chunk 경계에 기대지 않는다).
+- Requirement (spine review 2026-11-12): 엔트리 5와 9는 `ai_session` 모듈 하나가 한도 정본이고, 모든 실제 모델 호출이 고유 호출 ID로 차감을 먼저 commit한 뒤 시작하며(잔여 1에서 서로 다른 명령 둘이 모델을 부르지 못함), 자동 진행이 별도 `run_id`와 상태를 가지며 종료·소진된 run은 답변이나 세션 재개로 되살아나지 않음을 검사한다 (AD-10).

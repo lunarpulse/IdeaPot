@@ -1697,3 +1697,11 @@ lets do 12.1  then lets do 사용자 결정이 있어야 풀리는 것을 and �
 ## A68 — BMad: 12.1 세션, 결정 기록, 문서 보완
 
 세 가지 구성안(단계별, 고정 섹션 내비 단일 화면, 개요 + 작업 영역)과 기준점, 역할을 맡은 AI 관점의 원탁을 보였습니다. 원탁은 실제 이해관계자 의견이 아닙니다. 선택을 EXPERIENCE·DESIGN에 반영하고 S-01 시안을 더하며 S-02·S-03·S-04·S-08 시안을 갱신했습니다. 문서 처음부터 센 탭 정지가 새 내비게이션만으로 15에 가까워 셈법을 다시 물었습니다. A-3, 한도, 자기 질문, AI 답변 언어, 13.1 결정 묶음을 D73–D82로 기록하고 spec·아키텍처·open-decisions·epic Notes·티켓의 `unknown`을 고쳤습니다.
+
+## U73 — 사용자: Slack과 GitHub 연동 유지 (2026-11-12, 티켓 편성 중)
+
+```text
+I want the slack and github integration. modify the epic 11 rebasing on the sprint change proposal
+```
+
+번호는 기록 순서가 아니라 누락을 늦게 발견해 붙였습니다. 이 발화는 U61(제안 항목별 결정)과 U62(티켓 편성 요청) 사이에 있었고 D63의 Slack·GitHub 유지의 직접 출처입니다. 기존 U 번호는 바꾸지 않았습니다.

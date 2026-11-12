@@ -28,7 +28,7 @@ risk: high
 - P6: advisory-lock guard 연결을 한도가 있는 pool 소유 아래 두고, SSE 인가는 통지 정책 스냅샷으로 판정한다 — deferred-work "Deferred from: epic-team-demo retrospective (2026-10-24)" retro actions 6·10.
 - P7: 이전 세대 `/session` 화면만 쓰던 서버 함수를 런타임 접근면에서 뺀다. 파일은 삭제하지 않는다 — change §2.4 legacy; spec Constraints 기존 코드(D32).
 - P8: conformance, gate, compose e2e가 hosted CI에서 통과한 실행 기록을 남긴다 — deferred-work 같은 절의 "hosted-CI evidence pending"; architecture Deferred "Turso adapter 착수".
-- P9: SM-1–SM-3과 SM-C1–SM-C3을 당사자 검토로 확인하는 평가 절차 문서와 실제 모델 점검표를 둔다. 숨은 행동 수집을 하지 않는다 — spec Success signal·Assumptions A4; PRD §8; open-decisions OQ-3.
+- P9: SM-1–SM-3과 SM-C1–SM-C3을 당사자 검토로 확인하는 평가 절차 문서와 실제 모델 점검표를 둔다. 평가는 실제 사안 1건의 참가자 확인표와 진행자 관찰 기록이며 숨은 행동 수집을 하지 않는다 — spec Success signal·Assumptions A4; open-decisions OQ-3; D82.
 
 ## Done when
 
@@ -77,3 +77,6 @@ Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), conn
 - Assumption: 닫는 통합 e2e suite를 따로 두지 않는다. 각 엔트리의 검사와 hosted CI 실행(엔트리 8)이 그 역할을 한다.
 - Assumption: 엔트리 1(결정), 6, 12는 선행 조건이 없어 epic 12·14가 진행 중일 때도 시작할 수 있다. 결정은 일찍 내릴수록 좋고, 6과 12는 다른 엔트리와 같은 코드를 건드리지 않는다. 엔트리 2, 11, 3(배포 프로필과 운영 절차), 7, 8도 epic-locale-completion과 같은 코드를 건드리지 않아 그 epic을 기다리지 않는다. 엔트리 4(S-12와 새 거절)와 5(모든 모델 호출 경로)는 그 epic이 문장을 옮기는 서비스와 겹치므로 기다린다. 한 checkout에 cargo 실행 에이전트 하나 규칙으로 순서대로 실행한다. 진행 상태 전달은 SSE가 아닌 요청 응답 스트림으로 정해져(D77) 12와 epic-facilitation-initiative 엔트리 1은 서로의 순서를 정할 필요가 없다.
 - Decision: 이 breakdown(엔트리 12개와 순서)과 위 Assumption 줄의 선택을 승인했다. Open question 줄은 열려 있다 (사용자 승인, 2026-11-12).
+- Requirement (spine review 2026-11-12): 엔트리 3은 복구용 기록이 공유 철회·삭제·구성원 제거·참여 범위 축소를 모두 담고, 정본 이벤트와 같은 AD-2 batch로 내보내며, 내구 반영 cutoff까지 연속성이 증명되지 않거나 기록이 없음·손상·낡음이면 읽기를 열지 않음을 연습에서 확인한다(commit 직후 기록 저장 전 장애 포함). 소유 모듈은 epic-audit-and-deletion과 같은 codec·replay fixture를 쓴다 (architecture 사본·백업 행).
+- Requirement (spine review 2026-11-12): 엔트리 4는 승인 key `(사안, provider, 호출 목적)`의 대체와 expected version 충돌, 그리고 승인 교체와 dispatch 경합(이전 승인으로 준비된 요청이 재검사 없이 전송되지 않음)을 검사한다. 승인 기준의 abuse 로그 문구는 법적·위해 방지 예외까지 운영자가 기록한다 (AD-11, architecture Deferred).
+- Requirement (spine review 2026-11-12): 엔트리 2는 reverse proxy 제품·버전, 내부 CA 배포·갱신, upstream 직접 노출 차단, `COOKIE_SECURE=true`, buffering·압축·idle timeout을 정하고 TLS 경유로 최종 결과 전에 진행 단계가 도착함을 확인한다. 엔트리 11은 롤백 전에 이전 바이너리와 현재 DB 스키마·payload의 호환을 확인하고 불가능하면 읽기·쓰기를 열지 않음을 확인한다. 기본 compose의 `postgres:18`은 spine이 적은 18.6 고정과 다르다(CT-5): 엔트리 2에서 맞춘다.

@@ -483,7 +483,7 @@
 ### D63 — 파일럿 우선, connector 재편
 
 - 남은 입력 확장보다 화면 정합과 파일럿 준비를 먼저 합니다. Slack과 GitHub 연동은 유지합니다: epic-connector-inputs는 엔트리 1–3을 지금 닫고, 남은 엔트리를 파일럿 준비 뒤로 옮겨 이 변경의 규약 위에서 다시 계획하며 실제 서비스 연결로 확인합니다. Teams는 이월합니다. 29개 capability 범위는 유지합니다.
-- 출처: U61의 `epic 11 보류와 파일럿 우선 순서: approved. if the epic 11 is not in the directrion modify or retire it.`
+- 출처: U61의 `epic 11 보류와 파일럿 우선 순서: approved. if the epic 11 is not in the directrion modify or retire it.`, U73의 `I want the slack and github integration. modify the epic 11 rebasing on the sprint change proposal`, U64의 `approved , commit`
 
 ### D64 — 사안 화면 구성은 UX 세션에서 정함
 

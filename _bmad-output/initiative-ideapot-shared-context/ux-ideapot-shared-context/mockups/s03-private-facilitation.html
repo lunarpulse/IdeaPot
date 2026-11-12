@@ -69,13 +69,16 @@ main{padding:var(--s5);min-width:0}
 .pin{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 var(--s1);border-radius:var(--r-sm);background:var(--ink-primary);color:var(--on-primary);font:600 12px/1 var(--font);vertical-align:middle}
 .sym{font-weight:600}
 /* Screen-specific additions */
-.skip-link{display:block;padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.skip-link{display:flex;align-items:center;min-height:var(--control-min);min-width:var(--control-min);padding:var(--s2) var(--s3);background:var(--surface-raised);border-bottom:1px solid var(--border);font:600 14px/1.4 var(--font)}
+.nav-flow{padding:var(--s2) var(--s3) var(--s1)}
 .nav-group{margin-top:var(--s4)}
 .nav-topic{padding:var(--s1) var(--s3);color:var(--ink-primary)}
 .nav-divider{margin:var(--s2) 0 var(--s1);padding:var(--s2) var(--s3) 0;border-top:1px solid var(--border)}
 .area-status{list-style:none;padding:0;display:grid;gap:var(--s2)}
 .area-status li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2);align-items:center;min-height:var(--control-min);padding:var(--s2) var(--s3);border:1px solid var(--border);border-radius:var(--r-sm)}
-.disclosure summary{min-height:var(--control-min);padding:var(--s3) 0;cursor:pointer}
+.disclosure summary{min-height:var(--control-min);min-width:var(--control-min);padding:var(--s3) 0;cursor:pointer}
+.standalone-link{display:inline-flex;align-items:center;min-height:var(--control-min);min-width:var(--control-min)}
+.nav-open{display:none;margin:var(--s2) var(--s3)}
 .disclosure ul{list-style:none;padding:0;display:grid;gap:var(--s2);margin-top:var(--s2)}
 .context-card{display:grid;gap:var(--s3)}
 .context-card h1{font:650 24px/1.3 var(--font)}
@@ -97,6 +100,7 @@ main{padding:var(--s5);min-width:0}
  .frame,.frame.compact{width:100%}
  .app,.app.with-assistant{display:block;min-height:0}
  .workspace-nav{display:none}
+ .nav-open{display:inline-flex}
  main{padding:var(--s3)}
  .reading{max-width:none;gap:var(--s3)}
  .assistant{border-left:0;border-top:1px solid var(--border);padding:var(--s3)}
@@ -116,13 +120,15 @@ main{padding:var(--s5);min-width:0}
   <section class="frame" aria-labelledby="open-frame-title">
     <div class="frame-bar" aria-hidden="true">IdeaPot — 파일럿 1차 범위: 입력 채널</div>
     <a class="skip-link" href="#main-a">본문으로 건너뛰기</a>
+    <button class="btn secondary nav-open" type="button" aria-expanded="false" aria-controls="nav-a">탐색 열기</button>
     <div class="app with-assistant">
-      <nav class="workspace-nav" data-component="workspace-nav" aria-label="공간과 사안">
+      <nav class="workspace-nav" id="nav-a" data-component="workspace-nav" aria-label="공간과 사안">
 <p class="t-label">공간</p>
 <ul><li><a href="#">IdeaPot 내부 파일럿 <span>공간 홈</span></a></li></ul>
 <p class="t-label nav-group">현재 사안</p>
 <p class="nav-topic">파일럿 1차 범위: 입력 채널</p>
-<ul aria-label="이 사안의 영역">
+<p class="t-meta nav-flow" id="nav-a-main-flow">주 흐름</p>
+<ul aria-labelledby="nav-a-main-flow">
 <li><a href="#">개요</a></li>
 <li><a href="#" aria-current="page">근거와 주장 <span>현재 위치</span></a></li>
 <li><a href="#">이해와 입장</a></li>
@@ -242,7 +248,8 @@ main{padding:var(--s5);min-width:0}
         <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
         <section class="msg private-group">
           <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
-          <p class="answer-status"><span aria-hidden="true">…</span> 범위를 나눠 처리 중</p>
+          <p class="answer-status" id="req-1-status" role="status" aria-live="polite" aria-atomic="true"><span aria-hidden="true">…</span> 범위를 나눠 처리 중 · 현재 단계: 응답 수신</p>
+          <p class="t-meta">12초 경과</p>
           <p>부분완료: 범위 2개 중 1개 처리됨</p>
           <p>나머지 범위는 미해결입니다. 결과 전체가 완성된 상태는 아닙니다.</p>
         </section>
@@ -257,8 +264,18 @@ main{padding:var(--s5);min-width:0}
           <p class="scope"><span aria-hidden="true">■</span> 비공개 — 나(준호)와 AI만 봅니다</p>
           <p class="answer-status"><span aria-hidden="true">…</span> 질문 예산 소진</p>
           <p>자동 질문이 멈췄습니다. 미해결 질문이 남아 있습니다.</p>
-          <p>재개하려면 새 질문 한도를 명시적으로 설정해야 합니다. 자동 갱신되지 않습니다.</p>
-          <a href="#budget-policy">공간 설정의 질문 예산 정책</a>
+          <p>재개하려면 관리자가 새 질문 한도를 설정해야 합니다. 자동 갱신되지 않습니다.</p>
+          <h3 class="t-label" id="resume-steps-title">재개 절차</h3>
+          <ol aria-labelledby="resume-steps-title">
+            <li>관리자에게 한도 상향을 요청합니다. 관리자가 운영 도구(CLI)에서 새 한도를 설정합니다.</li>
+            <li>새 한도가 설정되면 세션 소유자(나)가 이 세션을 명시적으로 재개합니다.</li>
+            <li>재개해도 자동 질문은 이어지지 않습니다. 자동 질문은 다시 명시적으로 시작해야 합니다.</li>
+          </ol>
+          <div class="stack" data-component="action-control">
+            <button class="btn" type="button" aria-disabled="true" aria-describedby="resume-reason">세션 재개</button>
+            <p class="t-meta" id="resume-reason"><span class="sym" aria-hidden="true">✕</span> 차단: 새 한도가 아직 설정되지 않았습니다. 다음 행동: 관리자에게 한도 상향을 요청하세요.</p>
+          </div>
+          <p><a class="standalone-link" href="#budget-policy">정책 확인</a> <span class="t-meta">읽기 전용 — 한도는 여기서 바꿀 수 없습니다.</span></p>
         </section>
       </aside>
     </section>
@@ -275,7 +292,12 @@ main{padding:var(--s5);min-width:0}
       <li>EXPERIENCE 사안 안의 탐색 구성 — 기본 보기와 주문형: 패널 뒤 본문은 근거와 주장 영역의 기본 보기를 짧게 보인다(context-summary, 주장 기록 4개, 접힌 자료 상세). 본문에는 작성 폼을 열지 않았다. 요약은 준호의 이견, 확인되지 않은 조건부 가정과 그 의존, 불확실성(OQ-5), 접근할 수 없는 근거 1개를 유지한다. 영역 상태 값 “자료 2개 · 주장과 조건 6개 · 접근할 수 없는 근거 1개”는 ux3-mockup-brief.md §5 값이다. 질문 입력은 패널(주문형 영역) 안에만 있다.</li>
       <li>EXPERIENCE Interaction Primitives — 비모달 패널: 본문의 “개인 질문 닫기”(aria-expanded, aria-controls)가 패널을 연 호출 컨트롤이며 패널 바로 앞 읽기 순서에 둔다. 닫으면 포커스가 이 컨트롤로 돌아간다는 동작은 정적 시안에서 보이지 않는다.</li>
       <li>EXPERIENCE 기본 보기 예산(보고만; 길이 2,700px 이하, 입력 1 이하, 버튼 8 이하, 탭 정지 15 이하): 측정 조건은 보조 패널 닫힘이므로 이 패널 연 프레임은 예산 기준 프레임이 아니다. 참고 수치 — 패널을 연 1440px 프레임: 길이 약 1,651px(상위 에이전트가 한글 글꼴 없는 headless Chromium, 1440×900에서 측정한 근사값). 본문: 입력 0, 버튼 2(간단보기로 전환, 개인 질문 닫기); 패널: 입력 2(목적 라디오 1묶음 5개, 질문 장문 입력 1), 버튼 2(질문하기, 공유할 내용 선택). 탭 정지는 건너뛰기 링크로 본문에 들어온 뒤부터 세고 내비게이션과 헤더의 정지는 세지 않는다: “질문하기”까지 8(자료 2개 보기, 개인 질문 닫기, 목적 라디오, 질문 예산 정책 링크, 기록 보기, OQ-5, 질문 입력, 질문하기).</li>
-      <li>Voice and Tone: 프레임 안 문구에서 내부 표면 코드를 뺐다. “S-04 미리보기” → “공유 미리보기”, “질문 예산 정책 설정(S-12)” → “공간 설정의 질문 예산 정책”. 대체 상태 프레임 바도 사안 이름으로 바꿨다.</li>
+      <li>Voice and Tone: 프레임 안 문구에서 내부 표면 코드를 뺐다. “S-04 미리보기” → “공유 미리보기”, 패널 예산 안내의 “질문 예산 정책 설정(S-12)” → “공간 설정의 질문 예산 정책”, 예산 소진 프레임의 S-12 링크 → “정책 확인”(읽기 전용 표기). 대체 상태 프레임 바도 사안 이름으로 바꿨다.</li>
+      <li>EXPERIENCE 사안 안의 탐색 구성 — 영역 목록 라벨(접근성 리뷰 반영): 첫 영역 목록 위에 보이는 텍스트 라벨 “주 흐름”을 두고 aria-labelledby(nav-a-main-flow)로 연결했다. “그 밖” 라벨과 구분선은 그대로다. 라벨 스타일(.nav-flow)은 이 시안의 선택이다.</li>
+      <li>EXPERIENCE Interaction Primitives — 접힌 탐색: 이 1440px 프레임은 720px 미만에서 CSS로 nav를 숨기므로 같은 프레임에 “탐색 열기” 버튼(aria-expanded="false", aria-controls="nav-a")을 두고 720px 미만에서만 보인다. 열린 상태(그리지 않음): 비모달이며 배경을 계속 탐색할 수 있다. 버튼은 aria-expanded="true"가 된다. Escape로 닫으면 포커스가 “탐색 열기”로 돌아간다. 영역을 골라 닫으면 새 영역의 영역 이름 제목으로 포커스가 옮겨 간다.</li>
+      <li>DESIGN 공통 포커스·목표 크기(접근성 리뷰 반영): 건너뛰기 링크, “자료 2개 보기” 접힌 상세의 summary, 예산 소진 프레임의 단독 링크 “정책 확인”은 최소 44×44px 목표와 세로 가운데 정렬을 준다. 문장 안 링크(기록 보기, OQ-5, 패널 예산 안내의 정책 링크)는 바꾸지 않았다. 실제 hit box는 렌더링으로 확인하지 않았다.</li>
+      <li>EXPERIENCE State Patterns — AI 작업 진행(접근성 리뷰 A05): 부분완료 프레임의 진행 표시는 요청 하나에 속한 상태 요소(id req-1-status, role="status", aria-live="polite", aria-atomic="true")다. 단계가 바뀔 때만 단계 이름을 알리고 포커스를 옮기지 않는다. “N초 경과”는 live region 밖에 두어 화면에만 갱신되고 발화하지 않는다. “12초 경과”와 단계 “응답 수신”은 예시 값이다. 요청이 끝나면 이 요소도 그 요청과 함께 끝난다.</li>
+      <li>OQ-4 재개 절차(일관성 리뷰 C6, open-decisions.md OQ-4 행, facilitation 티켓 6·9): 소진 뒤 재개는 관리자 CLI의 새 한도 → 세션 소유자의 명시 재개 → 자동 질문의 새 명시 시작 순서다. 새 한도 전에는 “세션 재개”를 aria-disabled와 인접 이유·다음 행동으로 보인다. 공간 설정 화면은 정책 읽기 전용이라 링크 이름을 “정책 확인”으로 했다. 구성원이 관리자에게 요청하는 제품 안 경로는 spine에 없어 문장 안내로만 두었다(spine 공백).</li>
       <li>질문 예산 수치 “남은 질문 2개”는 OQ-4 미결 정책의 예시 값이며 제품 정책으로 확정되지 않았습니다.</li>
       <li>spine 밖 배치 선택: 목적 선택지를 세로 라디오 목록으로 배치; 답변의 근거·가설·미확인 영역을 세로 순서로 나열; 두 대체 상태를 패널 두 열로 제시; 패널 뒤 본문은 헤더 → 근거와 주장 요약(영역 상태 줄 포함) → 주장 기록 4개(✓ ◇ ? ≠) → “자료 2개 보기” 접힌 상세 → 패널 호출 컨트롤 순서; 접힌 상세 안의 자료는 source-record 두 줄; S-12의 제품 이름은 spine에 한국어 이름이 없어 “공간 설정”으로 적음.</li>
     </ol>
