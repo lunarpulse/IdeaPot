@@ -3,7 +3,7 @@ title: '온라인 자료 tracer: 허용된 웹 문서를 출처·제공자·수�
 type: 'feature'
 ticket: '1'
 created: '2026-11-11'
-status: 'built'
+status: done
 baseline_revision: '5cc1b11a47b928caaf079ec3b68e86e9932f576f'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: 'connector 자격 증명 소유·저장·회전과 비노출'
 type: 'feature'
 ticket: '3'
 created: '2026-11-11'
-status: 'built'
+status: done
 baseline_revision: 'bb77ceb55c8720c76aa1048f8013f5d5b7102183'
 route: 'full'
 route_source: 'auto'

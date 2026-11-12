@@ -3,7 +3,7 @@ title: 'connector 실패·예산과 미확인 기록 (OQ-5 공통 규약)'
 type: 'feature'
 ticket: '2'
 created: '2026-11-11'
-status: 'built'
+status: done
 baseline_revision: '9381ac0ae6b5a6d504904a92a2c7462a1958ab71'
 route: 'full'
 route_source: 'auto'
