@@ -3711,6 +3711,11 @@ queue is full cannot release a stale authorization grant. Removed members and
 affected share recipients receive only an identifier-free access recheck;
 legacy events and processing approvals emit no notification.
 
+The decision reads one notification policy snapshot per topic (members and
+related members, material registrations, shares and share stops) and never the
+topic's history. Each candidate is judged again on a new snapshot read after its
+queue slot is reserved.
+
 Connections read bounded ledger pages (256 events), use a one-slot send queue,
 and disconnect after a five-second blocked send.
 Replay head metadata includes only streams changed in the page interval, so

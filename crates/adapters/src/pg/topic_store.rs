@@ -1597,16 +1597,9 @@ impl ideapot_application::ports::WorkbenchReadPort for PgTopicStore {
     ) -> Result<Option<ideapot_application::ports::WorkbenchSnapshot>, PortError> {
         // The ledger barrier excludes commits throughout this metadata snapshot.
         let mut tx = self.begin_topic_projection_read().await?;
-        let row = sqlx::query(
-            "SELECT t.topic_id, \
-             ARRAY(SELECT member_id FROM topic_member_projection WHERE topic_id = t.topic_id) AS members, \
-             ARRAY(SELECT member_id FROM topic_related_projection WHERE topic_id = t.topic_id) AS related, \
-             (SELECT COALESCE(MAX(stream_version), 0) FROM events WHERE stream_id = t.topic_id) AS topic_version, \
-             (SELECT COALESCE(MAX(sequence_number), 0) FROM events) AS authorization_position \
-             FROM topic_list_projection t WHERE t.topic_id = $1",
-        ).bind(topic_id.to_string()).fetch_optional(&mut *tx).await.map_err(database_error)?;
-        let Some(row) = row else { return Ok(None) };
-        let access = access_snapshot_from_row(row)?;
+        let Some(access) = read_topic_access_row(&mut tx, topic_id).await? else {
+            return Ok(None);
+        };
         let rows = sqlx::query(
             "SELECT e.*, \
              (EXTRACT(EPOCH FROM e.recorded_at) * 1000)::bigint AS recorded_at_millis, \
@@ -1657,6 +1650,76 @@ impl ideapot_application::ports::WorkbenchReadPort for PgTopicStore {
             handles,
             artifact_streams,
         }))
+    }
+}
+
+/// The workbench and notification-policy reads share this one access-fact
+/// statement so both see the same membership facts.
+async fn read_topic_access_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    topic_id: Uuid,
+) -> Result<Option<TopicAccessSnapshot>, PortError> {
+    sqlx::query(
+        "SELECT t.topic_id, \
+         ARRAY(SELECT member_id FROM topic_member_projection WHERE topic_id = t.topic_id) AS members, \
+         ARRAY(SELECT member_id FROM topic_related_projection WHERE topic_id = t.topic_id) AS related, \
+         (SELECT COALESCE(MAX(stream_version), 0) FROM events WHERE stream_id = t.topic_id) AS topic_version, \
+         (SELECT COALESCE(MAX(sequence_number), 0) FROM events) AS authorization_position \
+         FROM topic_list_projection t WHERE t.topic_id = $1",
+    )
+    .bind(topic_id.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(database_error)?
+    .map(access_snapshot_from_row)
+    .transpose()
+}
+
+#[async_trait::async_trait]
+impl ideapot_application::ports::NotificationPolicyReadPort for PgTopicStore {
+    async fn notification_policy_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::ports::NotificationPolicySnapshot>, PortError> {
+        // Same barrier and candidate streams as the workbench read, but only
+        // registrations and share transitions are selected and decoded.
+        let mut tx = self.begin_topic_projection_read().await?;
+        let Some(access) = read_topic_access_row(&mut tx, topic_id).await? else {
+            return Ok(None);
+        };
+        // The correlated NOT EXISTS is solved per candidate stream by
+        // `idx_events_stream_id`; it drops the streams the workbench read
+        // treats as artifact streams of this topic.
+        let rows = sqlx::query(
+            "SELECT e.*, \
+             (EXTRACT(EPOCH FROM e.recorded_at) * 1000)::bigint AS recorded_at_millis, \
+             (EXTRACT(EPOCH FROM e.recorded_at) * 1000000)::bigint AS recorded_at_micros \
+             FROM events e WHERE (e.stream_id = $1 OR e.stream_id IN \
+             (SELECT stream_id FROM topic_workbench_stream_projection WHERE topic_id = $1)) \
+             AND e.event_type = ANY($2) \
+             AND NOT EXISTS (SELECT 1 FROM events l WHERE l.stream_id = e.stream_id \
+                 AND l.event_type = 'ArtifactLinkedToTopic' \
+                 AND l.metadata->'event'->>'topic_id' = $1) \
+             ORDER BY e.sequence_number",
+        )
+        .bind(topic_id.to_string())
+        .bind(
+            crate::event_wire::NOTIFICATION_POLICY_EVENT_TYPES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let events = rows
+            .iter()
+            .map(super::ledger::decode_recorded_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit().await.map_err(database_error)?;
+        Ok(Some(
+            ideapot_application::ports::NotificationPolicySnapshot::from_events(access, &events),
+        ))
     }
 }
 

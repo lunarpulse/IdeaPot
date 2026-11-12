@@ -224,7 +224,9 @@ pub type NotificationPage = (
     Vec<Option<(NotificationDecision, ideapot_kernel::Uuid)>>,
 );
 
-/// Replay and live delivery share this bounded store read and AD-8 decision.
+/// Replay and live delivery share this bounded store read and AD-8 decision;
+/// the decision reads one notification policy snapshot per topic, never the
+/// topic's workbench history.
 pub async fn read_notification_page(
     reader: &dyn LedgerReaderPort,
     access: &AccessService<dyn NotificationReadPort>,
@@ -330,7 +332,8 @@ pub async fn subscribe(
                 for (event, decision) in page.events.iter().zip(decisions) {
                     if decision.is_some() {
                         // Capacity must be available before the final authorization
-                        // read: a full queue can outlive membership or share grants.
+                        // read (a fresh policy snapshot): a full queue can outlive
+                        // membership or share grants.
                         let Ok(permit) = reserve(&tx).await else {
                             return;
                         };

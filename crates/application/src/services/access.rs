@@ -49,10 +49,11 @@ impl AnswerAccess {
     }
 }
 
-impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Sized>
+impl<P: crate::ports::NotificationPolicyReadPort + crate::ports::AiSessionReadPort + ?Sized>
     AccessService<P>
 {
-    /// One authoritative workbench snapshot per topic in the bounded page.
+    /// One notification policy snapshot per topic in the bounded page; topic
+    /// history is never read.
     pub async fn notifications(
         &self,
         principal: Uuid,
@@ -111,7 +112,7 @@ impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Siz
                 (topic_id, None)
             };
             if let std::collections::btree_map::Entry::Vacant(entry) = topics.entry(topic_id) {
-                entry.insert(self.reads.workbench_snapshot(topic_id).await?);
+                entry.insert(self.reads.notification_policy_snapshot(topic_id).await?);
             }
             metadata.push(Some((topic_id, session_facts)));
         }
@@ -120,15 +121,7 @@ impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Siz
             let Some(snapshot) = snapshot else {
                 continue;
             };
-            let shares = Self::sharing_states(&snapshot);
-            let materials: Vec<_> = snapshot
-                .events
-                .iter()
-                .filter_map(|recorded| match &recorded.event {
-                    crate::DomainEvent::MaterialRegistered(material) => Some(material),
-                    _ => None,
-                })
-                .collect();
+            let materials: Vec<_> = snapshot.materials.iter().collect();
             for (index, (sequenced, metadata)) in events.iter().zip(&metadata).enumerate() {
                 let Some((event_topic, session)) = metadata else {
                     continue;
@@ -141,7 +134,7 @@ impl<P: crate::ports::WorkbenchReadPort + crate::ports::AiSessionReadPort + ?Siz
                     &sequenced.recorded.event,
                     &snapshot.access.facts,
                     &materials,
-                    &shares,
+                    &snapshot.shares,
                     *session,
                 );
                 decisions[index] =
@@ -383,16 +376,7 @@ impl<P: AccessReadPort + ?Sized> AccessService<P> {
     pub fn sharing_states(
         snapshot: &crate::WorkbenchSnapshot,
     ) -> Vec<ideapot_domain::sharing::ShareState> {
-        let mut shares = std::collections::BTreeMap::new();
-        for recorded in &snapshot.events {
-            let id = match &recorded.event {
-                crate::DomainEvent::ItemShared(event) => event.share_id,
-                crate::DomainEvent::ShareStopped(event) => event.share_id,
-                _ => continue,
-            };
-            ideapot_domain::sharing::evolve(shares.entry(id).or_default(), &recorded.event);
-        }
-        shares.into_values().collect()
+        crate::ports::access::share_states(&snapshot.events)
     }
 
     pub fn material_visible(

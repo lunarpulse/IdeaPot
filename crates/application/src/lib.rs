@@ -14,7 +14,10 @@ pub mod testkit;
 // Re-export domain types that adapters need (adapters depend on application, not domain).
 // Guard A: adapters NEVER import directly from ideapot-domain.
 pub use ideapot_domain::{
-    access::{decide_access, evolve_topic_access, AccessDecision, AccessTarget, TopicAccessFacts},
+    access::{
+        decide_access, evolve_topic_access, notification_decision, notification_topic,
+        AccessDecision, AccessTarget, SessionNotificationFacts, TopicAccessFacts,
+    },
     agreement::{
         self, official_stream_id,
         premise::{PremiseGraph, PremiseHit},
@@ -136,7 +139,9 @@ pub use ideapot_domain::delivery::{
     HandoffRedeliveryLinked, LinkRedelivery, RedeliveryError, DELIVERY_NAMESPACE,
     MAX_EXPORT_INPUTS,
 };
-pub use ports::access::{AccessReadPort, TopicAccessSnapshot};
+pub use ports::access::{
+    AccessReadPort, NotificationPolicyReadPort, NotificationPolicySnapshot, TopicAccessSnapshot,
+};
 pub use ports::acquisition::{
     AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest,
 };

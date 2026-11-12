@@ -203,6 +203,7 @@ impl PersistenceHarness for PgHarness {
             }),
             sessions: store.clone(),
             workbench: store.clone(),
+            notification_policy: store.clone(),
             access: store.clone(),
             content: store,
             reader: Arc::new(PgLedgerReader::new(pool.clone())),
@@ -232,6 +233,9 @@ impl PersistenceHarness for PgHarness {
         database.hold(stage).await
     }
 
+    fn attributes_streams_to_first_topic(&self) -> bool {
+        true
+    }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(0x100), Uuid::from_u128(0x101)]
     }

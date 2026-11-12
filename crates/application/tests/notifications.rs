@@ -190,7 +190,7 @@ async fn a_page_groups_current_facts_and_never_loads_private_session_or_material
             None,
         ]
     );
-    assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), 1);
+    assert_eq!(reads.policy_reads.load(Ordering::Relaxed), 1);
     assert!(access
         .notifications(related, &page)
         .await
@@ -220,7 +220,12 @@ async fn a_page_groups_current_facts_and_never_loads_private_session_or_material
     let revoked = access.notifications(principal, &page).await.unwrap();
     assert!(revoked[..8].iter().all(Option::is_none));
     assert_eq!(revoked[8], Some((N::AccessRecheck, topic)));
-    assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), 3);
+    assert_eq!(reads.policy_reads.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -331,6 +336,11 @@ async fn expert_request_dispatch_notifies_owner_and_current_recipient_only() {
     assert_eq!(
         access.notifications(owner, &page).await.unwrap(),
         vec![Some((N::AiSession, topic)), Some((N::AiSession, topic))]
+    );
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
     );
 }
 
@@ -512,6 +522,11 @@ async fn expert_exchange_events_notify_only_the_two_parties() {
         .iter()
         .take(5)
         .all(Option::is_none));
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -611,17 +626,17 @@ async fn personal_notification_events_notify_nobody_and_read_nothing() {
         },
     );
     let access = AccessService::new(reads.clone());
-    let workbench_reads = || reads.workbench_reads.load(Ordering::Relaxed);
+    let policy_reads = || reads.policy_reads.load(Ordering::Relaxed);
     // Every principal, the stream's own person included.
     for principal in [owner, member, related, outsider] {
-        let before = workbench_reads();
+        let before = policy_reads();
         let plain = access.notifications(principal, &others).await.unwrap();
-        let plain_reads = workbench_reads() - before;
+        let plain_reads = policy_reads() - before;
 
-        let before = workbench_reads();
+        let before = policy_reads();
         let decided = access.notifications(principal, &mixed).await.unwrap();
         assert_eq!(
-            workbench_reads() - before,
+            policy_reads() - before,
             plain_reads,
             "no additional read for {principal}"
         );
@@ -631,19 +646,24 @@ async fn personal_notification_events_notify_nobody_and_read_nothing() {
             "{principal}"
         );
 
-        let before = workbench_reads();
+        let before = policy_reads();
         assert!(access
             .notifications(principal, &only_personal)
             .await
             .unwrap()
             .iter()
             .all(Option::is_none));
-        assert_eq!(workbench_reads(), before, "no read at all for {principal}");
+        assert_eq!(policy_reads(), before, "no read at all for {principal}");
     }
     // The ordinary facts still notify the members as before.
     assert_eq!(
         access.notifications(member, &others).await.unwrap(),
         vec![Some((N::Topic, topic)), Some((N::Material, topic))]
+    );
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
     );
 }
 
@@ -740,6 +760,11 @@ async fn an_officialization_notifies_current_members_only_with_agreement() {
     assert_eq!(
         access.notifications(consultant, &page).await.unwrap(),
         vec![Some((N::Agreement, topic)), None]
+    );
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
     );
 }
 
@@ -865,6 +890,11 @@ async fn execution_events_notify_current_members_only_with_execution() {
         access.notifications(consultant, &page).await.unwrap(),
         member_view
     );
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -965,13 +995,13 @@ async fn an_opening_batch_notifies_current_members_with_topic_agreement_and_exec
     // Judges or not, every current member is told only which sections
     // changed; one page of one topic reads its facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -1004,6 +1034,11 @@ async fn an_opening_batch_notifies_current_members_with_topic_agreement_and_exec
         vec![None; 4]
     );
     assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -1069,6 +1104,11 @@ async fn premise_changes_notify_current_members_only_with_topic() {
     assert_eq!(
         access.notifications(related, &page).await.unwrap(),
         vec![None]
+    );
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
     );
 }
 
@@ -1233,13 +1273,13 @@ async fn participation_objections_notify_current_members_only_with_participation
     // Parties or not, every current member is told only which section
     // changed (no impact, reason or judgment); one page reads facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -1282,6 +1322,11 @@ async fn participation_objections_notify_current_members_only_with_participation
         vec![None; 9]
     );
     assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -1356,13 +1401,13 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
     // relay changed (no question, words or speaker); one page reads facts
     // once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     // Entry 9's author-specific attention item does not narrow this row:
     // the answer's recorder (owner) and question author (consultant) differ.
@@ -1409,6 +1454,11 @@ async fn client_relay_records_notify_current_members_only_with_client_relay() {
         vec![None; 2]
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -1478,13 +1528,13 @@ async fn generated_artifact_drafts_notify_current_members_only_with_artifact() {
     // Related or not, every current member is told only that the artifacts
     // changed (no draft, lineage or author); one page reads facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -1519,6 +1569,11 @@ async fn generated_artifact_drafts_notify_current_members_only_with_artifact() {
         vec![None]
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -1614,13 +1669,13 @@ async fn artifact_updates_and_marks_notify_current_members_only_with_artifact() 
     // Related or not, every current member is told only that the artifacts
     // changed: no draft, part, cause or person; one page reads facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -1661,6 +1716,11 @@ async fn artifact_updates_and_marks_notify_current_members_only_with_artifact() 
         vec![None; 2]
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -1735,13 +1795,13 @@ async fn result_relays_notify_current_members_only_with_client_relay() {
     // Related or not, every current member is told only that the client
     // relay changed; one page reads facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -1777,6 +1837,11 @@ async fn result_relays_notify_current_members_only_with_client_relay() {
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
     assert_eq!(access.notifications(related, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -1901,13 +1966,13 @@ async fn client_reviews_notify_current_members_and_a_marked_batch_every_changed_
     // sections changed (no outcome, words or evidence); one page of one topic
     // reads its facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     // A review-status attention item is related-member-only, but this
     // transport row still reaches every current member, including its recorder.
@@ -1951,6 +2016,11 @@ async fn client_reviews_notify_current_members_and_a_marked_batch_every_changed_
         vec![None; 4]
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -2056,13 +2126,13 @@ async fn client_opinions_and_interpretation_claims_notify_members_with_their_exi
         Some((N::Claim, topic)),
     ];
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -2097,6 +2167,11 @@ async fn client_opinions_and_interpretation_claims_notify_members_with_their_exi
         vec![None; 3]
     );
     assert_eq!(access.notifications(related, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -2222,13 +2297,13 @@ async fn a_marked_client_statement_batch_notifies_current_members_with_every_cha
     // sections changed (no words, speaker or marked records); one page of one
     // topic reads its facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     // K1/K3 eligibility never filters the marked answer's content-free row.
     for member in [owner, related, consultant] {
@@ -2271,6 +2346,11 @@ async fn a_marked_client_statement_batch_notifies_current_members_with_every_cha
         vec![None; 4]
     );
     assert_eq!(access.notifications(consultant, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -2414,13 +2494,13 @@ async fn client_statement_revisions_notify_current_members_with_every_changed_se
     // sections changed (no words, reason or speaker); one page of one topic
     // reads its facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -2462,6 +2542,11 @@ async fn client_statement_revisions_notify_current_members_with_every_changed_se
         vec![None; 6]
     );
     assert_eq!(access.notifications(related, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -2532,13 +2617,13 @@ async fn client_question_relays_and_no_responses_notify_current_members_only_wit
     // Related or not, every current member is told only that the client
     // relay changed (no question, channel, date or reason); no new kind.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -2576,6 +2661,11 @@ async fn client_question_relays_and_no_responses_notify_current_members_only_wit
         vec![None; 2]
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -2648,13 +2738,13 @@ async fn concept_events_notify_current_members_only_with_concept() {
     // Related or not, every current member is told only that the concepts
     // changed (no term, meaning, source or author); one page reads facts once.
     for member in [owner, related, consultant] {
-        let before = reads.workbench_reads.load(Ordering::Relaxed);
+        let before = reads.policy_reads.load(Ordering::Relaxed);
         assert_eq!(
             access.notifications(member, &page).await.unwrap(),
             told,
             "{member}"
         );
-        assert_eq!(reads.workbench_reads.load(Ordering::Relaxed), before + 1);
+        assert_eq!(reads.policy_reads.load(Ordering::Relaxed), before + 1);
     }
     assert_eq!(
         access.notifications(outsider, &page).await.unwrap(),
@@ -2689,6 +2779,11 @@ async fn concept_events_notify_current_members_only_with_concept() {
         vec![None; 2]
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -2775,6 +2870,11 @@ async fn a_redelivery_link_notifies_current_members_only_with_delivery() {
     assert_eq!(
         access.notifications(owner, &page).await.unwrap(),
         vec![Some((N::Delivery, topic))]
+    );
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
     );
 }
 
@@ -2887,4 +2987,147 @@ async fn an_export_and_a_delivery_statement_notify_current_members_only_with_del
         vec![None; 2]
     );
     assert_eq!(access.notifications(owner, &page).await.unwrap(), told);
+    assert_eq!(
+        reads.workbench_reads.load(Ordering::Relaxed),
+        0,
+        "notification policy never reads the workbench history"
+    );
+}
+
+#[test]
+fn notification_policy_snapshot_keeps_stopped_shares_and_every_registration_and_ignores_other_events(
+) {
+    use ideapot_application::{
+        ItemShared, MaterialRevised, NotificationPolicySnapshot, ShareStopped, SharedItem,
+    };
+    let topic = Uuid::from_u128(100);
+    let other_topic = Uuid::from_u128(101);
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(900),
+        version: 1,
+    };
+    let registered = |material: u128, topic_id: Uuid, audience: MaterialAudience| {
+        DomainEvent::MaterialRegistered(MaterialRegistered {
+            schema_version: 1,
+            material_id: Uuid::from_u128(material),
+            topic_id,
+            title: reference.clone(),
+            body: reference.clone(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            audience,
+            registered_by: Uuid::from_u128(2),
+            attachment: None,
+            offline: None,
+            connector: None,
+        })
+    };
+    let shared = |share: u128, material: u128| {
+        DomainEvent::ItemShared(ItemShared {
+            schema_version: 1,
+            share_id: Uuid::from_u128(share),
+            topic_id: topic,
+            sharer: Uuid::from_u128(2),
+            recipients: vec![Uuid::from_u128(1)],
+            item: SharedItem::Material {
+                material_id: Uuid::from_u128(material),
+            },
+        })
+    };
+    // Shares are recorded out of `share_id` order; the fold sorts by id and
+    // keeps each share's own ledger order.
+    let events: Vec<_> = [
+        registered(11, topic, MaterialAudience::TopicMembers),
+        shared(32, 12),
+        registered(12, topic, MaterialAudience::Registrant),
+        shared(31, 11),
+        DomainEvent::MaterialRevised(MaterialRevised {
+            schema_version: 1,
+            material_id: Uuid::from_u128(12),
+            topic_id: topic,
+            version: 2,
+            body: reference.clone(),
+            reason: reference.clone(),
+            revised_by: Uuid::from_u128(2),
+            attachment: None,
+            connector: None,
+        }),
+        DomainEvent::ShareStopped(ShareStopped {
+            schema_version: 1,
+            share_id: Uuid::from_u128(32),
+            topic_id: topic,
+            stopped_by: Uuid::from_u128(2),
+        }),
+        // A registration naming another topic stays: the stream attributed it.
+        registered(13, other_topic, MaterialAudience::Registrant),
+        DomainEvent::CommentAdded(CommentAdded {
+            comment_id: 1,
+            author_id: Uuid::from_u128(2).to_string(),
+            body: "ignored".into(),
+            reputation_score: ideapot_kernel::Decimal::new(100, 0),
+            parent_id: None,
+            visibility: CommentVisibility::Public,
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, event)| sequenced(index as u64 + 1, topic, event).recorded)
+    .collect();
+    let access = TopicAccessSnapshot {
+        facts: TopicAccessFacts {
+            topic_id: topic,
+            members: [Uuid::from_u128(2)].into(),
+            related: Default::default(),
+            version: 3,
+        },
+        authorization_position: LedgerPosition(8),
+    };
+    let snapshot = NotificationPolicySnapshot::from_events(access.clone(), &events);
+    assert_eq!(snapshot.access, access);
+    assert_eq!(
+        snapshot
+            .materials
+            .iter()
+            .map(|material| (material.material_id, material.topic_id))
+            .collect::<Vec<_>>(),
+        vec![
+            (Uuid::from_u128(11), topic),
+            (Uuid::from_u128(12), topic),
+            (Uuid::from_u128(13), other_topic),
+        ],
+        "every registration, in ledger order"
+    );
+    assert_eq!(
+        snapshot
+            .shares
+            .iter()
+            .map(|state| {
+                (
+                    state.share.as_ref().map(|share| share.share_id),
+                    state.stopped,
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            (Some(Uuid::from_u128(31)), false),
+            (Some(Uuid::from_u128(32)), true),
+        ],
+        "stopped shares stay, ordered by share id"
+    );
+    let workbench = WorkbenchSnapshot {
+        access,
+        events: events.clone(),
+        handles: BTreeMap::new(),
+        artifact_streams: BTreeMap::new(),
+    };
+    assert_eq!(
+        NotificationPolicySnapshot::from_workbench(&workbench),
+        snapshot
+    );
+    assert_eq!(
+        AccessService::<NotificationReads>::sharing_states(&workbench),
+        snapshot.shares,
+        "the shared fold is the one every sharing consumer uses"
+    );
 }

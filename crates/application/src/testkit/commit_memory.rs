@@ -696,6 +696,20 @@ fn memory_access_snapshots(state: &State) -> Vec<crate::TopicAccessSnapshot> {
 }
 
 #[async_trait]
+impl crate::NotificationPolicyReadPort for MemoryCommitPort {
+    async fn notification_policy_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<crate::NotificationPolicySnapshot>, PortError> {
+        use crate::WorkbenchReadPort;
+        Ok(self
+            .workbench_snapshot(topic_id)
+            .await?
+            .map(|snapshot| crate::NotificationPolicySnapshot::from_workbench(&snapshot)))
+    }
+}
+
+#[async_trait]
 impl crate::WorkbenchReadPort for MemoryCommitPort {
     async fn workbench_snapshot(
         &self,
@@ -1146,6 +1160,7 @@ impl PersistenceHarness for MemoryPersistenceHarness {
             reader: store.clone(),
             sessions: store.clone(),
             workbench: store.clone(),
+            notification_policy: store.clone(),
             access: store.clone(),
             projections: store,
         }
@@ -1155,6 +1170,9 @@ impl PersistenceHarness for MemoryPersistenceHarness {
     }
     async fn hold_next_commit_at(&self, stage: CommitStage) -> Box<dyn CommitHold> {
         self.active().hold_next_commit_at(stage)
+    }
+    fn attributes_streams_to_first_topic(&self) -> bool {
+        false
     }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(1)]

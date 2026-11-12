@@ -976,6 +976,69 @@ impl WorkbenchReadPort for TursoTopicStore {
 }
 
 #[async_trait::async_trait]
+impl ideapot_application::ports::NotificationPolicyReadPort for TursoTopicStore {
+    async fn notification_policy_snapshot(
+        &self,
+        topic_id: Uuid,
+    ) -> Result<Option<ideapot_application::ports::NotificationPolicySnapshot>, PortError> {
+        self.catch_up_topic_projections().await?;
+        let mut connection = super::connect(&self.commit.database)?;
+        let read = connection
+            .transaction_with_behavior(::turso::transaction::TransactionBehavior::Deferred)
+            .await
+            .map_err(storage_error)?;
+        let outcome = async {
+            let exists = !query(
+                &read,
+                "SELECT 1 FROM topic_list_projection WHERE topic_id = ?",
+                vec![T(topic_id.to_string())],
+            )
+            .await?
+            .is_empty();
+            if !exists {
+                return Ok(None);
+            }
+            let authorization_position = ledger_head(&read).await?;
+            let access = access_snapshot(&read, topic_id, authorization_position).await?;
+            let mut parameters = vec![T(topic_id.to_string()), T(topic_id.to_string())];
+            parameters.extend(
+                crate::event_wire::NOTIFICATION_POLICY_EVENT_TYPES
+                    .iter()
+                    .map(|name| T((*name).to_owned())),
+            );
+            parameters.push(T(topic_id.to_string()));
+            // Same candidate streams as the workbench read; the correlated
+            // NOT EXISTS drops the artifact streams linked to this topic.
+            let rows = query(
+                &read,
+                "SELECT sequence_number,stream_id,stream_version,schema_version,event_type, \
+                 actor_kind,actor_id,payload,metadata,recorded_at \
+                 FROM events WHERE (stream_id = ? OR stream_id IN \
+                 (SELECT stream_id FROM topic_workbench_stream_projection WHERE topic_id = ?)) \
+                 AND event_type IN (?,?,?) \
+                 AND NOT EXISTS (SELECT 1 FROM events l WHERE l.stream_id = events.stream_id \
+                     AND l.event_type = 'ArtifactLinkedToTopic' \
+                     AND json_extract(l.metadata, '$.event.topic_id') = ?) \
+                 ORDER BY sequence_number",
+                parameters,
+            )
+            .await?;
+            let events = rows
+                .iter()
+                .map(super::ledger::decode)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Some(
+                ideapot_application::ports::NotificationPolicySnapshot::from_events(
+                    access, &events,
+                ),
+            ))
+        }
+        .await;
+        finish_read(read, outcome).await
+    }
+}
+
+#[async_trait::async_trait]
 impl AiSessionReadPort for TursoTopicStore {
     async fn session_content(&self, session_id: Uuid) -> Result<Option<AiSessionView>, PortError> {
         self.catch_up_topic_projections().await?;

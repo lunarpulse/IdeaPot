@@ -496,7 +496,7 @@ async fn bounded_replay_delivers_every_page_in_order_and_reads_topic_facts_once_
     assert_eq!(decisions.len(), REPLAY_PAGE_LIMIT);
     assert_eq!(
         reads
-            .workbench_reads
+            .policy_reads
             .load(std::sync::atomic::Ordering::Relaxed),
         1
     );
@@ -511,9 +511,16 @@ async fn bounded_replay_delivers_every_page_in_order_and_reads_topic_facts_once_
     assert_eq!(second.events.len(), 5);
     assert_eq!(
         reads
-            .workbench_reads
+            .policy_reads
             .load(std::sync::atomic::Ordering::Relaxed),
         2
+    );
+    assert_eq!(
+        reads
+            .workbench_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "the decision never reads the workbench history"
     );
     let mut body = subscribe(Extension(state), resume(0))
         .await
@@ -595,7 +602,7 @@ async fn wait_for_blocked_delivery(reads: &NotificationReads) {
     // runs until it blocks on the full one-slot queue, without a timing sleep.
     tokio::time::timeout(Duration::from_secs(1), async {
         while reads
-            .workbench_reads
+            .policy_reads
             .load(std::sync::atomic::Ordering::Relaxed)
             < 2
         {
@@ -604,6 +611,13 @@ async fn wait_for_blocked_delivery(reads: &NotificationReads) {
     })
     .await
     .unwrap();
+    assert_eq!(
+        reads
+            .workbench_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "the decision never reads the workbench history"
+    );
 }
 
 #[tokio::test]
@@ -3840,5 +3854,768 @@ async fn marked_client_answer_batch_replays_each_existing_kind_to_current_member
                 "viewer {viewer}, removed {removed}"
             );
         }
+    }
+}
+
+// ---- Ticket 13.12: the policy snapshot decides exactly as the full history did.
+
+/// The pre-13.12 algorithm, kept only as a test oracle: per event, the whole
+/// workbench history of the event's topic yields the materials and the folded
+/// shares, and the one domain decision function judges the event. It uses
+/// neither `NotificationPolicySnapshot` nor `notification_policy_snapshot`.
+fn full_history_oracle(
+    reads: &NotificationReads,
+    principal: Uuid,
+    events: &[SequencedEvent],
+) -> Vec<Option<(NotificationDecision, Uuid)>> {
+    use ideapot_application::{
+        notification_decision, notification_topic, SessionNotificationFacts,
+    };
+    events
+        .iter()
+        .map(|sequenced| {
+            let recorded = &sequenced.recorded;
+            let (topic_id, session) = if let DomainEvent::AiSession(event) = &recorded.event {
+                let session_id = recorded.header.stream_id;
+                let (state, _) = reads.sessions.lock().get(&session_id).cloned()?;
+                let expert_recipient = match event {
+                    ideapot_application::AiSessionEvent::ExpertRequestDispatched {
+                        request_id,
+                        ..
+                    } => reads
+                        .expert_recipients
+                        .lock()
+                        .get(&(session_id, *request_id))
+                        .copied(),
+                    _ => None,
+                };
+                (
+                    state.topic_id,
+                    Some(SessionNotificationFacts {
+                        owner: state.owner_id,
+                        expert_recipient,
+                    }),
+                )
+            } else {
+                (notification_topic(&recorded.event)?, None)
+            };
+            let workbench = reads.topics.lock().get(&topic_id).cloned()?;
+            let shares = AccessService::<dyn NotificationReadPort>::sharing_states(&workbench);
+            let materials: Vec<_> = workbench
+                .events
+                .iter()
+                .filter_map(|history| match &history.event {
+                    DomainEvent::MaterialRegistered(material) => Some(material),
+                    _ => None,
+                })
+                .collect();
+            let decision = notification_decision(
+                principal,
+                &recorded.event,
+                &workbench.access.facts,
+                &materials,
+                &shares,
+                session,
+            );
+            (decision != NotificationDecision::None).then_some((decision, topic_id))
+        })
+        .collect()
+}
+
+/// The frame kind an oracle decision stands for, written out independently of
+/// the delivery loop's own mapping.
+fn oracle_kind(decision: NotificationDecision) -> ChangeKind {
+    match decision {
+        NotificationDecision::AccessRecheck => ChangeKind::AccessRecheck,
+        NotificationDecision::Topic => ChangeKind::Topic,
+        NotificationDecision::Material => ChangeKind::Material,
+        NotificationDecision::Claim => ChangeKind::Claim,
+        NotificationDecision::Share => ChangeKind::Share,
+        NotificationDecision::AiSession => ChangeKind::AiSession,
+        NotificationDecision::ExpertRequest => ChangeKind::ExpertRequest,
+        NotificationDecision::Understanding => ChangeKind::Understanding,
+        NotificationDecision::Agreement => ChangeKind::Agreement,
+        NotificationDecision::Execution => ChangeKind::Execution,
+        NotificationDecision::ParticipationScope => ChangeKind::ParticipationScope,
+        NotificationDecision::ClientRelay => ChangeKind::ClientRelay,
+        NotificationDecision::Artifact => ChangeKind::Artifact,
+        NotificationDecision::Concept => ChangeKind::Concept,
+        NotificationDecision::Delivery => ChangeKind::Delivery,
+        NotificationDecision::None => unreachable!("the oracle keeps only judged events"),
+    }
+}
+
+/// Re-numbers a combined history as one gap-free ledger starting at 1, with
+/// gap-free stream versions.
+fn renumbered(events: Vec<SequencedEvent>) -> Vec<SequencedEvent> {
+    let mut versions = std::collections::BTreeMap::<Uuid, u64>::new();
+    events
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut event)| {
+            event.cursor = LedgerPosition(index as u64 + 1);
+            let version = versions.entry(event.recorded.header.stream_id).or_default();
+            *version += 1;
+            event.stream_version = *version;
+            event
+        })
+        .collect()
+}
+
+/// A topic-100 fact built from the plain material template.
+fn world_fact(event: DomainEvent) -> SequencedEvent {
+    let mut sequenced = material(1, false);
+    sequenced.recorded.header.stream_id = Uuid::from_u128(8000);
+    sequenced.recorded.event = event;
+    sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+    sequenced
+}
+
+fn with_material_id(mut sequenced: SequencedEvent, id: u128) -> SequencedEvent {
+    let DomainEvent::MaterialRegistered(event) = &mut sequenced.recorded.event else {
+        unreachable!("material fixture")
+    };
+    event.material_id = Uuid::from_u128(id);
+    sequenced.recorded.header.payload = canonicalize(&sequenced.recorded.event);
+    sequenced
+}
+
+const PUBLIC_MATERIAL: u128 = 5001;
+const PRIVATE_MATERIAL: u128 = 5002;
+const ONLINE_MATERIAL: u128 = 5003;
+const MISSING_CREDENTIALS_MATERIAL: u128 = 5004;
+const SHARE_PRIVATE: u128 = 6001;
+const SHARE_INSIGHT: u128 = 6002;
+const SHARE_SUMMARY: u128 = 6003;
+
+/// Every notification kind's source on one ledger of topic 100 (and the other
+/// topics the page fixtures name): all the page fixtures plus the kinds they
+/// do not reach. Members are 1-4 (4 is removed in state B), related 1 and 3;
+/// the shares are 2 to 1 (a registrant-only material) and 4 to 1 (an insight).
+fn world_events() -> Vec<SequencedEvent> {
+    use ideapot_application::{
+        AlignmentOutcome, AlignmentRecorded, ClaimRecorded, ContributionForm, DerivativeInput,
+        EpistemicState, ItemShared, MaterialAccessLost, MaterialRevised, MaterialWithdrawn,
+        ObjectionRaised, ShareStopped, SharedItem, StanceAudience, StancePosition, StanceRecorded,
+        TopicMemberAdmitted, TopicMemberRelated, TopicMemberRemoved,
+    };
+    let topic = Uuid::from_u128(100);
+    let reference = ContentRef {
+        content_id: Uuid::from_u128(906),
+        version: 1,
+    };
+    let share = |share_id: u128, sharer: u128, item: SharedItem| {
+        world_fact(DomainEvent::ItemShared(ItemShared {
+            schema_version: 1,
+            share_id: Uuid::from_u128(share_id),
+            topic_id: topic,
+            sharer: Uuid::from_u128(sharer),
+            recipients: vec![Uuid::from_u128(1)],
+            item,
+        }))
+    };
+    let mut events = Vec::new();
+    for page in [
+        request_page(),
+        breadth_depth_check_page(),
+        wording_clarification_page(),
+        key_questions_adopted_page(),
+        reconsideration_page(),
+        execution_freeze_page(),
+        scope_objection_page(),
+        client_relay_page(),
+        artifact_page(),
+        concept_page(),
+        delivery_page(),
+        relation_page(),
+        marked_client_answer_page(),
+        concept_correction_page(),
+    ] {
+        events.extend(page);
+    }
+    events.extend([
+        officialized_event(1),
+        execution_event(1),
+        premise_change_event(1),
+        answer_event(1),
+        personal_event(1, 1, false),
+        personal_event(1, 2, true),
+        other_topic_sentinel(1),
+        with_material_id(material(1, false), PUBLIC_MATERIAL),
+        with_material_id(material(1, true), PRIVATE_MATERIAL),
+        with_material_id(online_material(1, false), ONLINE_MATERIAL),
+        with_material_id(credentials_missing(1), MISSING_CREDENTIALS_MATERIAL),
+        world_fact(DomainEvent::TopicMemberAdmitted(TopicMemberAdmitted {
+            schema_version: 1,
+            topic_id: topic,
+            member_id: Uuid::from_u128(3),
+        })),
+        world_fact(DomainEvent::TopicMemberRelated(TopicMemberRelated {
+            schema_version: 1,
+            topic_id: topic,
+            member_id: Uuid::from_u128(3),
+            reason: reference.clone(),
+        })),
+        world_fact(DomainEvent::ClaimRecorded(ClaimRecorded {
+            schema_version: 1,
+            claim_id: Uuid::from_u128(7001),
+            topic_id: topic,
+            body: reference.clone(),
+            form: ContributionForm::Claim,
+            state: EpistemicState::VerifiedFact,
+            evidence: Vec::new(),
+            condition: None,
+            scope: None,
+            review_result: None,
+            contributor: Uuid::from_u128(2),
+            interprets: None,
+        })),
+        world_fact(DomainEvent::ObjectionRaised(ObjectionRaised {
+            schema_version: 1,
+            objection_id: Uuid::from_u128(7002),
+            topic_id: topic,
+            claim_id: Uuid::from_u128(7001),
+            claim_version: 1,
+            cited_evidence: None,
+            reason: reference.clone(),
+            raised_by: Uuid::from_u128(3),
+        })),
+        world_fact(DomainEvent::AlignmentRecorded(AlignmentRecorded {
+            schema_version: 1,
+            alignment_id: Uuid::from_u128(7003),
+            topic_id: topic,
+            member: Uuid::from_u128(2),
+            topic_version: 1,
+            answers: Vec::new(),
+            reason: reference.clone(),
+            outcome: AlignmentOutcome::Aligned,
+            personal: None,
+        })),
+        world_fact(DomainEvent::StanceRecorded(StanceRecorded {
+            schema_version: 1,
+            stance_id: Uuid::from_u128(7004),
+            topic_id: topic,
+            member: Uuid::from_u128(1),
+            topic_version: 1,
+            position: StancePosition::Support,
+            reason: reference.clone(),
+            audience: StanceAudience::TopicMembers,
+        })),
+        world_fact(DomainEvent::StanceRecorded(StanceRecorded {
+            schema_version: 1,
+            stance_id: Uuid::from_u128(7005),
+            topic_id: topic,
+            member: Uuid::from_u128(1),
+            topic_version: 1,
+            position: StancePosition::Oppose,
+            reason: reference.clone(),
+            audience: StanceAudience::Holder,
+        })),
+        // A private revision, a withdrawal and a lost access of materials.
+        world_fact(DomainEvent::MaterialRevised(MaterialRevised {
+            schema_version: 1,
+            material_id: Uuid::from_u128(PRIVATE_MATERIAL),
+            topic_id: topic,
+            version: 2,
+            body: reference.clone(),
+            reason: reference.clone(),
+            revised_by: Uuid::from_u128(2),
+            attachment: None,
+            connector: None,
+        })),
+        world_fact(DomainEvent::MaterialRevised(MaterialRevised {
+            schema_version: 1,
+            material_id: Uuid::from_u128(PUBLIC_MATERIAL),
+            topic_id: topic,
+            version: 2,
+            body: reference.clone(),
+            reason: reference.clone(),
+            revised_by: Uuid::from_u128(2),
+            attachment: None,
+            connector: None,
+        })),
+        share(
+            SHARE_PRIVATE,
+            2,
+            SharedItem::Material {
+                material_id: Uuid::from_u128(PRIVATE_MATERIAL),
+            },
+        ),
+        share(
+            SHARE_INSIGHT,
+            4,
+            SharedItem::Insight {
+                session_id: Uuid::from_u128(SESSION),
+                insight_id: Uuid::from_u128(7006),
+                body: reference.clone(),
+            },
+        ),
+        share(
+            SHARE_SUMMARY,
+            2,
+            SharedItem::Summary {
+                session_id: Uuid::from_u128(SESSION),
+                summary_id: Uuid::from_u128(7007),
+                output: reference.clone(),
+                inputs: vec![DerivativeInput::Material {
+                    material_id: Uuid::from_u128(PRIVATE_MATERIAL),
+                    version: 1,
+                }],
+            },
+        ),
+        world_fact(DomainEvent::ShareStopped(ShareStopped {
+            schema_version: 1,
+            share_id: Uuid::from_u128(SHARE_PRIVATE),
+            topic_id: topic,
+            stopped_by: Uuid::from_u128(2),
+        })),
+        world_fact(DomainEvent::MaterialWithdrawn(MaterialWithdrawn {
+            schema_version: 1,
+            material_id: Uuid::from_u128(PRIVATE_MATERIAL),
+            topic_id: topic,
+            withdrawn_by: Uuid::from_u128(2),
+            reason: reference.clone(),
+        })),
+        world_fact(DomainEvent::MaterialAccessLost(MaterialAccessLost {
+            schema_version: 1,
+            material_id: Uuid::from_u128(PUBLIC_MATERIAL),
+            topic_id: topic,
+            reported_by: Uuid::from_u128(2),
+            reason: reference.clone(),
+        })),
+        world_fact(DomainEvent::TopicMemberRemoved(TopicMemberRemoved {
+            schema_version: 1,
+            topic_id: topic,
+            member_id: Uuid::from_u128(4),
+        })),
+        // Controls: a comment is never judged; a registration of another topic.
+        world_fact(DomainEvent::CommentAdded(
+            ideapot_application::CommentAdded {
+                comment_id: 1,
+                author_id: Uuid::from_u128(2).to_string(),
+                body: "control".into(),
+                reputation_score: ideapot_kernel::Decimal::new(100, 0),
+                parent_id: None,
+                visibility: ideapot_application::CommentVisibility::Public,
+            },
+        )),
+    ]);
+    renumbered(events)
+}
+
+/// The world as principal `viewer` sees it. State A is the ledger before the
+/// removal of member 4 and the stop of the 2-to-1 share; state B is after it
+/// (the history gains both and the facts lose member 4).
+fn world_state(
+    events: &[SequencedEvent],
+    after_revocation: bool,
+    viewer: u128,
+) -> (Arc<SseState>, Arc<NotificationReads>) {
+    let head = events.len() as u64;
+    let (state, _, reads) = fixture_as(events.to_vec(), head, viewer);
+    let topic = Uuid::from_u128(100);
+    let history: Vec<RecordedDomainEvent> = events
+        .iter()
+        .filter(|event| {
+            ideapot_application::notification_topic(&event.recorded.event) == Some(topic)
+        })
+        .filter(|event| {
+            after_revocation
+                || !matches!(
+                    event.recorded.event,
+                    DomainEvent::TopicMemberRemoved(_) | DomainEvent::ShareStopped(_)
+                )
+        })
+        .map(|event| event.recorded.clone())
+        .collect();
+    let mut members: std::collections::BTreeSet<Uuid> =
+        [1, 2, 3, 4].into_iter().map(Uuid::from_u128).collect();
+    if after_revocation {
+        members.remove(&Uuid::from_u128(4));
+    }
+    let base = WorkbenchSnapshot {
+        access: TopicAccessSnapshot {
+            facts: TopicAccessFacts {
+                topic_id: topic,
+                members,
+                related: [1, 3].into_iter().map(Uuid::from_u128).collect(),
+                version: 1,
+            },
+            authorization_position: LedgerPosition(head),
+        },
+        events: history,
+        handles: Default::default(),
+        artifact_streams: Default::default(),
+    };
+    {
+        let mut topics = reads.topics.lock();
+        topics.clear();
+        topics.insert(topic, base.clone());
+        // Every other topic the page fixtures name judges the same facts.
+        for event in events {
+            if let Some(other) = ideapot_application::notification_topic(&event.recorded.event) {
+                let mut clone = base.clone();
+                clone.access.facts.topic_id = other;
+                topics.entry(other).or_insert(clone);
+            }
+        }
+    }
+    reads.sessions.lock().insert(
+        Uuid::from_u128(SESSION),
+        (
+            ideapot_application::AiSessionState {
+                session_id: Uuid::from_u128(SESSION),
+                topic_id: topic,
+                owner_id: Uuid::from_u128(2),
+                title: ContentRef {
+                    content_id: Uuid::from_u128(902),
+                    version: 1,
+                },
+                purpose: ContentRef {
+                    content_id: Uuid::from_u128(902),
+                    version: 1,
+                },
+                question_limit: 4,
+                questions_used: 4,
+                exhausted: true,
+                resumed: false,
+            },
+            4,
+        ),
+    );
+    reads.expert_recipients.lock().insert(
+        (Uuid::from_u128(SESSION), Uuid::from_u128(REQUEST)),
+        Uuid::from_u128(1),
+    );
+    (state, reads)
+}
+
+/// Every judged page of the delivery path, concatenated.
+async fn judged_pages(
+    state: &SseState,
+    principal: Uuid,
+) -> (
+    Vec<SequencedEvent>,
+    Vec<Option<(NotificationDecision, Uuid)>>,
+) {
+    let mut cursor = LedgerPosition::ZERO;
+    let mut events = Vec::new();
+    let mut decisions = Vec::new();
+    loop {
+        let (page, page_decisions) =
+            read_notification_page(state.reader.as_ref(), &state.access, principal, cursor)
+                .await
+                .unwrap();
+        if page.events.is_empty() {
+            return (events, decisions);
+        }
+        cursor = page.watermark;
+        events.extend(page.events);
+        decisions.extend(page_decisions);
+    }
+}
+
+#[tokio::test]
+async fn policy_snapshot_decisions_match_the_full_history_oracle_for_every_kind_and_viewer() {
+    let events = world_events();
+    let mut kinds = std::collections::BTreeSet::new();
+    for after_revocation in [false, true] {
+        for viewer in 1..=5 {
+            let (state, reads) = world_state(&events, after_revocation, viewer);
+            let principal = Uuid::from_u128(viewer);
+            let (judged, decisions) = judged_pages(&state, principal).await;
+            assert_eq!(judged.len(), events.len());
+            let oracle = full_history_oracle(&reads, principal, &judged);
+            for (index, (new, old)) in decisions.iter().zip(&oracle).enumerate() {
+                assert_eq!(
+                    new, old,
+                    "viewer {viewer}, revoked {after_revocation}, event {index}: {:?}",
+                    judged[index].recorded.event
+                );
+            }
+            kinds.extend(
+                oracle
+                    .iter()
+                    .flatten()
+                    .map(|(decision, _)| format!("{decision:?}")),
+            );
+            assert_eq!(
+                reads
+                    .workbench_reads
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0
+            );
+        }
+    }
+    // The comparison is not vacuous: every notification kind is judged for
+    // somebody in one of the two states.
+    assert_eq!(
+        kinds,
+        [
+            "AccessRecheck",
+            "Topic",
+            "Material",
+            "Claim",
+            "Share",
+            "AiSession",
+            "ExpertRequest",
+            "Understanding",
+            "Agreement",
+            "Execution",
+            "ParticipationScope",
+            "ClientRelay",
+            "Artifact",
+            "Concept",
+            "Delivery",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    );
+}
+
+#[tokio::test]
+async fn delivered_frames_match_the_full_history_oracle_for_every_viewer_before_and_after_revocation(
+) {
+    let events = world_events();
+    let codec = ChaChaCursorToken::new([7; 32]);
+    let mut delivered_any = false;
+    for after_revocation in [false, true] {
+        for viewer in 1..=5 {
+            let (state, reads) = world_state(&events, after_revocation, viewer);
+            let principal = Uuid::from_u128(viewer);
+            let mut expected = vec![(ChangeKind::AccessRecheck, None, LedgerPosition::ZERO)];
+            for (event, decision) in events
+                .iter()
+                .zip(full_history_oracle(&reads, principal, &events))
+            {
+                if let Some((decision, topic_id)) = decision {
+                    let kind = oracle_kind(decision);
+                    expected.push((
+                        kind.clone(),
+                        (kind != ChangeKind::AccessRecheck).then_some(topic_id),
+                        event.cursor,
+                    ));
+                }
+            }
+            let mut body = subscribe(Extension(state), resume(0))
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            let mut frames = Vec::new();
+            while let Ok(Some(chunk)) =
+                tokio::time::timeout(Duration::from_millis(300), body.next()).await
+            {
+                let bytes = chunk.unwrap();
+                let text = std::str::from_utf8(&bytes).unwrap();
+                let data = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .unwrap();
+                let frame: ChangeNotificationWire = serde_json::from_str(data).unwrap();
+                frames.push((
+                    frame.kind,
+                    frame.topic_id,
+                    codec.decode(&frame.cursor).unwrap(),
+                ));
+            }
+            // The opening recheck carries the resume cursor, not a record's.
+            assert_eq!(
+                frames.first().map(|frame| (frame.0.clone(), frame.1)),
+                Some((ChangeKind::AccessRecheck, None))
+            );
+            assert_eq!(
+                frames[1..],
+                expected[1..],
+                "viewer {viewer}, revoked {after_revocation}"
+            );
+            delivered_any |= frames.len() > 1;
+        }
+    }
+    assert!(delivered_any, "the frame comparison saw delivered frames");
+}
+
+#[tokio::test]
+async fn notification_page_reads_one_policy_snapshot_per_topic_and_never_the_workbench_history() {
+    let (state, reads) = blocked_delivery_fixture(false);
+    let (page, decisions) = read_notification_page(
+        state.reader.as_ref(),
+        &state.access,
+        Uuid::from_u128(1),
+        LedgerPosition::ZERO,
+    )
+    .await
+    .unwrap();
+    // Topics 100 and 101 are mixed on one page of four events.
+    assert_eq!(page.events.len(), 4);
+    assert_eq!(decisions.iter().flatten().count(), 4);
+    assert_eq!(
+        reads
+            .policy_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+    assert_eq!(
+        reads
+            .workbench_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[tokio::test]
+async fn live_delivery_rechecks_each_candidate_with_one_policy_snapshot_and_never_the_workbench_history(
+) {
+    let candidates = 3;
+    let (state, _, reads) = fixture(
+        (1..=candidates)
+            .map(|position| material(position, false))
+            .collect(),
+        candidates,
+    );
+    let mut body = subscribe(Extension(state), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        next_notification(&mut body).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    for _ in 0..candidates {
+        assert_eq!(
+            next_notification(&mut body).await.kind,
+            ChangeKind::Material
+        );
+    }
+    // One read for the page, then one fresh read per candidate after its
+    // queue slot was reserved.
+    assert_eq!(
+        reads
+            .policy_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1 + candidates as usize
+    );
+    assert_eq!(
+        reads
+            .workbench_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[tokio::test]
+async fn policy_snapshot_failure_closes_the_connection_and_replay_still_delivers_the_event() {
+    let (state, _, reads) = fixture(vec![material(1, false)], 1);
+    // The opening recheck needs no policy read; the first candidate's page
+    // read is the first one and it fails.
+    reads
+        .policy_failure
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut body = subscribe(Extension(state.clone()), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    let recheck = next_notification(&mut body).await;
+    assert_eq!(recheck.kind, ChangeKind::AccessRecheck);
+    // The body ends without the material: fail closed, no cursor advance.
+    assert!(tokio::time::timeout(Duration::from_secs(1), body.next())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        reads
+            .policy_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= 1
+    );
+    reads
+        .policy_failure
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        LAST_EVENT_ID,
+        HeaderValue::from_str(&recheck.cursor).unwrap(),
+    );
+    let mut resumed = subscribe(Extension(state), headers)
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        next_notification(&mut resumed).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    let replayed = next_notification(&mut resumed).await;
+    assert_eq!(replayed.kind, ChangeKind::Material);
+    assert_eq!(
+        ChaChaCursorToken::new([7; 32])
+            .decode(&replayed.cursor)
+            .unwrap(),
+        LedgerPosition(1)
+    );
+}
+
+#[tokio::test]
+async fn candidate_recheck_failure_closes_the_connection_without_delivering_it_and_replay_delivers_it(
+) {
+    let (state, _, reads) = fixture(vec![material(1, false), material(2, false)], 2);
+    // Read 1 is the page's and succeeds; read 2 is the first candidate's fresh
+    // read after its queue slot was reserved, and every later read fails too.
+    reads
+        .policy_failure_from_read
+        .store(2, std::sync::atomic::Ordering::Relaxed);
+    let mut body = subscribe(Extension(state.clone()), resume(0))
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    let recheck = next_notification(&mut body).await;
+    assert_eq!(recheck.kind, ChangeKind::AccessRecheck);
+    // The candidate was judged visible by the page read, yet nothing reaches
+    // the queue: the failed fresh read closes the connection.
+    assert!(tokio::time::timeout(Duration::from_secs(1), body.next())
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        reads
+            .policy_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+    reads
+        .policy_failure_from_read
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        LAST_EVENT_ID,
+        HeaderValue::from_str(&recheck.cursor).unwrap(),
+    );
+    let mut resumed = subscribe(Extension(state), headers)
+        .await
+        .unwrap()
+        .into_response()
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        next_notification(&mut resumed).await.kind,
+        ChangeKind::AccessRecheck
+    );
+    let codec = ChaChaCursorToken::new([7; 32]);
+    for position in 1..=2 {
+        let replayed = next_notification(&mut resumed).await;
+        assert_eq!(replayed.kind, ChangeKind::Material);
+        assert_eq!(
+            codec.decode(&replayed.cursor).unwrap(),
+            LedgerPosition(position)
+        );
     }
 }

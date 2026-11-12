@@ -37,6 +37,7 @@ mod connector_failures;
 mod delivery;
 mod delivery_export;
 mod execution;
+mod notification_policy;
 mod officialization;
 mod online_material;
 mod scope_objection;
@@ -57,6 +58,7 @@ use concept::{concept, concept_correction, concept_relations};
 use delivery::delivery;
 use delivery_export::{delivery_export, delivery_redelivery};
 use execution::{execution_freeze, execution_records};
+use notification_policy::notification_policy_snapshot;
 use officialization::{
     decision_officialization, decision_premise_change, decision_reconsideration,
 };
@@ -79,6 +81,7 @@ pub struct PersistencePorts {
     pub projections: Arc<dyn ProjectionStorePort>,
     pub sessions: Arc<dyn AiSessionReadPort>,
     pub workbench: Arc<dyn WorkbenchReadPort>,
+    pub notification_policy: Arc<dyn NotificationPolicyReadPort>,
     pub access: Arc<dyn AccessReadPort>,
 }
 
@@ -88,6 +91,10 @@ pub trait PersistenceHarness: Send + Sync {
     async fn fail_next_commit_at(&self, stage: CommitStage);
     async fn hold_next_commit_at(&self, stage: CommitStage) -> Box<dyn CommitHold>;
     fn fixture_principals(&self) -> Vec<Uuid>;
+    /// Whether this backend's topic read attributes a stream to the topic of
+    /// its first event (SQL backends) instead of judging each event's own
+    /// topic id (the memory backend).
+    fn attributes_streams_to_first_topic(&self) -> bool;
 }
 
 /// Test-only control of a commit paused before it becomes visible.
@@ -1140,6 +1147,7 @@ pub async fn run(h: &impl PersistenceHarness) -> String {
     key_question_set_fold(h, owner, second_principal, &mut transcript).await;
     only_me_revision(h, owner, second_principal, &mut transcript).await;
     material_grant_guard(h, owner, second_principal, &mut transcript).await;
+    notification_policy_snapshot(h, owner, second_principal, &mut transcript).await;
     objection_correction(h, owner, &mut transcript).await;
     artifact_links(h, owner, second_principal, &mut transcript).await;
     sharing_policy(h, owner, &mut transcript).await;

@@ -2,8 +2,9 @@
 //! Explicit metadata snapshots for notification-policy and transport tests.
 use crate::{
     ports::{
-        AccessReadPort, AiSessionReadPort, AiSessionView, ParticipantExpertExchanges,
-        TopicAiContext, WorkbenchReadPort, WorkbenchSnapshot,
+        AccessReadPort, AiSessionReadPort, AiSessionView, NotificationPolicyReadPort,
+        NotificationPolicySnapshot, ParticipantExpertExchanges, TopicAiContext, WorkbenchReadPort,
+        WorkbenchSnapshot,
     },
     AiSessionState, DataProcessingApproved, LedgerPosition, PortError, TopicAccessSnapshot, Uuid,
 };
@@ -18,7 +19,14 @@ pub struct NotificationReads {
     /// Recorded recipient per `(session, request)`, the only request fact
     /// notification policy may read.
     pub expert_recipients: Mutex<BTreeMap<(Uuid, Uuid), Uuid>>,
+    /// Workbench history reads; notification policy must keep this at zero.
     pub workbench_reads: std::sync::atomic::AtomicUsize,
+    /// Notification policy snapshot reads.
+    pub policy_reads: std::sync::atomic::AtomicUsize,
+    /// While set, policy snapshot reads fail with `PortError::Unavailable`.
+    pub policy_failure: std::sync::atomic::AtomicBool,
+    /// From this 1-based policy read on every read fails; `0` disables it.
+    pub policy_failure_from_read: std::sync::atomic::AtomicUsize,
 }
 #[async_trait]
 impl AccessReadPort for NotificationReads {
@@ -54,6 +62,35 @@ impl WorkbenchReadPort for NotificationReads {
         self.workbench_reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(self.topics.lock().get(&topic).cloned())
+    }
+}
+#[async_trait]
+impl NotificationPolicyReadPort for NotificationReads {
+    async fn notification_policy_snapshot(
+        &self,
+        topic: Uuid,
+    ) -> Result<Option<NotificationPolicySnapshot>, PortError> {
+        let read = self
+            .policy_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let from = self
+            .policy_failure_from_read
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if self
+            .policy_failure
+            .load(std::sync::atomic::Ordering::Relaxed)
+            || (from != 0 && read >= from)
+        {
+            return Err(PortError::Unavailable(
+                "notification policy unavailable".to_owned(),
+            ));
+        }
+        Ok(self
+            .topics
+            .lock()
+            .get(&topic)
+            .map(NotificationPolicySnapshot::from_workbench))
     }
 }
 #[async_trait]

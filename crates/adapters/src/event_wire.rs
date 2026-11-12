@@ -29,6 +29,12 @@ pub fn recorded_event_to_wire(recorded: &RecordedDomainEvent) -> Result<Recorded
     })
 }
 
+/// Ledger `event_type` names of the only events notification policy reads:
+/// registrations and share transitions. The SQL filters bind this list.
+#[cfg(any(feature = "pg", feature = "turso"))]
+pub(crate) const NOTIFICATION_POLICY_EVENT_TYPES: [&str; 3] =
+    ["MaterialRegistered", "ItemShared", "ShareStopped"];
+
 pub(crate) fn event_type_name(event: &DomainEvent) -> &'static str {
     match event {
         DomainEvent::AiSession(_) => "AiSession",
@@ -286,4 +292,55 @@ fn fixed_bytes_to_hex(bytes: &[u8]) -> String {
         output.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
     output
+}
+
+#[cfg(all(test, any(feature = "pg", feature = "turso")))]
+mod tests {
+    use super::*;
+    use ideapot_application::{
+        ContentRef, ItemShared, MaterialAudience, MaterialRegistered, ShareStopped, SharedItem,
+    };
+    use ideapot_kernel::Uuid;
+
+    #[test]
+    fn notification_policy_event_types_match_the_ledger_event_type_names() {
+        let id = Uuid::from_u128(1);
+        let reference = ContentRef {
+            content_id: id,
+            version: 1,
+        };
+        let events = [
+            DomainEvent::MaterialRegistered(MaterialRegistered {
+                schema_version: 1,
+                material_id: id,
+                topic_id: id,
+                title: reference.clone(),
+                body: reference,
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                audience: MaterialAudience::TopicMembers,
+                registered_by: id,
+                attachment: None,
+                offline: None,
+                connector: None,
+            }),
+            DomainEvent::ItemShared(ItemShared {
+                schema_version: 1,
+                share_id: id,
+                topic_id: id,
+                sharer: id,
+                recipients: vec![id],
+                item: SharedItem::Material { material_id: id },
+            }),
+            DomainEvent::ShareStopped(ShareStopped {
+                schema_version: 1,
+                share_id: id,
+                topic_id: id,
+                stopped_by: id,
+            }),
+        ];
+        let names: Vec<&str> = events.iter().map(event_type_name).collect();
+        assert_eq!(names, NOTIFICATION_POLICY_EVENT_TYPES);
+    }
 }

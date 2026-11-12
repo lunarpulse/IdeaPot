@@ -28,7 +28,9 @@ pub mod topic;
 pub mod workbench;
 pub use workbench::{WorkbenchReadPort, WorkbenchSnapshot};
 
-pub use access::{AccessReadPort, TopicAccessSnapshot};
+pub use access::{
+    AccessReadPort, NotificationPolicyReadPort, NotificationPolicySnapshot, TopicAccessSnapshot,
+};
 pub use acquisition::{AcquiredContent, AcquisitionError, AcquisitionPort, AcquisitionRequest};
 pub use ai_session::{
     AiSessionReadPort, AiSessionView, ExpertExchangeEntry, ExpertExchangeRecord, FollowUpQuestion,

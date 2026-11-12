@@ -97,6 +97,7 @@
   - **Planned (2026-11-12):** typed error translation (retro action 5) → epic-locale-completion; advisory-lock guard bounding (retro action 6) → epic-pilot-readiness entry 6.
 - Notification-policy snapshot for SSE authorization instead of per-event full-history workbench reads (retro action 10, platform epic). Source: `services/access.rs` notifications.
   - **Planned (epic-pilot-readiness entry 12, 2026-11-12).**
+  - **Resolved (epic-pilot-readiness entry 12, 2026-11-12):** `AccessService::notifications` judges on a `NotificationPolicySnapshot` read by `NotificationPolicyReadPort` (PG/Turso select only registrations and share events of the topic's candidate streams); `NotificationReadPort` no longer requires `WorkbenchReadPort`; the full-history decision remains only as the `sse/tests.rs` oracle.
 
 ## Deferred from: story 10.1 build (2026-10-25)
 
@@ -445,3 +446,7 @@
 
 - 12.3은 사안 읽기(`load_topic_ai_reflected`) 한 경로만 거절 코드로 옮겼다. 남은 `"not found"` 문자열 비교(각 표면 엔트리가 `MessageCodeWire`에 변형을 더해 `refused`로 바꾸거나 epic-locale-completion이 서버 문장 전체를 코드화한다): `agreement.rs:452,731`, `artifacts.rs:880`, `client_relay.rs:1354`, `command.rs:46`, `concept.rs:979`, `execution.rs:768`, `expert_request.rs:1080`, `impact.rs:457`, `official.rs:211`, `sharing_policy.rs:14,126,218`, `understanding.rs:122`, `wording_clarification.rs:141`, `wording_refinement.rs:178`, `workbench.rs:478,1342`, 그리고 `attention.rs`의 `UNAUTHENTICATED_MESSAGE`·`NOT_FOUND_MESSAGE` 비교(AttentionList). 기준: `grep -n '"not found"' crates/web/src/*.rs`.
 - `--ds-*` 토큰 이름은 엔트리 19가 이전 세대 `@theme`을 정리할 때 다시 본다. 헤더 chrome(테마 전환·팔레트)은 경험 바닥 단언 밖이다(엔트리 5). attention-list의 컨트롤·클래스는 이전 세대 그대로이고 경험 바닥에서 제외한다(엔트리 20).
+
+## Deferred from: epic-pilot-readiness 13.12 review (2026-11-12)
+
+- SSE 인가는 최종 정책 스냅샷을 읽은 뒤 프레임을 큐에 넣기 전 사이에 구성원 제거·공유 중지가 commit되면 이미 인가된 `(kind, topic_id, cursor)` 프레임이 제거 뒤에도 한 번 나갈 수 있다. 13.12 계획이 받아들인 유한한 지연이고 변경 전에도 같았다(프레임에는 종류·사안·cursor만 있다). 엄격한 "즉시 중단"이 필요하면 최종 인가와 enqueue를 철회 commit과 직렬화하거나 큐에 쌓인 프레임을 무효화하는 설계가 별도로 필요하다.

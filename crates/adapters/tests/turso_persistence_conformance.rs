@@ -122,6 +122,7 @@ impl PersistenceHarness for TursoHarness {
             // publications and commits serialize on one engine ordering.
             projections: Arc::new(commit.projections()),
             workbench: Arc::new(legacy_store(commit.clone())),
+            notification_policy: Arc::new(legacy_store(commit.clone())),
             access: Arc::new(legacy_store(commit.clone())),
             sessions: Arc::new(legacy_store(commit)),
         }
@@ -204,6 +205,9 @@ impl PersistenceHarness for TursoHarness {
         })
     }
 
+    fn attributes_streams_to_first_topic(&self) -> bool {
+        true
+    }
     fn fixture_principals(&self) -> Vec<Uuid> {
         vec![Uuid::from_u128(1)]
     }

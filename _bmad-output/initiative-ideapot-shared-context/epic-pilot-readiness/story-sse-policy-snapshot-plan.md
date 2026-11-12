@@ -3,13 +3,13 @@ title: 'SSE 인가의 통지 정책 스냅샷'
 type: 'refactor'
 ticket: '12'
 created: '2026-11-12'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'fc4ae358303a70de7a893a886f73252150890536'
 route: 'full'
 route_source: 'pinned'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -122,9 +122,32 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현 기준: baseline `fc4ae35`, worktree `wt/13-12-sse`. 코드 참조는 HEAD에서 다시 확인했고 줄 번호는 plan과 달라질 수 있어 이름으로 맞췄다.
+- `ports/access.rs`: `NotificationPolicySnapshot`(`from_events`, `from_workbench`), 공용 fold `share_states`, `NotificationPolicyReadPort`. `NotificationReadPort`는 `NotificationPolicyReadPort + AiSessionReadPort`이며 `WorkbenchReadPort`를 더 이상 요구하지 않는다. `AccessService::sharing_states`는 `share_states`에 위임한다(다른 소비자 동작 불변).
+- `services/access.rs::notifications`는 사안마다 `notification_policy_snapshot`을 한 번 읽고 같은 도메인 함수 `notification_decision`만 부른다. production 경로에 `workbench_snapshot` 호출이 없다.
+- PG: 접근 행 SQL을 `read_topic_access_row`로 뽑아 workbench와 정책 읽기가 공유한다. 정책 읽기는 `begin_topic_projection_read` 한 transaction에서 접근 행 → 세 유형만 고르는 후보 stream 쿼리(상관 `NOT EXISTS`로 사안에 연결된 artifact stream 제외) → `decode_recorded_row`. Turso는 `catch_up_topic_projections` 뒤 deferred tx 한 개에서 같은 모양. migration·새 표 없음.
+- `event_wire::NOTIFICATION_POLICY_EVENT_TYPES`와 이름 대조 테스트 `notification_policy_event_types_match_the_ledger_event_type_names`.
+- memory backend는 자기 workbench fold를 `from_workbench`로 변환한다. 이 backend는 stream이 아니라 이벤트의 topic id로 귀속하므로 "첫 귀속이 이 사안인 stream 안의 다른 사안 id 등록"(적대 2)을 SQL backend와 달리 정책·workbench 양쪽에서 함께 뺀다. 두 읽기가 각자의 backend 안에서 같으므로 동등성 단언은 성립하고, 최종 내용 단언은 세 backend가 합의하는 부분만 고정한다.
+- conformance 시나리오 `notification_policy_snapshot`(`persistence/notification_policy.rs`): 21개 commit마다 두 사안의 정책 스냅샷 == workbench fold, 적대 stream 둘, 마지막 스냅샷의 중지된 공유·철회된 자료 단언, 없는 사안 `None`; transcript 줄 `notification_policy_snapshot: equals_workbench_fold steps=21 hostile=2`.
+- 서버 SSE 테스트 5개(plan 목록 그대로)와 `crates/application/tests/notifications.rs`의 새 테스트, 카운터 `policy_reads`/`policy_failure`, 각 알림 테스트 끝의 `workbench_reads == 0`. 이전 전체 이력 판정은 `sse/tests.rs`의 `full_history_oracle`로만 남았다. oracle 테스트는 15종 결정이 모두 나타남을 단언한다.
+- README "Live updates"에 두 문장, `deferred-work.md` retro action 10 항목에 Resolved 줄.
+- 세션 쪽 읽기(`session_facts`, `expert_request_recipient`)는 바꾸지 않았다. 엔트리 10 refactor sweep 후보: 쪽당 세션 cache 없이 세션당 1회 읽는 현재 모양이 요청 dispatch에만 걸리는지 재검토.
+- 편차: (1) 도메인의 `notification_decision`·`notification_topic`·`SessionNotificationFacts`를 `ideapot-application`이 다시 내보낸다(Guard A: server가 ideapot-domain에 직접 의존하지 않으므로 oracle이 이 함수를 부르려면 필요; 새 의존성 없음). (2) `from_events`는 자료·공유 두 번 훑기 위해 `IntoIterator + Clone`을 받는다. (3) `PortError::Unavailable`은 문자열 payload를 가져 fixture가 고정 문구를 쓴다. (4) oracle 테스트가 쓰는 `renumbered`는 cursor와 함께 stream version도 stream별로 다시 매긴다(`validate_gap_free` 요구).
+- 실행하지 못한 검증: PG·Turso compose e2e(orchestrator가 main checkout의 compose와 겹치지 않게 실행).
+
 ## Plan Change Log
 
+- 2026-11-12(리뷰): `PersistenceHarness`에 `attributes_streams_to_first_topic` 추가(세 하네스 구현), `NotificationReads`에 `policy_failure_from_read` 추가, Verification의 event_wire 명령에 `--features pg,turso`.
+
+- 2026-11-12: `ideapot-application`이 도메인의 `notification_decision`·`notification_topic`·`SessionNotificationFacts`를 재노출(oracle 테스트가 server crate에서 도메인 함수를 부르기 위함; Guard A 준수, 새 의존성 없음).
+- 2026-11-12: conformance의 최종 자료 단언을 세 backend가 합의하는 부분(앞 네 등록 순서, 다른 사안 자신의 stream 등록 제외, 철회된 자료의 등록 포함)으로 한정 -- memory backend는 이벤트의 topic id로 귀속해 SQL backend와 적대 2의 포함 여부가 다르다. 동등성 단언(정책 == 자기 workbench fold)은 plan 그대로.
+
 ## Review Triage Log
+
+- Q1 [P2] 확정: 기존 실패 테스트는 쪽 읽기만 실패시켰다. fixture에 `policy_failure_from_read`(N번째 정책 읽기부터 실패)를 더하고, 후보별 재판정 읽기(두 번째)가 실패해도 후보가 나가지 않고 연결이 닫히며 recheck cursor에서 재연결하면 두 `material`이 오는 새 테스트 `candidate_recheck_failure_closes_the_connection_without_delivering_it_and_replay_delivers_it`를 더했다. 변이(후보 재판정 오류 삼킴)에서 실패함을 확인했다.
+- Q2 [P2] 확정: conformance 적대 2의 최종 단언이 앞 네 id만 고정해 두 view가 함께 빼도 통과할 수 있었다. `PersistenceHarness::attributes_streams_to_first_topic`(memory false, PG·Turso true)을 더해 등록 `(material_id, topic_id)` 목록 전체를 backend별로 고정한다(SQL backend는 `(attributed, 다른 사안)` 포함, memory는 제외). transcript 줄은 그대로.
+- Q3 [P3] 확정: 이름 테스트는 `pg`/`turso` feature 없이는 컴파일되지 않아 검증 명령이 0개를 돌렸다. Verification 명령을 `--features pg,turso`로 고쳤고 1개 실행을 확인했다.
+- 보류(Main 기록): 최종 인가 snapshot과 frame enqueue 사이의 철회 -- plan이 받아들인 유한 지연, 기존 동작.
 
 ## Design Notes
 
@@ -162,7 +185,7 @@ worktree의 cargo는 orchestrator가 준 환경(별도 target)으로, 한 번에
 - `cargo check --workspace --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso` -- expected: 성공(모든 `NotificationReadPort` 사용처·`PersistencePorts` 생성처가 맞음).
 - `cargo clippy -p ideapot-application -p ideapot-adapters -p ideapot-server --all-targets --features ideapot-adapters/pg,ideapot-adapters/turso -- -D warnings` -- expected: 경고 0.
 - `cargo test -p ideapot-application --test notifications` 와 `--test persistence_conformance` 와 `--lib` -- expected: 통과, memory transcript에 새 줄.
-- `cargo test -p ideapot-adapters --lib event_wire` -- expected: 이름 테스트 통과.
+- `cargo test -p ideapot-adapters --features pg,turso --lib event_wire` -- expected: 이름 테스트 통과.
 - `cargo test -p ideapot-server` -- expected: SSE lib 테스트(새 5개 포함)와 모든 서버 test target 통과, `golden/` 변경 없음.
 - `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55434/postgres cargo test -p ideapot-adapters --features pg --test pg_persistence_conformance -- --ignored` 와 `cargo test -p ideapot-adapters --features turso --test turso_persistence_conformance` -- expected: 통과, 새 transcript 줄이 memory와 같음.
 - PG 다음 Turso compose e2e(README :1067-1070, :1086-1089; 고유 `--project-name ideapot-e2e-1312-<hex>`, `COMPOSE_FILE=docker-compose.yml:/tmp/e2e-gate-override.yml BUILDX_BAKE_ENTITLEMENTS_FS=0`, worktree 디렉터리에서 `--build`) -- expected: 각각 전부 passed, 끝나면 그 project만 `down --volumes`. 공개 포트(127.0.0.1:5432 등) 때문에 main checkout의 compose 실행과 겹치지 않게 orchestrator가 순서를 잡는다.
@@ -182,3 +205,10 @@ worktree의 cargo는 orchestrator가 준 환경(별도 target)으로, 한 번에
 7. 테스트 카운터는 `policy_reads`를 더하고 `workbench_reads`는 0 단언용으로 남기며, 기존 단언 36곳(notifications.rs 33, sse/tests.rs 3)은 카운터 이름만 기계적으로 바꾼다.
 8. conformance transcript에 세 backend 공통으로 한 줄을 더한다(golden 파일 아님).
 9. e2e는 새 테스트 없이 PG 다음 Turso 전체를 worktree에서 고유 project 이름으로 돌리고, 포트 충돌을 피하려 main checkout의 compose 실행과 겹치지 않게 순서를 잡는다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `fc4ae35`, 커밋 전에 `5a4ee4c`(12.3·12.5 계획) 위로 옮기고 13.6과 함께 게이트를 돌렸다.
+- 게이트(워크트리 `wt-ideapot-sse`, 자체 target): fmt, clippy(workspace·s3·extract), workspace test 3074, local/s3 blob, extraction, pg_ignored, conformance(memory·Turso·PG transcript 동일), `xtask verify`, wasm build·clippy, license 모두 통과.
+- e2e: Turso 전체 180 passed. PG 전체는 178/180(실패 `consensus.spec.ts:167`의 v3 개정이 "Context changed" 경쟁으로 거절, `invariant-impact.spec.ts:25` goto 시간 초과, 그 때문에 `sharing-defaults` 미실행). 새 스택 표적 실행에서 `consensus.spec`·`invariant-impact.spec` `--repeat-each=3` 12 passed, `sharing-defaults.spec --no-deps` 1 passed.
+- 리뷰: gpt-6.1-sol(edge·blind), gpt-6.1-terra(감사); 구현자 sonnet-5.5와 다름. 위 Review Triage Log. 보류 1건(최종 인가와 enqueue 사이 철회)은 deferred-work.
