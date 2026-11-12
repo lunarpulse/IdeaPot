@@ -122,6 +122,23 @@ The `daemon` service shares `app`'s environment and blob volume and removes
 uploads that were never registered (see
 [Attachment upload lifecycle](#attachment-upload-lifecycle-ad-12)).
 
+Each server, daemon and CLI process bounds its command-guard PostgreSQL sessions
+to `IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS`, counted on the server: a slot is
+handed out again only after PostgreSQL confirms the previous guard backend has
+exited (a cancelled lock wait's backend can outlive its client's close by up to
+about a second), so `pg_stat_activity` never shows more guard sessions from one
+process than the limit. Unset or empty means four times that
+process's main pool size (20 for the server, 8 for the daemon and the CLI); a
+set value must be an integer from 1 to 1000, otherwise every PostgreSQL
+entry point, including `ideapot-cli migrate`, refuses to
+start. A command that finds all guard slots in use waits for one up to the
+main pool's acquire timeout (30 seconds for the server) and then fails with the
+existing storage error, writing nothing; retrying it with the same command id
+is safe. The limit is per process, so the main pools plus the guard pools of
+all running server, daemon and CLI processes must fit within PostgreSQL's
+`max_connections`. Guard sessions are named `ideapot-command-guard` in
+`pg_stat_activity`.
+
 From a LAN machine with a checkout and Node.js, run the browser-only smoke
 against the production server (no CLI or database access is needed):
 
@@ -399,6 +416,8 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres \
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres \
   cargo test -p ideapot-adapters --features pg --test pg_ledger \
   --test pg_access_upgrade -- --ignored
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres \
+  cargo test -p ideapot-adapters --features pg --test pg_command_guard -- --ignored
 ```
 
 Files written by the first Turso adapter (numeric event ids) are upgraded in
@@ -406,7 +425,7 @@ place by the Turso `migrate` step in one `BEGIN IMMEDIATE` transaction; a
 failed upgrade rolls back and leaves the event and receipt rows unchanged.
 
 PostgreSQL tests that accept `DATABASE_URL` (a role with `CREATEDB`; each creates its own
-throwaway databases): `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_sharing`,
+throwaway databases): `pg_workbench`, `pg_tracer`, `pg_ai_session`, `pg_sharing`, `pg_command_guard`,
 `pg_understanding`, `pg_ledger`, `pg_projection`, `pg_constitution_store`, `pg_presence`,
 `changefeed`, `seed_rerun` and the conformance test. `pg_access_upgrade` creates a schema in the database
 `DATABASE_URL` names (or the one `PGDATABASE` selects when the URL omits it), so point it at a database the role owns. Unset

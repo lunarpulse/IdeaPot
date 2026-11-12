@@ -3,13 +3,13 @@ title: 'advisory-lock guard 연결 bounding'
 type: 'refactor'
 ticket: '6'
 created: '2026-11-12'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'fc4ae358303a70de7a893a886f73252150890536'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
+review: 'quick'
+review_source: 'pinned'
 lenses_ran: []
 review_loop_iteration: 0
 followup_review_recommended: false
@@ -110,9 +110,32 @@ deferred: []
 
 ## Implementation Notes
 
+- 구현은 `fc4ae35` 기준으로 Code Map의 이름·줄을 다시 확인한 뒤 진행했다(계획의 `fe73058`과 이름은 같다). 새 의존성·`Cargo.lock` 변경·`crates/web/**`·`e2e/**` 수정은 없다.
+- 어댑터: `PgTopicStore`는 전용 lazy pool(`command_guards`, 크기 G, `idle_timeout(None)`·`max_lifetime(None)`·`min_connections(0)`, `application_name=ideapot-command-guard`, 시작 옵션 `client_connection_check_interval=1000`)을 연결 공급원으로 두고, 그 위에 `tokio::sync::Semaphore(G)`(`guard_slots`)를 **권위 있는 한도**로 둔다. `acquire_command_guard`: ① main pool `acquire_timeout` 안에서 슬롯(permit) 대기(FIFO, 초과 시 `warn!(limit)` + 기존 `database_error(PoolTimedOut)` → `Unavailable`), ② guard pool `acquire()` 직후 잠금 query보다 먼저 `close_on_drop()`, ③ `GuardSession`(연결+permit+backend pid)이 즉시 permit을 소유, ④ `SELECT pg_backend_pid()` 후 같은 잠금 SQL. span `guard_wait_ms`는 슬롯+pool 대기 시간(ms).
+- `GuardSession::drop`(정상 종료·오류·대기 취소 모두): 런타임이 있으면 정리 task를 spawn — 연결을 닫고(`close_on_drop`) main pool로 `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)`를 20ms 간격으로 조회해 backend가 사라진 것을 **확인한 뒤에야** permit을 반환한다(상한 5초, 초과 시 `warn!(limit)` 후 반환). 런타임이 없으면(`Handle::try_current()` 실패) 즉시 닫고 반환. pid가 아직 없던 시점(pid query 중 취소)에는 정리 task가 그 연결로 pid를 묻고(2초 제한), 실패하면 2초 대기 후 반환한다. pid만으로 매칭한다(다른 role의 `application_name`이 가려져도 영향 없음; pid 재사용은 대기만 길게 할 뿐).
+- 정상 종료도 확인 조회를 거친다: Terminate를 보낸 뒤 backend 종료는 비동기라 확인 없이 슬롯을 돌려주면 대체 연결과 겹칠 수 있고, 확인 비용은 main pool 조회 1~2회(보통 첫 조회에서 종료)이다. `command_guard_slots_available()`을 추가해 테스트가 "모든 슬롯 반환" 시점을 기다릴 수 있게 했다.
+- 잔여 위험: guard pool `acquire()`가 연결 수립 중에 취소되면(권한 슬롯만 쥔 상태) 수립 중이던 backend는 확인하지 않고 슬롯이 반환된다. 그 backend는 잠금 대기 없이 시작 단계라 소켓이 닫히면 바로 끝난다(`[INFERENCE]`, 테스트 없음).
+- 테스트(전부 통과): lib 단위 2개(`pg::topic_store`), CLI 테스트 2개(`guard_connections_env`), ignored PG 5개(`pg_command_guard`: 한도 안 포화·취소 대기 정리·취소 직후 대체 연결(a)·20회 반복 취소(b)·고갈 시 닫힌 거절), 기존 PG ignored `pg_workbench`(2)·`pg_ledger`(22)·`pg_context_change`(1)·`pg_sharing`(1)·`pg_access_upgrade`(4)·`pg_ai_session`(1)·`pg_understanding`(1)·`pg_agreement`(1)·`pg_tracer`(1), `cargo xtask conformance`(memory·Turso·PostgreSQL transcript 동일), Turso `turso_tracer`(7)·`turso_persistence_conformance`(13, 1 ignored), `cargo fmt --check`, workspace clippy `-D warnings`(pg, pg+turso) 경고 0.
+- 테스트 (a)/(b)의 측정: 별도 연결이 3ms 간격으로 `pg_stat_activity`의 `ideapot-command-guard` backend 수를 계속 표본해 최댓값이 G를 넘지 않음을 단언한다(최댓값 == G로 표본이 실제로 가득 찬 상태를 봤음도 단언). 테스트 끝에서는 `settled`(모든 슬롯 반환 + 서버측 0)를 기다린다: 정리 task가 아직 새 연결을 열고 있는 채로 하네스의 `DROP DATABASE`가 런타임 스레드를 막으면, 시작 단계 backend가 `ProcSignalBarrier`를 못 받아 `authentication_timeout`(60초)만큼 멈추는 것을 관찰했다.
+- 변이(각각 원복): ① `close_on_drop()` 제거 → 5개 모두 실패(예: `acquire timed out`, `timed out waiting for guard sessions to close`, 고갈 테스트의 `left: Err(Storage)`). ② `client_connection_check_interval` 제거 → 취소 대기 테스트가 `timed out waiting for the cancelled waiter's session to end`로, (a)가 `left: 3 / right: 2`로, (b)도 실패 → 옵션이 PG 18.6에서 실제로 효과가 있음이 확정. ③ 종료 확인 대기 제거(`confirm_backend_exit`가 닫은 직후 반환) → (a) `left: 3 / right: 2`, (b) 실패(리뷰의 P1이 실제 재현됨). ④ CLI의 `validate_command_guard_connections_env()` 호출 제거 → `migrate_refuses_an_invalid_guard_connection_setting` 실패.
+- 테스트 1의 포화 구간은 진입 수(`entered`)와 서버측 수를 10회 표본으로 단언하고, 전환 구간의 서버측 수는 (a)/(b)의 연속 표본이 맡는다.
+- 테스트 파일에는 `#[allow(clippy::...)]`가 없다(`Result` 반환 테스트와 `?`).
+- CLI: `database_pool()`(migrate·seed·workbench 등 모든 PG CLI 경로)이 연결 전에 `validate_command_guard_connections_env()`(어댑터의 같은 순수 파서)를 호출한다. 서버·daemon은 `PgTopicStore::from_env`를 이미 거친다.
+
 ## Plan Change Log
 
+- 한도 기본값: Boundaries 문장(`max(1, main×4)`)은 main 0에서 1이고 Tasks 표는 0→4라 서로 어긋난다. 보수적인(더 큰) 쪽으로 `max(main,1)×4` 후 상한 1000을 택했다(0→4, 1→4, 5→20, 300→1000). 실제 pool은 `max_connections` 0이 되지 않으므로 운영 영향 없음.
+- `from_env`의 `CURSOR_KEY` 오류는 계획대로 고정 문장이며, 환경 변수 미설정·hex 오류·길이 오류 모두 같은 문장이다. `IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS`가 유니코드가 아니어도 고정 한도 문장으로 시작 실패한다.
+- `guard_wait_ms` 계측은 `std::time::Instant`가 workspace `clippy.toml`에서 금지라 `tokio::time::Instant`를 쓴다(테스트도 동일). `ClockPort`는 어댑터 pool 대기 측정에 맞지 않아 쓰지 않았다.
+- (리뷰 R1) 한도의 권위를 pool `max_connections`에서 슬롯 세마포어로 옮겼다. sqlx의 `close_on_drop`은 클라이언트가 Terminate를 보내고 소켓을 닫으면 pool permit을 반환하는데, 잠금을 기다리던 backend는 `client_connection_check_interval`(1초)까지 남을 수 있어 대체 연결이 겹쳐 서버측 guard backend가 G를 넘을 수 있었다. 슬롯은 backend 종료를 `pg_stat_activity`로 확인한 뒤에만 반환한다(Boundaries의 "취소된 대기는 서버에서도 끝난다"·"한도 = 서버측 guard 세션 수"를 지키는 구현 변경; intent 문장은 그대로). Boundaries의 "guard pool `max_connections(limit)`…" 구성은 연결 공급원으로 유지한다. 새 의존성은 없고 `ideapot-adapters`의 `pg` feature에 `tokio/sync`·`tokio/time`·`tokio/rt`를 명시했다(`Cargo.lock` 불변).
+- 공개 API 추가: `PgTopicStore::command_guard_slots_available()`(테스트·진단용), `validate_command_guard_connections_env()`(CLI 시작 검증용). 로깅은 계획대로 고갈 시 `warn!(limit)`이고, 종료 미확인(5초 초과) 때도 `warn!(limit)` 한 줄이다(key·principal 없음).
+- 테스트 3개 → 5개(취소 직후 대체 연결, 반복 취소 추가); 변이 ①은 `detach()`가 더는 타입상 불가능한 구조라 `close_on_drop()` 제거로 바꿨다.
+
 ## Review Triage Log
+
+- R1 [P1, gpt-6.1-sol·terra] **수락·재현.** 변이 ③(확인 대기 제거)에서 취소 직후 대체 연결 테스트가 `left: 3, right: 2`로 실패해 서버측 backend가 한도를 넘음을 확인했다. 위 구현(세마포어 슬롯 + 종료 확인)으로 해결, (a)·(b) 통과.
+- R2 [P2, terra] **수락.** `cli migrate`는 `PgTopicStore`를 만들지 않아 잘못된 값을 받았다. `database_pool()`이 `validate_command_guard_connections_env()`를 호출하도록 하고 CLI 테스트(`crates/cli/tests/guard_connections_env.rs`, 잘못된 값 4개 거절·유효한 값 3개 통과; 검증은 `DATABASE_URL`보다 먼저)를 추가했다.
+- R3 [P3, terra] **수락.** `crates/adapters/tests/pg_command_guard.rs`의 `#[allow(clippy::unwrap_used, clippy::expect_used)]`를 없애고 `Result` 반환 테스트·헬퍼로 재구성했다. 해당 lint는 기본 설정에서 켜져 있지 않았지만 새 allow 금지 제약에 따른다.
 
 ## Design Notes
 
@@ -175,3 +198,12 @@ let command_guards = PgPoolOptions::new()
 8. compose는 `&app-env`에 빈 기본 passthrough 한 줄만 더하고, 파일럿 프로필의 값은 엔트리 2·11이 정한다.
 9. 새 ignored PG 테스트를 hosted CI의 conformance job에 더한다(엔트리 8의 통과 기록 대상).
 10. 한도 증명은 포화 구간의 서버측 `pg_stat_activity` 수(== G)와 테스트 decorator의 연속 진입 수(≤ G)로 한다. 전환 구간의 서버측 연속 샘플링은 backend 종료·등록 겹침 때문에 단언하지 않는다.
+
+## Auto Run Result
+
+- status: built. 기준 revision `fc4ae35`.
+- 게이트(워크트리, 자체 target): fmt, clippy(workspace, s3, extract), workspace test 3018 passed, local/s3 blob, extraction, pg_ignored, conformance(memory/Turso/PG 같은 transcript), xtask verify, wasm build/clippy, license 통과. 이 엔트리는 compose e2e 대상이 아니다(어댑터 내부 한도, verify는 PG 테스트).
+- 새 PG ignored 테스트 `pg_command_guard` 5개와 CLI 테스트 2개, 단위 2개. 변이 확인: `close_on_drop`, 연결 확인 간격, 종료 확인 대기, CLI 검증을 각각 제거해 해당 테스트가 실패함을 보였다.
+- 리뷰: gpt-6.1-sol(edge), gpt-6.1-terra(감사); 구현자 sonnet-5.5와 다름. P1(취소된 대기자의 backend가 종료되기 전 슬롯이 반납되어 서버측 연결이 한도를 넘을 수 있음)을 semaphore + backend 종료 확인으로 고쳤고, P2(CLI migrate의 한도 검증)·P3(clippy allow 제거)도 반영했다.
+- 사용자 WIP 없음(관측 작업은 이미 커밋됨).
+- 2026-11-12 병합 게이트: 13.12와 함께 `5a4ee4c` 위로 옮겨 전체 게이트를 다시 돌렸다(workspace test 3074, conformance 3 backend 동일, Turso e2e 180 passed, PG e2e는 부하 flake 2건을 표적 재실행으로 통과). 처음 게이트에서 빠졌던 compose e2e가 이것으로 채워졌다.

@@ -1023,6 +1023,9 @@ fn argument<'a>(args: &'a [String], name: &str) -> Result<&'a str, Box<dyn std::
 }
 
 async fn database_pool() -> Result<sqlx::PgPool, Box<dyn std::error::Error>> {
+    // Every PostgreSQL path (including `migrate`, which builds no store) refuses
+    // an invalid command-guard setting before it connects.
+    ideapot_adapters::pg::topic_store::validate_command_guard_connections_env()?;
     let database_url = std::env::var("DATABASE_URL")?;
     Ok(sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)

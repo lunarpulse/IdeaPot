@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 llm = ["dep:reqwest", "dep:tracing", "dep:opentelemetry"]
 sandbox = []
-pg = ["dep:sqlx", "dep:tokio", "dep:tracing"]
+pg = ["dep:sqlx", "dep:tokio", "dep:tracing", "tokio/sync", "tokio/time", "tokio/rt"]
 turso = ["dep:turso", "dep:tokio", "dep:tracing"]
 acquisition = []
 anchoring = []
@@ -167,6 +167,11 @@ required-features = ["pg"]
 [[test]]
 name = "pg_context_change"
 path = "tests/pg_context_change.rs"
+required-features = ["pg"]
+
+[[test]]
+name = "pg_command_guard"
+path = "tests/pg_command_guard.rs"
 required-features = ["pg"]
 
 [[test]]

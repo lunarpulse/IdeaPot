@@ -75,7 +75,7 @@ fn compose_pg(pool: sqlx::PgPool) -> Composition {
     let (ledger_writer, ledger_reader) = ideapot_adapters::pg::ledger::make_pg_ledger(pool.clone());
     let topic_store = Arc::new(
         ideapot_adapters::pg::topic_store::PgTopicStore::from_env(pool.clone())
-            .expect("CURSOR_KEY must be a 32-byte hexadecimal secret"),
+            .unwrap_or_else(|error| panic!("{error}")),
     );
     let accounts: Arc<dyn AccountStore> = Arc::new(
         ideapot_adapters::pg::accounts::PgAccounts::new(pool.clone()),

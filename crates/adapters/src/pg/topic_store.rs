@@ -14,10 +14,77 @@ use ideapot_application::{
     MaterialAttachment, ReservationState, TopicSnapshotGuardScope,
 };
 use ideapot_kernel::{hashchain::ActorKind, LedgerPosition, Uuid};
-use sqlx::{postgres::PgRow, types::Json, PgConnection, PgPool, Row};
+use sqlx::{
+    pool::PoolConnection,
+    postgres::{PgPoolOptions, PgRow},
+    types::Json,
+    PgConnection, PgPool, Postgres, Row,
+};
 use std::collections::{BTreeSet, HashMap};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::ledger::{PG_ADVISORY_LEDGER_BARRIER, PG_ADVISORY_LEDGER_NS};
+
+/// `application_name` of every command-guard session, so operators and tests
+/// can see them in `pg_stat_activity`.
+pub const PG_COMMAND_GUARD_APPLICATION_NAME: &str = "ideapot-command-guard";
+/// Environment variable that sets the number of command-guard sessions a store
+/// may hold open at once.
+pub const PG_COMMAND_GUARD_CONNECTIONS_ENV: &str = "IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS";
+const COMMAND_GUARD_LIMIT_MAX: u32 = 1000;
+const COMMAND_GUARD_LIMIT_ERROR: &str =
+    "IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS must be an integer from 1 to 1000";
+const CURSOR_KEY_ERROR: &str = "CURSOR_KEY must be a 32-byte hexadecimal secret";
+
+/// The guard-session limit: `raw` (the environment value) when present and
+/// valid, otherwise the main pool's `max_connections` times four, kept within
+/// 1..=1000. A present but invalid value is an error, never a silent default.
+fn command_guard_limit(
+    raw: Option<&str>,
+    main_max_connections: u32,
+) -> Result<NonZeroU32, &'static str> {
+    match raw {
+        None | Some("") => {
+            let default = main_max_connections
+                .max(1)
+                .saturating_mul(4)
+                .min(COMMAND_GUARD_LIMIT_MAX);
+            NonZeroU32::new(default).ok_or(COMMAND_GUARD_LIMIT_ERROR)
+        }
+        Some(value) => value
+            .parse::<u32>()
+            .ok()
+            .filter(|limit| (1..=COMMAND_GUARD_LIMIT_MAX).contains(limit))
+            .and_then(NonZeroU32::new)
+            .ok_or(COMMAND_GUARD_LIMIT_ERROR),
+    }
+}
+
+/// The limit `IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS` selects for a main pool of
+/// `main_max_connections`; the error is the fixed sentence.
+fn configured_command_guard_limit(
+    main_max_connections: u32,
+) -> Result<NonZeroU32, Box<dyn std::error::Error>> {
+    let configured = match std::env::var(PG_COMMAND_GUARD_CONNECTIONS_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => return Err(COMMAND_GUARD_LIMIT_ERROR.into()),
+    };
+    Ok(command_guard_limit(
+        configured.as_deref(),
+        main_max_connections,
+    )?)
+}
+
+/// Refuses an invalid `IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS` for start-up paths
+/// that open a PostgreSQL pool without building a store (for example
+/// migration), so every PostgreSQL entry point rejects the same values.
+pub fn validate_command_guard_connections_env() -> Result<(), Box<dyn std::error::Error>> {
+    configured_command_guard_limit(1).map(|_| ())
+}
 
 /// One session stream's `AiSession` rows, with the columns `decode_recorded_row`
 /// needs to verify them, in stream order.
@@ -40,24 +107,72 @@ const EXCHANGE_EVENTS_QUERY: &str = "SELECT stream_id, stream_version, schema_ve
 #[derive(Clone)]
 pub struct PgTopicStore {
     pool: PgPool,
+    /// Dedicated pool the guard sessions are opened from, sized to the limit.
+    command_guards: PgPool,
+    /// One permit per allowed guard backend; the authoritative bound.
+    guard_slots: Arc<Semaphore>,
     cursor: ChaChaCursorToken,
 }
 
 impl PgTopicStore {
+    /// A store whose guard limit is the default: four times the main pool's
+    /// `max_connections`, within 1..=1000.
     pub fn new(pool: PgPool, cursor_key: [u8; 32]) -> Self {
+        let limit = command_guard_limit(None, pool.options().get_max_connections())
+            .unwrap_or(NonZeroU32::MIN);
+        Self::with_command_guard_limit(pool, cursor_key, limit)
+    }
+
+    /// A store that opens at most `limit` command-guard sessions at once. The
+    /// guard pool is lazy and runs no maintenance task, so this is safe to
+    /// call outside a Tokio runtime.
+    pub fn with_command_guard_limit(pool: PgPool, cursor_key: [u8; 32], limit: NonZeroU32) -> Self {
+        let options = (*pool.connect_options())
+            .clone()
+            .application_name(PG_COMMAND_GUARD_APPLICATION_NAME)
+            .options([("client_connection_check_interval", "1000")]);
+        let command_guards = PgPoolOptions::new()
+            .max_connections(limit.get())
+            .min_connections(0)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .acquire_timeout(pool.options().get_acquire_timeout())
+            .connect_lazy_with(options);
         Self {
             pool,
+            command_guards,
+            guard_slots: Arc::new(Semaphore::new(limit.get() as usize)),
             cursor: ChaChaCursorToken::new(cursor_key),
         }
     }
 
+    /// Reads `CURSOR_KEY` and `IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS`. Both
+    /// errors are fixed sentences; neither echoes the configured value.
     pub fn from_env(pool: PgPool) -> Result<Self, Box<dyn std::error::Error>> {
-        let encoded = std::env::var("CURSOR_KEY")?;
-        let bytes = hex::decode(encoded)?;
-        let cursor_key: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| "CURSOR_KEY must contain exactly 32 bytes encoded as hex")?;
-        Ok(Self::new(pool, cursor_key))
+        let cursor_key: [u8; 32] = std::env::var("CURSOR_KEY")
+            .ok()
+            .and_then(|encoded| hex::decode(encoded).ok())
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(CURSOR_KEY_ERROR)?;
+        let limit = configured_command_guard_limit(pool.options().get_max_connections())?;
+        let store = Self::with_command_guard_limit(pool, cursor_key, limit);
+        tracing::info!(
+            command_guard_connections = store.command_guard_limit_value(),
+            "command guard pool configured"
+        );
+        Ok(store)
+    }
+
+    /// The number of command-guard sessions this store may hold open at once.
+    pub fn command_guard_limit_value(&self) -> u32 {
+        self.command_guards.options().get_max_connections()
+    }
+
+    /// The guard slots not currently held. A slot comes back only after its
+    /// backend is confirmed gone, so this equals the limit exactly when no guard
+    /// session or backend exit confirmation is outstanding.
+    pub fn command_guard_slots_available(&self) -> usize {
+        self.guard_slots.available_permits()
     }
 
     fn cursor_token(&self, position: i64) -> Result<String, PortError> {
@@ -98,38 +213,195 @@ impl PgTopicStore {
     }
 }
 
+/// One dedicated session that owns the advisory lock, and the slot it uses.
+///
+/// The slot (a semaphore permit) is the authoritative bound on guard backends.
+/// It is not released when the client closes the connection but only after the
+/// PostgreSQL backend is confirmed gone: a backend that was waiting for the lock
+/// when its client vanished can linger until `client_connection_check_interval`
+/// notices, and releasing the slot earlier would let a replacement connect
+/// beside it and exceed the limit. Dropping the session (a finished command, an
+/// error, or a cancelled wait) closes the connection, which releases the lock,
+/// and a task confirms the backend exit before returning the slot.
+struct GuardSession {
+    connection: Option<PoolConnection<Postgres>>,
+    permit: Option<OwnedSemaphorePermit>,
+    /// The backend's process id, known once the first query has answered.
+    backend_pid: Option<i32>,
+    main: PgPool,
+    limit: u32,
+}
+
+impl Drop for GuardSession {
+    fn drop(&mut self) {
+        let (Some(connection), Some(permit)) = (self.connection.take(), self.permit.take()) else {
+            return;
+        };
+        let (main, limit, backend_pid) = (self.main.clone(), self.limit, self.backend_pid);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    confirm_backend_exit(connection, backend_pid, &main, limit).await;
+                    drop(permit);
+                });
+            }
+            // No runtime to confirm on: close and release at once.
+            Err(_) => {
+                drop(connection);
+                drop(permit);
+            }
+        }
+    }
+}
+
+const BACKEND_EXIT_POLL: Duration = Duration::from_millis(20);
+const BACKEND_EXIT_CAP: Duration = Duration::from_secs(5);
+/// How long to hold a slot whose backend pid is unknown (the wait was cancelled
+/// before the pid query answered): longer than the one-second connection check.
+const BACKEND_EXIT_UNKNOWN_PID_GRACE: Duration = Duration::from_secs(2);
+
+/// Closes `connection` and returns once its backend no longer appears in
+/// `pg_stat_activity` (queried through the main pool), or after a hard cap.
+/// Matching on the pid alone keeps this independent of the role's visibility of
+/// other sessions' columns; a recycled pid only makes the wait longer.
+async fn confirm_backend_exit(
+    mut connection: PoolConnection<Postgres>,
+    backend_pid: Option<i32>,
+    main: &PgPool,
+    limit: u32,
+) {
+    let deadline = tokio::time::Instant::now() + BACKEND_EXIT_CAP;
+    let backend_pid = match backend_pid {
+        Some(pid) => Some(pid),
+        // Cancelled before the pid was read: the session is idle, ask it now.
+        None => tokio::time::timeout(
+            BACKEND_EXIT_UNKNOWN_PID_GRACE,
+            query_backend_pid(&mut connection),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok),
+    };
+    // `close_on_drop` is set, so dropping the connection closes the session.
+    drop(connection);
+    let Some(pid) = backend_pid else {
+        tokio::time::sleep(BACKEND_EXIT_UNKNOWN_PID_GRACE).await;
+        tracing::warn!(limit, "command guard backend termination not confirmed");
+        return;
+    };
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            tracing::warn!(limit, "command guard backend termination not confirmed");
+            return;
+        }
+        let present = tokio::time::timeout(
+            remaining,
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)",
+            )
+            .bind(pid)
+            .fetch_one(main),
+        )
+        .await;
+        if matches!(present, Ok(Ok(false))) {
+            return;
+        }
+        tokio::time::sleep(BACKEND_EXIT_POLL).await;
+    }
+}
+
+async fn query_backend_pid(connection: &mut PoolConnection<Postgres>) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+        .fetch_one(&mut **connection)
+        .await
+}
+
 struct PgCommandExecutionGuard {
-    _connection: PgConnection,
+    _session: GuardSession,
 }
 
 impl CommandExecutionGuard for PgCommandExecutionGuard {}
 
 #[async_trait::async_trait]
 impl CommitPort for PgTopicStore {
-    #[tracing::instrument(skip(self, key), fields(command_type = %key.command_type, topic_id = %key.scope_marker))]
+    #[tracing::instrument(
+        skip(self, key),
+        fields(
+            command_type = %key.command_type,
+            topic_id = %key.scope_marker,
+            guard_wait_ms = tracing::field::Empty,
+        )
+    )]
     async fn acquire_command_guard(
         &self,
         key: &ideapot_application::IdempotencyKey,
     ) -> Result<Box<dyn CommandExecutionGuard>, PortError> {
-        // Detach the lock connection from the pool while it waits and is held.
-        // Dropping the connection ends the PostgreSQL session and releases the
-        // advisory lock, including on cancellation.
-        let mut connection = self.pool.acquire().await.map_err(database_error)?.detach();
-        sqlx::query(
-            "SELECT pg_advisory_lock(hashtextextended( \
-                 jsonb_build_array($1::text, $2::text, $3::text, $4::text, $5::text)::text, 0))",
+        // A slot bounds the guard backends; a full store waits (FIFO) up to the
+        // main pool's acquire timeout, then refuses through the existing
+        // `Unavailable` mapping. The session comes from the dedicated pool.
+        // `close_on_drop` is set before any lock query: a session that holds or
+        // awaits the advisory lock must never return to the pool, because the
+        // lock is re-entrant within a session and a reused session would let
+        // two commands with the same key through.
+        let waited = tokio::time::Instant::now();
+        let limit = self.command_guard_limit_value();
+        let acquire_timeout = self.pool.options().get_acquire_timeout();
+        let permit = match tokio::time::timeout(
+            acquire_timeout,
+            Arc::clone(&self.guard_slots).acquire_owned(),
         )
-        .bind("ideapot:command-execution")
-        .bind(key.principal_id.to_string())
-        .bind(&key.command_type)
-        .bind(&key.scope_marker)
-        .bind(key.key.to_string())
-        .execute(&mut connection)
         .await
-        .map_err(database_error)?;
-        Ok(Box::new(PgCommandExecutionGuard {
-            _connection: connection,
-        }))
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_closed)) => return Err(database_error(sqlx::Error::PoolClosed)),
+            Err(_elapsed) => {
+                tracing::Span::current()
+                    .record("guard_wait_ms", waited.elapsed().as_millis() as u64);
+                tracing::warn!(limit, "command guard pool exhausted");
+                return Err(database_error(sqlx::Error::PoolTimedOut));
+            }
+        };
+        let acquired = self.command_guards.acquire().await;
+        tracing::Span::current().record("guard_wait_ms", waited.elapsed().as_millis() as u64);
+        let mut connection = acquired.map_err(|error| {
+            if matches!(error, sqlx::Error::PoolTimedOut) {
+                tracing::warn!(limit, "command guard pool exhausted");
+            }
+            database_error(error)
+        })?;
+        connection.close_on_drop();
+        // From here the session owns the slot: any drop, including a cancelled
+        // wait, closes the connection and confirms the backend's exit first.
+        let mut session = GuardSession {
+            connection: Some(connection),
+            permit: Some(permit),
+            backend_pid: None,
+            main: self.pool.clone(),
+            limit,
+        };
+        if let Some(connection) = session.connection.as_mut() {
+            session.backend_pid = Some(
+                query_backend_pid(connection)
+                    .await
+                    .map_err(database_error)?,
+            );
+        }
+        if let Some(connection) = session.connection.as_mut() {
+            sqlx::query(
+                "SELECT pg_advisory_lock(hashtextextended( \
+                     jsonb_build_array($1::text, $2::text, $3::text, $4::text, $5::text)::text, 0))",
+            )
+            .bind("ideapot:command-execution")
+            .bind(key.principal_id.to_string())
+            .bind(&key.command_type)
+            .bind(&key.scope_marker)
+            .bind(key.key.to_string())
+            .execute(&mut **connection)
+            .await
+            .map_err(database_error)?;
+        }
+        Ok(Box::new(PgCommandExecutionGuard { _session: session }))
     }
     async fn lookup_idempotent(
         &self,
@@ -1928,5 +2200,56 @@ fn content_insert_error(error: sqlx::Error) -> PortError {
         PortError::Conflict
     } else {
         database_error(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ERROR: &str = "IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS must be an integer from 1 to 1000";
+
+    #[test]
+    fn guard_limit_parses_configured_values_and_defaults() {
+        let limit = |raw: Option<&str>, main: u32| command_guard_limit(raw, main).map(|n| n.get());
+        assert_eq!(limit(Some("1"), 5), Ok(1));
+        assert_eq!(limit(Some("1000"), 5), Ok(1000));
+        assert_eq!(limit(Some("7"), 300), Ok(7));
+        for invalid in [
+            "0",
+            "1001",
+            "-1",
+            "abc",
+            " 3",
+            "3 ",
+            "1.5",
+            "+",
+            "4294967296",
+        ] {
+            assert_eq!(limit(Some(invalid), 5), Err(ERROR), "{invalid:?}");
+        }
+        for (main, default) in [(0, 4), (1, 4), (5, 20), (300, 1000), (u32::MAX, 1000)] {
+            assert_eq!(limit(None, main), Ok(default), "unset, main {main}");
+            assert_eq!(limit(Some(""), main), Ok(default), "empty, main {main}");
+        }
+    }
+
+    #[test]
+    fn store_builds_outside_a_runtime_with_the_default_limit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let pool = runtime.block_on(async {
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(5)
+                .connect_lazy("postgres://u@127.0.0.1:1/x")
+                .expect("lazy pool")
+        });
+        // No Tokio runtime is entered here: building the store must not spawn.
+        let store = PgTopicStore::new(pool, [7; 32]);
+        assert_eq!(store.command_guard_limit_value(), 20);
+        drop(store);
+        drop(runtime);
     }
 }

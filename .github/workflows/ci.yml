@@ -137,6 +137,8 @@ jobs:
         # (pg_access_upgrade); fresh-database conformance cannot catch an
         # upgrade regression.
         run: cargo test -p ideapot-adapters --features pg --test pg_ledger --test pg_access_upgrade -- --ignored --nocapture
+      - name: Command-guard connection bound (ignored tests, PostgreSQL)
+        run: cargo test -p ideapot-adapters --features pg --test pg_command_guard -- --ignored --nocapture
       - name: S3 BlobStorePort and attachment lifecycle suites (ignored tests, RustFS)
         run: cargo test -p ideapot-adapters --features s3 --test s3_blob_store -- --ignored --nocapture
 
