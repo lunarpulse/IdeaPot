@@ -3,7 +3,7 @@ title: 'e2e helper 통합: 표면 이동·폼 열기·준비 대기를 공용 he
 type: 'refactor'
 ticket: '2'
 created: '2026-11-12'
-status: 'built'
+status: done
 baseline_revision: '6a122c9e9adc11ea382103a4904ce592161882b5'
 route: 'full'
 route_source: 'pinned'
