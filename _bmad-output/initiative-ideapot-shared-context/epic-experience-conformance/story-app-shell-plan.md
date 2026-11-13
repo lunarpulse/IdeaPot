@@ -3,7 +3,7 @@ title: '앱 셸: workspace-nav, context-header, 신원과 로그아웃, 페이�
 type: 'feature'
 ticket: '5'
 created: '2026-11-12'
-status: 'built'
+status: done
 baseline_revision: '5a4ee4cba980f31ea57eb47a13dca544f4cade06'
 route: 'full'
 route_source: 'pinned'
