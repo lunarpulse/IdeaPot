@@ -3,7 +3,7 @@ title: '폼 규약 공용화: 일괄 검증, 첫 오류로 포커스, 조건부 
 type: 'feature'
 ticket: '8'
 created: '2026-11-13'
-status: built
+status: done
 baseline_revision: '8dd133f69df1b75154600fa7ce0df8a7ad07ee12'
 route: 'full'
 route_source: 'auto'
