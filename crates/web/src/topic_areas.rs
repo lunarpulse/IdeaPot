@@ -1,0 +1,155 @@
+//! The understanding and stance screen and the decision screen of a topic.
+//! Each puts the context-summary and the evidence the judgment relies on above
+//! the existing panel, which is mounted as it is: the panel's own structure,
+//! wording and member states are not part of this screen.
+
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::workbench::TopicWorkbenchWire;
+
+use crate::claim_record::ClaimRecord;
+use crate::context_header::{ContentView, TopicContext};
+use crate::context_summary::ContextSummary;
+use crate::controls::{DetailDisclosure, EmptyState};
+use crate::i18n::{use_text, Msg};
+use crate::topic_frame::{use_hydrated, AreaPending, TopicFrameState};
+use crate::workspace_nav::Area;
+
+/// The summary and, closed by default, the claims and objections the judgment
+/// relies on, shown in place. The access limit stays in the closed
+/// disclosure's summary line, and the summary above it keeps the disagreements,
+/// conditions and uncertainty, so closing it hides nothing that must be seen.
+/// A link to a claim or an objection (the address fragment, or a request from
+/// the private AI) opens the disclosure and scrolls to the record; opening and
+/// closing never touch the panel below.
+#[component]
+pub(crate) fn ReliedEvidence(
+    data: Rc<TopicWorkbenchWire>,
+    current: Area,
+    reload: u64,
+    workbench_revision: Signal<u64>,
+    selected_objection: Signal<Option<Uuid>>,
+    mut detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
+) -> Element {
+    let t = use_text();
+    use_effect(crate::section_scroll::reveal_fragment_in_relied_evidence);
+    use_effect(move || {
+        let Some(request) = detail_request() else {
+            return;
+        };
+        let target = request.target;
+        if target.starts_with("claim-") || target.starts_with("objection-") {
+            crate::section_scroll::reveal_record_in_relied_evidence(&target);
+            detail_request.set(None);
+        }
+    });
+    let note = (data.inaccessible_evidence_count > 0).then(|| {
+        t.get(Msg::InaccessibleEvidence(data.inaccessible_evidence_count))
+            .into_owned()
+    });
+    rsx! {
+        ContextSummary { data: data.clone(), current, related_members: false }
+        DetailDisclosure {
+            id: "relied-evidence".to_owned(),
+            summary: t.get(Msg::EvidenceReliedOn(data.claims.len())).into_owned(),
+            note,
+            if data.claims.is_empty() {
+                EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+            } else {
+                ul { class: "claim-list item-list",
+                    for claim in data.claims.iter() {
+                        ClaimRecord {
+                            key: "{claim.claim_id}",
+                            data: data.clone(),
+                            claim: claim.clone(),
+                            current,
+                            readonly: true,
+                            reload,
+                            workbench_revision,
+                            selected_objection,
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `/topics/:topic_id/understanding`.
+#[component]
+pub(crate) fn UnderstandingArea(topic_id: String) -> Element {
+    let state = use_context::<TopicFrameState>();
+    let hydrated = use_hydrated();
+    // A document load or a router move to an address with a fragment.
+    use_effect(crate::section_scroll::scroll_to_location_hash_when_drawn);
+    let Some(snapshot) = state.workbench.snapshot() else {
+        return rsx! { AreaPending {} };
+    };
+    rsx! {
+        section {
+            class: "section stack",
+            "data-area": "understanding",
+            "data-hydrated": "{hydrated}",
+            "data-reflected-cursor": "{snapshot.cursor}",
+            ReliedEvidence {
+                data: snapshot.data.clone(),
+                current: Area::Understanding,
+                reload: snapshot.reload,
+                workbench_revision: state.workbench_revision,
+                selected_objection: state.selected_objection,
+                detail_request: state.detail_request,
+            }
+            crate::understanding::TopicUnderstanding { key: "understanding-{topic_id}", topic_id: topic_id.clone() }
+        }
+    }
+}
+
+/// `/topics/:topic_id/decision`. The official view shows the official content
+/// in place of the relied-on evidence; the decision panel is the same in both.
+#[component]
+pub(crate) fn DecisionArea(topic_id: String) -> Element {
+    let state = use_context::<TopicFrameState>();
+    let context = use_context::<TopicContext>();
+    let hydrated = use_hydrated();
+    // A document load or a router move to an address with a fragment.
+    use_effect(crate::section_scroll::scroll_to_location_hash_when_drawn);
+    let Some(snapshot) = state.workbench.snapshot() else {
+        return rsx! { AreaPending {} };
+    };
+    let official = (context.view)() == ContentView::Official;
+    rsx! {
+        section {
+            class: "section stack",
+            "data-area": "decision",
+            "data-hydrated": "{hydrated}",
+            "data-reflected-cursor": "{snapshot.cursor}",
+            if official {
+                crate::official::OfficialContent {
+                    key: "official-{topic_id}",
+                    topic_id: topic_id.clone(),
+                    points: crate::official::open_points(&snapshot.data),
+                    detail_request: state.detail_request,
+                }
+            }
+            // Exploration content is hidden in the official view, never
+            // unmounted: the decision panel's premise links name claims in it.
+            div { hidden: official,
+                ReliedEvidence {
+                    data: snapshot.data.clone(),
+                    current: Area::Decision,
+                    reload: snapshot.reload,
+                    workbench_revision: state.workbench_revision,
+                    selected_objection: state.selected_objection,
+                    detail_request: state.detail_request,
+                }
+            }
+            crate::agreement::TopicAgreement {
+                key: "agreement-{topic_id}",
+                topic_id: topic_id.clone(),
+                private_session: state.session,
+            }
+        }
+    }
+}

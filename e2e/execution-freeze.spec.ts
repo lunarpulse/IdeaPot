@@ -6,10 +6,11 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, commandId, confirmNoChange, conflict, decisionPanel, differ, disclosure, events,
-  executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, haltedClosed, haltedOpen, haltedState, holds, impactChange, live, missing,
-  officialContent, officialize, officialTopic, openHeading, openImpactReview, openOfficialView, openPreview, probe, ready, reconsiderationPanel, recordProgress,
-  registerExecution, reloadReflected, replay, routes, stateDecision, stateJudgment, statusLine, understanding, uuid, workbench,
+  executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, goToArea, haltedClosed, haltedOpen, haltedState, holds, impactChange, live, missing,
+  officialContent, officialize, officialTopic, openDecision, openHeading, openImpactReview, openOfficialView, openPreview, openTopic, openTopicAttention, probe, reconsiderationPanel, recordProgress,
+  registerExecution, reloadReflected, replay, settledTopicText, stateDecision, stateJudgment, statusLine, topicLine, understanding, uuid, workbench,
 } from "./support";
+import { pin } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -99,6 +100,9 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     const reads = fixture.pages.map(page => executionsRead<ExecutionsRead>(page, topic, value => numbered(value, 1)?.state === "halted"));
     const expectedReasons = [haltedReason(1, 1, 1), haltedReason(2, 1, 1), neededReason(3, 1, 1)].sort();
     const judges = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => executionReasons(list).length === 3));
+    // The observer's decision tab is open before the revision: the reconsideration heading must arrive on it live, without navigation.
+    const observerDecision = await secondTab(observer, topic, "decision");
+    const observerDecisionStays = await pin(observerDecision);
     revise(fixture, 1, `Log corrected ${unique}`);
     const t = a + 1;
     await topicAt(fixture, t);
@@ -177,7 +181,7 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
       return ["execution", "agreement", "topic"].every(kind => seen.has(kind));
     }, cliLive).toBe(true);
     // The unrelated member sees the halted execution (above) but gets no request item.
-    const bystander = await freshAttention(consultant, topic);
+    const bystander = await openTopicAttention<AttentionList>(consultant, topic);
     await expect(executionItem(consultant, 1)).toHaveAttribute("data-execution-state", "halted");
     expect(executionReasons(bystander)).toEqual([]);
 
@@ -206,7 +210,10 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     await expect(executionRequest(otherOwner, 1)).toHaveCount(0);
     await recordProgress<ProgressRequest>(otherObserver, 1, `Other draft sent ${other.unique}`, false);
 
-    // S-08 and the official view carry no execution wording (after their positive reconsideration lines).
+    await expect(reconsiderationPanel(observerDecision).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1), cliLive);
+    await observerDecisionStays();
+    // S-08 and the official view carry no execution wording (after their positive reconsideration lines); both are on the decision area.
+    await goToArea(observer, "decision");
     await expect(reconsiderationPanel(observer).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1));
     await expect(decisionPanel(observer).getByText(/\bexecutions?\b/i)).toHaveCount(0);
     await openOfficialView(observer);
@@ -267,22 +274,28 @@ test("a halted execution resumes only on every required judge's Resume after the
     }
     await refuse(observer, contract, 1, haltedRefusal);
 
-    // Every related member confirms that no change is needed: the reconsideration closes, the execution stays halted.
-    await confirmNoChange(owner, `The log is mirrored elsewhere ${unique}`);
-    const closing = await confirmNoChange(observer, `The mirror is kept current ${unique}`);
+    // Every related member confirms on the decision area, in a second tab of the same session, that no change is needed: the
+    // reconsideration closes, and the overview each member kept open before the confirmations shows the execution still halted
+    // without navigating.
+    const stays = await Promise.all(fixture.pages.map(pin));
+    const deciders = await Promise.all(fixture.pages.map(page => secondTab(page, topic, "decision")));
+    await confirmNoChange(deciders[0]!, `The log is mirrored elsewhere ${unique}`);
+    const closing = await confirmNoChange(deciders[1]!, `The mirror is kept current ${unique}`);
     expect(closing.result).toMatchObject({ reconsideration: 1, closed: true });
-    for (const page of fixture.pages) {
+    for (const [index, page] of fixture.pages.entries()) {
       await expect(executionRequest(page, 1)).toHaveText(haltedClosed(t, 1, 1), live);
       await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText(haltedState);
+      await stays[index]!();
     }
+    for (const decider of deciders) await decider.close();
     expect(numbered(await read(observer), 1).judgment_request).toMatchObject({ reconsideration: 1, reconsideration_open: false });
     await refuse(observer, contract, 1, haltedRefusal);
 
     // The observer still has the request item; the owner, who stated in this round, has none (after the positive item).
-    const observerItems = await freshAttention(observer, topic);
+    const observerItems = await openTopicAttention<AttentionList>(observer, topic);
     expect(executionReasons(observerItems)).toEqual([haltedReason(1, 1, 1)]);
-    expect(executionReasons(await freshAttention(owner, topic))).toEqual([]);
+    expect(executionReasons(await openTopicAttention<AttentionList>(owner, topic))).toEqual([]);
 
     // Different judgments stay pending.
     const observerStop: StateJudgmentInput = { judgment: "Stop", reason: `Legal review pending ${unique}`, review: `When legal approves ${unique}` };
@@ -356,7 +369,7 @@ test("a halted execution resumes only on every required judge's Resume after the
       await expect(executionRequest(page, 1)).toHaveCount(0);
     }
     await recordProgress<ProgressRequest>(observer, 1, `Contract countersigned ${unique}`, false);
-    for (const page of [owner, observer]) expect(executionReasons(await freshAttention(page, topic))).toEqual([]);
+    for (const page of [owner, observer]) expect(executionReasons(await openTopicAttention<AttentionList>(page, topic))).toEqual([]);
   } finally { await fixture.close(); }
 });
 
@@ -413,13 +426,26 @@ test("an execution registered while a reconsideration is open starts halted, a n
     expect(numbered(repeatedRead, 2)).toMatchObject({ version: registeredRead.version, round: 2 });
 
     // Both related members agree again and the owner officializes version 2: reconsideration 1 closes, the execution stays halted.
-    for (const page of fixture.pages) await expectTopicVersionOf(understanding(page), decisionPanel(owner));
+    // Each understanding panel shows the topic version of the owner's decision panel.
+    await goToArea(owner, "decision");
+    await goToArea(observer, "understanding");
+    await expectTopicVersionOf(understanding(observer), decisionPanel(owner));
+    await goToArea(owner, "understanding");
+    await expectTopicVersionOf(understanding(owner), understanding(observer));
     const question = `What does the pilot include ${unique}?`;
     await checkUnderstanding(owner, question, `Owner understands the corrected log ${unique}`, `Owner rechecked the corrected log ${unique}`);
     await checkUnderstanding(observer, question, `Observer understands the corrected log ${unique}`, `Observer rechecked the corrected log ${unique}`);
+    for (const page of fixture.pages) await goToArea(page, "decision");
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees again ${unique}`);
     await stateDecision(observer, "Agree", "Holder", `Observer agrees again ${unique}`);
     for (const page of fixture.pages) await expect(decisionPanel(page).getByText(consensusOn, { exact: true })).toBeVisible();
+    // A second tab of each member keeps the overview open from before the officialization: its executions update live.
+    const watchers = await Promise.all(fixture.pages.map(page => secondTab(page, topic, "overview")));
+    for (const watcher of watchers) {
+      await settledTopicText(watcher);
+      for (const n of [1, 2]) await expect(executionItem(watcher, n).locator(`#execution-${n}-link`)).toHaveText("Linked to official version 1.");
+    }
+    const watched = await Promise.all(watchers.map(pin));
     await openPreview(owner);
     const again = await officialize(owner);
     expect(again.response.ok(), await again.response.text()).toBe(true);
@@ -427,10 +453,15 @@ test("an execution registered while a reconsideration is open starts halted, a n
     for (const page of fixture.pages) {
       await expect(page.locator("#decision-official-status")).toHaveText(statusLine(2, t1));
       await expect(decisionPanel(page).locator("#decision-reconsideration-closed")).toHaveText(closedByOfficial(1, 2), live);
-      for (const n of [1, 2]) await expect(executionItem(page, n).locator(`#execution-${n}-link`)).toHaveText("Linked to official version 1. The current official version is 2.", live);
-      await expect(executionRequest(page, 2)).toHaveText(haltedClosed(t1, 1, 1));
-      await expect(executionItem(page, 2)).toHaveAttribute("data-execution-state", "halted");
     }
+    for (const [index, watcher] of watchers.entries()) {
+      for (const n of [1, 2]) await expect(executionItem(watcher, n).locator(`#execution-${n}-link`)).toHaveText("Linked to official version 1. The current official version is 2.", live);
+      await expect(executionRequest(watcher, 2)).toHaveText(haltedClosed(t1, 1, 1));
+      await expect(executionItem(watcher, 2)).toHaveAttribute("data-execution-state", "halted");
+      await watched[index]!();
+      await watcher.close();
+    }
+    for (const page of fixture.pages) await goToArea(page, "overview");
 
     // An unclassified execution on official version 2, registered with nothing open, has no request.
     const third = await registerExecution<RegisterRequest>(observer, { name: `Data migration ${unique}`, description: `Move the pilot records ${unique}`, assignee: handles[1], reversibility: "unclassified" });
@@ -444,18 +475,27 @@ test("an execution registered while a reconsideration is open starts halted, a n
       await expect(executionRequest(page, 3)).toHaveCount(0);
     }
 
-    // Reconsideration 2 of official version 2 halts only the execution linked to it.
+    // Reconsideration 2 of official version 2 halts only the execution linked to it. A second tab of each member keeps the
+    // decision area open from before the change and shows reconsideration 2 open live; the overviews stay where they are.
+    const decisions = await Promise.all(fixture.pages.map(page => secondTab(page, topic, "decision")));
+    for (const decision of decisions) await settledTopicText(decision);
+    const overviewsStay = await Promise.all(fixture.pages.map(pin));
+    const decisionsStay = await Promise.all(decisions.map(pin));
     revise(fixture, 2, `Log extended ${unique}`);
     const t2 = t1 + 1;
     await topicAt(fixture, t2);
-    for (const page of fixture.pages) {
-      await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(2, 2), cliLive);
+    for (const [index, page] of fixture.pages.entries()) {
       await expect(executionItem(page, 3)).toHaveAttribute("data-execution-state", "halted", cliLive);
       await expect(executionRequest(page, 3)).toHaveText(haltedOpen(t2, 2, 2));
       // The executions of official version 1 keep their state and request (after the positive line above).
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText("Execution state: Maintained");
       await expect(executionRequest(page, 1)).toHaveCount(0);
       await expect(executionRequest(page, 2)).toHaveText(haltedClosed(t1, 1, 1));
+      await overviewsStay[index]!();
+      // The decision area shows reconsideration 2 open.
+      await expect(reconsiderationPanel(decisions[index]!).locator("#decision-reconsideration-heading")).toHaveText(openHeading(2, 2), cliLive);
+      await decisionsStay[index]!();
+      await decisions[index]!.close();
     }
     const requests = await read(owner);
     expect(numbered(requests, 1)).not.toHaveProperty("judgment_request");
@@ -487,15 +527,6 @@ async function refuse(page: Page, progress: ExecutionCommand<ProgressRequest>, n
   expect(numbered(await read(page), number).version).toBe(latest.version);
 }
 
-/** Reloads `page` on `topic` and returns the attention list its fresh load read. */
-async function freshAttention(page: Page, topic: string): Promise<AttentionList> {
-  const loaded = attentionRead<AttentionList>(page, topic, () => true);
-  await page.goto(routes.topic(topic));
-  const { list } = await loaded;
-  await ready(page);
-  return list;
-}
-
 /** Signs `count` of the owner, observer and consultant in, brings a fresh topic to official version 1 and records a Topic members material. */
 async function setup(browser: Browser, label: string, count: number): Promise<Fixture> {
   const directory = mkdtempSync(join(tmpdir(), `ideapot-execution-freeze-${label}-`));
@@ -524,9 +555,16 @@ function revise(fixture: Fixture, version: number, reason: string) {
   workbench(fixture.directory, fixture.topic, handles[0], { ReviseMaterial: { material_id: fixture.material, version, filename: "pilot-log.md", body: `# ${fixture.title} v${version + 1}`, reason } });
 }
 
-/** Waits until every page's S-08 shows `version` after a CLI change. */
+/** Waits until every page's context header shows `version` after a CLI change (the pages stay on the overview with its executions). */
 async function topicAt(fixture: Fixture, version: number) {
-  const [owner, ...others] = fixture.pages;
-  await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
-  for (const page of others) await expectTopicVersionOf(decisionPanel(page), decisionPanel(owner));
+  for (const page of fixture.pages) await expect(topicLine(page)).toHaveText(new RegExp(` · Topic v${version}$`), cliLive);
 }
+
+/** A second tab of `page`'s session, open on `area` of `topic`. */
+async function secondTab(page: Page, topic: string, area: "overview" | "decision"): Promise<Page> {
+  const tab = await page.context().newPage();
+  if (area === "overview") await openTopic(tab, topic);
+  else await openDecision(tab, topic);
+  return tab;
+}
+

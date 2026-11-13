@@ -5,7 +5,7 @@ import {
   agreeOnWording, alreadyAnswered, checkedBeforeRelay, clientAnswerFormName as answerForm, clientNoResponseForm, clientQuestion, clientRelay, clientRelayAt, clientRelayForm, clientRelayRead,
   clientRelayUnknown, clientUnconfirmed, cliLive, commandId, conflict, containsJsonString, disclosure, escape, events, fillClientNoResponse, fillClientRelay,
   form, freshCommand, live, loseNextResponse, noLeaks, noResponseKind, noResponseResult, noResponseTwice, noSuchRelay, notificationKeys, notRelayed,
-  officialContent, officialize, openClientRelay, openOfficialView, openPreview, openTopic, openWorkbench, poseClientQuestion, probe, ready, reasonControl,
+  officialContent, officialize, openClientRelay, openOfficialView, openPreview, openTopic, openWorkbench, poseClientQuestion, probe, readyDecision, reasonControl,
   recordClientAnswer, recordClientNoResponse, recordClientRelay, relayedKind, relayResult, reloadClientRelay, replay, run, seedTopicAccounts,
   setupDecisionTopic, stageKept, stageNoResponse, stageRelayed, statusLine, topicLine, utcDay, utcMidnight, uuid,
 } from "./support";
@@ -88,8 +88,8 @@ test("members relay questions and record a no response, a 400-day-old relay stay
     const yesterday = utcDay(-1);
     const today = utcDay(0);
 
-    // The owner's freshly loaded S-02 is the topic version baseline; then all three members open S-11.
-    await ready(owner);
+    // The owner's freshly loaded decision area is the topic version baseline (its header line); then all three members open S-11.
+    await readyDecision(owner);
     const baseLine = await topicLine(owner).innerText();
     const a0 = Number(baseLine.match(/Topic v(\d+)$/)![1]);
     for (const page of fixture.pages) await openClientRelay<ClientRelayView>(page, topic);
@@ -230,7 +230,7 @@ test("members relay questions and record a no response, a 400-day-old relay stay
     }
     const before = read.questions;
 
-    // The topic did not move: the owner's fresh S-02 shows the baseline line.
+    // The topic did not move: the owner's fresh decision area shows the baseline line.
     await openWorkbench(owner, topic);
     await expect(topicLine(owner)).toHaveText(baseLine);
     await openWorkbench(observer, topic);
@@ -509,8 +509,8 @@ test("a relay and a no response whose responses are lost are confirmed by resend
     const yesterday = utcDay(-1);
     const today = utcDay(0);
 
-    // The owner's freshly loaded S-02 is the topic version baseline.
-    await ready(owner);
+    // The owner's freshly loaded decision area is the topic version baseline (its header line).
+    await readyDecision(owner);
     const versionLine = await topicLine(owner).innerText();
     const a = Number(versionLine.match(/Topic v(\d+)$/)![1]);
     await openClientRelay<ClientRelayView>(owner, topic);

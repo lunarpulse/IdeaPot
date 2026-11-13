@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { decisionPanel as panel, disclosureSummary, openTopic, readyDecisionHydrated, routes, settledTopicText, sharingPreview, signIn, workbenchHeader, workbenchRoot } from "./support";
+import { decisionPanel as panel, disclosureSummary, goToArea, openDecision, ready, readyDecisionHydrated, settledTopicText, sharingPreview, signIn, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -32,17 +32,18 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     const claim = workbench(directory, topic, { RecordClaim: { body: "Claim with private evidence", form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } }).target_id;
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of [owner, member].entries()) await signIn(page, handles[index], passwords[index]!, { waitHydrated: false });
-    await openTopic(member, other, readyDecisionHydrated);
+    await openDecision(member, other, readyDecisionHydrated);
     const otherVersion = await topicVersion(member);
-    const otherText = await workbenchTextWithoutReadTime(member);
-    await openTopic(owner, topic, readyDecisionHydrated);
+    await goToArea(member, "evidence");
+    const otherText = await workbenchText(member);
+    await openDecision(owner, topic, readyDecisionHydrated);
     // Capture the actual server-function request, rather than guessing its URL/encoding.
     const loaded = member.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-    await member.goto(routes.topic(topic));
-    await readyDecisionHydrated(member);
+    await openDecision(member, topic, readyDecisionHydrated);
     const request = (await loaded).request();
     const beforeDto = await dto(member, request);
     const beforeVersion = await topicVersion(member);
+    await goToArea(member, "evidence");
     const card = member.locator(`#claim-${claim}`);
     const beforeCard = await card.innerText();
     const beforeText = await settledTopicText(member, workbenchRoot(member));
@@ -50,6 +51,7 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await startProbe(member);
     await expect.poll(() => notifications(member)).toHaveLength(1);
     const initialNotifications = await notifications(member);
+    await goToArea(owner, "evidence");
     const record = owner.locator(`#material-${material}`);
     await disclosureSummary(record, "Register new version").click();
     const revision = record.getByRole("form", { name: "Register new version", exact: true });
@@ -59,7 +61,9 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await expect(record).toContainText("Version 2");
     await expect(owner.locator(`#claim-${claim}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible();
     await expect(owner.locator(`#claim-${claim}`)).toContainText("Uncertainty");
+    await goToArea(owner, "decision");
     expect(await topicVersion(owner)).toBe(beforeVersion);
+    await goToArea(owner, "evidence");
     await record.getByText("Version history", { exact: true }).click();
     await expect(record).toContainText("Reason: Private evidence corrected");
     await record.getByRole("button", { name: "Open version 1", exact: true }).click();
@@ -71,11 +75,12 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     expect(await card.innerText()).toBe(beforeCard);
     expect(await settledTopicText(member, workbenchRoot(member))).toBe(beforeText);
     expect(await workbenchRoot(member).getAttribute("data-reflected-cursor")).toBe(beforeCursor);
+    await goToArea(member, "decision");
     expect(await topicVersion(member)).toBe(beforeVersion);
     expect(await notifications(member)).toEqual(initialNotifications);
-    for (const surface of [await member.content(), await member.locator("body").ariaSnapshot()]) {
-      for (const secret of [title, material, "Private evidence corrected", "your Only-me material"]) expect(surface).not.toContain(secret);
-    }
+    await expectNoSecrets(member, [title, material, "Private evidence corrected", "your Only-me material"]);
+    await goToArea(member, "evidence");
+    await expectNoSecrets(member, [title, material, "Private evidence corrected", "your Only-me material"]);
     // A visible later event is a processing barrier: the stream must not have
     // delivered a hidden revision before it, on either PostgreSQL or Turso.
     const barrier = `Visible barrier ${unique}`;
@@ -92,7 +97,7 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
     await expect(member.locator(`#material-${material}`)).toContainText("Version 2");
     // Fresh pages settle server-backed baselines before the rejected command.
-    for (const page of [owner, member]) { await page.reload(); await readyDecisionHydrated(page); }
+    for (const page of [owner, member]) { await page.reload(); await ready(page); }
     const sharedBefore = await dto(member, request);
     const ownerBefore = await dto(owner, request);
     const result = spawnSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", commandFile(directory, topic, revise(material, 2))], { encoding: "utf8", env: process.env });
@@ -102,7 +107,7 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     // CLI errors intentionally hide the application message; prove no write.
     expect(await dto(owner, request)).toBe(ownerBefore);
     expect(await dto(member, request)).toBe(sharedBefore);
-    await member.reload(); await readyDecisionHydrated(member);
+    await member.reload(); await ready(member);
     await expect(member.locator(`#material-${material}`)).toContainText("Version 2");
     await expect(member.locator(`#material-${material}`)).not.toContainText("Version 3");
     const ownShares = owner.getByRole("region", { name: "Your shares", exact: true });
@@ -118,9 +123,10 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     workbench(directory, topic, revise(material, 2));
     await expect(owner.locator(`#material-${material}`)).toContainText("Version 3");
     await expect(owner.locator(`#claim-${claim}`).getByText("Cited material revised: v1 → v3 (your Only-me material) — review needed", { exact: true })).toBeVisible();
-    await openTopic(member, other, readyDecisionHydrated);
+    await openDecision(member, other, readyDecisionHydrated);
     expect(await topicVersion(member)).toBe(otherVersion);
-    expect(await workbenchTextWithoutReadTime(member)).toBe(otherText);
+    await goToArea(member, "evidence");
+    expect(await workbenchText(member)).toBe(otherText);
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     rmSync(directory, { recursive: true, force: true });
@@ -141,13 +147,18 @@ function workbench(directory: string, topic: string, action: unknown): { target_
 async function topicVersion(page: Page) {
   return Number((await panel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
 }
-async function workbenchTextWithoutReadTime(page: Page) {
+async function workbenchText(page: Page) {
   const workbench = workbenchRoot(page);
   // The independent panels read asynchronously after navigation; compare only the settled page.
   await expect(workbench).not.toContainText("Reading shared content…");
-  const readTime = await workbenchHeader(page).locator(":scope > p").filter({ hasText: /^Read at / }).innerText();
-  // Remove just the header's read-time presentation, not recorded event times.
-  return (await settledTopicText(page, workbench)).replace(readTime, "Read at [read timestamp]");
+  // The read time is the context header's freshness line, outside the area root, so the text has none to normalize.
+  return settledTopicText(page, workbench);
+}
+/** Neither the page source nor the accessibility tree of the area `page` shows contains any of `secrets`. */
+async function expectNoSecrets(page: Page, secrets: string[]) {
+  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot()]) {
+    for (const secret of secrets) expect(surface).not.toContain(secret);
+  }
 }
 async function dto(page: Page, request: Request) {
   // Replay only the RPC shape, using this page's session (never copied cookies).

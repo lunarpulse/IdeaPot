@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { aiStaleNotice, decisionPanel, expectTopicVersionOf, form, importArtifact, moduleCommit, openTopic, partialPerspectiveNotice, settledTopicText, signIn, submitForm, understanding, versionShown, workbenchRoot } from "./support";
+import { aiStaleNotice, decisionPanel, form, goToArea, importArtifact, moduleCommit, openDecision, openDisclosure, partialPerspectiveNotice, readAgainButton, settledTopicText, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot } from "./support";
+import type { TopicArea } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -21,6 +22,8 @@ const versions = [
   { statement: "Preserve exact source versions", source: "Versioned charter", applicability: "Every evidence-backed claim", reason: "Make the original version explicit" },
   { statement: "Preserve source versions and review boundaries", source: "Reviewed charter", applicability: "Every decision and evidence-backed claim", reason: "Carry provenance into decisions" },
 ];
+/** The topic's four screens; a whole-topic text or leak check reads each of them. */
+const areas: TopicArea[] = ["overview", "evidence", "understanding", "decision"];
 
 test("invariant revision preserves history, invalidates current understanding and consensus, stales included AI and records only explicitly linked artifact impact", async ({ browser }) => {
   test.setTimeout(240_000);
@@ -77,19 +80,29 @@ test("invariant revision preserves history, invalidates current understanding an
     await decisionPanel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
     await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toBeVisible();
     const before = await topicVersion(owner);
-
+    // The member keeps the decision area, and its open preview, through the revision made on the evidence area.
+    await goToArea(owner, "evidence");
     await revise(card, versions[2]);
     for (const page of [owner, member]) {
+      await goToArea(page, "decision");
       await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${before + 1} ·`);
-      await expect(understanding(page).getByText(`Invalidated at Topic v${before + 1}`, { exact: true })).toHaveCount(0);
-      await expect(understanding(page).getByText(`Invariant “${versions[2].statement}” was revised to v3`, { exact: true })).toBeVisible();
       await expect(decisionPanel(page).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
       await expect(decisionPanel(page).getByRole("status").filter({ hasText: /^Not consensus —/ })).toBeVisible();
       await expect(decisionPanel(page).getByRole("button", { name: "Preview official content", exact: true })).toHaveAttribute("aria-disabled", "true");
       for (const handle of handles) {
         await expect(decisionPanel(page).getByRole("row").filter({ hasText: handle })).toContainText(`Not stated at Topic v${before + 1} (earlier: Agree (v1) at Topic v${before})`);
       }
-      const history = page.locator(`#invariant-${invariant}`).getByRole("region", { name: "Change history", exact: true });
+    }
+    await expect(decisionPanel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
+    await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toHaveCount(0);
+    await decisionPanel(owner).getByText("Statement history", { exact: true }).click();
+    for (const handle of handles) await expect(decisionPanel(owner).getByText(`${handle}: Agree (v1)`, { exact: true })).toBeVisible();
+    for (const page of [owner, member]) {
+      await goToArea(page, "understanding");
+      await expect(understanding(page).getByText(`Invalidated at Topic v${before + 1}`, { exact: true })).toHaveCount(0);
+      await expect(understanding(page).getByText(`Invariant “${versions[2].statement}” was revised to v3`, { exact: true })).toBeVisible();
+      await goToArea(page, "evidence");
+      const history = await openDisclosure(page.locator(`#invariant-${invariant}`), "Change history");
       await expect(history.getByRole("listitem")).toHaveCount(3);
       for (const [index, version] of versions.entries()) {
         const entry = history.getByRole("listitem").filter({ has: page.getByRole("heading", { name: `Version ${index + 1}`, exact: true }) });
@@ -101,10 +114,6 @@ test("invariant revision preserves history, invalidates current understanding an
         else await expect(entry.getByText(/^Reason:/)).toHaveCount(0);
       }
     }
-    await expect(decisionPanel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
-    await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toHaveCount(0);
-    await decisionPanel(owner).getByText("Statement history", { exact: true }).click();
-    for (const handle of handles) await expect(decisionPanel(owner).getByText(`${handle}: Agree (v1)`, { exact: true })).toBeVisible();
 
     const facts = runCli(["admin", "artifact", "impacts", "--as", handles[0], "--topic", topic, "--invariant", invariant]);
     expect(facts).toHaveLength(1);
@@ -116,10 +125,16 @@ test("invariant revision preserves history, invalidates current understanding an
     expect(facts[0].cause.event_id).toMatch(/^[0-9a-f-]{36}$/);
     expect(facts[0].event_id).not.toBe(facts[0].cause.event_id);
     for (const page of [owner, member]) {
-      const current = await reloadRead(understanding(page), "Reload understanding", "read_topic_understanding_reflected");
+      await goToArea(page, "understanding");
+      const current = await reloadRead(understanding(page).getByRole("button", { name: "Reload understanding", exact: true }), "read_topic_understanding_reflected");
       expect(current.my_checks[0]).toMatchObject({ topic_version: before, context_changed: true, invalidation: null });
-      const currentWorkbench = await reloadRead(workbenchRoot(page), "Reload workbench", "read_topic_workbench_reflected");
-      for (const surface of [JSON.stringify(currentWorkbench), await page.content(), await page.locator("body").ariaSnapshot()]) {
+      const currentWorkbench = await reloadRead(readAgainButton(page), "read_topic_workbench_reflected");
+      const surfaces = [JSON.stringify(currentWorkbench)];
+      for (const area of areas) {
+        await goToArea(page, area);
+        surfaces.push(await page.content(), await page.locator("body").ariaSnapshot());
+      }
+      for (const surface of surfaces) {
         expect(surface).not.toContain(linkedBody.split("\n")[0]);
         expect(surface).not.toContain(unrelatedBody.split("\n")[0]);
       }
@@ -151,6 +166,7 @@ test("invariant revision preserves history, invalidates current understanding an
     expect(await topicReads(untouched)).toEqual(otherReadsBefore);
     expect(await stableText(untouched)).toBe(otherBefore);
     await expect(decisionPanel(untouched).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
+    await goToArea(untouched, "understanding");
     await expect(understanding(untouched)).not.toContainText("Topic context changed");
     await expect(aiStaleNotice(answer(untouched, "Unrelated topic question"))).toHaveCount(0);
     await expect(untouched.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
@@ -177,9 +193,13 @@ function seed(directory: string): { topic: string; other: string } {
     other: seeded.topics.find((entry: { key: string }) => entry.key === `b-${unique}`).topic_id,
   };
 }
+/** Opens the topic's decision area, then its understanding area, and ends on its evidence and claims area with the share lists read. */
 async function open(page: Page, topic: string) {
-  await openTopic(page, topic);
-  for (const panel of [understanding(page), decisionPanel(page)]) await versionShown(panel);
+  await openDecision(page, topic);
+  await versionShown(decisionPanel(page));
+  await goToArea(page, "understanding");
+  await versionShown(understanding(page));
+  await goToArea(page, "evidence");
   await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText("Nothing has been shared with you in this topic.");
   await expect(page.getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
 }
@@ -195,21 +215,28 @@ async function revise(card: Locator, version: typeof versions[number]) {
   await submitForm(target.page(), target, "Revise invariant", moduleCommit("workbench"));
   await expect(card.locator(":scope > p").first()).toHaveText(version.statement);
 }
+/** Aligns both members on the understanding area and agrees on the decision area; both pages end on the decision area. */
 async function establishConsensus(owner: Page, member: Page) {
+  for (const page of [owner, member]) await goToArea(page, "understanding");
   const add = await form(understanding(owner), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(question);
   await submitForm(owner, add, "Add key question", moduleCommit("understanding"));
   for (const page of [owner, member]) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
-  await expectTopicVersionOf(decisionPanel(owner), understanding(owner));
+  const aligned = await understandingVersion(owner);
+  await goToArea(owner, "decision");
+  await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${aligned} ·`);
   const propose = await form(decisionPanel(owner), "Propose decision wording");
   await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed within the recorded provenance boundary");
   await submitForm(owner, propose, "Propose decision wording", moduleCommit("agreement"));
   for (const page of [owner, member]) {
+    await goToArea(page, "decision");
     await expect(decisionPanel(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
+    await goToArea(page, "understanding");
     const check = await form(understanding(page), "Check understanding");
     await check.getByLabel(question, { exact: true }).fill("Keep each original source and its version identifiable");
     await check.getByLabel("Reason", { exact: true }).fill(`Private understanding for ${page === owner ? handles[0] : handles[1]}`);
     await submitForm(page, check, "Check understanding", moduleCommit("understanding"));
+    await goToArea(page, "decision");
     const statement = await form(decisionPanel(page), "Your statement");
     await statement.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
     await statement.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
@@ -239,26 +266,37 @@ async function compose(page: Page, index: number) {
   await expect(summary(page, index)).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: /^Summary generated\.$/ })).toBeVisible();
 }
-async function reloadRead(root: Locator, button: string, endpoint: string) {
-  const response = root.page().waitForResponse(response => response.ok() && response.url().includes(endpoint));
-  await root.getByRole("button", { name: button, exact: true }).click();
+async function reloadRead(control: Locator, endpoint: string) {
+  const response = control.page().waitForResponse(response => response.ok() && response.url().includes(endpoint));
+  await control.click();
   const result = await (await response).json();
   expect(result.status).toBe("ready");
   return result.value;
 }
+/** Reads the workbench (header `Read again`) and the understanding panel on the understanding area, then the decision panel on the decision area. */
 async function topicReads(page: Page) {
+  await goToArea(page, "understanding");
   const values = [
-    await reloadRead(workbenchRoot(page), "Reload workbench", "read_topic_workbench_reflected"),
-    await reloadRead(understanding(page), "Reload understanding", "read_topic_understanding_reflected"),
-    await reloadRead(decisionPanel(page), "Reload decision", "read_topic_agreement_reflected"),
+    await reloadRead(readAgainButton(page), "read_topic_workbench_reflected"),
+    await reloadRead(understanding(page).getByRole("button", { name: "Reload understanding", exact: true }), "read_topic_understanding_reflected"),
   ];
+  await goToArea(page, "decision");
+  values.push(await reloadRead(decisionPanel(page).getByRole("button", { name: "Reload decision", exact: true }), "read_topic_agreement_reflected"));
   return JSON.stringify(values, (key, value) => key === "read_at_micros" ? undefined : value);
 }
+/** The settled text of the topic's four screens, in order; ends on the decision area. */
 async function stableText(page: Page) {
-  await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText("Nothing has been shared with you in this topic.");
-  await expect(page.getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
-  // The independent panels read asynchronously after navigation; compare only the settled page.
-  await expect(page.locator("main")).not.toContainText("Loading attention items…");
-  await expect(page.getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
-  return (await settledTopicText(page)).replace(/Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]");
+  const texts: string[] = [];
+  for (const area of areas) {
+    await goToArea(page, area);
+    if (area === "overview") {
+      // The independent panels read asynchronously after navigation; compare only the settled page.
+      await expect(page.locator("main")).not.toContainText("Loading attention items…");
+      await expect(page.getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
+    }
+    if (area === "evidence") await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText("Nothing has been shared with you in this topic.");
+    await expect(page.getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
+    texts.push(await settledTopicText(page));
+  }
+  return texts.join("\n").replace(/Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]");
 }

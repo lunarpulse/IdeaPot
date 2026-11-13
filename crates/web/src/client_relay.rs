@@ -828,7 +828,7 @@ pub(crate) fn client_statement_href(topic_id: impl std::fmt::Display, statement:
 
 /// A claim's record on S-02.
 fn claim_href(topic_id: Uuid, claim_id: Uuid) -> String {
-    format!("/topic/{topic_id}#claim-{claim_id}")
+    crate::topic_links::record_href(topic_id, format!("claim-{claim_id}"))
 }
 
 /// A marked record at the version it was marked at; the same line on S-11

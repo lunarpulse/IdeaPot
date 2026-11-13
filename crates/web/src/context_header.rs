@@ -2,19 +2,198 @@
 //! and the topic's title, which is the page's one level-one heading. The shell
 //! renders it only for a topic found in the viewer's own topic list, so a
 //! refused, missing or malformed topic never gets one.
+//!
+//! On the topic's four screens (overview, evidence and claims, understanding
+//! and stance, decision) it also carries what the topic frame has read: the
+//! purpose and versions, the one "how current is this" line with its read-again
+//! control, and the content-view choice. Those facts name the topic they were
+//! read for and are shown only for the header's own topic.
 
 use dioxus::prelude::*;
 
+use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg};
+use crate::workspace_nav::Area;
+
+/// Which content the topic's screens show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContentView {
+    Exploration,
+    Official,
+}
+
+/// How current what the screen shows is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Freshness {
+    Current,
+    Updating,
+    NotCurrent,
+}
+
+/// Who changed the purpose, when and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PurposeChange {
+    pub(crate) by: String,
+    pub(crate) at_micros: i64,
+    pub(crate) reason: String,
+}
+
+/// What the header shows of the topic, as the frame read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeaderFacts {
+    pub(crate) topic_id: String,
+    pub(crate) purpose: String,
+    pub(crate) purpose_version: u64,
+    pub(crate) topic_version: u64,
+    pub(crate) purpose_change: Option<PurposeChange>,
+    pub(crate) freshness: Freshness,
+}
+
+/// What the shell shares with the topic frame and the header (inside the
+/// epoch-keyed shell, so a permission change removes it with the screen).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct TopicContext {
+    /// Set by the frame while it shows an accessible topic; `None` otherwise.
+    pub(crate) facts: Signal<Option<HeaderFacts>>,
+    pub(crate) view: Signal<ContentView>,
+    /// Raised by the header's read-again control; the frame reads again.
+    pub(crate) read_again: Signal<u64>,
+}
+
+impl TopicContext {
+    pub(crate) fn provide() -> TopicContext {
+        let context = TopicContext {
+            facts: use_signal(|| None),
+            view: use_signal(|| ContentView::Exploration),
+            read_again: use_signal(|| 0),
+        };
+        use_context_provider(|| context)
+    }
+}
+
+/// The header's text for how current the screen is, and its tone.
+fn freshness_line(freshness: Freshness) -> (Msg, Tone) {
+    match freshness {
+        Freshness::Current => (Msg::FreshnessCurrent, Tone::Info),
+        Freshness::Updating => (Msg::FreshnessUpdating, Tone::Info),
+        Freshness::NotCurrent => (Msg::FreshnessNotCurrent, Tone::Warning),
+    }
+}
+
+/// Whether the content-view choice applies to an area (EXPERIENCE: context
+/// views on the overview, evidence and claims, and decision).
+fn shows_content_views(area: Area) -> bool {
+    matches!(area, Area::Overview | Area::Evidence | Area::Decision)
+}
+
+/// Whether an area is one of the topic frame's four screens.
+fn is_topic_screen(area: Area) -> bool {
+    matches!(
+        area,
+        Area::Overview | Area::Evidence | Area::Understanding | Area::Decision
+    )
+}
 
 #[component]
-pub(crate) fn ContextHeader(area: Msg, title: String) -> Element {
+pub(crate) fn ContextHeader(
+    area: Msg,
+    title: String,
+    topic_id: String,
+    area_kind: Area,
+) -> Element {
     let t = use_text();
     let area = t.get(area);
+    let context = try_use_context::<TopicContext>();
+    let facts = context
+        .filter(|_| is_topic_screen(area_kind))
+        .and_then(|context| (context.facts)())
+        .filter(|facts| facts.topic_id == topic_id);
     rsx! {
         header { class: "context-header", "data-component": "context-header",
             p { class: "type-meta", "{area}" }
             h1 { class: "type-heading", "{title}" }
+            if let Some(facts) = facts {
+                p { class: "type-body",
+                    "{t.get(Msg::HeaderPurpose(facts.purpose.clone()))}"
+                }
+                p { class: "type-meta",
+                    {t.get(Msg::HeaderVersions { purpose: facts.purpose_version, topic: facts.topic_version }).into_owned()}
+                }
+                if let Some(change) = &facts.purpose_change {
+                    p { class: "type-meta",
+                        {t.get(Msg::PurposeChanged { by: change.by.clone(), at: crate::workbench::utc(change.at_micros), reason: change.reason.clone() }).into_owned()}
+                    }
+                }
+                if let Some(context) = context {
+                    div { class: "freshness", "data-component": "freshness",
+                        FeedbackMessage {
+                            id: "topic-freshness",
+                            tone: freshness_line(facts.freshness).1,
+                            text: t.get(freshness_line(facts.freshness).0).into_owned(),
+                        }
+                        ReadAgain { context }
+                    }
+                    if shows_content_views(area_kind) {
+                        ContextViews { context }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The read-again control: both reads of the topic again, and a rejected
+/// draft is dropped, as the reload it replaces did.
+#[component]
+fn ReadAgain(context: TopicContext) -> Element {
+    let t = use_text();
+    rsx! {
+        ActionControl {
+            id: "topic-read-again",
+            label: t.get(Msg::ReadAgain).into_owned(),
+            kind: ActionKind::Secondary,
+            onclick: move |_| {
+                let mut read_again = context.read_again;
+                read_again += 1;
+            },
+        }
+    }
+}
+
+/// Exploration or official view. The choice is marked in text as well as in
+/// `aria-pressed`, so it is never carried by colour alone.
+#[component]
+fn ContextViews(context: TopicContext) -> Element {
+    let t = use_text();
+    let selected = (context.view)();
+    rsx! {
+        div {
+            role: "group",
+            "aria-label": "{t.get(Msg::ContentViewsLabel)}",
+            class: "context-views",
+            "data-component": "context-views",
+            for (view , label , id) in [
+                (ContentView::Exploration, Msg::ContentViewExploration, "view-exploration"),
+                (ContentView::Official, Msg::ContentViewOfficial, "view-official"),
+            ] {
+                span { key: "{id}",
+                    ActionControl {
+                        id,
+                        label: t.get(label).into_owned(),
+                        kind: ActionKind::Secondary,
+                        pressed: Some(selected == view),
+                        onclick: move |_| {
+                            let mut view_signal = context.view;
+                            view_signal.set(view);
+                        },
+                    }
+                    if selected == view {
+                        span { class: "context-views__selected", "aria-hidden": "true",
+                            "{t.get(Msg::ViewSelected)}"
+                        }
+                    }
+                }
+            }
         }
     }
 }

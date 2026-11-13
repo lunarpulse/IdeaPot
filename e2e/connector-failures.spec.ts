@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, importAgain, live, noLeaks, notified,
-  onlinePreview, onlineRegister, openMembersFixture, openTopic, probe, register, seedMembersTopic, signInMembers,
+  onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, register, seedMembersTopic, signInMembers,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -54,7 +54,7 @@ async function open(browser: Browser, label: string): Promise<Online> {
     const { topic } = seedMembersTopic(fixture, label);
     await signInMembers(fixture.pages);
     const [owner, observer] = fixture.pages;
-    for (const page of [owner, observer]) { await openTopic(page, topic); }
+    for (const page of [owner, observer]) { await openEvidence(page, topic); }
     return { fixture, topic, owner, observer, paths: [] };
   } catch (error) {
     await fixture.close();
@@ -290,7 +290,7 @@ test("a member's second import while their first is still fetching is refused at
     const { unique } = online.fixture;
     // The same member in a second tab; both tabs are `tracer_owner`.
     const second = await owner.context().newPage();
-    await openTopic(second, topic);
+    await openEvidence(second, topic);
     const slowPath = `/docs/slow-busy-${unique}.md`;
     const otherPath = `/docs/second-busy-${unique}.md`;
     // Two thirds of the fetch budget: slow enough to overlap the second tab, fast enough to complete.

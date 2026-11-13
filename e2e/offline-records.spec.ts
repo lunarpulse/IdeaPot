@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
-import { commit, disclosureSummaryContaining, form, openTopic, permissionPanel, ready, sharingPreview, signIn } from "./support";
+import { commit, disclosureSummaryContaining, form, openEvidence, permissionPanel, readAgainButton, reloadWorkbench, sharingPreview, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -33,7 +33,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     const member = await memberContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
     await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
-    for (const page of [owner, member]) { await openTopic(page, topic); }
+    for (const page of [owner, member]) { await openEvidence(page, topic); }
     const materials = member.getByRole("region", { name: "Materials", exact: true });
 
     const registration = await form(member, "Register material");
@@ -179,8 +179,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(claimRecord.getByRole("link", { name: `${recordTitle} v1`, exact: true })).toBeVisible();
 
     // Only the direct record is offered as AI material.
-    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
-    await ready(owner);
+    await reloadWorkbench(owner);
     for (const id of [missing.target_id, explained.target_id, recorded.target_id]) {
       await expect(owner.locator(`#material-${id}`)).toBeVisible();
     }
@@ -207,7 +206,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(preview.getByRole("button", { name: "Share", exact: true })).toHaveAttribute("aria-disabled", "false");
     await preview.getByRole("button", { name: "Share", exact: true }).click();
     await expect(member.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
-    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await readAgainButton(owner).click();
     const sharedRecord = owner.getByRole("region", { name: "Shared with you", exact: true }).getByRole("article").filter({ hasText: sharedTitle });
     const sharedGroup = sharedRecord.getByRole("group", { name: "Offline record", exact: true });
     await expect(sharedGroup.getByText("Kind: Missing record", { exact: true })).toBeVisible();

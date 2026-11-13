@@ -18,15 +18,18 @@ const attention = (page: Page) => page.getByRole("region", { name: "Needs your a
 
 /** Opens `target` as the signed-in `page` and returns what the coded refusal of its read looks like on the wire and on the screen. */
 async function visitRefused(page: Page, target: string) {
-  const read = page.waitForResponse(response => response.url().includes("load_topic_ai_reflected"));
+  // The read of THIS topic: a late response of the page being left (an earlier visit's refresh) would have its body discarded by the navigation.
+  const read = page.waitForResponse(response => response.url().includes("load_topic_ai_reflected") && (response.request().postData() ?? response.url()).includes(target));
   await openTopic(page, target, null);
   const response = await read;
+  // A response body is only readable until the page navigates; read it before anything else.
+  const body = await response.text();
   const main = page.getByRole("main");
   await expect(main.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(main.getByRole("button")).toHaveCount(0);
   return {
     status: response.status(),
-    body: await response.text(),
+    body,
     text: await page.locator("body").innerText(),
     tree: await page.locator("body").ariaSnapshot(),
     title: await page.title(),

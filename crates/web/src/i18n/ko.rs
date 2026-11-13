@@ -134,5 +134,159 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         }
         Msg::ShellErrorRetry => "다시 시도".into(),
         Msg::ViewRefreshed => "화면을 새로 고쳤습니다.".into(),
+        Msg::NextStepHeading => "다음 한 걸음".into(),
+        Msg::NextStepNone => "지금 내게 필요한 행동이 없습니다.".into(),
+        Msg::OverviewGuidance => "순서가 아니라 안내입니다. 따르지 않아도 모든 영역과 허용된 행동을 그대로 쓸 수 있습니다.".into(),
+        Msg::AttentionNoOther => "다른 행동 없음".into(),
+        Msg::ContextSummaryHeading => "현재 맥락".into(),
+        Msg::ContextSummaryNote => {
+            "볼 수 있는 내용으로 만든 정해진 요약입니다. AI가 만들지 않았습니다.".into()
+        }
+        Msg::ViewClaim(title) => format!("주장 보기: {title}").into(),
+        Msg::InaccessibleEvidence(count) => format!(
+            "인용 근거 {count}개에 접근할 수 없습니다. 독립 검토의 한계이며 반박이 아닙니다."
+        )
+        .into(),
+        Msg::RelatedMembersHeading => "관련 구성원".into(),
+        Msg::RelatedMember { handle, reason } => format!("{handle}: {reason}").into(),
+        Msg::ScopeObjectionLink => "참여 범위와 이의".into(),
+        Msg::AreaStatusHeading => "영역별 상태".into(),
+        Msg::AreaStatusEvidence {
+            materials,
+            claims,
+            inaccessible,
+        } => {
+            if inaccessible == 0 {
+                format!("자료 {materials}개 · 주장 {claims}개").into()
+            } else {
+                format!(
+                    "자료 {materials}개 · 주장 {claims}개 · 접근할 수 없는 근거 {inaccessible}개"
+                )
+                .into()
+            }
+        }
+        Msg::AreaOpen(area) => format!("{area} 열기").into(),
+        Msg::HeaderPurpose(purpose) => format!("목적: {purpose}").into(),
+        Msg::HeaderVersions { purpose, topic } => {
+            format!("목적 v{purpose} · 사안 v{topic}").into()
+        }
+        Msg::PurposeChanged { by, at, reason } => {
+            format!("{by}님이 {at}에 바꿈: {reason}").into()
+        }
+        Msg::FreshnessCurrent => "최신 상태입니다".into(),
+        Msg::FreshnessUpdating => "새로 읽는 중…".into(),
+        Msg::FreshnessNotCurrent => {
+            "최신 아님: 새 내용을 불러오지 못했습니다. 지금 보이는 내용은 그대로 두었습니다.".into()
+        }
+        Msg::ReadAgain => "다시 읽기".into(),
+        Msg::ContentViewsLabel => "콘텐츠 뷰".into(),
+        Msg::ContentViewExploration => "탐색 보기".into(),
+        Msg::ContentViewOfficial => "공식 보기".into(),
+        Msg::ViewSelected => "선택됨".into(),
+        Msg::TopicLoading => "사안을 불러오는 중…".into(),
+        Msg::TopicContentFailed => "이 사안의 내용을 불러오지 못했습니다.".into(),
+        Msg::ClaimsHeading => "주장".into(),
+        Msg::RecordClaimOpen => "주장 기록".into(),
+        Msg::FormClose => "닫기".into(),
+        Msg::ClaimMeta {
+            state,
+            form,
+            contributor,
+        } => format!("{state} · {form} · 기여자: {contributor}").into(),
+        Msg::ClaimNotAdopted => "참으로 채택하지 않음".into(),
+        Msg::ClaimCondition(condition) => format!("조건: {condition}").into(),
+        Msg::ClaimScope(scope) => format!("유효 범위: {scope}").into(),
+        Msg::ValueUnknown => "알 수 없음".into(),
+        Msg::ClaimUntitled => "주장".into(),
+        Msg::CitationVersion { title, version } => format!("{title} v{version}").into(),
+        Msg::CitationNow(version) => format!(" (현재 v{version})").into(),
+        Msg::ClaimEvidenceChanged => {
+            "최신 아님: 이 주장을 기록한 뒤 인용 근거가 바뀌었습니다. 재검토가 필요합니다.".into()
+        }
+        Msg::ReviewImpact => "영향 검토".into(),
+        Msg::ClaimEvidenceUnavailable(count) => format!(
+            "근거가 철회되었거나 쓸 수 없습니다 — 인용 근거 {count}개. 재검토가 필요합니다."
+        )
+        .into(),
+        Msg::PrivateRevision { previous, current } => format!(
+            "인용 자료가 바뀌었습니다: v{previous} → v{current}(나만 보는 내 자료) — 재검토 필요"
+        )
+        .into(),
+        Msg::ClientStatementChanged => "최신 아님: 이 주장이 해석한 고객 진술이 정정되었거나 고객이 나중에 대체했습니다. 재검토가 필요합니다.".into(),
+        Msg::MeaningCorrected => "이 주장과 연결된 개념 의미가 정정되었습니다.".into(),
+        Msg::TeamInterpretationOf => "팀 해석(고객 진술이 아니라 팀이 쓴 것)의 대상:".into(),
+        Msg::StatementKindAnswerTo(question) => format!("질문 {question}에 대한 고객 답변").into(),
+        Msg::StatementKindAnswer => "고객 답변".into(),
+        Msg::StatementKindOpinion => "고객 의견".into(),
+        Msg::CitedStatement(statement) => format!("고객 진술 {statement}").into(),
+        Msg::CitedStatementKind { statement, kind } => {
+            format!("고객 진술 {statement}({kind})").into()
+        }
+        Msg::StatementCorrected {
+            statement,
+            now,
+            cited,
+        } => format!("고객 진술 {statement}(현재 문구 v{now}, 인용한 문구 v{cited})").into(),
+        Msg::StatementSuperseded { statement, head } => {
+            format!("고객 진술 {statement}(진술 {head}로 대체됨)").into()
+        }
+        Msg::MeaningCorrection {
+            concept,
+            meaning,
+            linked,
+            current,
+        } => format!("개념 {concept}, 의미 {meaning}: 연결한 v{linked}(현재 v{current})").into(),
+        Msg::OpenConceptLink => "개념 열기".into(),
+        Msg::ReviewHistory => "검토 이력".into(),
+        Msg::ReviewEntry {
+            previous,
+            state,
+            reviewer,
+            at,
+        } => {
+            let previous = previous.unwrap_or_else(|| "기록됨".to_owned());
+            format!("{previous} → {state} · {reviewer} · {at}").into()
+        }
+        Msg::ReviewResult(result) => match result {
+            Some(result) => result.into(),
+            None => "알 수 없음".into(),
+        },
+        Msg::ObjectionsHeading => "이의".into(),
+        Msg::ObjectionRaised { status, by, at } => {
+            format!("{status} · 제기: {by} · {at}").into()
+        }
+        Msg::ObjectionTarget { title, version } => {
+            format!("대상 근거: {title} v{version}").into()
+        }
+        Msg::ObjectionMaintained { member, at } => {
+            format!("{member}님이 입장을 유지함 · {at}").into()
+        }
+        Msg::ObjectionResolved { status, by, at } => {
+            format!("{status} · 해결: {by} · {at}").into()
+        }
+        Msg::NoReasonRecorded => "기록된 이유 없음".into(),
+        Msg::ObjectionCorrected {
+            previous,
+            state,
+            result,
+        } => format!("이의 제기 뒤 정정됨: {previous} → {state}, 결과 {result}").into(),
+        Msg::ViewPreviousState => "검토 이력에서 이전 상태 보기".into(),
+        Msg::RelationsHeading => "방향 있는 관계".into(),
+        Msg::InvariantsHeading => "불변 조건".into(),
+        Msg::InvariantSource(source) => format!("출처: {source}").into(),
+        Msg::InvariantApplicability(applicability) => {
+            format!("적용 범위: {applicability}").into()
+        }
+        Msg::ChangeHistory => "변경 이력".into(),
+        Msg::ChangeVersion(version) => format!("버전 {version}").into(),
+        Msg::ChangeStatement(statement) => format!("진술: {statement}").into(),
+        Msg::ChangeReason(reason) => format!("이유: {reason}").into(),
+        Msg::ChangedBy { who, at } => format!("{who}님이 {at}에 바꿈").into(),
+        Msg::MaterialsHeading => "자료".into(),
+        Msg::ShareAction => "공유".into(),
+        Msg::EmptyNone => "아직 없음".into(),
+        Msg::EvidenceEmpty => "아직 근거와 주장이 없습니다.".into(),
+        Msg::EvidenceReliedOn(count) => format!("이 판단이 기대는 근거와 주장 ({count})").into(),
+        Msg::SummaryEmpty => "요약에 판단·조건·이견이 아직 없습니다.".into(),
     }
 }

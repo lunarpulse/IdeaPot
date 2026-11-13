@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { attributeStatusCommit, decisionPanel as panel, disclosure, disclosureSummary, form, hydrated, openTopic, readyWorkbenchCursor, signIn, submitForm, summaryOf, understanding, workbenchRoot } from "./support";
+import { attributeStatusCommit, decisionPanel as panel, disclosure, disclosureSummary, form, goToArea, hydrated, openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, signIn, submitForm, summaryOf, understanding, workbenchRoot } from "./support";
+import type { TopicArea } from "./support";
 
 declare global { interface Window { staleMarker?: string } }
 
@@ -14,6 +15,8 @@ const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 const expect = baseExpect.configure({ timeout: 15_000 });
+/** The topic's four screens; a leak check that read the whole topic page reads each of them. */
+const areas: TopicArea[] = ["overview", "evidence", "understanding", "decision"];
 
 test("open material bodies track returned versions, retain historical pins and recover automatically", async ({ browser }) => {
   test.setTimeout(120_000);
@@ -34,7 +37,7 @@ test("open material bodies track returned versions, retain historical pins and r
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null, waitHydrated: false });
-      await openTopic(page, topic, null);
+      await openEvidence(page, topic, null);
       await hydrated(workbenchRoot(page));
     }
     const [currentPage, pinnedPage] = pages;
@@ -117,22 +120,23 @@ test("material revisions invalidate only this topic's evidence, understanding an
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null, waitHydrated: false });
-      await openTopic(page, topic, null);
-      await hydrated(panel(page));
+      await openUnderstanding(page, topic, null);
+      await hydrated(understanding(page));
     }
     const [owner, member, consultant] = pages;
     const question = `What is the pilot scope ${unique}?`;
-    await openTopic(member, other, null);
+    await openUnderstanding(member, other, null);
     await addQuestion(member, question);
     await align(member, question, "Other topic answer", "Other topic reason");
     const otherAligned = await understanding(member).getByText(/^Aligned at Topic/).innerText();
-    await openTopic(member, topic, null);
+    await openUnderstanding(member, topic, null);
     await addQuestion(owner, question);
     await expect(understanding(owner).getByRole("article").filter({ hasText: question })).toBeVisible();
     const preparedVersion = Number((await understanding(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
     for (const page of pages) {
-      await expect(panel(page).getByText(new RegExp(`^Topic v${preparedVersion} ·`))).toBeVisible();
       await expect(understanding(page).getByRole("article").filter({ hasText: question })).toBeVisible();
+      await goToArea(page, "decision");
+      await expect(panel(page).getByText(new RegExp(`^Topic v${preparedVersion} ·`))).toBeVisible();
     }
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Run the bounded pilot");
@@ -141,7 +145,9 @@ test("material revisions invalidate only this topic's evidence, understanding an
     const privateAnswer = `Private answer ${unique}`;
     const privateReason = `Private check reason ${unique}`;
     for (const page of pages) {
+      await goToArea(page, "understanding");
       await align(page, question, page === member ? privateAnswer : "Only reversible pilot work", page === member ? privateReason : "Reviewed scope");
+      await goToArea(page, "decision");
       await agree(page);
     }
     await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
@@ -149,6 +155,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await panel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
     await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
     await member.evaluate(() => { window.staleMarker = "retained"; });
+    await goToArea(owner, "evidence");
     const record = owner.locator(`#material-${material}`);
     await disclosureSummary(record, "Register new version").click();
     const revision = record.getByRole("form", { name: "Register new version", exact: true });
@@ -166,26 +173,38 @@ test("material revisions invalidate only this topic's evidence, understanding an
     for (const handle of handles) await expect(panel(member).getByRole("row").filter({ hasText: handle })).toContainText(`Not stated at Topic v${current} (earlier: Agree (v1) at Topic v${before})`);
     await panel(member).getByText("Statement history", { exact: true }).click();
     for (const handle of handles) await expect(panel(member).getByText(`${handle}: Agree (v1)`, { exact: true })).toBeVisible();
-    await expect(understanding(member)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v3 to v4 at Topic v${current}. Reason: ${reason}.`);
-    await expect(understanding(member)).toContainText(`Check your understanding again at Topic v${current}; only this topic's key questions need re-checking.`);
-    const dependent = member.getByRole("article").filter({ has: member.getByRole("heading", { name: "Dependent pilot claim", exact: true }) });
+    // The member's page keeps the decision area and its invalidated preview open (leaving the area would unmount the panel); a second
+    // page of the member's session reads and works on the understanding and evidence areas.
+    const memberWork = await contexts[1].newPage();
+    await openUnderstanding(memberWork, topic);
+    await expect(understanding(memberWork)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v3 to v4 at Topic v${current}. Reason: ${reason}.`);
+    await expect(understanding(memberWork)).toContainText(`Check your understanding again at Topic v${current}; only this topic's key questions need re-checking.`);
+    await goToArea(memberWork, "evidence");
+    const dependent = memberWork.locator("li.claim-record").filter({ has: memberWork.getByRole("heading", { name: "Dependent pilot claim", exact: true }) });
     await expect(dependent).toContainText("Pilot prep meeting memo v3 (now v4)");
     await expect(dependent).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
-    const independent = member.getByRole("article").filter({ has: member.getByRole("heading", { name: "Independent pilot claim", exact: true }) });
+    const independent = memberWork.locator("li.claim-record").filter({ has: memberWork.getByRole("heading", { name: "Independent pilot claim", exact: true }) });
     await expect(independent).not.toContainText("Not current:");
     expect(await member.evaluate(() => window.staleMarker)).toBe("retained");
-    await align(member, question, privateAnswer, privateReason);
+    await goToArea(memberWork, "understanding");
+    await align(memberWork, question, privateAnswer, privateReason);
     await agree(member);
     await expect(panel(member).getByRole("status").filter({ hasText: /^Not consensus —/ })).toContainText("1 agree, 2 not stated");
+    await goToArea(memberWork, "evidence");
     const reviewDisclosure = disclosure(dependent, "Review claim");
     await summaryOf(reviewDisclosure).click();
     const review = reviewDisclosure.getByRole("form", { name: "Review claim", exact: true });
     await review.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
     await review.getByLabel("Review result", { exact: true }).fill("Reviewed current memo");
-    await submitForm(member, review, "Review claim", attributeStatusCommit);
+    await submitForm(memberWork, review, "Review claim", attributeStatusCommit);
     await expect(dependent).not.toContainText("Not current:");
     await expect(dependent).toContainText("Pilot prep meeting memo v4");
-    for (const page of [owner, consultant]) { await align(page, question, "Reviewed version four scope", "Reviewed changed evidence"); await agree(page); }
+    for (const page of [owner, consultant]) {
+      await goToArea(page, "understanding");
+      await align(page, question, "Reviewed version four scope", "Reviewed changed evidence");
+      await goToArea(page, "decision");
+      await agree(page);
+    }
     await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
     await expect(panel(member).getByRole("heading", { name: /^Not current —/ })).toHaveCount(0);
     await expect(member.getByRole("region", { name: "Official content preview" })).toHaveCount(0);
@@ -226,12 +245,18 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(invalidation).not.toContainText("the topic context changed");
     await invalidation.press("Escape");
     await expect(previewOpener).toBeFocused();
-    for (const page of [owner, consultant]) for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) for (const secret of [privateAnswer, privateReason]) expect(surface).not.toContain(secret);
-    const history = member.locator(`#material-${material}`);
+    for (const page of [owner, consultant]) {
+      for (const area of areas) {
+        await goToArea(page, area);
+        for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) for (const secret of [privateAnswer, privateReason]) expect(surface).not.toContain(secret);
+      }
+    }
+    const history = memberWork.locator(`#material-${material}`);
     await history.getByText("Version history", { exact: true }).click();
     await history.getByRole("button", { name: "Open version 3", exact: true }).click();
     await expect(history.locator("pre")).toHaveText("# Memo version 3");
     await expect(history.getByText("Showing version 3; the current version is 4.", { exact: true })).toBeVisible();
+    for (const page of [member, owner]) await goToArea(page, "understanding");
     workbench(directory, topic, { ReviseMaterial: { material_id: material, version: 4, filename: "memo.md", body: "# Memo version five", reason: "Second scope revision" } });
     await expect(understanding(member)).toContainText(`Check your understanding again at Topic v${current + 1}; only this topic's key questions need re-checking.`);
     await expect(understanding(member)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
@@ -241,7 +266,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await expect(understanding(member)).toContainText(`No longer current: “Pilot prep meeting memo” changed from v4 to v5 at Topic v${current + 1}. Reason: Second scope revision.`);
     await expect(history.locator("pre")).toHaveText("# Memo version 3");
     await expect(history.getByText("Showing version 3; the current version is 6.", { exact: true })).toBeVisible();
-    await openTopic(member, other, null);
+    await openUnderstanding(member, other, null);
     await expect(understanding(member).getByText(otherAligned, { exact: true })).toBeVisible();
     await expect(understanding(member)).not.toContainText("No longer current:");
   } finally {
@@ -265,7 +290,7 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     const material = workbench(directory, topic, { RegisterMaterial: { filename: "memo.md", title: "Pilot prep meeting memo", body: "# Original memo", audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } }).target_id;
     const page = await context.newPage();
     await signIn(page, handles[0], passwords[0]!, { defaultTimeout: null, waitHydrated: false });
-    await openTopic(page, topic, null);
+    await openEvidence(page, topic, null);
     await readyWorkbenchCursor(page);
     const record = page.locator(`#material-${material}`);
     const header = (version: number) => record.getByText(new RegExp(`^${handles[0]} · Version ${version} · `));
@@ -315,7 +340,7 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await claim.getByRole("button", { name: "Record claim", exact: true }).click();
     await expect(claim.getByRole("alert")).toContainText("Context changed since you loaded it; reload to compare");
     expect(submittedClaim).toMatchObject({ request: { action: { RecordClaim: { evidence: [{ material_id: material, version: 3 }] } } } });
-    await page.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await readAgainButton(page).click();
     await expect(claim.getByLabel("Claim body", { exact: true })).toHaveValue("");
     await expect(claim.getByRole("checkbox", { name: "Pilot prep meeting memo v4", exact: true })).not.toBeChecked();
     await claim.getByLabel("Claim body", { exact: true }).fill("Claim after explicit reload");

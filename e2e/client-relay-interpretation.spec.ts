@@ -3,9 +3,10 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
   clientOpinionKind, clientOpinions, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientRelayUnknown, clientStatement, cliLive, commandId,
-  commitWorkbench, conflict, disclosure, duplicateStatement, events, fillClientOpinion, form, impactChange, impactReview, interpretations, live, noInterpretation,
-  noLeaks, noSuchStatement, notificationKeys, onlyIds, openClientRelay, openImpactReview, openTopic, poseClientQuestion, probe, ready, recordClientAnswer, recordClientOpinion,
-  reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation, tooManyStatements, topicLine, utcDay,
+  commitWorkbench, conflict, disclosure, duplicateStatement, events, fillClientOpinion, form, goToArea, impactChange, impactReview, interpretations, live, noInterpretation,
+  noLeaks, noSuchStatement, notificationKeys, onlyIds, openClientRelay, openEvidence, openImpactReview, poseClientQuestion, probe, readAgainButton, readyOverview, recordClientAnswer,
+  recordClientOpinion, reloadClientRelay, reloadWorkbench, replay, routes, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation,
+  tooManyStatements, topicLine, utcDay,
   utcMidnight, uuid, workbenchRead, workbenchUnknown,
 } from "./support";
 import type { ClientOpinionResult } from "./support";
@@ -71,7 +72,19 @@ const bare = (view: ClientRelayView) => statements(view)
   .map(item => Object.fromEntries(Object.entries(item).filter(([key]) => key !== "interpretations" && key !== "context_change")))
   .sort((left, right) => Number(left.statement) - Number(right.statement));
 const toTopic = (page: Page) => page.getByRole("link", { name: "← Topic", exact: true });
+/** The overview's client relay summary link; the topic's other areas do not show the summary. */
 const toRelay = (page: Page) => page.getByRole("link", { name: "Client relay (S-11)", exact: true });
+/** Follows S-11's link back to the topic (its overview) and moves on to the evidence and claims area. */
+async function backToEvidence(page: Page) {
+  await toTopic(page).click();
+  await readyOverview(page);
+  await goToArea(page, "evidence");
+}
+/** Opens S-11 from the overview's client relay summary link. */
+async function relayFromOverview<T>(page: Page, topic: string) {
+  await goToArea(page, "overview");
+  return openClientRelay<T>(page, topic, () => toRelay(page).click());
+}
 
 /** Interpretation `index` (from 1) under statement `statement` of the open S-11: its label, the claim text, the state line and the S-02 link. */
 async function expectInterpretation(page: Page, topic: string, statement: number, index: number, claim: { id: string; text: string; by: string }) {
@@ -84,7 +97,7 @@ async function expectInterpretation(page: Page, topic: string, statement: number
   await expect(item.locator(`#${id}-by`)).toHaveText(claim.by);
   const link = item.locator(`a#${id}-claim`);
   await expect(link).toHaveText("Open the claim (S-02)");
-  await expect(link).toHaveAttribute("href", `/topic/${topic}#claim-${claim.id}`);
+  await expect(link).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${claim.id}`);
 }
 
 test("a member who is not related records a client answer and an opinion, two related members interpret them on S-02, and every S-11 shows the statements and the team's interpretations apart, live, while reviews change only the interpretations", async ({ browser }) => {
@@ -105,16 +118,17 @@ test("a member who is not related records a client answer and an opinion, two re
       verified: `The client confirmed finance only ${unique}`,
     };
 
-    // The owner stays on S-02: its topic version line is the baseline, and the claim form has evidence but nothing to cite yet.
-    await ready(owner);
+    // The owner stays on S-02 (the evidence and claims area): its topic version line is the baseline, and the claim form has evidence
+    // but nothing to cite yet.
+    await goToArea(owner, "evidence");
     const versionLine = await topicLine(owner).innerText();
     const a = Number(versionLine.match(/Topic v(\d+)$/)![1]);
     const empty = await form(owner, "Record claim");
     await expect(empty.getByRole("group", { name: "Readable evidence", exact: true })).toBeVisible();
     await expect(statementCitations(empty)).toHaveCount(0);
 
-    // The consultant opens S-11 from the S-02 link, the observer directly; the consultant records question 1 and the client's answer (statement 1).
-    await openClientRelay<ClientRelayView>(consultant, topic, () => toRelay(consultant).click());
+    // The consultant opens S-11 from the overview's link, the observer directly; the consultant records question 1 and the client's answer (statement 1).
+    await relayFromOverview<ClientRelayView>(consultant, topic);
     await openClientRelay<ClientRelayView>(observer, topic);
     await expect(clientRelay(consultant).locator("#client-opinions-none")).toHaveText("No client opinions in this topic yet.");
     await probe(consultant);
@@ -200,7 +214,7 @@ test("a member who is not related records a client answer and an opinion, two re
     const P = p.result.target_id;
 
     // The observer records claim Q, checking statement 2 before statement 1; the browser sends them in ascending order.
-    await openTopic(observer, topic);
+    await openEvidence(observer, topic);
     const observed = await form(observer, "Record claim");
     await observed.getByLabel("Claim body", { exact: true }).fill(text.q);
     await observed.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Claim");
@@ -242,27 +256,26 @@ test("a member who is not related records a client answer and an opinion, two re
 
     // The consultant's S-02 marks both claims as team interpretations and links each cited statement to S-11.
     const consultantWorkbench = workbenchRead<WorkbenchView>(consultant, value => value.claims.length === 2);
-    await toTopic(consultant).click();
-    await ready(consultant);
+    await backToEvidence(consultant);
     const loaded = await consultantWorkbench;
     expect(loaded.value.claims.find(claim => claim.claim_id === P)?.interprets).toEqual([{ statement: 1, version: 1 }]);
     expect(loaded.value.claims.find(claim => claim.claim_id === Q)?.interprets).toEqual([{ statement: 1, version: 1 }, { statement: 2, version: 1 }]);
-    const pArticle = consultant.locator(`article#claim-${P}`);
+    const pArticle = consultant.locator(`li.claim-record#claim-${P}`);
     const pMarker = pArticle.locator(`p#claim-${P}-interpretation`);
     await expect(pMarker).toHaveText(claimInterpretation);
     await expect(pMarker).toHaveAttribute("data-record-kind", "team_interpretation");
     await expect(pArticle.locator(`ul#claim-${P}-interprets a`)).toHaveText(["Client statement 1 (client answer to question 1)"]);
     await expect(pArticle.locator(`ul#claim-${P}-interprets a`)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
-    const qLinks = consultant.locator(`article#claim-${Q} ul#claim-${Q}-interprets a`);
+    const qLinks = consultant.locator(`li.claim-record#claim-${Q} ul#claim-${Q}-interprets a`);
     await expect(consultant.locator(`p#claim-${Q}-interpretation`)).toHaveText(claimInterpretation);
     await expect(qLinks).toHaveText(["Client statement 1 (client answer to question 1)", "Client statement 2 (client opinion)"]);
     await expect(qLinks.nth(0)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
     await expect(qLinks.nth(1)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-2`);
-    await openClientRelay<ClientRelayView>(consultant, topic, () => toRelay(consultant).click());
+    await relayFromOverview<ClientRelayView>(consultant, topic);
 
     // The owner reviews P without touching its citation: the action has no `interprets`, and only the interpretation line changes.
     const observerSeesReview = clientRelayRead<ClientRelayView>(observer, value => citedBy(value, 1)[0]?.version === 2);
-    const review = await form(owner.locator(`article#claim-${P}`), "Review claim");
+    const review = await form(owner.locator(`li.claim-record#claim-${P}`), "Review claim");
     const reviewCite = statementCitations(review);
     await expect(reviewCite.getByRole("checkbox", { name: choices.answer, exact: true })).toBeChecked();
     await expect(reviewCite.getByRole("checkbox", { name: choices.opinion, exact: true })).not.toBeChecked();
@@ -279,8 +292,8 @@ test("a member who is not related records a client answer and an opinion, two re
 
     // The observer reviews Q and unchecks statement 2: only that interpretation goes, and the statements stay as they were.
     const consultantSeesUncited = clientRelayRead<ClientRelayView>(consultant, value => citedBy(value, 2).length === 0 && citedBy(value, 1).length === 2);
-    await openTopic(observer, topic);
-    const narrowed = await form(observer.locator(`article#claim-${Q}`), "Review claim");
+    await openEvidence(observer, topic);
+    const narrowed = await form(observer.locator(`li.claim-record#claim-${Q}`), "Review claim");
     const narrowedCite = statementCitations(narrowed);
     await expect(narrowedCite.getByRole("checkbox", { name: choices.answer, exact: true })).toBeChecked();
     await expect(narrowedCite.getByRole("checkbox", { name: choices.opinion, exact: true })).toBeChecked();
@@ -297,8 +310,7 @@ test("a member who is not related records a client answer and an opinion, two re
     expect(bare(afterUncite.value)).toEqual(before);
 
     // A verified fact that cites only a client statement, without readable evidence, is refused with the existing evidence wording.
-    await toTopic(consultant).click();
-    await ready(consultant);
+    await backToEvidence(consultant);
     const fact = await form(consultant, "Record claim");
     await fact.getByLabel("Claim body", { exact: true }).fill(text.verified);
     await fact.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Claim");
@@ -311,9 +323,9 @@ test("a member who is not related records a client answer and an opinion, two re
     ]);
     expect(refused.ok()).toBe(false);
     await expect(fact.getByRole("alert")).toHaveText(noEvidence);
-    await expect(consultant.locator('section[aria-label="Claims"] > article')).toHaveCount(2);
+    await expect(consultant.locator("section[aria-labelledby=claims-heading] > ul.claim-list > li.claim-record")).toHaveCount(2);
     await expect(consultant.getByRole("heading", { name: text.verified, exact: true })).toHaveCount(0);
-    await openClientRelay<ClientRelayView>(consultant, topic, () => toRelay(consultant).click());
+    await relayFromOverview<ClientRelayView>(consultant, topic);
     const settled = await reloadClientRelay<ClientRelayView>(consultant);
     expect(citedBy(settled, 1).map(item => item.claim_id)).toEqual([P, Q]);
     await expect(interpretations(consultant, 1)).toHaveCount(2);
@@ -364,7 +376,7 @@ test("citations are checked against this topic's client relay: another topic's n
     expect(own.result).toMatchObject({ statement: 1 });
 
     // The consultant records claim C interpreting T's statement 1; its request R is the template for every refused retry below.
-    await openTopic(consultant, topic);
+    await openEvidence(consultant, topic);
     const record = await form(consultant, "Record claim");
     const body = `Finance is the client's whole scope ${unique}`;
     await record.getByLabel("Claim body", { exact: true }).fill(body);
@@ -406,7 +418,7 @@ test("citations are checked against this topic's client relay: another topic's n
 
     // Nothing was written: one claim on S-02, and statement 1 on S-11 is interpreted by C alone.
     const unchanged = workbenchRead<WorkbenchView>(consultant, () => true);
-    await consultant.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await readAgainButton(consultant).click();
     const workbenchAfter = await unchanged;
     expect(workbenchAfter.value.claims.map(claim => [claim.claim_id, claim.interprets])).toEqual([[C, [{ statement: 1, version: 1 }]]]);
     await openClientRelay<ClientRelayView>(owner, topic);
@@ -453,7 +465,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
     const said = { quote: `We would rather start with finance alone ${unique}.`, speaker: `Ms. Han, client PM ${unique}`, channel: "meeting" as const, date };
     const text = { p: `The client prefers a finance-only start ${unique}`, pCondition: `Confirm with the client PM ${unique}` };
 
-    await ready(owner);
+    await goToArea(owner, "evidence");
     const a = Number((await topicLine(owner).innerText()).match(/Topic v(\d+)$/)![1]);
     await openClientRelay<ClientRelayView>(owner, topic);
     await openClientRelay<ClientRelayView>(consultant, topic);
@@ -514,7 +526,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
     expect(((await reloadClientRelay<ClientRelayView>(consultant)).opinions ?? []).map(item => item.statement)).toEqual([1]);
 
     // On S-02 a claim citing statement 1 commits but its response is lost; the form keeps its inputs and says the outcome is unknown.
-    await openTopic(consultant, topic);
+    await openEvidence(consultant, topic);
     let lostClaim: Lost | undefined;
     await consultant.route("**/*submit_workbench*", async route => {
       const response = await route.fetch();
@@ -545,9 +557,8 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
     await expectInterpretation(owner, topic, 1, 1, { id: P, text: text.p, by: byLine(conditional, CONSULTANT, 1) });
 
     // Reload shows the committed claim and keeps the inputs; submitting again resends the exact request and returns the same claim.
-    await consultant.getByRole("button", { name: "Reload workbench", exact: true }).click();
-    await ready(consultant);
-    await expect(consultant.locator(`article#claim-${P}`)).toHaveCount(1);
+    await reloadWorkbench(consultant);
+    await expect(consultant.locator(`li.claim-record#claim-${P}`)).toHaveCount(1);
     const kept = await form(consultant, "Record claim");
     await expect(kept.getByLabel("Claim body", { exact: true })).toHaveValue(text.p);
     await expect(statementCitations(kept).getByRole("checkbox", { name: choice, exact: true })).toBeChecked();
@@ -560,7 +571,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
     await expect(interpretations(owner, 1)).toHaveCount(1);
 
     // A marked opinion changes the existing context once, and S-09 names it a client opinion.
-    await openClientRelay<ClientRelayView>(consultant, topic, () => toRelay(consultant).click());
+    await relayFromOverview<ClientRelayView>(consultant, topic);
     const marked = await recordClientOpinion<OpinionRequest>(consultant, {
       quote: `Finance alone is no longer enough ${unique}.`, speaker: said.speaker, channel: "call", date, marks: [`Claim: “${text.p}” (${conditional})`],
     });
@@ -582,7 +593,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
 
     // A review's citation baseline belongs to its draft, not the latest
     // reflected claim. Exercise both replacement and present-empty clearing.
-    await openTopic(consultant, topic);
+    await openEvidence(consultant, topic);
     for (const change of [
       { version: 2, before: [1], selected: [2], result: `Interpret the changed scope ${unique}` },
       { version: 3, before: [2], selected: [], result: `Withdraw the interpretation links ${unique}` },
@@ -628,7 +639,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
       // recompute Some(replacement/[]) as None or change the command identity.
       const reloadedReview = workbenchRead<WorkbenchView>(consultant, value =>
         value.claims.find(claim => claim.claim_id === P)?.version === change.version);
-      await consultant.getByRole("button", { name: "Reload workbench", exact: true }).click();
+      await readAgainButton(consultant).click();
       await reloadedReview;
       const keptReview = await form(consultant.locator(`#claim-${P}`), "Review claim");
       await expect(keptReview.getByLabel("Review result", { exact: true })).toHaveValue(change.result);
@@ -645,7 +656,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
       expect(confirmedReview.result).toEqual(originalReceipt);
       const readAfterConfirm = workbenchRead<WorkbenchView>(consultant, value =>
         value.claims.find(claim => claim.claim_id === P)?.version === change.version);
-      await consultant.getByRole("button", { name: "Reload workbench", exact: true }).click();
+      await readAgainButton(consultant).click();
       const claimAfterConfirm = (await readAfterConfirm).value.claims.find(claim => claim.claim_id === P)!;
       expect(claimAfterConfirm.version).toBe(change.version);
       expect(claimAfterConfirm.review_history).toHaveLength(change.version);

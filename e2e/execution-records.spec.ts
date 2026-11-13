@@ -7,7 +7,7 @@ import type { Browser, Page, Request } from "@playwright/test";
 import {
   cliLive, commandId, conflict, decisionPanel, differ, disclosure, escape, events, executionItem, executions, executionsRead, fillRegistration, form, holds, live,
   missing, noLeaks, notificationKeys, officialContent, officialTopic, openOfficialView, probe, recordProgress, registerExecution, reloadReflected, replay, run,
-  stateJudgment, summaryOf, uuid,
+  goToArea, stateJudgment, summaryOf, uuid,
 } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
 
@@ -271,15 +271,19 @@ test("related members register executions every member reads live, the assignee 
     expect(observerRead.executions.slice(1).map(execution => execution.viewer_may_record_progress)).toEqual([true, true]);
     expect(shared(observerRead)).toEqual(shared(after));
 
-    // The official view and S-08 carry no execution wording.
+    // The official view and S-08 carry no execution wording. S-08 is on the decision area; the executions are on the overview, where the official view hides them.
     for (const page of fixture.pages) {
+      await goToArea(page, "decision");
       await expect(page.locator("#decision-official-status")).toBeVisible();
       await expect(decisionPanel(page).getByText(/\bexecutions?\b/i)).toHaveCount(0);
     }
+    await goToArea(observer, "overview");
+    await expect(executionItem(observer, 1)).toBeVisible();
     await openOfficialView(observer);
     await expect(officialContent(observer).locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(officialContent(observer).getByText(fixture.official.wording, { exact: true })).toBeVisible();
     await expect(officialContent(observer).getByText(/\bexecutions?\b/i)).toHaveCount(0);
+    await expect(executions(observer)).toHaveCount(1);
     await expect(executions(observer)).toBeHidden();
     await observer.getByRole("button", { name: "Exploration view", exact: true }).click();
     await expect(executionItem(observer, 1)).toBeVisible();

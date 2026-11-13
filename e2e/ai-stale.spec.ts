@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { disclosureSummary, form, openSession, openTopic, ready, settledTopicText, sharingPreview, signIn } from "./support";
+import { disclosureSummary, form, openEvidence, openSession, ready, settledTopicText, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -173,7 +173,7 @@ function cite(directory: string, topic: string, material_id: string) {
   return workbench(directory, topic, { RecordClaim: { body: "A short uncertain claim supported by the cited source", form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } });
 }
 async function open(page: Page, topic: string) {
-  await openTopic(page, topic);
+  await openEvidence(page, topic);
   await openSession(page);
 }
 async function ask(page: Page, question: string): Promise<Request> {
@@ -213,13 +213,9 @@ async function revise(record: Locator) {
   await expect(record).toContainText("Version 2");
 }
 async function stableText(page: Page) {
-  // The independent panels read asynchronously after navigation; compare only the settled page.
+  // The independent panels read asynchronously after navigation; compare only the settled evidence and claims area.
   await expect(page.locator("main")).not.toContainText("Reading shared content…");
-  await expect(page.locator("main")).not.toContainText("Loading attention items…");
-  await expect(page.getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
-  return (await settledTopicText(page)).replace(
-    /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]",
-  );
+  return settledTopicText(page);
 }
 async function dto(page: Page, request: Request) {
   const value = await page.evaluate(async input => {

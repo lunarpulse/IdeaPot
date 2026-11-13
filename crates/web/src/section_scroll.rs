@@ -2,14 +2,65 @@
 
 use dioxus::prelude::*;
 
-/// Scrolls the element with `id` into view as soon as it exists (polled for
+/// Scrolls the element with `id` into view as soon as it is shown (polled for
 /// about two seconds). The router's history push does not scroll to a fragment
 /// the way a document navigation does, and a screen draws its sections after its
-/// read completes.
+/// read completes. A record inside the official view's hidden exploration
+/// content is an explicit request to see it: the exploration view is chosen
+/// (once) and the choice stays until the reader picks the official view again.
 pub(crate) fn scroll_into_view_when_drawn(id: &str) {
     let _ = document::eval(&format!(
-        "let tries = 0; const timer = setInterval(() => {{ const section = document.getElementById('{id}'); if (section) {{ section.scrollIntoView(); clearInterval(timer); }} else if (++tries > 40) {{ clearInterval(timer); }} }}, 50);"
+        "let tries = 0; let revealed = false; const timer = setInterval(() => {{ const section = document.getElementById('{id}'); if (section && section.closest('[hidden]')) {{ if (!revealed) {{ revealed = true; document.getElementById('view-exploration')?.click(); }} if (++tries > 40) {{ clearInterval(timer); }} }} else if (section) {{ section.scrollIntoView(); clearInterval(timer); }} else if (++tries > 40) {{ clearInterval(timer); }} }}, 50);"
     ));
+}
+
+/// Scrolls to the element the address's fragment names, as soon as it is
+/// shown. A document load or a router move to an address with a fragment lands
+/// on a screen that draws its records after its read, so the browser's own
+/// jump finds nothing. A target inside hidden content (the official view)
+/// chooses the exploration view first, as `scroll_into_view_when_drawn` does.
+pub(crate) fn scroll_to_location_hash_when_drawn() {
+    let _ = document::eval(
+        "const id = decodeURIComponent(location.hash.slice(1)); if (id) { let tries = 0; let revealed = false; const timer = setInterval(() => { const target = document.getElementById(id); if (target && target.closest('[hidden]')) { if (!revealed) { revealed = true; document.getElementById('view-exploration')?.click(); } if (++tries > 40) { clearInterval(timer); } } else if (target) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }",
+    );
+}
+
+/// Whether the element is shown: no ancestor (or the element) carries the
+/// `hidden` attribute, which is how the official view keeps exploration
+/// content mounted.
+#[cfg(feature = "web")]
+pub(crate) fn is_shown(element: &web_sys::Element) -> bool {
+    element.closest("[hidden]").ok().flatten().is_none()
+}
+
+/// Focuses the first text field inside the element `container_id` once the
+/// renderer has shown it (a hidden element cannot take focus).
+pub(crate) fn focus_first_field_when_shown(container_id: &str) {
+    let _ = document::eval(&format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#{container_id} textarea, #{container_id} input')?.focus()));"
+    ));
+}
+
+/// Focuses the element `id` once the renderer has settled.
+pub(crate) fn focus_element_when_settled(id: &str) {
+    let _ = document::eval(&format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('{id}')?.focus()));"
+    ));
+}
+
+/// Makes the address fragment open the evidence disclosure (`relied-evidence`)
+/// when it names a claim or an objection inside it, now and on every later
+/// `hashchange`, then scrolls to the record once it exists. The handler is
+/// bound once per document; each call re-points it at the current screen.
+pub(crate) fn reveal_fragment_in_relied_evidence() {
+    let _ = document::eval(
+        "window.__ipReveal = (explicit) => { const id = explicit || decodeURIComponent(location.hash.slice(1)); if (!(id.startsWith('claim-') || id.startsWith('objection-'))) return; const details = document.getElementById('relied-evidence'); if (!details) return; if (details.closest('[hidden]')) { document.getElementById('view-exploration')?.click(); } details.open = true; let tries = 0; const timer = setInterval(() => { const target = document.getElementById(id); if (target && target.getClientRects().length > 0) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }; if (!window.__ipRevealBound) { window.__ipRevealBound = true; window.addEventListener('hashchange', () => window.__ipReveal && window.__ipReveal()); } window.__ipReveal();",
+    );
+}
+
+/// Opens the evidence disclosure for the record `id` and scrolls to it.
+pub(crate) fn reveal_record_in_relied_evidence(id: &str) {
+    let _ = document::eval(&format!("window.__ipReveal && window.__ipReveal('{id}');"));
 }
 
 /// Focuses the screen wrapper (`#main-content`) after the browser and the

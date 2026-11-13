@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { decisionCommit, decisionPanel as panel, form, openTopic, readySurface, reloadReflected, signIn, submitForm, understanding } from "./support";
+import { decisionCommit, decisionPanel as panel, form, goToArea, openDecision, openUnderstanding, reloadReflected, signIn, submitForm, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -22,14 +22,17 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null });
-      await openTopic(page, topic, page => readySurface(panel(page)));
+      await openDecision(page, topic);
     }
     const [owner, member, consultant] = pages;
     const question = `What does this decision include ${unique}?`;
+    // The key question is added on the understanding area; the wording and statements are on the decision area.
+    for (const page of pages) await goToArea(page, "understanding");
     const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill(question);
     await submitForm(owner, add, "Add key question", decisionCommit("understanding"));
     for (const page of pages) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
+    for (const page of pages) await goToArea(page, "decision");
     await reloadAgreement(owner);
     const wording = `Use a bounded pilot ${unique}`;
     const conditions = "Only reversible operations are included.";
@@ -58,6 +61,8 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
       await expect(ownerStatement.getByRole(role, { name, exact: true })).toHaveAttribute("aria-invalid", "true");
       await expect(ownerStatement.getByRole(role, { name, exact: true })).toHaveAccessibleDescription(description);
     }
+    // This invalidated form stays mounted until its errors are cleared below: the owner's other area visits use a second tab.
+    await ownerStatement.evaluate(element => { Reflect.set(element, "invalidated", true); });
     await fillStatement(ownerStatement, "Agree", "Holder", "I agree before checking understanding");
     const rejected = owner.waitForResponse(response => response.url().includes("submit_agreement"));
     await ownerStatement.getByRole("button", { name: "Submit statement", exact: true }).click();
@@ -102,14 +107,31 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
         if (page === owner) { expect(surface).not.toContain(privateAnswer); expect(surface).not.toContain(privateCheckReason); }
       }
     }
+    // The understanding panel is on its own area now: its screen carries no one else's private reason or check either.
+    // The owner looks in a second tab of the same session, so the invalidated statement form stays mounted on the first.
+    const ownerTab = await contexts[0]!.newPage();
+    await openUnderstanding(ownerTab, topic);
+    await goToArea(member, "understanding");
+    for (const page of [ownerTab, member]) {
+      for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
+        expect(surface).not.toContain(privateReason);
+        if (page === ownerTab) { expect(surface).not.toContain(privateAnswer); expect(surface).not.toContain(privateCheckReason); }
+      }
+    }
+    await goToArea(member, "decision");
     await align(consultant, question, "I understand the pilot", "Understood independently");
+    // The decision panel was drawn again on the way back from the understanding area: its statement form opens closed.
+    await form(panel(consultant), "Your statement");
     await fillStatement(consultantStatement, "Agree", "RelatedMembers", "The bounded pilot is appropriate");
     await submitForm(consultant, consultantStatement, "Submit statement", decisionCommit("agreement"));
-    await align(owner, question, "I understand the implementation scope", "Scope checked");
+    await align(ownerTab, question, "I understand the implementation scope", "Scope checked");
+    // The owner's first tab never left the decision area: the statement form invalidated above is the same mounted form.
+    await expect(ownerStatement).toHaveJSProperty("invalidated", true);
     await fillStatement(ownerStatement, "Agree", "RelatedMembers", "Implementation scope is explicit");
     await submitForm(owner, ownerStatement, "Submit statement", decisionCommit("agreement"));
     await expect(ownerStatement.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(ownerStatement.getByRole("combobox", { name: "Statement on this decision", exact: true })).not.toHaveAttribute("aria-describedby");
+    await expect(ownerStatement).toHaveJSProperty("invalidated", true);
     await expect(ownerPanel.getByText("Consensus — all 3 related members agree to wording v1.", { exact: true })).toBeVisible();
     await expect(preview).toHaveAttribute("aria-disabled", "false");
     await preview.click();
@@ -172,7 +194,7 @@ test("S-08 retains competing drafts and recovers pinned versions only after expl
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of [owner, member].entries()) {
       await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null });
-      await openTopic(page, topic, page => readySurface(panel(page)));
+      await openDecision(page, topic);
     }
     const before = await reloadAgreement(owner);
     const draft = await form(panel(owner), "Propose decision wording");
@@ -234,7 +256,7 @@ test("S-08 reuses outcome-unknown proposal and statement requests across live wo
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of [owner, member].entries()) {
       await signIn(page, handles[index], passwords[index]!, { defaultTimeout: null });
-      await openTopic(page, topic, page => readySurface(panel(page)));
+      await openDecision(page, topic);
     }
     const proposal = await form(panel(owner), "Propose decision wording");
     await proposal.getByLabel("Decision wording", { exact: true }).fill("Proposal with a lost acknowledgement");
@@ -329,9 +351,12 @@ async function fillStatement(target: Locator, position: string, audience: string
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption(audience);
   await target.getByLabel("Reason", { exact: true }).fill(reason);
 }
+/** Checks understanding on the understanding area, then returns to the decision area. */
 async function align(page: Page, question: string, answer: string, reason: string) {
+  await goToArea(page, "understanding");
   const check = await form(understanding(page), "Check understanding");
   await check.getByLabel(question, { exact: true }).fill(answer);
   await check.getByLabel("Reason", { exact: true }).fill(reason);
   await submitForm(page, check, "Check understanding", decisionCommit("understanding"));
+  await goToArea(page, "decision");
 }

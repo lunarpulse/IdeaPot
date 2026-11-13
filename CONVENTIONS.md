@@ -164,11 +164,17 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   never by comparing the message text. Another surface adds a variant and uses
   `refused`.
 - `cargo xtask experience-check` checks the modules of `SCOPE` in
-  `xtask/src/experience.rs`: `app`, `app_shell`, `context_header`, `controls`,
-  `home`, `locale_switch`, `login`, `not_found`, `page_title`, `refusal`,
-  `workspace_nav`, the catalog files and the attention-list wording items. A
-  surface entry adds its modules; entry 19 flips the scope to every product
-  module.
+  `xtask/src/experience.rs`: `app`, `app_shell`, `claim_record`,
+  `context_header`, `context_summary`, `controls`, `home`, `locale_switch`,
+  `login`, `not_found`, `overview`, `page_title`, `refusal`, `topic_areas`,
+  `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
+  items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
+  `EvidenceBody`, the relations, invariants and materials sections,
+  `InvariantHistory`, `Objections`). A surface entry adds its modules; entry 19
+  flips the scope to every product module. A `WorkbenchForm` mode and its
+  initial fields are named by a constant or a helper outside the scoped items
+  (`RECORD_CLAIM`, `revise_purpose_fields`, …), because form wording belongs
+  to the form conventions.
 
 ## App shell
 
@@ -204,3 +210,44 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   (`client_ready.rs`, set by a client-only effect at the app root after
   hydration; server rendering never sets it). Tests wait for it before asserting
   that the client did not do something. It carries no content.
+
+## Topic screen
+
+- A topic is four screens in one frame: the overview (`/topic/:id`), evidence
+  and claims (`/topics/:id/evidence`), understanding and stance
+  (`/topics/:id/understanding`) and decision (`/topics/:id/decision`). They are
+  the routes under the `TopicFrame` layout (`routes.rs`), which reads the topic,
+  the workbench (`use_workbench_read`), the private AI session and the sharing
+  selection once, so a move between them keeps what the frame owns: the reads,
+  the private AI draft, the sharing selection, the content view and the
+  selected objection. State local to a panel or form (the decision panel's
+  preview, an understanding or form draft) is lost when its screen is left
+  (panels stay as they are until entry 7). Each screen is one
+  `main.screen[aria-label]` with one area root `section[data-area]`.
+- The overview leads with the next step (the first attention item, shown once;
+  the list skips it), then the context-summary, the rest of what needs
+  attention and the state of each area. Its core (up to the area states) has no
+  forms; the client relay summary, incoming expert requests and executions
+  stand under it until their screens take them over.
+- The context-summary shows every section and item of the server's summary in
+  its order and words (no filtering) and links each item's claims to the claim's
+  record. An inaccessible citation is a count and a limit sentence, never a name.
+  What must be seen (state, condition, scope, review needs, access limits) stays
+  outside a folded history (`DetailDisclosure`); a list says "nothing yet" with
+  the one `EmptyState`.
+- A link to a record of a topic goes through `topic_links` (`anchor_href`,
+  `anchor_path`, `record_href`, `TopicLink`, `AnchorScope`): claim, objection,
+  material, invariant and relation records are on the evidence screen (inside
+  the understanding and decision screens a claim or objection link is a
+  same-page fragment that opens the relied-on evidence disclosure),
+  `understanding` and `decision` have their own screens, everything else is the
+  overview. No surface builds a `/topic/:id#fragment` for a record that lives on
+  another screen.
+- A form that is not part of the default view opens on demand in place: the
+  opening button carries `aria-expanded` and `aria-controls`, the form is hidden
+  (never unmounted) so closing keeps the draft, focus goes to the first field on
+  open and back to the button on close ("Record a claim").
+- How current the screens are is one line in the header (`Up to date`,
+  `Updating…`, `Not current: …`) and one `Read again`; a transient read failure
+  keeps the last applied read and the drafts, a coded refusal of either read
+  clears them and shows the same refusal screen on all four addresses.

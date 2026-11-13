@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
-import { decisionPanel as panel, disclosureSummary, form, noLeaks, partialPerspectiveNotice, readyTopic, reloadWorkbench, sharingPreview, signIn, submitForm, topicCommit, understanding, workbenchRoot } from "./support";
+import { contextSummary, decisionPanel as panel, disclosureSummary, form, goToArea, noLeaks, partialPerspectiveNotice, readyOverview, reloadWorkbench, routes, sharingPreview, signIn, submitForm, topicCommit, understanding, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["jimin", "junho", "minseo"];
@@ -44,22 +44,23 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
       await expect(page.getByRole("heading", { name: "Topics", exact: true })).toBeVisible();
       await page.getByRole("link", { name: title, exact: true }).click();
       await page.waitForURL(`**/topic/${topic}`);
-      await readyTopic(page);
+      await readyOverview(page);
       await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
     }
     const [jimin, junho, minseo] = pages;
     for (const related of fixture.topics[0].related) {
       await expect(jimin.getByText(`${related.handle}: ${related.reason}`, { exact: true })).toBeVisible();
     }
-    await expect(jimin.getByRole("region", { name: "Core summary", exact: true }).getByText(fixture.topics[0].purpose, { exact: true })).toBeVisible();
+    await expect(contextSummary(jimin).getByText(fixture.topics[0].purpose, { exact: true })).toBeVisible();
+    for (const page of pages) await goToArea(page, "evidence");
 
     const planTitle = "Pilot onboarding plan";
     const notesTitle = "Client interview notes";
     const plan = await registerMaterial(jimin, planTitle, "pilot-onboarding-plan.md");
     await expect(minseo.locator(`#material-${plan}`)).toBeVisible();
     const notes = await registerMaterial(minseo, notesTitle, "client-interview-notes.md");
-    await reloadWorkbench(jimin, readyTopic);
-    await reloadWorkbench(junho, readyTopic);
+    await reloadWorkbench(jimin);
+    await reloadWorkbench(junho);
     await expect(junho.locator(`#material-${notes}`)).toBeVisible();
     for (const [id, filename] of [[plan, "pilot-onboarding-plan.md"], [notes, "client-interview-notes.md"]]) {
       const record = jimin.locator(`#material-${id}`);
@@ -91,13 +92,15 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     for (const name of [planTitle, notesTitle]) await expect(evidenceClaim).toContainText(`${name} v1`);
 
     // A relevant uncertainty cannot fit even before labels or other shared context.
-    await reloadWorkbench(minseo, readyTopic);
+    await reloadWorkbench(minseo);
     const uncertaintyForm = await form(workbenchRoot(minseo), "Record claim");
     await uncertaintyForm.getByLabel("Claim body", { exact: true }).fill(`Unattended setup remains unknown ${unique} ${"불".repeat(inputBudget + 1)}`);
     await uncertaintyForm.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Opinion");
     await uncertaintyForm.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
     const uncertainty = (await submitForm(minseo, uncertaintyForm, "Record claim", topicCommit("workbench"))).target_id;
     const privateQuestion = `What uncertainty must we resolve before treating the guided pilot as feasible? ${unique}`;
+    // The private AI section is part of the topic frame; asked from the overview, its record links lead to the evidence area.
+    await goToArea(minseo, "overview");
     await minseo.getByRole("button", { name: "Open private session", exact: true }).click();
     await expect(minseo.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     await minseo.getByRole("textbox", { name: "Question", exact: true }).fill(privateQuestion);
@@ -118,7 +121,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const missing = partialPerspectiveNotice(answer);
     await expect(missing).toContainText("Some perspectives are missing.");
     await expect(missing).toContainText(/Records not reflected in this answer: .*1 uncertainty/);
-    await expect(missing.getByRole("link", { name: "View uncertainty 1", exact: true })).toHaveAttribute("href", `#claim-${uncertainty}`);
+    await expect(missing.getByRole("link", { name: "View uncertainty 1", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${uncertainty}`);
 
     const insight = `Guided-session availability is a condition, not automatic approval of self-service. ${unique}`;
     await minseo.getByRole("textbox", { name: "Insight", exact: true }).fill(insight);
@@ -126,7 +129,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(minseo.getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
     await expect(minseo.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true })).toBeVisible();
     for (const page of [jimin, junho]) {
-      await reloadWorkbench(page, readyTopic);
+      await reloadWorkbench(page);
       await noLeaks(page, [privateQuestion, answerMarker, insight]);
     }
     await minseo.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true }).check();
@@ -148,12 +151,13 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(minseo.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
     await expect(sharing).toHaveCount(0);
     for (const page of [jimin, junho]) {
-      await reloadWorkbench(page, readyTopic);
+      await reloadWorkbench(page);
       await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText(insight);
       await noLeaks(page, [privateQuestion, answerMarker]);
     }
 
     const keyQuestion = `Does this allow self-service, and what changes if a team cannot attend guided setup? ${unique}`;
+    await goToArea(jimin, "understanding");
     const add = await form(understanding(jimin), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill(keyQuestion);
     await submitForm(jimin, add, "Add key question", topicCommit("understanding"));
@@ -162,8 +166,10 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const answers = handles.map(handle => `No self-service approval; confirm availability or re-check scope. ${handle} ${unique}`);
     const reasons = handles.map(handle => `I understand the guided-only boundary. ${handle} ${unique}`);
     for (const [index, page] of pages.entries()) {
-      await expect(understanding(page).getByRole("article").getByText(keyQuestion, { exact: true })).toBeVisible();
+      await goToArea(page, "decision");
       await expect(panel(page).getByText(new RegExp(`^Topic v${version} ·`))).toBeVisible();
+      await goToArea(page, "understanding");
+      await expect(understanding(page).getByRole("article").getByText(keyQuestion, { exact: true })).toBeVisible();
       const check = await form(understanding(page), "Check understanding");
       await check.getByLabel(keyQuestion, { exact: true }).fill(answers[index]);
       await expect(check.getByRole("checkbox", { name: `Meaning still unclear: ${keyQuestion}`, exact: true })).not.toBeChecked();
@@ -186,6 +192,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const wording = "Run a reversible guided onboarding pilot for three teams; do not expand to self-service without a separate review.";
     const decisionConditions = "All three teams can attend guided setup; revisit scope if availability changes.";
     const decisionUncertainty = "No evidence yet that teams can complete setup unattended.";
+    for (const page of pages) await goToArea(page, "decision");
     const propose = await form(panel(jimin), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill(wording);
     await propose.getByLabel("Conditions (optional)", { exact: true }).fill(decisionConditions);
@@ -217,6 +224,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(panel(jimin).getByRole("row").filter({ hasText: "jimin (you)" })).toContainText(`Aligned at Topic v${version}`);
     await expect(panel(jimin).getByRole("row").filter({ hasText: "junho" })).toContainText("Cannot be confirmed with your access");
     await expect(panel(jimin).getByRole("row").filter({ hasText: "minseo" })).toContainText("Cannot be confirmed with your access");
+    await goToArea(junho, "understanding");
     await expect(understanding(junho).getByText("junho: Oppose", { exact: true })).toBeVisible();
     await expect(understanding(junho).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
     await expect(previewButton).toHaveAttribute("aria-disabled", "false");
@@ -229,6 +237,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
 
     // Keep the unanimous preview mounted: no reload or navigation may hide invalidation.
     await jimin.evaluate(value => { (window as Window & { kf2Document?: string }).kf2Document = value; }, unique);
+    await goToArea(minseo, "evidence");
     const notesRecord = minseo.locator(`#material-${notes}`);
     await disclosureSummary(notesRecord, "Register new version").click();
     const revision = notesRecord.getByRole("form", { name: "Register new version", exact: true });
@@ -245,18 +254,20 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(panel(jimin).getByRole("alert")).toContainText(`This preview is no longer valid: the topic context changed to Topic v${current}`);
     await expect(previewButton).toHaveAttribute("aria-disabled", "true");
     expect(await jimin.evaluate(() => (window as Window & { kf2Document?: string }).kf2Document)).toBe(unique);
-    for (const [index, page] of pages.entries()) {
-      await expect(understanding(page)).toContainText(`No longer current: “${notesTitle}” changed from v1 to v2 at Topic v${current}. Reason: ${changeReason}.`);
-      await expect(understanding(page)).toContainText(`Recorded for Topic v${version}; the topic is now at v${current}.`);
-      await expect(understanding(page)).toContainText(`Check your understanding again at Topic v${current}`);
-      await expect(understanding(page)).toContainText(reasons[index]);
-    }
     for (const handle of handles) {
       await expect(panel(jimin).getByRole("row").filter({ hasText: handle })).toContainText(`Not stated at Topic v${current} (earlier: Agree (v1) at Topic v${version})`);
     }
     await expect(panel(jimin).getByRole("row").filter({ hasText: "jimin (you)" })).toContainText(`Aligned at Topic v${version}; the topic is now at v${current}`);
     await panel(jimin).getByText("Statement history", { exact: true }).click();
     for (const handle of handles) await expect(panel(jimin).getByText(`${handle}: Agree (v1)`, { exact: true })).toBeVisible();
+    for (const [index, page] of pages.entries()) {
+      await goToArea(page, "understanding");
+      await expect(understanding(page)).toContainText(`No longer current: “${notesTitle}” changed from v1 to v2 at Topic v${current}. Reason: ${changeReason}.`);
+      await expect(understanding(page)).toContainText(`Recorded for Topic v${version}; the topic is now at v${current}.`);
+      await expect(understanding(page)).toContainText(`Check your understanding again at Topic v${current}`);
+      await expect(understanding(page)).toContainText(reasons[index]);
+    }
+    await goToArea(jimin, "evidence");
     await expect(evidenceClaim).toContainText(`${notesTitle} v1 (now v2)`);
     await expect(evidenceClaim).toContainText(`${planTitle} v1`);
     await expect(evidenceClaim).toContainText("Not current: cited evidence changed after this claim was recorded. Review needed.");
@@ -270,6 +281,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(oldNotes.locator(":scope > pre")).toHaveText(readFileSync(materialPath("client-interview-notes-v2.md"), "utf8"));
     for (const page of [jimin, junho]) await noLeaks(page, [privateQuestion, answerMarker]);
     for (const [index, page] of pages.entries()) {
+      await goToArea(page, "understanding");
       await noLeaks(page, answers.filter((_, other) => other !== index).concat(reasons.filter((_, other) => other !== index)));
     }
   } finally {

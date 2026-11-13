@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
   clientQuestion, clientRelay, clientRelayRead, clientRelayUnknown, cliLive, commandId, decisionPanel, disclosure, escape, events, fillClientAnswer, form,
-  freshCommand as fresh, live, noLeaks, notificationKeys, openClientRelay, openTopic, poseClientQuestion, probe, recordClientAnswer, reflected, reloadClientRelay, replay,
+  freshCommand as fresh, live, noLeaks, notificationKeys, openClientRelay, openDecision, openTopic, poseClientQuestion, probe, recordClientAnswer, reflected, reloadClientRelay, replay,
   routes, run, seedTopicAccounts, settledTopicText, signIn, topicLine, utcDay, utcMidnight as midnight, uuid,
 } from "./support";
 import type { ClientRelayResult } from "./support";
@@ -70,14 +70,14 @@ test("a member who is not related keeps client questions and the owner records a
     };
     const date = utcDay(-1);
 
-    // Baselines from a freshly loaded S-02: its topic version line and the S-08 decision panel.
-    await openTopic(owner, topic);
+    // Baselines from a freshly loaded decision area: the header's topic version line and the S-08 decision panel.
+    await openDecision(owner, topic);
     await reflected(decisionPanel(owner));
     const versionLine = await topicLine(owner).innerText();
     const a = Number(versionLine.match(/Topic v(\d+)$/)![1]);
     const decisionBefore = (await settledTopicText(owner, decisionPanel(owner))).replace(readAt, "Read at [read timestamp]");
 
-    // The consultant opens S-11 from the S-02 link: no questions yet, at the current topic version.
+    // The consultant opens S-11 from the overview's client relay summary link: no questions yet, at the current topic version.
     await openTopic(consultant, topic);
     const link = consultant.getByRole("link", { name: "Client relay (S-11)", exact: true });
     await expect(link).toHaveAttribute("id", "client-relay-link");
@@ -190,9 +190,9 @@ test("a member who is not related keeps client questions and the owner records a
     expect(JSON.stringify(await events(owner))).not.toContain(text.q1);
     expect(JSON.stringify(await events(consultant))).not.toContain(text.quote);
 
-    // The topic is unchanged: both S-11 still read the same topic version, and a fresh S-02 shows the baselines.
+    // The topic is unchanged: both S-11 still read the same topic version, and a fresh decision area shows the baselines.
     for (const page of fixture.pages) await relayAt(page, a);
-    await openTopic(owner, topic);
+    await openDecision(owner, topic);
     await reflected(decisionPanel(owner));
     await expect(topicLine(owner)).toHaveText(versionLine);
     expect((await settledTopicText(owner, decisionPanel(owner))).replace(readAt, "Read at [read timestamp]")).toBe(decisionBefore);

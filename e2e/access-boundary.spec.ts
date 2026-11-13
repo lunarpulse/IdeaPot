@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { routes, signIn } from "./support";
+import { openDecision, openEvidence, openTopic, openUnderstanding, routes, signIn } from "./support";
 
 const ownerHandle = "tracer_owner";
 const memberHandle = "tracer_observer";
@@ -147,6 +147,10 @@ async function askPrivately(page: Page, question: string): Promise<string> {
   return marker;
 }
 
+/**
+ * Someone else's topic and a random id refuse alike on the overview and on the evidence and claims, understanding and decision areas:
+ * the same body text, accessibility tree and title as the overview's refusal of the denied topic, and nothing of the denied topic.
+ */
 async function assertUnavailableIsIndistinguishable(
   page: Page,
   deniedId: string,
@@ -154,20 +158,29 @@ async function assertUnavailableIsIndistinguishable(
   privateTitle: string,
   privateQuestion: string,
 ) {
-  await page.goto(routes.topic(deniedId));
+  await openTopic(page, deniedId, null);
   await expect(page.getByRole("heading", { name: "Topic unavailable" })).toBeVisible();
-  const deniedHtml = await page.content();
   const deniedText = await page.locator("body").innerText();
   const deniedAria = await page.locator("body").ariaSnapshot();
   const deniedTitle = await page.title();
-  for (const secret of [deniedId, privateTitle, privateQuestion]) {
-    expect(deniedHtml).not.toContain(secret);
-    expect(deniedAria).not.toContain(secret);
-    expect(deniedTitle).not.toContain(secret);
+  for (const open of [openTopic, openEvidence, openUnderstanding, openDecision]) {
+    await open(page, deniedId, null);
+    await expect(page.getByRole("heading", { name: "Topic unavailable" })).toBeVisible();
+    const deniedHtml = await page.content();
+    const deniedAreaAria = await page.locator("body").ariaSnapshot();
+    const deniedAreaTitle = await page.title();
+    for (const secret of [deniedId, privateTitle, privateQuestion]) {
+      expect(deniedHtml).not.toContain(secret);
+      expect(deniedAreaAria).not.toContain(secret);
+      expect(deniedAreaTitle).not.toContain(secret);
+    }
+    expect(await page.locator("body").innerText()).toBe(deniedText);
+    expect(deniedAreaAria).toBe(deniedAria);
+    expect(deniedAreaTitle).toBe(deniedTitle);
+    await open(page, missingId, null);
+    await expect(page.getByRole("heading", { name: "Topic unavailable" })).toBeVisible();
+    expect(await page.locator("body").innerText()).toBe(deniedText);
+    expect(await page.locator("body").ariaSnapshot()).toBe(deniedAria);
+    expect(await page.title()).toBe(deniedTitle);
   }
-  await page.goto(routes.topic(missingId));
-  await expect(page.getByRole("heading", { name: "Topic unavailable" })).toBeVisible();
-  expect(await page.locator("body").innerText()).toBe(deniedText);
-  expect(await page.locator("body").ariaSnapshot()).toBe(deniedAria);
-  expect(await page.title()).toBe(deniedTitle);
 }

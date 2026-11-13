@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { clickCommit, decisionPanel, form, openTopic, signIn, submitForm } from "./support";
+import { clickCommit, decisionPanel, form, openDecision, openEvidence, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -27,10 +27,10 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
       const otherMaterial = register(directory, other, "Unrelated evidence", "Topic members");
       const otherClaim = cite(directory, other, otherMaterial);
       const page = await context.newPage();
-      await signIn(page, handles[0], passwords[0]!, { waitHydrated: false }); await openTopic(page, other);
+      await signIn(page, handles[0], passwords[0]!, { waitHydrated: false }); await openDecision(page, other);
       const otherBefore = await page.locator(`#claim-${otherClaim}`).textContent();
       const otherVersion = await topicVersion(page);
-      await openTopic(page, topic);
+      await openEvidence(page, topic);
       const objection = await raise(page.locator(`#claim-${claim}`), "Recorded concern about the inference", material);
       const maintain = await form(objection, "Maintain objection");
       await submitForm(maintain.page(), maintain, "Maintain objection", clickCommit);
@@ -88,14 +88,14 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
       }
       await expect(remaining(page)).toHaveText(`Remaining questions: ${budget - 2}`);
       // Navigating away must not carry the selected objection into another topic.
-      await openTopic(page, other);
+      await openDecision(page, other);
       expect(await page.locator(`#claim-${otherClaim}`).textContent()).toBe(otherBefore);
       expect(await topicVersion(page)).toBe(otherVersion);
       await page.getByRole("button", { name: "Open private session", exact: true }).click();
       await ask(page, "Ordinary question in another topic");
       await expect(answer(page, "Ordinary question in another topic")).not.toContainText("[Objection]");
       await expect(answer(page, "Ordinary question in another topic")).not.toContainText("Recorded concern about the inference");
-      await openTopic(page, topic);
+      await openDecision(page, topic);
       await ask(page, "Ordinary question without a selected objection");
       await expect(answer(page, "Ordinary question without a selected objection")).not.toContainText("[Objection]");
     } finally {
@@ -114,10 +114,10 @@ test("second viewer receives the objection reason but no hidden citation identit
     const claim = cite(directory, topic, material);
     const [owner, member] = await Promise.all(contexts.map(context => context.newPage()));
     await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
-    await openTopic(owner, topic);
+    await openEvidence(owner, topic);
     const objection = await raise(owner.locator(`#claim-${claim}`), "Topic-visible objection reason", material);
     const id = await objection.getAttribute("id");
-    await openTopic(member, topic);
+    await openEvidence(member, topic);
     const visible = member.locator(`#${id}`);
     await expect(visible).toContainText("Topic-visible objection reason");
     await visible.getByRole("button", { name: "Ask AI about this objection", exact: true }).click();

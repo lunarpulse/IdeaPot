@@ -553,7 +553,7 @@ fn ImpactRecords(
                     None => rsx! { p { id: "impact-current-agreement", "No decision wording yet." } },
                 }
                 p { id: "impact-current-official", "{current_official_text(current.official.as_ref())}" }
-                a { class: "underline", href: "/topic/{topic_id}#decision", "Open decision and consensus (S-08)" }
+                a { class: "underline", href: "{crate::topic_links::record_href(topic_id, \"decision\")}", "Open decision and consensus (S-08)" }
             }
         }
         // After the current decision state (or the uncaused line) and before
@@ -573,7 +573,7 @@ fn ImpactRecords(
             section { id: "impact-reconsideration", "aria-labelledby": "impact-reconsideration-heading", class: "mt-5 rounded border border-rule p-5",
                 h2 { id: "impact-reconsideration-heading", class: "text-doc-h3", "Reconsideration" }
                 ReconsiderationRecords { prefix: "impact", items: data.reconsiderations.clone(), topic_version: data.topic_version }
-                a { class: "underline", href: "/topic/{topic_id}#decision", "Open decision and consensus (S-08)" }
+                a { class: "underline", href: "{crate::topic_links::record_href(topic_id, \"decision\")}", "Open decision and consensus (S-08)" }
             }
         }
     }
@@ -595,7 +595,7 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                 a { class: "block underline", href: "#impact-scope-objection-{n}", "{crate::scope_objection::OPEN_OBJECTION}" }
             }
             if let Some(material_id) = change.material_id {
-                a { class: "block underline", href: "/topic/{topic_id}#material-{material_id}", "Open the source in the topic workbench" }
+                a { class: "block underline", href: crate::topic_links::record_href(topic_id, format!("material-{material_id}")), "Open the source in the topic workbench" }
             }
             if let Some(statement) = &change.client_statement {
                 div { id: "{id}-client-statement",
@@ -668,7 +668,7 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                     for claim in change.claims.iter() {
                         li { key: "{claim.claim_id}", "data-claim-role": role_attr(claim.role),
                             "{claim_text(claim)} "
-                            a { class: "underline", href: "/topic/{topic_id}#claim-{claim.claim_id}", "Open claim" }
+                            a { class: "underline", href: crate::topic_links::record_href(topic_id, format!("claim-{}", claim.claim_id)), "Open claim" }
                         }
                     }
                 }
@@ -688,7 +688,7 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
             if let Some(understanding) = &change.my_understanding {
                 h3 { class: "mt-3 font-semibold", "Your understanding" }
                 p { id: "{id}-my-understanding", "{understanding_text(understanding, topic_version)}" }
-                a { class: "underline", href: "/topic/{topic_id}#understanding", "Open understanding and stance (S-07)" }
+                a { class: "underline", href: "{crate::topic_links::record_href(topic_id, \"understanding\")}", "Open understanding and stance (S-07)" }
             }
             if let Some(decision) = &change.decision {
                 h3 { class: "mt-3 font-semibold", "Decision" }
@@ -1133,7 +1133,7 @@ mod tests {
                 "<p id=\"impact-current-agreement\">New agreement: every related member agreed on decision wording v1 at Topic v9.</p>",
                 "<p>Agreed by: observer, owner</p>",
                 "<p id=\"impact-current-official\">Current official version 2: decision wording v1, officialized at Topic v8.</p>",
-                "href=\"/topic/00000000-0000-0000-0000-000000000007#decision\"",
+                "href=\"/topics/00000000-0000-0000-0000-000000000007/decision\"",
                 "Open decision and consensus (S-08)",
                 "<ol id=\"impact-changes\"",
             ],
@@ -1187,7 +1187,7 @@ mod tests {
                 &format!("<p id=\"{row}-reason\""),
                 "Reason: Second team dropped",
                 &format!("<p id=\"{row}-by\">Changed by owner · 1970-01-01 00:00:02 UTC</p>"),
-                "href=\"/topic/00000000-0000-0000-0000-000000000007#material-00000000-0000-0000-0000-00000000001e\"",
+                "href=\"/topics/00000000-0000-0000-0000-000000000007/evidence#material-00000000-0000-0000-0000-00000000001e\"",
                 "Open the source in the topic workbench",
                 "Affected claims",
                 &format!("<ul id=\"{row}-claims\">"),
@@ -1219,7 +1219,7 @@ mod tests {
                 "<p>Rejected by owner: Not supported.</p>",
                 "Your understanding",
                 &format!("<p id=\"{row}-my-understanding\">Your understanding check at Topic v4 no longer counts after this change. Check your understanding again at Topic v9.</p>"),
-                "#understanding\"",
+                "/topics/00000000-0000-0000-0000-000000000007/understanding\"",
                 "Open understanding and stance (S-07)",
                 "<h3",
                 "Decision",
@@ -1709,7 +1709,7 @@ mod tests {
                 "<li id=\"impact-reconsideration-1\" data-reconsideration-state=\"open\">Reconsideration 1 of official version 1 — open since Topic v5",
                 "<li data-opened=\"true\">Opened reconsideration — Topic v5: “Pilot log” changed from v1 to v2.</li>",
                 "<li data-opened=\"false\">Added while open — Topic v7: “Pilot log” was withdrawn.</li>",
-                "href=\"/topic/00000000-0000-0000-0000-000000000007#decision\"",
+                "href=\"/topics/00000000-0000-0000-0000-000000000007/decision\"",
                 "Open decision and consensus (S-08)</a></section>",
             ],
         );

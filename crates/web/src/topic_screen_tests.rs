@@ -1,0 +1,1579 @@
+// Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
+//! The topic's four screens (overview, evidence and claims, understanding and
+//! stance, decision) and their shared header, rendered the way the server
+//! renders them: the summary keeps every server section, an inaccessible
+//! citation is a count without a name, the "Record a claim" form is hidden
+//! rather than unmounted, and the evidence a judgment relies on is a closed
+//! disclosure below a summary that already says what must be seen.
+
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::workbench::{
+    ClaimRelationWire, ClaimReviewWire, ClaimWire, MaterialCitationWire, SummaryItemWire,
+    SummarySectionWire, TopicWorkbenchWire,
+};
+use ideapot_wire::{
+    AttentionCategoryWire, AttentionImportanceWire, AttentionItemWire, AttentionLinkWire,
+    AttentionListWire, AttentionScreenWire, NotificationDeliveryWire, NotificationSettingsWire,
+    UiLocale,
+};
+
+use crate::attention::AttentionState;
+use crate::claim_record::{ClaimRecord, ClaimsSection};
+use crate::context_header::{
+    ContentView, ContextHeader, Freshness, HeaderFacts, PurposeChange, TopicContext,
+};
+use crate::context_summary::ContextSummary;
+use crate::i18n::Msg;
+use crate::topic_frame::{TopicFrameState, WorkbenchRead, WorkbenchResult, WorkbenchSnapshot};
+use crate::topic_links::AnchorScope;
+use crate::workspace_nav::Area;
+
+const TOPIC: u128 = 7;
+
+fn topic() -> Uuid {
+    Uuid::from_u128(TOPIC)
+}
+
+fn claim(id: u128, state: &str, body: &str) -> ClaimWire {
+    ClaimWire {
+        claim_id: Uuid::from_u128(id),
+        version: 1,
+        body: body.into(),
+        form: "Assertion".into(),
+        state: state.into(),
+        contributor: "owner".into(),
+        evidence: vec![],
+        inaccessible_evidence_count: 0,
+        condition: None,
+        scope: None,
+        review_history: vec![],
+        evidence_unavailable_count: 0,
+        private_material_revisions: vec![],
+        interprets: vec![],
+        meaning_corrections: vec![],
+        objections: vec![],
+    }
+}
+
+fn item(text: &str, claims: &[u128]) -> SummaryItemWire {
+    SummaryItemWire {
+        text: text.into(),
+        claim_ids: claims.iter().map(|id| Uuid::from_u128(*id)).collect(),
+    }
+}
+
+fn section(heading: &str, items: Vec<SummaryItemWire>) -> SummarySectionWire {
+    SummarySectionWire {
+        heading: heading.into(),
+        items,
+    }
+}
+
+/// The server's six sections for the E2 fixture: a judgment that depends on an
+/// unverified conditional assumption, a conditional assumption and an if
+/// premise (each with its condition), an uncertainty, an unresolved dispute and
+/// the access limit of a citation of someone else's Only-me material.
+fn e2_summary() -> Vec<SummarySectionWire> {
+    vec![
+        section("Current purpose", vec![item("Ship the pilot", &[])]),
+        section(
+            "Current judgments",
+            vec![item(
+                "Claim 1 — Verified fact; depends on an unverified conditional assumption: Claim 2 [Conditional assumption]; condition: audit first",
+                &[1, 2],
+            )],
+        ),
+        section("Key evidence", vec![]),
+        section(
+            "Conditions",
+            vec![
+                item(
+                    "Claim 2 — Conditional assumption (unverified); condition: audit first",
+                    &[2],
+                ),
+                item(
+                    "Claim 3 — If premise (not adopted as true); condition: none recorded",
+                    &[3],
+                ),
+            ],
+        ),
+        section(
+            "Disagreements and limits",
+            vec![
+                item("Claim 4 — Uncertainty", &[4]),
+                item("Claim 1 disputes Claim 4 — unresolved", &[1, 4]),
+                item(
+                    "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal",
+                    &[],
+                ),
+            ],
+        ),
+        section(
+            "Next actions",
+            vec![item("Register evidence", &[]), item("Record a claim", &[])],
+        ),
+    ]
+}
+
+fn wire(claims: Vec<ClaimWire>, summary: Vec<SummarySectionWire>) -> TopicWorkbenchWire {
+    TopicWorkbenchWire {
+        schema_version: 1,
+        topic_id: topic(),
+        title: "Pilot evidence".into(),
+        purpose: "Ship the pilot".into(),
+        purpose_version: 2,
+        purpose_change: None,
+        topic_version: 5,
+        read_at_micros: 0,
+        related_members: vec![],
+        invariants: vec![],
+        materials: vec![],
+        claims,
+        relations: vec![],
+        summary,
+        inaccessible_evidence_count: 0,
+        client_statements: vec![],
+    }
+}
+
+fn e2_wire() -> TopicWorkbenchWire {
+    let mut cites_private = claim(2, "Conditional assumption", "Claim 2");
+    cites_private.condition = Some("audit first".into());
+    cites_private.inaccessible_evidence_count = 1;
+    let mut data = wire(
+        vec![
+            claim(1, "Verified fact", "Claim 1"),
+            cites_private,
+            claim(3, "If premise", "Claim 3"),
+            claim(4, "Uncertainty", "Claim 4"),
+        ],
+        e2_summary(),
+    );
+    data.relations = vec![ClaimRelationWire {
+        claim_id: Uuid::from_u128(1),
+        related_claim_id: Uuid::from_u128(4),
+        kind: "Disputes".into(),
+        status: "unresolved".into(),
+    }];
+    data.inaccessible_evidence_count = 1;
+    data
+}
+
+fn render<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> String {
+    let mut vdom = VirtualDom::new_with_props(root, props);
+    vdom.rebuild_in_place();
+    dioxus_ssr::render(&vdom)
+}
+
+fn provide_live() {
+    use_context_provider(|| crate::live_updates::LiveState {
+        notification: Signal::new(None),
+        #[cfg(feature = "web")]
+        epoch: Signal::new(0),
+        applied: Signal::new(None),
+    });
+}
+
+fn at(html: &str, needle: &str) -> usize {
+    html.find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} missing in {html}"))
+}
+
+// ── Summary ────────────────────────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+struct SummaryProps {
+    data: TopicWorkbenchWire,
+    current: Area,
+    related_members: bool,
+    locale: UiLocale,
+}
+
+#[component]
+fn SummaryHarness(props: SummaryProps) -> Element {
+    use_context_provider(|| props.locale);
+    rsx! {
+        ContextSummary {
+            data: Rc::new(props.data.clone()),
+            current: props.current,
+            related_members: props.related_members,
+        }
+    }
+}
+
+fn render_summary(
+    data: TopicWorkbenchWire,
+    current: Area,
+    related: bool,
+    locale: UiLocale,
+) -> String {
+    render(
+        SummaryHarness,
+        SummaryProps {
+            data,
+            current,
+            related_members: related,
+            locale,
+        },
+    )
+}
+
+#[test]
+fn the_summary_keeps_every_server_section_and_item() {
+    let data = e2_wire();
+    let id = topic();
+    let sections = data.summary.clone();
+    for area in [Area::Overview, Area::Evidence] {
+        let html = render_summary(data.clone(), area, false, UiLocale::En);
+        for section in &sections {
+            assert!(
+                html.contains(&format!(">{}</h3>", section.heading)),
+                "{html}"
+            );
+            for item in &section.items {
+                assert!(
+                    html.contains(&format!(">{}</p>", item.text)),
+                    "{}: {html}",
+                    item.text
+                );
+            }
+        }
+        // Disagreement, condition, uncertainty and the access limit are all
+        // in the summary, with their wording.
+        for sentence in [
+            "Claim 1 disputes Claim 4 — unresolved",
+            "condition: audit first",
+            "Claim 4 — Uncertainty",
+            "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal",
+        ] {
+            assert!(html.contains(sentence), "{sentence}: {html}");
+        }
+        // Each item's claims link to the claim's record on the evidence screen
+        // (a bare fragment on that screen itself).
+        let claims_link = |claim: u128| {
+            if area == Area::Evidence {
+                format!("href=\"#claim-{}\"", Uuid::from_u128(claim))
+            } else {
+                format!(
+                    "href=\"/topics/{id}/evidence#claim-{}\"",
+                    Uuid::from_u128(claim)
+                )
+            }
+        };
+        for claim in 1..=4 {
+            assert!(html.contains(&claims_link(claim)), "claim {claim}: {html}");
+        }
+        assert!(html.contains(">View claim: Claim 4</a>"), "{html}");
+        // The order of the sections is the server's.
+        let positions: Vec<usize> = sections
+            .iter()
+            .map(|section| at(&html, &format!(">{}</h3>", section.heading)))
+            .collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+    }
+}
+
+#[test]
+fn an_empty_topic_shows_one_empty_state_in_place_of_the_empty_sections() {
+    let empty = wire(
+        vec![],
+        vec![
+            section("Current purpose", vec![item("Ship the pilot", &[])]),
+            section("Current judgments", vec![]),
+            section("Key evidence", vec![]),
+            section("Conditions", vec![]),
+            section("Disagreements and limits", vec![]),
+            section("Next actions", vec![item("Record a claim", &[])]),
+        ],
+    );
+    let html = render_summary(empty, Area::Overview, false, UiLocale::En);
+    assert_eq!(
+        html.matches("No evidence or claims yet.").count(),
+        1,
+        "{html}"
+    );
+    assert!(!html.contains("None yet"), "{html}");
+    assert!(html.contains("Ship the pilot") && html.contains("Record a claim"));
+    // Positive control: one item in a section brings its sections back.
+    let mut one = wire(
+        vec![claim(1, "Uncertainty", "Claim 1")],
+        vec![
+            section("Current purpose", vec![item("Ship the pilot", &[])]),
+            section("Current judgments", vec![]),
+            section("Key evidence", vec![]),
+            section("Conditions", vec![]),
+            section(
+                "Disagreements and limits",
+                vec![item("Claim 1 — Uncertainty", &[1])],
+            ),
+            section("Next actions", vec![item("Record a claim", &[])]),
+        ],
+    );
+    let html = render_summary(one.clone(), Area::Overview, false, UiLocale::En);
+    assert!(!html.contains("No evidence or claims yet."), "{html}");
+    assert!(html.contains(">Current judgments</h3>"), "{html}");
+    one.summary.clear();
+    let html = render_summary(one, Area::Overview, false, UiLocale::En);
+    assert!(html.contains("Current context"), "{html}");
+}
+
+#[test]
+fn the_overview_summary_adds_the_related_members_and_their_links_only_there() {
+    let mut data = e2_wire();
+    data.related_members = vec![ideapot_wire::workbench::RelatedMemberWire {
+        handle: "reviewer".into(),
+        reason: "Owns the pilot".into(),
+    }];
+    let html = render_summary(data.clone(), Area::Overview, true, UiLocale::En);
+    assert!(html.contains("Related members"), "{html}");
+    assert!(html.contains("reviewer: Owns the pilot"), "{html}");
+    assert!(
+        html.contains("id=\"participation-scope-link\"")
+            && html.contains(">Participation scope and objections</a>"),
+        "{html}"
+    );
+    assert!(html.contains(">Sharing settings</a>"), "{html}");
+    // The surface code no longer shows.
+    assert!(!html.contains("(S-0"), "{html}");
+    // Positive control: the evidence screen's summary has none of it.
+    let html = render_summary(data, Area::Evidence, false, UiLocale::En);
+    assert!(!html.contains("Related members") && !html.contains("participation-scope-link"));
+}
+
+// ── Claim records ──────────────────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+struct RecordProps {
+    data: TopicWorkbenchWire,
+    claim: ClaimWire,
+    current: Area,
+    locale: UiLocale,
+}
+
+#[component]
+fn RecordHarness(props: RecordProps) -> Element {
+    use_context_provider(|| props.locale);
+    provide_live();
+    let revision = use_signal(|| 0_u64);
+    let selected = use_signal(|| None::<Uuid>);
+    rsx! {
+        ul {
+            ClaimRecord {
+                data: Rc::new(props.data.clone()),
+                claim: props.claim.clone(),
+                current: props.current,
+                readonly: true,
+                reload: 0,
+                workbench_revision: revision,
+                selected_objection: selected,
+            }
+        }
+    }
+}
+
+fn render_record(
+    data: TopicWorkbenchWire,
+    claim: ClaimWire,
+    current: Area,
+    locale: UiLocale,
+) -> String {
+    render(
+        RecordHarness,
+        RecordProps {
+            data,
+            claim,
+            current,
+            locale,
+        },
+    )
+}
+
+fn material(id: u128, title: &str) -> ideapot_wire::workbench::MaterialWire {
+    ideapot_wire::workbench::MaterialWire {
+        material_id: Uuid::from_u128(id),
+        title: title.into(),
+        contributor: "owner".into(),
+        registered_at_micros: 0,
+        version: 1,
+        audience: "Topic members".into(),
+        can_share: false,
+        can_revise: false,
+        versions: vec![],
+        original_location: String::new(),
+        source_revision: String::new(),
+        authored_at_micros: None,
+        channel: "Markdown".into(),
+        digest: None,
+        size_bytes: None,
+        extraction: None,
+        extraction_reason: None,
+        has_original: false,
+        unconfirmed: false,
+        offline: None,
+        excluded: false,
+        can_withdraw: false,
+        can_report_access_lost: false,
+        withdrawal: None,
+        access_losses: vec![],
+        online: None,
+    }
+}
+
+#[test]
+fn claim_record_keeps_state_condition_and_limits_outside_the_disclosure() {
+    let mut claim = claim(1, "Conditional assumption", "Cache rebuilds are cheap");
+    claim.inaccessible_evidence_count = 2;
+    claim.private_material_revisions = vec![ideapot_wire::workbench::PrivateMaterialRevisionWire {
+        previous_version: 1,
+        current_version: 2,
+        cause: ideapot_wire::workbench::ChangeCauseWire {
+            kind: "Revised".into(),
+            target: ideapot_wire::workbench::ChangeTargetWire::Material {
+                id: Uuid::from_u128(9),
+            },
+            event_id: Uuid::from_u128(10),
+        },
+    }];
+    claim.review_history = vec![ClaimReviewWire {
+        previous_state: None,
+        state: "Conditional assumption".into(),
+        reviewer: "reviewer".into(),
+        recorded_at_micros: 0,
+        result: None,
+        condition: None,
+    }];
+    let data = wire(vec![claim.clone()], vec![]);
+    let html = render_record(data, claim, Area::Evidence, UiLocale::En);
+    let details = at(&html, "<details");
+    for outside in [
+        "Conditional assumption · Assertion · Contributor: owner",
+        "Condition: Unknown",
+        "Valid scope: Unknown",
+        "Cited material revised: v1 → v2 (your Only-me material) — review needed",
+        "2 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal",
+    ] {
+        let place = at(&html, outside);
+        assert!(place < details, "{outside} must stay outside the disclosure: {html}");
+    }
+    // Only the history is folded: the review entry is inside the disclosure.
+    let disclosure = &html[details..];
+    assert!(
+        disclosure.contains("data-component=\"detail-disclosure\"")
+            || html[details..].contains("detail-disclosure"),
+        "{html}"
+    );
+    let entry = at(&html, "Recorded → Conditional assumption · reviewer");
+    assert!(entry > details, "{html}");
+    assert!(html.contains("Review history"), "{html}");
+}
+
+#[test]
+fn an_inaccessible_citation_is_a_count_without_a_name() {
+    let mut cites = claim(1, "Verified fact", "Claim 1");
+    cites.evidence = vec![
+        MaterialCitationWire {
+            material_id: Uuid::from_u128(30),
+            version: 1,
+        },
+        // The private material is not in the viewer's read.
+        MaterialCitationWire {
+            material_id: Uuid::from_u128(31),
+            version: 1,
+        },
+    ];
+    cites.inaccessible_evidence_count = 1;
+    let mut data = wire(vec![cites.clone()], vec![]);
+    data.materials = vec![material(30, "Public memo")];
+    let html = render_record(data, cites.clone(), Area::Evidence, UiLocale::En);
+    assert!(!html.contains("Only-me secret"), "{html}");
+    // Positive control: the owner's read holds that material, and then the
+    // same citation names it.
+    let mut owner_data = wire(vec![cites.clone()], vec![]);
+    owner_data.materials = vec![material(30, "Public memo"), material(31, "Only-me secret")];
+    let mut owner_claim = cites.clone();
+    owner_claim.inaccessible_evidence_count = 0;
+    let owner_html = render_record(owner_data, owner_claim, Area::Evidence, UiLocale::En);
+    assert!(
+        owner_html.contains(">Only-me secret v1</a>"),
+        "{owner_html}"
+    );
+    assert!(
+        html.contains("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"),
+        "{html}"
+    );
+    // Positive control: the accessible citation names its material.
+    assert!(html.contains(">Public memo v1</a>"), "{html}");
+    assert!(!html.contains(&Uuid::from_u128(31).to_string()), "{html}");
+}
+
+// ── Claims section ─────────────────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+struct ClaimsProps {
+    data: TopicWorkbenchWire,
+    locale: UiLocale,
+}
+
+#[component]
+fn ClaimsHarness(props: ClaimsProps) -> Element {
+    use_context_provider(|| props.locale);
+    provide_live();
+    let revision = use_signal(|| 0_u64);
+    let selected = use_signal(|| None::<Uuid>);
+    rsx! {
+        ClaimsSection {
+            data: Rc::new(props.data.clone()),
+            reload: 0,
+            workbench_revision: revision,
+            selected_objection: selected,
+            show_list: true,
+        }
+    }
+}
+
+#[test]
+fn record_claim_opens_in_place_and_keeps_its_draft() {
+    let data = e2_wire();
+    let html = render(
+        ClaimsHarness,
+        ClaimsProps {
+            data,
+            locale: UiLocale::En,
+        },
+    );
+    // The toggle names what it opens and says it is closed.
+    let toggle = &html[at(&html, "id=\"record-claim-toggle\"")..];
+    let toggle = &toggle[..toggle.find('>').unwrap()];
+    assert!(toggle.contains("aria-expanded=\"false\""), "{toggle}");
+    assert!(
+        toggle.contains("aria-controls=\"record-claim-form\""),
+        "{toggle}"
+    );
+    assert!(html.contains(">Record a claim</button>"), "{html}");
+    // The form is in the page, hidden (not unmounted), so closing keeps its
+    // draft; its submit button has another name than the toggle.
+    let region = &html[at(&html, "id=\"record-claim-form\"")..];
+    let region_tag = &region[..region.find('>').unwrap()];
+    assert!(region_tag.contains("hidden"), "{region_tag}");
+    assert!(region.contains("aria-label=\"Record claim\""), "{region}");
+    assert!(region.contains(">Record claim</button>"), "{region}");
+    assert!(region.contains("id=\"record-claim-close\""), "{region}");
+    // The list follows the form.
+    assert!(at(&html, "id=\"record-claim-form\"") < at(&html, "data-component=\"claim-record\""));
+}
+
+// ── Header ─────────────────────────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+struct HeaderProps {
+    facts_for: &'static str,
+    freshness: Freshness,
+    view: ContentView,
+    area: Area,
+    locale: UiLocale,
+    with_change: bool,
+}
+
+#[component]
+fn HeaderHarness(props: HeaderProps) -> Element {
+    use_context_provider(|| props.locale);
+    use_context_provider(|| TopicContext {
+        facts: Signal::new(Some(HeaderFacts {
+            topic_id: props.facts_for.into(),
+            purpose: "Ship the pilot".into(),
+            purpose_version: 2,
+            topic_version: 5,
+            purpose_change: props.with_change.then(|| PurposeChange {
+                by: "owner".into(),
+                at_micros: 0,
+                reason: "Scope shrank".into(),
+            }),
+            freshness: props.freshness,
+        })),
+        view: Signal::new(props.view),
+        read_again: Signal::new(0),
+    });
+    let area_name = match props.area {
+        Area::Evidence => Msg::AreaEvidence,
+        Area::Understanding => Msg::AreaUnderstanding,
+        Area::Decision => Msg::AreaDecision,
+        _ => Msg::AreaOverview,
+    };
+    rsx! {
+        ContextHeader {
+            area: area_name,
+            title: "Pilot evidence".to_owned(),
+            topic_id: "t1".to_owned(),
+            area_kind: props.area,
+        }
+    }
+}
+
+fn render_header(
+    facts_for: &'static str,
+    freshness: Freshness,
+    view: ContentView,
+    area: Area,
+    locale: UiLocale,
+) -> String {
+    render(
+        HeaderHarness,
+        HeaderProps {
+            facts_for,
+            freshness,
+            view,
+            area,
+            locale,
+            with_change: false,
+        },
+    )
+}
+
+#[test]
+fn header_facts_need_the_listed_topic() {
+    // Positive control: facts read for the header's own topic show.
+    let own = render_header(
+        "t1",
+        Freshness::Current,
+        ContentView::Exploration,
+        Area::Overview,
+        UiLocale::En,
+    );
+    assert!(own.contains("Purpose: Ship the pilot"), "{own}");
+    assert!(own.contains("Purpose v2 · Topic v5"), "{own}");
+    assert!(own.contains("Up to date"), "{own}");
+    // Facts read for another topic never name this one's purpose or versions.
+    let other = render_header(
+        "t2",
+        Freshness::Current,
+        ContentView::Exploration,
+        Area::Overview,
+        UiLocale::En,
+    );
+    for absent in [
+        "Ship the pilot",
+        "Purpose v2",
+        "Up to date",
+        "Read again",
+        "Content view",
+    ] {
+        assert!(!other.contains(absent), "{absent}: {other}");
+    }
+    assert!(other.contains("Pilot evidence"), "{other}");
+    // Facts only apply to the topic's four screens.
+    let impact = render_header(
+        "t1",
+        Freshness::Current,
+        ContentView::Exploration,
+        Area::Impact,
+        UiLocale::En,
+    );
+    assert!(!impact.contains("Ship the pilot"), "{impact}");
+}
+
+#[test]
+fn freshness_states() {
+    for (freshness, text, role) in [
+        (Freshness::Current, "Up to date", "status"),
+        (Freshness::Updating, "Updating…", "status"),
+        (
+            Freshness::NotCurrent,
+            "Not current: updates could not be loaded. Your current view has been kept.",
+            "alert",
+        ),
+    ] {
+        let html = render_header(
+            "t1",
+            freshness,
+            ContentView::Exploration,
+            Area::Evidence,
+            UiLocale::En,
+        );
+        assert!(html.contains(text), "{text}: {html}");
+        let line = &html[at(&html, "id=\"topic-freshness\"")..];
+        assert!(
+            line[..line.find('>').unwrap()].contains(&format!("role=\"{role}\"")),
+            "{line}"
+        );
+        // The one read-again control is always there.
+        assert_eq!(html.matches("id=\"topic-read-again\"").count(), 1, "{html}");
+        // The retired wording is gone.
+        for retired in [
+            "Read at",
+            "Reload workbench",
+            "Retry topic refresh",
+            "Retry workbench",
+        ] {
+            assert!(!html.contains(retired), "{retired}: {html}");
+        }
+    }
+}
+
+#[test]
+fn content_views_mark_the_selection_in_text() {
+    for (view, selected, other) in [
+        (
+            ContentView::Exploration,
+            "Exploration view",
+            "Official view",
+        ),
+        (ContentView::Official, "Official view", "Exploration view"),
+    ] {
+        let html = render_header("t1", Freshness::Current, view, Area::Evidence, UiLocale::En);
+        let group = &html[at(&html, "data-component=\"context-views\"")..];
+        assert_eq!(group.matches("aria-pressed=\"true\"").count(), 1, "{group}");
+        // The selected button carries the pressed state, and the marker text
+        // (hidden from assistive technology) follows it, outside the button.
+        let button = at(group, &format!(">{selected}</button>"));
+        let pressed = group[..button].rfind("aria-pressed=").unwrap();
+        assert!(
+            group[pressed..].starts_with("aria-pressed=\"true\""),
+            "{group}"
+        );
+        assert_eq!(group.matches(">Selected</span>").count(), 1, "{group}");
+        assert!(at(group, ">Selected</span>") > button, "{group}");
+        assert!(
+            at(group, ">Selected</span>") < at(group, &format!(">{other}</button>"))
+                || view == ContentView::Official
+        );
+    }
+    // The understanding screen has no content views (positive control above).
+    let html = render_header(
+        "t1",
+        Freshness::Current,
+        ContentView::Exploration,
+        Area::Understanding,
+        UiLocale::En,
+    );
+    assert!(!html.contains("context-views"), "{html}");
+}
+
+#[test]
+fn the_header_names_who_changed_the_purpose() {
+    let html = render(
+        HeaderHarness,
+        HeaderProps {
+            facts_for: "t1",
+            freshness: Freshness::Current,
+            view: ContentView::Exploration,
+            area: Area::Overview,
+            locale: UiLocale::En,
+            with_change: true,
+        },
+    );
+    assert!(
+        html.contains("Changed by owner at 1970-01-01 00:00:00 UTC: Scope shrank"),
+        "{html}"
+    );
+}
+
+// ── Overview ───────────────────────────────────────────────────────────────
+
+fn attention_item(key: &str, action: &str) -> AttentionItemWire {
+    AttentionItemWire {
+        item_key: key.into(),
+        category: AttentionCategoryWire::DissentAndPremises,
+        importance: AttentionImportanceWire::High,
+        topic_id: topic(),
+        topic_title: "Pilot evidence".into(),
+        reason: format!("reason {key}"),
+        impact: format!("impact {key}"),
+        action: action.into(),
+        premise: None,
+        conditions: None,
+        links: vec![AttentionLinkWire {
+            label: format!("Open {key}"),
+            anchor: "claim-0001".into(),
+            screen: AttentionScreenWire::Topic,
+        }],
+        since_micros: 0,
+        read: false,
+        announce: false,
+    }
+}
+
+fn attention_list(items: Vec<AttentionItemWire>) -> AttentionListWire {
+    AttentionListWire {
+        schema_version: 1,
+        scope_topic_id: Some(topic()),
+        read_at_micros: 0,
+        settings: NotificationSettingsWire {
+            expert_requests: NotificationDeliveryWire::Immediate,
+            changes_affecting_me: NotificationDeliveryWire::DailySummary,
+        },
+        summaries: vec![],
+        items,
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct OverviewProps {
+    data: TopicWorkbenchWire,
+    items: Option<Vec<AttentionItemWire>>,
+    official: bool,
+    locale: UiLocale,
+}
+
+#[component]
+fn OverviewHarness(props: OverviewProps) -> Element {
+    use_context_provider(|| props.locale);
+    provide_live();
+    let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
+    let retry = use_callback(|()| {});
+    let committed = use_callback(|()| {});
+    let attention = AttentionState {
+        home: false,
+        list: props.items.clone().map(attention_list),
+        failed: false,
+        hidden: false,
+        announcement: String::new(),
+        retry,
+        committed,
+    };
+    rsx! {
+        crate::overview::OverviewView {
+            topic_id: topic().to_string(),
+            data: Rc::new(props.data.clone()),
+            cursor: "c1".to_owned(),
+            official: props.official,
+            hydrated: false,
+            attention,
+            detail_request,
+        }
+    }
+}
+
+fn render_overview(items: Option<Vec<AttentionItemWire>>, locale: UiLocale) -> String {
+    render(
+        OverviewHarness,
+        OverviewProps {
+            data: e2_wire(),
+            items,
+            official: false,
+            locale,
+        },
+    )
+}
+
+/// The overview up to the end of the area states: what is the core of the
+/// screen, before the parts that still stand under it.
+fn overview_core(html: &str) -> &str {
+    let status = at(html, "data-component=\"area-status\"");
+    let end = status + at(&html[status..], "</section>");
+    &html[..end]
+}
+
+#[test]
+fn overview_orders_next_step_summary_attention_and_area_status() {
+    let html = render_overview(
+        Some(vec![
+            attention_item("a", "Review a"),
+            attention_item("b", "Review b"),
+        ]),
+        UiLocale::En,
+    );
+    let order = [
+        at(&html, "data-component=\"next-step\""),
+        at(&html, "data-component=\"context-summary\""),
+        at(&html, "data-component=\"attention-list\""),
+        at(&html, "data-component=\"area-status\""),
+    ];
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+    let core = overview_core(&html);
+    for control in ["<form", "<input", "<textarea", "<select"] {
+        assert!(
+            !core.contains(control),
+            "{control} in the overview core: {core}"
+        );
+    }
+    // The core ends with the way into the other three areas.
+    assert!(core.contains(">Open Evidence and claims</a>"), "{core}");
+    assert!(
+        core.contains(&format!("href=\"/topics/{}/evidence\"", topic())),
+        "{core}"
+    );
+    assert!(
+        core.contains(&format!("href=\"/topics/{}/understanding\"", topic())),
+        "{core}"
+    );
+    assert!(
+        core.contains(&format!("href=\"/topics/{}/decision\"", topic())),
+        "{core}"
+    );
+    assert!(
+        core.contains("2 cited evidence item(s)") || core.contains("materials · 4 claims"),
+        "{core}"
+    );
+}
+
+#[test]
+fn next_step_takes_the_first_item_and_the_list_skips_it() {
+    let html = render_overview(
+        Some(vec![
+            attention_item("a", "Review a"),
+            attention_item("b", "Review b"),
+        ]),
+        UiLocale::En,
+    );
+    let next = &html[at(&html, "data-component=\"next-step\"")..];
+    let next = &next[..at(next, "</section>")];
+    assert!(next.contains("data-item-key=\"a\""), "{next}");
+    assert!(
+        next.contains("reason a") && next.contains("Review a") && next.contains(">Open a</a>"),
+        "{next}"
+    );
+    assert!(next.contains("This is guidance, not an order"), "{next}");
+    assert!(!next.contains("data-item-key=\"b\""), "{next}");
+    let list = &html[at(&html, "data-component=\"attention-list\"")..];
+    let list = &list[..at(list, "</section>")];
+    assert!(list.contains("data-item-key=\"b\""), "{list}");
+    // The first item is not repeated in the list.
+    assert!(!list.contains("data-item-key=\"a\""), "{list}");
+    assert!(!list.contains("No other actions."), "{list}");
+}
+
+#[test]
+fn next_step_with_one_item_leaves_no_other_actions() {
+    let html = render_overview(Some(vec![attention_item("a", "Review a")]), UiLocale::En);
+    let list = &html[at(&html, "data-component=\"attention-list\"")..];
+    let list = &list[..at(list, "</section>")];
+    assert!(list.contains("No other actions."), "{list}");
+    assert!(!list.contains("data-item-key"), "{list}");
+    assert_eq!(html.matches("data-item-key=\"a\"").count(), 1, "{html}");
+}
+
+#[test]
+fn next_step_with_no_items_says_so() {
+    let html = render_overview(Some(vec![]), UiLocale::En);
+    let next = &html[at(&html, "data-component=\"next-step\"")..];
+    let next = &next[..at(next, "</section>")];
+    assert!(
+        next.contains("No action is needed from you right now."),
+        "{next}"
+    );
+    assert!(
+        !next.contains("data-item-key") && !next.contains("This is guidance"),
+        "{next}"
+    );
+    assert!(
+        html.contains("Nothing needs your attention right now."),
+        "{html}"
+    );
+    // Positive control: with an item the same sentence is not there.
+    let with_item = render_overview(Some(vec![attention_item("a", "Review a")]), UiLocale::En);
+    assert!(
+        !with_item.contains("No action is needed from you right now."),
+        "{with_item}"
+    );
+}
+
+#[test]
+fn the_overview_links_attention_to_the_area_that_shows_the_record() {
+    let html = render_overview(Some(vec![attention_item("a", "Review a")]), UiLocale::En);
+    assert!(
+        html.contains(&format!("href=\"/topics/{}/evidence#claim-0001\"", topic())),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_overview_in_korean_uses_catalog_sentences_only() {
+    let html = render_overview(
+        Some(vec![
+            attention_item("a", "Review a"),
+            attention_item("b", "Review b"),
+        ]),
+        UiLocale::Ko,
+    );
+    for text in [
+        "다음 한 걸음",
+        "현재 맥락",
+        "영역별 상태",
+        "관련 구성원",
+        "참여 범위와 이의",
+        "공유 설정",
+        "근거와 주장 열기",
+        "이해와 입장 열기",
+        "결정 열기",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    let core = overview_core(&html);
+    for english in [
+        "Next step",
+        "Current context",
+        "Related members",
+        "Participation scope and objections",
+        "Sharing settings",
+        "Open Evidence and claims",
+        "guidance, not an order",
+    ] {
+        assert!(!core.contains(english), "{english}: {core}");
+    }
+}
+
+// ── Evidence and claims screen ─────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+struct FrameProps {
+    data: TopicWorkbenchWire,
+    area: u8,
+    official: bool,
+    locale: UiLocale,
+}
+
+/// Mounts a screen of the topic frame with the contexts the frame provides; the
+/// frame's workbench read is already applied (the server never applies one).
+#[component]
+fn FrameHarness(props: FrameProps) -> Element {
+    use_context_provider(|| props.locale);
+    provide_live();
+    let context = use_context_provider(|| TopicContext {
+        facts: Signal::new(None),
+        view: Signal::new(if props.official {
+            ContentView::Official
+        } else {
+            ContentView::Exploration
+        }),
+        read_again: Signal::new(0),
+    });
+    let _ = context;
+    let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
+    let latch = use_signal(crate::topic_frame::FrameLatch::default);
+    let workbench_revision = use_signal(|| 0_u64);
+    let selected_objection = use_signal(|| None::<Uuid>);
+    let session = use_signal(|| None::<ideapot_wire::AiSessionWire>);
+    let resource: Resource<WorkbenchResult> =
+        use_resource(|| async { Err(ServerFnError::new("pending")) });
+    let state = use_signal(|| crate::topic_frame::ReadState {
+        last: Some(Rc::new(WorkbenchSnapshot {
+            requested: None,
+            data: Rc::new(props.data.clone()),
+            cursor: "c1".into(),
+            reload: 0,
+        })),
+        refusal: None,
+    });
+    let online = crate::online_material::use_online_material(topic(), 0, workbench_revision);
+    let share_material = use_callback(|_: Uuid| {});
+    use_context_provider(|| TopicFrameState {
+        detail_request,
+        workbench_revision,
+        selected_objection,
+        session,
+        workbench: WorkbenchRead {
+            resource,
+            state,
+            latch,
+        },
+        online,
+        share_material,
+    });
+    let area = match props.area {
+        0 => Area::Overview,
+        1 => Area::Evidence,
+        2 => Area::Understanding,
+        _ => Area::Decision,
+    };
+    use_context_provider(|| AnchorScope {
+        topic_id: topic().to_string(),
+        area: Memo::new(move || area),
+    });
+    let id = topic().to_string();
+    match props.area {
+        1 => rsx! { crate::workbench::EvidenceArea { topic_id: id } },
+        2 => rsx! { crate::topic_areas::UnderstandingArea { topic_id: id } },
+        _ => rsx! { crate::topic_areas::DecisionArea { topic_id: id } },
+    }
+}
+
+fn render_area(data: TopicWorkbenchWire, area: u8, official: bool, locale: UiLocale) -> String {
+    render(
+        FrameHarness,
+        FrameProps {
+            data,
+            area,
+            official,
+            locale,
+        },
+    )
+}
+
+#[test]
+fn the_evidence_screen_leads_with_the_summary_then_the_claims_and_opens_no_form() {
+    let html = render_area(e2_wire(), 1, false, UiLocale::En);
+    assert!(html.contains("data-area=\"evidence\""), "{html}");
+    let order = [
+        at(&html, "data-component=\"context-summary\""),
+        at(&html, "id=\"claims-heading\""),
+        at(&html, "data-component=\"claim-record\""),
+        at(&html, "id=\"relations-heading\""),
+    ];
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+    // Lists that are only partly empty say so with the one empty state.
+    assert!(html.contains("None yet"), "{html}");
+    assert!(html.contains("relation-disputes-"), "{html}");
+    // The structure of the retired screen is gone.
+    for retired in ["Core summary", "Read at", "Reload workbench"] {
+        assert!(!html.contains(retired), "{retired}: {html}");
+    }
+}
+
+#[test]
+fn an_empty_evidence_screen_is_one_empty_state_and_the_way_to_start() {
+    let html = render_area(wire(vec![], vec![]), 1, false, UiLocale::En);
+    assert_eq!(
+        html.matches("No evidence or claims yet.").count(),
+        1,
+        "{html}"
+    );
+    assert!(html.contains("id=\"record-claim-toggle\""), "{html}");
+    assert!(!html.contains("data-component=\"claim-record\""), "{html}");
+    assert!(!html.contains("id=\"relations-heading\""), "{html}");
+    // Positive control: with a claim the relations section is back.
+    let with_claim = render_area(
+        wire(vec![claim(1, "Uncertainty", "Claim 1")], vec![]),
+        1,
+        false,
+        UiLocale::En,
+    );
+    assert!(
+        with_claim.contains("id=\"relations-heading\""),
+        "{with_claim}"
+    );
+}
+
+#[test]
+fn the_evidence_screen_in_korean_uses_catalog_sentences() {
+    let html = render_area(e2_wire(), 1, false, UiLocale::Ko);
+    for text in [
+        "주장 기록",
+        "주장</h2>",
+        "방향 있는 관계",
+        "불변 조건",
+        "자료</h2>",
+        "현재 맥락",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    for english in [
+        ">Record a claim</button>",
+        "Directed relations",
+        ">Claims</h2>",
+        "Current context",
+        ">Materials</h2>",
+        ">Close</button>",
+    ] {
+        assert!(!html.contains(english), "{english}: {html}");
+    }
+}
+
+// ── Understanding and decision screens ─────────────────────────────────────
+
+#[test]
+fn relied_evidence_is_closed_readonly_and_keeps_limits_visible() {
+    let html = render_area(e2_wire(), 2, false, UiLocale::En);
+    assert!(html.contains("data-area=\"understanding\""), "{html}");
+    let disclosure = at(&html, "id=\"relied-evidence\"");
+    let tag_start = html[..disclosure].rfind("<details").unwrap();
+    let tag = &html[tag_start
+        ..html[disclosure..]
+            .find('>')
+            .map(|n| disclosure + n)
+            .unwrap()];
+    assert!(
+        !tag.contains(" open"),
+        "the disclosure starts closed: {tag}"
+    );
+    // The summary above it keeps the disagreement, the condition, the
+    // uncertainty and the access limit; moving it inside the disclosure fails.
+    for kept in [
+        "Claim 1 disputes Claim 4 — unresolved",
+        "condition: audit first",
+        "Claim 4 — Uncertainty",
+    ] {
+        assert!(
+            at(&html, kept) < tag_start,
+            "{kept} must be above the disclosure: {html}"
+        );
+    }
+    // The summary line of the disclosure carries the count and the limit.
+    let summary = &html[disclosure..];
+    let summary = &summary[..at(summary, "</summary>")];
+    assert!(
+        summary.contains("Evidence and claims this relies on (4)"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"),
+        "{summary}"
+    );
+    // The records inside have no form, but keep their anchors.
+    let inside = &html[disclosure..];
+    let inside = &inside[..inside.find("id=\"understanding\"").unwrap_or(inside.len())];
+    assert!(!inside.contains("<form"), "{inside}");
+    assert!(
+        inside.contains(&format!("id=\"claim-{}\"", Uuid::from_u128(1))),
+        "{inside}"
+    );
+}
+
+#[test]
+fn understanding_and_decision_areas_mount_the_existing_panels() {
+    let understanding = render_area(e2_wire(), 2, false, UiLocale::En);
+    assert_eq!(
+        understanding.matches("id=\"understanding\"").count(),
+        1,
+        "{understanding}"
+    );
+    assert!(understanding.contains("data-component=\"alignment-record\""));
+    assert!(
+        !understanding.contains("data-component=\"consensus-panel\""),
+        "{understanding}"
+    );
+    let decision = render_area(e2_wire(), 3, false, UiLocale::En);
+    assert!(decision.contains("data-area=\"decision\""), "{decision}");
+    assert_eq!(decision.matches("id=\"decision\"").count(), 1, "{decision}");
+    assert!(decision.contains("data-component=\"consensus-panel\""));
+    assert!(
+        !decision.contains("data-component=\"alignment-record\""),
+        "{decision}"
+    );
+    // The panel stands below the summary and the disclosure.
+    assert!(at(&decision, "id=\"relied-evidence\"") < at(&decision, "id=\"decision\""));
+    assert!(
+        at(&understanding, "id=\"relied-evidence\"") < at(&understanding, "id=\"understanding\"")
+    );
+}
+
+#[test]
+fn the_decision_area_in_the_official_view_shows_the_official_content_in_place_of_the_evidence() {
+    let exploration = render_area(e2_wire(), 3, false, UiLocale::En);
+    assert!(
+        exploration.contains("id=\"relied-evidence\""),
+        "{exploration}"
+    );
+    let official = render_area(e2_wire(), 3, true, UiLocale::En);
+    // The exploration content stays mounted, hidden: the decision panel's
+    // premise links name claims inside it.
+    assert!(official.contains("id=\"relied-evidence\""), "{official}");
+    assert!(
+        at(&official, "<div hidden=true>") < at(&official, "id=\"relied-evidence\""),
+        "{official}"
+    );
+    assert!(!exploration.contains("<div hidden=true>"), "{exploration}");
+    // The decision panel is the same in both.
+    assert!(
+        official.contains("data-component=\"consensus-panel\""),
+        "{official}"
+    );
+}
+
+#[test]
+fn relied_evidence_in_korean_is_catalog_text() {
+    let html = render_area(e2_wire(), 2, false, UiLocale::Ko);
+    assert!(html.contains("이 판단이 기대는 근거와 주장 (4)"), "{html}");
+    assert!(html.contains("현재 맥락"), "{html}");
+    assert!(
+        !html.contains("Evidence and claims this relies on"),
+        "{html}"
+    );
+    assert!(!html.contains("Current context"), "{html}");
+}
+
+// ── Workbench refusal ──────────────────────────────────────────────────────
+
+#[test]
+fn workbench_not_found_is_the_coded_topic_refusal() {
+    use crate::refusal::{topic_read_refusal, Refusal};
+    use ideapot_application::services::workbench::WorkbenchError;
+    let refusal = crate::workbench::workbench_read_failure(WorkbenchError::NotFound);
+    assert_eq!(
+        topic_read_refusal(&refusal),
+        Some(Refusal::TopicUnavailable)
+    );
+    // Every other failure is transient, whatever its text says.
+    for other in [
+        WorkbenchError::Conflict,
+        WorkbenchError::Unavailable,
+        WorkbenchError::Invalid("not found".into()),
+    ] {
+        let error = crate::workbench::workbench_read_failure(other);
+        assert_eq!(topic_read_refusal(&error), None, "{error:?}");
+    }
+}
+
+// ── Review round 1 ─────────────────────────────────────────────────────────
+
+#[test]
+fn a_confirmed_refusal_drops_the_retained_read_and_no_transient_failure_brings_it_back() {
+    use crate::refusal::Refusal;
+    use crate::topic_frame::ReadState;
+    let snapshot = Rc::new(WorkbenchSnapshot {
+        requested: None,
+        data: Rc::new(e2_wire()),
+        cursor: "c1".into(),
+        reload: 0,
+    });
+    let ok: WorkbenchResult = Ok(snapshot);
+    let refused: WorkbenchResult = Err(crate::routes::topic_refused("not found"));
+    let transient: WorkbenchResult = Err(ServerFnError::new("down"));
+
+    // Positive control: a transient failure keeps the last applied read.
+    let mut kept = ReadState::default();
+    kept.apply(&ok);
+    kept.apply(&transient);
+    assert!(kept.view(Some(&transient)).is_some());
+    assert_eq!(kept.refusal_in_force(Some(&transient)), None);
+
+    // Success, then a coded refusal, then a transient failure: the protected
+    // read stays gone and the refusal stays in force.
+    let mut state = ReadState::default();
+    state.apply(&ok);
+    state.apply(&refused);
+    assert!(state.view(Some(&refused)).is_none());
+    state.apply(&transient);
+    assert!(state.view(Some(&transient)).is_none());
+    assert!(state.view(None).is_none());
+    assert!(state.last.is_none());
+    assert_eq!(
+        state.refusal_in_force(Some(&transient)),
+        Some(Refusal::TopicUnavailable)
+    );
+    // Only a fresh successful read ends it.
+    state.apply(&ok);
+    assert!(state.view(Some(&ok)).is_some());
+    assert_eq!(state.refusal_in_force(Some(&ok)), None);
+}
+
+#[test]
+fn an_objections_material_citation_goes_to_the_evidence_screen_from_every_area() {
+    let mut cited = claim(1, "Verified fact", "Claim 1");
+    cited.objections = vec![ideapot_wire::workbench::ObjectionWire {
+        objection_id: Uuid::from_u128(40),
+        version: 1,
+        status: "Reviewing".into(),
+        raised_by: "reviewer".into(),
+        raised_at_micros: 0,
+        cited_evidence: Some(MaterialCitationWire {
+            material_id: Uuid::from_u128(30),
+            version: 1,
+        }),
+        inaccessible_evidence_count: 0,
+        reason: "Because".into(),
+        positions: vec![],
+        resolutions: vec![],
+        correction: None,
+    }];
+    let mut data = wire(vec![cited.clone()], vec![]);
+    data.materials = vec![material(30, "Public memo")];
+    let target = format!("material-{}", Uuid::from_u128(30));
+    // Positive control: on the evidence screen the record is on the page.
+    let on_evidence = render_record(data.clone(), cited.clone(), Area::Evidence, UiLocale::En);
+    assert!(
+        on_evidence.contains(&format!("href=\"#{target}\"")),
+        "{on_evidence}"
+    );
+    for area in [Area::Understanding, Area::Decision] {
+        let html = render_record(data.clone(), cited.clone(), area, UiLocale::En);
+        assert!(
+            html.contains(&format!("href=\"/topics/{}/evidence#{target}\"", topic())),
+            "{area:?}: {html}"
+        );
+        assert!(
+            !html.contains(&format!("href=\"#{target}\"")),
+            "{area:?}: {html}"
+        );
+    }
+}
+
+#[test]
+fn a_topic_with_materials_but_no_claims_does_not_say_it_has_no_evidence() {
+    let empty_summary = || {
+        vec![
+            section("Current purpose", vec![item("Ship the pilot", &[])]),
+            section("Current judgments", vec![]),
+            section("Key evidence", vec![]),
+            section("Conditions", vec![]),
+            section("Disagreements and limits", vec![]),
+            section("Next actions", vec![item("Register evidence", &[])]),
+        ]
+    };
+    let mut with_material = wire(vec![], empty_summary());
+    with_material.materials = vec![material(30, "Public memo")];
+    let html = render_summary(with_material, Area::Overview, false, UiLocale::En);
+    assert!(
+        html.contains("The summary has no judgments, conditions or disagreements yet."),
+        "{html}"
+    );
+    assert!(!html.contains("No evidence or claims yet."), "{html}");
+    // Positive control: a topic with nothing recorded keeps the sentence.
+    let html = render_summary(
+        wire(vec![], empty_summary()),
+        Area::Overview,
+        false,
+        UiLocale::En,
+    );
+    assert!(html.contains("No evidence or claims yet."), "{html}");
+    // The summary's own sentence is catalog text in Korean too.
+    let mut ko = wire(vec![], empty_summary());
+    ko.materials = vec![material(30, "Public memo")];
+    let html = render_summary(ko, Area::Overview, false, UiLocale::Ko);
+    assert!(
+        html.contains("요약에 판단·조건·이견이 아직 없습니다."),
+        "{html}"
+    );
+    assert!(!html.contains("The summary has no judgments"), "{html}");
+}
+
+#[test]
+fn the_overview_in_the_official_view_hides_the_summary_without_unmounting_it() {
+    let official = render(
+        OverviewHarness,
+        OverviewProps {
+            data: e2_wire(),
+            items: Some(vec![]),
+            official: true,
+            locale: UiLocale::En,
+        },
+    );
+    assert!(
+        official.contains("<div hidden=true><section class=\"context-summary section stack\""),
+        "{official}"
+    );
+    let exploration = render_overview(Some(vec![]), UiLocale::En);
+    assert!(!exploration.contains("<div hidden=true><section class=\"context-summary"));
+}
+
+#[test]
+fn the_loaded_header_in_korean_is_catalog_text_only() {
+    let html = render_header(
+        "t1",
+        Freshness::Current,
+        ContentView::Official,
+        Area::Decision,
+        UiLocale::Ko,
+    );
+    // The purpose text itself is the person's own words; everything around it
+    // is the catalog's.
+    for text in [
+        "목적: Ship the pilot",
+        "목적 v2 · 사안 v5",
+        "최신 상태입니다",
+        "다시 읽기",
+        "콘텐츠 뷰",
+        "탐색 보기",
+        "공식 보기",
+        "선택됨",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    for english in [
+        "Purpose:",
+        "Up to date",
+        "Read again",
+        "Content view",
+        "Exploration view",
+        "Official view",
+        "Selected",
+    ] {
+        assert!(!html.contains(english), "{english}: {html}");
+    }
+}
+
+#[test]
+fn the_decision_screen_in_korean_is_catalog_text_outside_the_panel() {
+    let html = render_area(e2_wire(), 3, false, UiLocale::Ko);
+    // The summary's server sentences and the decision panel's own content
+    // (entry 7) are not part of this screen's catalog.
+    let screen = &html[..at(&html, "id=\"decision\"")];
+    assert!(screen.contains("현재 맥락"), "{screen}");
+    assert!(
+        screen.contains("이 판단이 기대는 근거와 주장 (4)"),
+        "{screen}"
+    );
+    assert!(screen.contains("주장 보기: Claim 1"), "{screen}");
+    for english in [
+        "Current context",
+        "Evidence and claims this relies on",
+        "View claim:",
+        "Deterministic summary",
+    ] {
+        assert!(!screen.contains(english), "{english}: {screen}");
+    }
+}
+
+/// A frame with a read of each kind finished well (runs 1 and 1).
+fn latch_with_both_reads_ok() -> crate::topic_frame::FrameLatch {
+    let mut latch = crate::topic_frame::FrameLatch::default();
+    let topic = latch.start_topic();
+    latch.topic_done(topic, true);
+    let workbench = latch.start_workbench();
+    latch.workbench_done(workbench, true);
+    latch
+}
+
+#[test]
+fn a_topic_refusal_is_one_frame_refusal_that_only_fresh_reads_of_both_sources_lift() {
+    use crate::refusal::Refusal;
+    let mut latch = latch_with_both_reads_ok();
+    assert_eq!(latch.in_force(), None);
+    // The topic read is refused; the workbench read still holds a good result.
+    let refused = latch.start_topic();
+    latch.topic_done(refused, false);
+    latch.refuse(Refusal::TopicUnavailable);
+    assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+    // A transient failure of either read does not lift it.
+    let transient = latch.start_topic();
+    latch.topic_done(transient, false);
+    let transient = latch.start_workbench();
+    latch.workbench_done(transient, false);
+    assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+    // A fresh topic success alone does not: the workbench result is from
+    // before the refusal.
+    let topic = latch.start_topic();
+    latch.topic_done(topic, true);
+    assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+    // Both fresh: lifted.
+    let workbench = latch.start_workbench();
+    latch.workbench_done(workbench, true);
+    assert_eq!(latch.in_force(), None);
+}
+
+#[test]
+fn a_workbench_refusal_is_one_frame_refusal_that_only_fresh_reads_of_both_sources_lift() {
+    use crate::refusal::Refusal;
+    let mut latch = latch_with_both_reads_ok();
+    let refused = latch.start_workbench();
+    latch.workbench_done(refused, false);
+    latch.refuse(Refusal::TopicUnavailable);
+    assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+    let transient = latch.start_workbench();
+    latch.workbench_done(transient, false);
+    let transient = latch.start_topic();
+    latch.topic_done(transient, false);
+    assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+    // The workbench recovers alone: the topic result (and its session cache)
+    // is from before the refusal, so the frame stays refused.
+    let workbench = latch.start_workbench();
+    latch.workbench_done(workbench, true);
+    assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+    let topic = latch.start_topic();
+    latch.topic_done(topic, true);
+    assert_eq!(latch.in_force(), None);
+}
+
+#[test]
+fn a_read_in_flight_when_the_refusal_arrives_cannot_lift_it() {
+    use crate::refusal::Refusal;
+    let mut latch = latch_with_both_reads_ok();
+    let in_flight_topic = latch.start_topic();
+    let in_flight_workbench = latch.start_workbench();
+    latch.refuse(Refusal::TopicUnavailable);
+    latch.topic_done(in_flight_topic, true);
+    latch.workbench_done(in_flight_workbench, true);
+    assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+}

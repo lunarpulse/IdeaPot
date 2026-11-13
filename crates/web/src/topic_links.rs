@@ -1,0 +1,279 @@
+//! Where a link to a record of a topic goes. A topic is split into areas (the
+//! overview, evidence and claims, understanding and stance, decision), and
+//! every in-app link to a claim, material, invariant, objection, relation,
+//! understanding or decision record names its area here, so no surface builds
+//! a `#fragment` for a record that lives on another screen.
+//!
+//! Inside the understanding and decision screens a claim or objection link
+//! stays on the same page: those screens show the same records in place, in
+//! the opened evidence disclosure.
+
+use dioxus::prelude::*;
+
+use crate::workspace_nav::Area;
+
+/// The area that shows the record an anchor names, seen from `current`.
+pub(crate) fn anchor_area(anchor: &str, current: Area) -> Area {
+    if anchor.starts_with("claim-") || anchor.starts_with("objection-") {
+        return match current {
+            Area::Understanding | Area::Decision => current,
+            _ => Area::Evidence,
+        };
+    }
+    if anchor.starts_with("material-")
+        || anchor.starts_with("invariant-")
+        || anchor.starts_with("relation-")
+    {
+        return Area::Evidence;
+    }
+    if anchor == "understanding" {
+        return Area::Understanding;
+    }
+    if anchor == "decision" || anchor.starts_with("decision-") {
+        return Area::Decision;
+    }
+    Area::Overview
+}
+
+fn area_path(topic_id: &str, area: Area) -> String {
+    match area {
+        Area::Evidence => format!("/topics/{topic_id}/evidence"),
+        Area::Understanding => format!("/topics/{topic_id}/understanding"),
+        Area::Decision => format!("/topics/{topic_id}/decision"),
+        _ => format!("/topic/{topic_id}"),
+    }
+}
+
+/// The address for `anchor` of `topic_id` including its path, whatever screen
+/// the link is on (for a link outside the topic's screens, such as the home
+/// list). A link that names an area itself (`understanding`, `decision`)
+/// carries no fragment.
+pub(crate) fn anchor_path(topic_id: &str, anchor: &str, current: Area) -> String {
+    let path = area_path(topic_id, anchor_area(anchor, current));
+    if anchor == "understanding" || anchor == "decision" {
+        return path;
+    }
+    format!("{path}#{anchor}")
+}
+
+/// The `href` for `anchor` of `topic_id`, seen from `current`. The area's own
+/// screen gets the bare fragment (no router move).
+pub(crate) fn anchor_href(topic_id: &str, anchor: &str, current: Area) -> String {
+    if anchor_area(anchor, current) == current && anchor != "understanding" && anchor != "decision"
+    {
+        return format!("#{anchor}");
+    }
+    anchor_path(topic_id, anchor, current)
+}
+
+/// The address of a record of `topic_id` for a link on a surface outside the
+/// topic's four screens (impact review, client relay, concepts, the lists).
+pub(crate) fn record_href(
+    topic_id: impl std::fmt::Display,
+    anchor: impl std::fmt::Display,
+) -> String {
+    anchor_path(&topic_id.to_string(), &anchor.to_string(), Area::Overview)
+}
+
+/// The topic and screen a link is rendered on, provided by the topic frame to
+/// the parts that build record links without knowing where they are shown (the
+/// private AI answers and the partial-perspective notice).
+#[derive(Clone)]
+pub(crate) struct AnchorScope {
+    pub(crate) topic_id: String,
+    pub(crate) area: Memo<Area>,
+}
+
+impl AnchorScope {
+    pub(crate) fn href(&self, anchor: &str) -> String {
+        anchor_href(&self.topic_id, anchor, (self.area)())
+    }
+}
+
+/// Whether following `href` (as `anchor_href` built it) stays on the current
+/// page, so the caller scrolls instead of asking the router to move.
+pub(crate) fn stays_on_page(href: &str) -> bool {
+    href.starts_with('#')
+}
+
+/// The area and fragment a `/topic…` address names, for a route move that has
+/// to scroll once the destination has drawn (`None` for a plain path).
+pub(crate) fn fragment_of(href: &str) -> Option<&str> {
+    href.split_once('#').map(|(_, fragment)| fragment)
+}
+
+/// Whether a click on `target` moves through the router: an unmodified click
+/// on an address that leaves the page. A bare fragment and a modified click
+/// (new tab, new window, download) keep the browser's own behavior.
+pub(crate) fn moves_through_router(unmodified: bool, target: &str) -> bool {
+    unmodified && !stays_on_page(target)
+}
+
+/// A click on an in-app link: it moves through the router (no document
+/// reload, so the frame's state survives), focus goes to the new screen and
+/// the record's fragment scrolls into view once it has drawn.
+pub(crate) fn follow_in_app(event: &MouseEvent, target: &str) {
+    if !moves_through_router(event.modifiers().is_empty(), target) {
+        return;
+    }
+    event.prevent_default();
+    navigator().push(target.to_owned());
+    crate::section_scroll::focus_main_when_settled();
+    if let Some(fragment) = fragment_of(target) {
+        crate::section_scroll::scroll_into_view_when_drawn(fragment);
+    }
+}
+
+/// A link to an in-app address that moves through the router.
+#[component]
+pub(crate) fn InAppLink(
+    href: String,
+    #[props(default)] class: Option<String>,
+    #[props(default)] id: Option<String>,
+    children: Element,
+) -> Element {
+    let target = href.clone();
+    rsx! {
+        a {
+            id,
+            class,
+            href: "{href}",
+            onclick: move |event: MouseEvent| follow_in_app(&event, &target),
+            {children}
+        }
+    }
+}
+
+/// The address a link for `anchor` carries, with its router move: inside the
+/// frame a click on a link to another area moves through the router (no
+/// document reload) and scrolls to the record once the destination has drawn
+/// it; a link to a record on the same page is the browser's own jump.
+#[component]
+pub(crate) fn TopicLink(
+    topic_id: String,
+    anchor: String,
+    current: Area,
+    #[props(default)] class: Option<String>,
+    #[props(default)] id: Option<String>,
+    children: Element,
+) -> Element {
+    let href = anchor_href(&topic_id, &anchor, current);
+    let target = href.clone();
+    rsx! {
+        a {
+            id,
+            class: class.unwrap_or_else(|| "link-control".to_owned()),
+            href: "{href}",
+            onclick: move |event: MouseEvent| follow_in_app(&event, &target),
+            {children}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: &str = "t1";
+
+    #[test]
+    fn topic_links_route_each_anchor_to_its_area() {
+        // (anchor, from Overview/Evidence, from Understanding, from Decision)
+        let cases: [(&str, Area); 12] = [
+            ("claim-c1", Area::Evidence),
+            ("objection-o1", Area::Evidence),
+            ("material-m1", Area::Evidence),
+            ("invariant-i1", Area::Evidence),
+            ("relation-disputes-a-b", Area::Evidence),
+            ("understanding", Area::Understanding),
+            ("decision", Area::Decision),
+            ("decision-wording", Area::Decision),
+            ("related-member-x", Area::Overview),
+            ("execution-e1", Area::Overview),
+            ("incoming-expert-question-q", Area::Overview),
+            ("official-content-heading", Area::Overview),
+        ];
+        for (anchor, area) in cases {
+            for current in [Area::Overview, Area::Evidence, Area::Impact] {
+                assert_eq!(
+                    anchor_area(anchor, current),
+                    area,
+                    "{anchor} from {current:?}"
+                );
+            }
+        }
+        // Positive control for the in-place exception: the same claim anchor is
+        // another area's record only from understanding and decision.
+        assert_eq!(
+            anchor_area("claim-c1", Area::Understanding),
+            Area::Understanding
+        );
+        assert_eq!(anchor_area("claim-c1", Area::Decision), Area::Decision);
+        assert_eq!(
+            anchor_area("objection-o1", Area::Understanding),
+            Area::Understanding
+        );
+        // Material, invariant and relation records are on the evidence screen
+        // even from there.
+        assert_eq!(anchor_area("material-m1", Area::Decision), Area::Evidence);
+    }
+
+    #[test]
+    fn hrefs_name_the_path_and_keep_the_fragment() {
+        assert_eq!(
+            anchor_href(T, "claim-c1", Area::Overview),
+            "/topics/t1/evidence#claim-c1"
+        );
+        assert_eq!(anchor_href(T, "claim-c1", Area::Evidence), "#claim-c1");
+        assert_eq!(anchor_href(T, "claim-c1", Area::Decision), "#claim-c1");
+        assert_eq!(
+            anchor_href(T, "material-m1", Area::Decision),
+            "/topics/t1/evidence#material-m1"
+        );
+        assert_eq!(
+            anchor_href(T, "understanding", Area::Overview),
+            "/topics/t1/understanding"
+        );
+        assert_eq!(
+            anchor_href(T, "understanding", Area::Understanding),
+            "/topics/t1/understanding"
+        );
+        assert_eq!(
+            anchor_href(T, "decision", Area::Evidence),
+            "/topics/t1/decision"
+        );
+        assert_eq!(
+            anchor_href(T, "decision-wording", Area::Overview),
+            "/topics/t1/decision#decision-wording"
+        );
+        assert_eq!(
+            anchor_href(T, "execution-e1", Area::Evidence),
+            "/topic/t1#execution-e1"
+        );
+        assert_eq!(
+            anchor_href(T, "related-member-x", Area::Overview),
+            "#related-member-x"
+        );
+    }
+
+    #[test]
+    fn only_an_unmodified_click_on_another_page_moves_through_the_router() {
+        let away = "/topics/t1/evidence#claim-c1";
+        assert!(moves_through_router(true, away));
+        // A modified click keeps the browser's behavior (new tab, new window).
+        assert!(!moves_through_router(false, away));
+        // A bare fragment is the browser's own jump.
+        assert!(!moves_through_router(true, "#claim-c1"));
+    }
+
+    #[test]
+    fn only_a_bare_fragment_stays_on_the_page() {
+        assert!(stays_on_page("#claim-c1"));
+        assert!(!stays_on_page("/topics/t1/evidence#claim-c1"));
+        assert_eq!(
+            fragment_of("/topics/t1/evidence#claim-c1"),
+            Some("claim-c1")
+        );
+        assert_eq!(fragment_of("/topics/t1/decision"), None);
+    }
+}

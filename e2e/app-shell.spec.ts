@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { appBar, clientReady, contextHeader, expectExperienceFloor, expectFocusRing, expectMinTarget, homeReady, mainContent, openHome, openTopic, openTopicFromHome, reportDefaultViewBudget, routes, signIn, signOut, workspaceNav } from "./support";
+import { appBar, areaStatus, clientReady, contextHeader, expectExperienceFloor, expectFocusRing, expectMinTarget, homeReady, mainContent, openHome, openTopic, openTopicFromHome, reportDefaultViewBudget, routes, signIn, signOut, workspaceNav } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -137,11 +137,11 @@ test("topic navigation and titles name only topics the viewer can open", async (
     await expect(page).toHaveTitle("IdeaPot");
     blockReads = false;
     const readsBefore = listReads;
-    await page.getByRole("link", { name: "Impact review (S-09)", exact: true }).click();
+    await areaStatus(page).getByRole("link", { name: "Open Evidence and claims", exact: true }).click();
     await expect.poll(() => listReads).toBeGreaterThan(readsBefore);
     await expect(nav.getByText(ownTitle, { exact: true })).toBeVisible();
     await expect(header.getByRole("heading", { level: 1, name: ownTitle, exact: true })).toBeVisible();
-    await expect(page).toHaveTitle(`Impact · ${ownTitle} · IdeaPot`);
+    await expect(page).toHaveTitle(`Evidence and claims · ${ownTitle} · IdeaPot`);
     await page.unroute(/list_topics_reflected/);
 
     // A topic the viewer cannot open, one that does not exist and a malformed id are the same shell, with no trace of the topic.
@@ -256,12 +256,14 @@ test("the compact navigation opens and closes without trapping focus", async ({ 
   await expect(nav).toBeHidden();
   await expect(mainContent(page)).toBeFocused();
 
-  // A section link followed from another area goes through the router (no document reload), then closes the navigation and focuses the screen.
+  // A main-flow link followed from another area is a route link that goes through the router (no document reload), then closes the
+  // navigation and focuses the screen.
   await page.evaluate(() => { document.documentElement.dataset.shellMarker = "kept"; });
   await toggle.click();
-  await nav.getByRole("link", { name: "Decision", exact: true }).click();
-  await expect.poll(() => pathOf(page)).toBe(routes.topic(topic));
-  await expect.poll(() => new URL(page.url()).hash).toBe("#decision");
+  const decisionLink = nav.getByRole("link", { name: "Decision", exact: true });
+  await decisionLink.click();
+  await expect.poll(() => pathOf(page)).toBe(routes.decision(topic));
+  await expect.poll(() => new URL(page.url()).hash).toBe("");
   // No document reload happened (the marker survives), then the navigation is closed and the screen holds focus, and keeps it.
   await expect(page.locator("html")).toHaveAttribute("data-shell-marker", "kept");
   await expect(nav).toBeHidden();
@@ -269,19 +271,26 @@ test("the compact navigation opens and closes without trapping focus", async ({ 
   await page.waitForTimeout(500);
   await expect(mainContent(page)).toBeFocused();
   await toggle.click();
+  // The link is only in the accessibility tree while the navigation is open.
+  await expect(decisionLink).toHaveAttribute("aria-current", "page");
   await nav.getByRole("link", { name: "Impact", exact: true }).click();
   await expect.poll(() => pathOf(page)).toBe(routes.impact(topic));
 
-  // The overview's section links are in-page links: they close the navigation and move focus to the screen too.
+  // The main-flow links between the topic's own areas are route links too: they close the navigation and move focus to the screen.
   await toggle.click();
   await nav.getByRole("link", { name: "Overview", exact: true }).click();
   await expect.poll(() => pathOf(page)).toBe(routes.topic(topic));
   await expect(nav).toBeHidden();
   await toggle.click();
-  await nav.getByRole("link", { name: "Evidence and claims", exact: true }).click();
+  const evidenceLink = nav.getByRole("link", { name: "Evidence and claims", exact: true });
+  await evidenceLink.click();
   await expect(nav).toBeHidden();
   await expect(mainContent(page)).toBeFocused();
-  await expect.poll(() => new URL(page.url()).hash).toBe("#evidence");
+  await expect.poll(() => pathOf(page)).toBe(routes.evidence(topic));
+  await expect.poll(() => new URL(page.url()).hash).toBe("");
+  await toggle.click();
+  await expect(evidenceLink).toHaveAttribute("aria-current", "page");
+  await expect(page.locator("html")).toHaveAttribute("data-shell-marker", "kept");
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(toggle).toBeHidden();

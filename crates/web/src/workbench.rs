@@ -1,5 +1,17 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-02: authorized exploration, explicit contributions, and deterministic summary.
+#[cfg(test)]
+use crate::claim_record::{
+    cited_statement_text, claim_interpretation, client_statement_changes, client_statement_review,
+    meaning_correction_review,
+};
+use crate::claim_record::{claim_title, ClaimsSection};
+use crate::context_header::{ContentView, TopicContext};
+use crate::controls::{ActionControl, ActionKind, DetailDisclosure, EmptyState};
+use crate::i18n::{use_text, Msg};
+use crate::topic_frame::{TopicFrameState, WorkbenchRead, WorkbenchSnapshot};
+use crate::topic_links::TopicLink;
+use crate::workspace_nav::Area;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::client_relay::ClientStatementKindWire;
@@ -48,23 +60,29 @@ pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire
 }
 
 #[component]
-fn InvariantHistory(topic_id: Uuid, history: Vec<InvariantHistoryWire>) -> Element {
+fn InvariantHistory(
+    topic_id: Uuid,
+    invariant_id: Uuid,
+    history: Vec<InvariantHistoryWire>,
+) -> Element {
+    let t = use_text();
     rsx! {
-        section { "aria-label": "Change history", class: "mt-3",
-            h3 { class: "font-semibold", "Change history" }
-            ol {
+        DetailDisclosure {
+            id: format!("invariant-history-{invariant_id}"),
+            summary: t.get(Msg::ChangeHistory).into_owned(),
+            ol { class: "item-list",
                 for change in &history {
-                    li { key: "{change.version}", class: "mt-3",
-                        h4 { class: "font-semibold", "Version {change.version}" }
-                        p { class: "whitespace-pre-wrap", "Statement: {change.statement}" }
-                        p { class: "whitespace-pre-wrap", "Source: {change.source}" }
-                        p { class: "whitespace-pre-wrap", "Applicability: {change.applicability}" }
+                    li { key: "{change.version}",
+                        h4 { class: "type-heading", "{t.get(Msg::ChangeVersion(change.version))}" }
+                        p { class: "pre-wrap", "{t.get(Msg::ChangeStatement(change.statement.clone()))}" }
+                        p { class: "pre-wrap", "{t.get(Msg::InvariantSource(change.source.clone()))}" }
+                        p { class: "pre-wrap", "{t.get(Msg::InvariantApplicability(change.applicability.clone()))}" }
                         if let Some(reason) = &change.reason {
-                            p { class: "whitespace-pre-wrap", "Reason: {reason}" }
+                            p { class: "pre-wrap", "{t.get(Msg::ChangeReason(reason.clone()))}" }
                         }
-                        p { "Changed by {change.changed_by} at {utc(change.changed_at_micros)}" }
+                        p { {t.get(Msg::ChangedBy { who: change.changed_by.clone(), at: utc(change.changed_at_micros) }).into_owned()} }
                         if change.version >= 2 {
-                            a { class: "block underline", href: "{crate::impact::impact_href(topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
+                            a { class: "link-control", href: "{crate::impact::impact_href(topic_id)}", "{t.get(Msg::ReviewImpact)}" }
                         }
                     }
                 }
@@ -89,6 +107,19 @@ pub async fn read_workbench_material(
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
+/// A failed workbench read as the screen is told: a missing or inaccessible
+/// topic is the same coded refusal the topic read gives (so the screen never
+/// compares message text), every other failure stays a transient error.
+#[cfg(feature = "server")]
+pub(crate) fn workbench_read_failure(
+    error: ideapot_application::services::workbench::WorkbenchError,
+) -> ServerFnError {
+    use ideapot_application::services::workbench::WorkbenchError;
+    match error {
+        WorkbenchError::NotFound => crate::routes::topic_refused("not found"),
+        other => ServerFnError::new(other.to_string()),
+    }
+}
 #[server]
 pub async fn read_topic_workbench_reflected(
     topic_id: String,
@@ -100,7 +131,7 @@ pub async fn read_topic_workbench_reflected(
     let (value, position) = service()?
         .read_reflected(actor_id, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(workbench_read_failure)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -187,19 +218,6 @@ pub(crate) fn utc(micros: i64) -> String {
     )
 }
 
-fn inaccessible_evidence(count: u32) -> String {
-    format!(
-        "{count} cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"
-    )
-}
-
-fn claim_title(claims: &[ClaimWire], claim_id: Uuid) -> &str {
-    claims
-        .iter()
-        .find(|claim| claim.claim_id == claim_id)
-        .map_or("Claim", |claim| claim.body.as_str())
-}
-
 /// The first 12 hex digits of a SHA-256 digest; the record's `title` carries the full value.
 fn digest_prefix(digest: &str) -> &str {
     digest.get(..12).unwrap_or(digest)
@@ -237,32 +255,28 @@ pub(crate) fn burst_woke(
         })
 }
 
-#[component]
-pub fn TopicWorkbench(
+/// The workbench read of the topic frame. It runs in the frame, not in an
+/// area, so moving between the topic's screens never reads again; a failed
+/// refresh leaves the last applied read in place (see [`WorkbenchRead`]).
+pub(crate) fn use_workbench_read(
     topic_id: String,
-    mut detail_request: Signal<Option<String>>,
-    mut workbench_revision: Signal<u64>,
+    detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
+    workbench_revision: Signal<u64>,
+    reload: Signal<u64>,
     mut selected_objection: Signal<Option<Uuid>>,
-    #[props(default)] onshare: EventHandler<Uuid>,
-) -> Element {
+    mut latch: Signal<crate::topic_frame::FrameLatch>,
+) -> WorkbenchRead {
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum_cursor = crate::live_updates::use_minimum(Some(topic_id.clone()), WORKBENCH_KINDS);
-    let mut reload_generation = use_signal(|| 0_u64);
-    // Epic 11: the online-material controller lives in this page-level
-    // component, so no live refresh, reload or closing form can drop it.
-    let online = crate::online_material::use_online_material(
-        Uuid::parse_str(&topic_id).unwrap_or_default(),
-        reload_generation(),
-        workbench_revision,
-    );
     // The minimum of the previous read, to tell a new live change from a
     // reload or a commit at the same minimum. Kept outside the render: the
     // resource runs the latest render's closure.
     let previous_minimum = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<String>)));
-    let mut resource = use_resource(use_reactive!(|topic_id| {
-        let requested_target = detail_request();
+    let resource = use_resource(use_reactive!(|topic_id| {
+        let requested = detail_request();
+        let run = latch.write().start_workbench();
         let _revision = workbench_revision();
-        let reload = reload_generation();
+        let reload = reload();
         let minimum = minimum_cursor();
         let debounce = burst_woke(
             previous_minimum.borrow().as_deref(),
@@ -278,7 +292,7 @@ pub fn TopicWorkbench(
             #[cfg(not(feature = "web"))]
             let _ = debounce;
             let refreshed = minimum.is_some();
-            crate::live_updates::read_reflected(|| {
+            let result = crate::live_updates::read_reflected(|| {
                 read_topic_workbench_reflected(topic_id.clone(), minimum.clone())
             })
             .await
@@ -286,15 +300,26 @@ pub fn TopicWorkbench(
                 if refreshed {
                     live.applied.set(Some(cursor.clone()));
                 }
-                (requested_target, data, cursor, reload)
-            })
+                std::rc::Rc::new(WorkbenchSnapshot {
+                    requested,
+                    data: std::rc::Rc::new(data),
+                    cursor,
+                    reload,
+                })
+            });
+            latch.write().workbench_done(run, result.is_ok());
+            result
         }
     }));
+    let mut state = use_signal(crate::topic_frame::ReadState::default);
     use_effect(move || {
         let response = resource.read();
-        if let Some(Ok((_, data, _, _))) = &*response {
+        let Some(result) = &*response else {
+            return;
+        };
+        if let Ok(snapshot) = result {
             if selected_objection().is_some_and(|id| {
-                !data.claims.iter().any(|claim| {
+                !snapshot.data.claims.iter().any(|claim| {
                     claim
                         .objections
                         .iter()
@@ -304,186 +329,349 @@ pub fn TopicWorkbench(
                 selected_objection.set(None);
             }
         }
-    });
-    let mut official = use_signal(|| false);
-    let mut detail_scroll_pending = use_signal(|| false);
-    // A rendered detail link is consumed once; live refreshes must not scroll again.
-    use_effect(move || {
-        if detail_request().is_some() {
-            official.set(false);
-            detail_scroll_pending.set(true);
+        let mut next = state.peek().clone();
+        next.apply(result);
+        if *state.peek() != next {
+            state.set(next);
         }
     });
-    // Run after the refreshed records render, not when the link first changes the fragment.
+    WorkbenchRead {
+        resource,
+        state,
+        latch,
+    }
+}
+
+/// The mode names of the workbench forms (the form's accessible name, its
+/// disclosure summary and its submit button). Form wording belongs to the
+/// form conventions, not to the screens that place them.
+pub(crate) const RECORD_CLAIM: &str = "Record claim";
+pub(crate) const REVIEW_CLAIM: &str = "Review claim";
+pub(crate) const REVISE_PURPOSE: &str = "Revise purpose";
+pub(crate) const PROPOSE_INVARIANT: &str = "Propose invariant";
+pub(crate) const REVISE_INVARIANT: &str = "Revise invariant";
+pub(crate) const REGISTER_MATERIAL: &str = "Register material";
+pub(crate) const RELATE_CLAIMS: &str = "Relate claims";
+const RAISE_OBJECTION: &str = "Raise objection";
+const MAINTAIN_OBJECTION: &str = "Maintain objection";
+const RESOLVE_OBJECTION: &str = "Resolve objection";
+/// The claim and objection states the screens compare against.
+pub(crate) const IF_PREMISE: &str = "If premise";
+const OBJECTION_REVIEWING: &str = "Reviewing";
+const OBJECTION_UNRESOLVED: &str = "Unresolved";
+
+/// What the purpose form starts from: the current purpose, no reason yet.
+fn revise_purpose_fields(purpose: &str) -> Fields {
+    Fields::from([
+        ("Purpose".into(), purpose.to_owned()),
+        ("Change reason".into(), String::new()),
+    ])
+}
+
+/// What the invariant form starts from: the current values, no reason yet.
+fn revise_invariant_fields(invariant: &InvariantWire) -> Fields {
+    Fields::from([
+        ("Statement".into(), invariant.statement.clone()),
+        ("Source".into(), invariant.source.clone()),
+        ("Applicability".into(), invariant.applicability.clone()),
+        ("Change reason".into(), String::new()),
+    ])
+}
+
+/// Hands an objection to the person's private AI question (the question
+/// field takes the focus). The button's wording belongs to the objection form
+/// conventions.
+#[component]
+fn AskAiAboutObjection(
+    objection_id: Uuid,
+    mut selected_objection: Signal<Option<Uuid>>,
+) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            class: "action-control action-control--secondary",
+            onclick: move |_| {
+                selected_objection.set(Some(objection_id));
+                restore_focus("private-ai-question");
+            },
+            "Ask AI about this objection"
+        }
+    }
+}
+
+/// The evidence and claims screen (`/topics/:topic_id/evidence`): the summary,
+/// the claims with their on-demand "Record a claim" form, the relations,
+/// invariants and materials, and the less frequent actions at the end.
+#[component]
+pub(crate) fn EvidenceArea(topic_id: String) -> Element {
+    let state = use_context::<TopicFrameState>();
+    let context = use_context::<TopicContext>();
+    let hydrated = crate::topic_frame::use_hydrated();
+    let read = state.workbench;
+    let detail_request = state.detail_request;
+    // A rendered detail request is consumed once, by its id: the read that was
+    // made for it is drawn and the record is visible, then it scrolls into
+    // view. A hidden record (the official view) waits for the view to change.
+    // The request is not cleared here (clearing would start one more read, and
+    // change the screen's read cursor, for nothing); it is dropped when the
+    // screen is left.
+    #[cfg(feature = "web")]
+    let handled = use_signal(|| None::<u64>);
     #[cfg(feature = "web")]
     use_effect(move || {
-        let response = resource.read();
-        let Some(Ok((Some(target), _, _, _))) = &*response else {
+        let mut handled = handled;
+        // The content view decides whether the record is shown.
+        let _ = (context.view)();
+        let Some(snapshot) = read.snapshot() else {
             return;
         };
-        if !*detail_scroll_pending.peek() || detail_request.peek().as_ref() != Some(target) {
+        let Some(request) = snapshot.requested.clone() else {
+            return;
+        };
+        if detail_request.peek().as_ref() != Some(&request)
+            || handled.peek().as_ref() == Some(&request.id)
+        {
             return;
         }
         if let Some(element) = web_sys::window()
             .and_then(|window| window.document())
-            .and_then(|document| document.get_element_by_id(target))
+            .and_then(|document| document.get_element_by_id(&request.target))
         {
-            element.scroll_into_view();
-            detail_scroll_pending.set(false);
+            if crate::section_scroll::is_shown(&element) {
+                element.scroll_into_view();
+                handled.set(Some(request.id));
+            }
         }
     });
-    let mut hydrated = use_signal(|| false);
-    use_effect(move || hydrated.set(true));
-    match &*resource.read_unchecked() {
-        Some(Ok((_, data, cursor, reload))) => rsx! {
-            section { "data-component": "topic-workbench", "data-hydrated": "{hydrated}", "data-reflected-cursor": "{cursor}",
-                header {
-                    p { class: "mt-2 whitespace-pre-wrap text-doc-body", "{data.purpose}" }
-                    p { "Purpose v{data.purpose_version} · Topic v{data.topic_version}" }
-                    if let Some(change) = &data.purpose_change {
-                        p { class: "whitespace-pre-wrap", "Changed by {change.changed_by} at {utc(change.changed_at_micros)}: {change.reason}" }
-                    }
-                    p { "Read at {utc(data.read_at_micros)}" }
-                    h2 { class: "mt-4 text-doc-h3", "Related members" }
-                    if data.related_members.is_empty() { p { "None yet" } }
-                    for (member, anchor) in related_anchors(&data.related_members) { p { key: "{anchor}", id: "{anchor}", tabindex: "-1", "{member.handle}: {member.reason}" } }
-                    a { id: "participation-scope-link", class: "block underline", href: "{crate::scope_objection::scope_href(data.topic_id)}", "{crate::scope_objection::SCOPE_LINK}" }
-                }
-                div { role: "group", "aria-label": "Content view", class: "mt-5 flex gap-3",
-                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{!official()}", onclick: move |_| official.set(false), "Exploration view" }
-                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", "aria-pressed": "{official}", onclick: move |_| official.set(true), "Official view" }
-                    button { r#type: "button", class: "rounded border border-rule px-3 py-2", onclick: move |_| reload_generation += 1, "Reload workbench" }
-                }
-                if official() {
-                    crate::official::OfficialContent { key: "official-{topic_id}", topic_id: topic_id.clone(), points: crate::official::open_points(data), detail_request }
-                }
-                div { hidden: official(),
-                    section { "aria-label": "Core summary", class: "mt-5 rounded border border-rule p-5",
-                        h2 { class: "text-doc-h3", "Core summary" }
-                        p { "Deterministic summary of the content you can access; not AI-generated." }
-                        for section in &data.summary {
-                            h3 { class: "mt-3 font-semibold", "{section.heading}" }
-                            if section.items.is_empty() { p { "None yet" } }
-                            for item in &section.items {
-                                p { "{item.text}" }
-                                for claim_id in &item.claim_ids {
-                                    a { class: "mr-3 inline-block underline", href: "#claim-{claim_id}", "View claim: {claim_title(&data.claims, *claim_id)}" }
-                                }
-                            }
-                        }
-                    }
-                    section { "aria-label": "Invariants", class: "mt-5",
-                        h2 { class: "text-doc-h3", "Invariants" }
-                        if data.invariants.is_empty() { p { "None yet" } }
-                        for invariant in &data.invariants {
-                            article { key: "{invariant.invariant_id}", id: "invariant-{invariant.invariant_id}", class: "mt-3 rounded border border-rule p-4",
-                                p { "{invariant.statement}" } p { "{invariant.status}" }
-                                p { "Source: {invariant.source}" } p { "Applicability: {invariant.applicability}" }
-                                InvariantHistory { topic_id: data.topic_id, history: invariant.history.clone() }
-                                WorkbenchForm { topic_id: data.topic_id, mode: "Revise invariant", target: Some(invariant.invariant_id), viewed_version: invariant.version, reload_generation: *reload, initial_fields: Fields::from([("Statement".into(), invariant.statement.clone()), ("Source".into(), invariant.source.clone()), ("Applicability".into(), invariant.applicability.clone()), ("Change reason".into(), String::new())]), materials: data.materials.clone(), claims: data.claims.clone(), oncommitted: move |_| workbench_revision += 1 }
-                            }
-                        }
-                    }
-                    section { id: "evidence", "aria-label": "Materials", class: "mt-5",
-                        h2 { class: "text-doc-h3", "Materials" }
-                        if data.materials.is_empty() { p { "None yet" } }
-                        if data.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(data.inaccessible_evidence_count)}" } }
-                        for material in &data.materials {
-                            MaterialRecord { key: "{material.material_id}", topic_id: data.topic_id, material: material.clone(), reload_generation: *reload, oncommitted: move |_| workbench_revision += 1 }
-                            if material.can_share {
-                                button { id: "share-material-{material.material_id}", r#type: "button", onclick: {
-                                    let material_id = material.material_id;
-                                    move |_| onshare.call(material_id)
-                                }, "Share" }
-                            }
-                        }
-                    }
-                    crate::sharing::ReceivedShares {
-                        topic_id: data.topic_id,
-                        workbench_revision,
-                        onfollow: move |target| detail_request.set(Some(target)),
-                    }
-                    section { "aria-label": "Claims", class: "mt-5",
-                        h2 { class: "text-doc-h3", "Claims" }
-                        if data.claims.is_empty() { p { "None yet" } }
-                        for claim in &data.claims {
-                            article { key: "{claim.claim_id}", id: "claim-{claim.claim_id}", class: "mt-3 rounded border border-rule p-4",
-                                h3 { class: "font-semibold", "{claim.body}" }
-                                p { "{claim.state} · {claim.form} · Contributor: {claim.contributor}" }
-                                if claim.state == "If premise" { p { "Not adopted as true" } }
-                                p { "Condition: {claim.condition.as_deref().unwrap_or(\"Unknown\")}" }
-                                p { "Valid scope: {claim.scope.as_deref().unwrap_or(\"Unknown\")}" }
-                                for citation in &claim.evidence {
-                                    if let Some(material) = data.materials.iter().find(|m| m.material_id == citation.material_id) {
-                                        a { class: "block underline", href: "#material-{material.material_id}", "{material.title} v{citation.version}" if citation.version != material.version { " (now v{material.version})" } }
-                                    }
-                                }
-                                if !claim.interprets.is_empty() {
-                                    {claim_interpretation(data.topic_id, claim, &data.client_statements)}
-                                }
-                                for revision in &claim.private_material_revisions {
-                                    p { "Cited material revised: v{revision.previous_version} → v{revision.current_version} (your Only-me material) — review needed" }
-                                }
-                                if data.claim_cited_evidence_changed(claim) {
-                                    p { "Not current: cited evidence changed after this claim was recorded. Review needed." }
-                                    a { class: "block underline", href: "{crate::impact::impact_href(data.topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
-                                }
-                                if data.claim_evidence_unavailable(claim) { p { "Evidence withdrawn/unavailable — {claim.evidence_unavailable_count} cited evidence item(s). Review needed." } }
-                                if data.claim_cited_client_statement_changed(claim) {
-                                    {client_statement_review(data, claim)}
-                                }
-                                if data.claim_linked_meaning_corrected(claim) {
-                                    {meaning_correction_review(data.topic_id, claim)}
-                                }
-                                if claim.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(claim.inaccessible_evidence_count)}" } }
-                                details { id: "claim-history-{claim.claim_id}",
-                                    summary { "Review history" }
-                                    div { id: "claim-history-content-{claim.claim_id}",
-                                        if claim.review_history.is_empty() { p { "None yet" } }
-                                        for review in &claim.review_history {
-                                            p { "{review.previous_state.as_deref().unwrap_or(\"Recorded\")} → {review.state} · {review.reviewer} · {utc(review.recorded_at_micros)}" }
-                                            p { "{review.result.as_deref().unwrap_or(\"Unknown\")}" }
-                                            p { "Condition: {review.condition.as_deref().unwrap_or(\"Unknown\")}" }
-                                        }
-                                    }
-                                }
-                                WorkbenchForm { topic_id: data.topic_id, mode: "Review claim", target: Some(claim.claim_id), viewed_version: claim.version, reload_generation: *reload, materials: data.materials.clone(), claims: data.claims.clone(), statements: data.client_statements.clone(), oncommitted: move |_| workbench_revision += 1 }
-                                Objections { topic_id: data.topic_id, claim: claim.clone(), materials: data.materials.clone(), claims: data.claims.clone(), reload_generation: *reload, oncommitted: move |_| workbench_revision += 1, selected_objection }
-                            }
-                        }
-                    }
-                    section { "aria-label": "Directed relations", class: "mt-5",
-                        h2 { class: "text-doc-h3", "Directed relations" }
-                        if data.relations.is_empty() { p { "None yet" } }
-                        for relation in &data.relations {
-                            p {
-                                id: if relation.kind == "Disputes" { format!("relation-disputes-{}-{}", relation.claim_id, relation.related_claim_id) } else { String::new() },
-                                a { class: "underline", href: "#claim-{relation.claim_id}", "{data.claims.iter().find(|c| c.claim_id == relation.claim_id).map(|c| c.body.as_str()).unwrap_or(\"Claim\")}" }
-                                " {relation.kind} "
-                                a { class: "underline", href: "#claim-{relation.related_claim_id}", "{data.claims.iter().find(|c| c.claim_id == relation.related_claim_id).map(|c| c.body.as_str()).unwrap_or(\"Claim\")}" }
-                                " · {relation.status}"
-                            }
-                        }
-                    }
-                    crate::execution::Executions { key: "executions-{topic_id}", topic_id: topic_id.clone() }
-                    crate::online_material::OnlineMaterialCommands { key: "online-material-{topic_id}", online }
-                    for mode in ["Revise purpose", "Propose invariant", "Register material", "Record claim", "Relate claims"] {
-                        WorkbenchForm { key: "{mode}", topic_id: data.topic_id, mode, viewed_version: data.purpose_version, reload_generation: *reload, initial_fields: if mode == "Revise purpose" { Fields::from([("Purpose".into(), data.purpose.clone()), ("Change reason".into(), String::new())]) } else { Fields::new() }, materials: data.materials.clone(), claims: data.claims.clone(), statements: if mode == "Record claim" { data.client_statements.clone() } else { Vec::new() }, oncommitted: move |_| workbench_revision += 1 }
-                    }
+    use_drop(move || {
+        let mut detail_request = detail_request;
+        detail_request.set(None);
+    });
+    // A document load or a router move to an address with a fragment.
+    use_effect(crate::section_scroll::scroll_to_location_hash_when_drawn);
+    let Some(snapshot) = read.snapshot() else {
+        return rsx! { crate::topic_frame::AreaPending {} };
+    };
+    let official = (context.view)() == ContentView::Official;
+    let data = snapshot.data.clone();
+    let reload = snapshot.reload;
+    rsx! {
+        section {
+            class: "evidence-area section stack",
+            "data-area": "evidence",
+            "data-hydrated": "{hydrated}",
+            "data-reflected-cursor": "{snapshot.cursor}",
+            if official {
+                crate::official::OfficialContent {
+                    key: "official-{topic_id}",
+                    topic_id: topic_id.clone(),
+                    points: crate::official::open_points(&data),
+                    detail_request,
                 }
             }
-        },
-        Some(Err(error)) => rsx! { section { role: "alert",
-            crate::context_header::StandInHeading { if error.to_string().contains("not found") { "Topic unavailable" } else { "Workbench unavailable" } }
-            p { "This workbench could not be loaded." }
-            button { onclick: move |_| resource.restart(), "Retry workbench" }
-        } },
-        None => rsx! { p { role: "status", "Loading workbench…" } },
+            div { hidden: official,
+                EvidenceBody {
+                    data,
+                    reload,
+                    workbench_revision: state.workbench_revision,
+                    selected_objection: state.selected_objection,
+                    detail_request,
+                    online: state.online,
+                    onshare: state.share_material,
+                }
+            }
+        }
+    }
+}
+
+/// What the evidence and claims screen shows for one read of the workbench.
+#[component]
+pub(crate) fn EvidenceBody(
+    data: std::rc::Rc<TopicWorkbenchWire>,
+    reload: u64,
+    workbench_revision: Signal<u64>,
+    selected_objection: Signal<Option<Uuid>>,
+    detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
+    online: crate::online_material::OnlineMaterial,
+    onshare: Callback<Uuid>,
+) -> Element {
+    let t = use_text();
+    let nothing_recorded = data.claims.is_empty()
+        && data.invariants.is_empty()
+        && data.relations.is_empty()
+        && data.materials.is_empty();
+    rsx! {
+        crate::context_summary::ContextSummary {
+            data: data.clone(),
+            current: Area::Evidence,
+            related_members: false,
+            empty_line: !nothing_recorded,
+        }
+        if nothing_recorded {
+            EmptyState { text: t.get(Msg::EvidenceEmpty).into_owned() }
+        }
+        ClaimsSection {
+            data: data.clone(),
+            reload,
+            workbench_revision,
+            selected_objection,
+            show_list: !nothing_recorded,
+        }
+        if !nothing_recorded {
+            RelationsSection { data: data.clone() }
+            InvariantsSection { data: data.clone(), reload, workbench_revision }
+            MaterialsSection { data: data.clone(), reload, workbench_revision, onshare }
+        }
+        crate::sharing::ReceivedShares {
+            topic_id: data.topic_id,
+            workbench_revision,
+            onfollow: move |target| detail_request.set(Some(crate::topic_frame::DetailRequest::new(target))),
+        }
+        crate::online_material::OnlineMaterialCommands { online }
+        div { class: "section stack",
+            for mode in [REVISE_PURPOSE, PROPOSE_INVARIANT, REGISTER_MATERIAL, RELATE_CLAIMS] {
+                WorkbenchForm {
+                    key: "{mode}",
+                    topic_id: data.topic_id,
+                    mode,
+                    viewed_version: data.purpose_version,
+                    reload_generation: reload,
+                    initial_fields: if mode == REVISE_PURPOSE { revise_purpose_fields(&data.purpose) } else { Fields::new() },
+                    materials: data.materials.clone(),
+                    claims: data.claims.clone(),
+                    oncommitted: move |_| workbench_revision += 1,
+                }
+            }
+        }
     }
 }
 
 #[component]
-fn Objections(
+fn RelationsSection(data: std::rc::Rc<TopicWorkbenchWire>) -> Element {
+    let t = use_text();
+    let topic = data.topic_id.to_string();
+    rsx! {
+        section { "aria-labelledby": "relations-heading", class: "section stack",
+            h2 { id: "relations-heading", class: "type-heading", "{t.get(Msg::RelationsHeading)}" }
+            if data.relations.is_empty() {
+                EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+            } else {
+                ul { class: "item-list",
+                    for relation in &data.relations {
+                        li {
+                            id: (relation.kind == "Disputes").then(|| format!("relation-disputes-{}-{}", relation.claim_id, relation.related_claim_id)),
+                            TopicLink {
+                                topic_id: topic.clone(),
+                                anchor: format!("claim-{}", relation.claim_id),
+                                current: Area::Evidence,
+                                "{claim_title(t, &data.claims, relation.claim_id)}"
+                            }
+                            " {relation.kind} "
+                            TopicLink {
+                                topic_id: topic.clone(),
+                                anchor: format!("claim-{}", relation.related_claim_id),
+                                current: Area::Evidence,
+                                "{claim_title(t, &data.claims, relation.related_claim_id)}"
+                            }
+                            " · {relation.status}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn InvariantsSection(
+    data: std::rc::Rc<TopicWorkbenchWire>,
+    reload: u64,
+    workbench_revision: Signal<u64>,
+) -> Element {
+    let t = use_text();
+    rsx! {
+        section { "aria-labelledby": "invariants-heading", class: "section stack",
+            h2 { id: "invariants-heading", class: "type-heading", "{t.get(Msg::InvariantsHeading)}" }
+            if data.invariants.is_empty() {
+                EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+            } else {
+                ul { class: "item-list",
+                    for invariant in &data.invariants {
+                        li {
+                            key: "{invariant.invariant_id}",
+                            id: "invariant-{invariant.invariant_id}",
+                            class: "claim-record",
+                            p { "{invariant.statement}" }
+                            p { class: "claim-record__row", "{invariant.status}" }
+                            p { class: "claim-record__row", "{t.get(Msg::InvariantSource(invariant.source.clone()))}" }
+                            p { class: "claim-record__row", "{t.get(Msg::InvariantApplicability(invariant.applicability.clone()))}" }
+                            InvariantHistory {
+                                topic_id: data.topic_id,
+                                invariant_id: invariant.invariant_id,
+                                history: invariant.history.clone(),
+                            }
+                            WorkbenchForm {
+                                topic_id: data.topic_id,
+                                mode: REVISE_INVARIANT,
+                                target: Some(invariant.invariant_id),
+                                viewed_version: invariant.version,
+                                reload_generation: reload,
+                                initial_fields: revise_invariant_fields(invariant),
+                                materials: data.materials.clone(),
+                                claims: data.claims.clone(),
+                                oncommitted: move |_| workbench_revision += 1,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn MaterialsSection(
+    data: std::rc::Rc<TopicWorkbenchWire>,
+    reload: u64,
+    workbench_revision: Signal<u64>,
+    onshare: Callback<Uuid>,
+) -> Element {
+    let t = use_text();
+    rsx! {
+        section { "aria-labelledby": "materials-heading", class: "section stack",
+            h2 { id: "materials-heading", class: "type-heading", "{t.get(Msg::MaterialsHeading)}" }
+            if data.materials.is_empty() {
+                EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+            }
+            if data.inaccessible_evidence_count > 0 {
+                p { "{crate::claim_record::inaccessible_line(t, data.inaccessible_evidence_count)}" }
+            }
+            for material in &data.materials {
+                MaterialRecord {
+                    key: "{material.material_id}",
+                    topic_id: data.topic_id,
+                    material: material.clone(),
+                    reload_generation: reload,
+                    oncommitted: move |_| workbench_revision += 1,
+                }
+                if material.can_share {
+                    ActionControl {
+                        id: format!("share-material-{}", material.material_id),
+                        label: t.get(Msg::ShareAction).into_owned(),
+                        kind: ActionKind::Secondary,
+                        onclick: {
+                            let material_id = material.material_id;
+                            move |_| onshare.call(material_id)
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn Objections(
     topic_id: Uuid,
     claim: ClaimWire,
     materials: Vec<MaterialWire>,
@@ -491,52 +679,58 @@ fn Objections(
     reload_generation: u64,
     oncommitted: EventHandler<()>,
     mut selected_objection: Signal<Option<Uuid>>,
+    current: Area,
+    #[props(default)] readonly: bool,
 ) -> Element {
+    let t = use_text();
+    let unknown_reason = || t.get(Msg::NoReasonRecorded).into_owned();
     rsx! {
-        section { "aria-label": "Objections", class: "mt-5 border-t border-rule pt-4",
-            h4 { class: "font-semibold", "Objections" }
-            if claim.objections.is_empty() { p { "None yet" } }
+        section { "aria-labelledby": "objections-heading-{claim.claim_id}", class: "section stack",
+            h4 { id: "objections-heading-{claim.claim_id}", class: "type-heading", "{t.get(Msg::ObjectionsHeading)}" }
+            if claim.objections.is_empty() {
+                EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+            }
             for objection in &claim.objections {
-                article { key: "{objection.objection_id}", id: "objection-{objection.objection_id}", class: "mt-3 rounded border border-rule p-3",
-                    p { "{objection.status} · Raised by {objection.raised_by} · {utc(objection.raised_at_micros)}" }
-                    p { class: "whitespace-pre-wrap", "{objection.reason}" }
-                    button {
-                        r#type: "button",
-                        class: "mt-2 rounded border border-rule px-3 py-2",
-                        onclick: {
-                            let id = objection.objection_id;
-                            move |_| {
-                                selected_objection.set(Some(id));
-                                restore_focus("private-ai-question");
-                            }
-                        },
-                        "Ask AI about this objection"
-                    }
+                article { key: "{objection.objection_id}", id: "objection-{objection.objection_id}", class: "claim-record",
+                    p { {t.get(Msg::ObjectionRaised { status: objection.status.clone(), by: objection.raised_by.clone(), at: utc(objection.raised_at_micros) }).into_owned()} }
+                    p { class: "pre-wrap", "{objection.reason}" }
+                    AskAiAboutObjection { objection_id: objection.objection_id, selected_objection }
                     if let Some(citation) = &objection.cited_evidence {
                         if let Some(material) = materials.iter().find(|m| m.material_id == citation.material_id) {
-                            a { href: "#material-{material.material_id}", class: "underline", "Target evidence: {material.title} v{citation.version}" }
+                            TopicLink {
+                                topic_id: topic_id.to_string(),
+                                anchor: format!("material-{}", material.material_id),
+                                current,
+                                {t.get(Msg::ObjectionTarget { title: material.title.clone(), version: citation.version }).into_owned()}
+                            }
                         }
                     }
-                    if objection.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(objection.inaccessible_evidence_count)}" } }
+                    if objection.inaccessible_evidence_count > 0 {
+                        p { "{crate::claim_record::inaccessible_line(t, objection.inaccessible_evidence_count)}" }
+                    }
                     for position in &objection.positions {
-                        p { "{position.member} maintained their position · {utc(position.recorded_at_micros)}" }
-                        p { "{position.known_reason.as_deref().unwrap_or(\"No reason recorded\")}" }
+                        p { {t.get(Msg::ObjectionMaintained { member: position.member.clone(), at: utc(position.recorded_at_micros) }).into_owned()} }
+                        p { "{position.known_reason.clone().unwrap_or_else(unknown_reason)}" }
                     }
                     for resolution in &objection.resolutions {
-                        p { "{resolution.status} · Resolved by {resolution.resolved_by} · {utc(resolution.recorded_at_micros)}" }
-                        p { "{resolution.known_reason.as_deref().unwrap_or(\"No reason recorded\")}" }
+                        p { {t.get(Msg::ObjectionResolved { status: resolution.status.clone(), by: resolution.resolved_by.clone(), at: utc(resolution.recorded_at_micros) }).into_owned()} }
+                        p { "{resolution.known_reason.clone().unwrap_or_else(unknown_reason)}" }
                     }
                     if let Some(correction) = &objection.correction {
-                        p { "Corrected after objection: {correction.previous_state} → {correction.state}; result {correction.result}" }
-                        a { href: "#claim-history-content-{claim.claim_id}", class: "underline", "View previous state in review history" }
+                        p { {t.get(Msg::ObjectionCorrected { previous: correction.previous_state.clone(), state: correction.state.clone(), result: correction.result.clone() }).into_owned()} }
+                        a { href: "#claim-history-content-{claim.claim_id}", class: "link-control", "{t.get(Msg::ViewPreviousState)}" }
                     }
-                    WorkbenchForm { topic_id, mode: "Maintain objection", target: Some(objection.objection_id), viewed_version: objection.version, reload_generation, materials: materials.clone(), claims: claims.clone(), oncommitted }
-                    if objection.status == "Reviewing" || objection.status == "Unresolved" {
-                        WorkbenchForm { topic_id, mode: "Resolve objection", target: Some(objection.objection_id), viewed_version: objection.version, reload_generation, materials: materials.clone(), claims: claims.clone(), oncommitted }
+                    if !readonly {
+                        WorkbenchForm { topic_id, mode: MAINTAIN_OBJECTION, target: Some(objection.objection_id), viewed_version: objection.version, reload_generation, materials: materials.clone(), claims: claims.clone(), oncommitted }
+                        if objection.status == OBJECTION_REVIEWING || objection.status == OBJECTION_UNRESOLVED {
+                            WorkbenchForm { topic_id, mode: RESOLVE_OBJECTION, target: Some(objection.objection_id), viewed_version: objection.version, reload_generation, materials: materials.clone(), claims: claims.clone(), oncommitted }
+                        }
                     }
                 }
             }
-            WorkbenchForm { topic_id, mode: "Raise objection", target: Some(claim.claim_id), viewed_version: claim.version, reload_generation, materials, claims, oncommitted }
+            if !readonly {
+                WorkbenchForm { topic_id, mode: RAISE_OBJECTION, target: Some(claim.claim_id), viewed_version: claim.version, reload_generation, materials, claims, oncommitted }
+            }
         }
     }
 }
@@ -916,7 +1110,7 @@ fn original_href(topic_id: Uuid, material_id: Uuid, version: Option<u64>) -> Str
 
 /// The binary input channel of an uploaded original, as `MaterialWire::channel` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OriginalKind {
+pub(crate) enum OriginalKind {
     Pdf,
     Docx,
     /// PNG, JPEG or WebP; its body is a contributor interpretation, never extracted.
@@ -1286,7 +1480,7 @@ pub(crate) fn Choice(
 }
 
 /// Each related member with the anchor of their reason, unique within the list.
-fn related_anchors(
+pub(crate) fn related_anchors(
     members: &[ideapot_wire::workbench::RelatedMemberWire],
 ) -> Vec<(&ideapot_wire::workbench::RelatedMemberWire, String)> {
     let mut taken = Vec::with_capacity(members.len());
@@ -1495,114 +1689,6 @@ fn statement_choice(statement: &ClientStatementCandidateWire) -> String {
         name.push_str(&format!(" · superseded by statement {later}"));
     }
     name
-}
-
-/// Each cited client statement that was corrected after it was cited, or
-/// superseded without the claim citing the latest statement of its chain,
-/// with the link text that says which; a corrected one says so first.
-fn client_statement_changes(data: &TopicWorkbenchWire, claim: &ClaimWire) -> Vec<(u64, String)> {
-    claim
-        .interprets
-        .iter()
-        .filter_map(|citation| {
-            let candidate = data
-                .client_statements
-                .iter()
-                .find(|candidate| candidate.statement == citation.statement)?;
-            let s = citation.statement;
-            if candidate.version != citation.version {
-                return Some((
-                    s,
-                    format!(
-                        "Client statement {s} (now wording v{}; cited v{})",
-                        candidate.version, citation.version
-                    ),
-                ));
-            }
-            candidate.superseded_by?;
-            let head = data.client_statement_head(s);
-            (!claim.interprets.iter().any(|cited| cited.statement == head)).then(|| {
-                (
-                    s,
-                    format!("Client statement {s} (superseded by statement {head})"),
-                )
-            })
-        })
-        .collect()
-}
-
-/// The review line of a claim whose cited client statement was corrected or
-/// superseded, then a link to each such statement on S-11.
-fn client_statement_review(data: &TopicWorkbenchWire, claim: &ClaimWire) -> Element {
-    let id = format!("claim-{}", claim.claim_id);
-    rsx! {
-        p { id: "{id}-client-statement-changed", "Not current: a client statement this claim interprets was corrected, or the client later superseded it. Review needed." }
-        ul { id: "{id}-client-statement-changes",
-            for (statement, text) in client_statement_changes(data, claim) {
-                li { key: "{statement}",
-                    a { class: "underline", href: "{crate::client_relay::client_statement_href(data.topic_id, statement)}", "{text}" }
-                }
-            }
-        }
-    }
-}
-
-const MEANING_CORRECTED: &str = "A concept meaning this claim is linked to was corrected.";
-
-/// The review line of a claim linked to an earlier version of a concept
-/// meaning that was corrected since, each such meaning by its public numbers,
-/// then a link to the first such meaning on S-06.
-fn meaning_correction_review(topic_id: Uuid, claim: &ClaimWire) -> Element {
-    let id = format!("claim-{}", claim.claim_id);
-    let open = match claim.meaning_corrections.first() {
-        Some(first) => crate::concept::meaning_href(topic_id, first.meaning),
-        None => crate::concept::concepts_href(topic_id),
-    };
-    rsx! {
-        p { id: "{id}-meaning-corrected", "{MEANING_CORRECTED}" }
-        ul { id: "{id}-meaning-corrections",
-            for correction in claim.meaning_corrections.iter() {
-                li { key: "{correction.concept}-{correction.meaning}",
-                    "Concept {correction.concept}, meaning {correction.meaning}: linked v{correction.linked_version} (now v{correction.current_version})"
-                }
-            }
-        }
-        a { id: "{id}-meaning-corrected-open", class: "block underline", href: "{open}", "{crate::concept::OPEN_CONCEPT}" }
-    }
-}
-
-/// A cited statement's link text, named by its number and kind as read.
-fn cited_statement_text(statement: u64, statements: &[ClientStatementCandidateWire]) -> String {
-    match statements
-        .iter()
-        .find(|candidate| candidate.statement == statement)
-    {
-        Some(candidate) => format!(
-            "Client statement {statement} ({})",
-            statement_kind_text(candidate.kind, candidate.question)
-        ),
-        None => format!("Client statement {statement}"),
-    }
-}
-
-/// A claim that cites client statements is the team's interpretation of
-/// them: the fixed label, then a link to each cited statement on S-11.
-fn claim_interpretation(
-    topic_id: Uuid,
-    claim: &ClaimWire,
-    statements: &[ClientStatementCandidateWire],
-) -> Element {
-    let id = format!("claim-{}", claim.claim_id);
-    rsx! {
-        p { id: "{id}-interpretation", "data-record-kind": "team_interpretation", "{crate::client_relay::TEAM_INTERPRETATION} of:" }
-        ul { id: "{id}-interprets",
-            for citation in claim.interprets.iter() {
-                li { key: "{citation.statement}",
-                    a { class: "underline", href: "{crate::client_relay::client_statement_href(topic_id, citation.statement)}", "{cited_statement_text(citation.statement, statements)}" }
-                }
-            }
-        }
-    }
 }
 
 /// The optional citations of a recorded or reviewed claim: every client
@@ -2054,7 +2140,7 @@ fn workbench_field_errors(
 }
 
 #[component]
-fn WorkbenchForm(
+pub(crate) fn WorkbenchForm(
     topic_id: Uuid,
     mode: &'static str,
     materials: Vec<MaterialWire>,
@@ -2071,6 +2157,9 @@ fn WorkbenchForm(
     /// cite, by ascending number.
     #[props(default)]
     statements: Vec<ClientStatementCandidateWire>,
+    /// Rendered without its own disclosure: the caller opens and closes it.
+    #[props(default)]
+    bare: bool,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
     let mut registration_generation = use_signal(|| 0_u64);
@@ -2183,9 +2272,7 @@ fn WorkbenchForm(
             || claims
                 .iter()
                 .any(|claim| Some(claim.claim_id) == target && !claim.interprets.is_empty()));
-    rsx! {
-        details { class: "mt-5 rounded border border-rule p-4",
-            summary { "{mode}" }
+    let content = rsx! {
             if mode == "Register new version" { button { r#type: "button", onclick: move |_| oncommitted.call(()), "Reload material" } }
             form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
                 oninput: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); draft_claim_version.set(current_claim_version); } },
@@ -2554,6 +2641,14 @@ fn WorkbenchForm(
                     if let Some(text) = message() { "{text}" }
                 }
             }
+    };
+    if bare {
+        return content;
+    }
+    rsx! {
+        details { class: "mt-5 rounded border border-rule p-4",
+            summary { "{mode}" }
+            {content}
         }
     }
 }
@@ -3679,7 +3774,7 @@ mod withdrawal_tests {
     use super::*;
     #[test]
     fn inaccessible_evidence_is_only_a_count_and_independent_review_limit() {
-        assert_eq!(inaccessible_evidence(2), "2 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal");
+        assert_eq!(crate::claim_record::inaccessible_line(crate::i18n::Text::new(ideapot_wire::UiLocale::En), 2), "2 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal");
     }
     #[test]
     fn source_change_forms_require_a_reason_without_a_file() {
@@ -3759,7 +3854,7 @@ mod objection_tests {
     fn Harness() -> Element {
         let claim = claim();
         let selected_objection = use_signal(|| None);
-        rsx! { Objections { topic_id: Uuid::from_u128(3), claim: claim.clone(), materials: vec![], claims: vec![claim], reload_generation: 0, oncommitted: |_| {}, selected_objection } }
+        rsx! { Objections { topic_id: Uuid::from_u128(3), claim: claim.clone(), materials: vec![], claims: vec![claim], reload_generation: 0, oncommitted: |_| {}, selected_objection, current: Area::Evidence } }
     }
 
     #[test]
@@ -3767,7 +3862,10 @@ mod objection_tests {
         let mut vdom = VirtualDom::new(Harness);
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
-        assert!(html.contains("aria-label=\"Objections\""));
+        assert!(html.contains(
+            "aria-labelledby=\"objections-heading-00000000-0000-0000-0000-000000000001\""
+        ));
+        assert!(html.contains(">Objections</h4>"));
         assert!(!html.contains("member maintained"));
         assert!(html.contains("owner maintained their position"));
         assert_eq!(html.matches("No reason recorded").count(), 2);
@@ -3856,6 +3954,7 @@ mod invariant_history_tests {
             rsx! {
                 InvariantHistory {
                     topic_id: Uuid::from_u128(7),
+                    invariant_id: Uuid::from_u128(8),
                     history: vec![
                         InvariantHistoryWire {
                             version: 1,
@@ -3901,7 +4000,7 @@ mod invariant_history_tests {
         assert!(html.contains(&utc(1_700_000_001_000_000)));
         assert_eq!(html.matches("Reason:").count(), 1);
         // Only a revision (version 2 and later) links to S-09, after its own lines.
-        let link = "<a class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact\">Review the impact (S-09)</a>";
+        let link = "<a class=\"link-control\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact\">Review the impact</a>";
         assert_eq!(html.matches(link).count(), 1, "{html}");
         assert!(html.find("Changed by reviser at").unwrap() < html.find(link).unwrap());
         assert!(html.find("Version 2").unwrap() < html.find(link).unwrap());
@@ -4348,9 +4447,13 @@ mod interpretation_tests {
         }
     }
 
+    fn en() -> crate::i18n::Text {
+        crate::i18n::Text::new(ideapot_wire::UiLocale::En)
+    }
+
     #[component]
     fn ReviewLineHarness(data: TopicWorkbenchWire, claim: ClaimWire) -> Element {
-        client_statement_review(&data, &claim)
+        client_statement_review(en(), &data, &claim)
     }
 
     #[test]
@@ -4365,7 +4468,7 @@ mod interpretation_tests {
         let citing = claim(vec![cite(1), cite(2)]);
         assert!(data.claim_cited_client_statement_changed(&citing));
         assert_eq!(
-            client_statement_changes(&data, &citing),
+            client_statement_changes(en(), &data, &citing),
             vec![
                 (
                     1,
@@ -4391,14 +4494,14 @@ mod interpretation_tests {
         assert_eq!(
             html,
             format!(
-                "<p id=\"{id}-client-statement-changed\">Not current: a client statement this claim interprets was corrected, or the client later superseded it. Review needed.</p><ul id=\"{id}-client-statement-changes\"><li><a class=\"underline\" href=\"{relay}#client-statement-1\">Client statement 1 (now wording v2; cited v1)</a></li><li><a class=\"underline\" href=\"{relay}#client-statement-2\">Client statement 2 (superseded by statement 5)</a></li></ul>"
+                "<p id=\"{id}-client-statement-changed\" class=\"claim-record__row\">Not current: a client statement this claim interprets was corrected, or the client later superseded it. Review needed.</p><ul id=\"{id}-client-statement-changes\" class=\"claim-record__row\"><li><a class=\"link-control\" href=\"{relay}#client-statement-1\">Client statement 1 (now wording v2; cited v1)</a></li><li><a class=\"link-control\" href=\"{relay}#client-statement-2\">Client statement 2 (superseded by statement 5)</a></li></ul>"
             )
         );
         // Citing the latest statement of the chain too interprets the change
         // itself: only the correction is left.
         let both = claim(vec![cite(1), cite(2), cite(5)]);
         assert_eq!(
-            client_statement_changes(&data, &both),
+            client_statement_changes(en(), &data, &both),
             vec![(
                 1,
                 "Client statement 1 (now wording v2; cited v1)".to_owned()
@@ -4413,7 +4516,7 @@ mod interpretation_tests {
             cite(5),
         ]);
         assert!(!data.claim_cited_client_statement_changed(&current));
-        assert!(client_statement_changes(&data, &current).is_empty());
+        assert!(client_statement_changes(en(), &data, &current).is_empty());
         assert_eq!(data.claim_review_need(&current), None);
     }
 
@@ -4483,7 +4586,7 @@ mod interpretation_tests {
         claim: ClaimWire,
         statements: Vec<ClientStatementCandidateWire>,
     ) -> Element {
-        claim_interpretation(Uuid::from_u128(TOPIC), &claim, &statements)
+        claim_interpretation(en(), Uuid::from_u128(TOPIC), &claim, &statements)
     }
 
     #[test]
@@ -4502,15 +4605,15 @@ mod interpretation_tests {
         assert_eq!(
             html,
             format!(
-                "<p id=\"{id}-interpretation\" data-record-kind=\"team_interpretation\">Team interpretation (written by the team, not a client statement) of:</p><ul id=\"{id}-interprets\"><li><a class=\"underline\" href=\"{relay}#client-statement-1\">Client statement 1 (client answer to question 1)</a></li><li><a class=\"underline\" href=\"{relay}#client-statement-2\">Client statement 2 (client opinion)</a></li></ul>"
+                "<p id=\"{id}-interpretation\" class=\"claim-record__row\" data-record-kind=\"team_interpretation\">Team interpretation (written by the team, not a client statement) of:</p><ul id=\"{id}-interprets\" class=\"claim-record__row\"><li><a class=\"link-control\" href=\"{relay}#client-statement-1\">Client statement 1 (client answer to question 1)</a></li><li><a class=\"link-control\" href=\"{relay}#client-statement-2\">Client statement 2 (client opinion)</a></li></ul>"
             )
         );
-        assert_eq!(cited_statement_text(5, &[]), "Client statement 5");
+        assert_eq!(cited_statement_text(en(), 5, &[]), "Client statement 5");
     }
 
     #[component]
     fn MeaningReviewHarness(claim: ClaimWire) -> Element {
-        meaning_correction_review(Uuid::from_u128(TOPIC), &claim)
+        meaning_correction_review(en(), Uuid::from_u128(TOPIC), &claim)
     }
 
     #[test]
@@ -4548,7 +4651,7 @@ mod interpretation_tests {
         assert_eq!(
             html,
             format!(
-                "<p id=\"{id}-meaning-corrected\">A concept meaning this claim is linked to was corrected.</p><ul id=\"{id}-meaning-corrections\"><li>Concept 1, meaning 2: linked v1 (now v3)</li><li>Concept 4, meaning 5: linked v2 (now v3)</li></ul><a id=\"{id}-meaning-corrected-open\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000003/concepts#meaning-2\">Open concept (S-06)</a>"
+                "<p id=\"{id}-meaning-corrected\" class=\"claim-record__row\">A concept meaning this claim is linked to was corrected.</p><ul id=\"{id}-meaning-corrections\" class=\"claim-record__row\"><li>Concept 1, meaning 2: linked v1 (now v3)</li><li>Concept 4, meaning 5: linked v2 (now v3)</li></ul><a id=\"{id}-meaning-corrected-open\" class=\"link-control\" href=\"/topics/00000000-0000-0000-0000-000000000003/concepts#meaning-2\">Open concept</a>"
             )
         );
     }

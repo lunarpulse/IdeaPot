@@ -5,13 +5,13 @@ import {
   addMeaning, agreeOnWording, answerMarker, artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftOf, artifactImpacts, artifactPanel, artifactsRead, artifactStatus, ask, changedHead, compareHeading, noChange, noRecall, notRecorded, routes, topicUnavailable as unavailable,
   attentionRead, checkUnderstanding, choose, cliLive, closedByOfficial, commit, conceptMaterialChoice, conceptsDescription, conceptsPanel, conceptsRead, containsJsonString,
   correctMeaning, createConcept, decisionPanel, decisionText, deliveredChangedAction, deliveredChangedImpact, deliveredChangedReason, draftReviewAction, draftReviewImpact,
-  draftReviewReason, draftSectionHeadings, endKey, events, expectTopicVersionOf, exportedHandoff, form, generatedDrafts, generateKind, generatePrd, handoffChanges, handoffCompare,
+  draftReviewReason, draftSectionHeadings, endKey, events, expectTopicVersionOf, exportedHandoff, form, generatedDrafts, generateKind, generatePrd, goToArea, handoffChanges, handoffCompare,
   handoffExport, handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecordPart, handoffRecords, impactChange, kinds, live, markBoundary, markDraft, markFact, noLeaks,
   notified, officialContent, officializedWithPremise, officializeFrom, officialReview, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openDraft, openHandoff,
-  openHeading, openImpactReview, openOfficialView, openResultPreview, openSession, openTopicAttention, openWorkbench, partsOf, pendingAction, pendingImpact, pendingReason,
+  openEvidence, openHeading, openImpactReview, openOfficialView, openResultPreview, openSession, openTopicAttention, openWorkbench, partsOf, pendingAction, pendingImpact, pendingReason,
   prepareButton, previewedHandoff, probe, qaArticle, reconsiderationPanel, recordClientReview, recordLink, recordRelation, recordResultRelay, register, relationsNote, relationsPanel,
   reloadArtifacts, reloadConcepts, replay, reviewLine, reviewStatus, run, seedPremiseClaims, seedTopicAccounts, selectBox, setupDecisionTopic, stateDecision, stateDelivery,
-  targetCandidate, topicLine, understanding, updateDraft, utcDay, uuid, withoutConceptsReadTime, workbench,
+  targetCandidate, topicLine, topicVersion, understanding, updateDraft, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
 } from "./support";
 import type { AttentionLink, PremiseClaims, ProbeEvent } from "./support";
 
@@ -121,6 +121,13 @@ async function exportChoice(page: Page, choice: Parameters<typeof choose>[1]) {
   expect(exported.receipt).toMatchObject({ bundle_sha256: preview.value.bundle_sha256, bundle_json: preview.value.bundle_json });
   return { preview: preview.value, receipt: exported.receipt };
 }
+/** Runs `check` on each of the open topic's four areas, which the single topic page used to show at once; ends on the decision area. */
+async function onEveryArea(page: Page, check: () => Promise<void>) {
+  for (const area of ["overview", "evidence", "understanding", "decision"] as const) {
+    await goToArea(page, area);
+    await check();
+  }
+}
 
 test("the official content becomes selected drafts, a client acceptance apart from team agreement, an invariant change updates only the affected parts and a marked version, and concepts, a delivered bundle, a later meaning correction and a separate re-delivery keep every version apart", async ({ browser }) => {
   test.setTimeout(600_000);
@@ -143,15 +150,17 @@ test("the official content becomes selected drafts, a client acceptance apart fr
   const secondReason = `Observer agrees again after the revision ${tag}`;
   try {
     // Positive fences for the observer's first-round private values: they are on the observer's own S-02 now, before anything below is scanned for them.
+    await goToArea(observer, "understanding");
     await expect(understanding(observer)).toContainText(agreed.observerAnswer);
     await expect(understanding(observer)).toContainText(agreed.observerCheckReason);
+    await goToArea(observer, "decision");
     await expect(decisionPanel(observer)).toContainText(agreed.observerReason);
     const first = {} as { prd: Draft; ux: Draft; read: ArtifactsRead };
     await test.step("1: only the selected drafts are generated, with the official conditions and uncertainty, and nothing decides", async () => {
       const decisionBefore = await decisionText(owner, topic);
       const lineBefore = await topicLine(owner).innerText();
       await openWorkbench(ow, topic);
-      const opened = await openArtifacts<ArtifactsRead>(ow, topic, () => ow.getByRole("link", { name: "Artifacts (S-10)", exact: true }).click());
+      const opened = await openArtifacts<ArtifactsRead>(ow, topic, () => workspaceNav(ow).getByRole("link", { name: "Artifacts", exact: true }).click());
       await expect(ow).toHaveURL(new RegExp(`/topics/${topic}/artifacts$`));
       await openArtifacts<ArtifactsRead>(rw, topic);
       await openArtifacts<ArtifactsRead>(cw, topic);
@@ -220,6 +229,7 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       const impacted = (value: ArtifactsRead) => value.drafts.length === 2 && value.drafts.every(draft => draft.impacts?.length === 1);
       const drafts = [ow, cw].map(page => artifactsRead<ArtifactsRead>(page, impacted));
       const attention = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => draftItems(list).length === 2));
+      await goToArea(observer, "evidence");
       const revise = await form(observer.locator(`#invariant-${proposed}`), "Revise invariant");
       await revise.getByLabel("Statement", { exact: true }).fill(`Keep a tested rollback path ${tag}`);
       await revise.getByLabel("Source", { exact: true }).fill(`Safety review v2 ${tag}`);
@@ -243,7 +253,13 @@ test("the official content becomes selected drafts, a client acceptance apart fr
           await expect(kindDraft.locator('[data-record-kind="impact_cause"]')).toHaveText(`Cause: ${invariantRevised}`);
         }
       }
-      for (const page of [owner, observer]) await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1), live);
+      // The observer's attention read after the revision is the overview's; both related members then read the reopened decision.
+      await goToArea(observer, "overview");
+      const [ownerList, observerList] = await Promise.all(attention);
+      for (const page of [owner, observer]) {
+        await goToArea(page, "decision");
+        await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1), live);
+      }
       // S-09 names both drafts under the one recorded change.
       const review = await openImpactReview<ImpactReviewRead>(ow, topic, () => artifactImpacts(ow, 1).first().getByRole("link", { name: openChange, exact: true }).click());
       expect(review.value.changes.find(change => change.topic_version === reached.row)!.generated_drafts!.map(impact => impact.kind).sort()).toEqual(["PRD", "UX"]);
@@ -252,7 +268,6 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       for (const label of ["PRD draft v1", "UX draft v1"]) await expect(generatedDrafts(ow, reached.row).filter({ hasText: label })).toHaveCount(1);
       await openArtifacts<ArtifactsRead>(ow, topic, () => generatedDrafts(ow, reached.row).first().getByRole("link", { name: openDraft, exact: true }).click());
       // Attention: the two related members each read one item per draft; the member the topic does not relate reads none (the S-10 standing is the fence).
-      const [ownerList, observerList] = await Promise.all(attention);
       for (const { list } of [ownerList, observerList]) {
         expect(draftItems(list)).toHaveLength(2);
         for (const [kind, anchor] of [["PRD", "artifact-draft-1"], ["UX", "artifact-draft-ux-1"]] as const) {
@@ -271,11 +286,15 @@ test("the official content becomes selected drafts, a client acceptance apart fr
     const pending = {} as { parts: string[] };
     await test.step("4: the related members agree again and the reconsideration closes with official version 2", async () => {
       for (const page of [owner, observer]) await openWorkbench(page, topic);
+      await goToArea(consultant, "decision");
       for (const [index, page] of [owner, observer].entries()) {
         await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1), live);
-        await expectTopicVersionOf(understanding(page), decisionPanel(page));
+        const decided = Number((await decisionPanel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+        await goToArea(page, "understanding");
+        await expect.poll(() => topicVersion(page)).toBe(decided);
         const who = index === 0 ? "Owner" : "Observer";
         await checkUnderstanding(page, agreed.question, index === 0 ? `Owner understands the revised rollback path ${tag}` : secondAnswer, index === 0 ? `Owner rechecked the rollback path ${tag}` : secondCheck);
+        await goToArea(page, "decision");
         await stateDecision(page, "Agree", index === 0 ? "RelatedMembers" : "Holder", index === 0 ? `${who} agrees again after the revision ${tag}` : secondReason);
       }
       await officializeFrom(observer, 2);
@@ -414,6 +433,8 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       seen.push(consultantRead.value);
       seenText.push(consultantRead.text);
       await probe(ow);
+      // The exporter's attention list is read only on the overview: the consultant's first tab (on the decision area since step 4) moves there before the export.
+      await openTopicAttention<AttentionList>(consultant, topic);
       const pendingItem = attentionRead<AttentionList>(consultant, topic, list => deliveryItems(list).length === 1);
       const recorded = handoffRead<Candidates>(ow, value => value.records_total === 1);
       await expect(selectBox(cw, "ux-1")).toHaveCount(1);
@@ -524,6 +545,8 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       expect(texts[1]).toBe(texts[0]);
       expect(texts[2]).toBe(texts[0]);
       // S-08 and S-10 say the same thing in their own words.
+      const [ownerList, consultantList] = await Promise.all(attention);
+      await goToArea(owner, "decision");
       await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-heading")).toHaveText(openHeading(2, 2), live);
       const s10 = (await openArtifacts<ArtifactsRead>(observer, topic)).value;
       const prd2 = draftOf(s10, "PRD", 2);
@@ -537,7 +560,6 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       expect(await notified(ow, topic, "delivery")).toBe(2);
       // Attention: the related member, the exporter and the confirmer read one and the same item, in the labels S-10 names.
       changed.labels = "Official record v2, PRD draft v2, Concept 1 (2 meanings)";
-      const [ownerList, consultantList] = await Promise.all(attention);
       const expected = deliveredChangedReason(1, today, changed.labels);
       for (const { list } of [ownerList, consultantList]) {
         expect(deliveryItems(list)).toHaveLength(1);
@@ -618,6 +640,7 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       await openWorkbench(observer, topic);
       // Positive fences: the latest round's values are on the member's own screen right now; the first round's were fenced on that screen before step 1.
       await expect(decisionPanel(observer)).toContainText(secondReason);
+      await goToArea(observer, "understanding");
       await expect(understanding(observer)).toContainText(secondAnswer);
       await expect(understanding(observer)).toContainText(secondCheck);
       const secrets = [agreed.observerReason, agreed.observerAnswer, agreed.observerCheckReason, secondReason, secondAnswer, secondCheck];
@@ -631,7 +654,8 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       onlyIds(JSON.stringify(frames), unique, [topic]);
       for (const text of seenText) onlyIds(text, unique, [topic]);
       for (const read of seen) onlyIds(JSON.stringify(read), unique, [topic]);
-      for (const page of [owner, consultant, ow, cw]) await noLeaks(page, secrets);
+      for (const page of [owner, consultant]) await onEveryArea(page, () => noLeaks(page, secrets));
+      for (const page of [ow, cw]) await noLeaks(page, secrets);
       for (const page of [ow, rw, cw]) await noUuidIn(page, [topic, unique]);
     });
   } finally {
@@ -806,16 +830,20 @@ test("an Only-me source and a private AI session reach no other member through d
   try {
     let secrets: string[] = [];
     await test.step("1: the observer holds an Only-me material and a private AI exchange the other members cannot see", async () => {
+      await goToArea(observer, "evidence");
       await expect(observer.locator(`#material-${privateId}`)).toContainText(privateTitle);
       // Positive fence for the body too: its owner opens the material and reads it on their own S-02.
       await observer.locator(`#material-${privateId}`).getByRole("button", { name: "Open material", exact: true }).click();
       await expect(observer.locator(`#material-${privateId}`)).toContainText(privateBody);
+      // The owner's evidence and claims area lists the shared brief (positive control) and not the observer's Only-me notes.
+      await goToArea(owner, "evidence");
+      await expect(owner.locator(`#material-${briefId}`)).toBeVisible();
       await expect(owner.locator(`#material-${privateId}`)).toHaveCount(0);
       await openSession(observer);
       const { session } = await ask<Session>(observer, privateQuestion);
       await expect(qaArticle(observer, privateQuestion)).toBeVisible();
       secrets = [privateTitle, privateBody, "Only me", privateQuestion, answerMarker(session)];
-      for (const page of [owner, consultant]) await noLeaks(page, [privateTitle, privateBody, privateQuestion, secrets[4]]);
+      for (const page of [owner, consultant]) await onEveryArea(page, () => noLeaks(page, [privateTitle, privateBody, privateQuestion, secrets[4]]));
     });
 
     await test.step("2: a draft the private member generates is the one every member reads, without a trace of either input", async () => {
@@ -941,7 +969,7 @@ test("an Only-me source and a private AI session reach no other member through d
       const again = await previewedHandoff<Preview, PreviewRequest>(rw);
       expect(again.value.exportable).toBe(true);
       await probe(ow);
-      await openWorkbench(owner, topic);
+      await openEvidence(owner, topic);
       const record = owner.locator(`#material-${briefId}`);
       const withdraw = await form(record, "Withdraw material");
       await withdraw.getByLabel("Reason", { exact: true }).fill(`The pilot brief was withdrawn ${tag}`);
@@ -1017,7 +1045,7 @@ test("an Only-me source and a private AI session reach no other member through d
       }
       for (const text of othersText) onlyIds(text, unique, [topic]);
       for (const read of others) onlyIds(JSON.stringify(read), unique, [topic]);
-      await noLeaks(owner, [privateTitle, privateBody, privateQuestion, secrets[4]]);
+      await onEveryArea(owner, () => noLeaks(owner, [privateTitle, privateBody, privateQuestion, secrets[4]]));
       await noLeaks(ow, secrets);
       await expect(observer.locator(`#material-${privateId}`)).toContainText(privateTitle);
       await expect(observer.locator(`#material-${privateId}`)).toContainText(privateBody);

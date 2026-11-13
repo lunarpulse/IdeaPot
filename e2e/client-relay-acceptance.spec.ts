@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
   agreeOnWording, checkUnderstanding, clientRelay, clientRelayUnknown, clientReview, clientReviewForm, cliLive, commandId, conditionsOnlyForConditional,
-  conditionsRequired, conflict, containsJsonString, decisionPanel, events, fillClientReview, form, freshCommand, impactChange, impactReviewCause, live,
+  conditionsRequired, conflict, containsJsonString, decisionPanel, events, fillClientReview, form, freshCommand, goToArea, impactChange, impactReviewCause, live,
   loseNextResponse, marksNotAllowed, noLeaks, noSuchEvidence, noSuchResultRelay, noSuchReview, notificationKeys, notMarked, notTheRecorder, officialContent,
   officializeFrom, officialReview, openClientRelay, opened, openHeading, openOfficialView, openResultPreview, openWorkbench, outcomeLabel, pastReview,
   poseClientQuestion, probe, reasonControl, reconsiderationPanel, recordClientAnswer, recordClientReview, recordResultRelay, register, reloadClientRelay,
@@ -222,9 +222,14 @@ test("silence, agreement, officialization and a relay are never acceptance; a re
 
     // Both related members align and agree again at Topic v{a+1}; the owner officializes version 2.
     await openWorkbench(observer, topic);
-    for (const page of [owner, observer]) await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, cliLive);
+    // The understanding panel stands on its own area; the owner's official view stays on through the moves.
+    for (const page of [owner, observer]) {
+      await goToArea(page, "understanding");
+      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, cliLive);
+    }
     await checkUnderstanding(owner, flow.question, `Owner understands the finance pilot ${unique}`, `Owner rechecked the finance pilot ${unique}`);
     await checkUnderstanding(observer, flow.question, `Observer understands the finance pilot ${unique}`, `Observer rechecked the finance pilot ${unique}`);
+    for (const page of [owner, observer]) await goToArea(page, "decision");
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees again ${unique}`);
     await stateDecision(observer, "Agree", "Holder", `Observer agrees again ${unique}`);
     for (const page of [owner, observer]) await expect(decisionPanel(page).getByText(consensusOn, { exact: true })).toBeVisible(live);
@@ -424,7 +429,11 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     expect(containsJsonString(afterRefusals, ids.privateTitle)).toBe(false);
     await expect(decisionAt(owner)).toContainText(`Topic v${a + 1} ·`);
     await noLeaks(consultant, [ids.privateTitle]);
-    await noLeaks(owner, [ids.privateTitle]);
+    // The single topic page this check was written for held the workbench and both panels: the owner's four screens show none of it.
+    for (const area of ["overview", "evidence", "understanding", "decision"] as const) {
+      await goToArea(owner, area);
+      await noLeaks(owner, [ids.privateTitle]);
+    }
 
     // The same command replays its receipt; the same command with another outcome conflicts.
     const repeated = await replay(consultant, review3.request, review3.payload);

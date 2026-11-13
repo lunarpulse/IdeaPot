@@ -5,13 +5,13 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionItems, attentionReasons, attentionRead, checkUnderstanding, clientQuestion,
+  acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionReasons, attentionRead, attentionText, checkUnderstanding, clientQuestion,
   clientRelay, clientRelayRead, clientReview, clientStatement, clientUnconfirmed, cliLive, commitWorkbench, containsJsonString, contextCause, contextRowCause,
-  correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, decisionPanel, disclosure, escape, events, executionItem,
-  executionRequest, executionsRead, form, haltedClosed, haltedOpen, haltedState, impactAt, impactChange, interpretations, itemByKey, laterResult, live,
+  contextSummary, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, decisionPanel, disclosure, escape, events, executionItem,
+  executionRequest, executions, executionsRead, form, goToArea, haltedClosed, haltedOpen, haltedState, impactAt, impactChange, interpretations, itemByKey, laterResult, live,
   noInterpretation, noLeaks, noRelayRecords, noResponseKind, notificationKeys, officialContent, officializeFrom, officialReview, onlyIds, openClientRelay,
-  openHeading, openImpactReview, openOfficialView, openResultPreview, openTopicAttention, openWorkbench, opened, outcomeLabel, pastReview,
-  poseClientQuestion, probe, readAnswer, readResponse, readyTopic, reconsiderationPanel, recheckAction, recordClientAnswer,
+  openDecision, openHeading, openImpactReview, openOfficialView, openResultPreview, openTopic, openTopicAttention, openWorkbench, opened, outcomeLabel, pastReview,
+  poseClientQuestion, probe, readAnswer, readResponse, reconsiderationPanel, recheckAction, recordClientAnswer,
   recordClientNoResponse, recordClientOpinion, recordClientRelay, recordClientReview, recordLaterStatement, recordResultRelay, registerExecution,
   relayCounts, relaySummary, relaySummaryRead, reloadClientRelay, reloadReflected, replay, resultBoundary, resultExcluded, resultRelay, reviewBinding,
   reviewBoundary, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, reviewStatus, routes, run, seedTopicAccounts, settledTopicText,
@@ -19,6 +19,7 @@ import {
   statementCitations, statusLine, supersedeCause, teamInterpretation, topicLine, understanding, utcDay, workbenchRead, workbenchRoot, impactReview,
   clientOpinionKind, closedByOfficial, relayedKind,
 } from "./support";
+import { pin } from "./support";
 import type { AttentionLink, DecisionFixture } from "./support";
 
 // KF-3's five accounts: O owns the topic and is related, R is the related expert, C and M are members who are not related, X is no member.
@@ -54,7 +55,6 @@ type WorkbenchView = { client_statements?: { statement: number }[] } & Record<st
 type RecordClaimAction = { RecordClaim: { interprets?: { statement: number; version: number }[] } };
 type ReviewClaimAction = { ReviewClaim: { claim_id: string; version: number; interprets?: { statement: number; version: number }[] } };
 
-const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
 // Exact S-11 / S-09 / S-02 strings (crates/web/src/{client_relay,impact,workbench,execution,agreement}.rs); the shared ones come from support.ts.
 const teamQuestion = "Team question (written by the team)";
 const answerKind = "Client answer (client statement, verbatim)";
@@ -91,6 +91,29 @@ const presentIn = (surface: unknown, secrets: string[]) => { for (const secret o
 const absentFrom = (surfaces: unknown[], secrets: string[]) => {
   for (const surface of surfaces) for (const secret of secrets) expect(containsJsonString(surface, secret), secret).toBe(false);
 };
+/** The overview's next step and attention list of `page` have loaded, and no line of them contains `reason`. */
+async function attentionLacks(page: Page, reason: string) {
+  await expect.poll(() => attentionText(page)).not.toContain("Loading attention items…");
+  await expect.poll(() => attentionText(page)).not.toContain(reason);
+}
+/** Runs `check` on each of the open topic's four areas, which the single topic page used to show at once; ends on the decision area. */
+async function onEveryArea(page: Page, check: () => Promise<void>) {
+  for (const area of ["overview", "evidence", "understanding", "decision"] as const) {
+    await goToArea(page, area);
+    await check();
+  }
+}
+/** A settled second tab of each page's session on the decision area of `topic`, opened before a change, with its no-navigation check. */
+async function decisionTabs(pages: Page[], topic: string): Promise<{ tab: Page; stayed: () => Promise<void> }[]> {
+  const tabs: { tab: Page; stayed: () => Promise<void> }[] = [];
+  for (const page of pages) {
+    const tab = await page.context().newPage();
+    await openDecision(tab, topic);
+    await settledTopicText(tab);
+    tabs.push({ tab, stayed: await pin(tab) });
+  }
+  return tabs;
+}
 
 async function setup(browser: Browser, label: string) {
   const directory = mkdtempSync(join(tmpdir(), `ideapot-epic-client-relay-${label}-`));
@@ -121,9 +144,8 @@ async function setup(browser: Browser, label: string) {
     const otherBefore = await otherState(mtab, other.topic);
     for (const page of pages) {
       const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-      await page.goto(routes.topic(topic));
+      await openDecision(page, topic);
       requests.push((await loaded).request());
-      await readyTopic(page);
     }
     await openWorkbench(mtab, topic);
     const ctab = await contexts[2].newPage();
@@ -144,10 +166,15 @@ async function setup(browser: Browser, label: string) {
   }
 }
 
-/** The unrelated topic B as M sees it: S-02 text, attention keys, S-11 and S-09 reads, each with only its read time normalized. */
+/**
+ * The unrelated topic B as M sees it: attention keys, what the old workbench root showed (the overview's context summary and executions, and the
+ * evidence and claims area), S-11 and S-09 reads, each with only its read time normalized.
+ */
 async function otherState(page: Page, topic: string) {
   const attention = await openTopicAttention<List>(page, topic);
-  const text = (await settledTopicText(page, workbenchRoot(page))).replace(readAt, "Read at [read timestamp]");
+  const overview = [await settledTopicText(page, contextSummary(page)), await settledTopicText(page, executions(page))];
+  await goToArea(page, "evidence");
+  const text = [...overview, await settledTopicText(page, workbenchRoot(page))].join("\n");
   const relay = await openClientRelay<ClientRelayView>(page, topic);
   const impact = await openImpactReview<ImpactRead>(page, topic);
   return { attention: attention.items.map(item => `${item.item_key} ${item.reason}`).sort(), text, relay: normalized(relay.value), impact: normalized(impact.value) };
@@ -219,6 +246,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
 
     // 1: M keeps question 1 from the S-02 link; every member sees it live.
     await test.step("1: M keeps a question through the S-02 link; C and every S-02 summary see it", async () => {
+      for (const page of [...pages, mtab]) await goToArea(page, "overview");
       for (const page of [...pages, mtab]) {
         await expect(relaySummary(page).locator("#client-relay-link")).toHaveAttribute("href", `/topics/${topic}/client-relay`);
         await expect(page.getByRole("link", { name: "Client relay (S-11)", exact: true })).toHaveCount(1);
@@ -276,6 +304,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const result = await officializeFrom(observer, 1);
       expect(result).toBe(a);
       for (const page of pages) await expect(page.locator("#decision-official-status")).toHaveText(statusLine(1, a), live);
+      for (const page of pages) await goToArea(page, "overview");
       await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
       for (const page of pages) await expect(executionItem(page, 1)).toBeVisible(live);
       await expect(disclosure(executionItem(observer, 1), "Record progress")).toHaveCount(1);
@@ -293,6 +322,8 @@ test("a client question is kept, relayed, answered apart from the team's interpr
     await test.step("4: C's marked answer: Topic +1, reconsideration 1, E1 halted; the question is no longer unconfirmed", async () => {
       await probe(owner);
       await probe(outsider);
+      // Every member keeps the decision area open in a second tab from before the answer.
+      const decisions = await decisionTabs(pages, topic);
       const summaries = pages.map(page => relaySummaryRead<Summary>(page, value => value.statements === 1));
       const halted = pages.map(page => executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(entry => entry.number === 1)?.state === "halted"));
       const cause = contextCause(1, CONSULTANT, t);
@@ -317,8 +348,6 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(clientQuestion(mtab, 1).locator("#client-question-1-status")).toHaveCount(0);
       for (const page of pages) {
         await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${t}$`), live);
-        await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1), live);
-        await expect(reconsiderationPanel(page).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, cause)]);
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted", live);
         await expect(page.locator("#execution-1-state")).toHaveText(haltedState);
         await expect(executionRequest(page, 1)).toHaveText(haltedOpen(t, 1, 1));
@@ -327,6 +356,12 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(officialContent(owner).locator("#official-current-heading")).toHaveText("Official version 1 (under reconsideration)", cliLive);
       // After the positive halted state: the assignee has no progress or completion form.
       for (const name of ["Record progress", "Record completion"]) await expect(disclosure(executionItem(observer, 1), name)).toHaveCount(0);
+      for (const { tab, stayed } of decisions) {
+        await expect(reconsiderationPanel(tab).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1), live);
+        await expect(reconsiderationPanel(tab).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, cause)]);
+        await stayed();
+        await tab.close();
+      }
       await Promise.all(halted);
       for (const response of await Promise.all(summaries)) {
         expect(response.value).toMatchObject({ questions: 1, unconfirmed_questions: 0, no_response_questions: 0, statements: 1 });
@@ -365,12 +400,13 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(clientStatement(member, 1)).toBeInViewport();
       await openTopicAttention<List>(member, topic);
       await expect(itemByKey(member, answerItem.item_key)).toBeVisible();
-      await expect(attentionItems(consultant).filter({ hasText: answerReason(CONSULTANT, 1, 1) })).toHaveCount(0);
+      await attentionLacks(consultant, answerReason(CONSULTANT, 1, 1));
       for (const page of [owner, observer]) await expect(itemByKey(page, byReason(lists[0], cause).item_key)).toBeVisible();
     });
 
     // 6: C records an opinion; R interprets the answer on S-02. Statement kinds stay apart.
     await test.step("6: answer, opinion and R's interpretation stay apart with their own kinds and sources", async () => {
+      await goToArea(observer, "evidence");
       const candidates = workbenchRead<WorkbenchView>(observer, value => value.client_statements?.length === 2);
       const opinion = await recordClientOpinion(ctab, { quote: text.opinion, speaker, channel: "meeting", date: today });
       expect(opinion.result).toMatchObject({ statement: 2 });
@@ -394,7 +430,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(item.locator("#client-statement-1-interpretation-1-text")).toHaveText(text.claim);
         await expect(item.locator("#client-statement-1-interpretation-1-by")).toHaveText(byLine("Uncertainty", OBSERVER, 1));
         await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveText("Open the claim (S-02)");
-        await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveAttribute("href", `/topic/${topic}#claim-${P}`);
+        await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveAttribute("href", `/topics/${topic}/evidence#claim-${P}`);
         await expect(clientStatement(page, 1)).toHaveAttribute("data-record-kind", "client_answer");
         await expect(clientStatement(page, 2)).toHaveAttribute("data-record-kind", "client_opinion");
         await expect(clientStatement(page, 2).locator("#client-statement-2-kind")).toHaveText(clientOpinionKind);
@@ -407,7 +443,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(clientStatement(page, 1).locator("#client-statement-1-interpretations-none")).toHaveCount(0);
       }
       // On S-02 the claim is Uncertainty (a client's words are not a verified fact) and marked as the team's interpretation.
-      const article = observer.locator(`article#claim-${P}`);
+      const article = observer.locator(`li#claim-${P}`);
       await expect(article.getByText(`Uncertainty · Claim · Contributor: ${OBSERVER}`, { exact: true })).toBeVisible(live);
       await expect(article.locator(`p#claim-${P}-interpretation`)).toHaveText(claimInterpretation);
       await expect(counts(owner)).toHaveText(relayCounts(1, 0, 0, 2), live);
@@ -442,7 +478,13 @@ test("a client question is kept, relayed, answered apart from the team's interpr
     const correctionReason = correctionCause(1, CONSULTANT, 2, tc);
     let statementItemKey = "";
     await test.step("8: C's correction joins reconsideration 1; only R gets the claim item; the earlier wording and reason stay", async () => {
-      const reads = readAll(pages, topic, (list, index) => index === 0 ? list.items.some(item => item.reason === correctionReason)
+      // Every member keeps the decision area open in a second tab from before the correction; R, who works on the evidence area, also
+      // keeps the overview open in another tab, where the attention list reads.
+      const decisions = await decisionTabs(pages, topic);
+      const observerOverview = await observer.context().newPage();
+      await openTopic(observerOverview, topic);
+      await settledTopicText(observerOverview);
+      const reads = readAll([owner, observerOverview, consultant, member], topic, (list, index) => index === 0 ? list.items.some(item => item.reason === correctionReason)
         : index === 1 ? list.items.some(item => item.reason === statementChangedReason) && list.items.some(item => item.reason === correctionReason) : true);
       const mine = clientRelayRead<ClientRelayView>(ctab, value => (value.questions[0].answers[0].corrections ?? []).length === 1);
       const corrected = await correctClientStatement<{ reason: string }>(ctab, 1, { quote: text.corrected, speaker, channel: "email", date: today, reason: text.reason });
@@ -466,15 +508,21 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(interpretations(page, 1).first().locator("#client-statement-1-interpretation-1-label")).toHaveText(teamInterpretation);
       }
       await expect(clientRelay(mtab).locator("#client-statement-2-kind")).toHaveText(clientOpinionKind);
-      for (const page of pages) {
-        await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${tc}$`), live);
-        await expect(reconsiderationPanel(page).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, contextCause(1, CONSULTANT, t)), added(tc, correctionReason)]);
-        await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1));
-        await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
-      }
       await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveText(statementChanged, live);
       await expect(observer.locator(`ul#claim-${P}-client-statement-changes > li > a`)).toHaveText(["Client statement 1 (now wording v2; cited v1)"]);
+      for (const [index, page] of pages.entries()) {
+        await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${tc}$`), live);
+        await goToArea(page, "overview");
+        await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
+        const { tab, stayed } = decisions[index]!;
+        await expect(reconsiderationPanel(tab).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, contextCause(1, CONSULTANT, t)), added(tc, correctionReason)], live);
+        await expect(reconsiderationPanel(tab).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1));
+        await stayed();
+        await tab.close();
+        await goToArea(page, "decision");
+      }
       const lists = (await Promise.all(reads)).map(response => response.list);
+      await observerOverview.close();
       const impactLink = link("Review the impact (S-09)", `impact-change-v${tc}`, "impact");
       expect(byReason(lists[1], statementChangedReason)).toMatchObject({ impact: "Your claim may no longer be current.", action: "Review your claim.", links: [{ label: "Open your claim", anchor: `claim-${P}` }, impactLink] });
       statementItemKey = byReason(lists[1], statementChangedReason).item_key;
@@ -509,7 +557,8 @@ test("a client question is kept, relayed, answered apart from the team's interpr
     await test.step("9: R's review clears the claim item; O and R agree again and officialize version 2; E1 stays halted", async () => {
       const cleared = readAll([observer], topic, list => !list.items.some(item => item.item_key === statementItemKey));
       const choice = statementChoice(1, "answer", 1, today, CONSULTANT);
-      const article = observer.locator(`article#claim-${P}`);
+      await goToArea(observer, "evidence");
+      const article = observer.locator(`li#claim-${P}`);
       const reviewForm = await form(article, "Review claim");
       await expect(statementCitations(reviewForm).getByRole("checkbox", { name: `${choice} · wording v2`, exact: true })).toBeChecked();
       await reviewForm.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
@@ -517,24 +566,32 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const reviewed = await commitWorkbench<ReviewClaimAction>(observer, reviewForm, "Review claim");
       expect(reviewed.payload.request.action.ReviewClaim).toMatchObject({ claim_id: P, version: 1, interprets: [{ statement: 1, version: 2 }] });
       await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveCount(0, live);
+      await goToArea(observer, "overview");
       await cleared;
       await expect(itemByKey(observer, statementItemKey)).toHaveCount(0);
       await expect(interpretations(ctab, 1).first().locator("#client-statement-1-interpretation-1-by")).toHaveText(byLine("Uncertainty", OBSERVER, 2), live);
       await expect(clientStatement(ctab, 1).locator("#client-statement-1-interpretation-1-stale")).toHaveCount(0);
       await expect(clientStatement(ctab, 1).locator("blockquote#client-statement-1-quote")).toHaveText(text.corrected);
       await expect(corrections(ctab, 1)).toHaveCount(1);
-      for (const page of [owner, observer]) await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${tc} ·`, cliLive);
+      for (const page of [owner, observer]) {
+        await goToArea(page, "understanding");
+        await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${tc} ·`, cliLive);
+      }
       await checkUnderstanding(owner, flow.question, text.second.ownerAnswer, text.second.ownerCheck);
       await checkUnderstanding(observer, flow.question, text.second.observerAnswer, text.second.observerCheck);
+      for (const page of [owner, observer]) await goToArea(page, "decision");
       await stateDecision(owner, "Agree", "RelatedMembers", text.second.ownerReason);
       await stateDecision(observer, "Agree", "Holder", text.second.observerReason);
       for (const page of pages) await expect(decisionPanel(page).getByText("Consensus — all 2 related members agree to wording v1.", { exact: true })).toBeVisible(live);
       // Team consensus is an internal state: no client review exists and E1 is still halted while the decision is not yet officialized.
+      await goToArea(observer, "overview");
       await expect(executionItem(observer, 1)).toHaveAttribute("data-execution-state", "halted");
+      await goToArea(observer, "decision");
       expect(await officializeFrom(owner, 2)).toBe(tc);
       for (const page of pages) {
         await expect(page.locator("#decision-official-status")).toHaveText(statusLine(2, tc), live);
         await expect(page.locator("#decision-reconsideration-closed")).toHaveText(closedByOfficial(1, 2));
+        await goToArea(page, "overview");
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
         await expect(executionRequest(page, 1)).toHaveText(haltedClosed(t, 1, 1));
         await expect(review(page)).toHaveText(reviewNotRelayed(2), live);
@@ -612,8 +669,10 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(officialReview(owner)).toHaveText(reviewLine("accepted", 2, 1, 1, today), live);
       // Acceptance, team consensus and the official status are different elements; nothing else moved.
       expect(await officialReview(owner).locator("#official-current-heading, #decision-official-status").count()).toBe(0);
+      await goToArea(owner, "decision");
       await expect(owner.locator("#decision-official-status")).toHaveText(statusLine(2, tc));
       await expect(topicLine(owner)).toHaveText(new RegExp(`Topic v${tc}$`));
+      await goToArea(owner, "overview");
       await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted");
       const lists = (await Promise.all(reads)).map(response => response.list);
       for (const index of [0, 1]) {
@@ -637,7 +696,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await openTopicAttention<List>(owner, topic);
       await expect(itemByKey(owner, acceptanceKey)).toBeVisible();
       await expect(itemByKey(observer, acceptanceKey)).toBeVisible();
-      for (const page of [consultant, member]) await expect(attentionItems(page).filter({ hasText: acceptReason })).toHaveCount(0);
+      for (const page of [consultant, member]) await attentionLacks(page, acceptReason);
       await openOfficialView(owner);
     });
 
@@ -662,10 +721,8 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       }
       for (const page of pages) {
         await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${t3}$`), live);
-        await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(2, 2), live);
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
       }
-      await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveText(statementChanged, live);
       const lists = (await Promise.all(reads)).map(response => response.list);
       statementItemKey = byReason(lists[1], statementChangedReason).item_key;
       for (const index of [0, 1]) expect(byReason(lists[index], supersedeReason)).toMatchObject({ impact: statementChangedImpact(t3), action: recheckAction(t3) });
@@ -676,11 +733,17 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       for (const index of [2, 3]) for (const reason of [supersedeReason, statementChangedReason, acceptReason]) expect(attentionReasons(lists[index])).not.toContain(reason);
       expect(attentionReasons(lists[2])).not.toContain(laterAnswer);
       for (const list of lists) { absentFrom([list], [text.later, text.corrected, ...text.later.split("\n")]); idsAbsent(list); }
+      for (const page of pages) {
+        await goToArea(page, "decision");
+        await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(2, 2), live);
+      }
+      await goToArea(observer, "evidence");
+      await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveText(statementChanged, live);
       // The acceptance of official version 2 is untouched by the new reconsideration.
       await expect(reviewStatus(ctab)).toHaveText(reviewLine("accepted", 2, 1, 1, today, { r: 2, s: t3 }), live);
       await expect(clientReview(ctab, 1).locator("#client-review-1-binding")).toHaveText(reviewBinding("reconsidered_since", 2, undefined, 2, t3));
       // R reviews the claim against the new statement 3 and drops the superseded 1.
-      const reviewForm = await form(observer.locator(`article#claim-${P}`), "Review claim");
+      const reviewForm = await form(observer.locator(`li#claim-${P}`), "Review claim");
       const cites = statementCitations(reviewForm);
       const superseded = cites.getByRole("checkbox", { name: `${statementChoice(1, "answer", 1, today, CONSULTANT)} · wording v2 · superseded by statement 3`, exact: true });
       await expect(superseded).toBeChecked();
@@ -699,9 +762,13 @@ test("a client question is kept, relayed, answered apart from the team's interpr
     await test.step("13: official version 3 is current and unreviewed; the acceptance stays bound to version 2", async () => {
       const gone = readAll([owner, observer], topic, list => !list.items.some(item => item.item_key === acceptanceKey));
       const summaries = pages.map(page => relaySummaryRead<Summary>(page, value => value.official?.official_version === 3));
-      for (const page of [owner, observer]) await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t3} ·`, cliLive);
+      for (const page of [owner, observer]) {
+        await goToArea(page, "understanding");
+        await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t3} ·`, cliLive);
+      }
       await checkUnderstanding(owner, flow.question, text.third.ownerAnswer, text.third.ownerCheck);
       await checkUnderstanding(observer, flow.question, text.third.observerAnswer, text.third.observerCheck);
+      for (const page of [owner, observer]) await goToArea(page, "decision");
       await stateDecision(owner, "Agree", "RelatedMembers", text.third.ownerReason);
       await stateDecision(observer, "Agree", "Holder", text.third.observerReason);
       for (const page of pages) await expect(decisionPanel(page).getByText("Consensus — all 2 related members agree to wording v1.", { exact: true })).toBeVisible(live);
@@ -709,6 +776,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       for (const page of pages) {
         await expect(page.locator("#decision-official-status")).toHaveText(statusLine(3, t3), live);
         await expect(page.locator("#decision-reconsideration-closed")).toHaveText(closedByOfficial(2, 3));
+        await goToArea(page, "overview");
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
       }
       const past = `${reviewNotRelayedSince(3, 2, today, 1)} ${pastReview("accepted", 2, 1, today, 3)}`;
@@ -753,6 +821,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
     await test.step("14: no private text or member ids on the final screens; X cannot tell the topic from a missing one; the other topic is unchanged", async () => {
       await outsiderSeesNothing(outsider, topic);
       // Positive controls first: the authors still see their own latest reasons; only then the others' absence counts.
+      for (const page of [owner, observer]) await goToArea(page, "decision");
       await expect(decisionPanel(owner)).toContainText(text.third.ownerReason);
       await expect(decisionPanel(observer)).toContainText(text.third.observerReason);
       const ownerPrivate = [flow.ownerAnswer, flow.ownerCheckReason, text.second.ownerAnswer, text.second.ownerCheck, text.third.ownerAnswer, text.third.ownerCheck];
@@ -760,16 +829,21 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         flow.observerReason, flow.observerAnswer, flow.observerCheckReason, text.second.observerReason, text.second.observerAnswer, text.second.observerCheck,
         text.third.observerReason, text.third.observerAnswer, text.third.observerCheck,
       ];
-      for (const page of [consultant, member, mtab, ctab]) await noLeaks(page, secrets);
-      await noLeaks(owner, observerPrivate);
-      await noLeaks(observer, ownerPrivate);
+      for (const page of [consultant, member]) await onEveryArea(page, () => noLeaks(page, secrets));
+      for (const page of [mtab, ctab]) await noLeaks(page, secrets);
+      await onEveryArea(owner, () => noLeaks(owner, observerPrivate));
+      await onEveryArea(observer, () => noLeaks(observer, ownerPrivate));
       await noLeaks(outsider, [text.answer, text.corrected, text.reason, text.accepted, text.later, flow.wording, ...secrets]);
-      for (const page of [owner, observer, consultant, member, mtab, ctab]) {
+      const onlyAllowedIds = async (page: Page) => {
         for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
           onlyIds(surface, unique, allowedIds);
           for (const id of accounts) expect(surface).not.toContain(id);
         }
-      }
+      };
+      for (const page of [owner, observer, consultant, member]) await onEveryArea(page, () => onlyAllowedIds(page));
+      for (const page of [mtab, ctab]) await onlyAllowedIds(page);
+      // The client relay summary O's reload reads stands on the overview.
+      await goToArea(owner, "overview");
       // M and C open the final S-11 and read the same records apart from the read time.
       const relayReads = [await openClientRelay<ClientRelayView>(ctab, topic), await openClientRelay<ClientRelayView>(mtab, topic)];
       expect(normalized(relayReads[0].value)).toEqual(normalized(relayReads[1].value));
@@ -891,6 +965,7 @@ test("silence, a stale relay, a recorded no response, team agreement, officializ
       expect(await officializeFrom(observer, 1)).toBe(flow.topicVersion);
       for (const page of pages) {
         await expect(page.locator("#decision-official-status")).toHaveText(statusLine(1, flow.topicVersion), live);
+        await goToArea(page, "overview");
         await expect(review(page)).toHaveText(reviewNotRelayed(1), live);
         await expect(review(page)).toHaveAttribute("data-client-review", "not_relayed");
         await expect(counts(page)).toHaveText(relayCounts(2, 2, 1, 0));

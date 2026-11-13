@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { contextHeader, disclosure, noLeaks, openTopic, readyWorkbenchCursor, routes, signIn, summaryOf, workbenchHeader, workspaceNav } from "./support";
+import { contextHeader, disclosure, freshness, noLeaks, openEvidence, readAgainButton, readyWorkbenchCursor, routes, signIn, summaryOf, workspaceNav } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -14,6 +14,7 @@ const consultantPassword = process.env.TRACER_CONSULTANT_PASSWORD;
 if (!cli || !ownerPassword || !observerPassword || !consultantPassword) {
   throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 }
+const notCurrent = "Not current: updates could not be loaded. Your current view has been kept.";
 
 type Notification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 declare global {
@@ -54,7 +55,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     await overview.goto(routes.home());
     await expect(overview.getByRole("heading", { name: title, exact: true })).toBeVisible();
     for (const page of [observer, consultant]) {
-      await openTopic(page, topic, readyWorkbenchCursor);
+      await openEvidence(page, topic, readyWorkbenchCursor);
       await page.evaluate(marker => { window.liveMarker = marker; }, unique);
     }
 
@@ -86,13 +87,15 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     // A failed background read must not unmount the edited workbench.
     await observer.route("**/*load_topic_ai_reflected*", route => route.abort("failed"), { times: 1 });
     workbench(directory, topic, { RevisePurpose: { purpose_version: 1, purpose: "New server purpose", reason: "External revision" } });
-    await expect(workbenchHeader(observer)).toContainText("New server purpose");
+    await expect(contextHeader(observer)).toContainText("New server purpose");
     await expect(draft.getByLabel("Purpose", { exact: true })).toHaveValue("Preserved draft");
     await expect(draft.getByLabel("Purpose", { exact: true })).toBeFocused();
-    await expect(observer.getByRole("button", { name: "Retry topic refresh", exact: true })).toBeVisible();
+    // The failed topic read leaves the view in place and the header says it is not current until it is read again.
+    await expect(freshness(observer)).toHaveText(notCurrent);
     await observer.unroute("**/*load_topic_ai_reflected*");
-    await observer.getByRole("button", { name: "Retry topic refresh", exact: true }).click();
-    await expect(observer.getByRole("button", { name: "Retry topic refresh", exact: true })).toHaveCount(0);
+    await readAgainButton(observer).click();
+    await expect(freshness(observer)).not.toHaveText(notCurrent);
+    await expect(freshness(observer)).toHaveText("Up to date");
     await expect(draft.getByLabel("Purpose", { exact: true })).toHaveValue("Preserved draft");
     await draft.getByRole("button", { name: "Revise purpose", exact: true }).click();
     await expect(draft.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
@@ -102,7 +105,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     ]);
     expect(repeatedSubmission.ok()).toBe(false);
     await expect(draft.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
-    await expect(workbenchHeader(observer)).toContainText("New server purpose");
+    await expect(contextHeader(observer)).toContainText("New server purpose");
 
     // Disconnect the actual app connection, commit in another process, and
     // independently prove the Last-Event-ID response's first and replay frames.
@@ -140,7 +143,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     // Positive control: before the revocation the shell names the topic in the navigation, the header and the page title (it reads its list asynchronously), so the removal below is an observed change.
     await expect(workspaceNav(consultant).getByText(title, { exact: true })).toBeVisible();
     await expect(contextHeader(consultant).getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
-    await expect(consultant).toHaveTitle(`Overview · ${title} · IdeaPot`);
+    await expect(consultant).toHaveTitle(`Evidence and claims · ${title} · IdeaPot`);
     execFileSync(cli!, ["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", "tracer_consultant"], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     await expect(consultant.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
     // The shell's own topic information goes with the access: navigation, header and page title.
@@ -155,7 +158,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     expect(Object.keys(revoked).sort()).toEqual(["cursor", "kind", "schema_version", "topic_id"]);
     await noLeaks(consultant, [title, visibleTitle, replayTitle, barrierTitle, secret, hidden.target_id]);
     const unavailable = await consultant.locator("main").innerText();
-    await consultant.goto(routes.topic(randomUUID()));
+    await consultant.goto(routes.evidence(randomUUID()));
     await expect(consultant.locator("main")).toHaveText(unavailable, { useInnerText: true });
     await noLeaks(overview, [title]);
   } finally {

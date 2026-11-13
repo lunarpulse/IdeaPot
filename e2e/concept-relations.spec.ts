@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
   cliLive, commandId, conceptMaterialChoice, conceptStatementChoice, conceptsPanel, conceptsReadBody, conflict, duplicateLink, correctLink, correctRelation, createConcept, disclosure, duplicateRelation,
-  endKey, events, fillLink, fillRelation, fillRetraction, isOpen, linkItem, live, loseNextResponse, noLeaks, openClientRelay, openConcepts, openMembersFixture, openTopic, officialTopic, poseClientQuestion, probe, recordClientAnswer, recordLink,
+  endKey, events, fillLink, fillRelation, fillRetraction, isOpen, linkItem, live, loseNextResponse, noLeaks, openClientRelay, openConcepts, openDecision, openMembersFixture, officialTopic, poseClientQuestion, probe, recordClientAnswer, recordLink,
   recordRelation, register, relationConflict, relationItem, relationPrevious, relationWarning, relationsHeading, relationsNote, relationsPanel, reloadConcepts, replayText, retractLink, retractRelation,
   retractedRelation, routes, run, seedMembersTopic, selfRelation, signInMembers, summaryOf, targetCandidate, targetUnavailable, utcDay, uuid, workbench, noRelations,
 } from "./support";
@@ -303,15 +303,15 @@ test("two independent meanings get a conditional directed relation and links to 
       await expect(linkItem(page, 3).locator("#link-3-current-target > dt")).toHaveText(["Recorded version", "Current version", "Target text", "Condition", "Uncertainty", "Standing"]);
       await expect(linkItem(page, 1).locator("#link-1-current-changed")).toHaveCount(0);
       await expect(linkItem(page, 1).locator("#link-1-current > dt").first()).toHaveText("From meaning");
-      // Real navigation to the topic and to the client relay: section-level, no id of a claim, member, event or content in any URL or DOM.
-      await expect(linkItem(page, 1).locator("#link-1-open")).toHaveAttribute("href", `/topic/${topic}`);
+      // Real navigation to the topic's evidence and claims area and to the client relay: section-level, no id of a claim, member, event or content in any URL or DOM.
+      await expect(linkItem(page, 1).locator("#link-1-open")).toHaveAttribute("href", routes.evidence(topic));
       await expect(linkItem(page, 4).locator("#link-4-open")).toHaveAttribute("href", `/topics/${topic}/client-relay`);
       expect(await panelHtml(page, topic, unique)).not.toMatch(uuid);
     }
     // The shared rows read word for word the same for both members, and nothing was inferred: no further relation, an unchanged decision and official record.
     for (const id of ["#link-1-current", "#link-2-current-target", "#relation-1-current"]) expect(await conceptsPanel(owner).locator(id).innerText()).toBe(await conceptsPanel(observer).locator(id).innerText());
     expect(linked.relations).toHaveLength(2);
-    await openTopic(owner, topic, null);
+    await openDecision(owner, topic, null);
     await expect(owner.locator("#decision-official-status")).toHaveText(`Official version 1 records decision wording v1 at Topic v${official.topicVersion}. Read it in the Official view of the topic workbench.`, live);
 
     // The claim moves on: the link keeps the version and state it recorded, and says what the target is now.

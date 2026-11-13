@@ -3,8 +3,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   agreeOnWording, artifactDraft, artifactForm, artifactPanel, artifactsRead, ask, commandId, containsJsonString, decisionPanel, disclosure, events, form, freshCommand, kinds, live,
-  generatePrd, loseNextResponse, noLeaks, notificationKeys, officializeFrom, openArtifacts, openOfficialView, openSession, openTopic, probe, reflected, reloadArtifacts, replay,
-  routes, seedPremiseClaims, onlyIds, seedTopic, setupDecisionTopic, topicLine, workbench,
+  generatePrd, loseNextResponse, noLeaks, notificationKeys, officializeFrom, openArtifacts, openDecision, openOfficialView, openSession, probe, reflected, reloadArtifacts, replay,
+  routes, seedPremiseClaims, onlyIds, seedTopic, setupDecisionTopic, topicLine, workbench, workspaceNav,
 } from "./support";
 import type { DecisionFixture, GenerateRequest, PremiseClaims } from "./support";
 
@@ -85,9 +85,9 @@ async function officialized(browser: Browser, label: string): Promise<{ fixture:
 const stripRead = (value: ArtifactsRead) => ({ ...value, read_at_micros: 0 });
 const withoutReadAt = (text: string) => text.replace(/Read at [^\n]*/g, "Read at");
 
-/** Follows the S-02 link to S-10 and returns the read the screen applied. */
+/** Follows the navigation's Artifacts link from the topic to S-10 and returns the read the screen applied. */
 async function openFromTopic(page: Page, topic: string): Promise<{ value: ArtifactsRead; text: string; cursor: string }> {
-  const read = await openArtifacts<ArtifactsRead>(page, topic, () => page.getByRole("link", { name: heading, exact: true }).click());
+  const read = await openArtifacts<ArtifactsRead>(page, topic, () => workspaceNav(page).getByRole("link", { name: "Artifacts", exact: true }).click());
   await expect(page).toHaveURL(new RegExp(`/topics/${topic}/artifacts$`));
   await expect(artifactPanel(page).getByRole("heading", { name: heading, exact: true, level: 2 })).toBeVisible();
   return read;
@@ -102,8 +102,8 @@ test("two current members read the same PRD draft and lineage of the official co
     const { text } = seeded.claims;
 
     // The S-08 panel, the official content and the topic version before anything is generated.
-    // A fresh load, so the capture and the later one both come from a page with no form state left from setup.
-    await openTopic(owner, topic);
+    // A fresh load of the decision area, so the capture and the later one both come from a page with no form state left from setup.
+    await openDecision(owner, topic);
     await reflected(decisionPanel(owner));
     await expect(decisionPanel(owner)).not.toContainText("Loading decision");
     const decisionBefore = withoutReadAt(await decisionPanel(owner).innerText());
@@ -112,7 +112,7 @@ test("two current members read the same PRD draft and lineage of the official co
     expect(officialBefore).not.toBeNull();
     await probe(consultant);
 
-    // S-10 opens from the one S-02 link, with no draft, PRD only and a closed form.
+    // S-10 opens from the navigation's one Artifacts link, with no draft, PRD only and a closed form.
     const ownerRead = await openFromTopic(owner, topic);
     const consultantRead = await openFromTopic(consultant, topic);
     expect(Object.keys(ownerRead.value).sort()).toEqual(readKeys);
@@ -199,13 +199,13 @@ test("two current members read the same PRD draft and lineage of the official co
     }
 
     // Generating changed neither the S-08 panel, the official content nor the topic version.
-    await openTopic(owner, topic);
+    await openDecision(owner, topic);
     await reflected(decisionPanel(owner));
     await expect(decisionPanel(owner)).not.toContainText("Loading decision");
     expect(withoutReadAt(await decisionPanel(owner).innerText())).toBe(decisionBefore);
     await expect(topicLine(owner)).toHaveText(versionBefore);
     expect((await openOfficialView<OfficialContentRead>(owner)).value.current).toEqual(officialBefore);
-    await expect(owner.getByRole("link", { name: heading, exact: true })).toHaveCount(1);
+    await expect(owner.getByRole("link", { name: "Artifacts", exact: true })).toHaveCount(1);
   } finally {
     await fixture.close();
   }

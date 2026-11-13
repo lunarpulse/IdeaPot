@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { openLogin, ready, submitLogin } from "./support";
+import { goToArea, openLogin, readyOverview, submitLogin } from "./support";
 
 const fixture = JSON.parse(
   readFileSync(resolve(__dirname, "../demo/fixture.json"), "utf8"),
@@ -22,7 +22,8 @@ test("the demo owner can open the seeded topic and materials over HTTP", async (
   await submitLogin(page, owner.handle, password);
   await expect(page.getByRole("heading", { name: "Topics", exact: true })).toBeVisible();
   await page.getByRole("link", { name: topic.title, exact: true }).click();
-  await ready(page);
+  await readyOverview(page);
+  await goToArea(page, "evidence");
   await expect(page.locator("h1")).toHaveText(topic.title);
   const materials = page.getByRole("region", { name: "Materials", exact: true });
   for (const material of topic.materials) {

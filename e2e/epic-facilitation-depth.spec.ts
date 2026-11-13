@@ -5,10 +5,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
-  adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attention, attentionItems, attentionReasons, attentionRead, checkForm, checkOpener, commandId,
-  composeExpertRequest, composer, disagree, earlierAnswer, events, expertOpener, expertReuse, facilitationMode, findExpertAnswers, findReuseCandidates, form, incoming, incomingRead,
-  kinds, latestCheck, lookupExpertAnswers, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, probe, proposalsOf,
-  qaArticle, questionInput, readyUnderstanding, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentItem, sentList, shareQaWith,
+  adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attentionItems, attentionReasons, attentionRead, attentionText, checkForm, checkOpener, commandId,
+  composeExpertRequest, composer, disagree, earlierAnswer, events, expertOpener, expertReuse, facilitationMode, findExpertAnswers, findReuseCandidates, form, goToArea, incoming, incomingRead,
+  kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, probe, proposalsOf,
+  qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentItem, sentList, shareQaWith,
   signIn, submitUnderstanding, topicVersion, understand, understanding, workbench, register,
 } from "./support";
 
@@ -194,7 +194,7 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
       links: [{ label: "Open your request", anchor: `sent-expert-question-${sent.request_id}` }],
     });
     expect(attentionReasons(ownerRead.list)).toEqual([reasons.answered, dissent].sort());
-    await expect(attention(owner)).not.toContainText(answer);
+    await expect.poll(() => attentionText(owner)).not.toContain(answer);
     expect(attentionReasons((await finished).list)).toEqual([dissent]);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${questionLimit - 3}`);
     await expect(remaining(expert)).toHaveText(`Remaining questions: ${questionLimit}`);
@@ -227,12 +227,15 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
     const fenceRead = attentionRead<AttentionList>(bystander, topic, () => true, 30_000);
     const fenceTitle = `Fence material ${unique}`;
     register(fixture.directory, topic, fenceTitle);
-    await expect(bystander.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
     await expect.poll(async () => (await events(bystander)).some(entry => entry.notification.kind === "material" && entry.notification.topic_id === topic)).toBe(true);
     for (const kind of ["expert_request", "ai_session", "share"]) expect(await kinds(bystander)).not.toContain(kind);
     const bystanderRead = await fenceRead;
     expect(attentionReasons(bystanderRead.list)).toEqual([dissent]);
     for (const secret of [sent.request_id, expertQuestion, expertReason, answer]) expect(bystanderRead.text).not.toContain(secret);
+    // The fence material is on the evidence and claims area; the incoming requests are on the overview.
+    await goToArea(bystander, "evidence");
+    await expect(bystander.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
+    await goToArea(bystander, "overview");
     await expect(incoming(bystander)).toHaveCount(0);
     const secrets = [question, variant, marker, expertQuestion, expertReason, answer, session.session_id, sent.request_id];
     await noLeaks(bystander, secrets);
@@ -262,6 +265,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await facilitationMode(owner).selectOption("clarification");
     const question = `How firm is the pilot evidence ${unique}`;
     await askPrivately<Session>(owner, question);
+    await goToArea(owner, "understanding");
     const v = await topicVersion(owner);
 
     // A check with one requested area proposes two private questions and spends one question.
@@ -316,7 +320,9 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Aligned at Topic v${v}.`);
     await expect(latestCheck(owner).getByText("Disagreement you marked does not hold your alignment.", { exact: true })).toBeVisible();
     await expect(latestCheck(owner).getByText("You marked: I disagree or have an objection", { exact: true })).toHaveCount(1);
+    await goToArea(owner, "decision");
     await expect(owner.getByText(noDecision, { exact: true })).toBeVisible();
+    await goToArea(owner, "understanding");
 
     // Revised cited evidence: the answer, proposals, set and attention items all go stale without a reload.
     const ownerChanged = attentionRead<AttentionList>(owner, topic, list => {
@@ -332,16 +338,21 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await expect(proposalsOf(owner, 1).getByRole("button")).toHaveCount(0);
     await expect(privateBlock(owner).getByText(staleSet, { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(privateBlock(owner).locator("ol")).toHaveCount(0);
-    await expect(understandingForm.getByRole("group", { name: privateLegend, exact: true })).toHaveCount(0);
+    await expect((await form(understanding(owner), "Check understanding")).getByRole("group", { name: privateLegend, exact: true })).toHaveCount(0);
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Aligned at Topic v${v}.`);
+    // The attention list is on the overview.
+    await goToArea(owner, "overview");
     const ownerList = (await ownerChanged).list;
     const outdated = attentionReasons(ownerList).find(reason => reason.startsWith(`The topic changed after your understanding check at Topic v${v} (`))!;
     expect(attentionReasons(ownerList)).toEqual([reasons.claimChanged, outdated, dissent].sort());
     await facilitationMode(owner).selectOption("clarification");
     expect(await findReuseCandidates<Candidate>(owner, question)).toEqual([]);
-    for (const page of [expert, bystander]) await expect(page.locator(`#material-${fixture.material}`)).toContainText("Version 2", { timeout: 30_000 });
     expect(attentionReasons((await expertRead).list)).toEqual([dissent]);
     expect(attentionReasons((await bystanderRead).list)).toEqual([dissent]);
+    for (const page of [expert, bystander]) {
+      await goToArea(page, "evidence");
+      await expect(page.locator(`#material-${fixture.material}`)).toContainText("Version 2", { timeout: 30_000 });
+    }
     const ownerSecrets = [question, ownerQuestion, areaQuestion, recordQuestion, costPoint, ...recordPoints, heldReason, alignedReason, ownerAnswer, secondAnswer, "Your private key questions", "Aligned at Topic", "Alignment held at Topic", "You marked:"];
     for (const page of [expert, bystander]) {
       await noLeaks(page, ownerSecrets);
@@ -351,6 +362,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     // Withdrawn cited evidence revokes them: no question text remains for the owner either, past answers stay.
     // The claim cites v1 of evidence that is both revised and withdrawn: the confirmed C2 priority (cited evidence changed before unavailable) keeps its reason, and the check now counts both changes.
     const outdatedTwice = `The topic changed after your understanding check at Topic v${v} (2 change(s)).`;
+    await goToArea(owner, "understanding");
     const withdrawn = attentionRead<AttentionList>(owner, topic, list => attentionReasons(list).includes(outdatedTwice), 30_000);
     workbench(fixture.directory, topic, handles[0], { WithdrawMaterial: { material_id: fixture.material, reason: `Pilot evidence withdrawn ${unique}` } });
     await expect(proposalsOf(owner, 1).getByText(revokedProposals, { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -361,9 +373,13 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Aligned at Topic v${v}.`);
     await expect(latestCheck(owner).getByText("Question no longer available", { exact: true })).toHaveCount(2);
     await expect(latestCheck(owner).getByText(ownerAnswer, { exact: true })).toBeVisible();
-    expect(attentionReasons((await withdrawn).list)).toEqual([reasons.claimChanged, outdatedTwice, dissent].sort());
     await noLeaks(owner, [ownerQuestion, areaQuestion, recordQuestion, costPoint, ...recordPoints]);
-    for (const page of fixture.pages) await expect(page.getByText(noDecision, { exact: true })).toBeVisible();
+    await goToArea(owner, "overview");
+    expect(attentionReasons((await withdrawn).list)).toEqual([reasons.claimChanged, outdatedTwice, dissent].sort());
+    for (const page of fixture.pages) {
+      await goToArea(page, "decision");
+      await expect(page.getByText(noDecision, { exact: true })).toBeVisible();
+    }
   } finally { await fixture.close(); }
 });
 
@@ -408,6 +424,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
     await expect(facilitationMode(owner)).toBeDisabled();
 
     // Adopting the proposals is not asking: it still works and spends nothing.
+    await goToArea(owner, "understanding");
     const v = await topicVersion(owner);
     const review = await openReview(proposalsOf(owner, 1), "Review proposed questions");
     const adoption = await adoptKeyQuestions<AdoptPayload, Session>(owner, review);
@@ -415,6 +432,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
     await expect(proposalsOf(owner, 1).getByRole("status")).toHaveText(`Added 2 question(s) to your understanding check for Topic v${v}.`);
     await expect(privateBlock(owner).getByText(costQuestion, { exact: true })).toBeVisible();
     await noUnderstanding(owner);
+    await goToArea(owner, "overview");
 
     // A request that cannot be sent is saved as unresolved and never reaches the expert.
     const second = { question: `Second expert question ${unique}`, reason: `Second expert reason ${unique}` };
@@ -433,8 +451,10 @@ test("an exhausted session still adopts questions and receives an expert answer,
     const fenceTitle = `Fence material ${unique}`;
     register(fixture.directory, topic, fenceTitle);
     for (const page of [expert, bystander]) {
+      await goToArea(page, "evidence");
       await expect(page.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
       await expect.poll(async () => (await events(page)).some(entry => entry.notification.kind === "material" && entry.notification.topic_id === topic)).toBe(true);
+      await goToArea(page, "overview");
     }
     expect((await kinds(expert)).filter(kind => kind === "expert_request")).toHaveLength(1);
     expect(await kinds(expert)).not.toContain("ai_session");
@@ -496,6 +516,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
     await expect(held.locator("p").last()).toHaveText(pendingHidden);
     await expect(remaining(owner)).toHaveText("Remaining questions: 1");
     expect(await findExpertAnswers<AnswerCandidate>(owner, first.question)).toEqual([]);
+    await goToArea(owner, "understanding");
     await expect(privateBlock(owner)).toContainText(new RegExp(`Your private key questions were for Topic v${v}; the topic is now at v\\d+\\.`), { timeout: 30_000 });
     await noLeaks(owner, [first.answer]);
 
@@ -507,7 +528,9 @@ test("an exhausted session still adopts questions and receives an expert answer,
     await noLeaks(expert, [first.question, first.reason, first.answer, second.question, second.reason]);
 
     // The bystander never learned of any of it.
+    await goToArea(bystander, "evidence");
     await expect(bystander.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
+    await goToArea(bystander, "overview");
     await expect(incoming(bystander)).toHaveCount(0);
     await noLeaks(bystander, [budget, first.question, first.reason, first.answer, second.question, second.reason, costQuestion, recordQuestion, session.session_id]);
     await noUnderstanding(bystander);
@@ -550,10 +573,13 @@ async function setup(browser: Browser) {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await openTopic(page, topic, readyUnderstanding);
-      await expect(attentionItems(page)).toHaveCount(1);
-      await expect(attentionItems(page).first().locator("p").first()).toHaveText(dissentHeading);
-      await expect(attentionItems(page).first().getByText(`Reason: ${dissent}`, { exact: true })).toBeVisible();
+      await openTopic(page, topic);
+      // The one item is the overview's next step; the list below it shows no other.
+      const first = nextStep(page).getByRole("listitem");
+      await expect(first).toHaveCount(1);
+      await expect(first.first().locator("p").first()).toHaveText(dissentHeading);
+      await expect(first.first().getByText(`Reason: ${dissent}`, { exact: true })).toBeVisible();
+      await expect(attentionItems(page)).toHaveCount(0);
     }
     return {
       directory, unique, title, topic, ownerId, expertId: accountId(handles[1]), consultantId: accountId(handles[2]), material, pages, as,

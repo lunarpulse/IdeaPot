@@ -30,6 +30,7 @@ pub(crate) fn RoutedApp(
     locale: ideapot_wire::UiLocale,
     identity: Option<ideapot_wire::SignedInWire>,
     #[props(default)] topics: Option<Vec<ideapot_wire::TopicListItemWire>>,
+    #[props(default)] refusal: Option<crate::refusal::Refusal>,
 ) -> Element {
     use_hook(|| provide_history_context(Rc::new(MemoryHistory::with_initial_path(&path))));
     use_context_provider(|| locale);
@@ -37,7 +38,31 @@ pub(crate) fn RoutedApp(
     if let Some(topics) = topics {
         use_context_provider(|| crate::workspace_nav::SeededTopicList(topics));
     }
+    if let Some(refusal) = refusal {
+        use_context_provider(|| crate::routes::SeededRefusal(refusal));
+    }
     rsx! { Router::<crate::routes::Route> {} }
+}
+
+/// The same, with the topic read refused by code.
+pub(crate) fn render_refused(
+    path: &str,
+    locale: ideapot_wire::UiLocale,
+    identity: Option<ideapot_wire::SignedInWire>,
+    topics: Option<Vec<ideapot_wire::TopicListItemWire>>,
+) -> String {
+    let mut vdom = VirtualDom::new_with_props(
+        RoutedApp,
+        RoutedAppProps {
+            path: path.to_owned(),
+            locale,
+            identity,
+            topics,
+            refusal: Some(crate::refusal::Refusal::TopicUnavailable),
+        },
+    );
+    vdom.rebuild_in_place();
+    dioxus_ssr::render(&vdom)
 }
 
 pub(crate) fn render_routed(
@@ -61,6 +86,7 @@ pub(crate) fn render_routed_with_topics(
             locale,
             identity,
             topics,
+            refusal: None,
         },
     );
     vdom.rebuild_in_place();

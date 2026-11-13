@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, form, noLeaks, openTopic, partialPerspectiveNotice, permissionPanel, ready, sharedMaterialMetadata, sharingPreview, signIn } from "./support";
+import { commit, form, noLeaks, openEvidence, partialPerspectiveNotice, permissionPanel, ready, reloadWorkbench, sharedMaterialMetadata, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -51,7 +51,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await signIn(owner, "tracer_owner", passwords.tracer_owner!, { defaultTimeout: null });
     await signIn(observer, "tracer_observer", passwords.tracer_observer!, { defaultTimeout: null });
     await signIn(consultant, "tracer_consultant", passwords.tracer_consultant!, { defaultTimeout: null });
-    for (const page of [owner, observer, consultant]) { await openTopic(page, topic); }
+    for (const page of [owner, observer, consultant]) { await openEvidence(page, topic); }
 
     const registration = await form(consultant, "Register material");
     await registration.getByLabel("Material title").fill(memoTitle);
@@ -71,7 +71,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await confirmShare(consultant);
     await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
 
-    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await reloadWorkbench(owner);
     await expect(sharedMaterialMetadata(owner.getByRole("region", { name: "Shared with you", exact: true }))).toContainText(memoLocation);
     await expect(owner.getByRole("region", { name: "Materials", exact: true })).toContainText("Shared with you by tracer_consultant");
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
@@ -180,7 +180,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await owner.getByRole("checkbox", { name: "Select insight 2 for sharing", exact: true }).uncheck();
     await chooseRecipients(owner, ["tracer_observer"]);
     await confirmShare(owner);
-    await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await reloadWorkbench(observer);
     const received = observer.getByRole("region", { name: "Shared with you", exact: true });
     await expect(received).toContainText(chosenInsight);
     await expect(received.getByRole("article")).toHaveCount(1);
@@ -215,7 +215,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await observer.reload(); await ready(observer); await noLeaks(observer, privateValues);
 
     await stopShare(owner, chosenInsight, "tracer_observer");
-    await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await reloadWorkbench(observer);
     await expect(received).toContainText("Nothing has been shared with you in this topic.");
     await noLeaks(observer, [chosenInsight, ...privateValues]);
 
@@ -229,7 +229,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await chooseRecipients(owner, ["tracer_observer"]);
     await expect(preview).toContainText("All recipients can access every input");
     await confirmShare(owner);
-    await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await reloadWorkbench(observer);
     await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toBeVisible();
     await expect(partialPerspectiveNotice(received)).toContainText("Some perspectives are missing.");
     await expect(sharedMaterialMetadata(received)).toContainText(memoLocation);
@@ -254,7 +254,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await stopShare(consultant, memoBody, "tracer_observer");
     await expect(consultant.locator(`#material-${material.target_id}`)).toContainText("Only me · shared with tracer_owner");
     await expect(consultant.locator(`#material-${material.target_id}`)).not.toContainText("tracer_observer");
-    await observer.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await reloadWorkbench(observer);
     await expect(received.getByRole("heading", { name: "AI summary shared by tracer_owner", exact: true })).toHaveCount(0);
     await expect(observer.locator(`#material-${material.target_id}`)).toHaveCount(0);
     await noLeaks(observer, [memoTitle, memoBody, material.target_id, ...questions, sessionId, omittedInsight]);

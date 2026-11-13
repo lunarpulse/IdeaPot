@@ -34,6 +34,9 @@ export const routes = {
   login: () => "/login",
   home: () => "/",
   topic: (topic: string) => `/topic/${topic}`,
+  evidence: (topic: string) => `/topics/${topic}/evidence`,
+  understanding: (topic: string) => `/topics/${topic}/understanding`,
+  decision: (topic: string) => `/topics/${topic}/decision`,
   impact: (topic: string) => `/topics/${topic}/impact`,
   clientRelay: (topic: string) => `/topics/${topic}/client-relay`,
   artifacts: (topic: string) => `/topics/${topic}/artifacts`,
@@ -48,11 +51,37 @@ export const routes = {
 
 // Surface locators.
 const hydratedMarker = (page: Page) => page.locator('[data-hydrated="true"]');
-const hydratedWorkbench = (page: Page) => page.locator('[data-component="topic-workbench"][data-hydrated="true"]');
-/** The S-02 workbench section. */
-export const workbenchRoot = (page: Page) => page.locator('[data-component="topic-workbench"]');
-/** The S-02 `header` (its only `header` descendant is its first child). */
-export const workbenchHeader = (page: Page) => workbenchRoot(page).locator(":scope > header");
+/** The four screens of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, and decision areas. */
+export type TopicArea = "overview" | "evidence" | "understanding" | "decision";
+/** Each area's name in the navigation, the `main` landmark and the page title. */
+const areaNames: Record<TopicArea, string> = { overview: "Overview", evidence: "Evidence and claims", understanding: "Understanding and stance", decision: "Decision" };
+const areaPaths: Record<TopicArea, (topic: string) => string> = { overview: routes.topic, evidence: routes.evidence, understanding: routes.understanding, decision: routes.decision };
+/** The root of one area screen; it exists once the topic frame has applied its first workbench read. */
+export const areaRoot = (page: Page, area: TopicArea) => page.locator(`section[data-area="${area}"]`);
+const hydratedArea = (page: Page, area: TopicArea) => page.locator(`section[data-area="${area}"][data-hydrated="true"]`);
+/** The evidence and claims area (the S-02 workbench content). */
+export const workbenchRoot = (page: Page) => areaRoot(page, "evidence");
+/** The context-summary of the current area (overview, evidence and claims, understanding, decision). */
+export const contextSummary = (page: Page) => page.locator('section[data-component="context-summary"]');
+/** The overview's next step: the first attention item, or the sentence that nothing is needed. */
+export const nextStep = (page: Page) => page.locator('section[data-component="next-step"]');
+/** The overview's state of each area, with the links that open them. */
+export const areaStatus = (page: Page) => page.locator('section[data-component="area-status"]');
+/** The understanding or decision area's closed-by-default disclosure of the claims the judgment relies on. */
+export const reliedEvidence = (page: Page) => page.locator('details#relied-evidence[data-component="detail-disclosure"]');
+/** The context header's one "how current is this" line. */
+export const freshness = (page: Page) => page.locator("#topic-freshness");
+/** The context header's read-again control (reads the topic and its workbench again). */
+export const readAgainButton = (page: Page) => contextHeader(page).getByRole("button", { name: "Read again", exact: true });
+/** The topic frame's parts beside the area screen, on all four areas: the private AI section and the sharing workspace. */
+export const topicFrameParts = (page: Page) => page.locator("main > .screen-column > :not([data-area])");
+/** The sections that still stand under the overview's core: client relay summary, incoming expert requests, executions. */
+export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="incoming-expert-requests"], [data-component="executions"]');
+/** The parts of the evidence and claims area outside this screen's own markup (forms, their disclosures, material records, received shares). */
+export const evidenceLegacyParts = (page: Page): Locator[] => {
+  const root = workbenchRoot(page);
+  return [root.locator("form"), root.locator("details:not(.detail-disclosure)"), root.locator('article[id^="material-"]'), root.locator('section[aria-label="Shared with you"]')];
+};
 export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
 export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
 export const aiGeneratedNotice = (scope: Scope) => scope.locator('[data-component="ai-generated-notice"]');
@@ -108,14 +137,14 @@ export async function signOut(page: Page): Promise<void> {
 }
 
 // Readiness combinations, one per variant a spec waited on.
-/** The workbench is hydrated and visible. */
+/** The evidence and claims area is hydrated and visible. */
 export async function ready(page: Page): Promise<void> {
-  await expect(hydratedWorkbench(page)).toBeVisible();
+  await expect(hydratedArea(page, "evidence")).toBeVisible();
 }
 
-/** `ready`, then the workbench root has applied its read. */
+/** `ready`, then the evidence and claims root has applied its read. */
 export async function readyWorkbenchCursor(page: Page): Promise<void> {
-  await reflected(hydratedWorkbench(page), "root");
+  await reflected(hydratedArea(page, "evidence"), "root");
 }
 
 /** `surface` is hydrated and visible and has applied its read; returns the hydrated surface. */
@@ -126,31 +155,63 @@ export async function readySurface(surface: Locator): Promise<Locator> {
   return hydratedSurface;
 }
 
-/** The workbench, the S-07 understanding panel and the S-08 decision panel are hydrated and have applied their reads. */
-export async function readyTopic(page: Page): Promise<void> {
-  await readyUnderstanding(page);
+/** The overview is hydrated and visible and its root has applied the workbench read. */
+export async function readyOverview(page: Page): Promise<void> {
+  await expect(hydratedArea(page, "overview")).toBeVisible();
+  await reflected(hydratedArea(page, "overview"), "root");
+}
+
+/** The understanding and stance area is hydrated and visible, and its S-07 panel is hydrated and has applied its read. */
+export async function readyUnderstanding(page: Page): Promise<void> {
+  await expect(hydratedArea(page, "understanding")).toBeVisible();
+  await hydrated(understanding(page));
+  await reflected(understanding(page));
+}
+
+/** The decision area is hydrated and visible, and its S-08 panel is hydrated and has applied its read. */
+export async function readyDecision(page: Page): Promise<void> {
+  await expect(hydratedArea(page, "decision")).toBeVisible();
   await hydrated(decisionPanel(page));
   await reflected(decisionPanel(page));
 }
 
-/** The workbench root and the S-08 decision panel carry the hydration marker. */
+/** The decision area root and its S-08 panel carry the hydration marker. */
 export async function readyDecisionHydrated(page: Page): Promise<void> {
-  await hydrated(workbenchRoot(page));
+  await hydrated(areaRoot(page, "decision"));
   await hydrated(decisionPanel(page));
 }
 
-/** The workbench root has hydrated and read, and the S-07 panel is hydrated and shows its topic version. */
+/** The understanding area root has hydrated and read, and its S-07 panel is hydrated and shows its topic version. */
 export async function readyUnderstandingVersion(page: Page): Promise<void> {
-  await hydrated(workbenchRoot(page));
-  await reflected(workbenchRoot(page), "root");
+  await hydrated(areaRoot(page, "understanding"));
+  await reflected(areaRoot(page, "understanding"), "root");
   await hydrated(understanding(page));
   await versionShown(understanding(page));
 }
 
-/** The workbench and the S-07 panel are hydrated and visible. */
+/** The understanding area and its S-07 panel are hydrated and visible. */
 export async function readyWithUnderstanding(page: Page): Promise<void> {
-  await ready(page);
+  await expect(hydratedArea(page, "understanding")).toBeVisible();
   await hydrated(understanding(page), "visible");
+}
+
+/** Each area's readiness, as its `open…` helper waits for it. */
+const areaReady: Record<TopicArea, (page: Page) => Promise<void>> = { overview: readyOverview, evidence: ready, understanding: readyUnderstanding, decision: readyDecision };
+
+/** The topic and area of the screen `page` shows, or `null` off a topic's four screens. */
+function topicAreaOf(page: Page): { topic: string; area: TopicArea } | null {
+  const path = new URL(page.url()).pathname;
+  const overview = /^\/topic\/([^/]+)$/.exec(path);
+  if (overview) return { topic: overview[1], area: "overview" };
+  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision)$/.exec(path);
+  return area ? { topic: area[1], area: area[2] as TopicArea } : null;
+}
+
+/** The readiness of the area `page` shows. */
+async function readyCurrentArea(page: Page): Promise<void> {
+  const here = topicAreaOf(page);
+  if (!here) throw new Error(`${page.url()} is not one of a topic's four screens`);
+  await areaReady[here.area](page);
 }
 
 // Moving between screens.
@@ -192,16 +253,54 @@ export async function openHome(page: Page): Promise<void> {
   await homeReady(page);
 }
 
-/** Visits the S-02 workbench of `topic`, then waits with `settle` (`null`: only the visit). */
-export async function openTopic(page: Page, topic: string, settle: ((page: Page) => Promise<unknown>) | null = ready): Promise<void> {
+type Settle = ((page: Page) => Promise<unknown>) | null;
+
+/** Visits the overview of `topic`, then waits with `settle` (`null`: only the visit). */
+export async function openTopic(page: Page, topic: string, settle: Settle = readyOverview): Promise<void> {
   await page.goto(routes.topic(topic));
   if (settle) await settle(page);
 }
 
-/** Reloads the open workbench through its button, waits for the read it starts to finish, then `settle`s. */
-export async function reloadWorkbench(page: Page, settle: (page: Page) => Promise<unknown> = ready): Promise<void> {
+/** Visits the evidence and claims area of `topic`, then waits with `settle` (`null`: only the visit). */
+export async function openEvidence(page: Page, topic: string, settle: Settle = ready): Promise<void> {
+  await page.goto(routes.evidence(topic));
+  if (settle) await settle(page);
+}
+
+/** Visits the understanding and stance area of `topic`, then waits with `settle` (`null`: only the visit). */
+export async function openUnderstanding(page: Page, topic: string, settle: Settle = readyUnderstanding): Promise<void> {
+  await page.goto(routes.understanding(topic));
+  if (settle) await settle(page);
+}
+
+/** Visits the decision area of `topic`, then waits with `settle` (`null`: only the visit). */
+export async function openDecision(page: Page, topic: string, settle: Settle = readyDecision): Promise<void> {
+  await page.goto(routes.decision(topic));
+  if (settle) await settle(page);
+}
+
+/**
+ * Moves the open topic screen to `area` through the navigation's area link (a router move: the frame, its private AI section, the
+ * sharing selection and the content view stay), opening the compact navigation first when it is collapsed, then waits for that
+ * area's readiness. Already on `area`: no move, only the readiness wait.
+ */
+export async function goToArea(page: Page, area: TopicArea): Promise<void> {
+  const here = topicAreaOf(page);
+  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's four screens`);
+  if (here.area !== area) {
+    const link = workspaceNav(page).getByRole("link", { name: areaNames[area], exact: true });
+    const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
+    if (!(await link.isVisible()) && (await toggle.isVisible()) && (await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+    await link.click();
+    await page.waitForURL(url => url.pathname === areaPaths[area](here.topic));
+  }
+  await areaReady[area](page);
+}
+
+/** Reads the open topic again through the context header's `Read again`, waits for the workbench read it starts to finish, then `settle`s (default: the current area's readiness). */
+export async function reloadWorkbench(page: Page, settle: (page: Page) => Promise<unknown> = readyCurrentArea): Promise<void> {
   const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
-  await page.getByRole("button", { name: "Reload workbench", exact: true }).click();
+  await readAgainButton(page).click();
   await (await refresh).finished();
   await settle(page);
 }
@@ -467,8 +566,14 @@ export async function openTopicFromHome(page: Page, title: string, purpose: stri
 export const summaryOf = (details: Locator) => details.locator(":scope > summary");
 export const disclosures = (scope: Scope) => scope.locator("details");
 export const isOpen = (details: Locator) => details.evaluate(element => (element as HTMLDetailsElement).open);
+const pageOf = (scope: Scope): Page => ("goto" in scope ? scope : scope.page());
+/** A summary's own text: the whole summary, or the text part of a detail-disclosure summary (beside its direction symbol and limit note). */
+const summaryNamed = (scope: Scope, summary: string, name: string) => {
+  const exact = new RegExp(`^${name}$`);
+  return scope.locator(summary, { hasText: exact }).or(scope.locator(summary, { has: pageOf(scope).locator(".detail-disclosure__text", { hasText: exact }) }));
+};
 /** The summary of any descendant disclosure whose text is exactly `name`; clicks it whether or not it is open. */
-export const disclosureSummary = (scope: Scope, name: string) => scope.locator("summary").filter({ hasText: new RegExp(`^${name}$`) });
+export const disclosureSummary = (scope: Scope, name: string) => summaryNamed(scope, "summary", name);
 export const disclosureSummaryContaining = (scope: Scope, text: string | RegExp) => scope.locator("details > summary", { hasText: text });
 /** The summary of the last direct-child disclosure of `scope`. */
 export const lastDisclosureSummary = (scope: Locator) => scope.locator(":scope > details").last().locator("summary");
@@ -477,8 +582,7 @@ export const relationPrevious = (scope: Scope, number: number) => scope.locator(
 
 /** The `<details>` whose own summary is exactly `name`. */
 export function disclosure(scope: Scope, name: string): Locator {
-  const page = "goto" in scope ? scope : scope.page();
-  return disclosures(scope).filter({ has: page.locator(":scope > summary", { hasText: new RegExp(`^${name}$`) }) });
+  return disclosures(scope).filter({ has: summaryNamed(pageOf(scope), ":scope > summary", name) });
 }
 
 /** The `<details>` whose own summary is exactly `name`, opened if it was closed. */
@@ -488,8 +592,24 @@ export async function openDisclosure(scope: Scope, name: string): Promise<Locato
   return details;
 }
 
+const RECORD_CLAIM = "Record claim";
+
+/**
+ * The form named `name`, shown. `Record claim` is the evidence and claims area's on-demand form: when closed, its `Record a claim`
+ * toggle opens it in place and focus moves to its first input. Every other form opens the disclosure whose summary is its name.
+ */
 export async function form(scope: Scope, name: string): Promise<Locator> {
-  return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
+  if (name !== RECORD_CLAIM) return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
+  const page = pageOf(scope);
+  const toggle = page.locator("#record-claim-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) === "false") {
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#record-claim-form").getByRole("textbox", { name: "Claim body", exact: true })).toBeFocused();
+  }
+  const found = scope.getByRole("form", { name, exact: true });
+  await expect(found).toBeVisible();
+  return found;
 }
 
 // Submitting a form. The wait differs per screen; `submitForm` performs one wait and each preset below is one old variant.
@@ -542,13 +662,15 @@ const PROPOSE_WORDING = "Propose decision wording";
 export const workbenchCommit: SubmitWait = { post: "submit_workbench", refresh: { read: "read_topic_workbench" }, status: "role", settle: ready };
 /** An S-07 form: the understanding read finishes and the understanding panel is ready. */
 export const understandingCommit: SubmitWait = { post: "submit_understanding", refresh: { read: "read_topic_understanding" }, status: "role", settle: page => readySurface(understanding(page)) };
-/** An S-07 or S-08 form: the reflected read finishes and the decision panel is ready. */
+/** An S-07 or S-08 form: the reflected read finishes and the form's panel (understanding or decision, each on its own area) is ready. */
 export const decisionCommit = (kind: "understanding" | "agreement"): SubmitWait => ({
-  post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` }, status: "role", replacesForm: [PROPOSE_WORDING], settle: page => readySurface(decisionPanel(page)),
+  post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` }, status: "role", replacesForm: [PROPOSE_WORDING],
+  settle: page => readySurface(kind === "understanding" ? understanding(page) : decisionPanel(page)),
 });
-/** A form of any module whose refresh read must start after the POST response, then the whole topic is ready. */
+/** A form of any module whose refresh read must start after the POST response, then the form's area is ready (`ready`, `readyUnderstanding` or `readyDecision`). */
 export const topicCommit = (kind: "workbench" | "understanding" | "agreement"): SubmitWait => ({
-  post: `submit_${kind}`, refresh: { read: kind === "workbench" ? "read_topic_workbench" : `read_topic_${kind}_reflected`, afterPost: true }, status: "role", replacesForm: [PROPOSE_WORDING], settle: readyTopic,
+  post: `submit_${kind}`, refresh: { read: kind === "workbench" ? "read_topic_workbench" : `read_topic_${kind}_reflected`, afterPost: true }, status: "role", replacesForm: [PROPOSE_WORDING],
+  settle: kind === "workbench" ? ready : kind === "understanding" ? readyUnderstanding : readyDecision,
 });
 /** An S-07 or S-08 form: the reflected read finishes and the panel has applied it (`submitTo`). */
 export const panelCommit = (kind: "understanding" | "agreement"): SubmitWait => ({
@@ -577,26 +699,40 @@ export function submitTo(page: Page, target: Locator, name: string, kind: "under
   return submitForm(page, target, name, panelCommit(kind));
 }
 
-/** Captures topic text only after the independent page sections settle; keeps all role-specific content unchanged. */
+/**
+ * Captures topic text only after the independent sections of the current area settle (the overview's executions and client relay
+ * summary; the decision area's decision panel, wording suggestions and open reconsideration); keeps all role-specific content unchanged.
+ */
 export async function settledTopicText(page: Page, scope: Locator = page.locator("main")): Promise<string> {
-  const section = executions(page);
-  await expect(section.getByRole("heading", { name: "Executions", exact: true })).toBeVisible();
-  await expect(section).not.toContainText("Loading executions…");
-  const decision = decisionPanel(page);
-  await expect(decision).not.toContainText("Loading decision");
-  if (await decision.getByRole("heading", { name: /^Decision wording v/ }).count()) {
-    await expect(wordingClarification(page).getByRole("heading", { name: "AI wording suggestions (private)", exact: true })).toBeVisible();
+  const area = topicAreaOf(page)?.area;
+  if (area === "overview") {
+    const section = executions(page);
+    await expect(section.getByRole("heading", { name: "Executions", exact: true })).toBeVisible();
+    await expect(section).not.toContainText("Loading executions…");
+    const summary = relaySummary(page);
+    if (await summary.count()) {
+      await expect(summary).toHaveAttribute("data-reflected-cursor", /.+/);
+      await expect(summary).not.toContainText("Loading client relay summary…");
+    }
   }
-  // An open reconsideration (5.8) renders its causes and tally from the same decision read; wait until its section is complete.
-  const reconsideration = reconsiderationPanel(page);
-  if (await reconsideration.count()) {
-    await expect(reconsideration.locator("#decision-reconsideration-causes > li").first()).toBeVisible();
-    await expect(reconsideration.locator("#decision-no-change-tally")).toBeVisible();
+  if (area === "evidence") {
+    // The received shares load after the workbench read; a snapshot taken before that differs from one taken after.
+    const shared = page.getByRole("region", { name: "Shared with you", exact: true });
+    await expect(shared).toBeVisible();
+    await expect(shared).not.toContainText("Reading shared content…");
   }
-  const summary = relaySummary(page);
-  if (await summary.count()) {
-    await expect(summary).toHaveAttribute("data-reflected-cursor", /.+/);
-    await expect(summary).not.toContainText("Loading client relay summary…");
+  if (area === "decision") {
+    const decision = decisionPanel(page);
+    await expect(decision).not.toContainText("Loading decision");
+    if (await decision.getByRole("heading", { name: /^Decision wording v/ }).count()) {
+      await expect(wordingClarification(page).getByRole("heading", { name: "AI wording suggestions (private)", exact: true })).toBeVisible();
+    }
+    // An open reconsideration (5.8) renders its causes and tally from the same decision read; wait until its section is complete.
+    const reconsideration = reconsiderationPanel(page);
+    if (await reconsideration.count()) {
+      await expect(reconsideration.locator("#decision-reconsideration-causes > li").first()).toBeVisible();
+      await expect(reconsideration.locator("#decision-no-change-tally")).toBeVisible();
+    }
   }
   return scope.innerText();
 }
@@ -615,14 +751,24 @@ export async function replay(page: Page, request: Request, body: unknown) {
   return replayText(page, request, JSON.stringify(body));
 }
 
+/** No understanding check, stance or decision wording yet: the understanding area shows none, the decision area says so; then returns to the area it started on. */
 export async function noUnderstanding(page: Page) {
-  const record = page.locator('[data-component="alignment-record"]');
+  const start = topicAreaOf(page)?.area;
+  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's four screens`);
+  const noneShown = async () => {
+    await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
+    await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
+    await expect(page.getByText("Current stance", { exact: true })).toHaveCount(0);
+  };
+  await goToArea(page, "understanding");
+  const record = understanding(page);
   await expect(record).toHaveAttribute("data-hydrated", "true");
   await expect(record.getByRole("article")).toHaveCount(0);
-  await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
-  await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
-  await expect(page.getByText("Current stance", { exact: true })).toHaveCount(0);
+  await noneShown();
+  await goToArea(page, "decision");
+  await noneShown();
   await expect(page.getByText("No decision wording yet.", { exact: true })).toBeVisible();
+  await goToArea(page, start);
 }
 
 /** Runs one workbench command through the CLI as `as` and returns its JSON result. */
@@ -888,7 +1034,19 @@ export async function findExpertAnswers<C extends object>(page: Page, question: 
 // Attention list (4.7).
 export const attention = (page: Page) => page.locator('[data-component="attention-list"]');
 export const attentionItems = (page: Page) => attention(page).getByRole("list", { name: "Attention items", exact: true }).getByRole("listitem");
-export const itemByKey = (page: Page, key: string) => attention(page).locator(`li[data-item-key="${key}"]`);
+/** The overview's next step and the attention list (or, on the home, the list alone): the next step shows the first item, the list the rest. */
+const attentionParts = (page: Page) => page.locator('section[data-component="next-step"], [data-component="attention-list"]');
+/** The attention item `key`, in the next step or in the list. */
+export const itemByKey = (page: Page, key: string) => attentionParts(page).locator(`li[data-item-key="${key}"]`);
+/** The text of the next step and the attention list together; assert on it with `expect.poll(() => attentionText(page))`. */
+export async function attentionText(page: Page): Promise<string> {
+  const parts = attentionParts(page);
+  // A page with neither the next step nor the attention list (not on the overview, or its read not drawn) fails here, so an absence check
+  // asserted on this text never passes on a surface that is not there; and the text counts only once the read has settled.
+  await expect(parts.first(), "attentionText: the next step or attention list must be on the page").toBeVisible();
+  await expect.poll(async () => (await parts.allInnerTexts()).join("\n"), { message: "attentionText: the attention read must have settled" }).not.toContain("Loading attention items…");
+  return (await parts.allInnerTexts()).join("\n");
+}
 
 /** Waits for a settled attention read of `scope` (null = S-01) whose list satisfies `accept`. */
 export async function attentionRead<L>(page: Page, scope: string | null, accept: (list: L) => boolean, timeout = 60_000): Promise<{ list: L; text: string; request: Request }> {
@@ -915,12 +1073,6 @@ export const reviewForm = (block: Locator) => block.getByRole("form", { name: "R
 export const understand = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I understand: ${point}`, exact: true });
 export const disagree = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I disagree or have an objection: ${point}`, exact: true });
 
-export async function readyUnderstanding(page: Page) {
-  await ready(page);
-  await hydrated(understanding(page));
-  await reflected(understanding(page));
-}
-
 export async function topicVersion(page: Page): Promise<number> {
   return Number((await understanding(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
 }
@@ -942,8 +1094,9 @@ export async function openReview(block: Locator, name: "Review proposed question
   return review;
 }
 
-/** Submits the review and returns the browser's request body, the server response and the request. */
+/** Submits the review (on the understanding area) and returns the browser's request body, the server response and the request. */
 export async function adoptKeyQuestions<P, S>(page: Page, review: Locator): Promise<{ payload: P; response: S; request: Request }> {
+  await goToArea(page, "understanding");
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("adopt_key_questions")),
     review.getByRole("button", { name: "Add to my understanding check", exact: true }).click(),
@@ -954,6 +1107,7 @@ export async function adoptKeyQuestions<P, S>(page: Page, review: Locator): Prom
 
 /** Submits the S-07 check form and returns the RecordAlignment action the browser sent. */
 export async function submitUnderstanding<A>(page: Page, target: Locator): Promise<A> {
+  await goToArea(page, "understanding");
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("submit_understanding")),
     target.getByRole("button", { name: "Check understanding", exact: true }).click(),
@@ -1090,6 +1244,8 @@ export async function fillRegistration(page: Page, input: RegisterExecutionInput
 
 /** Registers an execution through the S-02 form and waits for its focused result line. */
 export async function registerExecution<P>(page: Page, input: RegisterExecutionInput): Promise<ExecutionCommand<P>> {
+  // The executions are on the overview.
+  await goToArea(page, "overview");
   const register = await fillRegistration(page, input);
   const command = await executionCommand<P>(page, register, "Register execution", "register_execution");
   const result = executions(page).locator("#execution-register-result");
@@ -1153,8 +1309,9 @@ export type OfficialTopic = {
 
 /**
  * Seeds a topic owned by `tracer_owner` with `tracer_owner` and `tracer_observer` related and `tracer_consultant` a member who is not
- * related, signs the three `pages` in (in that order), opens the topic, and takes it through S-07 alignment and S-08 consent to
- * official version 1, officialized by the observer from the preview. Accounts are seeded before sign-in so this helper works alone.
+ * related, signs the three `pages` in (in that order), opens the topic's understanding area, and takes it through S-07 alignment and
+ * S-08 consent (decision area) to official version 1, officialized by the observer from the preview; every page ends on the overview
+ * with its executions read applied. Accounts are seeded before sign-in so this helper works alone.
  */
 export async function officialTopic(directory: string, unique: string, pages: Page[]): Promise<OfficialTopic> {
   const [owner, observer] = pages;
@@ -1173,7 +1330,7 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
     await signIn(page, handle, password);
   }
   for (const page of pages) {
-    await openTopic(page, seeded.topic, readyTopic);
+    await openUnderstanding(page, seeded.topic);
   }
   const question = `What does the pilot include ${unique}?`;
   const wording = `Run the pilot with two teams ${unique}`;
@@ -1185,9 +1342,9 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
   await submitTo(owner, add, "Add key question", "understanding");
   for (const page of pages) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
   for (const page of pages.slice(1)) await expectTopicVersionOf(understanding(page), understanding(owner));
-  for (const page of pages) await expectTopicVersionOf(decisionPanel(page), understanding(owner));
   await checkUnderstanding(owner, question, owned.answer, owned.check);
   await checkUnderstanding(observer, question, observed.answer, observed.check);
+  await decisionsAt(pages, observer);
 
   const propose = await form(decisionPanel(owner), "Propose decision wording");
   await propose.getByLabel("Decision wording", { exact: true }).fill(wording);
@@ -1213,6 +1370,7 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
   expect((await response.json()).official_version).toBe(1);
   for (const page of pages) {
     await expect(page.locator("#decision-official-status")).toHaveText(`Official version 1 records decision wording v1 at Topic v${topicVersion}. Read it in the Official view of the topic workbench.`);
+    await goToArea(page, "overview");
     await expect(executions(page)).toHaveAttribute("data-hydrated", "true");
     await expect(executions(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
   }
@@ -1236,8 +1394,21 @@ const officializeDescription = "Officializing is not verification. Claims keep t
 const previewNotice = "This preview does not formalize the decision.";
 
 /**
+ * Moves every page from the understanding area to the decision area and waits until each decision panel shows the topic version that
+ * `source`'s understanding panel shows (the read after the last understanding commit).
+ */
+async function decisionsAt(pages: Page[], source: Page): Promise<void> {
+  const version = await topicVersion(source);
+  for (const page of pages) {
+    await goToArea(page, "decision");
+    await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`);
+  }
+}
+
+/**
  * Seeds `tracer_owner` and `tracer_observer` as related members and `tracer_consultant` as a member who is not related, runs `prepare`'s
- * CLI commands before anyone signs in, and opens the topic in three pages (owner, observer, consultant) with the S-08 read applied.
+ * CLI commands before anyone signs in, and opens the topic's decision area in three pages (owner, observer, consultant) with the frame's
+ * workbench read and the S-08 read applied.
  */
 export async function setupDecisionTopic(browser: Browser, label: string, prepare: (directory: string, topic: string, unique: string) => void, options: { approved?: boolean } = {}): Promise<DecisionFixture> {
   const passwords = decisionPasswordEnv.map(name => process.env[name]);
@@ -1258,9 +1429,9 @@ export async function setupDecisionTopic(browser: Browser, label: string, prepar
       await signIn(page, decisionHandles[index], passwords[index]!);
       // Capture the real workbench read request rather than guessing its URL and encoding.
       const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-      await page.goto(routes.topic(topic));
+      await page.goto(routes.decision(topic));
       requests.push((await loaded).request());
-      await readyTopic(page);
+      await readyDecision(page);
     }
     return {
       directory, unique, topic, pages, workbenchRequest: requests[0],
@@ -1273,7 +1444,10 @@ export async function setupDecisionTopic(browser: Browser, label: string, prepar
   }
 }
 
-/** The shared flow: a key question, both related members aligned, a proposed wording, the owner's Agree and the observer's first statement. */
+/**
+ * The shared flow: a key question and both related members aligned on the understanding area, then, on the decision area, a proposed
+ * wording, the owner's Agree and the observer's first statement. Every page ends on the decision area.
+ */
 export async function agreeOnWording(fixture: DecisionFixture, observerPosition: "Agree" | "Hold", options: { wording?: string; uncertainty?: string; premise?: { state: string; claim: string } } = {}): Promise<AgreedWording> {
   const [owner, observer] = fixture.pages;
   const { unique } = fixture;
@@ -1289,14 +1463,15 @@ export async function agreeOnWording(fixture: DecisionFixture, observerPosition:
     observerAnswer: `Observer understands the pilot evidence ${unique}`,
     observerCheckReason: `Observer checked the pilot evidence ${unique}`,
   };
+  for (const page of fixture.pages) await goToArea(page, "understanding");
   const add = await form(understanding(owner), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(flow.question);
   await submitTo(owner, add, "Add key question", "understanding");
   for (const page of fixture.pages) await expect(understanding(page).getByRole("article").getByText(flow.question, { exact: true })).toBeVisible();
   for (const page of fixture.pages.slice(1)) await expectTopicVersionOf(understanding(page), understanding(owner));
-  for (const page of fixture.pages) await expectTopicVersionOf(decisionPanel(page), understanding(owner));
   await checkUnderstanding(owner, flow.question, flow.ownerAnswer, flow.ownerCheckReason);
   await checkUnderstanding(observer, flow.question, flow.observerAnswer, flow.observerCheckReason);
+  await decisionsAt(fixture.pages, observer);
   const propose = await form(decisionPanel(owner), "Propose decision wording");
   await propose.getByLabel("Decision wording", { exact: true }).fill(flow.wording);
   await propose.getByLabel("Conditions (optional)", { exact: true }).fill(flow.conditions);
@@ -1330,6 +1505,7 @@ export async function openPreview(page: Page): Promise<Locator> {
 
 /** Presses "Officialize decision" in the open preview and returns the request the browser sent and its response. */
 export async function officialize(page: Page) {
+  await goToArea(page, "decision");
   const button = previewRegion(page).getByRole("button", { name: "Officialize decision", exact: true });
   await expect(button).toBeEnabled();
   await expect(button).toHaveAccessibleDescription(officializeDescription);
@@ -1631,18 +1807,17 @@ export async function judgeScopeObjection(page: Page, number: number, judgment: 
   return command;
 }
 
-/** Opens the topic workbench (S-02) and returns the attention list its fresh load read. */
+/** Opens the topic overview and returns the attention list its fresh load read, once the overview and its executions read are applied. */
 export async function openTopicAttention<L>(page: Page, topic: string): Promise<L> {
   const loaded = attentionRead<L>(page, topic, () => true);
   await page.goto(routes.topic(topic));
   const { list } = await loaded;
-  await ready(page);
-  await expect(decisionPanel(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+  await readyOverview(page);
   await expect(executions(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
   return list;
 }
 
-/** The S-02 related-member reasons (`#related-member-{handle}`). */
+/** The overview's related-member reasons (`#related-member-{handle}`, in the context-summary). */
 export const relatedMembers = (page: Page) => page.locator('p[id^="related-member-"]');
 
 /** The open S-09 shows `version` as its topic version. */
@@ -1846,8 +2021,8 @@ export const duplicateStatement = "Cite each client statement only once.";
 /** The S-02 form line of a workbench command whose response was lost. */
 export const workbenchUnknown = "Outcome unknown: the workbench could not confirm the result. Your inputs are retained; submit again to confirm (the same request is reused).";
 
-/** The S-02 header line `Purpose v{p} · Topic v{t}`. */
-export const topicLine = (page: Page) => workbenchHeader(page).locator(":scope > p").filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
+/** The context header's line `Purpose v{p} · Topic v{t}`. */
+export const topicLine = (page: Page) => contextHeader(page).locator(":scope > p").filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
 /** The open S-11's opinion list, newest first; absent while the topic has no client opinion. */
 export const clientOpinions = (page: Page) => clientRelay(page).locator("ol#client-opinions-list");
 /** The team interpretations shown under client statement `statement` in the open S-11, in claim record order. */
@@ -2036,9 +2211,9 @@ export const claimBox = (claim: string, state: string) => `Claim: “${claim}”
 /** The relayed client review block of the S-02 official view. */
 export const officialReview = (page: Page) => officialContent(page).locator("#official-client-review");
 
-/** Opens S-02 of `topic` with its understanding and decision reads applied, as the decision fixture leaves it. */
+/** Opens the decision area of `topic` with its decision read applied, as the decision fixture leaves it. */
 export async function openWorkbench(page: Page, topic: string) {
-  await openTopic(page, topic, readyTopic);
+  await openDecision(page, topic);
 }
 
 /** Opens the S-08 preview of `page`, officializes it and returns the topic version of the request the browser sent. */
@@ -3091,5 +3266,15 @@ export async function importAgain<P = object>(record: Locator): Promise<OnlineEx
     record.getByRole("button", { name: "Import again", exact: true }).click(),
   ]);
   return { payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
+}
+
+/** Marks `page` and returns a check that it was neither reloaded nor routed elsewhere since: what it shows then arrived live. */
+export async function pin(page: Page): Promise<() => Promise<void>> {
+  const url = page.url();
+  await page.evaluate(() => { Reflect.set(window, "__pinned", true); });
+  return async () => {
+    expect(page.url()).toBe(url);
+    expect(await page.evaluate(() => Reflect.get(window, "__pinned"))).toBe(true);
+  };
 }
 

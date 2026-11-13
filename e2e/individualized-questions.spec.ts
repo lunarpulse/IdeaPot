@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
-import { adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersionOf, form, kinds, latestCheck, noLeaks, openReview, openSession, openTopic, privateBlock, probe, proposalsOf, readyUnderstanding as readyAll, reloadReflected, remaining, replay, reviewForm, run, runBreadthDepthCheck, signIn, submitUnderstanding, topicVersion, understand, understanding } from "./support";
+import { adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersionOf, form, goToArea, kinds, latestCheck, noLeaks, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readyUnderstanding as readyAll, reloadReflected, remaining, replay, reviewForm, run, runBreadthDepthCheck, signIn, submitUnderstanding, topicVersion, understand, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -183,7 +183,10 @@ test("each member adds their own reviewed private key questions; another member 
     const fenceTitle = `Fence material ${unique}`;
     register(fixture.directory, fixture.topic, fenceTitle);
     await expect.poll(async () => (await events(observer)).some(entry => entry.notification.kind === "material" && entry.notification.topic_id === fixture.topic)).toBe(true);
+    // The fence material is on the evidence and claims area.
+    await goToArea(observer, "evidence");
     await expect(observer.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
+    await goToArea(observer, "understanding");
     expect(await kinds(observer)).not.toContain("ai_session");
     const observerRead = await reloadUnderstanding(observer);
     expect(observerRead.topic_version).toBe(v);
@@ -238,7 +241,10 @@ test("each member adds their own reviewed private key questions; another member 
     // The owner never sees the observer's set.
     const secondFence = `Second fence material ${unique}`;
     register(fixture.directory, fixture.topic, secondFence);
+    // The fence material is on the evidence and claims area.
+    await goToArea(owner, "evidence");
     await expect(owner.getByRole("heading", { name: secondFence, exact: true })).toBeVisible();
+    await goToArea(owner, "understanding");
     await expect(privateBlock(owner).locator("ol > li")).toHaveCount(2);
     for (const surface of [await owner.content(), await owner.locator("body").ariaSnapshot()]) expect(surface).not.toContain(costQuestion);
   } finally { await fixture.close(); }
@@ -335,7 +341,9 @@ test("private questions hold alignment until every one is answered and every poi
     const fenceTitle = `Fence material ${unique}`;
     register(fixture.directory, fixture.topic, fenceTitle);
     await expect.poll(async () => (await events(observer)).some(entry => entry.notification.kind === "material" && entry.notification.topic_id === fixture.topic)).toBe(true);
+    await goToArea(observer, "evidence");
     await expect(observer.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
+    await goToArea(observer, "understanding");
     const observerKinds = await kinds(observer);
     expect(observerKinds).not.toContain("understanding");
     expect(observerKinds).not.toContain("ai_session");
@@ -453,7 +461,7 @@ async function setup(browser: Browser): Promise<Fixture> {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await openTopic(page, topic, readyAll);
+      await openUnderstanding(page, topic, readyAll);
     }
     const [owner, observer] = pages;
     const shared = `Shared key question ${unique}`;

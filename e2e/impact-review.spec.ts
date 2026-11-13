@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersionOf, form, impactChange, impactRead, impactReview, importArtifact,
-  linkArtifact, live, noLeaks, officialize, officialTopic, openImpactReview, openPreview, openTopic, readyUnderstanding, registerExecution, replay, routes, seedPremiseClaims,
-  seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench,
+  agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersionOf, form, goToArea, impactChange, impactRead, impactReview, importArtifact,
+  linkArtifact, live, nextStep, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, registerExecution, replay, routes, seedPremiseClaims,
+  seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench, workspaceNav,
   importedImpactText,
 } from "./support";
 import type { DecisionFixture, PremiseClaims } from "./support";
@@ -130,7 +130,8 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(view.getByRole("status")).toHaveCount(0);
     await expect(view.getByRole("alert")).toHaveCount(0);
 
-    // The revision arrives on the open S-09 without navigation.
+    // The revision arrives on the open S-09 without navigation (the owner watches the decision area).
+    await goToArea(owner, "decision");
     const revised = impactRead<ImpactReviewRead>(consultant, value => value.changes.length === 1);
     as(handles[0], { ReviseMaterial: { material_id: material, version: 1, filename: "pilot-log.md", body: `# ${text.material} v2`, reason: text.reason } });
     const t = t0 + 1;
@@ -175,12 +176,12 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(row.locator(`#impact-change-v${t}-causes > li`)).toHaveText([cause]);
     await expect(row.locator(`#impact-change-v${t}-reason`)).toHaveText(`Reason: ${text.reason}`);
     await expect(row.locator(`#impact-change-v${t}-by`)).toHaveText(changedBy);
-    await expect(row.getByRole("link", { name: "Open the source in the topic workbench", exact: true })).toHaveAttribute("href", `/topic/${topic}#material-${material}`);
+    await expect(row.getByRole("link", { name: "Open the source in the topic workbench", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#material-${material}`);
     const claims = row.locator(`#impact-change-v${t}-claims > li`);
     await expect(claims).toHaveCount(1);
     await expect(claims).toHaveAttribute("data-claim-role", "cites_source");
     await expect(claims).toContainText(`“${text.a}” — Verified fact. Cites the changed source. Review needed.`);
-    await expect(claims.getByRole("link", { name: "Open claim", exact: true })).toHaveAttribute("href", `/topic/${topic}#claim-${a}`);
+    await expect(claims.getByRole("link", { name: "Open claim", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${a}`);
     // The claim that does not cite the source is not affected (after the positive claim line above).
     await expect(row).not.toContainText(text.b);
     const objections = row.locator(`#impact-change-v${t}-objections > li`);
@@ -215,11 +216,12 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(row.getByRole("heading", { name: "Your understanding", exact: true })).toHaveCount(0);
     await expect(view.locator("#impact-current-agreement")).toHaveText(noAgreement(t, 0, 2, 1));
     await expect(view.locator("#impact-current-official")).toHaveText(currentOfficial(1, 1, t0));
-    await expect(view.locator("#impact-current").getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", `/topic/${topic}#decision`);
+    await expect(view.locator("#impact-current").getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", routes.decision(topic));
     await expect(view.locator("ol#impact-changes > li")).toHaveCount(1);
 
-    // The owner follows the attention item's appended S-09 link to the row.
-    const outdated = attentionItems(owner).filter({ hasText: `Reason: The topic changed after your understanding check at Topic v${t0}` });
+    // The owner follows the attention item's appended S-09 link to the row (on the overview: the next step or the list).
+    await goToArea(owner, "overview");
+    const outdated = attentionItem(owner).filter({ hasText: `Reason: The topic changed after your understanding check at Topic v${t0}` });
     await expect(outdated.getByRole("link")).toHaveText(["Open understanding and stance", impactLink], cliLive);
     const link = outdated.getByRole("link", { name: impactLink, exact: true });
     await expect(link).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t}`);
@@ -229,21 +231,24 @@ test("a material revision shows its cause, the affected claim and objection, the
     const ownCheck = impactChange(owner, t).locator(`#impact-change-v${t}-my-understanding`);
     await expect(ownCheck).toContainText(checkedBefore(t0));
     await expect(ownCheck).toContainText(`Check your understanding again at Topic v${t}.`);
-    await expect(impactChange(owner, t).getByRole("link", { name: "Open understanding and stance (S-07)", exact: true })).toHaveAttribute("href", `/topic/${topic}#understanding`);
+    await expect(impactChange(owner, t).getByRole("link", { name: "Open understanding and stance (S-07)", exact: true })).toHaveAttribute("href", routes.understanding(topic));
     expect(ownerRead.value.changes[0].my_understanding).toEqual({ checked_at_topic_version: t0, checked_again_at_topic_version: null });
     expectShape(ownerRead.value);
     expect(shared(ownerRead.value)).toEqual(shared(read.value));
 
     // Both related members check again and agree: the new agreement replaces the current state, the row's past agreement stays.
-    await openTopic(owner, topic, readyUnderstanding);
+    await openDecision(owner, topic);
     for (const page of [owner, observer]) {
-      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t} ·`, live);
+      await goToArea(page, "decision");
       await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t} ·`, live);
+      await goToArea(page, "understanding");
+      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t} ·`, live);
     }
     const question = `What does the pilot include ${unique}?`;
     const observed = { answer: `Observer understands the revised pilot ${unique}`, check: `Observer rechecked the revised pilot ${unique}`, reason: `Observer private reason again ${unique}` };
     await checkUnderstanding(owner, question, `Owner understands the revised pilot ${unique}`, `Owner rechecked the revised pilot ${unique}`);
     await checkUnderstanding(observer, question, observed.answer, observed.check);
+    for (const page of [owner, observer]) await goToArea(page, "decision");
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees again ${unique}`);
     await stateDecision(observer, "Agree", "Holder", observed.reason);
     for (const page of [owner, observer]) await expect(decisionPanel(page).getByText(consensusOn, { exact: true })).toBeVisible();
@@ -270,7 +275,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     expect(shared(ownerAgain.value)).toEqual(shared(observerRead.value));
 
     // The observer's Only-me revision shows only the observer's private S-02 line and makes no row anywhere.
-    await openTopic(observer, topic);
+    await openEvidence(observer, topic);
     as(handles[1], { ReviseMaterial: { material_id: notes, version: 1, filename: "private-notes.md", body: `# ${text.notes} v2`, reason: `Private correction ${unique}` } });
     await expect(observer.locator(`#claim-${notesClaim}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible(cliLive);
     const fenced = [owner, consultant].map(page => impactRead<ImpactReviewRead>(page, () => true));
@@ -330,9 +335,8 @@ test("an accepted objection's correction and an invariant revision show correcte
     const t0 = agreed.topicVersion;
     await officializeVersion(observer, fixture.pages, 1, t0);
 
-    // The unrelated member opens S-09 from the topic screen: the invariant proposal and key question have no recorded cause.
-    const entry = consultant.getByRole("link", { name: "Impact review (S-09)", exact: true });
-    await expect(entry).toHaveAttribute("id", "impact-review-link");
+    // The unrelated member opens S-09 from the topic screen's navigation: the invariant proposal and key question have no recorded cause.
+    const entry = workspaceNav(consultant).getByRole("link", { name: "Impact", exact: true });
     await expect(entry).toHaveAttribute("href", `/topics/${topic}/impact`);
     const initial = await openImpactReview<ImpactReviewRead>(consultant, topic, () => entry.click());
     await expect(consultant).toHaveURL(new RegExp(`/topics/${topic}/impact$`));
@@ -341,7 +345,8 @@ test("an accepted objection's correction and an invariant revision show correcte
     await expect(view.locator("#impact-review-empty")).toHaveText(empty);
     await expect(view.locator("#impact-review-uncaused")).toHaveText(uncaused);
 
-    // The consultant objects to B; the owner accepts it with public evidence, correcting B (the objection.spec path).
+    // The consultant objects to B; the owner accepts it with public evidence on the evidence and claims area, correcting B (the objection.spec path).
+    await goToArea(owner, "evidence");
     workbench(fixture.directory, topic, handles[2], { RaiseObjection: { claim_id: ids.b, version: claimVersion(await freshWorkbench(fixture), ids.b), cited_evidence: null, reason: text.bObjection } });
     const bObjection = owner.locator(`#claim-${ids.b} article[id^="objection-"]`).filter({ hasText: text.bObjection });
     await expect(bObjection).toContainText("Reviewing", cliLive);
@@ -425,11 +430,14 @@ test("an accepted objection's correction and an invariant revision show correcte
 
     // Both related members check again, agree and officialize version 2: the row's official version 1 becomes past.
     for (const page of [owner, observer]) {
-      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t1} ·`, live);
+      await goToArea(page, "decision");
       await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t1} ·`, live);
+      await goToArea(page, "understanding");
+      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t1} ·`, live);
     }
     await checkUnderstanding(owner, agreed.question, `Owner understands the corrected pilot ${unique}`, `Owner rechecked the corrected pilot ${unique}`);
     await checkUnderstanding(observer, agreed.question, `Observer understands the corrected pilot ${unique}`, `Observer rechecked the corrected pilot ${unique}`);
+    for (const page of [owner, observer]) await goToArea(page, "decision");
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees after the correction ${unique}`);
     await stateDecision(observer, "Agree", "Holder", `Observer agrees after the correction ${unique}`);
     for (const page of [owner, observer]) await expect(decisionPanel(page).getByText(consensusOn, { exact: true })).toBeVisible();
@@ -510,6 +518,7 @@ test("a premise chain change and an overlapping material revision determine the 
     const agreed = await agreeOnWording(fixture, "Agree", { premise: { state: conditional, claim: text.p } });
     const t0 = agreed.topicVersion;
     await officializeVersion(observer, fixture.pages, 1, t0);
+    await goToArea(observer, "overview");
     await registerExecution(observer, { name: `Pilot rollout ${unique}`, description: `Roll the pilot out to the first teams ${unique}`, assignee: handles[0], reversibility: "reversible" });
     const initial = await openImpactReview<ImpactReviewRead>(consultant, topic);
     expect(initial.value.changes).toEqual([]);
@@ -567,8 +576,8 @@ test("a premise chain change and an overlapping material revision determine the 
       `tracer_owner — ${ownerRole}; ${relatedRole(t)}; assignee of Execution 1`,
     ]);
 
-    // The observer's decision-premise attention item ends with the link to this row.
-    const premiseItem = attentionItems(observer).filter({ hasText: "Reason: A premise of the decision changed — review needed." });
+    // The observer's decision-premise attention item (on the overview: the next step or the list) ends with the link to this row.
+    const premiseItem = attentionItem(observer).filter({ hasText: "Reason: A premise of the decision changed — review needed." });
     await expect(premiseItem.getByRole("link")).toHaveText(["Open decision and consensus", "Open the premise", impactLink], cliLive);
     await expect(premiseItem.getByRole("link", { name: impactLink, exact: true })).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t}`);
 
@@ -613,6 +622,9 @@ test("a premise chain change and an overlapping material revision determine the 
     await fixture.close();
   }
 });
+
+/** The overview's attention item, whether it is the next step (the first item) or in the attention list (the rest). */
+const attentionItem = (page: Page) => nextStep(page).getByRole("listitem").or(attentionItems(page));
 
 /** Opens the preview as `page` (a related member), officializes the agreed wording v1 and waits until every page states official `version`. */
 async function officializeVersion(page: Page, pages: Page[], version: number, topicVersion: number) {

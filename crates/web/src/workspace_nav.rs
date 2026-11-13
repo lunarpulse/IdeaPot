@@ -26,6 +26,9 @@ use crate::routes::list_topics_reflected;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Area {
     Overview,
+    Evidence,
+    Understanding,
+    Decision,
     Impact,
     Artifacts,
     Concepts,
@@ -38,6 +41,9 @@ impl Area {
     pub(crate) fn of(route: &Route) -> Option<Area> {
         match route {
             Route::Topic { .. } => Some(Area::Overview),
+            Route::Evidence { .. } => Some(Area::Evidence),
+            Route::Understanding { .. } => Some(Area::Understanding),
+            Route::Decision { .. } => Some(Area::Decision),
             Route::ImpactReview { .. } => Some(Area::Impact),
             Route::Artifacts { .. } | Route::Handoff { .. } => Some(Area::Artifacts),
             Route::Concepts { .. } => Some(Area::Concepts),
@@ -50,6 +56,9 @@ impl Area {
     pub(crate) fn label(self) -> Msg {
         match self {
             Area::Overview => Msg::AreaOverview,
+            Area::Evidence => Msg::AreaEvidence,
+            Area::Understanding => Msg::AreaUnderstanding,
+            Area::Decision => Msg::AreaDecision,
             Area::Impact => Msg::AreaImpact,
             Area::Artifacts => Msg::AreaArtifacts,
             Area::Concepts => Msg::AreaConcepts,
@@ -63,7 +72,10 @@ impl Area {
 pub(crate) fn topic_id_of(route: &Route) -> Option<&str> {
     match route {
         Route::Topic { id } => Some(id),
-        Route::SharingSettings { topic_id }
+        Route::Evidence { topic_id }
+        | Route::Understanding { topic_id }
+        | Route::Decision { topic_id }
+        | Route::SharingSettings { topic_id }
         | Route::ImpactReview { topic_id }
         | Route::ClientRelay { topic_id }
         | Route::Artifacts { topic_id }
@@ -342,51 +354,11 @@ fn AreaLink(to: Route, label: Msg, current: bool, control: NavControl) -> Elemen
     }
 }
 
-/// A link to a section of the topic overview. From the overview the browser
-/// follows the fragment inside the document; from another area the router
-/// moves to the overview (no document reload), so the navigation closes and
-/// focus moves to the screen after the destination, and the section is brought
-/// into view once the screen has drawn it.
-#[component]
-fn SectionLink(
-    topic_id: String,
-    fragment: &'static str,
-    label: Msg,
-    overview: bool,
-    control: NavControl,
-) -> Element {
-    let t = use_text();
-    let label = t.get(label);
-    let href = format!("/topic/{topic_id}#{fragment}");
-    let target = href.clone();
-    rsx! {
-        li {
-            a {
-                class: "workspace-nav__link",
-                href: "{href}",
-                onclick: move |event: MouseEvent| {
-                    let mut control = control;
-                    // A modified click keeps the browser's own behavior.
-                    if !overview && event.modifiers().is_empty() {
-                        event.prevent_default();
-                        navigator().push(target.clone());
-                        crate::section_scroll::scroll_into_view_when_drawn(fragment);
-                    }
-                    control.after_navigation();
-                    crate::section_scroll::focus_main_when_settled();
-                },
-                "{label}"
-            }
-        }
-    }
-}
-
 #[component]
 fn TopicSection(topic: CurrentTopic, control: NavControl) -> Element {
     let t = use_text();
     let id = topic.id.clone();
     let area = topic.area;
-    let overview = area == Area::Overview;
     rsx! {
         p { class: "workspace-nav__label", "{t.get(Msg::NavCurrentTopicGroup)}" }
         p { class: "workspace-nav__topic", "{topic.title}" }
@@ -398,15 +370,30 @@ fn TopicSection(topic: CurrentTopic, control: NavControl) -> Element {
                 current: area == Area::Overview,
                 control,
             }
-            SectionLink { topic_id: id.clone(), fragment: "evidence", label: Msg::AreaEvidence, overview, control }
-            SectionLink {
-                topic_id: id.clone(),
-                fragment: "understanding",
-                label: Msg::AreaUnderstanding,
-                overview,
+            AreaLink {
+                to: Route::Evidence {
+                    topic_id: id.clone(),
+                },
+                label: Msg::AreaEvidence,
+                current: area == Area::Evidence,
                 control,
             }
-            SectionLink { topic_id: id.clone(), fragment: "decision", label: Msg::AreaDecision, overview, control }
+            AreaLink {
+                to: Route::Understanding {
+                    topic_id: id.clone(),
+                },
+                label: Msg::AreaUnderstanding,
+                current: area == Area::Understanding,
+                control,
+            }
+            AreaLink {
+                to: Route::Decision {
+                    topic_id: id.clone(),
+                },
+                label: Msg::AreaDecision,
+                current: area == Area::Decision,
+                control,
+            }
         }
         p { id: "nav-other", class: "workspace-nav__label workspace-nav__divider",
             "{t.get(Msg::NavOtherAreas)}"
@@ -526,6 +513,24 @@ mod tests {
     fn routes_for(id: &str) -> Vec<(Route, Area)> {
         vec![
             (Route::Topic { id: id.into() }, Area::Overview),
+            (
+                Route::Evidence {
+                    topic_id: id.into(),
+                },
+                Area::Evidence,
+            ),
+            (
+                Route::Understanding {
+                    topic_id: id.into(),
+                },
+                Area::Understanding,
+            ),
+            (
+                Route::Decision {
+                    topic_id: id.into(),
+                },
+                Area::Decision,
+            ),
             (
                 Route::ImpactReview {
                     topic_id: id.into(),

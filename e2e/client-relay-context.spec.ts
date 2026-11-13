@@ -6,7 +6,7 @@ import {
   cliLive, commandId, conflict, contextCause, contextResult, contextRowCause, decisionPanel, disclosure, duplicate, escape, events, executionItem,
   executionRequest, executionsRead, fillClientAnswer, form, freshCommand, haltedOpen, haltedState, impactAt, impactChange, impactReview, live, noLeaks,
   noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview, openOfficialView, openPreview,
-  openTopicAttention, poseClientQuestion, probe, readyUnderstanding, reconsiderationPanel, reconsiderationRecord, recordClientAnswer, registerExecution,
+  goToArea, openTopicAttention, poseClientQuestion, probe, readyUnderstanding, reconsiderationPanel, reconsiderationRecord, recordClientAnswer, registerExecution,
   reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statusLine, tooMany, topicVersion, understanding, utcDay, utcMidnight, workbench,
 } from "./support";
 import type { ClientRelayResult, DecisionFixture } from "./support";
@@ -67,7 +67,7 @@ const claimMark = (claim_id: string, version: number): Mark => ({ claim: { claim
 const decisionV1: Mark = { decision: { wording_version: 1 } };
 const decisionBox = (wording: string) => `Decision wording v1: “${wording}”`;
 const statementsOf = (view: ClientRelayView) => view.questions.flatMap(question => question.answers.map(answer => answer.statement));
-/** The S-02 topic version line of the understanding record. */
+/** The topic version line of the understanding record (understanding area). */
 async function workbenchAt(page: Page, version: number, options?: { timeout: number }) {
   await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
 }
@@ -108,6 +108,8 @@ test("a member who is not related marks a claim and the decision in a client ans
     const a = flow.topicVersion;
     const t = a + 1;
     await officializeFirst(fixture, a);
+    // Executions and the client relay summary link are on the overview.
+    for (const page of fixture.pages) await goToArea(page, "overview");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await expect(executionItem(owner, 1)).toBeVisible(live);
 
@@ -249,18 +251,20 @@ test("a member who is not related marks a claim and the decision in a client ans
     await expect(consultant).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-statement-1$`));
     await expect(clientStatement(consultant, 1)).toBeInViewport();
 
-    // S-02: the irreversible execution is halted by reconsideration 1 and claim A keeps its state (marking is not a review).
+    // The overview: the irreversible execution is halted by reconsideration 1; the evidence and claims area: claim A keeps its state
+    // (marking is not a review); the understanding area reads the new topic version.
     const lists: AttentionList[] = [];
     for (const page of fixture.pages) {
       const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
       lists.push(await openTopicAttention<AttentionList>(page, topic));
       await halted;
-      await readyUnderstanding(page);
-      await workbenchAt(page, t);
       await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText(haltedState);
       await expect(executionRequest(page, 1)).toHaveText(haltedOpen(t, 1, 1));
+      await goToArea(page, "evidence");
       await expect(page.locator(`#claim-${ids.a}`).getByText(`${conditional} · Claim · Contributor: ${OWNER}`, { exact: true })).toBeVisible();
+      await goToArea(page, "understanding");
+      await workbenchAt(page, t);
     }
 
     // S-07 of both related members and the owner's S-08 give the statement as the reason, once, instead of the generic sentence.
@@ -271,6 +275,7 @@ test("a member who is not related marks a claim and the decision in a client ans
       await expect(record.getByText(cause, { exact: true })).toHaveCount(1);
       await expect(record).not.toContainText(genericReason);
     }
+    await goToArea(owner, "decision");
     await expect(decisionPanel(owner).getByText(cause, { exact: true })).toHaveCount(1);
     await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, cause)]);
 
@@ -280,6 +285,7 @@ test("a member who is not related marks a claim and the decision in a client ans
     expect(outdated!.links).toContainEqual(expect.objectContaining({ label: "Review the impact (S-09)", anchor: `impact-change-v${t}` }));
 
     // The official view of the member who recorded it shows reconsideration 1 opened by the statement.
+    await goToArea(consultant, "decision");
     await openOfficialView(consultant);
     const view = officialContent(consultant);
     await expect(view.locator("#official-current-heading")).toHaveText("Official version 1 (under reconsideration)");
@@ -345,7 +351,7 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
     await expect(first.locator("#client-statement-1-targets")).toHaveCount(0);
     await clientRelayAt(consultant, a);
 
-    // Nothing else changed: S-09 has no row, official version 1 stays current, S-02 stays at Topic v{a} and the owner got client relay notifications only.
+    // Nothing else changed: S-09 has no row, official version 1 stays current, the understanding area stays at Topic v{a} and the owner got client relay notifications only.
     const forTopic = async () => (await events(owner)).filter(entry => entry.notification.topic_id === topic);
     await expect.poll(async () => (await forTopic()).filter(entry => entry.notification.kind === "client_relay").length, live).toBeGreaterThanOrEqual(2);
     const impact = await openImpactReview<ImpactReviewRead>(observer, topic);
@@ -353,7 +359,9 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
     expect(impact.value.changes).toEqual([]);
     await expect(impactReview(observer).locator("#impact-review-empty")).toBeVisible();
     await expect(impactReview(observer).locator("ol#impact-changes > li")).toHaveCount(0);
+    await goToArea(owner, "understanding");
     await workbenchAt(owner, a);
+    await goToArea(owner, "decision");
     await openOfficialView(owner);
     await expect(officialContent(owner).locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     expect([...new Set((await forTopic()).map(entry => entry.notification.kind))]).toEqual(["client_relay"]);
@@ -434,7 +442,8 @@ test("a marked answer whose response is lost is confirmed by resending its exact
   try {
     const [owner, observer, consultant] = fixture.pages;
     const { topic, unique } = fixture;
-    // The observer's freshly loaded S-02 is the topic version baseline; there is no decision, so only claim A can be marked.
+    // The observer's understanding area is the topic version baseline; there is no decision, so only claim A can be marked.
+    await goToArea(observer, "understanding");
     const a = await topicVersion(observer);
     const initial = await openClientRelay<ClientRelayView>(consultant, topic);
     expect(initial.value.topic_version).toBe(a);
@@ -469,7 +478,7 @@ test("a marked answer whose response is lost is confirmed by resending its exact
     const lostResult = JSON.parse(lost!.text) as ClientRelayResult;
     expect(lostResult).toMatchObject({ question: 1, statement: 1, context_topic_version: a + 1 });
 
-    // The owner's S-11 and the observer's S-02 show the commit live.
+    // The owner's S-11 and the observer's understanding area show the commit live.
     await expect(clientStatement(owner, 1)).toHaveAttribute("data-context-change", "marked", live);
     await workbenchAt(observer, a + 1, live);
 
@@ -506,7 +515,7 @@ test("a marked answer whose response is lost is confirmed by resending its exact
     expect(settled.topic_version).toBe(a + 1);
     await expect(clientQuestion(consultant, 1).locator("ul#client-question-1-answers > li")).toHaveCount(1);
 
-    // S-09 has exactly the statement's row, without official content or reconsideration; S-02 reads Topic v{a+1}, not v{a+2}.
+    // S-09 has exactly the statement's row, without official content or reconsideration; the understanding area reads Topic v{a+1}, not v{a+2}.
     const impact = await openImpactReview<ImpactReviewRead>(consultant, topic);
     expect(impact.value.changes.map(change => change.topic_version)).toEqual([a + 1]);
     expect(impact.value.changes[0].official).toBeNull();

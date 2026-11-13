@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { commit, form, lastDisclosureSummary, openTopic, ready, signIn } from "./support";
+import { commit, form, lastDisclosureSummary, openEvidence, reloadWorkbench, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -80,7 +80,7 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     const member = await memberContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
     await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
-    for (const page of [owner, member]) { await openTopic(page, topic); }
+    for (const page of [owner, member]) { await openEvidence(page, topic); }
     const materials = member.getByRole("region", { name: "Materials", exact: true });
 
     const registration = await form(member, "Register material");
@@ -182,8 +182,7 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     await expect(claim.getByLabel(`${pdfTitle} v1`, { exact: true })).toHaveCount(0);
 
     // Someone who cannot see the material gets the same 404 as for a missing one.
-    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
-    await ready(owner);
+    await reloadWorkbench(owner);
     await expect(owner.locator(`#material-${registered.target_id}`)).toBeVisible();
     await expect(owner.locator(`#material-${privatePdf.target_id}`)).toHaveCount(0);
     const denied = await owner.request.get(privateUrl);
@@ -223,7 +222,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     const member = await memberContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
     await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
-    for (const page of [owner, member]) { await openTopic(page, topic); }
+    for (const page of [owner, member]) { await openEvidence(page, topic); }
 
     const registration = await form(member, "Register material");
     const file = registration.getByLabel("Material file", { exact: true });
@@ -272,8 +271,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await expect(claimRecord.getByRole("link", { name: `${pdfTitle} v1`, exact: true })).toBeVisible();
 
     // Extracted materials are offered as AI material.
-    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
-    await ready(owner);
+    await reloadWorkbench(owner);
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     for (const title of [pdfTitle, docxTitle]) {
@@ -366,7 +364,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     const member = await memberContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
     await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
-    for (const page of [owner, member]) { await openTopic(page, topic); }
+    for (const page of [owner, member]) { await openEvidence(page, topic); }
     const materials = member.getByRole("region", { name: "Materials", exact: true });
 
     const registration = await form(member, "Register material");
@@ -485,8 +483,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     const claim = await form(member, "Record claim");
     await expect(claim.getByLabel(`${markdownTitle} v1`, { exact: true })).toBeVisible();
     await expect(claim.getByLabel(`${imageTitle} v1`, { exact: true })).toHaveCount(0);
-    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
-    await ready(owner);
+    await reloadWorkbench(owner);
     await expect(owner.locator(`#material-${registered.target_id}`)).toBeVisible();
     await owner.getByRole("button", { name: "Open private session", exact: true }).click();
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();

@@ -446,6 +446,7 @@ async fn committed_status(path: &str, fails: bool) -> dioxus::fullstack::StatusC
                         locale: UiLocale::En,
                         identity: None,
                         topics: None,
+                        refusal: None,
                     },
                 )
             };
@@ -511,6 +512,81 @@ const MAIN_FLOW: [&str; 4] = [
     "Decision",
 ];
 const OTHER_AREAS: [&str; 4] = ["Impact", "Artifacts", "Concepts", "Client relay"];
+/// The routes the topic frame wraps: its own refusal and loading screens
+/// stand in for them, so the shell adds no area heading.
+const FRAME_PATTERNS: [&str; 4] = [
+    "/topic/{}",
+    "/topics/{}/evidence",
+    "/topics/{}/understanding",
+    "/topics/{}/decision",
+];
+
+#[test]
+fn a11y_shell_keyflow_main_flow_links_are_routes_and_exactly_one_is_current() {
+    let mine = Uuid::from_u128(0xabc);
+    let id = mine.to_string();
+    let topics = [listed(mine, "Pilot evidence")];
+    let flow = [
+        (format!("/topic/{id}"), "Overview"),
+        (format!("/topics/{id}/evidence"), "Evidence and claims"),
+        (
+            format!("/topics/{id}/understanding"),
+            "Understanding and stance",
+        ),
+        (format!("/topics/{id}/decision"), "Decision"),
+    ];
+    for (path, current) in &flow {
+        let html = shell_at(path, &topics);
+        let nav = nav_of(&html);
+        assert_eq!(
+            occurrences(nav, "aria-current=\"page\""),
+            1,
+            "{path}: {nav}"
+        );
+        for (link, name) in &flow {
+            // Every link of the main flow is the area's own path, no fragment.
+            let tag = between(nav, &format!("href=\"{link}\""), ">");
+            assert_eq!(
+                tag.contains("aria-current=\"page\""),
+                name == current,
+                "{path}: {name}: {nav}"
+            );
+        }
+        assert!(!nav.contains(&format!("/topic/{id}#")), "{path}: {nav}");
+    }
+}
+
+#[test]
+fn a11y_shell_keyflow_the_frames_routes_show_one_and_the_same_unavailable_screen() {
+    let someone_elses = Uuid::from_u128(0xdef).to_string();
+    let mine = Uuid::from_u128(0xabc);
+    let topics = [listed(mine, "Pilot evidence")];
+    let refused = |path: &str| {
+        crate::test_support::render_refused(path, UiLocale::En, owner(), Some(topics.to_vec()))
+    };
+    let bodies: Vec<String> = FRAME_PATTERNS
+        .iter()
+        .map(|pattern| {
+            let html = refused(&pattern.replace("{}", &someone_elses));
+            assert_eq!(occurrences(&html, "<h1"), 1, "{pattern}: {html}");
+            between(&html, "id=\"main-content\"", "</main>").to_owned()
+        })
+        .collect();
+    // A real coded refusal: the unavailable screen, the same on every route,
+    // naming neither the topic nor the id.
+    assert!(bodies[0].contains("Topic unavailable"), "{}", bodies[0]);
+    assert!(!bodies[0].contains("Pilot evidence") && !bodies[0].contains(&someone_elses));
+    for body in &bodies[1..] {
+        assert_eq!(body, &bodies[0]);
+    }
+    // Positive control: an accessible topic that is not refused shows no
+    // unavailable screen on any of the four routes and names its title.
+    for pattern in FRAME_PATTERNS {
+        let html = shell_at(&pattern.replace("{}", &mine.to_string()), &topics);
+        assert!(!html.contains("Topic unavailable"), "{pattern}: {html}");
+        assert!(html.contains("Pilot evidence"), "{pattern}");
+    }
+}
 
 #[test]
 fn a11y_shell_keyflow_accessible_topic_names_area_title_and_header() {
@@ -519,6 +595,12 @@ fn a11y_shell_keyflow_accessible_topic_names_area_title_and_header() {
     let topics = [listed(mine, "Pilot evidence")];
     let surfaces = [
         (format!("/topic/{id}"), "Overview"),
+        (format!("/topics/{id}/evidence"), "Evidence and claims"),
+        (
+            format!("/topics/{id}/understanding"),
+            "Understanding and stance",
+        ),
+        (format!("/topics/{id}/decision"), "Decision"),
         (format!("/topics/{id}/impact"), "Impact"),
         (format!("/topics/{id}/artifacts"), "Artifacts"),
         (format!("/topics/{id}/handoff"), "Artifacts"),
@@ -553,14 +635,14 @@ fn a11y_shell_keyflow_accessible_topic_names_area_title_and_header() {
     assert_eq!(occurrences(nav, "aria-current=\"page\""), 1, "{nav}");
     assert_eq!(occurrences(nav, "Current location"), 1, "{nav}");
     // The handoff screen shows the artifacts area; the link says so itself.
-    let handoff = shell_at(&surfaces[3].0, &topics);
+    let handoff = shell_at(&format!("/topics/{id}/handoff"), &topics);
     let nav = nav_of(&handoff);
     assert_eq!(occurrences(nav, "aria-current=\"page\""), 1, "{nav}");
     assert_eq!(occurrences(nav, "Current location"), 1, "{nav}");
     let artifacts_tag = between(nav, &format!("href=\"/topics/{id}/artifacts\""), ">");
     assert!(artifacts_tag.contains("aria-current=\"page\""), "{nav}");
     // The sharing settings are no nav area: nothing in the navigation is current.
-    let sharing = shell_at(&surfaces[6].0, &topics);
+    let sharing = shell_at(&format!("/topics/{id}/sharing-settings"), &topics);
     assert!(!nav_of(&sharing).contains("aria-current"), "{sharing}");
     assert!(!nav_of(&sharing).contains("Current location"), "{sharing}");
 }
@@ -577,6 +659,9 @@ fn a11y_shell_keyflow_unlisted_topics_get_one_and_the_same_shell() {
     let missing = Uuid::from_u128(0x123).to_string();
     for pattern in [
         "/topic/{}",
+        "/topics/{}/evidence",
+        "/topics/{}/understanding",
+        "/topics/{}/decision",
         "/topics/{}/impact",
         "/topics/{}/artifacts",
         "/topics/{}/handoff",
@@ -606,7 +691,7 @@ fn a11y_shell_keyflow_unlisted_topics_get_one_and_the_same_shell() {
         // The three navigations are the same markup.
         assert_eq!(nav_of(&shells[0]), nav_of(&shells[1]), "{pattern}");
         assert_eq!(nav_of(&shells[0]), nav_of(&shells[2]), "{pattern}");
-        if pattern != "/topic/{}" {
+        if !FRAME_PATTERNS.contains(&pattern) {
             // An area screen has no heading of its own here, so the shell gives
             // the page its one h1: the area's name, the same for every address.
             let headings: Vec<&str> = shells

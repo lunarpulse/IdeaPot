@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, ask, decisionPanel, expectTopicVersionOf, kinds, live, noLeaks, openSession,
+  agreeOnWording, ask, decisionPanel, expectTopicVersionOf, goToArea, kinds, live, noLeaks, openSession,
   privatePanel, probe, refinementRegion, register, reloadReflected, remaining, replay,
   setupDecisionTopic, submitRefinement, suggestWording, uuids as uuid, wordingChange, wordingClarification, workbench,
 } from "./support";
@@ -106,7 +106,10 @@ test("private wording suggestions debit once despite a lost response and fill th
 
     register(fixture.directory, topic, `Fence ${unique}`);
     for (const [index, page] of [observer, consultant].entries()) {
+      // The new material is shown in the evidence and claims area; the wording suggestions are in the decision area.
+      await goToArea(page, "evidence");
       await expect(page.getByRole("heading", { name: `Fence ${unique}`, exact: true })).toBeVisible(live);
+      await goToArea(page, "decision");
       await expect(wordingClarification(page).getByRole("heading", { name: "AI wording suggestions (private)", exact: true })).toBeVisible();
       await expect(wordingClarification(page).getByText(index === 0 ? "Open your private session in Private AI facilitation to request a suggestion." : onlyRelated, { exact: true })).toBeVisible();
       await expect(wordingClarification(page).locator("#wording-clarifications > li")).toHaveCount(0);

@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersionOf, form, kinds, noLeaks, notificationKeys, officialContent,
-  officialize, openOfficialView, openPreview, previewOpener, previewRegion, probe, register, reloadReflected, replay, setupDecisionTopic as setup, stateDecision as state,
-  submitTo, understanding, uuid, workbench,
+  agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersionOf, form, goToArea, kinds, noLeaks, notificationKeys, officialContent,
+  officialize, openOfficialView, openPreview, openUnderstanding, previewOpener, previewRegion, probe, register, reloadReflected, replay, routes, setupDecisionTopic as setup,
+  stateDecision as state, submitTo, understanding, uuid, workbench,
 } from "./support";
 import type { OfficializePayload } from "./support";
 
@@ -102,7 +102,8 @@ test("any related member officializes the agreed wording, every member reads it 
     expect(Object.keys(notice.notification).sort()).toEqual(notificationKeys);
     expect(notice.notification.topic_id).toBe(topic);
 
-    // The bystander reads the official content without reloading the page.
+    // The bystander reads the official content on the overview without reloading the page.
+    await goToArea(consultant, "overview");
     const read = await openOfficialView<OfficialContentRead>(consultant);
     const official = officialContent(consultant);
     await expect(official.getByRole("heading", { level: 2, name: "Official content", exact: true })).toBeVisible();
@@ -113,13 +114,13 @@ test("any related member officializes the agreed wording, every member reads it 
     await expect(official.locator("#official-agreed-by > li")).toHaveText(agreedBy);
     await expect(official.getByText(/^Officialized by tracer_observer · .+ UTC$/)).toBeVisible();
     await expect(official.locator("#official-not-verification")).toHaveText(notVerification);
-    await expect(official.getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", "#decision");
+    await expect(official.getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", routes.decision(topic));
     await expect(official.getByRole("heading", { name: "Unresolved points in this topic", exact: true })).toBeVisible();
     await expect(official.getByText(openPointsIntro, { exact: true })).toBeVisible();
     await expect(official.locator("#official-open-points > li")).toHaveCount(3);
-    await expectPoint(official, "objection", `Objection by tracer_consultant to “${claims.writtenBody}” — under review`, claims.written);
-    await expectPoint(official, "dispute", `“${claims.coverageBody}” disputes “${claims.writtenBody}” — unresolved`, claims.coverage);
-    await expectPoint(official, "conditional", `Conditional assumption: “${claims.writtenBody}”`, claims.written);
+    await expectPoint(official, "objection", `Objection by tracer_consultant to “${claims.writtenBody}” — under review`, topic, claims.written);
+    await expectPoint(official, "dispute", `“${claims.coverageBody}” disputes “${claims.writtenBody}” — unresolved`, topic, claims.coverage);
+    await expectPoint(official, "conditional", `Conditional assumption: “${claims.writtenBody}”`, topic, claims.written);
     for (const id of ["#official-reconsideration", "#official-not-current"]) await expect(official.locator(id)).toHaveCount(0);
     await expect(official.locator("#official-wording-fact")).toHaveCount(0);
     await expect(official.getByRole("heading", { name: "Past official versions", exact: true })).toHaveCount(0);
@@ -148,7 +149,7 @@ test("any related member officializes the agreed wording, every member reads it 
       await expect(officialContent(page)).toHaveCount(0);
     }
 
-    // An unresolved point leads back to the claim in the exploration view.
+    // An unresolved point leads back to the claim in the exploration view of the evidence and claims area.
     await official.locator('#official-open-points > li[data-point-kind="objection"]').getByRole("link", { name: "Open in exploration view", exact: true }).click();
     await expect(consultant.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(officialContent(consultant)).toHaveCount(0);
@@ -161,6 +162,7 @@ test("any related member officializes the agreed wording, every member reads it 
     // Officializing changed no claim state, review history, objection or relation.
     const after = await workbenchRead(owner, fixture.workbenchRequest);
     expect({ claims: after.claims, relations: after.relations }).toEqual({ claims: before.claims, relations: before.relations });
+    await goToArea(owner, "evidence");
     await expect(owner.locator(`#claim-${claims.written}`).getByText("Conditional assumption · Claim · Contributor: tracer_owner", { exact: true })).toBeVisible();
     await expect(owner.locator(`#claim-${claims.coverage}`).getByText("Verified fact · Claim · Contributor: tracer_owner", { exact: true })).toBeVisible();
   } finally { await fixture.close(); }
@@ -225,7 +227,8 @@ test("officialization is refused without explicit agreement at the current topic
     expect(unrelated.ok).toBe(false);
     expect(unrelated.text).toContain(onlyRelated);
 
-    // None of the three refusals notified anyone: a later fence arrives without an agreement change.
+    // None of the three refusals notified anyone: a later fence arrives (on the evidence and claims area) without an agreement change.
+    await goToArea(consultant, "evidence");
     await expect.poll(async () => (await kinds(consultant)).includes("material")).toBe(true);
     const seen = (await kinds(consultant)).filter(kind => kind === "material").length;
     const fenceTitle = `Second fence ${unique}`;
@@ -233,14 +236,21 @@ test("officialization is refused without explicit agreement at the current topic
     await expect.poll(async () => (await kinds(consultant)).filter(kind => kind === "material").length).toBeGreaterThan(seen);
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
     expect(await kinds(consultant)).not.toContain("agreement");
+    await goToArea(consultant, "decision");
     const unchanged = await reloadReflected<OfficialContentRead>(observer, view, "Reload official content", "read_official_content_reflected");
     expect(unchanged).toMatchObject({ topic_version: now, current: null, past: [] });
     await expect(view.getByRole("heading", { level: 2, name: "No official content yet", exact: true })).toBeVisible();
 
-    // Both related members align and agree again at the current topic version; then officializing succeeds.
-    for (const page of [owner, observer]) await expectTopicVersionOf(understanding(page), decisionPanel(observer));
+    // Both related members align and agree again at the current topic version; then officializing succeeds. The observer keeps the
+    // decision area (and its invalidated preview) open and checks understanding in a second tab of the same session.
+    await goToArea(owner, "understanding");
+    const observerUnderstanding = await observer.context().newPage();
+    await openUnderstanding(observerUnderstanding, topic);
+    for (const page of [owner, observerUnderstanding]) await expectTopicVersionOf(understanding(page), decisionPanel(observer));
     await checkUnderstanding(owner, flow.question, flow.ownerAnswer, flow.ownerCheckReason);
-    await checkUnderstanding(observer, flow.question, flow.observerAnswer, flow.observerCheckReason);
+    await checkUnderstanding(observerUnderstanding, flow.question, flow.observerAnswer, flow.observerCheckReason);
+    await observerUnderstanding.close();
+    await goToArea(owner, "decision");
     await state(owner, "Agree", "RelatedMembers", flow.ownerReason);
     await state(observer, "Agree", "Holder", flow.observerReason);
     for (const page of fixture.pages) await expect(decisionPanel(page).getByText(consensusOn(1), { exact: true })).toBeVisible();
@@ -392,9 +402,9 @@ async function workbenchRead(page: Page, request: Request): Promise<WorkbenchRea
   return body.value;
 }
 
-async function expectPoint(official: Locator, kind: string, text: string, claim: string) {
+async function expectPoint(official: Locator, kind: string, text: string, topic: string, claim: string) {
   const point = official.locator(`#official-open-points > li[data-point-kind="${kind}"]`);
   await expect(point).toHaveCount(1);
   await expect(point).toHaveText(new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*Open in exploration view$`));
-  await expect(point.getByRole("link", { name: "Open in exploration view", exact: true })).toHaveAttribute("href", `#claim-${claim}`);
+  await expect(point.getByRole("link", { name: "Open in exploration view", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${claim}`);
 }

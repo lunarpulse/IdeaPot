@@ -30,6 +30,7 @@ fn join_ids<const N: usize>(ids: [Option<String>; N]) -> Option<String> {
 /// A button. `busy` disables it (no double run) and shows `busy_label`;
 /// `blocked_reason` keeps it focusable (`aria-disabled`, click ignored) and
 /// states the reason in adjacent text linked by `aria-describedby`.
+/// `pressed` makes it a toggle button (`aria-pressed`).
 #[component]
 pub fn ActionControl(
     id: String,
@@ -42,6 +43,7 @@ pub fn ActionControl(
     #[props(default)] described_by: Option<String>,
     #[props(default)] expanded: Option<bool>,
     #[props(default)] controls: Option<String>,
+    #[props(default)] pressed: Option<bool>,
     #[props(default)] lang: Option<&'static str>,
     #[props(default)] onclick: Option<EventHandler<MouseEvent>>,
     #[props(default)] onmounted: Option<EventHandler<MountedEvent>>,
@@ -72,6 +74,7 @@ pub fn ActionControl(
             "aria-describedby": describedby,
             "aria-expanded": expanded.map(|open| if open { "true" } else { "false" }),
             "aria-controls": controls,
+            "aria-pressed": pressed.map(|on| if on { "true" } else { "false" }),
             lang,
             onmounted: move |event| {
                 if let Some(handler) = onmounted {
@@ -181,15 +184,14 @@ pub fn InputControl(
 }
 
 /// A status sentence. Success and info are polite `status`; warning and error
-/// are `alert`. The symbol is decorative (`aria-hidden`); the text carries the
-/// meaning, so colour is never the only signal.
+/// are `alert`. The symbol is drawn by the stylesheet (a `::before` with an
+/// empty alternative text), so it is neither part of the element's text nor
+/// announced; the text carries the meaning, so colour is never the only signal.
 #[component]
 pub fn FeedbackMessage(id: String, tone: Tone, text: String) -> Element {
-    let (role, symbol) = match tone {
-        Tone::Success => ("status", "✓"),
-        Tone::Info => ("status", "i"),
-        Tone::Warning => ("alert", "!"),
-        Tone::Error => ("alert", "✕"),
+    let role = match tone {
+        Tone::Success | Tone::Info => "status",
+        Tone::Warning | Tone::Error => "alert",
     };
     rsx! {
         p {
@@ -202,8 +204,46 @@ pub fn FeedbackMessage(id: String, tone: Tone, text: String) -> Element {
                 Tone::Warning => "feedback-message feedback-message--warning",
                 Tone::Error => "feedback-message feedback-message--error",
             },
-            span { "aria-hidden": "true", class: "feedback-message__symbol", "{symbol}" }
             span { "{text}" }
+        }
+    }
+}
+
+/// A native `details` disclosure (DESIGN detail-disclosure). The summary
+/// carries a decorative direction symbol (`aria-hidden`; the stylesheet
+/// turns it when open) and the optional `note`, a sentence that stays visible
+/// while the details are closed (an access limit, say). `p` is not allowed in
+/// `summary`, so the note is a block `span` inside it.
+#[component]
+pub fn DetailDisclosure(
+    id: String,
+    summary: String,
+    #[props(default)] note: Option<String>,
+    children: Element,
+) -> Element {
+    rsx! {
+        details { id: "{id}", class: "detail-disclosure", "data-component": "detail-disclosure",
+            summary { class: "detail-disclosure__summary",
+                span { "aria-hidden": "true", class: "detail-disclosure__glyph", "▸" }
+                span { class: "detail-disclosure__text", "{summary}" }
+                if let Some(note) = note {
+                    span { class: "detail-disclosure__note", "{note}" }
+                }
+            }
+            div { class: "detail-disclosure__body", {children} }
+        }
+    }
+}
+
+/// "Nothing here yet" in one place: the sentence, then only the start
+/// actions the viewer is allowed (`children`). A polite `status`, so it is
+/// announced when a list empties.
+#[component]
+pub fn EmptyState(text: String, children: Element) -> Element {
+    rsx! {
+        div { class: "empty-state", "data-component": "empty-state", role: "status",
+            p { class: "empty-state__text", "{text}" }
+            {children}
         }
     }
 }
@@ -416,8 +456,134 @@ mod tests {
                 html.contains(&format!("role=\"{role}\"")),
                 "{tone:?}: {html}"
             );
-            assert!(html.contains("aria-hidden=\"true\""), "{html}");
+            // The symbol is the stylesheet's (not text, not announced).
+            assert!(!html.contains("aria-hidden"), "{html}");
             assert!(html.contains("<span>Done.</span>"), "{html}");
         }
+    }
+
+    #[component]
+    fn Pressable(pressed: Option<bool>) -> Element {
+        rsx! {
+            ActionControl {
+                id: "official",
+                label: "Official view",
+                kind: ActionKind::Secondary,
+                pressed,
+            }
+        }
+    }
+
+    #[test]
+    fn toggle_action_reports_pressed_state_only_when_it_is_a_toggle() {
+        let html = render(
+            Pressable,
+            PressableProps {
+                pressed: Some(true),
+            },
+        );
+        assert!(html.contains("aria-pressed=\"true\""), "{html}");
+        let html = render(
+            Pressable,
+            PressableProps {
+                pressed: Some(false),
+            },
+        );
+        assert!(html.contains("aria-pressed=\"false\""), "{html}");
+        let html = render(Pressable, PressableProps { pressed: None });
+        assert!(!html.contains("aria-pressed"), "{html}");
+    }
+
+    #[component]
+    fn Disclosure(note: bool) -> Element {
+        rsx! {
+            DetailDisclosure {
+                id: "claim-history-1",
+                summary: "Review history",
+                note: if note { Some("1 hidden item".to_string()) } else { None },
+                p { "First review" }
+            }
+        }
+    }
+
+    /// The part of `html` between `open` and the first `close` after it.
+    fn between<'a>(html: &'a str, open: &str, close: &str) -> &'a str {
+        let start = html
+            .find(open)
+            .unwrap_or_else(|| panic!("no {open}: {html}"));
+        let rest = &html[start..];
+        let end = rest
+            .find(close)
+            .unwrap_or_else(|| panic!("no {close}: {html}"));
+        &rest[..end]
+    }
+
+    #[test]
+    fn detail_disclosure_names_itself_and_keeps_the_note_in_the_summary() {
+        let html = render(Disclosure, DisclosureProps { note: true });
+        assert!(html.starts_with("<details"), "{html}");
+        assert!(html.contains("id=\"claim-history-1\""), "{html}");
+        assert!(html.contains("class=\"detail-disclosure\""), "{html}");
+        assert!(
+            html.contains("data-component=\"detail-disclosure\""),
+            "{html}"
+        );
+        let summary = between(&html, "<summary", "</summary>");
+        assert!(
+            summary.contains("class=\"detail-disclosure__summary\""),
+            "{html}"
+        );
+        assert!(summary.contains(">Review history</span>"), "{html}");
+        assert!(
+            summary
+                .contains("<span aria-hidden=\"true\" class=\"detail-disclosure__glyph\">▸</span>"),
+            "{html}"
+        );
+        // The note stays visible while closed: inside the summary.
+        assert!(
+            summary.contains("class=\"detail-disclosure__note\">1 hidden item</span>"),
+            "{html}"
+        );
+        // The details live in the body, after the summary.
+        let body = between(&html, "<div class=\"detail-disclosure__body\"", "</div>");
+        assert!(body.contains("<p>First review</p>"), "{html}");
+        assert!(!summary.contains("First review"), "{html}");
+
+        let html = render(Disclosure, DisclosureProps { note: false });
+        assert!(!html.contains("detail-disclosure__note"), "{html}");
+        assert!(html.contains(">Review history</span>"), "{html}");
+    }
+
+    #[component]
+    fn Empty(start: bool) -> Element {
+        rsx! {
+            EmptyState { text: "None yet",
+                if start {
+                    button { "Record a claim" }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_state_says_so_and_offers_only_the_given_start_actions() {
+        let html = render(Empty, EmptyProps { start: true });
+        let root = between(&html, "<div", ">");
+        assert!(root.contains("class=\"empty-state\""), "{html}");
+        assert!(root.contains("data-component=\"empty-state\""), "{html}");
+        assert!(root.contains("role=\"status\""), "{html}");
+        assert!(
+            html.contains(
+                "<p class=\"empty-state__text\">None yet</p><button>Record a claim</button></div>"
+            ),
+            "{html}"
+        );
+
+        let html = render(Empty, EmptyProps { start: false });
+        assert!(
+            html.contains("<p class=\"empty-state__text\">None yet</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("<button"), "{html}");
     }
 }

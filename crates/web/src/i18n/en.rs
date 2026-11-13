@@ -141,5 +141,165 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         }
         Msg::ShellErrorRetry => "Try again".into(),
         Msg::ViewRefreshed => "View refreshed.".into(),
+        Msg::NextStepHeading => "Next step".into(),
+        Msg::NextStepNone => "No action is needed from you right now.".into(),
+        Msg::OverviewGuidance => "This is guidance, not an order: you can use every area and every action you are allowed without following it.".into(),
+        Msg::AttentionNoOther => "No other actions.".into(),
+        Msg::ContextSummaryHeading => "Current context".into(),
+        Msg::ContextSummaryNote => {
+            "Deterministic summary of the content you can access; not AI-generated.".into()
+        }
+        Msg::ViewClaim(title) => format!("View claim: {title}").into(),
+        Msg::InaccessibleEvidence(count) => format!(
+            "{count} cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"
+        )
+        .into(),
+        Msg::RelatedMembersHeading => "Related members".into(),
+        Msg::RelatedMember { handle, reason } => format!("{handle}: {reason}").into(),
+        Msg::ScopeObjectionLink => "Participation scope and objections".into(),
+        Msg::AreaStatusHeading => "Areas".into(),
+        Msg::AreaStatusEvidence {
+            materials,
+            claims,
+            inaccessible,
+        } => {
+            if inaccessible == 0 {
+                format!("{materials} materials · {claims} claims").into()
+            } else {
+                format!(
+                    "{materials} materials · {claims} claims · {inaccessible} cited evidence items you cannot access"
+                )
+                .into()
+            }
+        }
+        Msg::AreaOpen(area) => format!("Open {area}").into(),
+        Msg::HeaderPurpose(purpose) => format!("Purpose: {purpose}").into(),
+        Msg::HeaderVersions { purpose, topic } => {
+            format!("Purpose v{purpose} · Topic v{topic}").into()
+        }
+        Msg::PurposeChanged { by, at, reason } => {
+            format!("Changed by {by} at {at}: {reason}").into()
+        }
+        Msg::FreshnessCurrent => "Up to date".into(),
+        Msg::FreshnessUpdating => "Updating…".into(),
+        Msg::FreshnessNotCurrent => {
+            "Not current: updates could not be loaded. Your current view has been kept.".into()
+        }
+        Msg::ReadAgain => "Read again".into(),
+        Msg::ContentViewsLabel => "Content view".into(),
+        Msg::ContentViewExploration => "Exploration view".into(),
+        Msg::ContentViewOfficial => "Official view".into(),
+        Msg::ViewSelected => "Selected".into(),
+        Msg::TopicLoading => "Loading topic…".into(),
+        Msg::TopicContentFailed => "This topic's content could not be loaded.".into(),
+        Msg::ClaimsHeading => "Claims".into(),
+        Msg::RecordClaimOpen => "Record a claim".into(),
+        Msg::FormClose => "Close".into(),
+        Msg::ClaimMeta {
+            state,
+            form,
+            contributor,
+        } => format!("{state} · {form} · Contributor: {contributor}").into(),
+        Msg::ClaimNotAdopted => "Not adopted as true".into(),
+        Msg::ClaimCondition(condition) => format!("Condition: {condition}").into(),
+        Msg::ClaimScope(scope) => format!("Valid scope: {scope}").into(),
+        Msg::ValueUnknown => "Unknown".into(),
+        Msg::ClaimUntitled => "Claim".into(),
+        Msg::CitationVersion { title, version } => format!("{title} v{version}").into(),
+        Msg::CitationNow(version) => format!(" (now v{version})").into(),
+        Msg::ClaimEvidenceChanged => {
+            "Not current: cited evidence changed after this claim was recorded. Review needed."
+                .into()
+        }
+        Msg::ReviewImpact => "Review the impact".into(),
+        Msg::ClaimEvidenceUnavailable(count) => format!(
+            "Evidence withdrawn/unavailable — {count} cited evidence item(s). Review needed."
+        )
+        .into(),
+        Msg::PrivateRevision { previous, current } => format!(
+            "Cited material revised: v{previous} → v{current} (your Only-me material) — review needed"
+        )
+        .into(),
+        Msg::ClientStatementChanged => "Not current: a client statement this claim interprets was corrected, or the client later superseded it. Review needed.".into(),
+        Msg::MeaningCorrected => "A concept meaning this claim is linked to was corrected.".into(),
+        Msg::TeamInterpretationOf => {
+            "Team interpretation (written by the team, not a client statement) of:".into()
+        }
+        Msg::StatementKindAnswerTo(question) => {
+            format!("client answer to question {question}").into()
+        }
+        Msg::StatementKindAnswer => "client answer".into(),
+        Msg::StatementKindOpinion => "client opinion".into(),
+        Msg::CitedStatement(statement) => format!("Client statement {statement}").into(),
+        Msg::CitedStatementKind { statement, kind } => {
+            format!("Client statement {statement} ({kind})").into()
+        }
+        Msg::StatementCorrected {
+            statement,
+            now,
+            cited,
+        } => format!("Client statement {statement} (now wording v{now}; cited v{cited})").into(),
+        Msg::StatementSuperseded { statement, head } => {
+            format!("Client statement {statement} (superseded by statement {head})").into()
+        }
+        Msg::MeaningCorrection {
+            concept,
+            meaning,
+            linked,
+            current,
+        } => format!("Concept {concept}, meaning {meaning}: linked v{linked} (now v{current})")
+            .into(),
+        Msg::OpenConceptLink => "Open concept".into(),
+        Msg::ReviewHistory => "Review history".into(),
+        Msg::ReviewEntry {
+            previous,
+            state,
+            reviewer,
+            at,
+        } => {
+            let previous = previous.unwrap_or_else(|| "Recorded".to_owned());
+            format!("{previous} → {state} · {reviewer} · {at}").into()
+        }
+        Msg::ReviewResult(result) => match result {
+            Some(result) => result.into(),
+            None => "Unknown".into(),
+        },
+        Msg::ObjectionsHeading => "Objections".into(),
+        Msg::ObjectionRaised { status, by, at } => {
+            format!("{status} · Raised by {by} · {at}").into()
+        }
+        Msg::ObjectionTarget { title, version } => {
+            format!("Target evidence: {title} v{version}").into()
+        }
+        Msg::ObjectionMaintained { member, at } => {
+            format!("{member} maintained their position · {at}").into()
+        }
+        Msg::ObjectionResolved { status, by, at } => {
+            format!("{status} · Resolved by {by} · {at}").into()
+        }
+        Msg::NoReasonRecorded => "No reason recorded".into(),
+        Msg::ObjectionCorrected {
+            previous,
+            state,
+            result,
+        } => format!("Corrected after objection: {previous} → {state}; result {result}").into(),
+        Msg::ViewPreviousState => "View previous state in review history".into(),
+        Msg::RelationsHeading => "Directed relations".into(),
+        Msg::InvariantsHeading => "Invariants".into(),
+        Msg::InvariantSource(source) => format!("Source: {source}").into(),
+        Msg::InvariantApplicability(applicability) => {
+            format!("Applicability: {applicability}").into()
+        }
+        Msg::ChangeHistory => "Change history".into(),
+        Msg::ChangeVersion(version) => format!("Version {version}").into(),
+        Msg::ChangeStatement(statement) => format!("Statement: {statement}").into(),
+        Msg::ChangeReason(reason) => format!("Reason: {reason}").into(),
+        Msg::ChangedBy { who, at } => format!("Changed by {who} at {at}").into(),
+        Msg::MaterialsHeading => "Materials".into(),
+        Msg::ShareAction => "Share".into(),
+        Msg::EmptyNone => "None yet".into(),
+        Msg::EvidenceEmpty => "No evidence or claims yet.".into(),
+        Msg::EvidenceReliedOn(count) => format!("Evidence and claims this relies on ({count})").into(),
+        Msg::SummaryEmpty => "The summary has no judgments, conditions or disagreements yet.".into(),
     }
 }

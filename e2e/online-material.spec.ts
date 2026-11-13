@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
 import {
   cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, live, noLeaks, notified, onlinePreview,
-  onlineRegister, openMembersFixture, openSession, openTopic, probe, ready, register, replay, routes, seedMembersTopic, signInMembers,
+  onlineRegister, openEvidence, openMembersFixture, openSession, probe, readAgainButton, ready, register, reloadWorkbench, replay, routes, seedMembersTopic, signInMembers,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -67,7 +67,7 @@ async function open(browser: Browser, label: string): Promise<Online> {
     const { topic } = seedMembersTopic(fixture, label);
     await signInMembers(fixture.pages);
     const [owner, observer, consultant] = fixture.pages;
-    for (const page of [owner, observer]) { await openTopic(page, topic); }
+    for (const page of [owner, observer]) { await openEvidence(page, topic); }
     return { fixture, topic, owner, observer, consultant, paths: [] };
   } catch (error) {
     await fixture.close();
@@ -175,7 +175,7 @@ test("a member previews an allowed online document and registers it for themselv
     for (const secret of secrets) expect(containsJsonString(await events(observer), secret), secret).toBe(false);
     const [observerRead] = await Promise.all([
       observer.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench")),
-      observer.getByRole("button", { name: "Reload workbench", exact: true }).click(),
+      readAgainButton(observer).click(),
     ]);
     const observerText = await observerRead.text();
     expect(observerText).toContain(fenceTitle);
@@ -190,7 +190,7 @@ test("a member previews an allowed online document and registers it for themselv
       if (url.includes("/api/") && !url.includes("/api/events")) answers.push(response.text().catch(() => ""));
     };
     consultant.on("response", collect);
-    await consultant.goto(routes.topic(topic));
+    await consultant.goto(routes.evidence(topic));
     await expect(consultant.getByRole("heading", { name: "Topic unavailable" })).toBeVisible();
     consultant.off("response", collect);
     expect(answers.length).toBeGreaterThan(0);
@@ -427,8 +427,7 @@ test("a lost registration response keeps its recovery through live updates and R
     await expect(owner.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible(cliLive);
     await expect(owner.getByText(unknownOutcome, { exact: true })).toBeVisible();
     await expect(retry).toBeEnabled();
-    await owner.getByRole("button", { name: "Reload workbench", exact: true }).click();
-    await ready(owner);
+    await reloadWorkbench(owner);
     await expect(owner.locator(`#material-${lostResult.material_id}`).getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect(owner.getByText(unknownOutcome, { exact: true })).toBeVisible();
     await expect(retry).toBeEnabled();

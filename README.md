@@ -366,7 +366,11 @@ the screen to the catalog (`crates/web/src/i18n/`), the shared controls
 stylesheet's `@design-components` block, and a migrated module is never removed.
 The scope includes the sign-in screen, the home, the page titles, the refusal
 screen and the application shell (`app_shell.rs`, `workspace_nav.rs`,
-`context_header.rs`, `not_found.rs`).
+`context_header.rs`, `not_found.rs`) and the topic screens (`overview.rs`,
+`context_summary.rs`, `claim_record.rs`, `topic_links.rs`, `topic_areas.rs`, and
+the evidence-and-claims parts of `workbench.rs`; the frame in `routes.rs`, the
+understanding and decision panels, the private AI section and the sharing
+workspace are not yet in scope).
 Rules: C1–C5 (classes defined, no dynamic class, tokens declared and equal to
 DESIGN.md), T1–T4 (no literal user-visible text, no surface code `S-01`..`S-12`)
 and L1–L3 (the locale vocabulary stays in the locale files, which declare no
@@ -1020,10 +1024,11 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 66 spec files and 184 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 67 spec files and 189 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
+`topic-screen.spec.ts` (the restructured topic screen: the overview leads with the next step and the current context, then what needs attention and the state of each area, with no input in its core and a `[budget] topic-overview` line; the context summaries of the overview, the evidence-and-claims screen and the understanding-and-stance screen keep disagreements, conditions, uncertainty and access limits with a link to the claim, and a private material is never named; a claim is recorded from the on-demand form beside the claim list, which keeps its draft when closed, with a `[budget] topic-evidence` line; the header keeps the content view and the one freshness line across areas and survives a failed read; the understanding and decision screens open the evidence they rely on in place, the three area addresses refuse like the overview, with `[budget] topic-understanding` and `[budget] topic-decision` lines),
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
@@ -1081,7 +1086,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 65 baseline specifications first;
+The `existing` Playwright project runs the 66 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material

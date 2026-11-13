@@ -5,18 +5,19 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, attentionItems, attentionRead, attentionReasons, checkUnderstanding, commandId, commit, decisionPanel, disclosure,
-  executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, haltedClosed, haltedOpen, haltedState, holds,
-  impactAt, impactChange, impactRead, impactReview, impactScope, importArtifact, judgeScopeObjection, kinds, linkArtifact, live, missing,
-  noLeaks, officialContent, officialize, opened, openDisclosure, openHeading, openImpactReview, openOfficialView, openPreview,
+  agreeOnWording, attentionRead, attentionReasons, attentionText, checkUnderstanding, commandId, commit, contextHeader, contextSummary, decisionPanel, disclosure,
+  executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, goToArea, haltedClosed, haltedOpen, haltedState, holds,
+  impactAt, impactChange, impactRead, impactReview, impactScope, importArtifact, itemByKey, judgeScopeObjection, kinds, linkArtifact, live, missing,
+  noLeaks, officialContent, officialize, opened, openDecision, openDisclosure, openEvidence, openHeading, openImpactReview, openOfficialView, openPreview,
   openRefinement, openSession, openTopic, openTopicAttention, premiseStatus, previewOpener, previewRegion, probe, raiseScopeObjection,
-  readyTopic, readyUnderstanding, reconsiderationPanel, reconsiderationRecord, recordProgress, refinementRegion, registerExecution, relatedMembers,
+  reconsiderationPanel, reconsiderationRecord, recordProgress, refinementRegion, registerExecution, relatedMembers,
   reloadReflected, remaining, reofficializedLine, routes, run, scopeJudgedLine, scopeObjection, seedPremiseClaims, seedTopicAccounts,
-  settledTopicText, signIn, stateDecision, stateJudgment, submitRefinement, suggestWording, understanding, wordingClarification, workbench,
-  workbenchHeader, workbenchRoot,
+  settledTopicText, signIn, stateDecision, stateJudgment, submitRefinement, suggestWording, topicVersion, understanding, wordingClarification, workbench,
+  workbenchRoot, workspaceNav,
   closedByOfficial,
   importedImpactText,
 } from "./support";
+import { pin } from "./support";
 import type { DecisionFixture } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant", "minseo"] as const;
@@ -25,7 +26,7 @@ const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVE
 if (!process.env.IDEAPOT_CLI || passwords.some(value => !value) || !process.env.DEMO_JIMIN_PASSWORD) {
   throw new Error("Set IDEAPOT_CLI, all three TRACER account passwords, DEMO_MINSEO_PASSWORD and DEMO_JIMIN_PASSWORD");
 }
-type AttentionList = { items: { reason: string }[] };
+type AttentionList = { items: { item_key: string; reason: string }[] };
 type ExecutionRead = { executions: { number: number; state: string; held: { round: number }[]; judgment_request?: { topic_version: number } }[] };
 type ImpactRead = {
   topic_version: number;
@@ -34,7 +35,6 @@ type ImpactRead = {
     official: { official_version: number; reconsideration: { reconsideration: number; opened_by_this_change: boolean } } | null }[];
   scope: { objections: { objection: number; status: string }[] };
 };
-const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
 // Exact component/service strings: agreement.rs, official.rs, impact.rs, premise.rs,
 // context_reason.rs, execution.rs and scope_objection.rs; sibling specs exercise the base variants.
 const statusLine = (o: number, w: number, t: number) => `Official version ${o} records decision wording v${w} at Topic v${t}. Read it in the Official view of the topic workbench.`;
@@ -84,6 +84,35 @@ const premiseReason = "A premise of the decision changed — review needed.";
 const reconsiderationReason = "Official version 1 is under reconsideration after a recorded change.";
 const joined = "Reconsideration 1 was already open; this change was added to its causes.";
 
+/** The key of the attention item whose reason is `reason` (the overview shows the first item as the next step and the rest in the list). */
+function keyOf(list: AttentionList, reason: string): string {
+  const item = list.items.find(candidate => candidate.reason === reason);
+  expect(item, reason).toBeDefined();
+  return item!.item_key;
+}
+
+/** The topic version the decision panel of `page` (on the decision area) shows. */
+async function decisionVersion(page: Page): Promise<number> {
+  return Number((await decisionPanel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+}
+
+/** `noLeaks` on each of the open topic's four areas, which the single topic page used to show at once; ends on the decision area. */
+async function noLeaksOnAreas(page: Page, secrets: string[]) {
+  for (const area of ["overview", "evidence", "understanding", "decision"] as const) {
+    await goToArea(page, area);
+    await noLeaks(page, secrets);
+  }
+}
+
+
+/** What the old workbench root showed of `topic`: the evidence and claims area, and the overview's context summary (related members) and executions. */
+async function otherTopicText(page: Page, topic: string): Promise<string> {
+  await openEvidence(page, topic);
+  const evidence = await settledTopicText(page, workbenchRoot(page));
+  await openTopic(page, topic);
+  return [evidence, await settledTopicText(page, contextSummary(page)), await settledTopicText(page, executions(page))].join("\n");
+}
+
 async function setup(browser: Browser, label: string, options: { other?: boolean }) {
   const directory = mkdtempSync(join(tmpdir(), `ideapot-epic-officialization-${label}-`));
   const contexts = await Promise.all(handles.map(() => browser.newContext()));
@@ -111,14 +140,10 @@ async function setup(browser: Browser, label: string, options: { other?: boolean
     let otherBefore: string | undefined;
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      if (index === 2 && other) {
-        await openTopic(page, other, readyUnderstanding);
-        otherBefore = (await settledTopicText(page, workbenchRoot(page))).replace(readAt, "Read at [read timestamp]");
-      }
+      if (index === 2 && other) otherBefore = await otherTopicText(page, other);
       const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-      await page.goto(routes.topic(topic));
+      await openDecision(page, topic);
       requests.push((await loaded).request());
-      await readyTopic(page);
     }
     const fixture: DecisionFixture = {
       directory, unique, topic, pages, workbenchRequest: requests[0],
@@ -149,15 +174,19 @@ test("a premise change found by a related expert reopens the official decision, 
       expect(result.response.ok()).toBe(true);
       expect(await result.response.json()).toMatchObject({ official_version: 1 });
       for (const page of pages) await expect(page.locator("#decision-official-status")).toHaveText(statusLine(1, 1, a), live);
+      for (const page of pages) await goToArea(page, "overview");
       await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
       await registerExecution(observer, { name: `Pilot rollout ${unique}`, description: `Roll the pilot out to two teams ${unique}`, assignee: OWNER, reversibility: "reversible" });
       for (const page of pages) await expect(executionItem(page, 2)).toBeVisible(live);
+      await goToArea(member, "decision");
       await openOfficialView(member);
       await expect(member.locator("#official-current-heading")).toHaveText("Official version 1 (current)");
       await probe(member); await probe(consultant);
     });
     let t = 0;
+    let premiseKey = "";
     await test.step("5–8: Topic members evidence and UI premise review atomically reopen and halt", async () => {
+      await goToArea(observer, "evidence");
       const registration = await form(observer, "Register material");
       await registration.getByLabel("Material title").fill(`Team folder audit ${unique}`);
       await registration.getByLabel("Material file").setInputFiles({ name: "team-folder-audit.md", mimeType: "text/markdown", buffer: Buffer.from(`# Team folder audit ${unique}`) });
@@ -165,26 +194,45 @@ test("a premise change found by a related expert reopens the official decision, 
       await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
       const audit = await commit(observer, registration, "Register material");
       expect(audit.target_id).toBeTruthy();
+      await goToArea(observer, "decision");
       await expect(decisionPanel(observer).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a} ·`);
-      await expect(workbenchHeader(observer)).toContainText(`Topic v${a}`);
-      const executionReads = pages.map(page => executionsRead<ExecutionRead>(page, topic, value => value.executions.find(e => e.number === 1)?.state === "halted"));
-      const attentionReads = pages.map((page, index) => attentionRead<AttentionList>(page, topic, list => attentionReasons(list).includes(index < 2 ? reconsiderationReason : premiseReason)));
-      const review = await form(observer.locator(`#claim-${claims.q}`), "Review claim");
+      await expect(contextHeader(observer)).toContainText(`Topic v${a}`);
+      // Every member keeps the decision area and the overview open from before the review, the page itself where it already is and
+      // a second tab of the same session otherwise; R reviews the claim in another tab, so R's own decision area stays open too.
+      const secondTab = async (page: Page, open: (tab: Page) => Promise<void>) => {
+        const tab = await page.context().newPage();
+        await open(tab);
+        await settledTopicText(tab);
+        return tab;
+      };
+      const decisionViews = [await secondTab(owner, tab => openDecision(tab, topic)), observer, await secondTab(consultant, tab => openDecision(tab, topic)), member];
+      const overviews = [owner, await secondTab(observer, tab => openTopic(tab, topic)), consultant, await secondTab(member, tab => openTopic(tab, topic))];
+      const reviewer = await secondTab(observer, tab => openEvidence(tab, topic));
+      const stays = await Promise.all([...decisionViews, ...overviews].map(pin));
+      const executionReads = overviews.map(page => executionsRead<ExecutionRead>(page, topic, value => value.executions.find(e => e.number === 1)?.state === "halted"));
+      const attentionReads = overviews.map((page, index) => attentionRead<AttentionList>(page, topic, list => attentionReasons(list).includes(index < 2 ? reconsiderationReason : premiseReason)));
+      const review = await form(reviewer.locator(`#claim-${claims.q}`), "Review claim");
       await review.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
       await review.getByRole("checkbox", { name: `Team folder audit ${unique} v1`, exact: true }).check();
       await review.getByLabel("Review result", { exact: true }).fill(`Two team folders have no notes ${unique}`);
-      await commit(observer, review, "Review claim");
+      await commit(reviewer, review, "Review claim");
       await expect(decisionPanel(observer).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, live);
-      t = Number((await decisionPanel(observer).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+      t = await decisionVersion(observer);
       expect(t).toBe(a + 1);
-      for (const page of [owner, consultant, member]) await expectTopicVersionOf(decisionPanel(page), decisionPanel(observer));
-      for (const page of pages) {
+      for (const page of [decisionViews[0]!, decisionViews[2]!, member]) await expectTopicVersionOf(decisionPanel(page), decisionPanel(observer));
+      for (const page of decisionViews) {
         await expect(premiseStatus(page)).toHaveText(statusNeeded(1, t), live);
         await expect(page.locator("#decision-premise-changes > li")).toHaveCount(1);
         await expect(page.locator("#decision-premise-changes > li")).toContainText(premiseCause(q, p, t));
         await expect(page.locator("#decision-premise-changes")).toContainText(`Chain: “${p}” → “${q}”`);
         await expect(page.locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1));
         await expect(page.locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, premiseCause(q, p, t))]);
+      }
+      await expect(member.locator("#official-current-heading")).toHaveText("Official version 1 (under reconsideration)", live);
+      await expect(member.locator("#official-reconsideration")).toHaveText(pastAgreement(a, 1, t));
+      for (const text of [flow.wording, flow.conditions, flow.uncertainty]) await expect(officialContent(member)).toContainText(text);
+      await expect(member.locator("#official-premises > li")).toHaveText([`Conditional assumption: “${p}”`]);
+      for (const page of overviews) {
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted", live);
         await expect(page.locator("#execution-1-state")).toHaveText(haltedState);
         await expect(executionRequest(page, 1)).toHaveText(haltedOpen(t, 1, 1));
@@ -193,17 +241,17 @@ test("a premise change found by a related expert reopens the official decision, 
         await expect(page.locator("#execution-2-state")).toHaveText("Execution state: Not judged");
         await expect(executionRequest(page, 2)).toHaveText(neededOpen(t, 1, 1));
       }
-      await expect(member.locator("#official-current-heading")).toHaveText("Official version 1 (under reconsideration)", live);
-      await expect(member.locator("#official-reconsideration")).toHaveText(pastAgreement(a, 1, t));
-      for (const text of [flow.wording, flow.conditions, flow.uncertainty]) await expect(officialContent(member)).toContainText(text);
-      await expect(member.locator("#official-premises > li")).toHaveText([`Conditional assumption: “${p}”`]);
       await Promise.all(executionReads);
       const lists = await Promise.all(attentionReads);
+      for (const stayed of stays) await stayed();
+      for (const tab of [decisionViews[0]!, overviews[1]!, decisionViews[2]!, overviews[3]!, reviewer]) await tab.close();
+      for (const page of pages) await goToArea(page, "overview");
       for (const [index, { list }] of lists.entries()) {
         const reasons = attentionReasons(list);
         if (index < 2) expect(reasons).toEqual(expect.arrayContaining([reconsiderationReason, haltedReason(1, 1, 1), neededReason(2, 1, 1)]));
         else { expect(reasons).toContain(premiseReason); expect(reasons).not.toContain(reconsiderationReason); expect(reasons.filter(reason => /^Execution /.test(reason))).toEqual([]); }
       }
+      premiseKey = keyOf(lists[1].list, premiseReason);
       for (const page of [consultant, member]) await expect.poll(() => page.evaluate(() => window.sseProbeEvents.map(event => event.notification.kind)), live).toEqual(expect.arrayContaining(["agreement", "topic", "execution"]));
       await recordProgress(owner, 2, `First team onboarded ${unique}`, false);
       await expect(executionItem(owner, 2)).toContainText("Progress: In progress");
@@ -211,7 +259,8 @@ test("a premise change found by a related expert reopens the official decision, 
     });
     const people = [`${OBSERVER} — ${relatedRole(t)}; assignee of Execution 1`, `${OWNER} — ${ownerRole}; ${relatedRole(t)}; assignee of Execution 2`];
     await test.step("9–10: expert and unrelated member see cause-to-impact with viewer-scoped understanding", async () => {
-      const item = attentionItems(observer).filter({ hasText: `Reason: ${premiseReason}` });
+      const item = itemByKey(observer, premiseKey);
+      await expect(item).toContainText(`Reason: ${premiseReason}`);
       await expect(item.getByRole("link")).toHaveText(["Open decision and consensus", "Open the premise", "Review the impact (S-09)"]);
       await openImpactReview(observer, topic, () => item.getByRole("link", { name: "Review the impact (S-09)", exact: true }).click());
       await expect(observer).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-change-v${t}$`));
@@ -238,7 +287,7 @@ test("a premise change found by a related expert reopens the official decision, 
       await expect(reconsiderationRecord(impactReview(observer), "impact", 1)).toContainText(openLine(1, 1, t));
       await member.getByRole("button", { name: "Exploration view", exact: true }).click();
       await expect(member.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
-      await openImpactReview(member, topic, () => member.locator("#impact-review-link").click());
+      await openImpactReview(member, topic, () => workspaceNav(member).getByRole("link", { name: "Impact", exact: true }).click());
       for (const page of [observer, member]) {
         await expect(page.locator(`#impact-change-v${t}-people > li`)).toHaveText(people);
         await expect(page.locator(`#impact-change-v${t}-official-1-reconsideration`)).toHaveText("This change opened reconsideration 1.");
@@ -250,7 +299,8 @@ test("a premise change found by a related expert reopens the official decision, 
     const invariantCause = `Invariant “${invariantStatement}” was revised to v2`;
     await test.step("11–12: invariant revision joins the open reconsideration and records artifact impact only", async () => {
       const reads = [observer, member].map(page => impactRead<ImpactRead>(page, value => value.changes.length === 2));
-      await expect(workbenchHeader(owner)).toContainText(`Topic v${t}`, live);
+      await expect(contextHeader(owner)).toContainText(`Topic v${t}`, live);
+      await goToArea(owner, "evidence");
       const revise = await form(owner.locator(`#invariant-${invariant}`), "Revise invariant");
       await revise.getByLabel("Source", { exact: true }).fill(`Audit charter v2 ${unique}`);
       await revise.getByLabel("Applicability", { exact: true }).fill(`Every pilot decision and release ${unique}`);
@@ -280,7 +330,7 @@ test("a premise change found by a related expert reopens the official decision, 
     let t2 = 0;
     let causes: string[] = [];
     await test.step("13–18: every required party accepts the excluded operator, adding a third judge and current reason access", async () => {
-      await expect(consultant.locator("a#participation-scope-link")).toHaveText("Participation scope and objections (S-09)");
+      await expect(consultant.locator("a#participation-scope-link")).toHaveText("Participation scope and objections");
       await openImpactReview(consultant, topic, () => consultant.locator("a#participation-scope-link").click());
       await expect(consultant).toHaveURL(/#impact-scope$/);
       await expect(consultant.locator("ul#impact-scope-related > li")).toHaveText([`${OBSERVER}: Builds the pilot ${unique}`, `${OWNER}: Owns the pilot plan ${unique}`]);
@@ -289,6 +339,7 @@ test("a premise change found by a related expert reopens the official decision, 
       await expect(impactChange(consultant, t)).toHaveAttribute("data-change-kinds", "premise_changed");
       await expect(consultant.locator(`#impact-change-v${t}-my-understanding`)).toHaveCount(0);
       const raisedReads = [observer, member].map(page => impactRead<ImpactRead>(page, value => value.scope.objections.length === 1));
+      await goToArea(owner, "overview");
       const judgmentAttention = attentionRead<AttentionList>(owner, topic, list => attentionReasons(list).includes(judgmentReason(CONSULTANT, 1)));
       expect((await raiseScopeObjection(consultant, `My team runs the pilot rollout ${unique}`, `I operate the rollout scripts ${unique}`)).result).toMatchObject({ objection: 1, outcome: null });
       await Promise.all(raisedReads);
@@ -297,8 +348,8 @@ test("a premise change found by a related expert reopens the official decision, 
         await expect(page.locator("#impact-scope-objection-1-status")).toHaveText(reviewing(CONSULTANT));
         await impactAt(page, ti);
       }
-      await judgmentAttention;
-      const link = attentionItems(owner).filter({ hasText: judgmentReason(CONSULTANT, 1) }).getByRole("link", { name: "Open the participation objection (S-09)", exact: true });
+      const judgmentKey = keyOf((await judgmentAttention).list, judgmentReason(CONSULTANT, 1));
+      const link = itemByKey(owner, judgmentKey).getByRole("link", { name: "Open the participation objection (S-09)", exact: true });
       await expect(link).toHaveAttribute("href", `/topics/${topic}/impact#impact-scope-objection-1`);
       await openImpactReview(owner, topic, () => link.click());
       await judgeScopeObjection(owner, 1, "Accept", `The rollout team must agree ${unique}`, CONSULTANT);
@@ -338,16 +389,19 @@ test("a premise change found by a related expert reopens the official decision, 
         await expect(executionRequest(page, 1)).toHaveText(haltedOpen(t, 1, 1));
         await expect(page.locator("#execution-1-judgment")).toHaveText("No judgment recorded.");
       }
+      await goToArea(consultant, "decision");
       const consultantHistory = await openDisclosure(decisionPanel(consultant), "Statement history");
       await expect(consultantHistory).toContainText("tracer_owner: Agree (v1)");
       await expect(consultantHistory).toContainText(flow.ownerReason);
       await expect(consultantHistory).toContainText("Reason not shared.");
       await noLeaks(consultant, [flow.observerReason]);
+      await goToArea(member, "decision");
       const memberHistory = await openDisclosure(decisionPanel(member), "Statement history");
       await expect(memberHistory).toContainText("tracer_owner: Agree (v1)");
       await expect(memberHistory).not.toContainText(flow.ownerReason);
     });
     await test.step("19–21: three-party Stop and Maintain hold without manufacturing agreement", async () => {
+      for (const page of [consultant, member]) await goToArea(page, "overview");
       for (const [index, page] of [owner, observer, consultant].entries()) {
         const stated = await stateJudgment(page, 1, { judgment: "Stop", reason: `Hold the contract until the plan is agreed ${unique}`, review: `When the new plan is official ${unique}` });
         expect(stated.result.held).toBe(index === 2 ? "stop" : null);
@@ -379,22 +433,25 @@ test("a premise change found by a related expert reopens the official decision, 
       }
       read = await reloadReflected<ExecutionRead>(owner, executions(owner), "Reload executions", "read_executions_reflected");
       const maintainRound = read.executions.find(e => e.number === 2)!.held[0].round;
-      for (const page of pages) {
-        await expect(page.locator("#execution-2-held")).toContainText(holds("Maintain", maintainRound, t2));
-        await expect(decisionPanel(page)).toContainText("Not consensus — of 3 related members: 3 not stated");
-        await expect(reconsiderationPanel(page)).toBeVisible();
-      }
+      for (const page of pages) await expect(page.locator("#execution-2-held")).toContainText(holds("Maintain", maintainRound, t2));
       await expect(member.locator("#execution-2-held ul > li")).toHaveCount(3, live);
       for (const handle of [OWNER, OBSERVER, CONSULTANT]) {
         await expect(member.locator("#execution-2-held ul > li").filter({ hasText: `${handle}:` })).toHaveText(`${handle}: ${handle} keeps the rollout ${unique} · Risk and conditions: Two teams only ${unique} · Review when: After the audit ${unique}`);
+      }
+      for (const page of pages) {
+        await goToArea(page, "decision");
+        await expect(decisionPanel(page)).toContainText("Not consensus — of 3 related members: 3 not stated");
+        await expect(reconsiderationPanel(page)).toBeVisible();
       }
       await openImpactReview(member, topic);
       await expect(member.locator("#impact-current-agreement")).toHaveText(noAgreement(t2, 0, 3, 1));
       await expect(member.locator("#impact-current-official")).toHaveText(currentOfficial(1, 1, a));
       await openTopicAttention<AttentionList>(member, topic);
       for (const page of [owner, observer, consultant]) {
-        await expect(attentionItems(page).filter({ hasText: reconsiderationReason })).toHaveCount(1);
-        await expect(attentionItems(page).locator("p").filter({ hasText: /^Reason: Execution / })).toHaveCount(0, live);
+        const list = await openTopicAttention<AttentionList>(page, topic);
+        expect(list.items.filter(item => item.reason === reconsiderationReason)).toHaveLength(1);
+        await expect(itemByKey(page, keyOf(list, reconsiderationReason))).toHaveCount(1);
+        await expect.poll(() => attentionText(page), live).not.toMatch(/^Reason: Execution /m);
       }
     });
     const checkedAnswers = ["Owner", "Observer", "Consultant"].map(who => `${who} understands the audited plan ${unique}`);
@@ -403,9 +460,14 @@ test("a premise change found by a related expert reopens the official decision, 
     const reasonsV2 = ["Owner", "Observer", "Consultant"].map(who => `${who} agrees to wording v2 ${unique}`);
     const refinedConditions = `${flow.conditions} after the team folder audit ${unique}`;
     await test.step("22–25: private AI suggestion, conditions-only preview refinement, three restatements and official v2", async () => {
+      await goToArea(owner, "decision");
+      await goToArea(member, "decision");
       for (const [index, page] of [owner, observer, consultant].entries()) {
-        await expectTopicVersionOf(understanding(page), decisionPanel(owner));
+        const decided = await decisionVersion(owner);
+        await goToArea(page, "understanding");
+        await expect.poll(() => topicVersion(page)).toBe(decided);
         await checkUnderstanding(page, flow.question, checkedAnswers[index], checkedReasons[index]);
+        await goToArea(page, "decision");
         await stateDecision(page, "Agree", index === 0 ? "RelatedMembers" : "Holder", reasonsV1[index]);
         if (index === 1) await expect(previewOpener(owner)).toHaveAttribute("aria-disabled", "true");
       }
@@ -472,6 +534,7 @@ test("a premise change found by a related expert reopens the official decision, 
     let outsider: Page;
     await test.step("26: officialization never resumes a stopped execution; only all three Resume judgments do", async () => {
       for (const page of pages) {
+        await goToArea(page, "overview");
         await expect(page.locator("#execution-1-link")).toHaveText("Linked to official version 1. The current official version is 2.", live);
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "stopped");
       }
@@ -513,20 +576,23 @@ test("a premise change found by a related expert reopens the official decision, 
       await expect(consultant.locator(`#impact-change-v${t}-official-1`)).toContainText(replacedBy(2));
       await expect(consultant.locator(`#impact-change-v${t}-past-agreement`)).toHaveText(pastAgreement2(1, a));
       expect(await consultant.locator("ol#impact-changes > li").evaluateAll(elements => elements.map(element => element.id))).toEqual([`impact-change-v${t2}`, `impact-change-v${ti}`, `impact-change-v${t}`]);
-      await noLeaks(member, [flow.ownerReason, flow.observerReason, flow.ownerAnswer, flow.ownerCheckReason, flow.observerAnswer, flow.observerCheckReason, ...reasonsV1, ...reasonsV2, ...checkedAnswers, ...checkedReasons, "Synthetic clarified wording", "Synthetic point"]);
+      await noLeaksOnAreas(member, [flow.ownerReason, flow.observerReason, flow.ownerAnswer, flow.ownerCheckReason, flow.observerAnswer, flow.observerCheckReason, ...reasonsV1, ...reasonsV2, ...checkedAnswers, ...checkedReasons, "Synthetic clarified wording", "Synthetic point"]);
       await noLeaks(consultant, [flow.observerReason, flow.ownerAnswer, flow.ownerCheckReason, flow.observerAnswer, flow.observerCheckReason, reasonsV1[1], reasonsV2[1], checkedAnswers[0], checkedAnswers[1], checkedReasons[0], checkedReasons[1], "Synthetic clarified wording", "Synthetic point"]);
       await expect.poll(() => owner.evaluate(id => window.sseProbeEvents.some(event => event.notification.kind === "execution" && event.notification.topic_id === id), topic), live).toBe(true);
       expect(await outsider!.evaluate(id => window.sseProbeEvents.filter(event => event.notification.topic_id === id), topic)).toEqual([]);
       const lists = await Promise.all(pages.map(page => openTopicAttention<AttentionList>(page, topic)));
-      for (const [index, page] of pages.entries()) {
-        await expect(page.locator("#decision-official-status")).toHaveText(statusLine(2, 2, t2));
-        const reasons = attentionReasons(lists[index]);
+      for (const [index, list] of lists.entries()) {
+        const reasons = attentionReasons(list);
         expect(reasons).not.toContain(reconsiderationReason);
         expect(reasons.filter(reason => /^Execution /.test(reason))).toEqual([]);
         if (index === 2) expect(reasons).toContain(acceptedReason(1));
         if (index === 3) expect(reasons.filter(reason => /participation objection/i.test(reason))).toEqual([]);
       }
-      await noLeaks(consultant, [flow.observerReason, flow.ownerAnswer, flow.ownerCheckReason, flow.observerAnswer, flow.observerCheckReason, reasonsV1[1], reasonsV2[1], checkedAnswers[0], checkedAnswers[1], checkedReasons[0], checkedReasons[1], "Synthetic clarified wording", "Synthetic point"]);
+      await noLeaksOnAreas(consultant, [flow.observerReason, flow.ownerAnswer, flow.ownerCheckReason, flow.observerAnswer, flow.observerCheckReason, reasonsV1[1], reasonsV2[1], checkedAnswers[0], checkedAnswers[1], checkedReasons[0], checkedReasons[1], "Synthetic clarified wording", "Synthetic point"]);
+      for (const page of pages) {
+        await goToArea(page, "decision");
+        await expect(page.locator("#decision-official-status")).toHaveText(statusLine(2, 2, t2));
+      }
       const answers: string[] = [];
       for (const id of [topic, randomUUID()]) {
         const answered = outsider!.waitForResponse(response => response.url().includes("read_impact_review_reflected") && response.request().postDataJSON()?.topic_id === id);
@@ -539,8 +605,7 @@ test("a premise change found by a related expert reopens the official decision, 
         expect(text).not.toContain(topic);
       }
       expect(answers[0]).toBe(answers[1]);
-      await openTopic(consultant, other!, readyUnderstanding);
-      expect((await settledTopicText(consultant, workbenchRoot(consultant))).replace(readAt, "Read at [read timestamp]")).toBe(otherBefore);
+      expect(await otherTopicText(consultant, other!)).toBe(otherBefore);
       const otherRead = await openImpactReview<ImpactRead>(consultant, other!);
       await expect(consultant.locator("#impact-review-empty")).toHaveText(empty);
       expect(otherRead.value.changes).toEqual([]);
@@ -563,34 +628,41 @@ test("an unresolved participation objection, a hold and silent judges settle not
       expect(result.response.ok()).toBe(true);
       expect(await result.response.json()).toMatchObject({ official_version: 1 });
       for (const page of pages) await expect(page.locator("#decision-official-status")).toHaveText(statusLine(1, 1, a), live);
+      for (const page of pages) await goToArea(page, "overview");
       await registerExecution(owner, { name: `Data migration ${unique}`, description: `Move the pilot records ${unique}`, assignee: OBSERVER, reversibility: "unclassified" });
       for (const page of pages) await expect(page.locator("#execution-1-reversibility")).toHaveText("Unclassified — treated as irreversible", live);
     });
     const reads = pages.map(page => executionsRead<ExecutionRead>(page, topic, value => value.executions.find(e => e.number === 1)?.state === "halted"));
+    await goToArea(observer, "evidence");
     const review = await form(observer.locator(`#claim-${claims.q}`), "Review claim");
     await review.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Conditional assumption");
     await review.getByLabel("Confirmation condition").fill(`Check five team folders ${unique}`);
     await review.getByLabel("Review result", { exact: true }).fill(`Three folders are not enough ${unique}`);
     await commit(observer, review, "Review claim");
+    await goToArea(observer, "decision");
     await expect(decisionPanel(observer).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, live);
-    const t = Number((await decisionPanel(observer).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+    const t = await decisionVersion(observer);
     expect(t).toBe(a + 1);
-    await Promise.all(reads);
     for (const page of pages) {
+      await goToArea(page, "decision");
       await expect(premiseStatus(page)).toHaveText(statusNeeded(1, t), live);
       await expect(page.locator("#decision-premise-changes > li")).toContainText(conditionCause(q, p, t));
       await expect(page.locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, conditionCause(q, p, t))]);
+    }
+    for (const page of pages) {
+      await goToArea(page, "overview");
       await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
       await expect(executionRequest(page, 1)).toHaveText(haltedOpen(t, 1, 1));
     }
+    await Promise.all(reads);
     await test.step("4: only the owner accepts; the silent related member leaves the objection unresolved", async () => {
-      await openImpactReview(consultant, topic, () => consultant.locator("#impact-review-link").click());
+      await openImpactReview(consultant, topic, () => workspaceNav(consultant).getByRole("link", { name: "Impact", exact: true }).click());
       await expect(consultant.locator(`#impact-change-v${t}-causes > li`)).toHaveText([conditionCause(q, p, t)]);
       await expect(consultant.locator(`#impact-change-v${t}-by`)).toHaveText(/^Changed by tracer_observer · .+ UTC$/);
       await raiseScopeObjection(consultant, `The migration moves my records ${unique}`, `I own the pilot records ${unique}`);
       const list = await openTopicAttention<AttentionList>(owner, topic);
       expect(attentionReasons(list)).toContain(judgmentReason(CONSULTANT, 1));
-      await openImpactReview(owner, topic, () => attentionItems(owner).filter({ hasText: judgmentReason(CONSULTANT, 1) }).getByRole("link", { name: "Open the participation objection (S-09)", exact: true }).click());
+      await openImpactReview(owner, topic, () => itemByKey(owner, keyOf(list, judgmentReason(CONSULTANT, 1))).getByRole("link", { name: "Open the participation objection (S-09)", exact: true }).click());
       await judgeScopeObjection(owner, 1, "Accept", `Records owners should agree ${unique}`, CONSULTANT);
       await expect(owner.locator("#impact-scope-objection-1-status")).toHaveText(scopeMissing(2, 3));
       for (const page of [owner, consultant]) await openTopicAttention<AttentionList>(page, topic);
@@ -600,10 +672,15 @@ test("an unresolved participation objection, a hold and silent judges settle not
     const holdReason = `Observer holds for the folder count ${unique}`;
     const agreeReason = `Observer agrees after the folder check ${unique}`;
     await test.step("5–6: Hold prevents consensus; only explicit agreement permits officialization", async () => {
+      await goToArea(owner, "decision");
       for (const [index, page] of [owner, observer].entries()) {
-        await expectTopicVersionOf(understanding(page), decisionPanel(owner));
+        const decided = await decisionVersion(owner);
+        await goToArea(page, "understanding");
+        await expect.poll(() => topicVersion(page)).toBe(decided);
         await checkUnderstanding(page, flow.question, answers[index], checkReasons[index]);
+        await goToArea(page, "decision");
       }
+      for (const page of [consultant, member]) await goToArea(page, "decision");
       await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees after the folder check ${unique}`);
       await stateDecision(observer, "Hold", "Holder", holdReason);
       for (const page of pages) await expect(decisionPanel(page)).toContainText("Not consensus — of 2 related members: 1 agree, 1 hold", live);
@@ -640,7 +717,6 @@ test("an unresolved participation objection, a hold and silent judges settle not
         await expect(page.locator("#execution-1-judgment")).toHaveText("No judgment recorded.");
         await expect(relatedMembers(page)).toHaveCount(2);
         await expect(page.locator("#related-member-tracer_consultant")).toHaveCount(0);
-        await expect(page.locator("#decision-official-status")).toHaveText(statusLine(2, 1, t));
       }
       await expect(disclosure(executionItem(observer, 1), "Record progress")).toHaveCount(0);
       expect(attentionReasons(lists[1])).toEqual(expect.arrayContaining([judgmentReason(CONSULTANT, 1), haltedReason(1, 1, 1)]));
@@ -649,7 +725,11 @@ test("an unresolved participation objection, a hold and silent judges settle not
       expect(attentionReasons(lists[2]).filter(reason => /participation objection/i.test(reason))).toEqual([]);
       expect(attentionReasons(lists[3]).filter(reason => /^Execution |participation objection/i.test(reason))).toEqual([]);
       expect(attentionReasons(lists[3])).not.toContain(reconsiderationReason);
-      await noLeaks(member, [flow.ownerReason, flow.observerReason, holdReason, agreeReason, ...answers, ...checkReasons]);
+      await noLeaksOnAreas(member, [flow.ownerReason, flow.observerReason, holdReason, agreeReason, ...answers, ...checkReasons]);
+      for (const page of pages) {
+        await goToArea(page, "decision");
+        await expect(page.locator("#decision-official-status")).toHaveText(statusLine(2, 1, t));
+      }
     });
   } finally { await fixture.close(); }
 });

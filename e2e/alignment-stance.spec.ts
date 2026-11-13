@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
-import { form, openTopic, readySurface, reloadReflected, signIn, submitForm, understanding, understandingCommit } from "./support";
+import { form, openUnderstanding, readySurface, reloadReflected, signIn, submitForm, understanding, understandingCommit } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -33,8 +33,8 @@ test("S-07 records versioned private understanding and independent explicitly di
     const member = await memberContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
     await signIn(member, "tracer_observer", observerPassword, { defaultTimeout: null });
-    await openTopic(owner, topic, null);
-    await openTopic(member, topic, null);
+    await openUnderstanding(owner, topic, null);
+    await openUnderstanding(member, topic, null);
     const ownerSurface = await readySurface(understanding(owner));
     const memberSurface = await readySurface(understanding(member));
     // Typing pins a draft to the version it was started on, so this rejected draft stays in the member's context.

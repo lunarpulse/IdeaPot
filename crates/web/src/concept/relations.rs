@@ -405,11 +405,11 @@ fn navigation(kind: LinkTargetKindWire, handle: u64, topic_id: Uuid) -> (crate::
     let topic = topic_id.to_string();
     match kind {
         LinkTargetKindWire::Claim => (
-            crate::Route::Topic { id: topic },
+            crate::Route::Evidence { topic_id: topic },
             "Open claims in the topic".to_owned(),
         ),
         LinkTargetKindWire::Decision => (
-            crate::Route::Topic { id: topic },
+            crate::Route::Decision { topic_id: topic },
             "Open the decision in the topic".to_owned(),
         ),
         LinkTargetKindWire::Official => (

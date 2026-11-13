@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
-import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expertOpener as opener, expertReuse, findExpertAnswers, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, probe, questionInput, ready, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentList, signIn } from "./support";
+import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expertOpener as opener, expertReuse, findExpertAnswers, goToArea, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, probe, questionInput, readyOverview, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -143,12 +143,15 @@ test("an expert answer sent after its preview reaches only the requester, attrib
     }
     expect(await kinds(consultant)).not.toContain("expert_request");
     expect(await kinds(consultant)).not.toContain("ai_session");
+    // The fence material is on the evidence and claims area; the incoming requests are on the overview.
+    await goToArea(consultant, "evidence");
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
+    await goToArea(consultant, "overview");
     await expect(incoming(consultant)).toHaveCount(0);
     const secrets = [question, reason, answer, sent.request_id, session.session_id];
     await noLeaks(consultant, secrets);
     const unrelatedRead = incomingRead(consultant, fixture.topic, () => true);
-    await consultant.reload(); await ready(consultant);
+    await consultant.reload(); await readyOverview(consultant);
     expect((await unrelatedRead).items).toEqual([]);
     await expect(incoming(consultant)).toHaveCount(0);
     // The other member's own lookup of the same question finds nothing.
@@ -245,6 +248,7 @@ test("earlier expert answers are offered only between the two parties, with attr
     // A public material registered after the answer becomes a visible reason, not an exclusion.
     const title = `Context material ${fixture.unique}`;
     register(fixture.directory, fixture.topic, title);
+    await goToArea(owner, "evidence");
     await expect(owner.getByRole("heading", { name: title, exact: true })).toBeVisible();
     const again = `Q-${fixture.unique}!`;
     const changed = await findExpert(owner, again);

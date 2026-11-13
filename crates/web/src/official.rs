@@ -161,7 +161,7 @@ const OFFICIAL_KINDS: &[ideapot_wire::ChangeKind] = &[
 pub fn OfficialContent(
     topic_id: String,
     points: Vec<OpenPoint>,
-    detail_request: Signal<Option<String>>,
+    detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
 ) -> Element {
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), OFFICIAL_KINDS);
@@ -221,8 +221,15 @@ fn OfficialRecords(
     topic_id: String,
     data: OfficialContentWire,
     points: Vec<OpenPoint>,
-    mut detail_request: Signal<Option<String>>,
+    mut detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
 ) -> Element {
+    let scope = try_use_context::<crate::topic_links::AnchorScope>();
+    let context = try_use_context::<crate::context_header::TopicContext>();
+    let link_scope = scope.clone();
+    let anchor_href = move |anchor: &str| match &link_scope {
+        Some(scope) => scope.href(anchor),
+        None => format!("#{anchor}"),
+    };
     let Some(current) = &data.current else {
         return rsx! { h2 { id: "official-content-heading", "No official content yet" } p { "Officialization requires decision consent in S-08. Switching views does not publish or commit content." } };
     };
@@ -252,10 +259,10 @@ fn OfficialRecords(
         if let Some(line) = &standing.new_agreement { p { id: "official-new-agreement", "{line}" } }
         if let Some(line) = &standing.no_change { p { id: "official-no-change", "{line}" } }
         if current.topic_version != data.topic_version {
-            a { id: "official-impact-link", class: "block underline", href: "{crate::impact::impact_href(&topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
+            crate::topic_links::InAppLink { id: "official-impact-link".to_owned(), class: "block underline".to_owned(), href: crate::impact::impact_href(&topic_id), "{crate::impact::REVIEW_IMPACT}" }
         }
         if let Some(wording) = data.current_wording_version { if wording != current.wording_version { p { id: "official-wording-fact", "Decision wording v{wording} is being discussed in S-08. The official content is still decision wording v{current.wording_version}." } } }
-        a { href: "#decision", "Open decision and consensus (S-08)" }
+        crate::topic_links::InAppLink { href: anchor_href("decision"), "Open decision and consensus (S-08)" }
         p { id: "official-client-review", "data-client-review": review, "data-past-client-review": past_review, "{review_line}" }
         section { "aria-labelledby": "official-open-points-heading",
             h3 { id: "official-open-points-heading", "Unresolved points in this topic" }
@@ -263,7 +270,33 @@ fn OfficialRecords(
             if points.is_empty() { p { "None recorded." } }
             ul { id: "official-open-points", for point in points { li { "data-point-kind": point.kind,
                 "{point.text} "
-                a { href: "#claim-{point.claim_id}", onclick: move |_| detail_request.set(Some(format!("claim-{}", point.claim_id))), "Open in exploration view" }
+                a {
+                    href: crate::topic_links::record_href(&topic_id, format!("claim-{}", point.claim_id)),
+                    onclick: {
+                        let topic_id = topic_id.clone();
+                        let scope = scope.clone();
+                        move |event: MouseEvent| {
+                            if !event.modifiers().is_empty() {
+                                return;
+                            }
+                            // Always the evidence screen in the exploration view:
+                            // the browser's own jump would reload the document,
+                            // and the frame would resolve the claim on the
+                            // decision screen to the decision screen itself.
+                            event.prevent_default();
+                            if let Some(context) = context {
+                                let mut view = context.view;
+                                view.set(crate::context_header::ContentView::Exploration);
+                            }
+                            if scope.as_ref().is_none_or(|scope| *scope.area.peek() != crate::workspace_nav::Area::Evidence) {
+                                navigator().push(crate::routes::Route::Evidence { topic_id: topic_id.clone() });
+                                crate::section_scroll::focus_main_when_settled();
+                            }
+                            detail_request.set(Some(crate::topic_frame::DetailRequest::new(format!("claim-{}", point.claim_id))));
+                        }
+                    },
+                    "Open in exploration view"
+                }
             } } }
         }
         if !data.past.is_empty() {
@@ -531,7 +564,7 @@ mod tests {
 
     #[component]
     fn Harness(data: OfficialContentWire, points: Vec<OpenPoint>) -> Element {
-        let detail_request = use_signal(|| None::<String>);
+        let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
         rsx! { OfficialRecords { topic_id: Uuid::from_u128(1).to_string(), data, points, detail_request } }
     }
 
@@ -588,7 +621,9 @@ mod tests {
             "Past official versions", "Official version 1 · Decision wording v1 · Topic v6 — replaced by official version 2",
             "Wording 1", "Open in exploration view",
         ] { assert!(html.contains(text), "missing {text}: {html}"); }
-        assert!(html.contains("href=\"#claim-"));
+        assert!(
+            html.contains("href=\"/topics/00000000-0000-0000-0000-000000000001/evidence#claim-")
+        );
         assert!(!html.contains("Reason not used in official view"));
         for absent in [
             "official-topic-fact",
@@ -783,7 +818,7 @@ mod tests {
 
     #[component]
     fn PageHarness(data: OfficialContentWire, item: ReconsiderationWire) -> Element {
-        let detail_request = use_signal(|| None::<String>);
+        let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
         let controller = crate::reconsideration::use_no_change_controller(0);
         rsx! {
             crate::reconsideration::ReconsiderationPanel { topic_id: Uuid::from_u128(1), topic_version: 8, item, controller, onconfirm: move |_| {} }

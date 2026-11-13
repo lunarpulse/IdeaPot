@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { commit, form, openSession, openTopic, partialPerspectiveNotice, ready, signIn, workbenchHeader, workbenchRoot } from "./support";
+import { commit, contextHeader, form, openEvidence, openSession, partialPerspectiveNotice, ready, routes, signIn, workbenchRoot } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -51,7 +51,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
 
     const member = await memberContext.newPage();
     await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
-    await openTopic(member, topic);
+    await openEvidence(member, topic);
     const registration = await form(member, "Register material");
     await registration.getByLabel("Material title").fill(secretTitle);
     await registration.getByLabel("Material file").setInputFiles({
@@ -71,7 +71,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
     await openSession(member, "always");
     await ask(member, privateQuestion);
 
-    await openTopic(member, otherTopic);
+    await openEvidence(member, otherTopic);
     const otherRecord = await form(member, "Record claim");
     await otherRecord.getByLabel("Claim body").fill(otherUncertainty);
     await otherRecord.getByLabel("Contribution form").selectOption({ label: "Claim" });
@@ -88,7 +88,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
 
     const owner = await ownerContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
-    await openTopic(owner, topic);
+    await openEvidence(owner, topic);
     await expect(owner.getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect(owner.locator(`#claim-${citedCondition}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     const ownerRecord = await form(owner, "Record claim");
@@ -164,7 +164,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
         return promise;
       });
-      await expect(owner).toHaveURL(new URL(`/topic/${topic}#${anchor}`, owner.url()).toString());
+      await expect(owner).toHaveURL(new URL(`${routes.evidence(topic)}#${anchor}`, owner.url()).toString());
       await expect(owner.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(owner.locator(`#${anchor}`)).toBeVisible();
       await expect(owner.locator(`#${anchor}`)).toBeInViewport();
@@ -180,7 +180,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
       action: { RevisePurpose: { purpose_version: 1, purpose: "Compare refreshed perspectives", reason: "External revision" } },
     }));
     execFileSync(cli, ["admin", "workbench", "--as", "tracer_owner", "--command", commandPath], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-    await expect(workbenchHeader(owner)).toContainText("Compare refreshed perspectives");
+    await expect(contextHeader(owner)).toContainText("Compare refreshed perspectives");
     await owner.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(owner.locator(`#invariant-${invariant}`)).not.toBeInViewport();
     await restoredPartial.getByRole("link", { name: "View condition 2", exact: true }).click();
@@ -216,7 +216,7 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
 
     const owner = await context.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
-    await openTopic(owner, topic);
+    await openEvidence(owner, topic);
     await openSession(owner, "always");
     // Hold live background reads to exercise a genuinely stale workbench even
     // though the normal SSE path would now refresh it automatically.
@@ -228,7 +228,7 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
     });
 
     const writer = await context.newPage();
-    await openTopic(writer, topic);
+    await openEvidence(writer, topic);
     const record = await form(writer, "Record claim");
     const longUncertainty = `New capacity uncertainty ${unique} ${"불".repeat(inputBudget + 1)}`;
     await record.getByLabel("Claim body").fill(longUncertainty);
@@ -244,7 +244,7 @@ test("S-03 refreshes a stale workbench before navigating to a newly omitted pers
     await expect(owner.locator(`#${anchor}`)).toHaveCount(0);
     allowTargetRefresh = true;
     await answer.getByRole("link", { name: "View uncertainty 1", exact: true }).click();
-    await expect(owner).toHaveURL(new URL(`/topic/${topic}#${anchor}`, owner.url()).toString());
+    await expect(owner).toHaveURL(new URL(`${routes.evidence(topic)}#${anchor}`, owner.url()).toString());
     await expect(owner.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(owner.locator(`#${anchor}`)).toBeVisible();
     await expect(owner.locator(`#${anchor}`)).toBeInViewport();

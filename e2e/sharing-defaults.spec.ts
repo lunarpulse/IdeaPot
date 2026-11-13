@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy as readPolicy } from "./sharing-policy";
 import type { Policy } from "./sharing-policy";
-import { endpointCommit, form, openTopic, readyWithUnderstanding, replay, routes, run, signIn, submitForm } from "./support";
+import { endpointCommit, form, goToArea, openEvidence, openUnderstanding, readyWithUnderstanding, replay, routes, run, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -61,12 +61,10 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     // Topic ownership grants no designation. Unset policy requires explicit
     // choices; otherwise the exact CLI effective default and source must appear.
     expect(getPolicy(handles[0], topic)).toEqual(baseline);
-    await openTopic(owner, topic, readyWithUnderstanding);
+    // Material registration is on the evidence and claims area, stances on the understanding area.
+    await openEvidence(owner, topic);
     const materialForm = await form(owner, "Register material");
-    const stanceForm = await form(owner, "Record stance");
-    for (const [target, label] of [[materialForm, "Audience"], [stanceForm, "Visibility"]] as const) {
-      await expectSharingSelection(target, label, baseline);
-    }
+    await expectSharingSelection(materialForm, "Audience", baseline);
     const oldTitle = `Old private material ${unique}`;
     const oldBody = `Old private body ${unique}`;
     const oldReason = `Old private stance ${unique}`;
@@ -76,6 +74,9 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     await materialForm.getByLabel("Material file").setInputFiles({ name: "old-private.md", mimeType: "text/markdown", buffer: Buffer.from(oldBody) });
     await materialForm.getByRole("combobox", { name: "Audience", exact: true }).selectOption({ label: "Only me" });
     const oldMaterial = await submitForm(owner, materialForm, "Register material", endpointCommit("submit_workbench"));
+    await goToArea(owner, "understanding");
+    const stanceForm = await form(owner, "Record stance");
+    await expectSharingSelection(stanceForm, "Visibility", baseline);
     await stanceForm.getByRole("combobox", { name: "Position", exact: true }).selectOption("Undecided");
     await stanceForm.getByRole("combobox", { name: "Visibility", exact: true }).selectOption({ label: "Only me" });
     await stanceForm.getByLabel("Reason", { exact: true }).fill(oldReason);
@@ -105,6 +106,8 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     fails(["admin", "sharing", "default", "get", "--as", handles[0]]);
 
     // S-12 reads expose precisely the policy DTO, never an administrator roster.
+    // The Sharing settings link is in the overview's summary.
+    await goToArea(admin, "overview");
     const initialRead = admin.waitForResponse(response => response.url().includes("/api/read_sharing_policy") && response.ok());
     await admin.getByRole("link", { name: "Sharing settings", exact: true }).click();
     await expect(admin).toHaveURL(new RegExp(`/topics/${topic}/sharing-settings$`));
@@ -168,7 +171,10 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     await newMaterial.getByLabel("Material title").fill(`Editable private choice ${unique}`);
     await newMaterial.getByLabel("Material file").setInputFiles({ name: "explicit-private.md", mimeType: "text/markdown", buffer: Buffer.from(`Explicit private body ${unique}`) });
     await newMaterial.getByRole("combobox", { name: "Audience", exact: true }).selectOption({ label: "Only me" });
-    const newStance = await form(owner, "Record stance");
+    // The stance form is on the understanding area: a second tab of the same session holds its draft while this one keeps the material draft.
+    const stancePage = await owner.context().newPage();
+    await openUnderstanding(stancePage, topic, readyWithUnderstanding);
+    const newStance = await form(stancePage, "Record stance");
     await newStance.getByRole("combobox", { name: "Position", exact: true }).selectOption("Support");
     await newStance.getByRole("combobox", { name: "Visibility", exact: true }).selectOption({ label: "Only me" });
     await newStance.getByLabel("Reason", { exact: true }).fill(`Editable private stance ${unique}`);
@@ -192,8 +198,8 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     const materialRequest = owner.waitForRequest(request => request.url().includes("submit_workbench") && request.method() === "POST");
     const explicit = await submitForm(owner, newMaterial, "Register material", endpointCommit("submit_workbench"));
     expect(JSON.parse((await materialRequest).postData()!).request.action.RegisterMaterial.audience).toBe("Only me");
-    const stanceRequest = owner.waitForRequest(request => request.url().includes("submit_understanding") && request.method() === "POST");
-    const stance = await submitForm(owner, newStance, "Record stance", endpointCommit("submit_understanding"));
+    const stanceRequest = stancePage.waitForRequest(request => request.url().includes("submit_understanding") && request.method() === "POST");
+    const stance = await submitForm(stancePage, newStance, "Record stance", endpointCommit("submit_understanding"));
     expect(JSON.parse((await stanceRequest).postData()!).request.action.RecordStance.audience).toBe("Holder");
     const currentOwner = await snapshots(owner, topic);
     expect(currentOwner.workbench.materials.find((value: { material_id: string }) => value.material_id === explicit.target_id).audience).toBe("Only me");
@@ -213,6 +219,9 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     const secrets = [oldTitle, oldBody, oldMaterial.target_id, oldReason, oldStance.target_id, oldQuestion, oldInsight, oldOwner.ai[3].session_id, oldOwner.ai[3].summaries[0].summary_id, explicit.target_id, stance.target_id, `Editable private choice ${unique}`, `Editable private stance ${unique}`];
     for (const page of [member, admin]) {
       const snapshot = await snapshots(page, topic);
+      await noLeaks(page, secrets, snapshot);
+      // The received shares are on the evidence and claims area.
+      await goToArea(page, "evidence");
       await noLeaks(page, secrets, snapshot);
       await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText("Nothing has been shared with you in this topic.");
     }
@@ -263,15 +272,15 @@ function fails(args: string[]) {
 function getPolicy(handle: string, topic?: string): Policy {
   return readPolicy(cli!, handle, topic);
 }
+/** The effective default preselects the understanding area's stance form and the evidence and claims area's registration form; ends on the evidence and claims area. */
 async function preselection(page: Page, topic: string, audience: string, source: string) {
-  await openTopic(page, topic, readyWithUnderstanding);
-  const material = await form(page, "Register material");
-  const stance = await form(page, "Record stance");
   const policy = getPolicy(handles[0], topic);
   expect(policy.effective_default).toBe(audience);
   expect(policy.source).toBe(source);
-  await expectSharingSelection(material, "Audience", policy);
-  await expectSharingSelection(stance, "Visibility", policy);
+  await openUnderstanding(page, topic, readyWithUnderstanding);
+  await expectSharingSelection(await form(page, "Record stance"), "Visibility", policy);
+  await goToArea(page, "evidence");
+  await expectSharingSelection(await form(page, "Register material"), "Audience", policy);
 }
 async function savePolicy(page: Page, scope: "Workspace" | "Topic", audience: string): Promise<Request> {
   const target = page.getByRole("form", { name: `${scope} sharing default`, exact: true });
@@ -307,7 +316,7 @@ async function snapshots(page: Page, topic: string, navigate = true) {
   let requests = snapshotRequests.get(page);
   if (navigate) {
     const reads = ["read_topic_workbench_reflected", "read_topic_understanding_reflected", "load_topic_ai_reflected"].map(endpoint => page.waitForResponse(response => response.url().includes(endpoint) && response.ok()));
-    await page.goto(routes.topic(topic)); await readyWithUnderstanding(page);
+    await openUnderstanding(page, topic, readyWithUnderstanding);
     requests = (await Promise.all(reads)).map(response => response.request());
     snapshotRequests.set(page, requests);
   }

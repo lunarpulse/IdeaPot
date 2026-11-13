@@ -15,7 +15,9 @@
 use dioxus::prelude::*;
 use ideapot_wire::SignedInWire;
 
-use crate::context_header::{AreaHeading, ContextHeader, HeaderShown, StandInHeading};
+use crate::context_header::{
+    AreaHeading, ContextHeader, HeaderShown, StandInHeading, TopicContext,
+};
 use crate::controls::{ActionControl, ActionKind};
 use crate::i18n::{use_text, Msg};
 use crate::live_updates::{LiveConnection, LiveState};
@@ -87,17 +89,31 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
     let topics = use_topic_list(&route, topic_id);
     let model = nav_model(&route, topics.as_deref());
     let title = model.topic_title();
-    let header = model
-        .current
-        .as_ref()
-        .map(|current| (current.area.label(), current.title.clone()));
+    let header = model.current.as_ref().map(|current| {
+        (
+            current.area.label(),
+            current.title.clone(),
+            current.id.clone(),
+            current.area,
+        )
+    });
     // An area screen has no heading of its own while the shell may not name the
     // topic (refused, missing, malformed, list loading or failed): its area name
-    // is the page's one h1, the same for every such address. The overview
-    // (`Route::Topic`) brings its own refusal heading.
-    let fallback_area = (header.is_none() && !matches!(route, Route::Topic { .. }))
-        .then(|| Area::of(&route).map(Area::label))
-        .flatten();
+    // is the page's one h1, the same for every such address. The topic's four
+    // screens (`TopicFrame`) bring their own refusal heading.
+    let fallback_area = (header.is_none()
+        && !matches!(
+            route,
+            Route::Topic { .. }
+                | Route::Evidence { .. }
+                | Route::Understanding { .. }
+                | Route::Decision { .. }
+        ))
+    .then(|| Area::of(&route).map(Area::label))
+    .flatten();
+    // What the topic frame and the context header share; it lives and dies
+    // with this epoch-keyed frame, like everything else about a topic.
+    TopicContext::provide();
     // Screens that stand in for a topic surface read whether the context header
     // (the page's h1) is shown, so the page keeps exactly one h1.
     let header_shown = use_signal(|| false);
@@ -119,8 +135,8 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
                     WorkspaceNav { model: model.clone(), identity, control }
                     div { class: "app-content",
                         NavToggle { control }
-                        if let Some((area, title)) = header {
-                            ContextHeader { area, title }
+                        if let Some((area, title, topic_id, area_kind)) = header {
+                            ContextHeader { area, title, topic_id, area_kind }
                         } else if let Some(area) = fallback_area {
                             AreaHeading { area }
                         }

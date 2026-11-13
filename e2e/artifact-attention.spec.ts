@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  artifactDraft, artifactsRead, attention, attentionRead, choose, cliLive, containsJsonString, correctMeaning, createConcept, deliveredChangedAction, deliveredChangedImpact,
+  artifactDraft, artifactsRead, attentionRead, attentionText, choose, cliLive, containsJsonString, correctMeaning, createConcept, deliveredChangedAction, deliveredChangedImpact,
   deliveredChangedReason, draftReviewAction, draftReviewImpact, draftReviewReason, generateKind, generatePrd, handoffExport, handoffPreview,
-  handoffRead, handoffRecord, handoffRecordPart, itemByKey, kinds, knownKinds, live, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openSettings, prepareButton,
+  goToArea, handoffRead, handoffRecord, handoffRecordPart, itemByKey, kinds, knownKinds, live, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openSettings, prepareButton,
   openTopicAttention, pendingAction, pendingImpact, pendingReason, probe, reloadArtifacts, replay, routes, run, saveSettings, seedTopicAccounts, stateDelivery, updateDraft, useSettings, utcDay, uuid, workbench,
 } from "./support";
 import type { AttentionLink } from "./support";
@@ -132,7 +132,7 @@ test("a revised invariant a draft listed makes it an item for the related member
     await openArtifacts<ArtifactsRead>(consultantArtifacts, topic);
     await expect(artifactDraft(consultantArtifacts, 1)).toContainText("Review needed", live);
     expect(mine(await openTopicAttention<List>(consultant, topic))).toEqual([]);
-    await expect(attention(consultant)).not.toContainText("needs review");
+    await expect.poll(() => attentionText(consultant)).not.toContain("needs review");
     for (const page of [owner, observer]) {
       await openTopicAttention<List>(page, topic);
       await expect(itemByKey(page, item.item_key)).toContainText(item.reason);
@@ -291,7 +291,8 @@ test("a withdrawn source leaves the draft without an item and the delivered item
     expect((await generatePrd(ownerArtifacts)).response.ok()).toBe(true);
     await drafted;
 
-    // The consultant exports the official record and the draft: only the exporter is told that the delivery is not recorded.
+    // The consultant exports the official record and the draft: only the exporter is told that the delivery is not recorded (on the overview's list).
+    await goToArea(consultant, "overview");
     const consultantHandoff = await secondPage(consultant);
     await openHandoff<Candidates>(consultantHandoff, topic);
     const target = `Implementation agent ${tag}`;
@@ -329,8 +330,8 @@ test("a withdrawn source leaves the draft without an item and the delivered item
       expect(only(response.list)).toEqual(changed);
       for (const secret of [claims.text.material, target, purpose]) expect(response.text).not.toContain(secret);
     }
-    await expect(attention(consultant)).toContainText(changed.reason);
-    await expect(attention(consultant)).not.toContainText(claims.text.material);
+    await expect.poll(() => attentionText(consultant)).toContain(changed.reason);
+    await expect.poll(() => attentionText(consultant)).not.toContain(claims.text.material);
     // The S-01 list links the same record from the home screen.
     const home = attentionRead<List>(owner, null, () => true);
     await owner.goto(routes.home());

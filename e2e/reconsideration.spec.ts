@@ -3,8 +3,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
   agreeOnWording, attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, confirmNoChange, decisionPanel, disclosure, escape,
-  expectTopicVersionOf, fillNoChange, form, impactChange, impactReview, kinds, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
-  openPreview, probe, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay, setupDecisionTopic, stateDecision, statusLine, submitTo,
+  expectTopicVersionOf, fillNoChange, form, goToArea, impactChange, impactReview, kinds, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
+  openPreview, openTopicAttention, probe, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay, routes, setupDecisionTopic, stateDecision, statusLine, submitTo,
   understanding, uuids, workbench,
 } from "./support";
 import type { AgreedWording, DecisionFixture } from "./support";
@@ -57,9 +57,13 @@ test("a recorded material revision opens reconsideration in its own commit for e
     for (const page of fixture.pages) await openOfficialView(page);
     await probe(consultant);
 
+    // The attention list is read only on the overview: each member's second tab stays on it, its fresh-load read consumed before the
+    // revision, while the first tabs keep the decision area mounted to show the change live.
+    const overviews = await Promise.all(fixture.pages.map(page => page.context().newPage()));
+    for (const tab of overviews) await openTopicAttention<AttentionList>(tab, topic);
     // The revision commits the cause and opens reconsideration 1 in the same batch; every screen shows it without a reload.
-    const items = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => attentionReasons(list).includes(attentionReason)));
-    const bystander = attentionRead<AttentionList>(consultant, topic, () => true);
+    const items = [overviews[0], overviews[1]].map(page => attentionRead<AttentionList>(page, topic, list => attentionReasons(list).includes(attentionReason)));
+    const bystander = attentionRead<AttentionList>(overviews[2], topic, () => true);
     const first = `Log corrected ${unique}`;
     revise(fixture, 1, first);
     await topicAt(fixture, a + 1);
@@ -102,16 +106,21 @@ test("a recorded material revision opens reconsideration in its own commit for e
       await expect(reconsiderationPanel(page).locator("#decision-reconsideration-causes > li")).toHaveText([opened(a + 1, firstCause), added(a + 2, secondCause)]);
     }
 
-    // Both related members align and agree again at the current topic version; the preview says officializing closes it.
-    for (const page of [owner, observer]) await expectTopicVersionOf(understanding(page), decisionPanel(owner));
+    // Both related members align (understanding area) and agree again (decision area) at the current topic version; the preview says
+    // officializing closes it.
+    for (const page of [owner, observer]) {
+      await goToArea(page, "understanding");
+      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 2} ·`);
+    }
     await checkUnderstanding(owner, flow.question, `Owner understands the corrected log ${unique}`, `Owner rechecked the corrected log ${unique}`);
     await checkUnderstanding(observer, flow.question, `Observer understands the corrected log ${unique}`, `Observer rechecked the corrected log ${unique}`);
+    for (const page of [owner, observer]) await goToArea(page, "decision");
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees again ${unique}`);
     await stateDecision(observer, "Agree", "Holder", `Observer agrees again ${unique}`);
     for (const page of fixture.pages) await expect(decisionPanel(page).getByText(consensusOn, { exact: true })).toBeVisible();
     await openPreview(owner);
     await expect(decisionPanel(owner).locator("#officialize-closes-reconsideration")).toHaveText(closesOnOfficialize(1, 1));
-    const cleared = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => !attentionReasons(list).includes(attentionReason)));
+    const cleared = [overviews[0], overviews[1]].map(page => attentionRead<AttentionList>(page, topic, list => !attentionReasons(list).includes(attentionReason)));
     const again = await officialize(owner);
     expect(again.response.ok(), await again.response.text()).toBe(true);
     expect((await again.response.json()).official_version).toBe(2);
@@ -156,11 +165,16 @@ test("a change without a recorded cause only marks the official version not curr
     const { directory, topic, unique, a, material } = fixture;
     for (const page of fixture.pages) await openOfficialView(page);
 
-    // A second key question advances the topic without a recorded cause: no reconsideration, only the not-current line.
-    const ownerAttention = attentionRead<AttentionList>(owner, topic, list => attentionReasons(list).includes(statementReason(a)));
+    // A second key question advances the topic without a recorded cause: no reconsideration, only the not-current line. The owner's
+    // attention list is read on a second tab that stays on the overview, its fresh-load read consumed before the change.
+    const ownerOverview = await owner.context().newPage();
+    await openTopicAttention<AttentionList>(ownerOverview, topic);
+    const ownerAttention = attentionRead<AttentionList>(ownerOverview, topic, list => attentionReasons(list).includes(statementReason(a)));
+    await goToArea(owner, "understanding");
     const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill(`Who reads the pilot log ${unique}?`);
     await submitTo(owner, add, "Add key question", "understanding");
+    await goToArea(owner, "decision");
     await topicAt(fixture, a + 1);
     for (const page of fixture.pages) {
       const official = officialContent(page);
@@ -337,7 +351,7 @@ test("a recorded change in one topic leaves another topic's official content as 
     await expect(section.getByRole("heading", { level: 2, name: "Reconsideration", exact: true })).toBeVisible();
     await expect(reconsiderationRecord(section, "impact", 1)).toHaveAttribute("data-reconsideration-state", "open");
     await expect(reconsiderationRecord(section, "impact", 1)).toContainText(revisedCause(title, 1, a + 1, first));
-    await expect(section.getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", `/topic/${fixture.topic}#decision`);
+    await expect(section.getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", routes.decision(fixture.topic));
 
     // Topic B is still as it was, on S-02 and on its S-09.
     await unchanged(other);

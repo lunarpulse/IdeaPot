@@ -586,19 +586,30 @@ fn navigation_opens_the_page_holding_the_target_never_an_object_id() {
     let topic_page = crate::Route::Topic {
         id: topic().to_string(),
     };
-    for (kind, text) in [
-        (LinkTargetKindWire::Claim, "Open claims in the topic"),
+    let id = topic().to_string();
+    for (kind, area, text) in [
+        (
+            LinkTargetKindWire::Claim,
+            crate::Route::Evidence {
+                topic_id: id.clone(),
+            },
+            "Open claims in the topic",
+        ),
         (
             LinkTargetKindWire::Decision,
+            crate::Route::Decision {
+                topic_id: id.clone(),
+            },
             "Open the decision in the topic",
         ),
         (
             LinkTargetKindWire::Official,
+            topic_page.clone(),
             "Open the official record in the topic",
         ),
     ] {
         let (route, shown) = navigation(kind, 2, topic());
-        assert!(route == topic_page, "{kind:?} opens the topic page");
+        assert!(route == area, "{kind:?} opens the area that holds it");
         assert_eq!(shown, text);
     }
     let (relay, text) = navigation(LinkTargetKindWire::Statement, 4, topic());

@@ -21,12 +21,17 @@ use crate::artifacts::{Artifacts, Handoff};
 use crate::client_relay::ClientRelay;
 use crate::components::shell::SheetPanel;
 use crate::concept::Concepts;
+use crate::context_header::{ContentView, Freshness, HeaderFacts, PurposeChange, TopicContext};
 use crate::home::Home;
+use crate::i18n::{use_text, Msg};
 use crate::impact::ImpactReview;
 use crate::login::Login;
 use crate::not_found::NotFound;
 use crate::refusal::{topic_read_refusal, TopicReadProblem};
 use crate::sharing_policy::SharingSettings;
+use crate::topic_frame::TopicFrameState;
+use crate::topic_links::{anchor_area, AnchorScope};
+use crate::workspace_nav::Area;
 
 #[cfg(feature = "server")]
 use crate::refusal::refused;
@@ -194,6 +199,7 @@ pub(crate) fn PartialPerspectiveNotice(
     if perspective.missing.is_empty() {
         return rsx! {};
     }
+    let scope = try_use_context::<crate::topic_links::AnchorScope>();
     let mut counts = [0usize; 4];
     let mut links = Vec::with_capacity(perspective.missing.len());
     for missing in &perspective.missing {
@@ -204,15 +210,19 @@ pub(crate) fn PartialPerspectiveNotice(
             PerspectiveKindWire::Objection => (3, "objection"),
         };
         counts[index] += 1;
-        let href = match &missing.target {
-            PerspectiveTargetWire::Claim { id } => format!("#claim-{id}"),
-            PerspectiveTargetWire::Invariant { id } => format!("#invariant-{id}"),
-            PerspectiveTargetWire::Objection { id } => format!("#objection-{id}"),
+        let anchor = match &missing.target {
+            PerspectiveTargetWire::Claim { id } => format!("claim-{id}"),
+            PerspectiveTargetWire::Invariant { id } => format!("invariant-{id}"),
+            PerspectiveTargetWire::Objection { id } => format!("objection-{id}"),
             PerspectiveTargetWire::Disputes { from, to } => {
-                format!("#relation-disputes-{from}-{to}")
+                format!("relation-disputes-{from}-{to}")
             }
         };
-        links.push((href, format!("View {singular} {}", counts[index])));
+        let href = match &scope {
+            Some(scope) => scope.href(&anchor),
+            None => format!("#{anchor}"),
+        };
+        links.push((href, format!("View {singular} {}", counts[index]), anchor));
     }
     let summary = counts
         .into_iter()
@@ -232,12 +242,23 @@ pub(crate) fn PartialPerspectiveNotice(
         div { "data-component": "partial-perspective", class: "mt-2 rounded border border-rule p-3",
             p { span { "aria-hidden": "true", "◐" } " Some perspectives are missing." }
             p { "Records not reflected in this answer: {summary}." }
-            for (index, (href, label)) in links.iter().enumerate() {
+            for (index, (href, label, anchor)) in links.iter().enumerate() {
                 a {
                     key: "{index}", class: "mr-3 inline-block underline", href: "{href}",
                     onclick: {
-                        let target = href.trim_start_matches('#').to_owned();
-                        move |_| onfollow.call(target.clone())
+                        let target = anchor.clone();
+                        let moves_screen = !href.starts_with('#');
+                        move |event: MouseEvent| {
+                            // A modified click keeps the browser's own behavior.
+                            if !event.modifiers().is_empty() {
+                                return;
+                            }
+                            // A link to another screen moves through the frame, not the document.
+                            if moves_screen {
+                                event.prevent_default();
+                            }
+                            onfollow.call(target.clone())
+                        }
                     },
                     "{label}"
                 }
@@ -1590,8 +1611,19 @@ pub enum Route {
     Home {},
     #[route("/login")]
     Login {},
-    #[route("/topic/:id")]
+    #[layout(TopicFrame)]
+    #[route("/topic/:id", crate::overview::Overview)]
     Topic { id: String },
+    #[route("/topics/:topic_id/evidence", crate::workbench::EvidenceArea)]
+    Evidence { topic_id: String },
+    #[route(
+        "/topics/:topic_id/understanding",
+        crate::topic_areas::UnderstandingArea
+    )]
+    Understanding { topic_id: String },
+    #[route("/topics/:topic_id/decision", crate::topic_areas::DecisionArea)]
+    Decision { topic_id: String },
+    #[end_layout]
     #[route("/topics/:topic_id/sharing-settings")]
     SharingSettings { topic_id: String },
     #[route("/topics/:topic_id/impact")]
@@ -1664,8 +1696,43 @@ pub(crate) fn private_question_input_disabled(
         })
 }
 
+/// The layout of the topic's four screens (overview, evidence and claims,
+/// understanding and stance, decision). It keeps one frame per topic id, so the
+/// reads, the private AI conversation, the sharing selection and every draft
+/// outlive a move between those screens.
 #[component]
-fn Topic(id: String) -> Element {
+fn TopicFrame() -> Element {
+    let route = use_route::<Route>();
+    let Some(id) = crate::workspace_nav::topic_id_of(&route).map(str::to_owned) else {
+        return rsx! {};
+    };
+    rsx! {
+        FrameTopic { key: "{id}", id }
+    }
+}
+
+/// A refusal a test provides in place of the browser's refused topic read.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct SeededRefusal(pub(crate) crate::refusal::Refusal);
+
+fn area_route(area: Area, topic_id: String) -> Route {
+    match area {
+        Area::Evidence => Route::Evidence { topic_id },
+        Area::Understanding => Route::Understanding { topic_id },
+        Area::Decision => Route::Decision { topic_id },
+        _ => Route::Topic { id: topic_id },
+    }
+}
+
+#[component]
+fn FrameTopic(id: String) -> Element {
+    let t = use_text();
+    let route = use_route::<Route>();
+    let area = use_memo(use_reactive!(
+        |route| Area::of(&route).unwrap_or(Area::Overview)
+    ));
+    let context = use_context::<TopicContext>();
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum_cursor = crate::live_updates::use_minimum(
         Some(id.clone()),
@@ -1675,8 +1742,11 @@ fn Topic(id: String) -> Element {
             ideapot_wire::ChangeKind::Share,
         ],
     );
+    let mut latch = use_signal(crate::topic_frame::FrameLatch::default);
     let mut resource = use_resource(use_reactive!(|id| {
+        let _ = (context.read_again)();
         let minimum = minimum_cursor();
+        let run = latch.write().start_topic();
         async move {
             let result = crate::live_updates::read_reflected(|| {
                 load_topic_ai_reflected(id.clone(), minimum.clone())
@@ -1687,6 +1757,7 @@ fn Topic(id: String) -> Element {
                     live.applied.set(Some(cursor.clone()));
                 }
             }
+            latch.write().topic_done(run, result.is_ok());
             result
         }
     }));
@@ -1700,15 +1771,79 @@ fn Topic(id: String) -> Element {
     let mut ask_retry = use_signal(|| None::<(String, Option<Uuid>, Option<String>, String)>);
     let mut selected_objection = use_signal(|| None::<Uuid>);
     let mut resume_retry = use_signal(|| None::<String>);
-    let mut perspective_target = use_signal(|| None::<String>);
+    let mut perspective_target = use_signal(|| None::<crate::topic_frame::DetailRequest>);
     let mut sharing_selection = use_signal(Vec::<ideapot_wire::ShareSelectionWire>::new);
     let mut sharing_open = use_signal(|| false);
     let mut sharing_focus_return = use_signal(|| "review-sharing".to_owned());
     let workbench_revision = use_signal(|| 0_u64);
     let mut expert_draft = use_signal(|| None::<crate::expert_request::ExpertDraft>);
     let mut expert_notice = use_signal(|| None::<String>);
+    // The frame reads the workbench once for all four screens; a screen that
+    // moves keeps the read, the drafts and the content view.
+    let read_again = context.read_again;
+    let workbench = crate::workbench::use_workbench_read(
+        id.clone(),
+        perspective_target,
+        workbench_revision,
+        read_again,
+        selected_objection,
+        latch,
+    );
+    let online = crate::online_material::use_online_material(
+        Uuid::parse_str(&id).unwrap_or_default(),
+        read_again(),
+        workbench_revision,
+    );
+    let share_material = use_callback(move |material_id: Uuid| {
+        sharing_selection.set(vec![ideapot_wire::ShareSelectionWire::Material {
+            material_id,
+        }]);
+        sharing_focus_return.set(format!("share-material-{material_id}"));
+        sharing_open.set(true);
+    });
+    use_context_provider(|| TopicFrameState {
+        detail_request: perspective_target,
+        workbench_revision,
+        selected_objection,
+        session,
+        workbench,
+        online,
+        share_material,
+    });
+    use_context_provider(|| AnchorScope {
+        topic_id: id.clone(),
+        area,
+    });
+    let mut view = context.view;
+    // A topic opens in the exploration view; the choice then lasts through
+    // moves between the four screens.
+    use_effect(move || view.set(ContentView::Exploration));
+    {
+        let topic = id.clone();
+        // A link to a record the current screen does not show (an AI answer's
+        // claim link, the official view's way back to exploration): the
+        // exploration view, and the screen that shows the record. The evidence
+        // screen consumes its own request after scrolling to it.
+        use_effect(move || {
+            let Some(request) = perspective_target() else {
+                return;
+            };
+            let target = request.target;
+            view.set(ContentView::Exploration);
+            let current = *area.peek();
+            let destination = anchor_area(&target, current);
+            if destination != current {
+                navigator().push(area_route(destination, topic.clone()));
+                crate::section_scroll::focus_main_when_settled();
+                if destination != Area::Evidence {
+                    crate::section_scroll::scroll_into_view_when_drawn(&target);
+                    perspective_target.set(None);
+                }
+            }
+        });
+    }
 
-    let (refresh_failed, refusal) = {
+    let (refresh_failed, topic_refusal) = {
         let result = resource.read_unchecked();
         (
             matches!(&*result, Some(Err(_))),
@@ -1718,6 +1853,23 @@ fn Topic(id: String) -> Element {
             },
         )
     };
+    // A coded refusal of either read removes the protected state.
+    let fresh_refusal = topic_refusal.or(workbench.latest_refusal());
+    let refusal = fresh_refusal.or(workbench.refusal());
+    // The frame has one refusal: either read's coded refusal latches it and
+    // drops what the workbench read retained (see `FrameLatch`).
+    use_effect(use_reactive!(|fresh_refusal| {
+        if let Some(refusal) = fresh_refusal {
+            if latch.peek().in_force().is_none() {
+                latch.write().refuse(refusal);
+                let mut retained = workbench.state;
+                retained.write().purge(refusal);
+            }
+        }
+    }));
+    // Tests stand in for the browser's refused read.
+    #[cfg(test)]
+    let refusal = refusal.or(try_use_context::<SeededRefusal>().map(|seeded| seeded.0));
     let access_denied = refusal.is_some();
     if access_denied {
         if loaded_topic_id().is_some() {
@@ -1787,61 +1939,53 @@ fn Topic(id: String) -> Element {
             facilitation_mode(),
         )
     );
+    // How current the screens are, as the header says it in one line.
+    let freshness = if refresh_failed || workbench.failed() {
+        Freshness::NotCurrent
+    } else if workbench.updating() || !resource.finished() {
+        Freshness::Updating
+    } else {
+        Freshness::Current
+    };
+    // The header's purpose and versions: the applied workbench read of this
+    // topic, only while the frame shows an accessible topic.
+    let facts = cursor
+        .is_some()
+        .then(|| workbench.snapshot())
+        .flatten()
+        .map(|snapshot| HeaderFacts {
+            topic_id: id.clone(),
+            purpose: snapshot.data.purpose.clone(),
+            purpose_version: snapshot.data.purpose_version,
+            topic_version: snapshot.data.topic_version,
+            purpose_change: snapshot
+                .data
+                .purpose_change
+                .as_ref()
+                .map(|change| PurposeChange {
+                    by: change.changed_by.clone(),
+                    at_micros: change.changed_at_micros,
+                    reason: change.reason.clone(),
+                }),
+            freshness,
+        });
+    use_effect(use_reactive!(|facts| {
+        let mut shown = context.facts;
+        shown.set(facts);
+    }));
+    use_drop(move || {
+        let mut shown = context.facts;
+        shown.set(None);
+    });
     match cursor {
         Some(cursor) => {
             rsx! {
-                main { class: "flex-1 overflow-auto bg-surface-page font-ui text-ink", "data-reflected-cursor": "{cursor}",
-                    div { class: "mx-auto w-full max-w-4xl px-4 py-8",
-                        Link { to: Route::Home {}, class: "text-ui text-ink-soft underline", "← Topics" }
-                        Link {
-                            to: Route::SharingSettings { topic_id: id.clone() },
-                            class: "ml-4 text-ui text-ink-soft underline",
-                            "Sharing settings"
-                        }
-                        Link {
-                            to: Route::ImpactReview { topic_id: id.clone() },
-                            id: "impact-review-link",
-                            class: "ml-4 text-ui text-ink-soft underline",
-                            "Impact review (S-09)"
-                        }
-                        Link {
-                            to: Route::Artifacts { topic_id: id.clone() },
-                            id: "artifacts-link",
-                            class: "ml-4 text-ui text-ink-soft underline",
-                            "Artifacts (S-10)"
-                        }
-                        Link {
-                            to: Route::Concepts { topic_id: id.clone() },
-                            id: "concepts-link",
-                            class: "ml-4 text-ui text-ink-soft underline",
-                            "Concepts and relations (S-06)"
-                        }
-                        if refresh_failed {
-                            p { role: "alert", class: "mt-3 text-doc-body text-danger",
-                                "Topic updates could not be loaded. Your current view has been kept."
-                            }
-                            button {
-                                r#type: "button",
-                                class: "mt-2 rounded border border-border-default px-4 py-3 text-ink",
-                                onclick: move |_| resource.restart(),
-                                "Retry topic refresh"
-                            }
-                        }
-                        crate::client_relay::ClientRelaySummary { key: "client-relay-summary-{id}", topic_id: id.clone() }
-                        crate::attention::AttentionList { key: "attention-{id}", topic_id: Some(id.clone()) }
-                        crate::workbench::TopicWorkbench {
-                            key: "{id}", topic_id: id.clone(), detail_request: perspective_target,
-                            workbench_revision,
-                            selected_objection,
-                            onshare: move |material_id| {
-                                sharing_selection.set(vec![ideapot_wire::ShareSelectionWire::Material { material_id }]);
-                                sharing_focus_return.set(format!("share-material-{material_id}"));
-                                sharing_open.set(true);
-                            },
-                        }
-                        crate::understanding::TopicUnderstanding { key: "understanding-{id}", topic_id: id.clone() }
-                        crate::agreement::TopicAgreement { key: "agreement-{id}", topic_id: id.clone(), private_session: session }
-                        crate::expert_request::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
+                main {
+                    class: "screen",
+                    "aria-label": "{t.get(area().label())}",
+                    "data-reflected-cursor": "{cursor}",
+                    div { class: "screen-column",
+                        Outlet::<Route> {}
                         section {
                             class: "mt-8 rounded border border-rule bg-surface-card p-5",
                             "aria-labelledby": "private-ai-heading",
@@ -1872,7 +2016,7 @@ fn Topic(id: String) -> Element {
                                         }
                                         crate::sharing::SharingAnswer {
                                             answer: turn.answer.clone(),
-                                            onfollow: move |target| perspective_target.set(Some(target)),
+                                            onfollow: move |target| perspective_target.set(Some(crate::topic_frame::DetailRequest::new(target))),
                                         }
                                         button {
                                             r#type: "button",
@@ -2075,7 +2219,7 @@ fn Topic(id: String) -> Element {
                                                 let mode = facilitation_mode();
                                                 (!mode.is_empty()).then_some(mode)
                                             },
-                                            onfollow: move |target| perspective_target.set(Some(target)),
+                                            onfollow: move |target| perspective_target.set(Some(crate::topic_frame::DetailRequest::new(target))),
                                         }
                                     }
                                     if !question().trim().is_empty() {
@@ -2102,7 +2246,7 @@ fn Topic(id: String) -> Element {
                                     session,
                                     pending,
                                     onchanged: move |_| resource.restart(),
-                                    onfollow: move |target| perspective_target.set(Some(target)),
+                                    onfollow: move |target| perspective_target.set(Some(crate::topic_frame::DetailRequest::new(target))),
                                 }
                         }
                         crate::sharing::SharingWorkspace {
@@ -2111,18 +2255,25 @@ fn Topic(id: String) -> Element {
                             on_session_changed: move |_| resource.restart(),
                             selection: sharing_selection, preview_open: sharing_open,
                             focus_return: sharing_focus_return,
-                            onfollow: move |target| perspective_target.set(Some(target)),
+                            onfollow: move |target| perspective_target.set(Some(crate::topic_frame::DetailRequest::new(target))),
                         }
                     }
                 }
             }
         }
-        None if refresh_failed => rsx! {
-            TopicReadProblem { refusal, onretry: move |_| resource.restart() }
+        None if refresh_failed || refusal.is_some() => rsx! {
+            TopicReadProblem {
+                refusal,
+                onretry: move |_| {
+                    resource.restart();
+                    let mut read_again = context.read_again;
+                    read_again += 1;
+                },
+            }
         },
         None => rsx! {
-            main { class: "flex-1 overflow-auto p-doc-padding",
-                p { role: "status", class: "text-doc-body text-ink-soft", "Loading topic…" }
+            main { class: "screen",
+                p { role: "status", class: "type-meta", "{t.get(Msg::TopicLoading)}" }
             }
         },
     }

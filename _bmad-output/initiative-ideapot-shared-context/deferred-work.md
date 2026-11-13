@@ -462,3 +462,16 @@
 ## Deferred from: epic-pilot-readiness 13.12 review (2026-11-12)
 
 - SSE 인가는 최종 정책 스냅샷을 읽은 뒤 프레임을 큐에 넣기 전 사이에 구성원 제거·공유 중지가 commit되면 이미 인가된 `(kind, topic_id, cursor)` 프레임이 제거 뒤에도 한 번 나갈 수 있다. 13.12 계획이 받아들인 유한한 지연이고 변경 전에도 같았다(프레임에는 종류·사안·cursor만 있다). 엄격한 "즉시 중단"이 필요하면 최종 인가와 enqueue를 철회 commit과 직렬화하거나 큐에 쌓인 프레임을 무효화하는 설계가 별도로 필요하다.
+
+## Deferred from: epic-experience-conformance 12.6 topic screen (2026-11-13)
+
+해소: 위 `epic-team-demo/story-untitled-11-plan.md` 항목(S-02 초안·outcome-unknown 재시도 상태를 일시 읽기 실패에서 유지)과 "Retain S-02 drafts…" 후보는 12.6으로 해소됐다 — 작업 공간 읽기가 `TopicFrame`의 `use_workbench_read` 하나가 되어 일시 실패는 마지막 읽기를 그대로 두고 header가 `Not current…`를 말하며, 확정된 거절(코드)만 보호 상태를 지운다. 12.3 항목의 `workbench.rs:477` 문자열 비교는 해소됐다(`workbench_read_failure`가 `WorkbenchError::NotFound`를 `topic_refused`로 보낸다). 12.5 항목의 조각 링크 셋과 `SectionLink`는 사라졌고(주 흐름 네 링크는 모두 경로 `AreaLink`) context-header의 목적·버전·최신 여부·콘텐츠 뷰는 12.6이 더했다(작업 모드는 엔트리 10).
+
+- S-01 홈의 context-summary(사안마다 목적·내 상태·남은 것, 시안 s01 :132–137)는 12.6에서 하지 않았다. 사안 목록 읽기(`application/src/ports/topic.rs:20–25` `TopicListItem`, `TopicListItemWire`)에 목적과 구성원 상태가 없어 application·adapters(PG·Turso)·wire 변경이 필요하고 epic Boundaries 밖이다(사용자 결정 2026-11-13, 경계 예외 승인 뒤 다시 계획).
+- 개요에 임시로 남은 것(고객 중계 요약 → 엔트리 18, 받은 전문가 요청 → 엔트리 9, 실행 → 엔트리 16)과 네 영역 모두의 비공개 AI 절·공유 작업 공간(엔트리 9). 이 임시 배치 때문에 `[budget] topic-overview`·`topic-evidence`·`topic-understanding`·`topic-decision`은 길이·입력·탭 정지 예산을 넘을 수 있다(보고만, 판정 없음).
+- 이해와 입장·결정 패널 내부(구조·문구·클래스·구성원별 상태 표)와 개요 영역별 상태 줄의 "내 상태", 판단별로 그 판단이 기대는 근거만 고르는 요약(지금 제자리 근거 공개는 보이는 주장 전부)은 엔트리 7이다. 패널 자체의 다시 읽기(`Reload understanding`·`Reload decision`)와 오류 표시를 header의 최신 상태 하나로 합치는 것도 엔트리 7이다.
+- 남은 `"not found"` 비교 중 `workbench.rs`의 `submission_failure`(폼 실패, 엔트리 8 또는 epic-locale-completion).
+- `REVIEW_IMPACT` 상수의 표면 코드(`Review the impact (S-09)`)는 다른 표면(agreement·official·understanding)이 계속 쓴다(엔트리 16). S-02에는 코드 없는 새 카탈로그 키 `ReviewImpact`를 쓴다. `SCOPE_LINK` 상수는 S-02가 더는 쓰지 않아 지웠다(`ScopeObjectionLink` 키가 대신한다).
+- 자료 원문 detail-disclosure의 열 때 재확인은 엔트리 15가 같은 `DetailDisclosure`에 더한다. 자료 기록(`MaterialRecord`)·자료 폼은 이전 세대 그대로다.
+- `TopicFrame`(`routes.rs`)의 `experience-check` 범위 편입은 엔트리 9가 비공개 AI 절을 뺀 뒤. 근거와 주장 요약의 영역 맞춤(절 구분 코드가 생긴 뒤)은 epic-locale-completion.
+- 이해와 입장·결정의 "제자리 근거 공개"를 여는 JS(`section_scroll::reveal_fragment_in_relied_evidence`)는 문서 하나에 `hashchange` 처리기 하나를 한 번 묶는다. 영역 화면이 늘어 같은 일을 하게 되면 Rust 쪽 신호로 옮길 만하다.

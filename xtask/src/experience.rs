@@ -134,8 +134,48 @@ const SCOPE: &[ScopeEntry] = &[
             "premise_line",
             "conditions_line",
             "announce",
+            "use_attention",
+            "AttentionFirstItem",
         ]),
         checks: Checks::Text,
+    },
+    ScopeEntry {
+        path: "crates/web/src/overview.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/context_summary.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/claim_record.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/topic_links.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/topic_areas.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/workbench.rs",
+        items: Some(&[
+            "EvidenceArea",
+            "EvidenceBody",
+            "RelationsSection",
+            "InvariantsSection",
+            "MaterialsSection",
+            "InvariantHistory",
+            "Objections",
+        ]),
+        checks: Checks::Both,
     },
     ScopeEntry {
         path: "crates/web/src/i18n/en.rs",
@@ -161,6 +201,7 @@ const WEB_LOCALE_FILES: &[&str] = &[
     "a11y_shell_keyflow_tests.rs",
     "test_support.rs",
     "ssr_pipeline_tests.rs",
+    "topic_screen_tests.rs",
 ];
 const SERVER_LOCALE_FILES: &[&str] = &["locale.rs", "auth.rs", "lib.rs"];
 

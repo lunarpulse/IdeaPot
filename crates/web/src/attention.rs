@@ -7,6 +7,7 @@
 //! announced: they never remove an item, and nothing here records
 //! understanding, stance or agreement. All state lives in memory under the
 //! epoch-keyed protected routes, so an access recheck clears it.
+use crate::controls::{FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg, Text};
 use crate::workbench::utc;
 use dioxus::prelude::*;
@@ -245,8 +246,18 @@ fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
             crate::artifacts::handoff::handoff_href(topic_id),
             link.anchor
         ),
-        AttentionScreenWire::Topic if home => format!("/topic/{topic_id}#{}", link.anchor),
-        AttentionScreenWire::Topic => format!("#{}", link.anchor),
+        // The topic list names the topic's screen with its path; the topic's
+        // own overview reaches the area that shows the record.
+        AttentionScreenWire::Topic if home => crate::topic_links::anchor_path(
+            &topic_id.to_string(),
+            &link.anchor,
+            crate::workspace_nav::Area::Overview,
+        ),
+        AttentionScreenWire::Topic => crate::topic_links::anchor_href(
+            &topic_id.to_string(),
+            &link.anchor,
+            crate::workspace_nav::Area::Overview,
+        ),
     }
 }
 
@@ -308,9 +319,25 @@ pub(crate) fn announce(
 const UNAUTHENTICATED_MESSAGE: &str = "unauthenticated";
 const NOT_FOUND_MESSAGE: &str = "not found";
 
-/// S-01 (`topic_id` absent, every topic) or S-02 (that topic only).
-#[component]
-pub fn AttentionList(topic_id: Option<String>) -> Element {
+/// What one attention read holds. The topic overview reads once and shows the
+/// first item as its next step and the others as the list.
+#[derive(Clone, PartialEq)]
+pub(crate) struct AttentionState {
+    pub(crate) home: bool,
+    /// The last applied list.
+    pub(crate) list: Option<AttentionListWire>,
+    pub(crate) failed: bool,
+    /// The server answered that the section must not show (no session, no
+    /// access): the screen already says the topic is unavailable.
+    pub(crate) hidden: bool,
+    pub(crate) announcement: String,
+    pub(crate) retry: Callback<()>,
+    pub(crate) committed: Callback<()>,
+}
+
+/// The attention read: S-01 (`topic_id` absent, every topic) or S-02 (that
+/// topic only).
+pub(crate) fn use_attention(topic_id: Option<String>) -> AttentionState {
     let home = topic_id.is_none();
     let t = use_text();
     let mut live = use_context::<crate::live_updates::LiveState>();
@@ -343,6 +370,8 @@ pub fn AttentionList(topic_id: Option<String>) -> Element {
     let mut applied = use_signal(|| None::<(AttentionListWire, String)>);
     let mut seen = use_signal(|| None::<BTreeSet<String>>);
     let mut announcement = use_signal(String::new);
+    let retry = use_callback(move |()| resource.restart());
+    let committed = use_callback(move |()| reload += 1);
     let response = resource.read();
     // S-01 without a session and S-02 without access show no section: the
     // topic screen already says the topic is unavailable.
@@ -373,18 +402,33 @@ pub fn AttentionList(topic_id: Option<String>) -> Element {
         }
         _ => {}
     }
-    if hidden {
+    AttentionState {
+        home,
+        list: snapshot(),
+        failed: matches!(&*response, Some(Err(_))),
+        hidden,
+        announcement: announcement(),
+        retry,
+        committed,
+    }
+}
+
+/// S-01 (`topic_id` absent, every topic) or S-02 (that topic only).
+#[component]
+pub fn AttentionList(topic_id: Option<String>) -> Element {
+    let state = use_attention(topic_id);
+    if state.hidden {
         return rsx! {};
     }
-    let failed = matches!(&*response, Some(Err(_)));
     rsx! {
         AttentionSection {
-            home,
-            list: snapshot(),
-            failed,
-            announcement: announcement(),
-            onretry: move |_| resource.restart(),
-            oncommitted: move |_| reload += 1,
+            home: state.home,
+            list: state.list,
+            failed: state.failed,
+            announcement: state.announcement,
+            onretry: move |_| state.retry.call(()),
+            oncommitted: move |_| state.committed.call(()),
+            skip_first: false,
         }
     }
 }
@@ -436,13 +480,15 @@ impl MarkUi {
 }
 
 #[component]
-fn AttentionSection(
+pub(crate) fn AttentionSection(
     home: bool,
     list: Option<AttentionListWire>,
     failed: bool,
     announcement: String,
     onretry: EventHandler<()>,
     oncommitted: EventHandler<()>,
+    /// The first item is shown elsewhere (the overview's next step).
+    skip_first: bool,
 ) -> Element {
     let t = use_text();
     let ui = MarkUi {
@@ -489,9 +535,11 @@ fn AttentionSection(
                 }
                 if list.items.is_empty() {
                     p { class: "mt-3 text-doc-body", "{t.get(Msg::AttentionNothing)}" }
+                } else if skip_first && list.items.len() == 1 {
+                    p { class: "mt-3 text-doc-body", "{t.get(Msg::AttentionNoOther)}" }
                 } else {
                     ul { "aria-label": "{t.get(Msg::AttentionItemsLabel)}", class: "mt-3 flex flex-col gap-4",
-                        for item in list.items.iter() {
+                        for item in list.items.iter().skip(usize::from(skip_first)) {
                             AttentionItem {
                                 key: "{item.item_key}",
                                 home,
@@ -528,6 +576,46 @@ fn AttentionSection(
     }
 }
 
+/// One attention item shown on its own (the overview's next step), with its
+/// own read-mark state.
+#[component]
+pub(crate) fn AttentionFirstItem(
+    scope: Option<Uuid>,
+    item: AttentionItemWire,
+    oncommitted: EventHandler<()>,
+) -> Element {
+    let ui = MarkUi {
+        pending: use_signal(|| false),
+        outcome: use_signal(|| None),
+        retry: use_signal(|| None),
+        oncommitted,
+    };
+    let t = use_text();
+    let pending = (ui.pending)();
+    rsx! {
+        ul { class: "item-list",
+            AttentionItem { key: "{item.item_key}", home: false, scope, item, pending, ui }
+        }
+        match (ui.outcome)() {
+            Some(true) => rsx! {
+                FeedbackMessage {
+                    id: "next-step-mark-outcome",
+                    tone: Tone::Success,
+                    text: t.get(Msg::AttentionMarked).into_owned(),
+                }
+            },
+            Some(false) => rsx! {
+                FeedbackMessage {
+                    id: "next-step-mark-outcome",
+                    tone: Tone::Error,
+                    text: t.get(Msg::AttentionMarkFailed).into_owned(),
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
 #[component]
 fn AttentionItem(
     home: bool,
@@ -556,7 +644,7 @@ fn AttentionItem(
             p { class: "text-ui-meta text-ink-faint", "{t.get(Msg::AttentionSince(utc(item.since_micros)))}" }
             p { if item.read { "{t.get(Msg::AttentionRead)}" } else { "{t.get(Msg::AttentionUnread)}" } }
             for link in item.links.iter() {
-                a { class: "block underline", href: "{link_href(home, item.topic_id, link)}", "{link.label}" }
+                crate::topic_links::InAppLink { class: "block underline".to_owned(), href: link_href(home, item.topic_id, link), "{link.label}" }
             }
             if !item.read {
                 button {
@@ -786,6 +874,7 @@ mod tests {
                 announcement,
                 onretry: move |_: ()| {},
                 oncommitted: move |_: ()| {},
+                skip_first: false,
             }
         }
     }

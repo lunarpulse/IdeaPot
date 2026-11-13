@@ -386,6 +386,12 @@ pub(crate) fn BreadthDepthResult(
         })
         .count();
     let missing_members = check.missing_members.len();
+    let scope = try_use_context::<crate::topic_links::AnchorScope>();
+    // The related member's reason is on the overview.
+    let related_member_href = move |anchor: &str| match &scope {
+        Some(scope) => scope.href(anchor),
+        None => format!("#{anchor}"),
+    };
     rsx! {
         section {
             "aria-labelledby": "breadth-depth-heading-{number}",
@@ -422,10 +428,20 @@ pub(crate) fn BreadthDepthResult(
                         a {
                             key: "{member.handle}",
                             class: "mr-3 inline-block underline",
-                            href: "#{ideapot_wire::workbench::related_member_anchor(&member.handle, &[])}",
+                            href: "{related_member_href(&ideapot_wire::workbench::related_member_anchor(&member.handle, &[]))}",
                             onclick: {
                                 let target = ideapot_wire::workbench::related_member_anchor(&member.handle, &[]);
-                                move |_| onfollow.call(target.clone())
+                                let moves_screen = !related_member_href(&target).starts_with('#');
+                                move |event: MouseEvent| {
+                                    if !event.modifiers().is_empty() {
+                                        return;
+                                    }
+                                    // A link to another screen moves through the frame, not the document.
+                                    if moves_screen {
+                                        event.prevent_default();
+                                    }
+                                    onfollow.call(target.clone())
+                                }
                             },
                             "View {member.handle}'s participation reason"
                         }

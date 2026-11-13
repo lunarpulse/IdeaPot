@@ -94,9 +94,6 @@ pub async fn judge_scope_objection(
 
 // ── Wording ────────────────────────────────────────────────────────────────
 
-/// The S-02 link to this section.
-pub(crate) const SCOPE_LINK: &str = "Participation scope and objections (S-09)";
-
 /// Where the S-02 link goes.
 pub(crate) fn scope_href(topic_id: impl std::fmt::Display) -> String {
     format!("{}#impact-scope", crate::impact::impact_href(topic_id))
@@ -901,7 +898,6 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("impact-scope-related"), "{html}");
-        assert_eq!(SCOPE_LINK, "Participation scope and objections (S-09)");
         assert_eq!(
             scope_href(topic()),
             "/topics/00000000-0000-0000-0000-000000000007/impact#impact-scope"

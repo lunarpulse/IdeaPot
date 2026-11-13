@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, commandId, composer, expectSelection, hydrated, incoming, itemByKey, noLeaks, notificationsRegion, openHome, openSession, openSettings, openTopic, privatePanel, remaining, replay, requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, useSettings, versionShown } from "./support";
+import { answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, attentionText, commandId, composer, expectSelection, goToArea, hydrated, incoming, itemByKey, nextStep, noLeaks, notificationsRegion, openDecision, openHome, openSession, openSettings, openTopic, openUnderstanding, privatePanel, remaining, replay, requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, useSettings, versionShown } from "./support";
 import type { Delivery, Settings } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -50,17 +50,19 @@ const settingsLine = (settings: Settings) =>
 
 const announcement = (page: Page) => attention(page).locator("#attention-announcement");
 const itemsOfTopic = (page: Page, title: string) => attentionItems(page).filter({ has: page.getByText(`Topic: ${title}`, { exact: true }) });
+/** The topic overview's attention items: the next step (the first item) and the attention list (the rest). */
+const topicItems = (page: Page) => nextStep(page).getByRole("listitem").or(attentionItems(page));
 const sentItem = (page: Page, question: string) => sentList(page).getByRole("listitem").filter({ hasText: `Question: ${question}` });
 
 test("the related expert's batched request item and everyone's unresolved dissent, with persistent read marks", async ({ browser }) => {
   test.setTimeout(240_000);
   await withFixture(browser, async fixture => {
     const [owner, observer, consultant] = fixture.pages;
-    // Baselines from the freshly loaded setup pages, before any setting changes.
-    const sectionsBeforeSettings = [await memberSections(observer), await memberSections(consultant)];
+    // Baselines from the setup pages, before any setting changes.
+    const sectionsBeforeSettings = [await memberSections(observer, fixture.topic), await memberSections(consultant, fixture.topic)];
     await fixture.applySettings();
+    expect([await memberSections(observer, fixture.topic), await memberSections(consultant, fixture.topic)]).toEqual(sectionsBeforeSettings);
     for (const page of fixture.pages) await topicAttention(page, fixture.topic);
-    expect([await memberSections(observer), await memberSections(consultant)]).toEqual(sectionsBeforeSettings);
 
     // The owner sends a unique request to R while R's S-02 list is already loaded.
     await openSession(owner);
@@ -100,12 +102,15 @@ test("the related expert's batched request item and everyone's unresolved dissen
 
     // Fence: a later public material proves the request commit precedes B's fresh reads.
     const fenceTitle = `Fence material ${fixture.unique}`;
+    await goToArea(consultant, "evidence");
     workbench(fixture, handles[0], { RegisterMaterial: { filename: "fence.md", title: fenceTitle, body: `# ${fenceTitle}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
     const unrelated = await topicAttention(consultant, fixture.topic);
-    await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
     expect(unrelated.list.items).toEqual([]);
     await expect(attention(consultant).getByText("Nothing needs your attention right now.", { exact: true })).toBeVisible();
+    // The overview just loaded shows the fence in its evidence and claims area.
+    await goToArea(consultant, "evidence");
+    await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
     const unrelatedHome = await homeAttention(consultant);
     expect(unrelatedHome.list.items.filter(item => item.topic_id === fixture.topic)).toEqual([]);
     await expect(itemsOfTopic(consultant, fixture.title)).toHaveCount(0);
@@ -119,10 +124,10 @@ test("the related expert's batched request item and everyone's unresolved dissen
     const claim = record(fixture, `Pilot evidence is sufficient ${fixture.unique}`, "Uncertainty", null);
     const objectionReason = `The pilot sample is too small ${fixture.unique}`;
     const objection = workbench(fixture, handles[2], { RaiseObjection: { claim_id: claim, version: 1, cited_evidence: null, reason: objectionReason } }).target_id;
-    const review = attentionItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.objection}`, { exact: true }) });
+    const review = topicItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.objection}`, { exact: true }) });
     await expect(review.locator("p")).toHaveText(["Normal · Changes that affect you", `Reason: ${reasons.objection}`, "Impact: Your claim is under review.", "Needed action: Respond to the objection.", since, "Unread"]);
-    await expect(review.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `#claim-${claim}`);
-    await expect(attention(owner)).not.toContainText(objectionReason);
+    await expect(review.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#claim-${claim}`);
+    await expect.poll(() => attentionText(owner)).not.toContain(objectionReason);
     const reviewAnnouncement = announcementOf("Changes that affect you", reasons.objection);
     await expect.poll(() => announced(owner)).toContain(reviewAnnouncement);
 
@@ -141,9 +146,9 @@ test("the related expert's batched request item and everyone's unresolved dissen
     for (const page of [observer, consultant, owner]) {
       const item = itemByKey(page, unresolved.item_key);
       await expect(item.locator("p")).toHaveText([dissentHeading, `Reason: ${reasons.unresolved}`, "Impact: Members disagree about this claim.", "Needed action: Read the objection before relying on this claim.", since, "Unread"]);
-      await expect(item.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `#claim-${claim}`);
+      await expect(item.getByRole("link", { name: "Open the objection", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#claim-${claim}`);
       await expect.poll(() => announced(page)).toContain(dissentAnnouncement);
-      await expect(attention(page)).not.toContainText(objectionReason);
+      await expect.poll(() => attentionText(page)).not.toContain(objectionReason);
     }
     await expect(review).toHaveCount(0);
     expect(await announced(observer)).toEqual([dissentAnnouncement]);
@@ -151,9 +156,9 @@ test("the related expert's batched request item and everyone's unresolved dissen
     expect(await announced(owner)).toEqual([reviewAnnouncement, dissentAnnouncement]);
 
     // R marks the dissent read: it stays listed as Read for R only, and S-07/S-08 do not change.
+    const sectionsBeforeRead = [await memberSections(observer, fixture.topic), await memberSections(consultant, fixture.topic)];
     await topicAttention(observer, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
-    const sectionsBeforeRead = [await memberSections(observer), await memberSections(consultant)];
     await markRead(observer, fixture.topic, unresolved.item_key);
     await expect(itemByKey(observer, request.item_key).locator("p").last()).toHaveText("Unread");
     const reopened = await topicAttention(observer, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
@@ -163,8 +168,10 @@ test("the related expert's batched request item and everyone's unresolved dissen
     const other = await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.item_key === unresolved.item_key));
     expect(other.list.items.find(item => item.item_key === unresolved.item_key)?.read).toBe(false);
     await expect(itemByKey(consultant, unresolved.item_key).locator("p").last()).toHaveText("Unread");
-    expect([await memberSections(observer), await memberSections(consultant)]).toEqual(sectionsBeforeRead);
+    expect([await memberSections(observer, fixture.topic), await memberSections(consultant, fixture.topic)]).toEqual(sectionsBeforeRead);
     await expect(attention(owner).getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
+    // The owner never checked understanding: the owner's S-07 shows no check.
+    await openUnderstanding(owner, fixture.topic);
     await expect(owner.getByText(/^Aligned at Topic/)).toHaveCount(0);
   });
 });
@@ -178,7 +185,7 @@ test("a changed conditional premise reaches every member until the conclusion is
     await openSession(owner);
     await ask(owner, `Private premise question ${fixture.unique}`);
     const sent = await sendRequest(owner, `Is the May start realistic ${fixture.unique}?`, `The plan depends on it ${fixture.unique}`);
-    const request = attentionItems(observer).filter({ has: observer.getByText(`Reason: ${reasons.incoming}`, { exact: true }) });
+    const request = topicItems(observer).filter({ has: observer.getByText(`Reason: ${reasons.incoming}`, { exact: true }) });
     await expect(request).toHaveCount(1);
 
     // P is a conditional assumption that D depends on; P's review changes only its condition.
@@ -197,8 +204,8 @@ test("a changed conditional premise reaches every member until the conclusion is
     for (const page of [observer, consultant]) {
       const item = itemByKey(page, premiseItem.item_key);
       await expect(item.locator("p")).toHaveText([dissentHeading, `Reason: ${reasons.premise}`, "Impact: A conclusion depends on this premise.", "Needed action: Review the conclusion.", `Premise: Conditional assumption · Condition: C2-${fixture.unique}`, since, "Unread"]);
-      await expect(item.getByRole("link", { name: "Open the conclusion", exact: true })).toHaveAttribute("href", `#claim-${conclusion}`);
-      await expect(item.getByRole("link", { name: "Open the premise", exact: true })).toHaveAttribute("href", `#claim-${premise}`);
+      await expect(item.getByRole("link", { name: "Open the conclusion", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#claim-${conclusion}`);
+      await expect(item.getByRole("link", { name: "Open the premise", exact: true })).toHaveAttribute("href", `${routes.evidence(fixture.topic)}#claim-${premise}`);
       await expect.poll(() => announced(page)).toContain(premiseAnnouncement);
       // R's batched expert request was listed in this document but never announced.
       expect(await announced(page)).toEqual([premiseAnnouncement]);
@@ -220,7 +227,7 @@ test("a changed conditional premise reaches every member until the conclusion is
     const ownerAnswer = itemByKey(owner, answerItem.item_key);
     await expect(ownerAnswer.locator("p")).toHaveText(["Normal · Expert requests", `Reason: ${reasons.answered}`, "Impact: An expert answer is available to you. It is not your understanding check.", "Needed action: Read the answer.", since, "Unread"]);
     await expect(ownerAnswer.getByRole("link", { name: "Open your request", exact: true })).toHaveAttribute("href", `#sent-expert-question-${sent.request_id}`);
-    await expect(attention(owner)).not.toContainText(answer);
+    await expect.poll(() => attentionText(owner)).not.toContain(answer);
     await expect.poll(() => announced(owner)).toContain(announcementOf("Expert requests", reasons.answered));
     await markRead(owner, fixture.topic, answerItem.item_key);
     await topicAttention(owner, fixture.topic, list => list.items.some(item => item.item_key === answerItem.item_key && item.read));
@@ -231,7 +238,7 @@ test("a changed conditional premise reaches every member until the conclusion is
     workbench(fixture, handles[0], { RelateClaim: { claim_id: disputing, related_claim_id: conclusion, kind: "Disputes" } });
     await homeAttention(observer, list => list.items.some(item => item.topic_id === fixture.topic && item.reason === reasons.dispute));
     await expect(itemsOfTopic(observer, fixture.title).filter({ has: observer.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
-    await expect(attentionItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
+    await expect(topicItems(owner).filter({ has: owner.getByText(`Reason: ${reasons.dispute}`, { exact: true }) })).toHaveCount(1);
 
     fixture.removeObserver();
     await expect(itemByKey(owner, answerItem.item_key)).toHaveCount(0);
@@ -429,10 +436,11 @@ async function homeAttention(page: Page, accept: (list: AttentionList) => boolea
   return result;
 }
 
-/** The S-07 and S-08 sections as shown, without their read timestamps. */
-async function memberSections(page: Page): Promise<string[]> {
+/** The S-07 and S-08 sections as shown (each on its own area of `topic`), without their read timestamps. */
+async function memberSections(page: Page, topic: string): Promise<string[]> {
   const texts: string[] = [];
-  for (const id of ["understanding", "decision"]) {
+  for (const [open, id] of [[openUnderstanding, "understanding"], [openDecision, "decision"]] as const) {
+    await open(page, topic);
     const section = page.locator(`section#${id}`);
     await hydrated(section);
     await versionShown(section);
@@ -451,7 +459,8 @@ async function markRead(page: Page, scope: string, key: string) {
   ]);
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON()).toEqual({ request: { command_id: commandId, topic_id: scope, item_keys: [key] } });
-  await expect(attention(page).getByRole("status")).toHaveText("Marked as read.");
+  // The outcome line of the attention list, or of the next step when the item is the first one.
+  await expect(page.getByRole("status").filter({ hasText: /^Marked as read\.$/ })).toBeVisible();
   await expect(item.locator("p").last()).toHaveText("Read");
   await expect(button).toHaveCount(0);
 }

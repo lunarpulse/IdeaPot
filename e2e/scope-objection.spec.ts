@@ -5,12 +5,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attentionItems, attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, disclosure, escape, events, executionItem,
+  attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, disclosure, escape, events, executionItem,
   executionRequest, executionsRead, fillScopeJudgment, fillScopeObjection, haltedClosed, haltedOpen, haltedState, impactChange, impactRead, impactReview,
   impactScope, judgeScopeObjection, live, noLeaks, notificationKeys, officialContent, officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview,
   previewOpener, probe, raiseScopeObjection, reconsiderationRecord, registerExecution, reloadReflected, reofficializedLine, replay, routes, run, scopeJudgedLine,
   scopeObjection, scopeRaisedLine, scopeUnknown, seedTopicAccounts, signIn, stateDecision, statusLine, uuid,
-  openTopicAttention, relatedMembers, impactAt,
+  goToArea, itemByKey, openTopic, openTopicAttention, relatedMembers, impactAt,
 } from "./support";
 import type { JudgeScopeObjectionRequest, RaiseScopeObjectionRequest, ScopeObjectionResult } from "./support";
 
@@ -33,7 +33,7 @@ type ImpactChangeRead = {
   official: { official_version: number; reconsideration?: { reconsideration: number; opened_by_this_change: boolean } } | null;
 } & Record<string, unknown>;
 type ImpactReviewRead = { topic_version: number; changes: ImpactChangeRead[]; scope: ParticipationScope } & Record<string, unknown>;
-type AttentionList = { items: { reason: string; links: { label: string; anchor: string; screen?: string }[] }[] };
+type AttentionList = { items: { item_key: string; reason: string; links: { label: string; anchor: string; screen?: string }[] }[] };
 type ExecutionsRead = { executions: { number: number; state: string }[] } & Record<string, unknown>;
 type Lost = { request: Request; body: string; ok: boolean; text: string };
 type Fixture = { directory: string; unique: string; pages: Page[]; close: () => Promise<void> };
@@ -173,7 +173,9 @@ test("an objection every required party accepts makes the objector a related mem
     const consultantAttention = await openTopicAttention<AttentionList>(consultant, topic);
     expect(attentionReasons(consultantAttention)).not.toContain(judgmentReason(CONSULTANT, 1));
     expect(scopeReasons(consultantAttention)).toEqual([]);
-    const link = attentionItems(owner).filter({ hasText: judgmentReason(CONSULTANT, 1) }).getByRole("link", { name: objectionLink, exact: true });
+    // The item is in the overview's next step or in its attention list.
+    const judgmentItem = ownerAttention.items.find(item => item.reason === judgmentReason(CONSULTANT, 1))!;
+    const link = itemByKey(owner, judgmentItem.item_key).getByRole("link", { name: objectionLink, exact: true });
     await expect(link).toHaveAttribute("href", `/topics/${topic}/impact#impact-scope-objection-1`);
     await openImpactReview(owner, topic, () => link.click());
     await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-scope-objection-1$`));
@@ -272,25 +274,43 @@ test("an objection every required party accepts makes the objector a related mem
     await consultant.getByRole("button", { name: "Exploration view", exact: true }).click();
     await expect(consultant.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
 
-    // The new agreement needs all three related members: two agreements do not enable the preview, the third does.
+    // The new agreement needs all three related members: two agreements do not enable the preview, the third does. The understanding
+    // checks are on the understanding area, the statements and the preview on the decision area.
     const question = `What does the pilot include ${unique}?`;
     const observerSecrets = [`Observer understands the new scope ${unique}`, `Observer rechecked the new scope ${unique}`, `Observer agrees with the operators ${unique}`];
+    for (const page of fixture.pages) await goToArea(page, "understanding");
     await checkUnderstanding(owner, question, `Owner understands the new scope ${unique}`, `Owner rechecked the new scope ${unique}`);
     await checkUnderstanding(observer, question, observerSecrets[0], observerSecrets[1]);
+    for (const page of [owner, observer]) await goToArea(page, "decision");
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees with the operators ${unique}`);
     await stateDecision(observer, "Agree", "Holder", observerSecrets[2]);
     await expect(previewOpener(owner)).toHaveAttribute("aria-disabled", "true");
     await checkUnderstanding(consultant, question, `Consultant understands the pilot ${unique}`, `Consultant checked the pilot ${unique}`);
+    await goToArea(consultant, "decision");
     await stateDecision(consultant, "Agree", "Holder", `Consultant agrees to run the rollout ${unique}`);
     for (const page of fixture.pages) await expect(decisionPanel(page).getByText("Consensus — all 3 related members agree to wording v1.", { exact: true })).toBeVisible(live);
+    // A second tab of the consultant keeps the overview open from before the reofficialization, with the halt request still open.
+    const watcher = await consultant.context().newPage();
+    await openTopic(watcher, topic);
+    await expect(executionItem(watcher, 1)).toHaveAttribute("data-execution-state", "halted");
+    await expect(executionRequest(watcher, 1)).toHaveText(haltedOpen(t, 1, 1));
+    const watcherUrl = watcher.url();
+    await watcher.evaluate(() => { Reflect.set(window, "__pinned", true); });
     await openPreview(observer);
     const again = await officialize(observer);
     expect(again.response.ok(), await again.response.text()).toBe(true);
     expect((await again.response.json()).official_version).toBe(2);
     for (const page of fixture.pages) await expect(page.locator("#decision-official-status")).toHaveText(statusLine(2, t), live);
 
-    // Reofficializing closes reconsideration 1 but does not lift the halt (5.9).
-    await expect(executionItem(consultant, 1)).toHaveAttribute("data-execution-state", "halted", live);
+    // Reofficializing closes reconsideration 1 but does not lift the halt (5.9); the consultant's overview, open since before, shows
+    // it live without navigating.
+    await expect(executionRequest(watcher, 1)).toHaveText(haltedClosed(t, 1, 1), live);
+    await expect(executionItem(watcher, 1)).toHaveAttribute("data-execution-state", "halted");
+    expect(watcher.url()).toBe(watcherUrl);
+    expect(await watcher.evaluate(() => Reflect.get(window, "__pinned"))).toBe(true);
+    await watcher.close();
+    await goToArea(consultant, "overview");
+    await expect(executionItem(consultant, 1)).toHaveAttribute("data-execution-state", "halted");
     await expect(executionRequest(consultant, 1)).toHaveText(haltedClosed(t, 1, 1));
     await openOfficialView(consultant);
     await expect(view.locator("#official-current-heading")).toHaveText("Official version 2 (current)", live);
@@ -482,9 +502,9 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
     const ownerList = await openTopicAttention<AttentionList>(owner, topic);
     expect(scopeReasons(ownerList)).toEqual([]);
 
-    // S-02 links to the participation scope section of S-09.
+    // The overview's context summary links to the participation scope section of S-09.
     const scopeLink = owner.locator("a#participation-scope-link");
-    await expect(scopeLink).toHaveText("Participation scope and objections (S-09)");
+    await expect(scopeLink).toHaveText("Participation scope and objections");
     await expect(scopeLink).toHaveAttribute("href", `/topics/${topic}/impact#impact-scope`);
     const linked = await openImpactReview<ImpactReviewRead>(owner, topic, () => scopeLink.click());
     await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-scope$`));

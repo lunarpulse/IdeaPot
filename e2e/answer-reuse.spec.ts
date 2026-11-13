@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, commit, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, hydrated, openSession, openTopic, perspectiveReason, privatePanel, questionInput, ready, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding } from "./support";
+import { answerMarker, askButton, commit, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, goToArea, hydrated, openEvidence, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readyUnderstanding, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -77,7 +77,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
     await expect(earlierAnswer(page, "You").getByText(marker, { exact: true })).toBeVisible();
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     expect(writes.requests).toEqual([]);
-    await page.reload(); await ready(page);
+    await page.reload(); await readyUnderstanding(page);
     await expect(askButton(page)).toBeEnabled();
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(1);
@@ -99,7 +99,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
     expect(second.session.remaining).toBe(questionLimit - 2);
     expect(writes.requests).toHaveLength(1);
     writes.stop();
-    await page.reload(); await ready(page);
+    await page.reload(); await readyUnderstanding(page);
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 2}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(2);
 
@@ -117,7 +117,8 @@ test("shared candidates show attribution and visible-change reasons without beco
   const fixture = await setup(browser, 3);
   try {
     const [owner, member, third] = fixture.pages;
-    await openTopicSession(owner, fixture.topic);
+    // The owner records a claim, so the owner works on the evidence and claims area.
+    await openTopicSession(owner, fixture.topic, openEvidence);
     await mode(owner).selectOption("clarification");
     const question = `Which evidence should we review ${randomUUID()}?`;
     const original = await ask(owner, question);
@@ -155,7 +156,7 @@ test("shared candidates show attribution and visible-change reasons without beco
     await expect(remaining(member)).toHaveText(`Remaining questions: ${questionLimit}`);
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
     expect(writes.requests).toEqual([]);
-    await member.reload(); await ready(member);
+    await member.reload(); await readyUnderstanding(member);
     await expect(askButton(member)).toBeEnabled();
     await expect(remaining(member)).toHaveText(`Remaining questions: ${questionLimit}`);
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
@@ -163,6 +164,7 @@ test("shared candidates show attribution and visible-change reasons without beco
     await expect(member.getByRole("button", { name: "Reload understanding", exact: true })).toBeVisible();
     await expect(understanding(member).getByRole("article")).toHaveCount(0);
     await expect(member.getByText("Current stance", { exact: true })).toHaveCount(0);
+    await goToArea(member, "decision");
     await expect(member.getByText("No decision wording yet.", { exact: true })).toBeVisible();
     expect(writes.requests).toEqual([]);
     writes.stop();
@@ -172,8 +174,12 @@ test("shared candidates show attribution and visible-change reasons without beco
     expect(await find(third, question)).toEqual([]);
     await expect(candidates(third)).toHaveCount(0);
     await expect(privatePanel(third).getByText(perspectiveReason, { exact: true })).toHaveCount(0);
-    for (const surface of [await third.content(), await third.locator("body").ariaSnapshot()]) {
-      for (const secret of [marker, original.session.session_id, original.session.turns[0].turn_id]) expect(surface).not.toContain(secret);
+    // The workbench, the understanding panel and the decision panel stand on their own areas now; none of them shows the answer.
+    for (const area of ["understanding", "evidence", "decision"] as const) {
+      await goToArea(third, area);
+      for (const surface of [await third.content(), await third.locator("body").ariaSnapshot()]) {
+        for (const secret of [marker, original.session.session_id, original.session.turns[0].turn_id]) expect(surface).not.toContain(secret);
+      }
     }
     await expect(remaining(third)).toHaveText(`Remaining questions: ${questionLimit}`);
   } finally { await fixture.close(); }
@@ -219,7 +225,7 @@ test("revoking a share after listing forces a fresh Use read with only neutral u
     await expect(remaining(member)).toHaveText(`Remaining questions: ${questionLimit}`);
     expect(writes.requests).toEqual([]);
     writes.stop();
-    await member.reload(); await ready(member);
+    await member.reload(); await readyUnderstanding(member);
     await expect(askButton(member)).toBeEnabled();
     await expect(remaining(member)).toHaveText(`Remaining questions: ${questionLimit}`);
     expect(await find(member, question)).toEqual([]);
@@ -235,7 +241,8 @@ test("a committed public evidence revision excludes stale own and shared answers
     const material = workbench(fixture.directory, fixture.topic, { RegisterMaterial: { filename: "reuse-evidence.md", title: "Reuse evidence", body: "Original evidence for the reuse question", audience: "Topic members", original_location: "https://example.test/reuse-evidence", source_revision: null, authored_at_micros: null } });
     const claim = workbench(fixture.directory, fixture.topic, { RecordClaim: { body: "A short uncertain claim supported by reuse evidence", form: "Claim", state: "Uncertainty", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: null } });
     const [owner, member] = fixture.pages;
-    await openTopicSession(owner, fixture.topic);
+    // The owner revises a material, so the owner works on the evidence and claims area.
+    await openTopicSession(owner, fixture.topic, openEvidence);
     const question = `Review the cited reuse evidence ${randomUUID()}`;
     await ask(owner, question);
     await shareTurn(owner);
@@ -253,12 +260,14 @@ test("a committed public evidence revision excludes stale own and shared answers
     await expect(turn(owner, question)).toContainText("Evidence changed — regenerate before use");
     expect(await find(owner, question)).toEqual([]);
     await expect(candidates(owner)).toHaveCount(0);
-    await member.reload(); await ready(member);
+    await member.reload(); await readyUnderstanding(member);
     await expect(askButton(member)).toBeEnabled();
     expect(await find(member, question)).toEqual([]);
     await expect(candidates(member)).toHaveCount(0);
     // Shared delivery also reflects current viewer-authorized staleness after
     // clearing the stored badge; reuse independently rejects that same answer.
+    // Received shares are on the evidence and claims area.
+    await goToArea(member, "evidence");
     const received = member.getByRole("region", { name: "Shared with you", exact: true });
     await expect(received.getByText(question, { exact: true })).toBeVisible();
     await expect(received).toContainText("Evidence changed — regenerate before use");
@@ -296,8 +305,9 @@ async function setup(browser: Browser, count: number) {
   }
 }
 
-async function openTopicSession(page: Page, topic: string) {
-  await openTopic(page, topic);
+/** Opens `topic` on an area (by default understanding and stance) and its private AI session. */
+async function openTopicSession(page: Page, topic: string, open: typeof openUnderstanding = openUnderstanding) {
+  await open(page, topic);
   await openSession(page);
 }
 

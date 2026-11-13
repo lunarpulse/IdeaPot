@@ -7,7 +7,7 @@ import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
   addMeaning, cliLive, commandId, conceptItem, conceptWarning, conceptsDescription, conceptsHeading, conceptsPanel, conceptsRead, conflict, containsJsonString, correctMeaning,
   createConcept, disclosure, events, fillConcept, isOpen, live, loseNextResponse, conceptMaterialChoice, meaningItem, noConcepts, noLeaks, openConcepts, openTopic, probe, recordClientAnswer,
-  poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, routes, run, seedTopic, seedTopicAccounts, signIn, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench,
+  poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, routes, run, seedTopic, seedTopicAccounts, signIn, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
 } from "./support";
 import type { AddMeaningRequest, ConceptsRead, ConceptSourceChoice, ConceptSourceRead, CreateConceptRequest } from "./support";
 
@@ -88,12 +88,12 @@ function chosen(read: ConceptsRead, titles: string[], statements: number[] = [])
 /** The text of the source list shown by the version `locator` is a definition list of. */
 const sourceLines = (locator: Locator) => locator.locator("dd ul > li");
 
-/** Opens S-06 by following the S-02 link and returns the read it applied. */
+/** Opens S-06 by following the navigation's Concepts link from the topic overview and returns the read it applied. */
 async function openFromTopic(page: Page, topic: string) {
   return openConcepts(page, topic, async () => {
     await openTopic(page, topic);
-    const link = page.locator("#concepts-link");
-    await expect(link).toHaveText(conceptsHeading);
+    const link = workspaceNav(page).getByRole("link", { name: "Concepts", exact: true });
+    await expect(link).toHaveAttribute("href", routes.concepts(topic));
     await link.click();
     await expect(page).toHaveURL(new RegExp(`/topics/${topic}/concepts$`));
   });

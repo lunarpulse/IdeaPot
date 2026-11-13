@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
-  affectedUndetermined, artifactDraft, artifactImpactKeys, artifactImpacts, artifactPanel, artifactsRead, correctClientStatement, correctionRow, executionItem, executionRequest,
+  affectedUndetermined, artifactDraft, artifactImpactKeys, artifactImpacts, artifactPanel, artifactsRead, correctClientStatement, correctionRow, executionItem, executionRequest, goToArea,
   generatedDrafts, generatedDraftsHeading, generatePrd, haltedOpen, haltedState, impactChange, impactLines, impactReview, impactReviewHeading, importArtifact, importedImpactText, importedImpacts,
   linkArtifact, live, noDraftImpacts, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openDraft, openImpactReview, recordClientOpinion,
   recordLaterStatement, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, utcDay, workbench,
@@ -174,7 +174,8 @@ test("a corrected and a superseded client statement a claim cited, and an open r
   try {
     const [owner, observer, consultant] = fixture.pages;
     const { topic, directory, unique } = fixture;
-    // Two executions as the owner of the official decision sees them: one irreversible, one reversible.
+    // Two executions as the owner of the official decision sees them: one irreversible, one reversible. The list lives on the overview: every page watches it there first.
+    for (const page of fixture.pages) await goToArea(page, "overview");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await registerExecution(observer, { name: `Pilot rollout ${unique}`, description: `Roll the pilot out to two teams ${unique}`, assignee: OWNER, reversibility: "reversible" });
     for (const page of fixture.pages) await expect(executionItem(page, 2)).toBeVisible(live);

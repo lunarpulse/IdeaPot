@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { decisionPanel as panel, expectTopicVersionOf, form, openTopic, proposalClickCommit, signIn, submitForm, understanding, versionShown } from "./support";
+import { decisionPanel as panel, form, goToArea, openDecision, proposalClickCommit, readAgainButton, signIn, submitForm, understanding, versionShown } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -33,6 +33,8 @@ test("raise, explicit maintained position and rejection record facts without cha
     await open(owner, topic); await open(member, topic);
     await ask(owner, "Before rejection");
     const before = await topicVersion(owner);
+    // Claims, objections and relations stand on the evidence and claims area; the topic version on the decision area.
+    for (const page of [owner, member]) await goToArea(page, "evidence");
     const record = owner.locator(`#claim-${claim}`);
     const historyBefore = await record.locator(`#claim-history-${claim}`).textContent();
     const objection = await raise(record, "The cited conclusion needs a closer look", material);
@@ -49,14 +51,18 @@ test("raise, explicit maintained position and rejection record facts without cha
     await expect(objection).toContainText("Existing evidence still supports this claim");
     await expect(record.getByText(`Uncertainty · Claim · Contributor: ${handles[0]}`, { exact: true })).toBeVisible();
     expect(await record.locator(`#claim-history-${claim}`).textContent()).toBe(historyBefore);
+    for (const page of [owner, member]) await goToArea(page, "decision");
     expect(await topicVersion(owner)).toBe(before);
     expect(await topicVersion(member)).toBe(before);
     await expect(answer(owner, "Before rejection")).not.toContainText(corrected);
+    await goToArea(owner, "evidence");
     await expect(owner.locator(`#relation-disputes-${disputed}-${claim}`)).toContainText("Disputes");
     await expect(owner.locator(`#relation-disputes-${disputed}-${claim}`)).toContainText("unresolved");
+    await goToArea(member, "evidence");
     await expect(member.locator(`#${await objection.getAttribute("id")}`)).toContainText("Existing evidence still supports this claim");
     await open(member, other);
     expect(await topicVersion(member)).toBe(otherVersion);
+    await goToArea(member, "evidence");
     await expect(member.getByRole("region", { name: "Claims", exact: true })).not.toContainText("The cited conclusion");
   } finally {
     await Promise.all(contexts.map(context => context.close()));
@@ -78,13 +84,18 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
     await open(owner, other); await ask(owner, "Unrelated question");
     const otherVersion = await topicVersion(owner);
+    await goToArea(owner, "evidence");
     const otherClaimBefore = await owner.locator(`#claim-${otherClaim}`).textContent();
     await open(owner, topic); await open(member, topic);
+    for (const page of [owner, member]) await goToArea(page, "understanding");
     const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill("What does the evidence establish?");
     await submitForm(add.page(), add, "Add key question", proposalClickCommit);
     for (const page of [owner, member]) await expect(understanding(page)).toContainText("What does the evidence establish?");
-    await expectTopicVersionOf(panel(owner), understanding(owner));
+    // The decision area shows the topic version the understanding commit produced.
+    const understood = await topicVersion(owner, understanding(owner));
+    await goToArea(owner, "decision");
+    await expect.poll(() => topicVersion(owner)).toBe(understood);
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed after checking public evidence");
     await submitForm(propose.page(), propose, "Propose decision wording", proposalClickCommit);
@@ -101,6 +112,9 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     await compose(owner, 1);
     const before = await topicVersion(owner);
+    // The member keeps the official content preview open on the decision area, where its claim records stand in the closed relied-on
+    // evidence; the owner raises and resolves on the evidence and claims area.
+    await goToArea(owner, "evidence");
     const objection = await raise(owner.locator(`#claim-${claim}`), "Please verify the uncertainty against the public record", material);
     const memberObjection = member.locator(`#${await objection.getAttribute("id")}`);
     await expect(memberObjection).toContainText("Reviewing");
@@ -114,7 +128,13 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await resolve.getByLabel("Review result", { exact: true }).fill("The public evidence confirms the assertion");
     await resolve.getByRole("checkbox", { name: "Public evidence v1", exact: true }).check();
     await resolve.getByRole("button", { name: "Resolve objection", exact: true }).click();
+    const correction = "A claim was corrected after an objection: “Claim corrected through review” Uncertainty → Verified fact";
+    // The member's decision area, still showing the preview, takes the change live.
+    await expect(panel(member).getByText(new RegExp(`^Topic v${before + 1} ·`))).toBeVisible();
+    await expect(panel(member).getByText(correction, { exact: true })).toBeVisible();
+    await expect(panel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
     for (const page of [owner, member]) {
+      await goToArea(page, "evidence");
       const record = page.locator(`#claim-${claim}`);
       await expect(record).toContainText("Corrected after objection: Uncertainty → Verified fact; result The public evidence confirms the assertion");
       const historyLink = record.getByRole("link", { name: "View previous state in review history", exact: true });
@@ -124,11 +144,13 @@ test("accepted public-evidence objection corrects history, refreshes another mem
       await historyLink.click();
       await expect(history).toHaveJSProperty("open", true);
       await expect(history.locator("p").filter({ hasText: /^Uncertainty → Verified fact ·/ })).toBeVisible();
-      await expect(panel(page).getByText(new RegExp(`^Topic v${before + 1} ·`))).toBeVisible();
-      await expect(understanding(page).getByText("A claim was corrected after an objection: “Claim corrected through review” Uncertainty → Verified fact", { exact: true })).toBeVisible();
-      await expect(panel(page).getByText("A claim was corrected after an objection: “Claim corrected through review” Uncertainty → Verified fact", { exact: true })).toBeVisible();
+      await goToArea(page, "understanding");
+      await expect(understanding(page).getByText(correction, { exact: true })).toBeVisible();
     }
-    await expect(panel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
+    await goToArea(owner, "decision");
+    await expect(panel(owner).getByText(new RegExp(`^Topic v${before + 1} ·`))).toBeVisible();
+    await expect(panel(owner).getByText(correction, { exact: true })).toBeVisible();
+    // Area moves are router moves: the member is still on the document the token marked.
     expect(await member.evaluate(() => document.documentElement.dataset.objectionLiveToken)).toBe(documentToken);
     await expect.poll(() => member.evaluate(() => JSON.parse(document.documentElement.dataset.objectionEvents ?? "[]").map((event: { kind: string }) => event.kind))).toEqual(expect.arrayContaining(["claim", "topic"]));
     await expect(answer(owner, "Before accepted correction")).toContainText(corrected);
@@ -143,6 +165,7 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await expect(owner.getByRole("checkbox", { name: "Select summary 2 for sharing", exact: true })).toBeEnabled();
     await open(owner, other);
     expect(await topicVersion(owner)).toBe(otherVersion);
+    await goToArea(owner, "evidence");
     expect(await owner.locator(`#claim-${otherClaim}`).textContent()).toBe(otherClaimBefore);
     await expect(answer(owner, "Unrelated question")).not.toContainText(corrected);
     await expect(owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
@@ -164,12 +187,13 @@ test("hidden citation exposes only a count to a second viewer and private eviden
     await signIn(owner, handles[0], passwords[0]!, { waitHydrated: false }); await signIn(member, handles[1], passwords[1]!, { waitHydrated: false });
     await open(owner, topic); await open(member, topic);
     const before = await topicVersion(owner);
+    for (const page of [owner, member]) await goToArea(page, "evidence");
     const objection = await raise(owner.locator(`#claim-${claim}`), "Topic-visible reason without source contents", material);
     const visible = member.locator(`#${await objection.getAttribute("id")}`);
     await expect(visible).toContainText("Topic-visible reason without source contents");
     await expect(visible.getByText(limit, { exact: true })).toBeVisible();
     const reflected = member.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
-    await member.getByRole("button", { name: "Reload workbench", exact: true }).click();
+    await readAgainButton(member).click();
     const payload = await (await reflected).text();
     for (const surface of [payload, await member.content(), await member.locator("body").ariaSnapshot()]) {
       expect(surface).not.toContain(material);
@@ -183,10 +207,22 @@ test("hidden citation exposes only a count to a second viewer and private eviden
     await resolve.getByRole("button", { name: "Resolve objection", exact: true }).click();
     await expect(resolve.getByRole("alert")).toContainText("Use evidence that every topic member can see to accept an objection");
     await expect(resolve.getByLabel("Review result", { exact: true })).toHaveValue("A private source is not a topic-wide basis");
+    await goToArea(owner, "decision");
     expect(await topicVersion(owner)).toBe(before);
+    await goToArea(member, "decision");
     expect(await topicVersion(member)).toBe(before);
+    // The member's understanding and decision areas, once on the same page as the workbench, show neither the material nor its title.
+    for (const area of ["decision", "understanding"] as const) {
+      await goToArea(member, area);
+      for (const surface of [await member.content(), await member.locator("body").ariaSnapshot()]) {
+        expect(surface).not.toContain(material);
+        expect(surface).not.toContain(secretTitle);
+      }
+    }
+    await goToArea(member, "evidence");
     await expect(visible).toContainText("Reviewing");
     await expect(visible).not.toContainText("Corrected after objection");
+    await goToArea(owner, "evidence");
     await expect(owner.locator(`#claim-history-${claim}`)).toContainText("Recorded → Uncertainty");
     await expect(owner.locator(`#claim-${claim}`).getByText(`Uncertainty · Claim · Contributor: ${handles[0]}`, { exact: true })).toBeVisible();
   } finally {
@@ -220,11 +256,12 @@ function cite(directory: string, topic: string, material_id: string, body: strin
   return command(directory, topic, { RecordClaim: { body, form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } });
 }
 async function open(page: Page, topic: string) {
-  await openTopic(page, topic);
+  await openDecision(page, topic);
   await versionShown(panel(page));
 }
-async function topicVersion(page: Page) {
-  return Number((await panel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+/** The topic version `surface` (by default the decision panel) shows. */
+async function topicVersion(page: Page, surface: Locator = panel(page)) {
+  return Number((await surface.locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
 }
 async function raise(record: Locator, reason: string, material: string) {
   const target = await form(record, "Raise objection");
@@ -238,12 +275,14 @@ async function raise(record: Locator, reason: string, material: string) {
   return result;
 }
 async function align(page: Page) {
+  await goToArea(page, "understanding");
   const target = await form(understanding(page), "Check understanding");
   await target.getByLabel("What does the evidence establish?", { exact: true }).fill("The claim is still uncertain until reviewed");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed the current topic context");
   await submitForm(target.page(), target, "Check understanding", proposalClickCommit);
 }
 async function agree(page: Page) {
+  await goToArea(page, "decision");
   const target = await form(panel(page), "Your statement");
   await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");

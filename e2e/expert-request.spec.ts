@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, composeExpertRequest, composer, events, expertOpener as opener, incoming, incomingRead as readIncoming, kinds, noLeaks, notificationKeys, notShared, openSession, openTopic, privatePanel, probe, questionInput, ready, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
+import { answerMarker, askButton, composeExpertRequest, composer, events, expertOpener as opener, goToArea, incoming, incomingRead as readIncoming, kinds, noLeaks, notificationKeys, notShared, openSession, openTopic, privatePanel, probe, questionInput, readyOverview, register, remaining, requestPreview as preview, run, sendExpertRequest, sentItem, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -159,12 +159,15 @@ test("a previewed expert request reaches only the chosen related member without 
     expect(await kinds(consultant)).not.toContain("expert_request");
     expect(await kinds(consultant)).not.toContain("ai_session");
     expect(await kinds(observer)).not.toContain("ai_session");
+    // The fence material is on the evidence and claims area; the incoming requests are on the overview.
+    await goToArea(consultant, "evidence");
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
+    await goToArea(consultant, "overview");
     await expect(incoming(consultant)).toHaveCount(0);
     await noLeaks(consultant, [question, reason, ...secrets]);
     // The unrelated member's read is the same empty answer as a recipient with nothing addressed to them.
     const unrelatedRead = incomingRead(consultant, fixture.topic, () => true);
-    await consultant.reload(); await ready(consultant);
+    await consultant.reload(); await readyOverview(consultant);
     expect((await unrelatedRead).items).toEqual([]);
     await expect(incoming(consultant)).toHaveCount(0);
     await noLeaks(consultant, [question, reason, ...secrets]);
@@ -275,7 +278,7 @@ test("a request blocked by the question limit stays unresolved and private until
     await expect(item.getByRole("button", { name: "Send now", exact: true })).toHaveCount(0);
 
     const reloaded = incomingRead(observer, fixture.topic, () => true);
-    await observer.reload(); await ready(observer);
+    await observer.reload(); await readyOverview(observer);
     expect((await reloaded).items.map(entry => entry.question)).toEqual([first.question]);
     await expect(incoming(observer).getByRole("listitem")).toHaveCount(1);
     await expect(incoming(observer)).not.toContainText(second.question);

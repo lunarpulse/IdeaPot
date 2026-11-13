@@ -4,7 +4,7 @@ import type { Page, Request } from "@playwright/test";
 import {
   artifactImpacts, artifactsRead, attentionReasons, cliLive, commandId, conceptMaterialChoice, conceptsPanel, containsJsonString, correctLink, correctMeaning, createConcept, disclosure,
   endKey, events, executionItem, executionRequest, fillConcept, generatePrd, haltedOpen, impactAt, impactChange, impactReview, linkItem, live, loseNextResponse, meaningItem, noLeaks,
-  officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openHeading, openImpactReview, opened, openTopicAttention, poseClientQuestion, probe,
+  goToArea, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openHeading, openImpactReview, opened, openTopicAttention, poseClientQuestion, probe,
   reconsiderationPanel, recordClientAnswer, recordLink, recordProgress, registerExecution, reloadConcepts, replayText, retractLink, run, seedTopic, seedTopicAccounts, targetCandidate,
   routes, utcDay, uuid, workbench,
 } from "./support";
@@ -40,6 +40,7 @@ const decisionNotReached = "Decision impact: not reached by recorded links; othe
 const claimLine = "A concept meaning this claim is linked to was corrected.";
 const attentionReason = "A concept meaning your claim is linked to was corrected.";
 const openConcept = "Open concept (S-06)";
+const claimOpenConcept = "Open concept";
 const unknownCorrect = "Outcome unknown. Retry correcting the meaning to confirm it before correcting again.";
 const correctRecoveryReason = "Retry correcting the meaning to confirm sends your earlier request unchanged; it cannot record a second correction.";
 const conditional = "Conditional assumption";
@@ -95,7 +96,8 @@ test("a corrected meaning linked to the official premise chain and the official 
     const [owner, observer, consultant] = fixture.pages;
     const { topic, unique } = fixture;
     const { text } = claims;
-    // Two executions on official version 1: an open irreversible one and an already completed one.
+    // Two executions on official version 1 (on the overview): an open irreversible one and an already completed one.
+    await goToArea(observer, "overview");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await registerExecution(observer, { name: `Kickoff mail ${unique}`, description: `Send the kickoff mail ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await recordProgress(observer, 2, `Mail sent ${unique}`, true);
@@ -216,27 +218,30 @@ test("a corrected meaning linked to the official premise chain and the official 
     // The unrelated claim U is not listed (after the positive claim lines).
     await expect(row).not.toContainText(text.u);
 
-    // S-02 of P's and Q's contributor: one attention item per claim with its row link, the claim lines, the open reconsideration and the halted execution.
+    // S-02 of P's and Q's contributor: one attention item per claim with its row link, the halted execution (overview), the claim lines
+    // (evidence and claims) and the open reconsideration (decision).
     const ownerList = await openTopicAttention<AttentionList>(owner, topic);
     const linked = ownerList.items.filter(item => item.reason === attentionReason);
     expect(linked.map(item => item.links[0].anchor).sort()).toEqual([`claim-${claims.p}`, `claim-${claims.q}`].sort());
     for (const item of linked) {
       expect(item.links).toEqual([{ label: "Open your claim", anchor: item.links[0].anchor }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }]);
     }
-    for (const claim of [claims.p, claims.q]) {
-      await expect(owner.locator(`#claim-${claim}-meaning-corrected`)).toHaveText(claimLine);
-      await expect(owner.locator(`ul#claim-${claim}-meaning-corrections > li`)).toHaveText(["Concept 1, meaning 1: linked v1 (now v2)"]);
-      await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveText(openConcept);
-      await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveAttribute("href", `/topics/${topic}/concepts#meaning-1`);
-    }
-    await expect(owner.locator(`#claim-${claims.u}`)).toBeVisible();
-    await expect(owner.locator(`#claim-${claims.u}-meaning-corrected`)).toHaveCount(0);
-    await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1));
-    await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, conceptCause(1, 1, 1, 2))]);
     await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted");
     await expect(executionRequest(owner, 1)).toHaveText(haltedOpen(t, 1, 1));
     await expect(executionItem(owner, 2).locator("#execution-2-progress")).toHaveText("Progress: Completed");
     await expect(executionRequest(owner, 2)).toHaveCount(0);
+    await goToArea(owner, "evidence");
+    for (const claim of [claims.p, claims.q]) {
+      await expect(owner.locator(`#claim-${claim}-meaning-corrected`)).toHaveText(claimLine);
+      await expect(owner.locator(`ul#claim-${claim}-meaning-corrections > li`)).toHaveText(["Concept 1, meaning 1: linked v1 (now v2)"]);
+      await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveText(claimOpenConcept);
+      await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveAttribute("href", `/topics/${topic}/concepts#meaning-1`);
+    }
+    await expect(owner.locator(`#claim-${claims.u}`)).toBeVisible();
+    await expect(owner.locator(`#claim-${claims.u}-meaning-corrected`)).toHaveCount(0);
+    await goToArea(owner, "decision");
+    await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1));
+    await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, conceptCause(1, 1, 1, 2))]);
     // A member who contributed neither claim gets no such item.
     expect(attentionReasons(await openTopicAttention<AttentionList>(consultant, topic))).not.toContain(attentionReason);
 
@@ -262,6 +267,7 @@ test("a corrected meaning linked to the official premise chain and the official 
     expect(await impactOf(owner, 1, 2).innerText()).toBe(history.replace(/\n+Review needed/g, ""));
     const cleared = await openTopicAttention<AttentionList>(owner, topic);
     expect(attentionReasons(cleared)).not.toContain(attentionReason);
+    await goToArea(owner, "evidence");
     for (const claim of [claims.p, claims.q]) {
       await expect(owner.locator(`#claim-${claim}`)).toBeVisible();
       await expect(owner.locator(`#claim-${claim}-meaning-corrected`)).toHaveCount(0);
@@ -388,6 +394,7 @@ test("a correction whose links reach only a claim outside the premise chain and 
     // S-02: U's contributor gets the review line and the attention item without an S-09 link; P is not affected.
     const list = await openTopicAttention<AttentionList>(owner, topic);
     expect(list.items.filter(item => item.reason === attentionReason).map(item => item.links)).toEqual([[{ label: "Open your claim", anchor: `claim-${claims.u}` }]]);
+    await goToArea(owner, "evidence");
     await expect(owner.locator(`#claim-${claims.u}-meaning-corrected`)).toHaveText(claimLine);
     await expect(owner.locator(`ul#claim-${claims.u}-meaning-corrections > li`)).toHaveText(["Concept 1, meaning 1: linked v1 (now v2)"]);
     await expect(owner.locator(`#claim-${claims.p}`)).toBeVisible();
@@ -419,6 +426,7 @@ test("a correction whose links reach only a claim outside the premise chain and 
     });
     const cleared = await openTopicAttention<AttentionList>(owner, topic);
     expect(attentionReasons(cleared)).not.toContain(attentionReason);
+    await goToArea(owner, "evidence");
     await expect(owner.locator(`#claim-${claims.u}`)).toBeVisible();
     await expect(owner.locator(`#claim-${claims.u}-meaning-corrected`)).toHaveCount(0);
   } finally {
@@ -446,7 +454,9 @@ test("an Only-me link source stays its owner's while every member reads the same
     const { topic, unique } = fixture;
     const tag = unique.slice(0, 8);
     const other = outside!.topic;
+    await goToArea(observer, "overview");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
+    await goToArea(owner, "overview");
     await expect(executionItem(owner, 1)).toBeVisible(live);
 
     // A non-member: the owner corrects a meaning in the outside topic and reads it; the observer's same reads are the unknown-topic `not found`.

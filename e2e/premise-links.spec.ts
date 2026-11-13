@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attention, checkUnderstanding, decisionPanel, disclosure, events, expectTopicVersionOf, feedbackMessage, form, kinds, loseAgreementAcknowledgement, notificationKeys, officialContent,
-  opened, openOfficialView, premiseBox, premiseStatus, probe, readyTopic, register, reloadReflected, replay, routes, seedPremiseClaims, seedTopic, signIn, stateDecision,
-  submitTo, summaryOf, understanding, uuids, workbench,
+  attentionText, checkUnderstanding, decisionPanel, disclosure, events, expectTopicVersionOf, feedbackMessage, form, goToArea, kinds, loseAgreementAcknowledgement, notificationKeys,
+  officialContent, opened, openDecision, openOfficialView, openTopicAttention, premiseBox, premiseStatus, probe, register, reloadReflected, replay, seedPremiseClaims, seedTopic,
+  signIn, stateDecision, submitTo, summaryOf, topicVersion, understanding, uuids, workbench,
 } from "./support";
 import type { PremiseClaims } from "./support";
 
@@ -66,7 +66,9 @@ test("a linked premise's chain change advances the topic for every member, and s
     // Reviewing a claim no premise reaches changes S-02 only.
     await review(fixture, claims.u, claims.text.uCondition, `Lunch moves are tentative ${unique}`);
     for (const page of fixture.pages) {
+      await goToArea(page, "evidence");
       await expect(page.locator(`#claim-${claims.u} > p`).first()).toHaveText("Uncertainty · Claim · Contributor: tracer_owner");
+      await goToArea(page, "decision");
       const read = await freshAgreement(page);
       expect(read.topic_version).toBe(t);
       expect(read.decision?.premise_review).toBeUndefined();
@@ -90,7 +92,11 @@ test("a linked premise's chain change advances the topic for every member, and s
       await expect(feedbackMessage(decisionPanel(page)).getByText(changed, { exact: true })).toBeVisible();
       await expect(decisionPanel(page).getByText(consensusOn(1), { exact: true })).toHaveCount(0);
     }
-    for (const page of [observer, consultant]) await expect(attention(page).getByText(attentionReason, { exact: true })).toBeVisible();
+    for (const page of [observer, consultant]) {
+      await goToArea(page, "overview");
+      await expect.poll(async () => (await attentionText(page)).split("\n")).toContain(attentionReason);
+      await goToArea(page, "decision");
+    }
     await expect.poll(async () => (await kinds(consultant)).includes("topic")).toBe(true);
     // The topic change is content-free: it names only this topic.
     for (const entry of (await events(consultant)).filter(frame => frame.notification.kind === "topic")) {
@@ -109,14 +115,22 @@ test("a linked premise's chain change advances the topic for every member, and s
     }
 
     // Both related members check their understanding and agree again; the change reads as reviewed.
+    for (const page of [owner, observer]) await goToArea(page, "understanding");
     await checkUnderstanding(owner, question, `Owner understands the reviewed premise ${unique}`, `Owner rechecked the premise ${unique}`);
     await checkUnderstanding(observer, question, `Observer understands the reviewed premise ${unique}`, `Observer rechecked the premise ${unique}`);
+    for (const page of [owner, observer]) await goToArea(page, "decision");
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees again ${unique}`);
     await stateDecision(observer, "Agree", "Holder", `Observer agrees again ${unique}`);
     for (const page of fixture.pages) {
       await expect(premiseStatus(page)).toHaveText(statusReviewed(1, changedAt));
       await expect(decisionPanel(page).getByText(consensusOn(1), { exact: true })).toBeVisible();
-      await expect(attention(page).getByText(attentionReason, { exact: true })).toHaveCount(0);
+    }
+    // The overview's next step and attention list no longer name the premise change, once the attention read is applied.
+    for (const page of fixture.pages) {
+      const list = await openTopicAttention<{ items: { reason: string }[] }>(page, fixture.topic);
+      expect(list.items.map(item => `Reason: ${item.reason}`)).not.toContain(attentionReason);
+      await expect.poll(() => attentionText(page)).not.toContain("Loading attention items…");
+      await expect.poll(async () => (await attentionText(page)).split("\n")).not.toContain(attentionReason);
     }
   } finally {
     await fixture.close();
@@ -232,7 +246,9 @@ test("a revision replaces the premise set; former premises, citation-only review
     // Q no longer reaches any target wording: its review changes S-02 only.
     await review(fixture, claims.q, claims.text.qCondition, `Two folders had no notes ${unique}`);
     for (const page of fixture.pages) {
+      await goToArea(page, "evidence");
       await expect(page.locator(`#claim-${claims.q} > p`).first()).toHaveText("Uncertainty · Claim · Contributor: tracer_owner");
+      await goToArea(page, "decision");
       expect((await freshAgreement(page)).topic_version).toBe(t);
       await expect(premiseStatus(page)).toHaveCount(0);
     }
@@ -241,8 +257,10 @@ test("a revision replaces the premise set; former premises, citation-only review
     workbench(fixture.directory, fixture.topic, handles[1], {
       ReviewClaim: { claim_id: claims.u, version: await claimVersion(fixture, claims.u), condition: claims.text.uCondition, state: conditional, evidence: [{ material_id: privateNotes, version: 1 }], result: `Private notes back the noon slot ${unique}` },
     });
+    await goToArea(observer, "evidence");
     await expect(observer.locator(`#claim-${claims.u}`).getByRole("link", { name: `Private notes ${unique} v1`, exact: true })).toBeVisible();
     for (const page of fixture.pages) {
+      await goToArea(page, "decision");
       const read = await freshAgreement(page);
       expect(read.topic_version).toBe(t);
       expect(read.decision?.premise_review).toBeUndefined();
@@ -250,6 +268,7 @@ test("a revision replaces the premise set; former premises, citation-only review
 
     // Revising the observer's Only-me material that U cites shows only the observer's private line.
     workbench(fixture.directory, fixture.topic, handles[1], { ReviseMaterial: { material_id: privateNotes, version: 1, filename: "private-notes.md", body: `# Private notes v2 ${unique}`, reason: `Private correction ${unique}` } });
+    await goToArea(observer, "evidence");
     await expect(observer.locator(`#claim-${claims.u}`).getByText("Cited material revised: v1 → v2 (your Only-me material) — review needed", { exact: true })).toBeVisible();
     for (const page of [owner, consultant]) {
       const read = await freshAgreement(page);
@@ -296,9 +315,8 @@ async function setup(browser: Browser, label: string, prepare: (directory: strin
       await signIn(page, handles[index], passwords[index]!);
       // Capture the real workbench read request rather than guessing its URL and encoding.
       const loaded = page.waitForResponse(response => response.url().includes("read_topic_workbench_reflected") && response.ok());
-      await page.goto(routes.topic(topic));
+      await openDecision(page, topic);
       requests.push((await loaded).request());
-      await readyTopic(page);
     }
     return {
       directory, unique, topic, claims, pages, workbenchRequest: requests[0],
@@ -316,14 +334,21 @@ async function align(fixture: Fixture): Promise<string> {
   const [owner, observer] = fixture.pages;
   const { unique } = fixture;
   const question = `Which decisions does the pilot cover ${unique}?`;
+  for (const page of fixture.pages) await goToArea(page, "understanding");
   const add = await form(understanding(owner), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(question);
   await submitTo(owner, add, "Add key question", "understanding");
   for (const page of fixture.pages) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
   for (const page of fixture.pages.slice(1)) await expectTopicVersionOf(understanding(page), understanding(owner));
-  for (const page of fixture.pages) await expectTopicVersionOf(decisionPanel(page), understanding(owner));
+  const version = await topicVersion(owner);
+  for (const page of fixture.pages) {
+    await goToArea(page, "decision");
+    await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`);
+  }
+  for (const page of [owner, observer]) await goToArea(page, "understanding");
   await checkUnderstanding(owner, question, `Owner understands the pilot ${unique}`, `Owner checked the pilot ${unique}`);
   await checkUnderstanding(observer, question, `Observer understands the pilot ${unique}`, `Observer checked the pilot ${unique}`);
+  for (const page of [owner, observer]) await goToArea(page, "decision");
   return question;
 }
 

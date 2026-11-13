@@ -3,13 +3,14 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
   acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionRead, attentionReasons, checkUnderstanding,
-  cliLive, containsJsonString, contextCause, decisionPanel, events, itemByKey, live, markedReviewImpact, noLeaks, noRelayRecords,
-  notificationKeys, officialize, openClientRelay, openPreview, openResultPreview, openTopicAttention, pastReview,
+  cliLive, containsJsonString, contextCause, decisionPanel, events, goToArea, itemByKey, live, markedReviewImpact, noLeaks, noRelayRecords,
+  notificationKeys, officialize, openClientRelay, openDecision, openPreview, openResultPreview, openTopicAttention, openUnderstanding, pastReview,
   poseClientQuestion, probe, readAnswer, readResponse, recheckAction, recordClientAnswer, recordClientNoResponse,
   recordClientRelay, recordClientReview, recordResultRelay, relayCounts, relaySummary, relaySummaryRead, replay,
   reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, run, seedTopicAccounts,
   routes, setupDecisionTopic, stateDecision, statementChangedImpact, statusLine, understanding, utcDay, uuid,
 } from "./support";
+import { pin } from "./support";
 import type { AttentionLink } from "./support";
 
 if (!process.env.IDEAPOT_CLI || [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD].some(value => !value)) {
@@ -34,15 +35,52 @@ async function actorPage(page: Page, topic: string) {
   await openClientRelay(actor, topic);
   return actor;
 }
-async function at(page: Page, version: number) {
-  await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
+type Areas = { decision: Page; understanding: Page; stayed: () => Promise<void>; close: () => Promise<void> };
+/**
+ * Second tabs of `page`'s session on the decision and understanding areas of `topic`, opened before a change so `at` sees the change
+ * arrive on both panels without navigating; the member then acts in them while `page` stays where it is.
+ */
+async function watchAreas(page: Page, topic: string): Promise<Areas> {
+  const decision = await page.context().newPage();
+  await openDecision(decision, topic);
+  const understandingTab = await page.context().newPage();
+  await openUnderstanding(understandingTab, topic);
+  const pins = [await pin(decision), await pin(understandingTab)];
+  return {
+    decision, understanding: understandingTab,
+    stayed: async () => { for (const check of pins) await check(); },
+    close: async () => { await decision.close(); await understandingTab.close(); },
+  };
+}
+/** The decision and understanding areas kept open in `areas` show topic version `version`, which arrived without navigating. */
+async function at(areas: Areas, version: number) {
+  await expect(decisionPanel(areas.decision).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
+  await expect(understanding(areas.understanding).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
+  await areas.stayed();
+}
+/** The decision and understanding areas of `page` show topic version `version` on a fresh read; the page ends on the understanding area. */
+async function areasAt(page: Page, version: number) {
+  await goToArea(page, "decision");
   await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
+  await goToArea(page, "understanding");
+  await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
 }
 async function formalize(page: Page, version: number) {
+  await goToArea(page, "decision");
   await openPreview(page);
   const command = await officialize(page);
   expect(command.response.ok(), await command.response.text()).toBe(true);
   expect((await command.response.json()).official_version).toBe(version);
+}
+/**
+ * `noLeaks` on each of the topic's four screens (the single topic page these checks were written for held the workbench and both
+ * panels), ending on the overview, where the attention list and the client relay summary read.
+ */
+async function noLeaksOnTopic(page: Page, secrets: string[]) {
+  for (const area of ["evidence", "understanding", "decision", "overview"] as const) {
+    await goToArea(page, area);
+    await noLeaks(page, secrets);
+  }
 }
 
 test("a context-changing client answer reaches related members and its question author live, and only their own action clears it", async ({ browser }) => {
@@ -53,6 +91,8 @@ test("a context-changing client answer reaches related members and its question 
     const [owner, observer, consultant] = pages;
     const flow = await agreeOnWording(fixture, "Agree");
     for (const page of pages) {
+      // The client relay summary stands on the overview.
+      await goToArea(page, "overview");
       await expect(counts(page)).toHaveText(noRelayRecords, live);
       await expect(review(page)).toHaveCount(0);
       await expect(relaySummary(page).locator("#client-relay-link")).toHaveAttribute("href", `/topics/${topic}/client-relay`);
@@ -70,6 +110,8 @@ test("a context-changing client answer reaches related members and its question 
     const cause = contextCause(1, "tracer_consultant", t);
     const answer = answerReason("tracer_consultant", 1, 1);
     await probe(owner);
+    // The owner and the observer keep their decision and understanding areas open in second tabs from before the answer.
+    const [ownerAreas, observerAreas] = [await watchAreas(owner, topic), await watchAreas(observer, topic)];
     const answeredReads = pages.map((page, index) => attentionRead<List>(page, topic, list => index === 2 || list.items.some(item => item.reason === cause)));
     const answerSummaries = [owner, observer].map(page => relaySummaryRead<Summary>(page, value => value.statements === 1));
     const quote = `Only the south pilot is included ${unique}\nThe northern customers must remain outside ${unique}`;
@@ -94,7 +136,7 @@ test("a context-changing client answer reaches related members and its question 
     for (const response of await Promise.all(answerSummaries)) expect(containsJsonString(response.value, quote)).toBe(false);
     for (const page of [owner, observer]) {
       await expect(counts(page)).toHaveText(relayCounts(1, 0, 0, 1), live);
-      await noLeaks(page, [quote, ...quote.split("\n")]);
+      await noLeaksOnTopic(page, [quote, ...quote.split("\n")]);
     }
     const statementLink = itemByKey(owner, changed.item_key).getByRole("link", { name: "Open the client statement (S-11)", exact: true });
     await expect(statementLink).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
@@ -102,20 +144,28 @@ test("a context-changing client answer reaches related members and its question 
     await expect(owner).toHaveURL(new RegExp(`/client-relay#client-statement-1$`));
     await expect(owner.locator("li#client-statement-1")).toBeInViewport();
     await openTopicAttention<List>(owner, topic);
-    await at(observer, t);
+    // The observer checks again in the understanding tab kept open since before the answer; its overview, open all along, reads the
+    // attention list without navigating.
+    await at(observerAreas, t);
     const resolved = attentionRead<List>(observer, topic, list => !list.items.some(item => item.item_key === changed.item_key) && !list.items.some(item => item.reason.startsWith("The topic changed after your understanding check at Topic v")));
-    await checkUnderstanding(observer, flow.question, `Observer rechecked ${unique}`, `Observer checked client context ${unique}`);
+    const observerStays = await pin(observer);
+    await checkUnderstanding(observerAreas.understanding, flow.question, `Observer rechecked ${unique}`, `Observer checked client context ${unique}`);
     expect(relayItems((await resolved).list)).toEqual([]);
+    await observerStays();
+    await observerAreas.close();
     expect(byReason(await openTopicAttention<List>(owner, topic), cause).item_key).toBe(changed.item_key);
     await itemByKey(owner, ownAnswer.item_key).getByRole("button", { name: "Mark as read", exact: true }).click();
     await expect(owner.getByText("Marked as read.", { exact: true })).toBeVisible();
     expect(byReason(await openTopicAttention<List>(owner, topic), answer).read).toBe(true);
-    await at(owner, t);
+    await at(ownerAreas, t);
     const ownerResolved = attentionRead<List>(owner, topic, list => !list.items.some(item => item.item_key === changed.item_key) && list.items.some(item => item.item_key === ownAnswer.item_key && item.read));
-    await checkUnderstanding(owner, flow.question, `Owner rechecked ${unique}`, `Owner checked client context ${unique}`);
-    await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees after client answer ${unique}`);
+    const ownerStays = await pin(owner);
+    await checkUnderstanding(ownerAreas.understanding, flow.question, `Owner rechecked ${unique}`, `Owner checked client context ${unique}`);
+    await stateDecision(ownerAreas.decision, "Agree", "RelatedMembers", `Owner agrees after client answer ${unique}`);
     expect(relayItems((await ownerResolved).list)).toEqual([expect.objectContaining({ item_key: ownAnswer.item_key, read: true })]);
     await expect(itemByKey(owner, ownAnswer.item_key).getByText("Read", { exact: true })).toBeVisible();
+    await ownerStays();
+    await ownerAreas.close();
   } finally { await fixture.close(); }
 });
 
@@ -127,8 +177,23 @@ test("client review attention is separate from agreement, changes with a marked 
     const [owner, observer, consultant] = pages;
     const flow = await agreeOnWording(fixture, "Agree");
     const a = flow.topicVersion;
-    await formalize(observer, 1);
+    // Overview tabs of both members are open before the change; the review line must arrive on them live, without navigation.
+    const watchers: Page[] = [];
     for (const page of [owner, observer]) {
+      const tab = await page.context().newPage();
+      await openTopicAttention<List>(tab, topic);
+      watchers.push(tab);
+    }
+    const watchersStay = await Promise.all(watchers.map(tab => pin(tab)));
+    await formalize(observer, 1);
+    for (const tab of watchers) {
+      await expect(review(tab)).toHaveText(reviewNotRelayed(1), live);
+      await expect(review(tab)).toHaveAttribute("data-client-review", "not_relayed");
+    }
+    for (const stays of watchersStay) await stays();
+    for (const tab of watchers) await tab.close();
+    for (const page of [owner, observer]) {
+      await goToArea(page, "overview");
       await expect(review(page)).toHaveText(reviewNotRelayed(1), live);
       await expect(review(page)).toHaveAttribute("data-client-review", "not_relayed");
     }
@@ -144,19 +209,29 @@ test("client review attention is separate from agreement, changes with a marked 
     const acceptedReads = pages.map((page, index) => attentionRead<List>(page, topic, list => index === 2 || list.items.some(item => item.reason === reason1)));
     const acceptedSummaries = [owner, observer].map(page => relaySummaryRead<Summary>(page, value => (value.official?.latest_client_review as { review?: number } | null)?.review === 1));
     const acceptedQuote = `We accept the current result ${unique}\nThe southern pilot is ready ${unique}`;
+    // Both members keep the overview open from before the response.
+    const [ownerStays, observerStays] = [await pin(owner), await pin(observer)];
     await recordClientReview(consultantActor, 1, { outcome: "accepted", quote: acceptedQuote, speaker: "Client PM", channel: "meeting", date: utcDay(0) });
     const accepted = await Promise.all(acceptedReads);
     for (const response of accepted.slice(0, 2)) expect(byReason(response.list, reason1)).toMatchObject({ category: "changes_affecting_me", importance: "normal", impact: acceptanceImpact(1), action: readResponse, links: [link("Open the client response (S-11)", "client-review-1")] });
     expect(relayItems(accepted[2].list)).toEqual([]);
     await expect(review(owner)).toHaveText(reviewLine("accepted", 1, 1, 1, utcDay(0)), live);
+    await ownerStays();
+    await expect(review(observer)).toHaveText(reviewLine("accepted", 1, 1, 1, utcDay(0)), live);
+    await observerStays();
+    // The official status line and the topic versions stand on the decision and understanding areas; the summary on the overview.
+    await openDecision(owner, topic);
     await expect(owner.locator("#decision-official-status")).toHaveText(statusLine(1, a));
-    await at(owner, a);
+    await areasAt(owner, a);
     for (const response of accepted) expect(containsJsonString(response.list, acceptedQuote)).toBe(false);
     for (const response of await Promise.all(acceptedSummaries)) expect(containsJsonString(response.value, acceptedQuote)).toBe(false);
     for (const page of [owner, observer]) {
+      await goToArea(page, "overview");
       await expect(review(page)).toHaveText(reviewLine("accepted", 1, 1, 1, utcDay(0)), live);
-      await noLeaks(page, [acceptedQuote, ...acceptedQuote.split("\n")]);
+      await noLeaksOnTopic(page, [acceptedQuote, ...acceptedQuote.split("\n")]);
     }
+    // The owner and the observer keep their decision and understanding areas open in second tabs from before the replacement.
+    const areas = [await watchAreas(owner, topic), await watchAreas(observer, topic)];
     const t = a + 1;
     const reason2 = reviewReason("change_requested", "tracer_observer", 2, 1, 1);
     const replacedReads = pages.map((page, index) => attentionRead<List>(page, topic, list => index === 0 ? list.items.some(item => item.reason === reason2) : !list.items.some(item => item.reason === reason1)));
@@ -174,15 +249,20 @@ test("client review attention is separate from agreement, changes with a marked 
       for (const secret of [acceptedQuote, replacementQuote]) expect(containsJsonString(response.value, secret)).toBe(false);
     }
     await expect(review(owner)).toHaveText(reviewLine("change_requested", 1, 2, 1, utcDay(0), { r: 1, s: t }), live);
-    await noLeaks(owner, [acceptedQuote, replacementQuote, ...acceptedQuote.split("\n"), ...replacementQuote.split("\n")]);
+    await noLeaksOnTopic(owner, [acceptedQuote, replacementQuote, ...acceptedQuote.split("\n"), ...replacementQuote.split("\n")]);
+    // Both members check and state again in the tabs kept open since before the replacement; the owner's overview, open all along,
+    // reads the cleared attention list without navigating.
     const cleared = attentionRead<List>(owner, topic, list => !list.items.some(item => item.reason === reason2) && !list.items.some(item => item.reason.startsWith("The topic changed after your decision statement at Topic v")));
-    for (const [index, page] of [owner, observer].entries()) {
-      await at(page, t);
-      await checkUnderstanding(page, flow.question, `Rechecked response ${index} ${unique}`, `Checked response ${index} ${unique}`);
-      await stateDecision(page, "Agree", index === 0 ? "RelatedMembers" : "Holder", `Agree after response ${index} ${unique}`);
+    const ownerOverviewStays = await pin(owner);
+    for (const [index, opened] of areas.entries()) {
+      await at(opened, t);
+      await checkUnderstanding(opened.understanding, flow.question, `Rechecked response ${index} ${unique}`, `Checked response ${index} ${unique}`);
+      await stateDecision(opened.decision, "Agree", index === 0 ? "RelatedMembers" : "Holder", `Agree after response ${index} ${unique}`);
     }
+    await expect(decisionPanel(areas[0]!.decision).getByText("Consensus — all 2 related members agree to wording v1.", { exact: true })).toBeVisible(live);
     expect(relayItems((await cleared).list)).toEqual([]);
-    await expect(decisionPanel(owner).getByText("Consensus — all 2 related members agree to wording v1.", { exact: true })).toBeVisible(live);
+    await ownerOverviewStays();
+    for (const opened of areas) await opened.close();
     // A fresh unmarked response creates a visible K2 after the marked response
     // was cleared, so only reofficialization can remove this exact key.
     const reason3 = reviewReason("not_accepted", "tracer_consultant", 3, 1, 1);
@@ -196,12 +276,22 @@ test("client review attention is separate from agreement, changes with a marked 
       expect(byReason(fresh[index].list, reason3)).toMatchObject({ item_key: freshKey, action: readResponse });
       await expect(itemByKey(page, freshKey)).toBeVisible(live);
       await expect(review(page)).toHaveText(reviewLine("not_accepted", 1, 3, 1, utcDay(0), { r: 1, s: t }), live);
-      await noLeaks(page, [freshQuote, ...freshQuote.split("\n")]);
+      await noLeaksOnTopic(page, [freshQuote, ...freshQuote.split("\n")]);
     }
     for (const response of fresh) expect(containsJsonString(response.list, freshQuote)).toBe(false);
     for (const response of await Promise.all(freshSummaries)) expect(containsJsonString(response.value, freshQuote)).toBe(false);
     const reofficializedReads = [owner, observer].map(page => attentionRead<List>(page, topic, list => !list.items.some(item => item.item_key === freshKey)));
+    // The owner's overview tab is open before the reofficialization; the past-review line must arrive on it live, without navigation.
+    const ownerWatch = await owner.context().newPage();
+    await openTopicAttention<List>(ownerWatch, topic);
+    const ownerWatchStays = await pin(ownerWatch);
     await formalize(owner, 2);
+    const pastLine = `${reviewNotRelayedSince(2, 1, utcDay(0), 1)} ${pastReview("not_accepted", 1, 3, utcDay(0), 2)}`;
+    await expect(review(ownerWatch)).toHaveText(pastLine, cliLive);
+    await expect(review(ownerWatch)).toHaveAttribute("data-past-client-review", "not_accepted");
+    await ownerWatchStays();
+    await ownerWatch.close();
+    await goToArea(owner, "overview");
     const past = `${reviewNotRelayedSince(2, 1, utcDay(0), 1)} ${pastReview("not_accepted", 1, 3, utcDay(0), 2)}`;
     await expect(review(owner)).toHaveText(past, cliLive);
     await expect(review(owner)).toHaveAttribute("data-past-client-review", "not_accepted");
@@ -224,7 +314,7 @@ test("client review attention is separate from agreement, changes with a marked 
     for (const page of [owner, observer]) {
       await expect(review(page)).toHaveText(`${reviewNotRelayedSince(2, 1, utcDay(0), 1)} ${pastReview("accepted", 1, 4, utcDay(0), 2)}`, live);
       const secrets = [acceptedQuote, replacementQuote, freshQuote, historicalQuote];
-      await noLeaks(page, secrets.flatMap(secret => [secret, ...secret.split("\n")]));
+      await noLeaksOnTopic(page, secrets.flatMap(secret => [secret, ...secret.split("\n")]));
     }
   } finally { await fixture.close(); }
 });
@@ -286,7 +376,7 @@ test("silence only changes shared summary counts, hides outside topics and remov
     for (const page of [observer, consultant]) {
       await expect(counts(page)).toHaveText(relayCounts(2, 2, 1, 0), live);
       await expect(review(page)).toHaveText(reviewRelayed(1, utcDay(0), 1), live);
-      await noLeaks(page, [noResponseReason, ...noResponseReason.split("\n")]);
+      await noLeaksOnTopic(page, [noResponseReason, ...noResponseReason.split("\n")]);
     }
     const global = attentionRead<List>(owner, null, () => true);
     await owner.goto(routes.home());
@@ -301,10 +391,9 @@ test("silence only changes shared summary counts, hides outside topics and remov
     expect(forbidden).toEqual(missing);
     expect(forbidden.text).toContain("not found");
     expect(forbidden.text).not.toContain(outside.topic);
-    await noLeaks(consultant, [outsideTitle]);
+    await noLeaksOnTopic(consultant, [outsideTitle]);
     await expect(consultant.locator("main #client-relay-link")).toHaveCount(1);
     await expect(relaySummary(consultant).locator("#client-relay-link")).toHaveCount(1);
-    expect(await consultant.locator("#impact-review-link").evaluate(element => element.nextElementSibling?.id ?? "")).not.toBe("client-relay-link");
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId("tracer_owner"), "--member-handle", "tracer_consultant"]);
     await expect(consultant.getByText("Topic unavailable", { exact: true })).toBeVisible(cliLive);
     await expect(relaySummary(consultant)).toHaveCount(0);

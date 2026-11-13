@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { aiGeneratedNotice, commit, form, openSession, openTopic, permissionPanel, privatePanel, ready, sharingPreview, signIn } from "./support";
+import { aiGeneratedNotice, commit, form, goToArea, openEvidence, openSession, permissionPanel, privatePanel, ready, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -76,7 +76,7 @@ for (const [value, label] of [
       page.setDefaultTimeout(15_000);
       await signIn(page, handles[0], passwords[0]!);
       await openTopicSession(page, approved);
-      const claims = page.getByRole("region", { name: "Claims", exact: true }).locator('article[id^="claim-"]');
+      const claims = page.getByRole("region", { name: "Claims", exact: true }).locator('li[id^="claim-"]');
       const before = await claims.count();
       await mode(page).selectOption(value);
       const question = `${label} question ${randomUUID()}`;
@@ -222,11 +222,15 @@ test("another member cannot read a private turn and a shared recipient sees no p
     const question = `Owner-only clarification question ${randomUUID()}`;
     const payload = await ask(owner, question);
     await expect(answer(owner, question).getByText(modeLabel, { exact: true })).toBeVisible();
-    await openTopic(member, approved);
+    await openEvidence(member, approved);
     await expect(member.getByRole("button", { name: "Open private session", exact: true })).toBeEnabled();
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
-    for (const surface of [await member.content(), await member.locator("body").ariaSnapshot()]) {
-      for (const secret of [question, payload.session_id, modeLabel, modelMarker]) expect(surface).not.toContain(secret);
+    // The understanding and decision panels stand on their own areas now; none of the member's areas shows the private turn.
+    for (const area of ["understanding", "decision", "evidence"] as const) {
+      await goToArea(member, area);
+      for (const surface of [await member.content(), await member.locator("body").ariaSnapshot()]) {
+        for (const secret of [question, payload.session_id, modeLabel, modelMarker]) expect(surface).not.toContain(secret);
+      }
     }
 
     await owner.getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true }).check();
@@ -344,7 +348,7 @@ function seed(directory: string): { approved: string; unapproved: string } {
 }
 
 async function openTopicSession(page: Page, topic: string) {
-  await openTopic(page, topic);
+  await openEvidence(page, topic);
   await openSession(page, "always");
 }
 

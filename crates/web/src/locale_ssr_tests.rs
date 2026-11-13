@@ -280,16 +280,16 @@ fn korean_states_show_exactly_the_expected_text() {
     // Login with the invalid-credentials message.
     assert_eq!(
         visible_text(&render(ko, Screen::LoginFailed)),
-        "IdeaPot에 로그인 ✕ 계정 핸들 또는 비밀번호가 올바르지 않습니다. 다시 시도하세요. 계정 핸들 비밀번호 로그인"
+        "IdeaPot에 로그인 계정 핸들 또는 비밀번호가 올바르지 않습니다. 다시 시도하세요. 계정 핸들 비밀번호 로그인"
     );
     // Topic list: loading, failed, empty.
     assert_eq!(
         visible_text(&render(ko, Screen::Topics(None))),
-        "i 사안 목록을 불러오는 중…"
+        "사안 목록을 불러오는 중…"
     );
     assert_eq!(
         visible_text(&render(ko, Screen::Topics(Some(Err("boom".into()))))),
-        "✕ 사안 목록을 불러오지 못했습니다."
+        "사안 목록을 불러오지 못했습니다."
     );
     assert_eq!(
         visible_text(&render(ko, Screen::Topics(Some(Ok(Vec::new()))))),
@@ -303,14 +303,14 @@ fn korean_states_show_exactly_the_expected_text() {
                 "The title must not be empty".into()
             )))
         )),
-        "✕ 사안을 열지 못했습니다: The title must not be empty"
+        "사안을 열지 못했습니다: The title must not be empty"
     );
     assert_eq!(
         visible_text(&render(
             ko,
             Screen::Outcome(Some(crate::home::OpenOutcome::Unknown))
         )),
-        "✕ 사안이 열렸는지 확인하지 못했습니다. 다시 사안 열기를 누르면 같은 요청을 보내므로 두 번 열리지 않습니다."
+        "사안이 열렸는지 확인하지 못했습니다. 다시 사안 열기를 누르면 같은 요청을 보내므로 두 번 열리지 않습니다."
     );
     // Refusal, generic refusal and a transient failure.
     let refused = topic_read_refusal(&refused("not found", MessageCodeWire::TopicUnavailable));
@@ -333,7 +333,7 @@ fn the_home_main_in_korean_has_no_english_outside_server_content() {
     let html = render(UiLocale::Ko, Screen::Home);
     assert_eq!(
         visible_text(main_of(&html)),
-        "사안 내게 필요한 행동 이 목록은 나만 볼 수 있습니다. 지금 내가 행동할 수 있는 항목을 보여 줍니다. 읽음으로 표시해도 항목은 사라지지 않으며, 여기서는 이해, 입장, 합의를 기록하지 않습니다. 행동 항목을 불러오는 중… 내 사안 i 사안 목록을 불러오는 중… 새 사안 열기 이 작업 공간에 새 사안을 엽니다. 양식은 아래에 열립니다. 제목 목적 사안 열기 양식 닫기"
+        "사안 내게 필요한 행동 이 목록은 나만 볼 수 있습니다. 지금 내가 행동할 수 있는 항목을 보여 줍니다. 읽음으로 표시해도 항목은 사라지지 않으며, 여기서는 이해, 입장, 합의를 기록하지 않습니다. 행동 항목을 불러오는 중… 내 사안 사안 목록을 불러오는 중… 새 사안 열기 이 작업 공간에 새 사안을 엽니다. 양식은 아래에 열립니다. 제목 목적 사안 열기 양식 닫기"
     );
 }
 

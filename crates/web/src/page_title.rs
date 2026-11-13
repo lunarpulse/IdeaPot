@@ -73,6 +73,27 @@ mod tests {
         let areas = [
             (Route::Topic { id: id.clone() }, "Overview", "개요"),
             (
+                Route::Evidence {
+                    topic_id: id.clone(),
+                },
+                "Evidence and claims",
+                "근거와 주장",
+            ),
+            (
+                Route::Understanding {
+                    topic_id: id.clone(),
+                },
+                "Understanding and stance",
+                "이해와 입장",
+            ),
+            (
+                Route::Decision {
+                    topic_id: id.clone(),
+                },
+                "Decision",
+                "결정",
+            ),
+            (
                 Route::ImpactReview {
                     topic_id: id.clone(),
                 },

@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
   agreeOnWording, checkUnderstanding, clientQuestion, clientRelayRead, clientRelayUnknown, cliLive, commandId, containsJsonString, currencyCurrent,
-  currencyReconsidered, currencyReplaced, decisionPanel, escape, events, fillResultRelay, freshCommand, live, loseNextResponse, noLeaks, noOfficialToRelay,
+  currencyReconsidered, currencyReplaced, decisionPanel, escape, events, fillResultRelay, freshCommand, goToArea, live, loseNextResponse, noLeaks, noOfficialToRelay,
   notificationKeys, officialContent, officializeFrom, officialReview, openClientRelay, openOfficialView, openResultPreview, openWorkbench,
   poseClientQuestion, previewFirst, probe, recordClientAnswer, recordResultRelay, relayedBeforeOfficialization, reloadClientRelay, reloadReflected, replay,
   resultBoundary, resultExcluded, resultPreview, resultRelay, resultRelayConflict, resultRelayForm, resultReview, reviewBeforeReconsideration,
@@ -248,11 +248,14 @@ test("a member who is not related previews only the official content and records
 
     // Both related members align and agree again at Topic v{a+1}; the owner officializes version 2.
     await openWorkbench(observer, topic);
+    // The understanding panel stands on its own area; the owner's official view stays on through the moves.
     for (const page of [owner, observer]) {
+      await goToArea(page, "understanding");
       await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, cliLive);
     }
     await checkUnderstanding(owner, flow.question, `Owner understands the finance pilot ${unique}`, `Owner rechecked the finance pilot ${unique}`);
     await checkUnderstanding(observer, flow.question, `Observer understands the finance pilot ${unique}`, `Observer rechecked the finance pilot ${unique}`);
+    for (const page of [owner, observer]) await goToArea(page, "decision");
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees again ${unique}`);
     await stateDecision(observer, "Agree", "Holder", `Observer agrees again ${unique}`);
     for (const page of [owner, observer]) await expect(decisionPanel(page).getByText(consensusOn, { exact: true })).toBeVisible(live);

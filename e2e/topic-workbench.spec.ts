@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
-import { commit, disclosure, disclosureSummary, form, lastDisclosureSummary, openTopic, signIn, summaryOf, workbenchHeader } from "./support";
+import { commit, contextHeader, contextSummary, disclosure, disclosureSummary, form, freshness, goToArea, lastDisclosureSummary, openDisclosure, openEvidence, openTopic, reloadWorkbench, signIn, summaryOf } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -37,10 +37,12 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     const owner = await ownerContext.newPage();
     const member = await memberContext.newPage();
     await signIn(owner, "tracer_owner", ownerPassword, { defaultTimeout: null });
+    // The related members are on the overview; the evidence and claims area carries the forms this test uses.
     await openTopic(owner, topic);
     await expect(owner.getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect(owner.getByText("tracer_observer: Product decisions", { exact: true })).toBeVisible();
-    await expect(owner.getByText(/^Read at .* UTC$/)).toBeVisible();
+    await expect(freshness(owner)).toHaveText("Up to date");
+    await goToArea(owner, "evidence");
 
     const revisePurpose = await form(owner, "Revise purpose");
     await revisePurpose.getByLabel("Purpose", { exact: true }).fill(purpose);
@@ -56,7 +58,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await commit(owner, revisePurpose, "Revise purpose");
     await expect(revisePurpose.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(owner.getByText("Purpose v2", { exact: false })).toBeVisible();
-    await expect(workbenchHeader(owner).getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
+    await expect(contextHeader(owner).getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
 
     const propose = await form(owner, "Propose invariant");
     await propose.getByLabel("Statement").fill("Keep source provenance");
@@ -64,7 +66,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await propose.getByLabel("Applicability").fill("Every claim");
     await commit(owner, propose, "Propose invariant");
     const invariants = owner.getByRole("region", { name: "Invariants", exact: true });
-    const invariantHistory = invariants.getByRole("region", { name: "Change history", exact: true });
+    const invariantHistory = await openDisclosure(invariants, "Change history");
     const proposedVersion = invariantHistory.getByRole("listitem").filter({ has: owner.getByRole("heading", { name: "Version 1", exact: true }) });
     await expect(proposedVersion.getByText("Statement: Keep source provenance", { exact: true })).toBeVisible();
     await expect(proposedVersion.getByText("Source: Team charter", { exact: true })).toBeVisible();
@@ -79,6 +81,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await reviseInvariant.getByLabel("Change reason").fill("Versions matter");
     await commit(owner, reviseInvariant, "Revise invariant");
     await expect(invariants.getByText("Proposed", { exact: true })).toBeVisible();
+    await openDisclosure(invariants, "Change history");
     await expect(invariantHistory.getByRole("listitem")).toHaveCount(2);
     const revisedVersion = invariantHistory.getByRole("listitem").filter({ has: owner.getByRole("heading", { name: "Version 2", exact: true }) });
     await expect(revisedVersion.getByText("Statement: Keep exact version provenance", { exact: true })).toBeVisible();
@@ -185,16 +188,16 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(relations.getByRole("alert")).toBeVisible();
 
     await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
-    await openTopic(member, topic);
-    const summary = member.getByRole("region", { name: "Core summary", exact: true });
+    await openEvidence(member, topic);
+    const summary = contextSummary(member);
     await expect(summary).toContainText("unresolved");
     await expect(summary).toContainText("Conditional assumption");
     await expect(summary).toContainText("Measure peak load");
     await expect(summary).toContainText("if-premise");
     await expect(summary.getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
     await expect(member.locator(`#claim-${conditional}`).getByText("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal", { exact: true })).toBeVisible();
-    await expect(workbenchHeader(member).getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
-    const memberInvariantHistory = member.getByRole("region", { name: "Invariants", exact: true }).getByRole("region", { name: "Change history", exact: true });
+    await expect(contextHeader(member).getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
+    const memberInvariantHistory = await openDisclosure(member.getByRole("region", { name: "Invariants", exact: true }), "Change history");
     await expect(memberInvariantHistory.getByRole("listitem")).toHaveCount(2);
     const memberRevision = memberInvariantHistory.getByRole("listitem").filter({ has: member.getByRole("heading", { name: "Version 2", exact: true }) });
     await expect(memberRevision.getByText("Reason: Versions matter", { exact: true })).toBeVisible();
@@ -306,7 +309,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await revisePurpose.getByLabel("Purpose", { exact: true }).fill("Owner's newer scope");
     await revisePurpose.getByLabel("Change reason").fill("Refine scope again");
     await commit(owner, revisePurpose, "Revise purpose");
-    await expect(workbenchHeader(owner).getByText("Owner's newer scope", { exact: true })).toBeVisible();
+    await expect(contextHeader(owner).getByText("Purpose: Owner's newer scope", { exact: true })).toBeVisible();
 
     // An unrelated Jimin commit refreshes the workbench but must not rebase that draft.
     const memberInvariant = await form(member, "Propose invariant");
@@ -314,8 +317,8 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await memberInvariant.getByLabel("Source", { exact: true }).fill("Team workflow");
     await memberInvariant.getByLabel("Applicability").fill("Concurrent edits");
     await commit(member, memberInvariant, "Propose invariant");
-    const memberHeader = workbenchHeader(member);
-    await expect(memberHeader.getByText("Owner's newer scope", { exact: true })).toBeVisible();
+    const memberHeader = contextHeader(member);
+    await expect(memberHeader.getByText("Purpose: Owner's newer scope", { exact: true })).toBeVisible();
     await expect(memberHeader.getByText(/^Purpose v3 · Topic v\d+$/)).toBeVisible();
     await expect(stalePurpose.getByLabel("Purpose", { exact: true })).toHaveValue("Stale purpose draft");
     await expect(stalePurpose.getByLabel("Change reason")).toHaveValue("My intended change");
@@ -323,18 +326,16 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(stalePurpose.getByRole("alert")).toContainText("changed since you loaded it; reload to compare");
     await expect(stalePurpose.getByLabel("Purpose", { exact: true })).toHaveValue("Stale purpose draft");
     await expect(stalePurpose.getByLabel("Change reason")).toHaveValue("My intended change");
-    await expect(memberHeader.getByText("Owner's newer scope", { exact: true })).toBeVisible();
+    await expect(memberHeader.getByText("Purpose: Owner's newer scope", { exact: true })).toBeVisible();
     // A field rejection while conflicted is cleared by explicit reload, too.
     await stalePurpose.getByLabel("Change reason").fill("");
     await stalePurpose.getByRole("button", { name: "Revise purpose", exact: true }).click();
     await expect(stalePurpose.getByLabel("Change reason")).toHaveAttribute("aria-invalid", "true");
-    const reloaded = member.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
-    await member.getByRole("button", { name: "Reload workbench", exact: true }).click();
-    await reloaded;
+    await reloadWorkbench(member);
     await expect(stalePurpose.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(stalePurpose.getByLabel("Change reason")).not.toHaveAttribute("aria-describedby");
 
-    const originalInvariantId = await member.getByRole("region", { name: "Invariants", exact: true }).getByRole("article").filter({ hasText: "Keep exact version provenance" }).getAttribute("id");
+    const originalInvariantId = await member.getByRole("region", { name: "Invariants", exact: true }).getByRole("listitem").filter({ has: member.getByText("Keep exact version provenance", { exact: true }) }).getAttribute("id");
     const memberOriginalInvariant = member.locator(`#${originalInvariantId}`);
     await disclosureSummary(memberOriginalInvariant, "Revise invariant").click();
     const staleInvariant = memberOriginalInvariant.getByRole("form", { name: "Revise invariant", exact: true });
@@ -389,9 +390,9 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     // A different form's commit performs a real refresh, unlike a view-only round trip.
     await retryForm.getByLabel("Statement").fill("Refresh after lost purpose response");
     await commit(owner, retryForm, "Propose invariant");
-    const ownerHeader = workbenchHeader(owner);
+    const ownerHeader = contextHeader(owner);
     await expect(ownerHeader.getByText(/^Purpose v4 · Topic v\d+$/)).toBeVisible();
-    await expect(ownerHeader.getByText("Purpose confirmed after response loss", { exact: true })).toBeVisible();
+    await expect(ownerHeader.getByText("Purpose: Purpose confirmed after response loss", { exact: true })).toBeVisible();
     await expect(ownerHeader.getByText(/^Changed by tracer_owner at .* UTC: Retry must not revise twice$/)).toBeVisible();
     await expect(revisePurpose.getByLabel("Purpose", { exact: true })).toHaveValue("Purpose confirmed after response loss");
     await expect(revisePurpose.getByLabel("Change reason")).toHaveValue("Retry must not revise twice");

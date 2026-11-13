@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, breadthDepthChecks, checkForm, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openSession, openTopic, privatePanel, probe, questionInput, ready, remaining, replay, run, signIn } from "./support";
+import { askButton, breadthDepthChecks, checkForm, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openSession, privatePanel, probe, questionInput, ready, readyOverview, remaining, replay, routes, run, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -121,7 +121,8 @@ test("a private breadth and depth check shows requested and missing areas and mi
     const block = missingMemberPerspectives(section);
     await expect(block.getByText("Related members whose perspective is not in the records you can access: 1.", { exact: true })).toBeVisible();
     const link = block.getByRole("link", { name: `View ${handles[2]}'s participation reason`, exact: true });
-    await expect(link).toHaveAttribute("href", `#related-member-${handles[2]}`);
+    // The reason is on the overview, so the link from the evidence and claims area names the overview's address.
+    await expect(link).toHaveAttribute("href", `${routes.topic(fixture.topic)}#related-member-${handles[2]}`);
     await expect(block.getByRole("link")).toHaveCount(1);
     await expect(section.getByRole("link", { name: `View ${handles[1]}'s participation reason`, exact: true })).toHaveCount(0);
     await expect(block.getByText(limitation, { exact: true })).toBeVisible();
@@ -146,7 +147,7 @@ test("a private breadth and depth check shows requested and missing areas and mi
     await expect(privatePanel(owner).getByRole("article")).toHaveCount(articles);
     await expect(privatePanel(owner).getByRole("checkbox", { name: /^Select Q&A \d+ for sharing$/ })).toHaveCount(selections);
     await noUnderstanding(owner);
-    await owner.reload(); await ready(owner);
+    await owner.reload(); await readyOverview(owner);
     await expect(result(owner, 1)).toHaveCount(1);
     await expect(result(owner, 1).getByText(records, { exact: true })).toBeVisible();
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
@@ -172,7 +173,7 @@ test("a private breadth and depth check shows requested and missing areas and mi
     expect(foreign.text).toContain("not found");
     expect(foreign).toEqual(unknown);
     for (const secret of [...secrets, first.session_id]) expect(foreign.text).not.toContain(secret);
-    await owner.reload(); await ready(owner);
+    await owner.reload(); await readyOverview(owner);
     await expect(breadthDepthChecks(owner)).toHaveCount(1);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
@@ -278,7 +279,7 @@ async function setup(browser: Browser) {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const [index, page] of pages.entries()) {
       await signIn(page, handles[index], passwords[index]!);
-      await openTopic(page, topic);
+      await openEvidence(page, topic);
     }
     return {
       directory, unique, topic, ownerId, pages,

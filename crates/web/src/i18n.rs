@@ -126,6 +126,157 @@ pub(crate) enum Msg {
     ShellErrorBody,
     ShellErrorRetry,
     ViewRefreshed,
+    NextStepHeading,
+    NextStepNone,
+    OverviewGuidance,
+    AttentionNoOther,
+    ContextSummaryHeading,
+    ContextSummaryNote,
+    ViewClaim(String),
+    InaccessibleEvidence(u32),
+    RelatedMembersHeading,
+    RelatedMember {
+        handle: String,
+        reason: String,
+    },
+    ScopeObjectionLink,
+    AreaStatusHeading,
+    /// The access-limit clause is left out when `inaccessible` is 0.
+    AreaStatusEvidence {
+        materials: usize,
+        claims: usize,
+        inaccessible: u32,
+    },
+    AreaOpen(String),
+    HeaderPurpose(String),
+    HeaderVersions {
+        purpose: u64,
+        topic: u64,
+    },
+    PurposeChanged {
+        by: String,
+        at: String,
+        reason: String,
+    },
+    FreshnessCurrent,
+    FreshnessUpdating,
+    FreshnessNotCurrent,
+    ReadAgain,
+    ContentViewsLabel,
+    ContentViewExploration,
+    ContentViewOfficial,
+    ViewSelected,
+    TopicLoading,
+    TopicContentFailed,
+    ClaimsHeading,
+    RecordClaimOpen,
+    FormClose,
+    ClaimMeta {
+        state: String,
+        form: String,
+        contributor: String,
+    },
+    ClaimNotAdopted,
+    ClaimCondition(String),
+    ClaimScope(String),
+    ValueUnknown,
+    ClaimUntitled,
+    CitationVersion {
+        title: String,
+        version: u64,
+    },
+    CitationNow(u64),
+    ClaimEvidenceChanged,
+    ReviewImpact,
+    ClaimEvidenceUnavailable(u32),
+    PrivateRevision {
+        previous: u64,
+        current: u64,
+    },
+    ClientStatementChanged,
+    MeaningCorrected,
+    TeamInterpretationOf,
+    StatementKindAnswerTo(u64),
+    StatementKindAnswer,
+    StatementKindOpinion,
+    CitedStatement(u64),
+    /// `kind` is one of the `StatementKind*` sentences.
+    CitedStatementKind {
+        statement: u64,
+        kind: String,
+    },
+    StatementCorrected {
+        statement: u64,
+        now: u64,
+        cited: u64,
+    },
+    StatementSuperseded {
+        statement: u64,
+        head: u64,
+    },
+    MeaningCorrection {
+        concept: u64,
+        meaning: u64,
+        linked: u64,
+        current: u64,
+    },
+    OpenConceptLink,
+    ReviewHistory,
+    /// `previous` absent: the claim's first review, from its recorded state.
+    ReviewEntry {
+        previous: Option<String>,
+        state: String,
+        reviewer: String,
+        at: String,
+    },
+    /// The recorded result, or `Unknown` when none was recorded.
+    ReviewResult(Option<String>),
+    ObjectionsHeading,
+    ObjectionRaised {
+        status: String,
+        by: String,
+        at: String,
+    },
+    ObjectionTarget {
+        title: String,
+        version: u64,
+    },
+    ObjectionMaintained {
+        member: String,
+        at: String,
+    },
+    ObjectionResolved {
+        status: String,
+        by: String,
+        at: String,
+    },
+    NoReasonRecorded,
+    ObjectionCorrected {
+        previous: String,
+        state: String,
+        result: String,
+    },
+    ViewPreviousState,
+    RelationsHeading,
+    InvariantsHeading,
+    InvariantSource(String),
+    InvariantApplicability(String),
+    ChangeHistory,
+    ChangeVersion(u64),
+    ChangeStatement(String),
+    ChangeReason(String),
+    ChangedBy {
+        who: String,
+        at: String,
+    },
+    MaterialsHeading,
+    ShareAction,
+    EmptyNone,
+    EvidenceEmpty,
+    EvidenceReliedOn(usize),
+    /// The summary has nothing between the purpose and the next actions
+    /// although the topic holds records (materials alone are not summarized).
+    SummaryEmpty,
 }
 
 impl Msg {
@@ -243,6 +394,151 @@ impl Msg {
         Msg::ShellErrorBody,
         Msg::ShellErrorRetry,
         Msg::ViewRefreshed,
+        Msg::NextStepHeading,
+        Msg::NextStepNone,
+        Msg::OverviewGuidance,
+        Msg::AttentionNoOther,
+        Msg::ContextSummaryHeading,
+        Msg::ContextSummaryNote,
+        Msg::ViewClaim(String::new()),
+        Msg::InaccessibleEvidence(0),
+        Msg::RelatedMembersHeading,
+        Msg::RelatedMember {
+            handle: String::new(),
+            reason: String::new(),
+        },
+        Msg::ScopeObjectionLink,
+        Msg::AreaStatusHeading,
+        Msg::AreaStatusEvidence {
+            materials: 0,
+            claims: 0,
+            inaccessible: 0,
+        },
+        Msg::AreaOpen(String::new()),
+        Msg::HeaderPurpose(String::new()),
+        Msg::HeaderVersions {
+            purpose: 0,
+            topic: 0,
+        },
+        Msg::PurposeChanged {
+            by: String::new(),
+            at: String::new(),
+            reason: String::new(),
+        },
+        Msg::FreshnessCurrent,
+        Msg::FreshnessUpdating,
+        Msg::FreshnessNotCurrent,
+        Msg::ReadAgain,
+        Msg::ContentViewsLabel,
+        Msg::ContentViewExploration,
+        Msg::ContentViewOfficial,
+        Msg::ViewSelected,
+        Msg::TopicLoading,
+        Msg::TopicContentFailed,
+        Msg::ClaimsHeading,
+        Msg::RecordClaimOpen,
+        Msg::FormClose,
+        Msg::ClaimMeta {
+            state: String::new(),
+            form: String::new(),
+            contributor: String::new(),
+        },
+        Msg::ClaimNotAdopted,
+        Msg::ClaimCondition(String::new()),
+        Msg::ClaimScope(String::new()),
+        Msg::ValueUnknown,
+        Msg::ClaimUntitled,
+        Msg::CitationVersion {
+            title: String::new(),
+            version: 0,
+        },
+        Msg::CitationNow(0),
+        Msg::ClaimEvidenceChanged,
+        Msg::ReviewImpact,
+        Msg::ClaimEvidenceUnavailable(0),
+        Msg::PrivateRevision {
+            previous: 0,
+            current: 0,
+        },
+        Msg::ClientStatementChanged,
+        Msg::MeaningCorrected,
+        Msg::TeamInterpretationOf,
+        Msg::StatementKindAnswerTo(0),
+        Msg::StatementKindAnswer,
+        Msg::StatementKindOpinion,
+        Msg::CitedStatement(0),
+        Msg::CitedStatementKind {
+            statement: 0,
+            kind: String::new(),
+        },
+        Msg::StatementCorrected {
+            statement: 0,
+            now: 0,
+            cited: 0,
+        },
+        Msg::StatementSuperseded {
+            statement: 0,
+            head: 0,
+        },
+        Msg::MeaningCorrection {
+            concept: 0,
+            meaning: 0,
+            linked: 0,
+            current: 0,
+        },
+        Msg::OpenConceptLink,
+        Msg::ReviewHistory,
+        Msg::ReviewEntry {
+            previous: None,
+            state: String::new(),
+            reviewer: String::new(),
+            at: String::new(),
+        },
+        Msg::ReviewResult(None),
+        Msg::ObjectionsHeading,
+        Msg::ObjectionRaised {
+            status: String::new(),
+            by: String::new(),
+            at: String::new(),
+        },
+        Msg::ObjectionTarget {
+            title: String::new(),
+            version: 0,
+        },
+        Msg::ObjectionMaintained {
+            member: String::new(),
+            at: String::new(),
+        },
+        Msg::ObjectionResolved {
+            status: String::new(),
+            by: String::new(),
+            at: String::new(),
+        },
+        Msg::NoReasonRecorded,
+        Msg::ObjectionCorrected {
+            previous: String::new(),
+            state: String::new(),
+            result: String::new(),
+        },
+        Msg::ViewPreviousState,
+        Msg::RelationsHeading,
+        Msg::InvariantsHeading,
+        Msg::InvariantSource(String::new()),
+        Msg::InvariantApplicability(String::new()),
+        Msg::ChangeHistory,
+        Msg::ChangeVersion(0),
+        Msg::ChangeStatement(String::new()),
+        Msg::ChangeReason(String::new()),
+        Msg::ChangedBy {
+            who: String::new(),
+            at: String::new(),
+        },
+        Msg::MaterialsHeading,
+        Msg::ShareAction,
+        Msg::EmptyNone,
+        Msg::EvidenceEmpty,
+        Msg::EvidenceReliedOn(0),
+        Msg::SummaryEmpty,
     ];
 }
 
@@ -397,6 +693,86 @@ fn example_index(msg: &Msg) -> usize {
         Msg::ShellErrorBody => 90,
         Msg::ShellErrorRetry => 91,
         Msg::ViewRefreshed => 92,
+        Msg::NextStepHeading => 93,
+        Msg::NextStepNone => 94,
+        Msg::OverviewGuidance => 95,
+        Msg::AttentionNoOther => 96,
+        Msg::ContextSummaryHeading => 97,
+        Msg::ContextSummaryNote => 98,
+        Msg::ViewClaim(_) => 99,
+        Msg::InaccessibleEvidence(_) => 100,
+        Msg::RelatedMembersHeading => 101,
+        Msg::RelatedMember { .. } => 102,
+        Msg::ScopeObjectionLink => 103,
+        Msg::AreaStatusHeading => 104,
+        Msg::AreaStatusEvidence { .. } => 105,
+        Msg::AreaOpen(_) => 106,
+        Msg::HeaderPurpose(_) => 107,
+        Msg::HeaderVersions { .. } => 108,
+        Msg::PurposeChanged { .. } => 109,
+        Msg::FreshnessCurrent => 110,
+        Msg::FreshnessUpdating => 111,
+        Msg::FreshnessNotCurrent => 112,
+        Msg::ReadAgain => 113,
+        Msg::ContentViewsLabel => 114,
+        Msg::ContentViewExploration => 115,
+        Msg::ContentViewOfficial => 116,
+        Msg::ViewSelected => 117,
+        Msg::TopicLoading => 118,
+        Msg::TopicContentFailed => 119,
+        Msg::ClaimsHeading => 120,
+        Msg::RecordClaimOpen => 121,
+        Msg::FormClose => 122,
+        Msg::ClaimMeta { .. } => 123,
+        Msg::ClaimNotAdopted => 124,
+        Msg::ClaimCondition(_) => 125,
+        Msg::ClaimScope(_) => 126,
+        Msg::ValueUnknown => 127,
+        Msg::ClaimUntitled => 128,
+        Msg::CitationVersion { .. } => 129,
+        Msg::CitationNow(_) => 130,
+        Msg::ClaimEvidenceChanged => 131,
+        Msg::ReviewImpact => 132,
+        Msg::ClaimEvidenceUnavailable(_) => 133,
+        Msg::PrivateRevision { .. } => 134,
+        Msg::ClientStatementChanged => 135,
+        Msg::MeaningCorrected => 136,
+        Msg::TeamInterpretationOf => 137,
+        Msg::StatementKindAnswerTo(_) => 138,
+        Msg::StatementKindAnswer => 139,
+        Msg::StatementKindOpinion => 140,
+        Msg::CitedStatement(_) => 141,
+        Msg::CitedStatementKind { .. } => 142,
+        Msg::StatementCorrected { .. } => 143,
+        Msg::StatementSuperseded { .. } => 144,
+        Msg::MeaningCorrection { .. } => 145,
+        Msg::OpenConceptLink => 146,
+        Msg::ReviewHistory => 147,
+        Msg::ReviewEntry { .. } => 148,
+        Msg::ReviewResult(_) => 149,
+        Msg::ObjectionsHeading => 150,
+        Msg::ObjectionRaised { .. } => 151,
+        Msg::ObjectionTarget { .. } => 152,
+        Msg::ObjectionMaintained { .. } => 153,
+        Msg::ObjectionResolved { .. } => 154,
+        Msg::NoReasonRecorded => 155,
+        Msg::ObjectionCorrected { .. } => 156,
+        Msg::ViewPreviousState => 157,
+        Msg::RelationsHeading => 158,
+        Msg::InvariantsHeading => 159,
+        Msg::InvariantSource(_) => 160,
+        Msg::InvariantApplicability(_) => 161,
+        Msg::ChangeHistory => 162,
+        Msg::ChangeVersion(_) => 163,
+        Msg::ChangeStatement(_) => 164,
+        Msg::ChangeReason(_) => 165,
+        Msg::ChangedBy { .. } => 166,
+        Msg::MaterialsHeading => 167,
+        Msg::ShareAction => 168,
+        Msg::EmptyNone => 169,
+        Msg::EvidenceEmpty => 170,
+        Msg::EvidenceReliedOn(_) => 171,
+        Msg::SummaryEmpty => 172,
     }
 }
 
@@ -408,10 +784,16 @@ mod tests {
     /// and the switch label, which names the target language.
     fn same_in_both(msg: &Msg) -> bool {
         // `PageTitleArea` is two arguments and the product name: no wording of
-        // its own, so both locales compose it the same way.
+        // its own, so both locales compose it the same way. `RelatedMember`
+        // (`{handle}: {reason}`) and `CitationVersion` (`{title} v{version}`)
+        // are arguments and punctuation only.
         matches!(
             msg,
-            Msg::ProductName | Msg::LocaleSwitchAction | Msg::PageTitleArea { .. }
+            Msg::ProductName
+                | Msg::LocaleSwitchAction
+                | Msg::PageTitleArea { .. }
+                | Msg::RelatedMember { .. }
+                | Msg::CitationVersion { .. }
         )
     }
 
@@ -606,6 +988,257 @@ mod tests {
         assert_eq!(
             en.get(Msg::AttentionSince("2026-11-12 10:00 UTC".into())),
             "Since 2026-11-12 10:00 UTC"
+        );
+    }
+
+    /// Hand-copied from `crates/web/src/workbench.rs` and `routes.rs` before
+    /// the topic screen moved to the catalog (never derived from the
+    /// catalog). Keys the contract rewords (`ContextSummaryHeading`,
+    /// `ScopeObjectionLink`, `Freshness*`, `ReadAgain`, `TopicContentFailed`,
+    /// `RecordClaimOpen`, `ReviewImpact`, `OpenConceptLink`) are fixed to the
+    /// contract's sentence instead.
+    #[test]
+    fn topic_screen_english_equals_the_current_sentences() {
+        let en = Text::new(UiLocale::En);
+        let fixed: &[(Msg, &str)] = &[
+            (Msg::ContextSummaryHeading, "Current context"),
+            (
+                Msg::ContextSummaryNote,
+                "Deterministic summary of the content you can access; not AI-generated.",
+            ),
+            (Msg::ViewClaim("Rain".into()), "View claim: Rain"),
+            (
+                Msg::InaccessibleEvidence(2),
+                "2 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal",
+            ),
+            (Msg::RelatedMembersHeading, "Related members"),
+            (
+                Msg::RelatedMember {
+                    handle: "ana".into(),
+                    reason: "Owner".into(),
+                },
+                "ana: Owner",
+            ),
+            (Msg::ScopeObjectionLink, "Participation scope and objections"),
+            (
+                Msg::HeaderVersions {
+                    purpose: 1,
+                    topic: 4,
+                },
+                "Purpose v1 · Topic v4",
+            ),
+            (
+                Msg::PurposeChanged {
+                    by: "ana".into(),
+                    at: "2026-11-12 10:00:00 UTC".into(),
+                    reason: "Scope".into(),
+                },
+                "Changed by ana at 2026-11-12 10:00:00 UTC: Scope",
+            ),
+            (Msg::FreshnessCurrent, "Up to date"),
+            (Msg::FreshnessUpdating, "Updating…"),
+            (
+                Msg::FreshnessNotCurrent,
+                "Not current: updates could not be loaded. Your current view has been kept.",
+            ),
+            (Msg::ReadAgain, "Read again"),
+            (Msg::ContentViewsLabel, "Content view"),
+            (Msg::ContentViewExploration, "Exploration view"),
+            (Msg::ContentViewOfficial, "Official view"),
+            (Msg::ClaimsHeading, "Claims"),
+            (Msg::RecordClaimOpen, "Record a claim"),
+            (
+                Msg::ClaimMeta {
+                    state: "Fact".into(),
+                    form: "Assertion".into(),
+                    contributor: "ana".into(),
+                },
+                "Fact · Assertion · Contributor: ana",
+            ),
+            (Msg::ClaimNotAdopted, "Not adopted as true"),
+            (Msg::ClaimCondition("Dry".into()), "Condition: Dry"),
+            (Msg::ClaimScope("EU".into()), "Valid scope: EU"),
+            (Msg::ValueUnknown, "Unknown"),
+            (Msg::ClaimUntitled, "Claim"),
+            (
+                Msg::CitationVersion {
+                    title: "Memo".into(),
+                    version: 2,
+                },
+                "Memo v2",
+            ),
+            (Msg::CitationNow(3), " (now v3)"),
+            (
+                Msg::ClaimEvidenceChanged,
+                "Not current: cited evidence changed after this claim was recorded. Review needed.",
+            ),
+            (Msg::ReviewImpact, "Review the impact"),
+            (
+                Msg::ClaimEvidenceUnavailable(1),
+                "Evidence withdrawn/unavailable — 1 cited evidence item(s). Review needed.",
+            ),
+            (
+                Msg::PrivateRevision {
+                    previous: 1,
+                    current: 2,
+                },
+                "Cited material revised: v1 → v2 (your Only-me material) — review needed",
+            ),
+            (
+                Msg::ClientStatementChanged,
+                "Not current: a client statement this claim interprets was corrected, or the client later superseded it. Review needed.",
+            ),
+            (
+                Msg::MeaningCorrected,
+                "A concept meaning this claim is linked to was corrected.",
+            ),
+            (
+                Msg::TeamInterpretationOf,
+                "Team interpretation (written by the team, not a client statement) of:",
+            ),
+            (Msg::StatementKindAnswerTo(4), "client answer to question 4"),
+            (Msg::StatementKindAnswer, "client answer"),
+            (Msg::StatementKindOpinion, "client opinion"),
+            (Msg::CitedStatement(3), "Client statement 3"),
+            (
+                Msg::CitedStatementKind {
+                    statement: 3,
+                    kind: "client opinion".into(),
+                },
+                "Client statement 3 (client opinion)",
+            ),
+            (
+                Msg::StatementCorrected {
+                    statement: 3,
+                    now: 2,
+                    cited: 1,
+                },
+                "Client statement 3 (now wording v2; cited v1)",
+            ),
+            (
+                Msg::StatementSuperseded {
+                    statement: 3,
+                    head: 5,
+                },
+                "Client statement 3 (superseded by statement 5)",
+            ),
+            (
+                Msg::MeaningCorrection {
+                    concept: 1,
+                    meaning: 2,
+                    linked: 1,
+                    current: 2,
+                },
+                "Concept 1, meaning 2: linked v1 (now v2)",
+            ),
+            (Msg::OpenConceptLink, "Open concept"),
+            (Msg::ReviewHistory, "Review history"),
+            (
+                Msg::ReviewEntry {
+                    previous: None,
+                    state: "Fact".into(),
+                    reviewer: "ana".into(),
+                    at: "T".into(),
+                },
+                "Recorded → Fact · ana · T",
+            ),
+            (
+                Msg::ReviewEntry {
+                    previous: Some("Fact".into()),
+                    state: "If premise".into(),
+                    reviewer: "ana".into(),
+                    at: "T".into(),
+                },
+                "Fact → If premise · ana · T",
+            ),
+            (Msg::ReviewResult(None), "Unknown"),
+            (Msg::ReviewResult(Some("Kept".into())), "Kept"),
+            (Msg::ObjectionsHeading, "Objections"),
+            (
+                Msg::ObjectionRaised {
+                    status: "Unresolved".into(),
+                    by: "ana".into(),
+                    at: "T".into(),
+                },
+                "Unresolved · Raised by ana · T",
+            ),
+            (
+                Msg::ObjectionTarget {
+                    title: "Memo".into(),
+                    version: 2,
+                },
+                "Target evidence: Memo v2",
+            ),
+            (
+                Msg::ObjectionMaintained {
+                    member: "ana".into(),
+                    at: "T".into(),
+                },
+                "ana maintained their position · T",
+            ),
+            (
+                Msg::ObjectionResolved {
+                    status: "Resolved".into(),
+                    by: "ana".into(),
+                    at: "T".into(),
+                },
+                "Resolved · Resolved by ana · T",
+            ),
+            (Msg::NoReasonRecorded, "No reason recorded"),
+            (
+                Msg::ObjectionCorrected {
+                    previous: "Fact".into(),
+                    state: "Uncertainty".into(),
+                    result: "Weakened".into(),
+                },
+                "Corrected after objection: Fact → Uncertainty; result Weakened",
+            ),
+            (
+                Msg::ViewPreviousState,
+                "View previous state in review history",
+            ),
+            (Msg::RelationsHeading, "Directed relations"),
+            (Msg::InvariantsHeading, "Invariants"),
+            (Msg::InvariantSource("Law".into()), "Source: Law"),
+            (Msg::InvariantApplicability("All".into()), "Applicability: All"),
+            (Msg::ChangeHistory, "Change history"),
+            (Msg::ChangeVersion(2), "Version 2"),
+            (Msg::ChangeStatement("S".into()), "Statement: S"),
+            (Msg::ChangeReason("R".into()), "Reason: R"),
+            (
+                Msg::ChangedBy {
+                    who: "ana".into(),
+                    at: "T".into(),
+                },
+                "Changed by ana at T",
+            ),
+            (Msg::MaterialsHeading, "Materials"),
+            (Msg::ShareAction, "Share"),
+            (Msg::EmptyNone, "None yet"),
+        ];
+        for (msg, literal) in fixed {
+            assert_eq!(en.get(msg.clone()), *literal, "{msg:?}");
+        }
+    }
+
+    #[test]
+    fn area_status_leaves_out_the_access_limit_when_there_is_none() {
+        let en = Text::new(UiLocale::En);
+        let ko = Text::new(UiLocale::Ko);
+        let status = |inaccessible| Msg::AreaStatusEvidence {
+            materials: 3,
+            claims: 5,
+            inaccessible,
+        };
+        assert_eq!(en.get(status(0)), "3 materials · 5 claims");
+        assert_eq!(
+            en.get(status(2)),
+            "3 materials · 5 claims · 2 cited evidence items you cannot access"
+        );
+        assert_eq!(ko.get(status(0)), "자료 3개 · 주장 5개");
+        assert_eq!(
+            ko.get(status(2)),
+            "자료 3개 · 주장 5개 · 접근할 수 없는 근거 2개"
         );
     }
 }

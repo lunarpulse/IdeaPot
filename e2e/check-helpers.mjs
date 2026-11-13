@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const RESERVED = String.raw`(?:ready\w*|form|commit|submit|signIn|openSession|openTopic|openHome|reloadWorkbench)`;
+const RESERVED = String.raw`(?:ready\w*|form|commit|submit|signIn|openSession|openTopic|openEvidence|openUnderstanding|openDecision|goToArea|openHome|reloadWorkbench)`;
 
 /** Line rules (a matcher returns whether, or how many times, the line violates); R8 (imports must exist in support.ts) is checked separately because it spans lines. */
 export const RULES = {
@@ -83,6 +83,10 @@ function selfTest() {
       ["R5", `async function ready(page: Page) {}`],
       ["R5", `const commit = async (page: Page, name: string): Promise<void> => {};`],
       ["R5", `export function signIn(page: Page) {}`],
+      ["R5", `async function goToArea(page: Page, area: string) {}`],
+      ["R5", `const openDecision = async (page: Page, topic: string) => {};`],
+      ["R5", `export async function openEvidence(page: Page, topic: string) {}`],
+      ["R5", `function openUnderstanding<T>(page: Page) {}`],
       ["R6", `await page.goto("/x");`],
       ["R6", "await page.goto(`/topic/${id}`);"],
       ["R7", `await expect(panel).toHaveAttribute("data-reflected-cursor", /.+/);`],
@@ -105,6 +109,9 @@ function selfTest() {
       `await page.getByRole("button", { name: "details", exact: true }).click();`,
       `const locator = page.locator("#summary-box");`,
       `await openTopic(page, topic);`,
+      `await openEvidence(page, topic);`,
+      `await goToArea(page, "decision");`,
+      `const openedDecision = await openDecision(page, topic);`,
     ].join("\n") + "\n");
     writeFileSync(join(directory, "support.ts"), [
       `export async function cleanHelper() {}`,
