@@ -54,7 +54,7 @@ pub(crate) fn TopicReadProblem(refusal: Option<Refusal>, onretry: EventHandler<(
     rsx! {
         main { class: "screen",
             div { class: "screen-column",
-                h1 { class: "type-heading", "{t.get(Msg::TopicUnavailableHeading)}" }
+                crate::context_header::StandInHeading { "{t.get(Msg::TopicUnavailableHeading)}" }
                 match refusal {
                     Some(Refusal::Unrecognized) => rsx! {
                         p { "{t.get(Msg::RefusalGeneric)}" }

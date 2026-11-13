@@ -174,6 +174,11 @@ async fn pg_password_failures_do_not_disclose_account_existence_and_topic_commit
             .unwrap(),
         Some(account.account_id)
     );
+    assert_eq!(
+        accounts.handle(account.account_id).await.unwrap(),
+        Some("tracer-owner".to_owned())
+    );
+    assert_eq!(accounts.handle(Uuid::new_v4()).await.unwrap(), None);
     let sessions = PgSessions::new(pool.clone());
     let expired = sessions.issue(account.account_id, 10).await.unwrap();
     assert_eq!(sessions.resolve(&expired, 10).await.unwrap(), None);

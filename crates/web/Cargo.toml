@@ -30,6 +30,8 @@ dioxus-ssr = "0.7"
 # Exercise real DOM form listeners with Dioxus's serialized event platform.
 dioxus-html = { version = "0.7", features = ["serialize"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
+# Drive the real dioxus-server SSR pipeline in a request/response test.
+tower = { version = "0.5", features = ["util"] }
 
 [features]
 web = ["dioxus/web", "dep:console_error_panic_hook", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys", "dep:wasm-bindgen-futures", "dep:serde_json", "dep:gloo-timers", "uuid/js"]

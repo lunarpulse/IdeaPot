@@ -925,7 +925,7 @@ pub fn Artifacts(topic_id: String) -> Element {
                 Link { to: crate::Route::Topic { id: topic_id.clone() }, class: "text-ui text-ink-soft underline", "← Topic" }
                 Link { to: crate::Route::Handoff { topic_id: topic_id.clone() }, id: "handoff-link", class: "ml-4 text-ui text-ink-soft underline", "{handoff::HANDOFF_LINK}" }
                 section { id: "artifacts", "data-component": "artifacts", "data-hydrated": "{hydrated}", "aria-labelledby": "artifacts-heading", class: "mt-4",
-                    h1 { id: "artifacts-heading", class: "text-display", "{HEADING}" }
+                    h2 { id: "artifacts-heading", class: "text-display", "{HEADING}" }
                     p { id: "artifacts-scope", "{SCOPE}" }
                     p { id: "artifacts-boundary", "{BOUNDARY}" }
                     if denied {

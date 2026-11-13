@@ -86,7 +86,7 @@ test("a member who is not related keeps client questions and the owner records a
     await expect(consultant).toHaveURL(new RegExp(`/topics/${topic}/client-relay$`));
     expect(initial.value).toMatchObject({ schema_version: 1, topic_version: a, questions: [] });
     const view = clientRelay(consultant);
-    await expect(view.getByRole("heading", { level: 1, name: "Client relay", exact: true })).toBeVisible();
+    await expect(view.getByRole("heading", { level: 2, name: "Client relay", exact: true })).toBeVisible();
     await expect(view.locator("#client-relay-scope")).toHaveText(scopeLine);
     await expect(view.locator("#client-relay-boundary")).toHaveText(boundaryLine);
     await expect(view.locator("section#client-questions").getByRole("heading", { level: 2, name: "Client questions and answers", exact: true })).toBeVisible();

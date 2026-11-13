@@ -42,6 +42,8 @@ pub mod locale;
 pub use locale::*;
 pub mod message;
 pub use message::*;
+pub mod identity;
+pub use identity::*;
 pub mod impact;
 pub use impact::*;
 pub mod scope_objection;

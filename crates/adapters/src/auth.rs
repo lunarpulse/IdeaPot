@@ -35,6 +35,8 @@ pub trait AccountStore: Send + Sync {
     ) -> Result<Option<Uuid>, AccountError>;
     /// Resolve an existing handle to its account id without a password.
     async fn account_id(&self, handle: &str) -> Result<Option<Uuid>, AccountError>;
+    /// Resolve an account id to its handle (read-only inverse of `account_id`).
+    async fn handle(&self, account_id: Uuid) -> Result<Option<String>, AccountError>;
 }
 
 /// Server-side sessions. Only SHA-256 token digests are persisted.

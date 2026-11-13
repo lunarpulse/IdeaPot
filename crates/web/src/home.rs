@@ -7,7 +7,6 @@ use ideapot_kernel::Uuid;
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
 use crate::i18n::{use_text, Msg};
-use crate::locale_switch::LocaleSwitch;
 use crate::routes::{open_topic, Route};
 
 #[cfg(feature = "web")]
@@ -191,13 +190,6 @@ fn TopicHome() -> Element {
             class: "screen",
             div { class: "screen-column",
                 h1 { class: "type-heading", tabindex: "-1", "{t.get(Msg::HomeHeading)}" }
-                nav {
-                    Link {
-                        to: Route::Login {},
-                        class: "link-control",
-                        "{t.get(Msg::HomeSignInLink)}"
-                    }
-                }
                 crate::attention::AttentionList {}
                 section { class: "section stack", "aria-labelledby": "your-topics-heading",
                     h2 { id: "your-topics-heading", class: "type-heading",
@@ -320,7 +312,6 @@ fn TopicHome() -> Element {
                     }
                     OpenOutcomeMessage { outcome: outcome() }
                 }
-                LocaleSwitch { return_to: "/" }
             }
         }
     }

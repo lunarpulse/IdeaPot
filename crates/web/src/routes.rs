@@ -1,39 +1,30 @@
-//! Application routing (Story 1.7b).
+//! Application routing.
 //!
-//! The session-list home is the entry surface (UX-DR23: "enter a session,
-//! never single-session-direct"). `/` renders the session list; entering a
-//! session navigates to `/session/:id`, which renders the existing workspace
-//! `Shell`. Both routes share chrome (branding, theme toggle, `⌘K` trigger,
-//! command palette) via the `AppLayout` layout component.
+//! `/` renders the signed-in person's topic list, `/login` the sign-in screen,
+//! `/topic/:id` and `/topics/:topic_id/<area>` a topic's surfaces, and any other
+//! address the not-found screen (the catch-all `NotFound` route, answered with
+//! HTTP 404).
 //!
-//! `AppLayout` owns the cross-page invariants:
-//! - `CommandRegistry` (provided via context, consumed by `Shell` and
-//!   `CommandPalette`),
-//! - `ChromeModal` (provided via context) — the single source of truth for
-//!   the command-palette open state AND the active workspace overlay sheet.
-//!   The two are mutually exclusive by construction: opening one always
-//!   closes the other, so no page has to remember to close a sibling
-//!   overlay (review fix, Story 1.7b: lifting `palette_open` out of `Shell`
-//!   silently dropped the old `palette_open.set(false)` guard in
-//!   `open_sheet`, letting a mobile sheet and the palette coexist),
-//! - the theme state (`dark_mode`),
-//! - global keyboard chords (`⌘K`, `Escape`) that must work on every page.
+//! Every route renders inside the `AppLayout` shell (`app_shell`): skip link,
+//! workspace navigation, the topic's context header, the page title, the live
+//! connection and the error boundary around the screen. The previous
+//! generation's chrome — the `⌘K` command palette, the theme toggle and the
+//! `/session/:id` screen — is no longer exposed (D68); its files remain.
 //!
-//! Page-local concerns stay on their pages: `Shell` keeps its workspace
-//! controls, while the root route renders the authenticated S-01 topic list.
+//! Page-local concerns stay on their pages: a surface keeps its own controls,
+//! while the root route renders the authenticated S-01 topic list.
 
 use dioxus::prelude::*;
 
+use crate::app_shell::AppLayout;
 use crate::artifacts::{Artifacts, Handoff};
 use crate::client_relay::ClientRelay;
-use crate::components::app_header::AppHeader;
-use crate::components::command_palette::{CommandPalette, CommandRegistry};
-use crate::components::shell::{SheetPanel, Shell};
+use crate::components::shell::SheetPanel;
 use crate::concept::Concepts;
 use crate::home::Home;
 use crate::impact::ImpactReview;
 use crate::login::Login;
-use crate::page_title::PageTitle;
+use crate::not_found::NotFound;
 use crate::refusal::{topic_read_refusal, TopicReadProblem};
 use crate::sharing_policy::SharingSettings;
 
@@ -59,7 +50,8 @@ use ideapot_wire::{AiAnswerWire, AiFollowUpWire, AiSessionTurnWire};
 #[cfg(feature = "server")]
 use std::sync::Arc;
 
-/// Server-rendered artifact payload delivered to the `Session` route.
+/// Server-rendered artifact payload of `load_artifact` (the previous
+/// generation's session screen, no longer routed; the function is preserved).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct RenderedArtifact {
     pub html: String,
@@ -1612,100 +1604,23 @@ pub enum Route {
     Handoff { topic_id: String },
     #[route("/topics/:topic_id/concepts")]
     Concepts { topic_id: String },
-    #[route("/session/:id")]
-    Session { id: String },
+    #[route("/:..segments")]
+    NotFound { segments: Vec<String> },
 }
 
-/// Shared chrome rendered around every route. `AppHeader` (branding, theme
-/// toggle, `⌘K` trigger) and `CommandPalette` live here so every page gets
-/// them automatically via the `Outlet`. Workspace-specific controls (density
-/// toggle) are NOT here — they stay in `Shell`.
-#[component]
-fn AppLayout() -> Element {
-    let notification = use_signal(|| None::<ideapot_wire::ChangeNotificationWire>);
-    let epoch = use_signal(|| 0_u64);
-    let applied = use_signal(|| None::<String>);
-    use_context_provider(|| crate::live_updates::LiveState {
-        notification,
-        #[cfg(feature = "web")]
-        epoch,
-        applied,
-    });
-    // Unresolved handoff requests outlive the epoch-keyed protected subtree.
-    crate::artifacts::handoff::use_handoff_commands_provider();
-    let route = use_route::<Route>();
-    let commands = use_signal(Vec::<_>::new);
-    let registry = CommandRegistry::new(commands);
-    use_context_provider(|| registry);
-
-    let palette_open = use_signal(|| false);
-    let sheet_open = use_signal(|| None::<SheetPanel>);
-    let chrome_modal = ChromeModal::new(palette_open, sheet_open);
-    use_context_provider(|| chrome_modal);
-
-    let dark_mode = use_signal(|| false);
-
-    // Review fix (Story 1.7b): `use_hook` runs its closure exactly once, on
-    // this component's first render. Calling `setup_app_keyboard`/
-    // `setup_theme` unconditionally in the render body (as originally
-    // written) re-ran on every re-render `AppLayout` had — e.g. every ⌘K
-    // toggle, since it reads `chrome_modal`'s `palette_open` — adding a
-    // brand-new `keydown` listener each time. Only the first render's
-    // listener was ever detached by `use_drop` (Dioxus only runs a given
-    // `use_hook` slot's initializer once), so every subsequent listener
-    // leaked and kept firing. Wrapping the setup in `use_hook` registers it
-    // exactly once per `AppLayout` lifetime.
-    #[cfg(feature = "web")]
-    {
-        let keyboard_cleanup = use_hook(|| setup_app_keyboard(chrome_modal));
-        use_drop(move || {
-            if let Some(cleanup) = keyboard_cleanup.borrow_mut().take() {
-                cleanup();
-            }
-        });
-        use_hook(|| crate::components::app_header::setup_theme(dark_mode));
-    }
-
-    rsx! {
-        div { class: "flex h-screen flex-col bg-surface-page font-ui text-ink",
-            PageTitle { route: route.clone() }
-            AppHeader { dark_mode }
-            if !matches!(route, Route::Login {}) {
-                crate::live_updates::LiveConnection {}
-            }
-            div { class: "flex flex-1 flex-col overflow-hidden",
-                ProtectedRoutes { key: "{epoch}" }
-            }
-            CommandPalette {}
-            p { role: "status", class: "sr-only",
-                if let Some(cursor) = applied() { span { key: "{cursor}", "View refreshed." } }
-            }
-        }
-    }
-}
-
-#[component]
-fn ProtectedRoutes() -> Element {
-    rsx! { Outlet::<Route> {} }
-}
-
-/// Single source of truth for chrome-level overlay state, owned by
-/// `AppLayout` and provided via context. The command palette and any
-/// page-local overlay sheet share one modal "slot": opening either always
-/// closes the other. This replaces the pre-refactor pattern where `Shell`
-/// closed the palette directly (`palette_open.set(false)`) before opening a
-/// sheet — that guard silently broke when `palette_open` moved up to
-/// `AppLayout`, since `Shell` no longer had a signal to reach. Routing the
-/// mutation through one shared type means the next page that adds an
-/// overlay (Epic 3, Epic 8, …) gets the exclusion for free.
+/// Chrome-level overlay state of the previous generation's shell: the command
+/// palette and one page-local overlay sheet share one modal "slot", so opening
+/// either always closes the other. The current shell does not provide it (D68);
+/// the preserved `Shell`, `AppHeader` and `CommandPalette` read it from
+/// context, and their tests provide it.
 #[derive(Clone, Copy)]
-pub(crate) struct ChromeModal {
+pub struct ChromeModal {
     palette_open: Signal<bool>,
     sheet_open: Signal<Option<SheetPanel>>,
 }
 
 impl ChromeModal {
-    pub(crate) fn new(palette_open: Signal<bool>, sheet_open: Signal<Option<SheetPanel>>) -> Self {
+    pub fn new(palette_open: Signal<bool>, sheet_open: Signal<Option<SheetPanel>>) -> Self {
         Self {
             palette_open,
             sheet_open,
@@ -1723,15 +1638,6 @@ impl ChromeModal {
 
     pub(crate) fn close_palette(&mut self) {
         self.palette_open.set(false);
-    }
-
-    #[cfg(feature = "web")]
-    fn toggle_palette(&mut self) {
-        if *self.palette_open.peek() {
-            self.close_palette();
-        } else {
-            self.open_palette();
-        }
     }
 
     pub(crate) fn active_sheet(&self) -> Option<SheetPanel> {
@@ -2220,74 +2126,6 @@ fn Topic(id: String) -> Element {
             }
         },
     }
-}
-
-/// Wraps `Shell` for the `/session/:id` route. The id is a UUID artifact stream id.
-#[component]
-fn Session(id: String) -> Element {
-    let resource = use_resource(use_reactive!(|id| async move { load_artifact(id).await }));
-
-    match &*resource.read_unchecked() {
-        Some(Ok(artifact)) => rsx! {
-            Shell {
-                title: artifact.title.clone(),
-                version: artifact.version,
-                html: artifact.html.clone(),
-                anchor_ids: artifact.anchor_ids.clone(),
-                artifact_id: id.clone(),
-            }
-        },
-        Some(Err(e)) => rsx! {
-            main { class: "flex-1 overflow-auto p-doc-padding",
-                p { class: "text-doc-body text-ink", "Failed to load artifact: {e}" }
-            }
-        },
-        None => rsx! {
-            main { class: "flex-1 overflow-auto p-doc-padding",
-                p { class: "text-doc-body text-ink", "Loading artifact..." }
-            }
-        },
-    }
-}
-
-/// Global keyboard chords that must fire on every page: `⌘K` / `Ctrl-K`
-/// toggles the command palette; `Escape` dismisses it. Page-local chords
-/// (`g e`, `g d`, …) are registered by the page itself.
-///
-/// Return the listener cleanup action; `AppLayout` registers it with
-/// `use_drop` at the component's hook level rather than from inside a hook
-/// initializer.
-#[cfg(feature = "web")]
-type AppKeyboardCleanup = std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>;
-
-#[cfg(feature = "web")]
-fn setup_app_keyboard(mut chrome: ChromeModal) -> AppKeyboardCleanup {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-    use wasm_bindgen::prelude::*;
-    use wasm_bindgen::JsCast;
-
-    let closure = Closure::wrap(Box::new(move |ev: web_sys::KeyboardEvent| {
-        let key = ev.key();
-        if (ev.meta_key() || ev.ctrl_key()) && key == "k" {
-            ev.prevent_default();
-            chrome.toggle_palette();
-            return;
-        }
-        if key == "Escape" {
-            chrome.close_palette();
-        }
-    }) as Box<dyn FnMut(_)>);
-
-    let Some(window) = web_sys::window() else {
-        return Rc::new(RefCell::new(None));
-    };
-    let _ = window.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
-    let cleanup = Box::new(move || {
-        let _ =
-            window.remove_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
-    });
-    Rc::new(RefCell::new(Some(cleanup)))
 }
 
 #[cfg(test)]

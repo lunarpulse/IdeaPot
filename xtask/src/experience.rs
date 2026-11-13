@@ -71,6 +71,26 @@ const SCOPE: &[ScopeEntry] = &[
         checks: Checks::Both,
     },
     ScopeEntry {
+        path: "crates/web/src/app_shell.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/context_header.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/not_found.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/workspace_nav.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
         path: "crates/web/src/controls.rs",
         items: None,
         checks: Checks::Both,
@@ -138,6 +158,9 @@ const WEB_LOCALE_FILES: &[&str] = &[
     "app.rs",
     "locale_switch.rs",
     "locale_ssr_tests.rs",
+    "a11y_shell_keyflow_tests.rs",
+    "test_support.rs",
+    "ssr_pipeline_tests.rs",
 ];
 const SERVER_LOCALE_FILES: &[&str] = &["locale.rs", "auth.rs", "lib.rs"];
 

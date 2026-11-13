@@ -104,53 +104,17 @@
   }
 
   /* -------------------------------------------------------------------------
-   * Dark register — token swap via custom-property overrides.
-   * Activated by `prefers-color-scheme: dark` (system) OR a `.dark` class
-   * (manual toggle). `@layer base` wins over `@theme` defaults (theme layer is
-   * below base). Every `var(--color-*)` resolves to its dark value. (UX-DR2.)
+   * Dark register — token swap via custom-property overrides, activated only
+   * by a `.dark` class. The product exposes no dark mode (D68): nothing sets
+   * the class and the operating system's colour-scheme preference does not
+   * change the screens (`cargo xtask verify` rejects any OS colour-scheme media query).
+   * The rules below stay until the cleanup entry removes the previous
+   * generation's tokens.
    *
    * NOTE: `caution-on-badge` and `machine-on-badge` have NO separate dark
    * values — in dark mode their badge text uses the dark counterpart of the
    * border color (see epistemic-badge overrides in @layer components).
    * ----------------------------------------------------------------------- */
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --color-surface-page: #05070A;
-      --color-surface-base: #0D1117;
-      --color-surface-raised: #161B22;
-      --color-surface-card: #1C2128;
-      --color-surface-inset: #21262D;
-      --color-ink: #C9D1D9;
-      --color-ink-soft: #8B949E;
-      --color-ink-faint: #6E7681;
-      --color-doc-ink: #C9D1D9;
-      --color-rule: #30363D;
-      --color-rule-strong: #3D444D;
-      --color-trust: #3FB950;
-      --color-accent: #58E1FF;
-      --color-caution: #D29922;
-      --color-conflict: #F85149;
-      --color-presence: #BC8CFF;
-      --color-pending: #7AA2F7;
-      --color-focus-ring: #4D8DFF;
-      --color-identity-hue-1: #BC8CFF;
-      --color-identity-hue-2: #F08CB8;
-      --color-identity-hue-3: #9DB0FF;
-      --color-identity-hue-4: #F0A35C;
-      --color-identity-hue-5: #F0899B;
-      --color-identity-hue-6: #C9926A;
-      --color-weight-untrusted: #4A525E;
-      --color-dual-bar-naive: #7E8C9B;
-      --color-highlight-wash: #2C2C19;
-      --color-code-bg: #0A0D12;
-      --color-code-kw: #FF7B72;
-      --color-code-type: #79C0FF;
-      --color-code-str: #A5D6FF;
-      --color-code-com: #8B949E;
-      --color-code-fn: #D2A8FF;
-      --color-code-num: #79C0FF;
-    }
-  }
 
   .dark {
     --color-surface-page: #05070A;
@@ -318,16 +282,8 @@
     background-color: var(--color-highlight-wash);
   }
 
-  /* Dark-mode badge text — badge-specific tokens have no dark value, so use
+  /* Dark-class badge text — badge-specific tokens have no dark value, so use
    * the dark counterpart of the border color. (DESIGN.md note.) */
-  @media (prefers-color-scheme: dark) {
-    .epistemic-badge.epistemic-tier--lazy-passed {
-      color: var(--color-caution);
-    }
-    .epistemic-badge.epistemic-tier--machine-asserted {
-      color: var(--color-ink-soft);
-    }
-  }
   .dark .epistemic-badge.epistemic-tier--lazy-passed {
     color: var(--color-caution);
   }
@@ -632,10 +588,228 @@
     line-height: var(--ds-type-meta-line-height);
   }
 
+  /* App shell (UX-3): the frame around every screen. */
+  .app-frame {
+    display: grid;
+    grid-template-columns: var(--ds-space-navigation-width) minmax(0, 1fr);
+    height: 100vh;
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+  }
+  .app-frame--signed-out {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .app-content {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .app-main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .app-main:focus-visible {
+    outline: none;
+  }
+  .app-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ds-space-3);
+    box-sizing: border-box;
+    padding: var(--ds-space-3) var(--ds-space-5);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border-bottom: 1px solid var(--ds-color-border);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+
+  .skip-link {
+    position: absolute;
+    top: 0;
+    inset-inline-start: var(--ds-space-3);
+    z-index: 10;
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: var(--ds-space-control-min);
+    padding: var(--ds-space-2) var(--ds-space-4);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-control-border);
+    border-radius: var(--ds-radius-sm);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+    transform: translateY(-200%);
+  }
+  .skip-link:focus {
+    transform: none;
+  }
+
+  .workspace-nav {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    overflow: auto;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-secondary);
+    border-right: 1px solid var(--ds-color-border);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .workspace-nav--open {
+    display: flex;
+  }
+  .workspace-nav__label {
+    margin: 0;
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+  .workspace-nav__divider {
+    padding-top: var(--ds-space-3);
+    border-top: 1px solid var(--ds-color-border);
+  }
+  .workspace-nav__list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .workspace-nav__list > li {
+    display: flex;
+    align-items: center;
+    gap: var(--ds-space-2);
+  }
+  .workspace-nav__link {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: var(--ds-space-control-min);
+    padding: var(--ds-space-2) var(--ds-space-3);
+    border: 1px solid transparent;
+    border-radius: var(--ds-radius-sm);
+    color: var(--ds-color-ink-secondary);
+    text-decoration: none;
+  }
+  .workspace-nav__link[aria-current="page"] {
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-primary);
+    border-color: var(--ds-color-border);
+  }
+  .workspace-nav__marker {
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+  .workspace-nav__topic {
+    margin: 0;
+    color: var(--ds-color-ink-primary);
+    overflow-wrap: anywhere;
+  }
+  .workspace-nav__identity {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    margin-top: auto;
+    padding-top: var(--ds-space-3);
+    border-top: 1px solid var(--ds-color-border);
+  }
+  .workspace-nav__identity p {
+    margin: 0;
+    color: var(--ds-color-ink-primary);
+  }
+  .nav-toggle {
+    display: none;
+  }
+
+  .context-header {
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    min-height: var(--ds-space-6);
+    margin: var(--ds-space-4) var(--ds-space-5) 0;
+    padding: var(--ds-space-4);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-md);
+  }
+  .area-heading {
+    flex: 0 0 auto;
+    margin: var(--ds-space-4) var(--ds-space-5) 0;
+    color: var(--ds-color-ink-primary);
+  }
+  .context-header .type-meta,
+  .context-header .type-heading {
+    margin: 0;
+  }
+  .context-header .type-meta {
+    color: var(--ds-color-ink-secondary);
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* Compact width (breakpoint-compact 720px): the navigation folds behind a
+   * non-modal toggle. */
+  @media (max-width: 719.98px) {
+    .app-frame {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .workspace-nav {
+      display: none;
+      max-height: 60vh;
+      border-right: 0;
+      border-bottom: 1px solid var(--ds-color-border);
+    }
+    .workspace-nav--open {
+      display: flex;
+    }
+    .nav-toggle {
+      display: flex;
+      padding: var(--ds-space-3) var(--ds-space-5) 0;
+    }
+  }
+
   .action-control:focus-visible,
   .input-control__field:focus-visible,
   .topic-link:focus-visible,
   .link-control:focus-visible,
+  .skip-link:focus-visible,
+  .workspace-nav__link:focus-visible,
   .screen h1:focus-visible {
     outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
     outline-offset: var(--ds-space-1);

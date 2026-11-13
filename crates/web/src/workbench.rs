@@ -338,7 +338,6 @@ pub fn TopicWorkbench(
         Some(Ok((_, data, cursor, reload))) => rsx! {
             section { "data-component": "topic-workbench", "data-hydrated": "{hydrated}", "data-reflected-cursor": "{cursor}",
                 header {
-                    h1 { class: "mt-4 text-display text-ink", "{data.title}" }
                     p { class: "mt-2 whitespace-pre-wrap text-doc-body", "{data.purpose}" }
                     p { "Purpose v{data.purpose_version} · Topic v{data.topic_version}" }
                     if let Some(change) = &data.purpose_change {
@@ -385,7 +384,7 @@ pub fn TopicWorkbench(
                             }
                         }
                     }
-                    section { "aria-label": "Materials", class: "mt-5",
+                    section { id: "evidence", "aria-label": "Materials", class: "mt-5",
                         h2 { class: "text-doc-h3", "Materials" }
                         if data.materials.is_empty() { p { "None yet" } }
                         if data.inaccessible_evidence_count > 0 { p { "{inaccessible_evidence(data.inaccessible_evidence_count)}" } }
@@ -475,7 +474,7 @@ pub fn TopicWorkbench(
             }
         },
         Some(Err(error)) => rsx! { section { role: "alert",
-            h1 { if error.to_string().contains("not found") { "Topic unavailable" } else { "Workbench unavailable" } }
+            crate::context_header::StandInHeading { if error.to_string().contains("not found") { "Topic unavailable" } else { "Workbench unavailable" } }
             p { "This workbench could not be loaded." }
             button { onclick: move |_| resource.restart(), "Retry workbench" }
         } },

@@ -13,7 +13,9 @@ use axum::{
 };
 use ideapot_adapters::auth::{AccountStore, SessionStore};
 use ideapot_application::{with_request_principal, Actor, ActorKind, ClockPort, Principal};
-use ideapot_wire::{ErrorCodeWire, ErrorEnvelopeWire, LoginRequestWire, WIRE_SCHEMA_VERSION};
+use ideapot_wire::{
+    ErrorCodeWire, ErrorEnvelopeWire, LoginRequestWire, SignedInWire, WIRE_SCHEMA_VERSION,
+};
 
 pub(crate) const SESSION_COOKIE: &str = "ip_session";
 const SESSION_TTL_MICROS: i64 = 12 * 60 * 60 * 1_000_000;
@@ -117,18 +119,19 @@ pub async fn authenticate_request(
         )
             .into_response();
     }
-    let principal = match cookie_value(request.headers(), SESSION_COOKIE) {
+    let account_id = match cookie_value(request.headers(), SESSION_COOKIE) {
         Some(token) => match auth.sessions.resolve(token, auth.clock.now_micros()).await {
-            Ok(Some(account_id)) => Some(Principal {
-                actor: Actor {
-                    kind: ActorKind::Human,
-                    id: account_id.to_string(),
-                },
-            }),
+            Ok(Some(account_id)) => Some(account_id),
             Ok(None) | Err(_) => None,
         },
         None => None,
     };
+    let principal = account_id.map(|account_id| Principal {
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: account_id.to_string(),
+        },
+    });
     if principal.is_none() && is_protected_path(request.uri().path()) {
         if matches!(request.method(), &Method::GET | &Method::HEAD)
             && !request.uri().path().starts_with("/api/")
@@ -150,7 +153,29 @@ pub async fn authenticate_request(
     if let Some(principal) = principal.as_ref() {
         request.extensions_mut().insert(principal.clone());
     }
-    with_request_principal(principal, next.run(request)).await
+    // A page rendered for a signed-in person names them (`SignedInWire`), so no
+    // shared cache may keep it, whatever its status (a 404 page is cacheable
+    // by default). Signed-out pages carry no one's identity and are left as
+    // the router made them.
+    let mut personalized = false;
+    if let Some(account_id) = account_id {
+        // The shell names the person on HTML pages only; API calls and assets
+        // never pay for the lookup. A failed lookup leaves the handle empty and
+        // logs nothing that could carry an id or token.
+        if is_html_page_request(request.method(), request.uri().path(), request.headers()) {
+            let handle = auth.accounts.handle(account_id).await.ok().flatten();
+            request.extensions_mut().insert(SignedInWire { handle });
+            personalized = true;
+        }
+    }
+    let mut response = with_request_principal(principal, next.run(request)).await;
+    if personalized {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    response
 }
 
 fn is_protected_path(path: &str) -> bool {
@@ -162,6 +187,17 @@ fn is_protected_path(path: &str) -> bool {
             && path != "/api/logout"
             && path != ideapot_wire::LOCALE_PATH)
         || path == crate::sse::SSE_PATH
+}
+
+/// A browser page navigation: a read of a non-API path that accepts HTML.
+fn is_html_page_request(method: &Method, path: &str, headers: &HeaderMap) -> bool {
+    matches!(method, &Method::GET | &Method::HEAD)
+        && !path.starts_with("/api/")
+        && headers
+            .get_all(header::ACCEPT)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.contains("text/html"))
 }
 
 fn is_write(method: &Method) -> bool {
@@ -389,5 +425,254 @@ mod tests {
             serde_json::from_slice(&body).expect("client error payload shape");
         assert_eq!(payload.message, "unauthenticated");
         assert_eq!(payload.code, 401);
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use ideapot_adapters::auth::{AccountError, AccountRecord};
+    use ideapot_application::{testkit::determinism_fakes::FakeClock, PortError};
+    use ideapot_kernel::Uuid;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "live-token";
+
+    fn account() -> Uuid {
+        Uuid::from_u128(7)
+    }
+
+    /// `lookup_fails` makes the handle read return an error; otherwise it names
+    /// the one known account. `calls` counts the handle reads.
+    struct FakeAccounts {
+        lookup_fails: bool,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl AccountStore for FakeAccounts {
+        async fn create(&self, _: &str, _: &str) -> Result<AccountRecord, AccountError> {
+            Err("unused".into())
+        }
+        async fn reset_password(&self, _: &str, _: &str) -> Result<Uuid, AccountError> {
+            Err("unused".into())
+        }
+        async fn verify_password(&self, _: &str, _: &str) -> Result<Option<Uuid>, AccountError> {
+            Err("unused".into())
+        }
+        async fn account_id(&self, _: &str) -> Result<Option<Uuid>, AccountError> {
+            Err("unused".into())
+        }
+        async fn handle(&self, account_id: Uuid) -> Result<Option<String>, AccountError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.lookup_fails {
+                return Err("storage detail that must not leak".into());
+            }
+            Ok((account_id == account()).then(|| "tracer_owner".to_owned()))
+        }
+    }
+
+    struct FakeSessions;
+
+    #[async_trait::async_trait]
+    impl SessionStore for FakeSessions {
+        async fn issue(&self, _: Uuid, _: i64) -> Result<String, PortError> {
+            Ok(TOKEN.to_owned())
+        }
+        async fn resolve(&self, token: &str, _: i64) -> Result<Option<Uuid>, PortError> {
+            Ok((token == TOKEN).then(account))
+        }
+        async fn revoke(&self, _: &str) -> Result<bool, PortError> {
+            Ok(true)
+        }
+    }
+
+    /// The downstream handler reports what the middleware left in the request
+    /// extensions: `none`, `signed-in:` + the handle (or `-`). An address that
+    /// contains `no-such` answers 404, like an unknown page.
+    async fn observe(request: Request<Body>) -> (StatusCode, String) {
+        let status = if request.uri().path().contains("no-such") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::OK
+        };
+        let body = match request.extensions().get::<SignedInWire>() {
+            None => "none".to_owned(),
+            Some(SignedInWire { handle }) => {
+                format!("signed-in:{}", handle.as_deref().unwrap_or("-"))
+            }
+        };
+        (status, body)
+    }
+
+    struct Seen {
+        status: StatusCode,
+        body: String,
+        handle_calls: usize,
+        cache_control: Option<String>,
+    }
+
+    async fn probe(
+        lookup_fails: bool,
+        method: Method,
+        uri: &str,
+        accept: Option<&str>,
+        cookie: Option<&str>,
+    ) -> Seen {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let auth = AuthState::new(
+            Arc::new(FakeAccounts {
+                lookup_fails,
+                calls: Arc::clone(&calls),
+            }),
+            Arc::new(FakeSessions),
+            Arc::new(FakeClock::new(0)),
+            false,
+        );
+        let app = axum::Router::new()
+            .fallback(axum::routing::any(observe))
+            .layer(axum::middleware::from_fn_with_state(
+                auth,
+                authenticate_request,
+            ));
+        let mut request = axum::http::Request::builder().method(method).uri(uri);
+        if let Some(accept) = accept {
+            request = request.header(header::ACCEPT, accept);
+        }
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        // Writes are same-origin, as a browser sends them.
+        request = request
+            .header(header::HOST, "example.test")
+            .header(header::ORIGIN, "http://example.test");
+        let response = app
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("router response");
+        let status = response.status();
+        let cache_control = response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .map(|value| value.to_str().expect("ascii").to_owned());
+        let body = axum::body::to_bytes(response.into_body(), 1_024)
+            .await
+            .expect("body");
+        Seen {
+            status,
+            body: String::from_utf8(body.to_vec()).expect("utf8"),
+            handle_calls: calls.load(Ordering::SeqCst),
+            cache_control,
+        }
+    }
+
+    async fn observed(
+        lookup_fails: bool,
+        uri: &str,
+        accept: Option<&str>,
+        cookie: Option<&str>,
+    ) -> String {
+        let seen = probe(lookup_fails, Method::GET, uri, accept, cookie).await;
+        assert_eq!(seen.status, StatusCode::OK, "{uri}");
+        seen.body
+    }
+
+    const HTML: Option<&str> = Some("text/html,application/xhtml+xml");
+    const SESSION: Option<&str> = Some("ip_session=live-token");
+
+    #[tokio::test]
+    async fn a_session_on_an_html_page_request_carries_the_handle() {
+        assert_eq!(
+            observed(false, "/login", HTML, SESSION).await,
+            "signed-in:tracer_owner"
+        );
+    }
+
+    #[tokio::test]
+    async fn api_calls_and_assets_never_look_up_the_handle() {
+        // Positive control: the same session and lookup do name the person on a
+        // page, with exactly one lookup.
+        let page = probe(false, Method::GET, "/login", HTML, SESSION).await;
+        assert_eq!(page.body, "signed-in:tracer_owner");
+        assert_eq!(page.handle_calls, 1);
+        for (what, seen) in [
+            (
+                "an /api/ path is not a page",
+                probe(false, Method::GET, "/api/x", HTML, SESSION).await,
+            ),
+            (
+                "a server-function write",
+                probe(false, Method::POST, "/api/x", HTML, SESSION).await,
+            ),
+            (
+                "an asset request does not accept HTML",
+                probe(false, Method::GET, "/assets/app.js", Some("*/*"), SESSION).await,
+            ),
+            (
+                "a request with no Accept",
+                probe(false, Method::GET, "/assets/app.js", None, SESSION).await,
+            ),
+            (
+                "a HEAD that does not accept HTML",
+                probe(false, Method::HEAD, "/assets/app.js", Some("*/*"), SESSION).await,
+            ),
+            (
+                "a non-GET page address",
+                probe(false, Method::POST, "/login", HTML, SESSION).await,
+            ),
+        ] {
+            assert_eq!(seen.handle_calls, 0, "{what}");
+            assert!(seen.body == "none" || seen.body.is_empty(), "{what}");
+        }
+        // A HEAD that does accept HTML is a page request: it looks the handle up once.
+        let head = probe(false, Method::HEAD, "/login", HTML, SESSION).await;
+        assert_eq!(head.handle_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_leaves_the_handle_empty() {
+        assert_eq!(observed(true, "/login", HTML, SESSION).await, "signed-in:-");
+    }
+
+    #[tokio::test]
+    async fn no_session_means_no_identity() {
+        let none = probe(false, Method::GET, "/login", HTML, None).await;
+        assert_eq!(none.body, "none");
+        assert_eq!(none.handle_calls, 0);
+        let stale = probe(
+            false,
+            Method::GET,
+            "/login",
+            HTML,
+            Some("ip_session=stale-token"),
+        )
+        .await;
+        assert_eq!(stale.body, "none");
+        assert_eq!(stale.handle_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn a_page_rendered_for_a_signed_in_person_is_not_cacheable() {
+        let private = Some("private, no-store".to_owned());
+        // The sign-in page, a home page and an unknown address (a 404, cacheable
+        // by default) all name the person, so all are private.
+        for uri in ["/login", "/", "/no-such-page"] {
+            let seen = probe(false, Method::GET, uri, HTML, SESSION).await;
+            assert_eq!(seen.cache_control, private, "{uri}");
+        }
+        let missing = probe(false, Method::GET, "/no-such-page", HTML, SESSION).await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+        // API answers and assets get no header from the shell's rule.
+        for (uri, accept) in [("/api/x", HTML), ("/assets/app.js", Some("*/*"))] {
+            let seen = probe(false, Method::GET, uri, accept, SESSION).await;
+            assert_eq!(seen.cache_control, None, "{uri}");
+        }
+        // A signed-out page carries no one's identity: the rule leaves it as the
+        // router made it (here: no header).
+        for uri in ["/login", "/no-such-page"] {
+            let seen = probe(false, Method::GET, uri, HTML, None).await;
+            assert_eq!(seen.cache_control, None, "{uri}");
+        }
     }
 }

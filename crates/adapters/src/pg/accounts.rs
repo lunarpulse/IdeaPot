@@ -121,6 +121,16 @@ impl PgAccounts {
             .map(|raw| parse_account_id(&raw))
             .transpose()
     }
+
+    /// Resolve an account id to its handle.
+    pub async fn handle(&self, account_id: Uuid) -> Result<Option<String>, AccountError> {
+        Ok(
+            sqlx::query_scalar::<_, String>("SELECT handle FROM accounts WHERE account_id = $1")
+                .bind(account_id.to_string())
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
 }
 
 #[async_trait::async_trait]
@@ -140,5 +150,8 @@ impl AccountStore for PgAccounts {
     }
     async fn account_id(&self, handle: &str) -> Result<Option<Uuid>, AccountError> {
         PgAccounts::account_id(self, handle).await
+    }
+    async fn handle(&self, account_id: Uuid) -> Result<Option<String>, AccountError> {
+        PgAccounts::handle(self, account_id).await
     }
 }

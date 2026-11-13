@@ -995,7 +995,7 @@ pub fn Concepts(topic_id: String) -> Element {
             div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                 Link { to: crate::Route::Topic { id: topic_id.clone() }, class: "text-ui text-ink-soft underline", "← Topic" }
                 section { id: "concepts", "data-component": "concepts", "data-hydrated": "{hydrated}", "aria-labelledby": "concepts-heading", class: "mt-4",
-                    h1 { id: "concepts-heading", class: "text-display", "{HEADING}" }
+                    h2 { id: "concepts-heading", class: "text-display", "{HEADING}" }
                     p { id: "concepts-description", "{DESCRIPTION}" }
                     if denied {
                         p { role: "alert", "Topic unavailable" }

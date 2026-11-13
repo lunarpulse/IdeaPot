@@ -121,7 +121,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     expect(initial.value.current).toBeNull();
     expectShape(initial.value);
     const view = impactReview(consultant);
-    await expect(view.getByRole("heading", { level: 1, name: "Impact review", exact: true })).toBeVisible();
+    await expect(view.getByRole("heading", { level: 2, name: "Impact review", exact: true })).toBeVisible();
     await expect(view.locator("#impact-review-scope")).toHaveText(scope);
     await expect(view.locator("#impact-review-empty")).toHaveText(empty);
     await expect(view.locator("#impact-review-uncaused")).toHaveText(uncaused);

@@ -1,185 +1,139 @@
-//! Structural accessibility and keyflow SSR tests for the shell and S-01 page.
-//! The xtask `a11y_shell_keyflow` gate runs this suite with the server feature.
+//! Structural accessibility and keyflow SSR tests for the application shell and
+//! the S-01 page. The xtask `a11y_shell_keyflow` gate runs this suite with the
+//! server feature. The previous generation's `Shell` and palette tests live in
+//! `legacy_shell_tests`.
 
-use crate::components::command_palette::{CommandPalette, CommandRegistry};
-use crate::components::document_view::{DocumentView, SelectionInfo};
-use crate::components::Shell;
-use dioxus::prelude::*;
 use std::cell::Cell;
 
-thread_local! {
-    static CAPTURED_REGISTRY: Cell<Option<CommandRegistry>> = const { Cell::new(None) };
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::{SignedInWire, TopicListItemWire};
+
+use crate::i18n::UiLocale;
+use crate::routes::Route;
+use crate::test_support::{render_routed, render_routed_with_topics, RoutedApp, RoutedAppProps};
+
+fn owner() -> Option<SignedInWire> {
+    Some(SignedInWire {
+        handle: Some("tracer_owner".to_owned()),
+    })
 }
 
-/// Test-only component that invokes the registered `comment-on-selection`
-/// command action from inside the VDOM so the callback can read and write
-/// signals.
-#[component]
-fn CommandInvoker() -> Element {
-    let registry = use_context::<CommandRegistry>();
-    use_hook(|| {
-        if let Some(cmd) = registry
-            .commands()
-            .into_iter()
-            .find(|c| c.id == "comment-on-selection")
-        {
-            cmd.action.call(());
-        }
-    });
-    rsx! { div {} }
-}
-
-/// Test-only component that exposes the current `composer_open` and
-/// `selection` signal values as `data-*` attributes so SSR tests can observe
-/// the transition.
-#[component]
-fn ComposerStateReader() -> Element {
-    let ctx = crate::components::shell::SHELL_COMMENT_SELECTION.with(|s| {
-        s.borrow()
-            .expect("Shell should have created CommentSelection")
-    });
-    rsx! {
-        div {
-            "data-composer-open": "{*ctx.composer_open.read()}",
-            "data-selection": "{ctx.selection.read().is_some()}",
-        }
-    }
-}
-
-/// Mirrors `AppLayout`: provides a `CommandRegistry` and `ChromeModal` via
-/// context and renders `Shell` plus the `CommandPalette` so palette/dialog/
-/// command/sheet-exclusion assertions remain valid after both were lifted
-/// out of `Shell`. For Story 1.9 it also renders test-only helpers that
-/// invoke the `comment-on-selection` action and expose the resulting
-/// `composer_open` signal for SSR keyflow verification.
-#[component]
-fn ShellHarness(
-    #[props(default)] initial_palette_open: bool,
-    #[props(default)] artifact_id: String,
-) -> Element {
-    let commands = use_signal(Vec::<crate::components::command_palette::Command>::new);
-    let registry = CommandRegistry::new(commands);
-    CAPTURED_REGISTRY.with(|r| r.set(Some(registry)));
-    use_context_provider(|| registry);
-
-    let palette_open = use_signal(move || initial_palette_open);
-    let sheet_open = use_signal(|| None::<crate::components::shell::SheetPanel>);
-    let chrome_modal = crate::routes::ChromeModal::new(palette_open, sheet_open);
-    use_context_provider(|| chrome_modal);
-
-    rsx! {
-        Shell {
-            artifact_id: artifact_id.clone(),
-        }
-        CommandPalette {}
-        CommandInvoker {}
-        ComposerStateReader {}
-    }
-}
-
-fn render_shell(initial_palette_open: bool) -> String {
-    let mut vdom = VirtualDom::new_with_props(
-        ShellHarness,
-        ShellHarnessProps {
-            initial_palette_open,
-            artifact_id: String::new(),
-        },
-    );
-    vdom.rebuild_in_place();
-    dioxus_ssr::render(&vdom)
+fn render_at(path: &str, locale: UiLocale, identity: Option<SignedInWire>) -> String {
+    render_routed(path, locale, identity)
 }
 
 fn render_topic_home() -> String {
-    let mut vdom = VirtualDom::new(|| rsx! { Router::<crate::routes::Route> {} });
-    vdom.rebuild_in_place();
-    dioxus_ssr::render(&vdom)
+    render_at("/", UiLocale::En, owner())
+}
+
+/// The strings the previous generation's chrome rendered: theme toggle, the
+/// `⌘K` trigger, the palette dialog and its commands.
+const RETIRED_CHROME: [&str; 5] = [
+    "Toggle light/dark theme",
+    "command-palette-trigger",
+    "⌘K",
+    "role=\"dialog\"",
+    "Go to DAG",
+];
+
+fn occurrences(html: &str, needle: &str) -> usize {
+    html.matches(needle).count()
 }
 
 #[test]
-fn a11y_shell_keyflow_landmarks() {
-    let html = render_shell(false);
-    assert!(html.contains("<nav"), "shell missing <nav> landmark");
-    assert!(html.contains("<main"), "shell missing <main> landmark");
-    assert!(html.contains("<aside"), "shell missing <aside> landmark");
+fn a11y_shell_keyflow_signed_in_frame() {
+    let html = render_at("/", UiLocale::En, owner());
+    // The first focusable element is the skip link, before the navigation.
+    let first_link = html.find("<a ").expect("a link");
+    let skip = html.find("class=\"skip-link\"").expect("skip link");
+    assert!(first_link < skip + 20, "the skip link is the first anchor");
+    let skip_tag_end = html[skip..].find('>').expect("tag end") + skip;
     assert!(
-        html.contains("aria-label=\"Outline\""),
-        "rail missing aria-label"
+        html[skip..skip_tag_end].contains("href=\"#main-content\""),
+        "{html}"
     );
+    assert!(html.contains("Skip to main content"));
+    let nav = html.find("<nav").expect("workspace navigation");
+    assert!(skip < nav, "the skip link precedes the navigation");
     assert!(
-        html.contains("aria-label=\"Convergence\""),
-        "convergence panel missing aria-label"
+        html.contains("aria-label=\"Workspace and topic\""),
+        "{html}"
     );
+    // The skip link's target is a focusable non-landmark wrapper around exactly
+    // one `main` and the page's one level-one heading.
+    let target = html.find("id=\"main-content\"").expect("skip target");
+    let target_tag_end = html[target..].find('>').expect("tag end") + target;
+    assert!(
+        html[target..target_tag_end].contains("tabindex=\"-1\""),
+        "{html}"
+    );
+    assert!(!html[target..target_tag_end].contains("<main"));
+    assert_eq!(occurrences(&html, "<main"), 1, "{html}");
+    assert_eq!(occurrences(&html, "<h1"), 1, "{html}");
+    assert!(html.contains("role=\"status\""), "status region");
+    // Home is the current location, in text as well as in `aria-current`.
+    assert!(html.contains("aria-current=\"page\""), "{html}");
+    assert!(html.contains("Current location"), "{html}");
 }
 
 #[test]
-fn a11y_shell_keyflow_live_region() {
-    let html = render_shell(false);
-    assert!(
-        html.contains("aria-live=\"polite\""),
-        "shell missing aria-live region"
-    );
+fn a11y_shell_keyflow_identity_and_sign_out() {
+    let html = render_at("/", UiLocale::En, owner());
+    assert!(html.contains("Signed in as tracer_owner"), "{html}");
+    assert!(html.contains("method=\"post\""), "{html}");
+    assert!(html.contains("action=\"/api/logout\""), "{html}");
+    assert!(html.contains("Sign out"), "{html}");
+    // The sign-out form is the nav's, apart from the language form.
+    let logout = html.find("action=\"/api/logout\"").expect("logout form");
+    let nav_end = html.find("</nav>").expect("nav closes");
+    assert!(logout < nav_end, "sign-out lives in the navigation");
+
+    let unnamed = render_at("/", UiLocale::En, Some(SignedInWire { handle: None }));
+    assert!(unnamed.contains("Signed in"), "{unnamed}");
+    assert!(!unnamed.contains("Signed in as"), "{unnamed}");
+    assert!(unnamed.contains("Sign out"), "{unnamed}");
 }
 
 #[test]
-fn a11y_shell_keyflow_palette_dialog_and_commands() {
-    let html = render_shell(true);
-    assert!(
-        html.contains("role=\"dialog\""),
-        "command palette missing role=dialog"
-    );
-    assert!(
-        html.contains("aria-modal=\"true\""),
-        "command palette missing aria-modal=true"
-    );
-    // `g h` remains registered (now as route navigation, not a view toggle).
-    for (shortcut, label) in [
-        ("g h", "Go to Home"),
-        ("g e", "Go to Document"),
-        ("g d", "Go to DAG"),
-        ("g i", "Go to Inbox"),
-        ("g ,", "Go to Settings"),
-        ("c", "Comment on selection"),
-    ] {
-        assert!(html.contains(label), "command list missing label {label:?}");
-        assert!(
-            html.contains(shortcut),
-            "command list missing shortcut {shortcut:?}"
-        );
+fn a11y_shell_keyflow_signed_out_frame() {
+    // Positive control: the signed-in frame has everything the signed-out one lacks.
+    let signed_in = render_at("/", UiLocale::En, owner());
+    assert!(signed_in.contains("<nav") && signed_in.contains("Sign out"));
+
+    // The sign-in screen is the signed-out frame even when a session exists.
+    for identity in [None, owner()] {
+        let html = render_at("/login", UiLocale::En, identity);
+        assert!(!html.contains("<nav"), "{html}");
+        assert!(!html.contains("Sign out"), "{html}");
+        assert!(!html.contains("tracer_owner"), "{html}");
+        assert!(html.contains("class=\"app-bar\""), "{html}");
+        assert!(html.contains("IdeaPot"), "{html}");
+        assert!(html.contains("Display language: English"), "{html}");
+        assert!(html.contains("Skip to main content"), "{html}");
+        assert_eq!(occurrences(&html, "<main"), 1, "{html}");
     }
 }
 
 #[test]
-fn a11y_shell_keyflow_c_opens_comment_composer() {
-    CAPTURED_REGISTRY.with(|r| r.set(None));
-    crate::components::shell::SHELL_COMMENT_SELECTION.with(|s| *s.borrow_mut() = None);
-    crate::components::shell::SHELL_INITIAL_SELECTION.with(|s| {
-        *s.borrow_mut() = Some(SelectionInfo {
-            anchor_id: "anchor-1".to_string(),
-            exact: "selected text".to_string(),
-            prefix: "prefix ".to_string(),
-            suffix: " suffix".to_string(),
-            start: 7,
-            end: 19,
-        });
-    });
-
-    let mut vdom = VirtualDom::new_with_props(
-        ShellHarness,
-        ShellHarnessProps {
-            initial_palette_open: false,
-            artifact_id: "test-artifact".to_string(),
-        },
-    );
-    vdom.rebuild_in_place();
-    let html = dioxus_ssr::render(&vdom);
-    assert!(
-        html.contains("data-selection=\"true\""),
-        "a selection should be present for the comment command"
-    );
-    assert!(
-        html.contains("data-composer-open=\"true\""),
-        "comment-on-selection action should open the composer"
-    );
+fn a11y_shell_keyflow_no_retired_chrome() {
+    // Positive control: the previous generation's chrome does render all five.
+    let retired = crate::legacy_shell_tests::render_retired_chrome();
+    for text in RETIRED_CHROME {
+        assert!(retired.contains(text), "positive control lacks {text:?}");
+    }
+    for html in [
+        render_at("/", UiLocale::En, owner()),
+        render_at("/login", UiLocale::En, None),
+        render_at("/no-such-page", UiLocale::En, owner()),
+        render_at("/no-such-page", UiLocale::En, None),
+        render_at("/topic/some-id", UiLocale::En, owner()),
+    ] {
+        for text in RETIRED_CHROME {
+            assert!(!html.contains(text), "{text:?} in {html}");
+        }
+        assert!(!html.contains("role=\"dialog\""));
+    }
 }
 
 #[test]
@@ -198,7 +152,6 @@ fn a11y_shell_keyflow_topic_home_landmarks() {
 fn a11y_shell_keyflow_topic_home_controls() {
     let html = render_topic_home();
     for label in [
-        "Sign in",
         "Open a topic",
         "Title",
         "Purpose",
@@ -211,6 +164,14 @@ fn a11y_shell_keyflow_topic_home_controls() {
         html.contains("<button"),
         "Open topic must be a keyboard-accessible button"
     );
+    // A signed-in person is not offered the sign-in screen.
+    assert!(!html.contains("href=\"/login\""), "{html}");
+    // Positive control: the renderer writes a link to the sign-in address in
+    // exactly the form the assertion above looks for.
+    let control = dioxus_ssr::render_element(rsx! {
+        a { href: "/login", "x" }
+    });
+    assert!(control.contains("href=\"/login\""), "{control}");
 }
 
 #[test]
@@ -227,37 +188,457 @@ fn a11y_shell_keyflow_topic_home_reports_loading_state() {
 }
 
 #[test]
-fn a11y_document_view_renders_artifact_content() {
-    let mut vdom = VirtualDom::new(|| {
-        rsx! {
-            DocumentView {
-                title: "Artifact Title".to_owned(),
-                version: 3,
-                html: "<p data-anchor-id=\"abc\">Paragraph</p>".to_owned(),
-                anchor_ids: vec!["abc".to_owned()],
+fn a11y_shell_keyflow_not_found() {
+    for path in [
+        "/no-such-page",
+        "/session/x",
+        "/session/8c9a8f4c-5b0a-4c63-9d1f-000000000000",
+        "/topic/",
+        "/topics/x/unknown",
+    ] {
+        let route: Route = path.parse().expect("every address parses");
+        assert!(matches!(route, Route::NotFound { .. }), "{path}");
+    }
+    // Positive controls: real addresses still reach their own routes.
+    assert!(matches!("/".parse::<Route>(), Ok(Route::Home {})));
+    assert!(matches!("/login".parse::<Route>(), Ok(Route::Login {})));
+    assert!(matches!(
+        "/topic/x".parse::<Route>(),
+        Ok(Route::Topic { .. })
+    ));
+
+    for identity in [owner(), None] {
+        let english = render_at("/no-such-page", UiLocale::En, identity.clone());
+        for text in [
+            "Page not found",
+            "This address does not lead to a page in IdeaPot.",
+            "Go to the home page",
+        ] {
+            assert!(english.contains(text), "{text:?} in {english}");
+        }
+        let korean = render_at("/no-such-page", UiLocale::Ko, identity);
+        for text in [
+            "페이지를 찾을 수 없음",
+            "이 주소에는 IdeaPot 화면이 없습니다.",
+            "공간 홈으로 가기",
+        ] {
+            assert!(korean.contains(text), "{text:?} in {korean}");
+        }
+        assert!(!korean.contains("Page not found"), "{korean}");
+        for html in [&english, &korean] {
+            for internal in ["Route did not match", "Failed to parse", "Attempted"] {
+                assert!(!html.contains(internal), "{internal:?} in {html}");
+            }
+            // The address is not echoed back.
+            assert!(!html.contains("no-such-page"), "{html}");
+            assert_eq!(occurrences(html, "<main"), 1);
+            assert_eq!(occurrences(html, "<h1"), 1);
+        }
+    }
+    // A signed-in unknown address has the navigation, and Home is not current.
+    let signed_in = render_at("/no-such-page", UiLocale::En, owner());
+    assert!(signed_in.contains("<nav"), "{signed_in}");
+    assert!(!signed_in.contains("aria-current=\"page\""), "{signed_in}");
+    assert!(
+        signed_in.contains("name=\"return_to\" value=\"/\""),
+        "{signed_in}"
+    );
+}
+
+thread_local! {
+    static THROWER_RAN: Cell<bool> = const { Cell::new(false) };
+}
+
+const THROWN: &str = "secret-internal-detail";
+
+/// A screen whose render fails with a message that must never be shown.
+#[component]
+fn Thrower() -> Element {
+    THROWER_RAN.with(|ran| ran.set(true));
+    Err(RenderError::from(std::io::Error::other(THROWN)))
+}
+
+#[component]
+fn Fine() -> Element {
+    rsx! { p { "a screen that renders" } }
+}
+
+/// What the harness page renders: a screen that fails (`fails`), or one that
+/// fails only while `by_route` holds the sign-in address.
+#[derive(Clone, Copy)]
+struct BodyCase {
+    fails: bool,
+    by_route: Option<Signal<Route>>,
+}
+
+/// A router of its own, so the error screen's links have the router they have
+/// in the product.
+#[derive(Routable, Clone, PartialEq)]
+enum BodyRoute {
+    #[route("/")]
+    BodyPage {},
+}
+
+#[component]
+fn BodyPage() -> Element {
+    let case = use_context::<BodyCase>();
+    let control = crate::workspace_nav::use_nav_control();
+    let (route, fails) = match case.by_route {
+        Some(route) => (route(), matches!(route(), Route::Login {})),
+        None => (Route::Home {}, case.fails),
+    };
+    rsx! {
+        crate::app_shell::ShellBody { control, route,
+            if fails {
+                Thrower {}
+            } else {
+                Fine {}
             }
         }
+    }
+}
+
+#[component]
+fn BodyHarness(locale: UiLocale, fails: bool) -> Element {
+    use_context_provider(|| locale);
+    use_context_provider(|| BodyCase {
+        fails,
+        by_route: None,
     });
+    rsx! { Router::<BodyRoute> {} }
+}
+
+fn render_body(locale: UiLocale, fails: bool) -> String {
+    let mut vdom = VirtualDom::new_with_props(BodyHarness, BodyHarnessProps { locale, fails });
     vdom.rebuild_in_place();
-    let html = dioxus_ssr::render(&vdom);
-    assert!(
-        html.contains("<h1"),
-        "document view must render an h1 title"
+    // A failure inside the boundary marks it dirty; the next pass renders the
+    // fallback in its place.
+    vdom.render_immediate_to_vec();
+    dioxus_ssr::render(&vdom)
+}
+
+#[test]
+fn a11y_shell_keyflow_error_boundary() {
+    // Positive control: without a failure the screen renders and no error screen does.
+    let fine = render_body(UiLocale::En, false);
+    assert!(fine.contains("a screen that renders"), "{fine}");
+    assert!(!fine.contains("This screen could not be shown"), "{fine}");
+    assert!(!THROWER_RAN.with(Cell::get));
+
+    let english = render_body(UiLocale::En, true);
+    assert!(THROWER_RAN.with(Cell::get), "the failing screen ran");
+    for text in [
+        "This screen could not be shown",
+        "Something unexpected stopped this screen. Try again, or go to the home page.",
+        "Try again",
+        "Go to the home page",
+    ] {
+        assert!(english.contains(text), "{text:?} in {english}");
+    }
+    let korean = render_body(UiLocale::Ko, true);
+    // The whole screen, in order, as catalog sentences.
+    assert_eq!(
+        visible_text(between(
+            &korean,
+            "<main",
+            "</main>"
+        )),
+        "이 화면을 보여 줄 수 없습니다 예기치 않은 문제로 이 화면이 멈췄습니다. 다시 시도하거나 공간 홈으로 가세요. 다시 시도 공간 홈으로 가기"
     );
+    for html in [&english, &korean] {
+        assert!(!html.contains(THROWN), "the error text is shown: {html}");
+        assert!(!html.contains("Render aborted"), "{html}");
+        // The boundary sits inside the skip link's target.
+        assert!(html.contains("id=\"main-content\""), "{html}");
+    }
+    // No English catalog sentence leaks into the Korean screen.
+    for text in [
+        "This screen could not be shown",
+        "Something unexpected stopped this screen",
+        "Try again",
+        "Go to the home page",
+    ] {
+        assert!(!korean.contains(text), "{text:?} in {korean}");
+    }
+}
+
+/// The rendered text of an HTML fragment, tags removed, whitespace collapsed.
+fn visible_text(html: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                text.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+thread_local! {
+    static ROUTE_SIGNAL: Cell<Option<Signal<Route>>> = const { Cell::new(None) };
+}
+
+/// A screen that fails only at one address, like a body with a bug in one screen.
+#[component]
+fn RouteHarness() -> Element {
+    use_context_provider(|| UiLocale::En);
+    let route = use_signal(|| Route::Login {});
+    ROUTE_SIGNAL.with(|slot| slot.set(Some(route)));
+    use_context_provider(|| BodyCase {
+        fails: false,
+        by_route: Some(route),
+    });
+    rsx! { Router::<BodyRoute> {} }
+}
+
+#[test]
+fn a11y_shell_keyflow_leaving_a_failed_screen_clears_the_error_screen() {
+    let mut vdom = VirtualDom::new(RouteHarness);
+    vdom.rebuild_in_place();
+    vdom.render_immediate_to_vec();
+    let failed = dioxus_ssr::render(&vdom);
     assert!(
-        html.contains("Artifact Title"),
-        "h1 must contain artifact title"
+        failed.contains("This screen could not be shown"),
+        "{failed}"
     );
-    assert!(
-        html.contains("data-anchor-ids=\"abc\""),
-        "article must expose anchor ids"
+    assert!(!failed.contains("a screen that renders"), "{failed}");
+    // Navigating (the Home link, a navigation link) changes the address: the
+    // next screen renders, not the old error screen.
+    let mut route = ROUTE_SIGNAL.with(Cell::take).expect("the harness ran");
+    vdom.in_scope(ScopeId::APP, || route.set(Route::Home {}));
+    vdom.render_immediate_to_vec();
+    vdom.render_immediate_to_vec();
+    let moved = dioxus_ssr::render(&vdom);
+    assert!(moved.contains("a screen that renders"), "{moved}");
+    assert!(!moved.contains("This screen could not be shown"), "{moved}");
+}
+
+/// The status the shell commits while rendering `path` for an HTTP request.
+async fn committed_status(path: &str, fails: bool) -> dioxus::fullstack::StatusCode {
+    let request = dioxus::fullstack::http::Request::builder()
+        .uri(path)
+        .body(())
+        .expect("request");
+    let (parts, ()) = request.into_parts();
+    let context = dioxus::fullstack::FullstackContext::new(parts);
+    context
+        .clone()
+        .scope(async move {
+            let mut vdom = if fails {
+                VirtualDom::new_with_props(
+                    BodyHarness,
+                    BodyHarnessProps {
+                        locale: UiLocale::En,
+                        fails: true,
+                    },
+                )
+            } else {
+                VirtualDom::new_with_props(
+                    RoutedApp,
+                    RoutedAppProps {
+                        path: path.to_owned(),
+                        locale: UiLocale::En,
+                        identity: None,
+                        topics: None,
+                    },
+                )
+            };
+            vdom.rebuild_in_place();
+            if fails {
+                // The boundary that caught a failure re-renders as the fallback.
+                vdom.render_immediate_to_vec();
+            }
+            let _ = dioxus_ssr::render(&vdom);
+        })
+        .await;
+    context.current_http_status().status
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a11y_shell_keyflow_http_status() {
+    use dioxus::fullstack::StatusCode;
+    // Positive controls: ordinary screens keep the default status.
+    assert_eq!(committed_status("/login", false).await, StatusCode::OK);
+    assert_eq!(committed_status("/", false).await, StatusCode::OK);
+    assert_eq!(
+        committed_status("/no-such-page", false).await,
+        StatusCode::NOT_FOUND
     );
-    assert!(
-        html.contains("<p data-anchor-id=\"abc\">Paragraph</p>"),
-        "rendered HTML body must be preserved"
+    assert_eq!(
+        committed_status("/session/x", false).await,
+        StatusCode::NOT_FOUND
     );
-    assert!(
-        html.contains("Version 3"),
-        "version metadata must be visible"
+    assert_eq!(
+        committed_status("/anything", true).await,
+        StatusCode::INTERNAL_SERVER_ERROR
     );
+}
+
+fn listed(id: Uuid, title: &str) -> TopicListItemWire {
+    TopicListItemWire {
+        topic_id: id,
+        title: title.to_owned(),
+        version: 1,
+        cursor: String::new(),
+    }
+}
+
+fn shell_at(path: &str, topics: &[TopicListItemWire]) -> String {
+    render_routed_with_topics(path, UiLocale::En, owner(), Some(topics.to_vec()))
+}
+
+fn between<'a>(html: &'a str, open: &str, close: &str) -> &'a str {
+    let start = html
+        .find(open)
+        .unwrap_or_else(|| panic!("{open:?} in {html}"));
+    let end = html[start..]
+        .find(close)
+        .map(|offset| start + offset)
+        .unwrap_or_else(|| panic!("{close:?} after {open:?}"));
+    &html[start..end]
+}
+
+const MAIN_FLOW: [&str; 4] = [
+    "Overview",
+    "Evidence and claims",
+    "Understanding and stance",
+    "Decision",
+];
+const OTHER_AREAS: [&str; 4] = ["Impact", "Artifacts", "Concepts", "Client relay"];
+
+#[test]
+fn a11y_shell_keyflow_accessible_topic_names_area_title_and_header() {
+    let mine = Uuid::from_u128(0xabc);
+    let id = mine.to_string();
+    let topics = [listed(mine, "Pilot evidence")];
+    let surfaces = [
+        (format!("/topic/{id}"), "Overview"),
+        (format!("/topics/{id}/impact"), "Impact"),
+        (format!("/topics/{id}/artifacts"), "Artifacts"),
+        (format!("/topics/{id}/handoff"), "Artifacts"),
+        (format!("/topics/{id}/concepts"), "Concepts"),
+        (format!("/topics/{id}/client-relay"), "Client relay"),
+        (format!("/topics/{id}/sharing-settings"), "Sharing settings"),
+    ];
+    for (path, area) in &surfaces {
+        let html = shell_at(path, &topics);
+        let nav = nav_of(&html);
+        assert!(nav.contains("Current topic"), "{path}: {nav}");
+        assert!(nav.contains("Pilot evidence"), "{path}: {nav}");
+        for name in MAIN_FLOW.iter().chain(&OTHER_AREAS) {
+            assert!(nav.contains(name), "{path}: {name} in {nav}");
+        }
+        assert!(nav.contains("Main flow") && nav.contains("Other areas"));
+        // The header names the area and the topic; its title is the page's one h1.
+        let header = between(&html, "data-component=\"context-header\"", "</header>");
+        assert!(header.contains(area), "{path}: {header}");
+        assert!(header.contains("<h1"), "{path}: {header}");
+        assert!(header.contains("Pilot evidence"), "{path}: {header}");
+        assert_eq!(occurrences(&html, "<h1"), 1, "{path}");
+        // The language form returns to the same surface.
+        assert!(
+            html.contains(&format!("name=\"return_to\" value=\"{path}\"")),
+            "{path}: {html}"
+        );
+    }
+    // The overview is the one current place, in text and in `aria-current`.
+    let overview = shell_at(&surfaces[0].0, &topics);
+    let nav = nav_of(&overview);
+    assert_eq!(occurrences(nav, "aria-current=\"page\""), 1, "{nav}");
+    assert_eq!(occurrences(nav, "Current location"), 1, "{nav}");
+    // The handoff screen shows the artifacts area; the link says so itself.
+    let handoff = shell_at(&surfaces[3].0, &topics);
+    let nav = nav_of(&handoff);
+    assert_eq!(occurrences(nav, "aria-current=\"page\""), 1, "{nav}");
+    assert_eq!(occurrences(nav, "Current location"), 1, "{nav}");
+    let artifacts_tag = between(nav, &format!("href=\"/topics/{id}/artifacts\""), ">");
+    assert!(artifacts_tag.contains("aria-current=\"page\""), "{nav}");
+    // The sharing settings are no nav area: nothing in the navigation is current.
+    let sharing = shell_at(&surfaces[6].0, &topics);
+    assert!(!nav_of(&sharing).contains("aria-current"), "{sharing}");
+    assert!(!nav_of(&sharing).contains("Current location"), "{sharing}");
+}
+
+#[test]
+fn a11y_shell_keyflow_unlisted_topics_get_one_and_the_same_shell() {
+    let mine = Uuid::from_u128(0xabc);
+    let topics = [listed(mine, "Pilot evidence")];
+    // Positive control: the listed topic is named by the same shell.
+    let named = shell_at(&format!("/topic/{mine}"), &topics);
+    assert!(named.contains("Pilot evidence") && named.contains("context-header"));
+
+    let someone_elses = Uuid::from_u128(0xdef).to_string();
+    let missing = Uuid::from_u128(0x123).to_string();
+    for pattern in [
+        "/topic/{}",
+        "/topics/{}/impact",
+        "/topics/{}/artifacts",
+        "/topics/{}/handoff",
+        "/topics/{}/concepts",
+        "/topics/{}/client-relay",
+        "/topics/{}/sharing-settings",
+    ] {
+        let shells: Vec<String> = [&someone_elses, &missing, "not-a-topic"]
+            .into_iter()
+            .map(|id| shell_at(&pattern.replace("{}", id), &topics))
+            .collect();
+        for (html, id) in shells.iter().zip([&someone_elses, &missing, "not-a-topic"]) {
+            assert!(!html.contains("Pilot evidence"), "{pattern}: {html}");
+            assert!(!html.contains("context-header"), "{pattern}: {html}");
+            let nav = nav_of(html);
+            for absent in ["Current topic", "Main flow", "Other areas"] {
+                assert!(!nav.contains(absent), "{pattern}: {absent} in {nav}");
+            }
+            assert!(!nav.contains(id), "{pattern}: the id is in the navigation");
+            // The language form never returns to the unlisted address.
+            assert!(
+                html.contains("name=\"return_to\" value=\"/\""),
+                "{pattern}: {html}"
+            );
+            assert!(!html.contains(&format!("value=\"{}\"", pattern.replace("{}", id))));
+        }
+        // The three navigations are the same markup.
+        assert_eq!(nav_of(&shells[0]), nav_of(&shells[1]), "{pattern}");
+        assert_eq!(nav_of(&shells[0]), nav_of(&shells[2]), "{pattern}");
+        if pattern != "/topic/{}" {
+            // An area screen has no heading of its own here, so the shell gives
+            // the page its one h1: the area's name, the same for every address.
+            let headings: Vec<&str> = shells
+                .iter()
+                .map(|html| between(html, "<h1", "</h1>"))
+                .collect();
+            for (html, id) in shells.iter().zip([&someone_elses, &missing, "not-a-topic"]) {
+                assert_eq!(occurrences(html, "<h1"), 1, "{pattern}");
+                assert!(!headings[0].contains(id) && !headings[0].contains("Pilot"));
+            }
+            assert_eq!(headings[0], headings[1], "{pattern}");
+            assert_eq!(headings[0], headings[2], "{pattern}");
+            // The same fallback when the list read produced nothing for an
+            // address the viewer may open (loading or failed).
+            let unread = render_at(
+                &pattern.replace("{}", &mine.to_string()),
+                UiLocale::En,
+                owner(),
+            );
+            assert_eq!(between(&unread, "<h1", "</h1>"), headings[0], "{pattern}");
+            assert_eq!(occurrences(&unread, "<h1"), 1, "{pattern}");
+        }
+    }
+    // No list at all (loading, failed or never read) is the same shell again.
+    let loading = render_at(&format!("/topic/{mine}"), UiLocale::En, owner());
+    assert!(!loading.contains("Pilot evidence") && !loading.contains("context-header"));
+    assert_eq!(
+        nav_of(&loading),
+        nav_of(&shell_at(&format!("/topic/{someone_elses}"), &topics))
+    );
+}
+
+fn nav_of(html: &str) -> &str {
+    between(html, "<nav", "</nav>")
 }

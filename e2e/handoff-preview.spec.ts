@@ -227,7 +227,7 @@ test("a member chooses, confirms and previews an external handoff: only confirme
     const first = await openHandoff<Candidates>(owner, topic, () => link.click());
     await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/handoff$`));
     const panel = handoffPanel(owner);
-    await expect(panel.getByRole("heading", { name: heading, level: 1, exact: true })).toBeVisible();
+    await expect(panel.getByRole("heading", { name: heading, level: 2, exact: true })).toBeVisible();
     await expect(panel.locator("p#handoff-scope")).toHaveText(scopeText);
     await expect(panel.locator("p#handoff-boundary")).toHaveText(boundaryText);
     await expect(panel.locator("p#handoff-preview-only")).toHaveText(previewOnly);

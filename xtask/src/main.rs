@@ -303,7 +303,7 @@ fn cmd_verify() -> i32 {
         pc_projection_nonempty_after_events(),
     );
     run(
-        "PC: a11y shell keyflow rejects missing focus-ring",
+        "PC: a11y shell keyflow rejects missing focus rule and dark-scheme preference",
         pc_a11y_shell_keyflow(),
     );
     run(
@@ -831,11 +831,12 @@ fn has_valid_header(content: &str) -> bool {
     has_origin && has_spdx && has_mods
 }
 // ===========================================================================
-// A11y shell keyflow gate (Story 1.7a, AC3). Structural accessibility floor —
-// no browser needed. Asserts the CSS token floor (focus-ring, reduced-motion,
-// font-family seam, epistemic-badge tiers), that no component reads raw hex,
-// and (via the web crate's SSR test suite) the ARIA landmarks, command-palette
-// dialog role, and aria-live region. (UX-DR21/31, NFR-6.)
+// A11y shell keyflow gate (Story 1.7a, AC3; rewritten for the app shell, 12.5).
+// Structural accessibility floor — no browser needed. Asserts the stylesheet
+// floor (reduced motion, no OS colour-scheme preference, the DESIGN focus rule
+// over every shell and control class, the skip link rule), that no component
+// reads raw hex, and (via the web crate's SSR test suite) the shell landmarks,
+// skip link, identity, error boundary and live region. (UX-DR21/31, NFR-6.)
 // ===========================================================================
 fn run_a11y_shell_keyflow() -> Result<(), String> {
     // 1. CSS structural floor — pure, fixture-testable (see pc_a11y_shell_keyflow).
@@ -869,37 +870,96 @@ fn run_a11y_shell_keyflow() -> Result<(), String> {
     Ok(())
 }
 
-/// Pure structural check of the a11y CSS floor. Fixture-testable: the positive
-/// control feeds it a stylesheet missing the focus-ring rule and expects `Err`.
-fn assert_a11y_css_floor(css: &str) -> Result<(), String> {
-    if !css.contains(":focus-visible") || !css.contains("--color-focus-ring") {
-        return Err(
-            "focus-ring CSS rule (:focus-visible referencing --color-focus-ring) missing"
-                .to_string(),
-        );
+/// The focus rule's selector list must name every one of these.
+const A11Y_FOCUS_CLASSES: &[&str] = &[
+    ".skip-link",
+    ".workspace-nav__link",
+    ".action-control",
+    ".input-control__field",
+    ".link-control",
+    ".topic-link",
+];
+const A11Y_FOCUS_OUTLINE: &str =
+    "outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);";
+
+/// The innermost `(selector list, declarations)` rules of a CSS fragment, with
+/// comments removed. Nested at-rules (`@media`) contribute their inner rules.
+fn css_rules(css: &str) -> Vec<(String, String)> {
+    let mut plain = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        plain.push_str(&rest[..start]);
+        rest = match rest[start..].find("*/") {
+            Some(end) => &rest[start + end + 2..],
+            None => "",
+        };
     }
+    plain.push_str(rest);
+    plain
+        .split('}')
+        .filter_map(|chunk| {
+            let (head, body) = chunk.rsplit_once('{')?;
+            let selector = head.rsplit_once('{').map_or(head, |(_, selector)| selector);
+            Some((
+                selector.split_whitespace().collect::<Vec<_>>().join(" "),
+                body.split_whitespace().collect::<Vec<_>>().join(" "),
+            ))
+        })
+        .collect()
+}
+
+/// Pure structural check of the a11y CSS floor. Fixture-testable: the positive
+/// control feeds it stylesheets that break one criterion each and expects `Err`.
+fn assert_a11y_css_floor(css: &str) -> Result<(), String> {
     if !css.contains("prefers-reduced-motion") {
         return Err("prefers-reduced-motion media query missing".to_string());
     }
-    for seam in ["--font-document", "--font-ui", "--font-mono"] {
-        if !css.contains(seam) {
-            return Err(format!("font-family seam {seam} missing from stylesheet"));
-        }
+    if css.contains("prefers-color-scheme") {
+        return Err(
+            "prefers-color-scheme in the stylesheet: the product exposes no dark mode (D68)"
+                .to_string(),
+        );
     }
-    for tier in [
-        "human-verified",
-        "actively-approved",
-        "lazy-passed",
-        "machine-asserted",
-    ] {
-        if !css.contains(tier) {
-            return Err(format!(
-                "epistemic-badge tier '{tier}' missing from stylesheet"
-            ));
-        }
+    let marker = css
+        .find("@design-components begin")
+        .ok_or_else(|| "@design-components begin marker missing".to_string())?;
+    let start = marker + css[marker..].find("*/").map_or(0, |close| close + 2);
+    let end = css
+        .find("@design-components end")
+        .filter(|end| *end > start)
+        .ok_or_else(|| "@design-components end marker missing".to_string())?;
+    let rules = css_rules(&css[start..end]);
+    let focus_rule = rules.iter().find(|(selectors, body)| {
+        let listed: Vec<&str> = selectors.split(',').map(str::trim).collect();
+        // The required outline must be the last outline declaration of the rule:
+        // a later `outline: none`, `outline: 0` or longhand overrides it.
+        let declarations: Vec<&str> = body
+            .split(';')
+            .map(str::trim)
+            .filter(|declaration| !declaration.is_empty())
+            .collect();
+        let required = A11Y_FOCUS_OUTLINE.trim_end_matches(';');
+        let holds = declarations
+            .iter()
+            .rposition(|declaration| *declaration == required)
+            .is_some_and(|at| {
+                declarations[at + 1..].iter().all(|declaration| {
+                    !declaration.starts_with("outline") || declaration.starts_with("outline-offset")
+                })
+            });
+        A11Y_FOCUS_CLASSES
+            .iter()
+            .all(|class| listed.contains(&format!("{class}:focus-visible").as_str()))
+            && holds
+    });
+    if focus_rule.is_none() {
+        return Err(format!(
+            "no `:focus-visible` rule in the DESIGN component block names every control class ({}) with `{A11Y_FOCUS_OUTLINE}`",
+            A11Y_FOCUS_CLASSES.join(", ")
+        ));
     }
-    if !css.contains("dashed") {
-        return Err("machine-asserted dashed border (demotion by shape) missing".to_string());
+    if !rules.iter().any(|(selectors, _)| selectors == ".skip-link") {
+        return Err(".skip-link rule missing from the DESIGN component block".to_string());
     }
     Ok(())
 }
@@ -1016,7 +1076,7 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: reducer version nonzero",
         "PC: projection fold deterministic",
         "PC: projection nonempty after events",
-        "PC: a11y shell keyflow rejects missing focus-ring",
+        "PC: a11y shell keyflow rejects missing focus rule and dark-scheme preference",
         "PC: constitution folded==pinned self-check rejects perturbation",
         "PC: constitution interpreter determinism rejects mutant",
         "PC: constitution policy input sourced rejects exclusive-read bypass",
@@ -1402,23 +1462,105 @@ fn pc_projection_nonempty_after_events() -> Result<(), String> {
     }
 }
 
-/// PC: the a11y CSS-floor assertion must reject a stylesheet missing the
-/// focus-ring rule. Inverted: `Ok(())` → `Err("did NOT reject")`, `Err` → `Ok`.
+/// PC: the a11y CSS-floor assertion must accept a conforming stylesheet and
+/// reject one that lacks the focus rule, one with an OS colour-scheme
+/// preference and one without the skip link rule. Inverted: `Ok(())` on a bad
+/// fixture → `Err("did NOT reject")`, `Err` on the good one → `Err`.
 fn pc_a11y_shell_keyflow() -> Result<(), String> {
-    // A stylesheet with the seam/reduced-motion/tier tokens but NO `:focus-visible`
-    // rule — the single most important a11y pixel (UX-DR21). The assertion must red.
-    let bad_css = ":root { --font-document: serif; --font-ui: sans; --font-mono: mono; }\n\
-                   @media (prefers-reduced-motion: reduce) {}\n\
-                   .epistemic-badge.epistemic-tier--human-verified {}\n\
-                   .epistemic-badge.epistemic-tier--actively-approved {}\n\
-                   .epistemic-badge.epistemic-tier--lazy-passed {}\n\
-                   .epistemic-badge.epistemic-tier--machine-asserted { border-style: dashed; }\n";
-    match assert_a11y_css_floor(bad_css) {
-        Ok(()) => Err(
-            "a11y CSS floor did NOT reject a stylesheet missing the focus-ring rule".to_string(),
+    let focus_selectors = A11Y_FOCUS_CLASSES
+        .iter()
+        .map(|class| format!("  {class}:focus-visible"))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let fixture = |focus_rule: &str, extra: &str, skip_link: &str| {
+        format!(
+            "@media (prefers-reduced-motion: reduce) {{ * {{ animation-duration: 0.01ms; }} }}\n\
+             {extra}\n\
+             /* @design-components begin */\n\
+             {skip_link}\n\
+             @media (max-width: 719.98px) {{\n  .workspace-nav {{ display: none; }}\n}}\n\
+             {focus_rule}\n\
+             /* @design-components end */\n"
+        )
+    };
+    let focus_rule = format!("{focus_selectors} {{\n  {A11Y_FOCUS_OUTLINE}\n}}");
+    let skip_link = ".skip-link { transform: none; }";
+    let conforming = fixture(&focus_rule, "", skip_link);
+    assert_a11y_css_floor(&conforming)
+        .map_err(|reason| format!("a11y CSS floor rejected a conforming stylesheet: {reason}"))?;
+    let rejected = [
+        (
+            "a stylesheet missing the focus rule",
+            fixture("", "", skip_link),
         ),
-        Err(_) => Ok(()),
+        (
+            "a focus rule that lacks one control class",
+            fixture(
+                &focus_rule.replace(".workspace-nav__link:focus-visible,", ""),
+                "",
+                skip_link,
+            ),
+        ),
+        (
+            "a focus rule with a 2px outline",
+            fixture(
+                &focus_rule.replace(A11Y_FOCUS_OUTLINE, "outline: 2px solid red;"),
+                "",
+                skip_link,
+            ),
+        ),
+        (
+            "a focus rule whose outline is overridden by outline: none",
+            fixture(
+                &focus_rule.replace(
+                    A11Y_FOCUS_OUTLINE,
+                    &format!("{A11Y_FOCUS_OUTLINE} outline: none;"),
+                ),
+                "",
+                skip_link,
+            ),
+        ),
+        (
+            "a focus rule whose outline is overridden by outline: 0",
+            fixture(
+                &focus_rule.replace(
+                    A11Y_FOCUS_OUTLINE,
+                    &format!("{A11Y_FOCUS_OUTLINE} outline: 0;"),
+                ),
+                "",
+                skip_link,
+            ),
+        ),
+        (
+            "a focus rule whose outline is overridden by a later outline longhand",
+            fixture(
+                &focus_rule.replace(
+                    A11Y_FOCUS_OUTLINE,
+                    &format!("{A11Y_FOCUS_OUTLINE} outline-style: none;"),
+                ),
+                "",
+                skip_link,
+            ),
+        ),
+        (
+            "a stylesheet with an OS colour-scheme preference",
+            fixture(
+                &focus_rule,
+                "@media (prefers-color-scheme: dark) { :root { --x: 0; } }",
+                skip_link,
+            ),
+        ),
+        (
+            "a stylesheet without the skip link rule",
+            fixture(&focus_rule, "", ""),
+        ),
+    ];
+    for (what, css) in rejected {
+        if assert_a11y_css_floor(&css).is_ok() {
+            return Err(format!("a11y CSS floor did NOT reject {what}"));
+        }
     }
+    Ok(())
 }
 
 /// PC: perturbation of one parameter must cause the self-check to return `Poison`.

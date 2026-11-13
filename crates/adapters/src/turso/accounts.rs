@@ -152,6 +152,19 @@ impl AccountStore for TursoAccounts {
         .map(|row| parse_account_id(&row.text(0)?))
         .transpose()
     }
+
+    async fn handle(&self, account_id: Uuid) -> Result<Option<String>, AccountError> {
+        let connection = super::connect(&self.database)?;
+        query(
+            &connection,
+            "SELECT handle FROM accounts WHERE account_id = ?",
+            vec![T(account_id.to_string())],
+        )
+        .await?
+        .first()
+        .map(|row| Ok::<_, AccountError>(row.text(0)?))
+        .transpose()
+    }
 }
 
 pub struct TursoSessions {

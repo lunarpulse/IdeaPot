@@ -1397,7 +1397,7 @@ pub fn ClientRelay(topic_id: String) -> Element {
             div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                 Link { to: crate::Route::Topic { id: topic_id.clone() }, class: "text-ui text-ink-soft underline", "← Topic" }
                 section { id: "client-relay", "data-component": "client-relay", "data-hydrated": "{hydrated}", "aria-labelledby": "client-relay-heading", class: "mt-4",
-                    h1 { id: "client-relay-heading", class: "text-display", "Client relay" }
+                    h2 { id: "client-relay-heading", class: "text-display", "Client relay" }
                     p { id: "client-relay-scope", "{SCOPE}" }
                     if denied {
                         p { role: "alert", "Topic unavailable" }

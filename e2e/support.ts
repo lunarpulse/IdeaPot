@@ -40,6 +40,10 @@ export const routes = {
   concepts: (topic: string) => `/topics/${topic}/concepts`,
   handoff: (topic: string) => `/topics/${topic}/handoff`,
   sharingSettings: (topic: string) => `/topics/${topic}/sharing-settings`,
+  /** An address that leads to no page. */
+  unknown: () => "/no-such-page",
+  /** The retired session screen's address. */
+  retiredSession: (id: string) => `/session/${id}`,
 };
 
 // Surface locators.
@@ -81,6 +85,26 @@ export async function versionShown(surface: Locator): Promise<void> {
 
 export async function homeReady(page: Page): Promise<void> {
   await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
+}
+
+// The application shell around every screen.
+/** The signed-in shell's workspace navigation. */
+export const workspaceNav = (page: Page) => page.getByRole("navigation", { name: "Workspace and topic", exact: true });
+/** The header of a topic surface: the area's name and the topic's title (its one level-one heading). */
+export const contextHeader = (page: Page) => page.locator('[data-component="context-header"]');
+/** The signed-out shell's app bar. */
+export const appBar = (page: Page) => page.getByRole("banner");
+/** The wrapper every screen renders in; the skip link and the navigation links move focus to it. */
+export const mainContent = (page: Page) => page.locator("#main-content");
+/** The application's own marker that its client is running (set from a client-only effect at the app root; the server render never sets it). */
+export async function clientReady(page: Page): Promise<void> {
+  await expect(page.locator("html")).toHaveAttribute("data-client-ready", "true");
+}
+
+/** Signs out through the navigation (a same-origin form post) and waits for the sign-in screen. */
+export async function signOut(page: Page): Promise<void> {
+  await workspaceNav(page).getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.waitForURL("**/login");
 }
 
 // Readiness combinations, one per variant a spec waited on.

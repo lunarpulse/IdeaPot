@@ -1351,6 +1351,30 @@ async fn runtime_catch_up_rejects_tampered_rows_and_preserves_projection_state()
     );
 }
 
+// ── 12.5: account id → handle read for the app shell identity ───────────────
+
+#[tokio::test]
+async fn turso_accounts_resolve_a_handle_from_the_account_id() {
+    use ideapot_adapters::{auth::AccountStore, turso::TursoAccounts};
+
+    let (_file, database) = FileDb::open().await;
+    migrate(&database).await.unwrap();
+    let accounts = TursoAccounts::new(database.clone());
+    let created = accounts
+        .create("tracer-owner", "correct horse battery staple")
+        .await
+        .unwrap();
+    assert_eq!(
+        accounts.handle(created.account_id).await.unwrap(),
+        Some("tracer-owner".to_owned())
+    );
+    assert_eq!(
+        accounts.handle(Uuid::new_v4()).await.unwrap(),
+        None,
+        "an unknown account id has no handle"
+    );
+}
+
 // ── Epic 2 retro A5: real TursoSessions expiry boundary ─────────────────────
 
 #[tokio::test]

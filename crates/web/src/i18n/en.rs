@@ -16,7 +16,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PasswordLabel => "Password".into(),
         Msg::SignInAction => "Sign in".into(),
         Msg::HomeHeading => "Topics".into(),
-        Msg::HomeSignInLink => "Sign in".into(),
+        Msg::SkipToContent => "Skip to main content".into(),
         Msg::OpenTopicAction => "Open a topic".into(),
         Msg::OpenTopicDescription => {
             "Opens a new topic in this workspace. The form opens below.".into()
@@ -110,5 +110,36 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttentionRead => "Read".into(),
         Msg::AttentionUnread => "Unread".into(),
         Msg::AttentionMarkRead => "Mark as read".into(),
+        Msg::NavLabel => "Workspace and topic".into(),
+        Msg::NavWorkspaceGroup => "Workspace".into(),
+        Msg::NavHome => "Home".into(),
+        Msg::NavCurrentLocation => "Current location".into(),
+        Msg::NavCurrentTopicGroup => "Current topic".into(),
+        Msg::NavMainFlow => "Main flow".into(),
+        Msg::NavOtherAreas => "Other areas".into(),
+        Msg::AreaOverview => "Overview".into(),
+        Msg::AreaEvidence => "Evidence and claims".into(),
+        Msg::AreaUnderstanding => "Understanding and stance".into(),
+        Msg::AreaDecision => "Decision".into(),
+        Msg::AreaImpact => "Impact".into(),
+        Msg::AreaArtifacts => "Artifacts".into(),
+        Msg::AreaConcepts => "Concepts".into(),
+        Msg::AreaClientRelay => "Client relay".into(),
+        Msg::AreaSharingSettings => "Sharing settings".into(),
+        Msg::IdentitySignedInAs(handle) => format!("Signed in as {handle}").into(),
+        Msg::IdentitySignedIn => "Signed in".into(),
+        Msg::SignOutAction => "Sign out".into(),
+        Msg::NavOpen => "Open navigation".into(),
+        Msg::PageTitleArea { area, topic } => format!("{area} · {topic} · IdeaPot").into(),
+        Msg::PageTitleNotFound => "Page not found · IdeaPot".into(),
+        Msg::NotFoundHeading => "Page not found".into(),
+        Msg::NotFoundBody => "This address does not lead to a page in IdeaPot.".into(),
+        Msg::GoHome => "Go to the home page".into(),
+        Msg::ShellErrorHeading => "This screen could not be shown".into(),
+        Msg::ShellErrorBody => {
+            "Something unexpected stopped this screen. Try again, or go to the home page.".into()
+        }
+        Msg::ShellErrorRetry => "Try again".into(),
+        Msg::ViewRefreshed => "View refreshed.".into(),
     }
 }

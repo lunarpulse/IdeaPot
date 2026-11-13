@@ -86,15 +86,11 @@ reds if `sprint-status.yaml` and the const disagree.
 
 ## Command Palette & Shortcut Registration
 
-The command palette (`⌘K`) is the keyboard center of gravity. Every primary
-action must be discoverable and executable from it.
-
-**Definition-of-Done rule (UX-DR27):** each later primary-action story MUST
-register its keyboard shortcut **and** its command-palette entry as part of its
-DoD. Register via `CommandRegistry` (Dioxus context) and deregister via
-`on_cleanup` on unmount. A primary action that lacks a palette entry fails
-review. Story 1.7a seeded the pattern with the navigation chords (`g h` / `g e`
-/ `g d` / `g i` / `g ,`); follow that registration shape.
+The command palette (`⌘K`) is retired from the product (D68): the shell neither
+renders nor registers it, and a primary action does not need a palette entry.
+`components/command_palette.rs` and its `CommandRegistry` are preserved with
+their tests (`legacy_shell_tests`), so a later keyboard center is a new decision,
+not a revival of the rule that every primary action registers a palette entry.
 
 ## Styling & Design Tokens
 
@@ -137,9 +133,11 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
    A utility class used outside that path (or dynamically constructed) will
    not be generated — use static class strings.
 
-4. **Token-swap dark mode.** Dark mode overrides `--color-*` custom properties
-   via `prefers-color-scheme` and a `.dark` class — one identity, two registers.
-   Never add dark-specific utility classes; swap the token value. (UX-DR2.)
+4. **No dark mode (D68).** The product exposes no dark register: nothing sets
+   the `.dark` class and no operating-system colour-scheme media query exists in
+   the stylesheet (`cargo xtask verify` rejects it). The previous generation's
+   `.dark` token overrides stay until the cleanup entry removes the old tokens.
+   Never add dark-specific utility classes. (UX-DR2, D68.)
 
 5. **Closed color palette.** Only DESIGN.md-declared colors appear in `@theme`.
    The hex scanner enforces 6-digit `#RRGGBB` form (no 3-digit shorthand, no
@@ -166,7 +164,43 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   never by comparing the message text. Another surface adds a variant and uses
   `refused`.
 - `cargo xtask experience-check` checks the modules of `SCOPE` in
-  `xtask/src/experience.rs`: `app`, `controls`, `home`, `locale_switch`,
-  `login`, `page_title`, `refusal`, the catalog files and the attention-list
-  wording items. A surface entry adds its modules; entry 19 flips the scope to
-  every product module.
+  `xtask/src/experience.rs`: `app`, `app_shell`, `context_header`, `controls`,
+  `home`, `locale_switch`, `login`, `not_found`, `page_title`, `refusal`,
+  `workspace_nav`, the catalog files and the attention-list wording items. A
+  surface entry adds its modules; entry 19 flips the scope to every product
+  module.
+
+## App shell
+
+- Every route renders inside `app_shell::AppLayout`: a skip link (first tab stop,
+  target `#main-content`), the workspace navigation for a signed-in person (an
+  app bar with the product name and the display language for a signed-out
+  visitor), the context header of a topic the viewer may open, the screen in
+  `#main-content`, and an error boundary around the screen. Surfaces keep their
+  own `main`; the shell adds no second landmark.
+- A topic is named by the shell (navigation, context header, page title, the
+  language form's return path) only when its id is in the viewer's own
+  `list_topics_reflected` result — the one AD-8 source (`workspace_nav::nav_model`).
+  An unlisted, missing or malformed id, a loading list and a failed read are the
+  same shell. The state lives in the epoch-keyed `ShellFrame`, so a lost
+  permission unmounts it with the protected screen.
+- Exactly one level-one heading per page: the context header's topic title on a
+  topic surface; the screen's own `h1` elsewhere (home, sign-in, refusal, not
+  found, error). A surface's loaded heading is an `h2`.
+- The identity shown is the server session's account handle, looked up by the
+  authentication layer for HTML page requests only (`SignedInWire`); the client
+  never supplies it and no id or token reaches the page.
+- An unknown address is the catch-all `Route::NotFound` (HTTP 404); the shell's
+  error screen commits HTTP 500 under the server feature. Neither shows the
+  address or the error text.
+- A page rendered for a signed-in person (HTML page request with a session) is
+  answered `Cache-Control: private, no-store`, whatever its status, because it
+  names them; signed-out pages and API/asset responses are left alone.
+- A screen that stands in for a topic surface (refusal, load or render failure)
+  uses `StandInHeading`: the page's one `h1` unless the context header, which
+  already is, is shown (then an `h2`). Area screens with no heading of their own
+  get the shell's `AreaHeading` while no context header is shown.
+- `<html data-client-ready="true">` is the application's only client marker
+  (`client_ready.rs`, set by a client-only effect at the app root after
+  hydration; server rendering never sets it). Tests wait for it before asserting
+  that the client did not do something. It carries no content.

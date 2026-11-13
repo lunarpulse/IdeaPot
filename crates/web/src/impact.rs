@@ -500,7 +500,7 @@ pub fn ImpactReview(topic_id: String) -> Element {
             div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                 Link { to: crate::Route::Topic { id: topic_id.clone() }, class: "text-ui text-ink-soft underline", "← Topic" }
                 section { id: "impact-review", "data-component": "impact-review", "data-hydrated": "{hydrated}", "aria-labelledby": "impact-review-heading", class: "mt-4",
-                    h1 { id: "impact-review-heading", class: "text-display", "Impact review" }
+                    h2 { id: "impact-review-heading", class: "text-display", "Impact review" }
                     p { id: "impact-review-scope", "{SCOPE}" }
                     if denied {
                         p { role: "alert", "Topic unavailable" }

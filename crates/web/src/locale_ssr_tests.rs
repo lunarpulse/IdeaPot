@@ -12,7 +12,10 @@ use ideapot_wire::MessageCodeWire;
 #[derive(Clone, PartialEq)]
 enum Screen {
     Login,
+    /// The home, signed in as `tracer_owner`.
     Home,
+    /// The whole router at an address, signed in (`true`) or not.
+    At(&'static str, bool),
     Problem(Option<Refusal>),
     LoginFailed,
     Topics(Option<Result<Vec<ideapot_wire::TopicListItemWire>, String>>),
@@ -24,7 +27,20 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
     use_context_provider(|| locale);
     match screen {
         Screen::Login => rsx! { crate::login::Login {} },
-        Screen::Home => rsx! { Router::<crate::routes::Route> {} },
+        Screen::Home => rsx! {
+            crate::test_support::RoutedApp {
+                path: "/".to_owned(),
+                locale,
+                identity: tracer_owner(),
+            }
+        },
+        Screen::At(path, signed_in) => rsx! {
+            crate::test_support::RoutedApp {
+                path: path.to_owned(),
+                locale,
+                identity: if signed_in { tracer_owner() } else { None },
+            }
+        },
         Screen::Problem(refusal) => rsx! {
             TopicReadProblem { refusal, onretry: |_| {} }
         },
@@ -32,6 +48,12 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
         Screen::Topics(topics) => rsx! { crate::home::TopicsList { topics } },
         Screen::Outcome(outcome) => rsx! { crate::home::OpenOutcomeMessage { outcome } },
     }
+}
+
+fn tracer_owner() -> Option<ideapot_wire::SignedInWire> {
+    Some(ideapot_wire::SignedInWire {
+        handle: Some("tracer_owner".to_owned()),
+    })
 }
 
 fn render(locale: UiLocale, screen: Screen) -> String {
@@ -79,8 +101,6 @@ fn login_renders_catalog_english() {
         "Account handle",
         "Password",
         "Sign in</button>",
-        "Display language: English",
-        "한국어로 보기",
     ] {
         assert!(html.contains(text), "{text}: {html}");
     }
@@ -89,14 +109,6 @@ fn login_renders_catalog_english() {
     assert!(html.contains("autocomplete=\"current-password\""), "{html}");
     assert!(html.contains("name=\"handle\""), "{html}");
     assert!(html.contains("name=\"password\""), "{html}");
-    // The switch targets Korean, in Korean, through the locale endpoint.
-    assert!(html.contains("action=\"/api/locale\""), "{html}");
-    assert!(html.contains("name=\"locale\" value=\"ko\""), "{html}");
-    assert!(
-        html.contains("name=\"return_to\" value=\"/login\""),
-        "{html}"
-    );
-    assert!(html.contains("lang=\"ko\""), "{html}");
 }
 
 #[test]
@@ -107,13 +119,9 @@ fn login_renders_korean() {
         "계정 핸들",
         "비밀번호",
         ">로그인</button>",
-        "화면 언어: 한국어",
-        "View in English",
     ] {
         assert!(html.contains(text), "{text}: {html}");
     }
-    assert!(html.contains("name=\"locale\" value=\"en\""), "{html}");
-    assert!(html.contains("lang=\"en\""), "{html}");
     assert_eq!(
         english_values_missing_from(main_of(&html)),
         Vec::<String>::new()
@@ -125,7 +133,6 @@ fn home_renders_catalog_english() {
     let html = render(UiLocale::En, Screen::Home);
     for text in [
         "Topics",
-        "Sign in",
         "Open a topic",
         "Title",
         "Purpose",
@@ -139,6 +146,8 @@ fn home_renders_catalog_english() {
     ] {
         assert!(html.contains(text), "{text}");
     }
+    // A signed-in person is not offered the sign-in screen.
+    assert!(!html.contains("Sign in"), "{html}");
     assert!(html.contains("role=\"status\""), "{html}");
     assert!(html.contains("data-hydrated=\"false\""), "{html}");
 }
@@ -149,7 +158,6 @@ fn home_renders_korean() {
     let main = main_of(&html);
     for text in [
         "사안",
-        "로그인",
         "새 사안 열기",
         "제목",
         "목적",
@@ -158,11 +166,12 @@ fn home_renders_korean() {
         "사안 목록을 불러오는 중…",
         "내게 필요한 행동",
         "행동 항목을 불러오는 중…",
-        "화면 언어: 한국어",
         "양식 닫기",
     ] {
         assert!(main.contains(text), "{text}: {main}");
     }
+    // The shell around the screen carries the display-language switch.
+    assert!(html.contains("화면 언어: 한국어"), "{html}");
     assert_eq!(english_values_missing_from(main), Vec::<String>::new());
 }
 
@@ -271,7 +280,7 @@ fn korean_states_show_exactly_the_expected_text() {
     // Login with the invalid-credentials message.
     assert_eq!(
         visible_text(&render(ko, Screen::LoginFailed)),
-        "IdeaPot에 로그인 ✕ 계정 핸들 또는 비밀번호가 올바르지 않습니다. 다시 시도하세요. 계정 핸들 비밀번호 로그인 화면 언어: 한국어 View in English"
+        "IdeaPot에 로그인 ✕ 계정 핸들 또는 비밀번호가 올바르지 않습니다. 다시 시도하세요. 계정 핸들 비밀번호 로그인"
     );
     // Topic list: loading, failed, empty.
     assert_eq!(
@@ -324,8 +333,96 @@ fn the_home_main_in_korean_has_no_english_outside_server_content() {
     let html = render(UiLocale::Ko, Screen::Home);
     assert_eq!(
         visible_text(main_of(&html)),
-        "사안 로그인 내게 필요한 행동 이 목록은 나만 볼 수 있습니다. 지금 내가 행동할 수 있는 항목을 보여 줍니다. 읽음으로 표시해도 항목은 사라지지 않으며, 여기서는 이해, 입장, 합의를 기록하지 않습니다. 행동 항목을 불러오는 중… 내 사안 i 사안 목록을 불러오는 중… 새 사안 열기 이 작업 공간에 새 사안을 엽니다. 양식은 아래에 열립니다. 제목 목적 사안 열기 양식 닫기 화면 언어: 한국어 View in English"
+        "사안 내게 필요한 행동 이 목록은 나만 볼 수 있습니다. 지금 내가 행동할 수 있는 항목을 보여 줍니다. 읽음으로 표시해도 항목은 사라지지 않으며, 여기서는 이해, 입장, 합의를 기록하지 않습니다. 행동 항목을 불러오는 중… 내 사안 i 사안 목록을 불러오는 중… 새 사안 열기 이 작업 공간에 새 사안을 엽니다. 양식은 아래에 열립니다. 제목 목적 사안 열기 양식 닫기"
     );
+}
+
+fn nav_of(html: &str) -> &str {
+    let start = html.find("<nav").expect("a navigation");
+    let end = html[start..]
+        .find("</nav>")
+        .map(|offset| start + offset)
+        .expect("navigation closes");
+    &html[start..end]
+}
+
+#[test]
+fn the_signed_out_frame_renders_catalog_english() {
+    let html = render(UiLocale::En, Screen::At("/login", false));
+    for text in [
+        "Skip to main content",
+        "IdeaPot",
+        "Display language: English",
+        "한국어로 보기",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    // The switch targets Korean, in Korean, through the locale endpoint.
+    assert!(html.contains("action=\"/api/locale\""), "{html}");
+    assert!(html.contains("name=\"locale\" value=\"ko\""), "{html}");
+    assert!(
+        html.contains("name=\"return_to\" value=\"/login\""),
+        "{html}"
+    );
+    assert!(html.contains("lang=\"ko\""), "{html}");
+}
+
+#[test]
+fn the_signed_out_frame_renders_korean() {
+    let html = render(UiLocale::Ko, Screen::At("/login", false));
+    for text in [
+        "본문으로 건너뛰기",
+        "IdeaPot",
+        "화면 언어: 한국어",
+        "View in English",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(html.contains("name=\"locale\" value=\"en\""), "{html}");
+    assert!(html.contains("lang=\"en\""), "{html}");
+    assert_eq!(english_values_missing_from(&html), Vec::<String>::new());
+    assert_eq!(
+        visible_text(&html),
+        "본문으로 건너뛰기 IdeaPot 화면 언어: 한국어 View in English IdeaPot에 로그인 계정 핸들 비밀번호 로그인"
+    );
+}
+
+#[test]
+fn the_signed_in_navigation_renders_catalog_english_and_korean() {
+    let english = render(UiLocale::En, Screen::At("/", true));
+    assert_eq!(
+        visible_text(nav_of(&english)),
+        "Workspace Home Current location Signed in as tracer_owner Sign out Display language: English 한국어로 보기"
+    );
+    assert!(
+        english.contains("aria-label=\"Workspace and topic\""),
+        "{english}"
+    );
+    let korean = render(UiLocale::Ko, Screen::At("/", true));
+    assert_eq!(
+        visible_text(nav_of(&korean)),
+        "공간 공간 홈 현재 위치 로그인: tracer_owner 로그아웃 화면 언어: 한국어 View in English"
+    );
+    assert!(korean.contains("aria-label=\"공간과 사안\""), "{korean}");
+    assert!(korean.contains("본문으로 건너뛰기"), "{korean}");
+    assert_eq!(english_values_missing_from(&korean), Vec::<String>::new());
+}
+
+#[test]
+fn the_not_found_screen_renders_exact_sentences_in_both_languages() {
+    for signed_in in [true, false] {
+        let english = render(UiLocale::En, Screen::At("/no-such-page", signed_in));
+        assert_eq!(
+            visible_text(main_of(&english)),
+            "Page not found This address does not lead to a page in IdeaPot. Go to the home page"
+        );
+        let korean = render(UiLocale::Ko, Screen::At("/no-such-page", signed_in));
+        assert_eq!(
+            visible_text(main_of(&korean)),
+            "페이지를 찾을 수 없음 이 주소에는 IdeaPot 화면이 없습니다. 공간 홈으로 가기"
+        );
+        assert_eq!(english_values_missing_from(&korean), Vec::<String>::new());
+    }
 }
 
 /// The production path: `App` reads the cookie through `request_locale` into

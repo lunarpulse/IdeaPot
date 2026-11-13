@@ -5,7 +5,6 @@ use dioxus::prelude::*;
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
 use crate::i18n::{use_text, Msg};
-use crate::locale_switch::LocaleSwitch;
 
 #[cfg(feature = "web")]
 fn login_error_in_url() -> bool {
@@ -71,7 +70,6 @@ pub(crate) fn LoginBody(failed: bool) -> Element {
                     }
                 }
             }
-            LocaleSwitch { return_to: "/login" }
         }
     }
 }

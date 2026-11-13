@@ -446,7 +446,18 @@
 ## Deferred from: epic-experience-conformance 12.3 experience tracer (2026-11-12)
 
 - 12.3은 사안 읽기(`load_topic_ai_reflected`) 한 경로만 거절 코드로 옮겼다. 남은 `"not found"` 문자열 비교(각 표면 엔트리가 `MessageCodeWire`에 변형을 더해 `refused`로 바꾸거나 epic-locale-completion이 서버 문장 전체를 코드화한다): `agreement.rs:452,731`, `artifacts.rs:880`, `client_relay.rs:1354`, `command.rs:46`, `concept.rs:979`, `execution.rs:768`, `expert_request.rs:1080`, `impact.rs:457`, `official.rs:211`, `sharing_policy.rs:14,126,218`, `understanding.rs:122`, `wording_clarification.rs:141`, `wording_refinement.rs:178`, `workbench.rs:478,1342`, 그리고 `attention.rs`의 `UNAUTHENTICATED_MESSAGE`·`NOT_FOUND_MESSAGE` 비교(AttentionList). 기준: `grep -n '"not found"' crates/web/src/*.rs`.
-- `--ds-*` 토큰 이름은 엔트리 19가 이전 세대 `@theme`을 정리할 때 다시 본다. 헤더 chrome(테마 전환·팔레트)은 경험 바닥 단언 밖이다(엔트리 5). attention-list의 컨트롤·클래스는 이전 세대 그대로이고 경험 바닥에서 제외한다(엔트리 20).
+- `--ds-*` 토큰 이름은 엔트리 19가 이전 세대 `@theme`을 정리할 때 다시 본다. attention-list의 컨트롤·클래스는 이전 세대 그대로이고 경험 바닥에서 제외한다(엔트리 20).
+
+## Deferred from: epic-experience-conformance 12.5 app shell (2026-11-12)
+
+- `crates/server/src/auth.rs`의 `is_protected_path`는 `/topics/…` 영역 경로(`/topics/{id}/impact` 등)를 보호하지 않는다. 세션 없는 방문자가 그 주소를 열면 로그인으로 보내지 않고 로그아웃 프레임으로 화면과 401 읽기를 본다(`/topic/…`만 보호된다). 12.5는 이를 고치지 않았다(계획의 `is_protected_path` 변경 금지). 접근 판정은 서버 읽기가 하므로 내용은 새지 않는다. 고칠 곳: `is_protected_path`에 `path.starts_with("/topics/")`를 더하고 `protected_pages_and_server_functions_require_a_session` 단위 테스트에 양성·음성 행을 둔다(세션 없는 `/topics/x/impact` → `/login`).
+- 주 흐름의 조각 링크 셋(`#evidence`·`#understanding`·`#decision`, `Evidence and claims`·`Understanding and stance`·`Decision`)은 개요 안 절로 가는 링크이고 현재 위치를 표시하지 않는다. 엔트리 6·7·15가 그 영역을 화면으로 만들 때 `workspace_nav`의 `SectionLink`를 라우트 `AreaLink`로 바꾼다.
+- 표면 안의 링크(`← Topic`, `Impact review (S-09)`, `Artifacts (S-10)` 등)는 각 표면 엔트리가 다시 짠다. 로드된 영역 화면의 `h1`은 `h2`로 낮췄다(`impact`·`artifacts`·`handoff`·`concept`·`client_relay`·`sharing_policy`). context-header가 없을 때(거절·없음·잘못된 id, 목록 로딩·실패) 셸이 영역 이름만 담은 `h1`(`AreaHeading`)을 대신 그린다. 각 표면 엔트리가 자기 `h1`을 되돌리면 `AreaHeading`의 조건을 함께 고친다.
+- context-header의 목적·버전/최신 여부·콘텐츠 뷰는 엔트리 6, 작업 모드는 엔트리 10이 더한다.
+- 이전 세대 `.dark` 토큰 규칙·`ChromeModal`·`legacy_shell_tests`·`components/{app_header,command_palette,shell}.rs`·`load_artifact`는 보존했다(엔트리 19·13이 정리). 이전 세대 `*:focus-visible` 2px 규칙(`style/tailwind.css` base 레이어)도 엔트리 19가 지운다.
+- 12.3 항목의 "헤더 chrome(테마 전환·팔레트)은 경험 바닥 단언 밖이다(엔트리 5)"는 12.5로 해소됐다: 그 chrome은 제품에서 노출되지 않고 셸의 모든 행동·링크가 경험 바닥을 통과한다.
+- 거절된 영역 화면의 본문은 읽기 거절을 확인하기 전에 경로의 사안 id로 링크를 만든다(`impact.rs:499`, `artifacts.rs:925-926`, `artifacts/handoff.rs:937`, `concept.rs:996`, `client_relay.rs:1398`). 접근할 수 없는·없는·형식이 틀린 id의 전체 HTML이 셸 밖에서 다르다(존재 여부 판별 수단은 아님). 12.5 이전부터 있던 것이고 각 표면 엔트리(15, 16, 17, 11, 18)가 그 화면을 옮길 때 인가된 읽기 뒤에만 링크를 그리고 거절 경우의 전체 HTML을 비교한다(12.5 리뷰).
+- 홈 기본 보기 예산 보고(12.3 `reportDefaultViewBudget`)는 주목 목록(`AttentionList`)이 도착했는지에 따라 값이 달라진다. 12.5 게이트에서 같은 순서(100번째 테스트)로 PG는 길이 900px·탭 정지 1, Turso는 앞선 spec이 쌓은 주목 항목 때문에 길이 15157px·탭 정지 147이었다(보고만, 판정 없음). 주목 목록이 주 행동 앞에 있어 항목 수만큼 탭 정지가 늘어난다. 측정이 목록 도착을 기다리게 하는 것과 홈의 주목 목록 배치는 홈 요약 엔트리(12.6 S1 보류분)와 엔트리 20이 다룬다(12.5 게이트).
 
 ## Deferred from: epic-pilot-readiness 13.12 review (2026-11-12)
 

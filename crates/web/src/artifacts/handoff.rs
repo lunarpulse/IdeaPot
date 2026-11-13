@@ -937,7 +937,7 @@ pub fn Handoff(topic_id: String) -> Element {
             div { class: "mx-auto w-full max-w-4xl px-4 py-8",
                 Link { to: crate::Route::Artifacts { topic_id: topic_id.clone() }, class: "text-ui text-ink-soft underline", "{BACK}" }
                 section { id: "handoff", "data-component": "handoff", "data-hydrated": "{hydrated}", "aria-labelledby": "handoff-heading", class: "mt-4",
-                    h1 { id: "handoff-heading", class: "text-display", "{HEADING}" }
+                    h2 { id: "handoff-heading", class: "text-display", "{HEADING}" }
                     p { id: "handoff-scope", "{SCOPE}" }
                     p { id: "handoff-boundary", "{BOUNDARY}" }
                     p { id: "handoff-preview-only", "{PREVIEW_ONLY}" }

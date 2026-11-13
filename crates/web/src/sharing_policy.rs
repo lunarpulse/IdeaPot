@@ -115,20 +115,29 @@ pub fn SharingSettings(topic_id: String) -> Element {
             match &*policy.read() {
                 Some(Ok((id, data))) => rsx! {
                     Link { to: crate::Route::Topic { id: id.to_string() }, class: "underline", "← Topic" }
-                    h1 { class: "mt-4 text-display", "Sharing settings" }
+                    h2 { class: "mt-4 text-display", "Sharing settings" }
                     PolicyContent { topic_id: *id, policy: data.clone(), revision: revision(), oncommitted: move |_| { saved.set(true); revision += 1; } }
                     button { r#type: "button", class: "mt-3 underline", onclick: move |_| { revision += 1; policy.restart(); }, "Reload sharing settings" }
                     if saved() { p { role: "status", "Sharing default saved." } }
                     crate::attention::NotificationSettings {}
                 },
                 Some(Err(error)) => rsx! {
-                    section { role: "alert",
-                        h1 { if error.to_string().contains("not found") { "Topic unavailable" } else { "Sharing settings unavailable" } }
-                        p { "Sharing settings could not be loaded." }
-                    }
+                    SharingUnavailable { gone: error.to_string().contains("not found") }
                 },
                 None => rsx! { p { role: "status", "Loading sharing settings…" } },
             }
+        }
+    }
+}
+
+/// The settled error state. Its heading is an `h2`: the page's one `h1` is the
+/// shell's (context header, or the area heading when it names no topic).
+#[component]
+fn SharingUnavailable(gone: bool) -> Element {
+    rsx! {
+        section { role: "alert",
+            h2 { if gone { "Topic unavailable" } else { "Sharing settings unavailable" } }
+            p { "Sharing settings could not be loaded." }
         }
     }
 }
@@ -320,6 +329,31 @@ fn DefaultSource(policy: SharingPolicyWire) -> Element {
             } else {
                 "No sharing default is set. Choose explicitly."
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod unavailable_tests {
+    use super::*;
+
+    #[test]
+    fn the_settled_error_state_adds_no_level_one_heading() {
+        for gone in [true, false] {
+            let mut vdom =
+                VirtualDom::new_with_props(SharingUnavailable, SharingUnavailableProps { gone });
+            vdom.rebuild_in_place();
+            let html = dioxus_ssr::render(&vdom);
+            assert!(!html.contains("<h1"), "{html}");
+            assert!(html.contains("<h2"), "{html}");
+            assert!(
+                html.contains(if gone {
+                    "Topic unavailable"
+                } else {
+                    "Sharing settings unavailable"
+                }),
+                "{html}"
+            );
         }
     }
 }

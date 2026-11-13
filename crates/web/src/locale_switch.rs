@@ -10,7 +10,7 @@ use crate::controls::{ActionControl, ActionKind};
 use crate::i18n::{use_text, Msg};
 
 #[component]
-pub(crate) fn LocaleSwitch(return_to: &'static str) -> Element {
+pub(crate) fn LocaleSwitch(return_to: String) -> Element {
     let t = use_text();
     let target = match t.locale() {
         UiLocale::En => UiLocale::Ko,
@@ -20,7 +20,7 @@ pub(crate) fn LocaleSwitch(return_to: &'static str) -> Element {
         form { class: "locale-switch", method: "post", action: LOCALE_PATH,
             span { "{t.get(Msg::LocaleCurrent)}" }
             input { r#type: "hidden", name: "locale", value: target.tag() }
-            input { r#type: "hidden", name: "return_to", value: return_to }
+            input { r#type: "hidden", name: "return_to", value: "{return_to}" }
             ActionControl {
                 id: "locale-switch",
                 label: t.get(Msg::LocaleSwitchAction).into_owned(),

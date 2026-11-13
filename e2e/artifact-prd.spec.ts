@@ -89,7 +89,7 @@ const withoutReadAt = (text: string) => text.replace(/Read at [^\n]*/g, "Read at
 async function openFromTopic(page: Page, topic: string): Promise<{ value: ArtifactsRead; text: string; cursor: string }> {
   const read = await openArtifacts<ArtifactsRead>(page, topic, () => page.getByRole("link", { name: heading, exact: true }).click());
   await expect(page).toHaveURL(new RegExp(`/topics/${topic}/artifacts$`));
-  await expect(artifactPanel(page).getByRole("heading", { name: heading, exact: true, level: 1 })).toBeVisible();
+  await expect(artifactPanel(page).getByRole("heading", { name: heading, exact: true, level: 2 })).toBeVisible();
   return read;
 }
 

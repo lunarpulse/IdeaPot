@@ -61,7 +61,7 @@ fn toggle_theme(_dark_mode: Signal<bool>) {}
 /// On first mount, resolve the initial theme from (in priority order) the
 /// `ideapot-theme` localStorage value, then the OS `prefers-color-scheme`.
 #[cfg(feature = "web")]
-pub(crate) fn setup_theme(mut dark_mode: Signal<bool>) {
+pub fn setup_theme(mut dark_mode: Signal<bool>) {
     let Some(window) = web_sys::window() else {
         return;
     };

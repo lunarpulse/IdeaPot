@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { disclosure, noLeaks, openTopic, readyWorkbenchCursor, routes, signIn, summaryOf, workbenchHeader } from "./support";
+import { contextHeader, disclosure, noLeaks, openTopic, readyWorkbenchCursor, routes, signIn, summaryOf, workbenchHeader, workspaceNav } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -137,8 +137,16 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
 
     await probe(consultant);
     await expect.poll(() => consultant.evaluate(() => window.probeEvents.length)).toBe(1);
+    // Positive control: before the revocation the shell names the topic in the navigation, the header and the page title (it reads its list asynchronously), so the removal below is an observed change.
+    await expect(workspaceNav(consultant).getByText(title, { exact: true })).toBeVisible();
+    await expect(contextHeader(consultant).getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
+    await expect(consultant).toHaveTitle(`Overview · ${title} · IdeaPot`);
     execFileSync(cli!, ["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", "tracer_consultant"], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     await expect(consultant.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
+    // The shell's own topic information goes with the access: navigation, header and page title.
+    await expect(workspaceNav(consultant).getByText(title, { exact: true })).toHaveCount(0);
+    await expect(contextHeader(consultant)).toHaveCount(0);
+    await expect(consultant).toHaveTitle("IdeaPot");
     expect(await consultant.evaluate(() => window.liveMarker)).toBe(unique);
     await expect(overview.getByRole("heading", { name: title, exact: true })).toHaveCount(0);
     await expect.poll(() => consultant.evaluate(() => window.probeEvents.length)).toBe(2);
