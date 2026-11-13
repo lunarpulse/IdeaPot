@@ -3,7 +3,7 @@ title: 'S-02의 나머지 작성 폼을 폼 규약으로: 주장 검토, 반론 
 type: 'feature'
 ticket: '21'
 created: '2026-11-13'
-status: built
+status: done
 baseline_revision: 'fd6acc47891469ce174dab93081e6af38f5ee711'
 route: 'full'
 route_source: 'auto'
