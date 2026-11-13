@@ -73,6 +73,17 @@ hitl = false
 risk = "medium"
 
 [[entry]]
+id = 21
+type = "story"
+title = "S-02의 나머지 작성 폼을 폼 규약으로: 주장 검토, 반론 셋, 목적 수정, 불변식 제안·수정, 주장 관계"
+description = "8이 주장 작성 폼에만 적용한 공용 폼 규약(일괄 검증, 첫 오류로 포커스, 조건부 필드의 점진 노출, commit 확인 뒤 닫고 새 항목으로 이동, 검증 실패·결과 불명에서 입력 보존)을 S-02의 나머지 작성 폼(Review claim, 반론 세 종류, Revise purpose, Propose/Revise invariant, Relate claims)에 적용하고, 그 폼을 `WorkbenchForm`에서 떼어 공용 컨트롤(input-control·action-control·feedback-message)과 카탈로그(영어·한국어)로 옮겨 S-02의 모든 입력이 E4·E5를 따르고 엔트리 12의 경험 게이트 범위에 들게 한다."
+verify = "각 폼에서 두 필드가 틀린 제출이 두 오류를 함께 보이고 포커스가 첫 오류에 있으며, 성공 뒤 폼이 닫히고 새(또는 바뀐) 항목에 포커스가 가고, 응답 유실에서 입력이 남아 있음이 e2e로 확인되며, 이 폼들이 경험 단언과 정적 검사(experience-check 범위)를 통과한다."
+covers = ["E4", "E5", "E6"]
+after = [8]
+hitl = false
+risk = "high"
+
+[[entry]]
 id = 15
 type = "story"
 title = "자료·근거 화면(S-05): source-record, permission-panel과 입력별 주문형 작성"
@@ -181,7 +192,7 @@ title = "잔여 정리: 이전 세대 토큰 제거와 서버 문장의 표면 �
 description = "모든 제품 화면이 DESIGN 토큰으로 옮겨진 뒤 스타일시트에서 이전 세대 토큰을 걷어 DESIGN 토큰만 남기고(보존하는 이전 세대 모듈은 정적 검사 범위에서 이름으로 제외), `application`이 만드는 사용자 문장에 남은 표면 코드(S-01..S-12) 문자열과 그 문자열을 단언하는 테스트만 고친다."
 verify = "스타일시트에 DESIGN에 없는 토큰이 없고 제품 화면 범위의 정의되지 않은 토큰 클래스 검사가 0건이며, 화면과 접근성 이름과 서버가 만든 문장에 표면 코드가 없음이 검사 명령과 PG·Turso compose e2e 전체로 확인된다."
 covers = ["E4", "E6"]
-after = [10]
+after = [10, 21]
 hitl = false
 risk = "medium"
 
@@ -203,7 +214,7 @@ title = "Refactor sweep"
 description = "이 epic에서 건드린 `web` 화면·공용 컨트롤·카탈로그·스타일시트·e2e helper·게이트의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 3, 5, 6, 8, 15, 7, 9, 11, 16, 20, 17, 18, 10, 19, 12]
+after = [1, 2, 3, 5, 6, 8, 21, 15, 7, 9, 11, 16, 20, 17, 18, 10, 19, 12]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
