@@ -3,7 +3,7 @@ title: '사안 화면 재구성(S-02): UX-3 구성, context-summary 우선, 주�
 type: 'feature'
 ticket: '6'
 created: '2026-11-12'
-status: built
+status: done
 baseline_revision: '335f47aa8991b25ae9a9afa2a18e327e59aeca3a'
 route: 'full'
 route_source: 'pinned'
