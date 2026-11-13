@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { commit, form, lastDisclosureSummary, openEvidence, reloadWorkbench, signIn } from "./support";
+import { commit, form, openEvidence, reloadWorkbench, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -328,8 +328,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     await unconfirmedRevision.getByLabel("Reason for new version", { exact: true }).fill("Scanned copy of the brief");
     await commit(member, unconfirmedRevision, "Register new version");
     await expect(record).toContainText("tracer_observer · Version 3");
-    await lastDisclosureSummary(claimRecord).click();
-    const review = claimRecord.getByRole("form", { name: "Review claim", exact: true });
+    const review = await form(claimRecord, "Review claim");
     await expect(review.getByLabel(new RegExp(`^${pdfTitle} v`))).toHaveCount(0);
     await review.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     await review.getByLabel("Review result").fill("The brief is now only a scan");

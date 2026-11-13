@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
-import { commit, contextHeader, contextSummary, disclosure, disclosureSummary, form, freshness, goToArea, lastDisclosureSummary, openDisclosure, openEvidence, openTopic, reloadWorkbench, signIn, summaryOf } from "./support";
+import { commit, contextHeader, contextSummary, disclosure, form, freshness, goToArea, openDisclosure, openEvidence, openTopic, reloadWorkbench, signIn, summaryOf } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -44,18 +44,28 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(freshness(owner)).toHaveText("Up to date");
     await goToArea(owner, "evidence");
 
-    const revisePurpose = await form(owner, "Revise purpose");
+    // Every problem is shown at once and nothing is sent.
+    let workbenchPosts = 0;
+    const countWorkbenchPost = (request: Request) => {
+      if (request.method() === "POST" && request.url().includes("submit_workbench")) workbenchPosts++;
+    };
+    owner.on("request", countWorkbenchPost);
+    let revisePurpose = await form(owner, "Revise purpose");
     await revisePurpose.getByLabel("Purpose", { exact: true }).fill(purpose);
     await revisePurpose.getByRole("button", { name: "Revise purpose", exact: true }).click();
-    await expect(revisePurpose.getByRole("alert")).toHaveText("Not committed: A change reason is required. Your inputs are retained.");
+    await expect(revisePurpose.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
     await expect(revisePurpose.getByLabel("Change reason")).toHaveAttribute("aria-invalid", "true");
     await expect(revisePurpose.getByLabel("Change reason")).toHaveAccessibleDescription("A change reason is required");
     await expect(revisePurpose.getByLabel("Purpose", { exact: true })).not.toHaveAttribute("aria-invalid");
     await expect(revisePurpose.getByLabel("Purpose", { exact: true })).toHaveValue(purpose);
+    expect(workbenchPosts).toBe(0);
+    owner.off("request", countWorkbenchPost);
     await revisePurpose.getByLabel("Change reason").fill("Clarify the target");
     await expect(revisePurpose.getByLabel("Change reason")).not.toHaveAttribute("aria-invalid");
     await expect(revisePurpose.getByLabel("Change reason")).not.toHaveAttribute("aria-describedby");
     await commit(owner, revisePurpose, "Revise purpose");
+    // Opened again after the commit, the form starts from the new purpose without the earlier problems.
+    revisePurpose = await form(owner, "Revise purpose");
     await expect(revisePurpose.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(owner.getByText("Purpose v2", { exact: false })).toBeVisible();
     await expect(contextHeader(owner).getByText(/^Changed by tracer_owner at .* UTC: Clarify the target$/)).toBeVisible();
@@ -73,8 +83,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(proposedVersion.getByText("Applicability: Every claim", { exact: true })).toBeVisible();
     await expect(proposedVersion.getByText(/^Changed by tracer_owner at .* UTC$/)).toBeVisible();
     await expect(proposedVersion.getByText(/^Reason:/)).toHaveCount(0);
-    const reviseInvariant = invariants.getByRole("form", { name: "Revise invariant", exact: true });
-    await disclosureSummary(invariants, "Revise invariant").click();
+    let reviseInvariant = await form(invariants, "Revise invariant");
     await reviseInvariant.getByLabel("Statement").fill("Keep exact version provenance");
     await reviseInvariant.getByLabel("Source", { exact: true }).fill("Team charter");
     await reviseInvariant.getByLabel("Applicability").fill("Every claim");
@@ -175,27 +184,50 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await uncertaintyForm.getByLabel("Contribution form").selectOption({ label: "Insight" });
     await uncertaintyForm.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     const uncertainty = (await commit(owner, uncertaintyForm, "Record claim")).target_id as string;
-    const relations = await form(owner, "Relate claims");
+    let relations = await form(owner, "Relate claims");
     await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
-    await expect(relations.getByRole("alert")).toHaveText("Choose both claims.");
+    await expect(relations.getByRole("alert")).toHaveText("Not submitted: 3 fields need attention.");
     for (const name of ["From claim", "To claim"]) {
       await expect(relations.getByLabel(name)).toHaveAttribute("aria-invalid", "true");
       await expect(relations.getByLabel(name)).toHaveAccessibleDescription("Choose a claim.");
     }
+    await expect(relations.getByLabel("Relation kind")).toHaveAttribute("aria-invalid", "true");
+    await expect(relations.getByLabel("Relation kind")).toHaveAccessibleDescription("Choose a relation kind");
     for (const [from, kind, to] of [[fact, "Depends on", conditional], [fact, "Depends on", premise], [uncertainty, "Disputes", fact]]) {
+      // A commit closes the form; opened again it starts empty, without the earlier problems.
+      relations = await form(owner, "Relate claims");
       await relations.getByLabel("From claim").selectOption(from);
       await relations.getByLabel("Relation kind").selectOption({ label: kind });
       await relations.getByLabel("To claim").selectOption(to);
-      await commit(owner, relations, "Relate claims");
       await expect(relations.locator('[aria-invalid="true"]')).toHaveCount(0);
+      await commit(owner, relations, "Relate claims");
     }
+    // A relation that already exists passes the client's check and is the server's to refuse: its sentence is tied to the To claim.
+    relations = await form(owner, "Relate claims");
+    await relations.getByLabel("From claim").selectOption(uncertainty);
+    await relations.getByLabel("Relation kind").selectOption({ label: "Disputes" });
+    await relations.getByLabel("To claim").selectOption(fact);
+    await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
+    await expect(relations.getByRole("alert")).toHaveText("Not committed: this claim relation already exists. Your inputs are retained.");
+    await expect(relations.getByLabel("To claim")).toHaveAttribute("aria-invalid", "true");
+    await expect(relations.getByLabel("To claim")).toHaveAccessibleDescription("this claim relation already exists");
+    await expect(relations.getByLabel("To claim")).toBeFocused();
+    await expect(relations.getByLabel("From claim")).toHaveValue(uncertainty);
+    // The refused form stays open with its inputs; the empty and self-directed checks start from nothing chosen.
+    for (const name of ["From claim", "Relation kind", "To claim"]) await relations.getByLabel(name).selectOption("");
     // Duplicate/self-directed relations must not be shown as committed.
+    relations = await form(owner, "Relate claims");
+    owner.on("request", countWorkbenchPost);
     await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
     await expect(relations.getByRole("alert")).toBeVisible();
     await relations.getByLabel("From claim").selectOption(fact);
     await relations.getByLabel("To claim").selectOption(fact);
     await relations.getByRole("button", { name: "Relate claims", exact: true }).click();
     await expect(relations.getByRole("alert")).toBeVisible();
+    await expect(relations.getByLabel("To claim")).toHaveAttribute("aria-invalid", "true");
+    await expect(relations.getByLabel("To claim")).toHaveAccessibleDescription("a claim cannot relate to itself");
+    expect(workbenchPosts).toBe(0);
+    owner.off("request", countWorkbenchPost);
 
     await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
     await openEvidence(member, topic);
@@ -257,14 +289,12 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
 
     // Open the draft before the notification; its captured baseline must stay stale.
     const staleReviewArticle = member.locator(`#claim-${conditional}`);
-    await lastDisclosureSummary(staleReviewArticle).click();
-    const staleReview = staleReviewArticle.getByRole("form", { name: "Review claim", exact: true });
+    const staleReview = await form(staleReviewArticle, "Review claim");
     await expect(staleReview.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await staleReview.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     await staleReview.getByLabel("Review result").fill("Stale review draft");
     // Review appends history and retains the previous verification state.
-    const review = owner.locator(`#claim-${conditional}`).getByRole("form", { name: "Review claim", exact: true });
-    await lastDisclosureSummary(owner.locator(`#claim-${conditional}`)).click();
+    const review = await form(owner.locator(`#claim-${conditional}`), "Review claim");
     await expect(review.getByLabel(`${secretTitle} v1`, { exact: true })).toBeChecked();
     await expect(review.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await review.getByLabel("Verification state").selectOption({ label: "Verified fact" });
@@ -272,13 +302,14 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await commit(owner, review, "Review claim");
     await expect(owner.locator(`#claim-${conditional}`).getByRole("link", { name: `${secretTitle} v1`, exact: true })).toBeVisible();
     await expect(owner.locator(`#claim-${conditional}`).getByRole("link", { name: "Shared source v1", exact: true })).toBeVisible();
-    await expect(review.getByLabel(`${secretTitle} v1`, { exact: true })).toBeChecked();
-    await expect(review.getByLabel("Shared source v1", { exact: true })).toBeChecked();
+    // Opened again, the review starts from the citations the commit kept.
+    const reviewAgain = await form(owner.locator(`#claim-${conditional}`), "Review claim");
+    await expect(reviewAgain.getByLabel(`${secretTitle} v1`, { exact: true })).toBeChecked();
+    await expect(reviewAgain.getByLabel("Shared source v1", { exact: true })).toBeChecked();
     await owner.locator(`#claim-${conditional}`).getByText("Review history", { exact: true }).click();
     await expect(owner.locator(`#claim-${conditional}`)).toContainText("Conditional assumption → Verified fact");
     await expect(owner.locator(`#claim-${conditional}`)).toContainText("Peak load measured");
-    const ifReview = owner.locator(`#claim-${premise}`).getByRole("form", { name: "Review claim", exact: true });
-    await lastDisclosureSummary(owner.locator(`#claim-${premise}`)).click();
+    const ifReview = await form(owner.locator(`#claim-${premise}`), "Review claim");
     await ifReview.getByLabel("Verification state").selectOption({ label: "Verified fact" });
     await ifReview.getByLabel("Shared source v1", { exact: true }).check();
     await ifReview.getByLabel("Review result").fill("Cannot adopt hypothetical premise");
@@ -288,8 +319,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
 
     // A claim recorded without a condition can acquire one during review.
     const uncertainArticle = owner.locator(`#claim-${uncertainty}`);
-    await lastDisclosureSummary(uncertainArticle).click();
-    const conditionReview = uncertainArticle.getByRole("form", { name: "Review claim", exact: true });
+    const conditionReview = await form(uncertainArticle, "Review claim");
     await conditionReview.getByLabel("Verification state").selectOption({ label: "Conditional assumption" });
     await conditionReview.getByLabel("Review result").fill("Needs a cost measurement");
     await conditionReview.getByRole("button", { name: "Review claim", exact: true }).click();
@@ -300,9 +330,12 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await conditionReview.getByLabel("Confirmation condition").fill("Measure monthly operating cost");
     await commit(owner, conditionReview, "Review claim");
     await expect(uncertainArticle.locator(":scope > p").filter({ hasText: /^Condition: Measure monthly operating cost$/ })).toBeVisible();
-    await conditionReview.getByLabel("Confirmation condition").fill("Measure annual operating cost");
-    await conditionReview.getByLabel("Review result").fill("Use the full operating year");
-    await commit(owner, conditionReview, "Review claim");
+    // Opened again after the commit, the review starts empty: the state is chosen again with the new condition.
+    const secondConditionReview = await form(uncertainArticle, "Review claim");
+    await secondConditionReview.getByLabel("Verification state").selectOption({ label: "Conditional assumption" });
+    await secondConditionReview.getByLabel("Confirmation condition").fill("Measure annual operating cost");
+    await secondConditionReview.getByLabel("Review result").fill("Use the full operating year");
+    await commit(owner, secondConditionReview, "Review claim");
     await expect(uncertainArticle.locator(":scope > p").filter({ hasText: /^Condition: Measure annual operating cost$/ })).toBeVisible();
     const uncertainHistory = disclosure(uncertainArticle, "Review history");
     await summaryOf(uncertainHistory).click();
@@ -316,6 +349,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     const stalePurpose = await form(member, "Revise purpose");
     await stalePurpose.getByLabel("Purpose", { exact: true }).fill("Stale purpose draft");
     await stalePurpose.getByLabel("Change reason").fill("My intended change");
+    revisePurpose = await form(owner, "Revise purpose");
     await revisePurpose.getByLabel("Purpose", { exact: true }).fill("Owner's newer scope");
     await revisePurpose.getByLabel("Change reason").fill("Refine scope again");
     await commit(owner, revisePurpose, "Revise purpose");
@@ -347,12 +381,12 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
 
     const originalInvariantId = await member.getByRole("region", { name: "Invariants", exact: true }).getByRole("listitem").filter({ has: member.getByText("Keep exact version provenance", { exact: true }) }).getAttribute("id");
     const memberOriginalInvariant = member.locator(`#${originalInvariantId}`);
-    await disclosureSummary(memberOriginalInvariant, "Revise invariant").click();
-    const staleInvariant = memberOriginalInvariant.getByRole("form", { name: "Revise invariant", exact: true });
+    const staleInvariant = await form(memberOriginalInvariant, "Revise invariant");
     await staleInvariant.getByLabel("Statement").fill("Stale invariant draft");
     await staleInvariant.getByLabel("Source", { exact: true }).fill("Member charter");
     await staleInvariant.getByLabel("Applicability").fill("All evidence");
     await staleInvariant.getByLabel("Change reason").fill("My provenance change");
+    reviseInvariant = await form(owner.locator(`#${originalInvariantId}`), "Revise invariant");
     await reviseInvariant.getByLabel("Statement").fill("Keep every exact source version");
     await reviseInvariant.getByLabel("Change reason").fill("Clarify provenance again");
     await commit(owner, reviseInvariant, "Revise invariant");
@@ -363,7 +397,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(staleInvariant.getByLabel("Source", { exact: true })).toHaveValue("Member charter");
 
     // Lose a response after the server commits, then retry the exact logical request.
-    const retryForm = await form(owner, "Propose invariant");
+    let retryForm = await form(owner, "Propose invariant");
     await retryForm.getByLabel("Statement").fill("Response-loss invariant");
     await retryForm.getByLabel("Source", { exact: true }).fill("Test");
     await retryForm.getByLabel("Applicability").fill("Retry");
@@ -384,6 +418,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     expect((await retriedRequest).postData()).toBe(originalBody);
     await expect(owner.getByRole("region", { name: "Invariants", exact: true }).getByText("Response-loss invariant", { exact: true })).toHaveCount(1);
     // A committed purpose response can be lost while its original draft version stays pinned.
+    revisePurpose = await form(owner, "Revise purpose");
     await revisePurpose.getByLabel("Purpose", { exact: true }).fill("Purpose confirmed after response loss");
     await revisePurpose.getByLabel("Change reason").fill("Retry must not revise twice");
     let lostPurposeBody: string | null = null;
@@ -398,7 +433,10 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     expect(lostPurposeBody).not.toBeNull();
 
     // A different form's commit performs a real refresh, unlike a view-only round trip.
+    retryForm = await form(owner, "Propose invariant");
     await retryForm.getByLabel("Statement").fill("Refresh after lost purpose response");
+    await retryForm.getByLabel("Source", { exact: true }).fill("Test");
+    await retryForm.getByLabel("Applicability").fill("Retry");
     await commit(owner, retryForm, "Propose invariant");
     const ownerHeader = contextHeader(owner);
     await expect(ownerHeader.getByText(/^Purpose v4 · Topic v\d+$/)).toBeVisible();

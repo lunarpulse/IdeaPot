@@ -1,0 +1,547 @@
+//! The "Relate claims" form of the evidence screen (S-02) on the shared form
+//! behaviour: both claims and the kind chosen explicitly, every problem at
+//! once in field order, a claim related to itself refused before any request.
+//! A relation that already exists is the server's to say, tied to the second
+//! claim through the one `SERVER_FIELD_ERRORS` table.
+
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::workbench::{TopicWorkbenchWire, WorkbenchActionWire};
+
+use crate::controls::SelectControl;
+use crate::form::{use_form, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues};
+use crate::i18n::{use_text, Msg};
+use crate::topic_frame::TopicFrameState;
+use crate::workbench::{
+    server_field_name, RELATION_DEPENDS_ON, RELATION_DISPUTES, RELATION_KIND, TO_CLAIM,
+};
+
+/// The fields of the form; the declaration order is the screen order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RelateField {
+    From,
+    Kind,
+    To,
+}
+
+impl RelateField {
+    fn slug(self) -> &'static str {
+        match self {
+            RelateField::From => "from",
+            RelateField::Kind => "kind",
+            RelateField::To => "to",
+        }
+    }
+
+    fn from_server_name(name: &str) -> Option<Self> {
+        match name {
+            RELATION_KIND => Some(RelateField::Kind),
+            TO_CLAIM => Some(RelateField::To),
+            _ => None,
+        }
+    }
+}
+
+/// What has been chosen: the two claims by id and the kind by its server
+/// token; nothing is chosen for the member.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RelateDraft {
+    pub(crate) from: String,
+    pub(crate) kind: String,
+    pub(crate) to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RelateEdit {
+    From(String),
+    Kind(String),
+    To(String),
+}
+
+/// A claim the draft names, when it names one.
+fn chosen_claim(text: &str) -> Option<Uuid> {
+    Uuid::parse_str(text).ok()
+}
+
+fn known_kind(kind: &str) -> bool {
+    kind == RELATION_DEPENDS_ON || kind == RELATION_DISPUTES
+}
+
+/// Every problem the input alone decides, in the server's rules and sentences
+/// (`domain` claim `decide_relate`), all of them, none of them stopping the
+/// others. A duplicate relation needs the record and is the server's.
+pub(crate) fn relate_validate(draft: &RelateDraft) -> Issues<RelateField> {
+    let mut issues = Vec::new();
+    let mut add = |field, message| issues.push(Issue { field, message });
+    let (from, to) = (chosen_claim(&draft.from), chosen_claim(&draft.to));
+    if from.is_none() {
+        add(RelateField::From, Msg::ClaimChoiceRequired);
+    }
+    if !known_kind(&draft.kind) {
+        add(RelateField::Kind, Msg::RelationKindRequired);
+    }
+    match (from, to) {
+        (_, None) => add(RelateField::To, Msg::ClaimChoiceRequired),
+        (Some(from), Some(to)) if from == to => add(RelateField::To, Msg::SelfRelation),
+        _ => {}
+    }
+    Issues::new(issues)
+}
+
+/// The request of a draft that passed [`relate_validate`].
+pub(crate) fn relate_action(draft: &RelateDraft) -> WorkbenchActionWire {
+    WorkbenchActionWire::RelateClaim {
+        claim_id: chosen_claim(&draft.from).unwrap_or_default(),
+        related_claim_id: chosen_claim(&draft.to).unwrap_or_default(),
+        kind: draft.kind.clone(),
+    }
+}
+
+/// Nothing is read to start from, so a draft is always the member's own.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RelateSpec;
+
+impl FormSpec for RelateSpec {
+    type Draft = RelateDraft;
+    type Field = RelateField;
+    type Edit = RelateEdit;
+    type Ctx = ();
+    const FOLLOWS_READ: bool = false;
+
+    fn initial(_: &()) -> RelateDraft {
+        RelateDraft::default()
+    }
+
+    fn apply(draft: &mut RelateDraft, edit: RelateEdit) -> RelateField {
+        match edit {
+            RelateEdit::From(text) => {
+                draft.from = text;
+                RelateField::From
+            }
+            RelateEdit::Kind(text) => {
+                draft.kind = text;
+                RelateField::Kind
+            }
+            RelateEdit::To(text) => {
+                draft.to = text;
+                RelateField::To
+            }
+        }
+    }
+
+    fn validate(draft: &RelateDraft) -> Issues<RelateField> {
+        relate_validate(draft)
+    }
+
+    /// Choosing either claim decides whether the pair relates a claim to
+    /// itself.
+    fn revalidates(field: RelateField) -> bool {
+        field != RelateField::Kind
+    }
+
+    fn action(draft: &RelateDraft) -> WorkbenchActionWire {
+        relate_action(draft)
+    }
+
+    fn field_id(field: RelateField, base: &str) -> String {
+        format!("{base}-{}", field.slug())
+    }
+
+    fn server_field(message: &str) -> Option<RelateField> {
+        server_field_name(message, |name| {
+            RelateField::from_server_name(name).is_some()
+        })
+        .and_then(RelateField::from_server_name)
+    }
+}
+
+/// The form as drawn: the first claim, how it relates, and the second claim.
+#[component]
+pub(crate) fn RelateClaimsFormView(
+    base: String,
+    draft: RelateDraft,
+    issues: Issues<RelateField>,
+    status: Option<FormStatus>,
+    busy: bool,
+    /// Every claim of the topic as `(id, body)`.
+    claims: Vec<(String, String)>,
+    #[props(default)] onedit: EventHandler<RelateEdit>,
+    #[props(default)] onsubmit: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    let error = |field: RelateField| {
+        issues
+            .message_of(field)
+            .map(|message| t.get(message.clone()).into_owned())
+    };
+    let id = |field: RelateField| RelateSpec::field_id(field, &base);
+    let kinds = [
+        (RELATION_DEPENDS_ON, Msg::RelationDependsOn),
+        (RELATION_DISPUTES, Msg::RelationDisputes),
+    ]
+    .map(|(token, label)| (token.to_owned(), t.get(label).into_owned()))
+    .to_vec();
+    rsx! {
+        FormShell {
+            base: base.clone(),
+            name: t.get(Msg::RelateClaimsFormName).into_owned(),
+            submit: t.get(Msg::RelateClaimsSubmit).into_owned(),
+            working: t.get(Msg::FormSubmitting).into_owned(),
+            busy,
+            status,
+            onsubmit,
+            p { class: "type-meta", "{t.get(Msg::ContributionAudienceNote)}" }
+            SelectControl {
+                id: id(RelateField::From),
+                label: t.get(Msg::FromClaimLabel).into_owned(),
+                options: claims.clone(),
+                value: draft.from.clone(),
+                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                error: error(RelateField::From),
+                onchange: move |event: FormEvent| onedit.call(RelateEdit::From(event.value())),
+            }
+            SelectControl {
+                id: id(RelateField::Kind),
+                label: t.get(Msg::RelationKindLabel).into_owned(),
+                options: kinds,
+                value: draft.kind.clone(),
+                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                error: error(RelateField::Kind),
+                onchange: move |event: FormEvent| onedit.call(RelateEdit::Kind(event.value())),
+            }
+            SelectControl {
+                id: id(RelateField::To),
+                label: t.get(Msg::ToClaimLabel).into_owned(),
+                options: claims,
+                value: draft.to.clone(),
+                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                error: error(RelateField::To),
+                onchange: move |event: FormEvent| onedit.call(RelateEdit::To(event.value())),
+            }
+            p { class: "type-meta", "{t.get(Msg::RelationDirectionHelp)}" }
+        }
+    }
+}
+
+/// The "Relate two claims" form on the frame's state.
+#[component]
+pub(crate) fn RelateClaimsForm(data: Rc<TopicWorkbenchWire>, reload_generation: u64) -> Element {
+    let frame = use_context::<TopicFrameState>();
+    let base = "relate-claims".to_owned();
+    let form = use_form(
+        frame.workbench_forms.relate,
+        Uuid::nil(),
+        data.topic_id,
+        base.clone(),
+        reload_generation,
+    );
+    let (draft, issues, status, busy) = form.shown(&());
+    let claims: Vec<(String, String)> = data
+        .claims
+        .iter()
+        .map(|claim| (claim.claim_id.to_string(), claim.body.clone()))
+        .collect();
+    let on_demand = form.slot.on_demand;
+    let (editing, submitting) = (form.clone(), form.clone());
+    rsx! {
+        FormDisclosure {
+            base: base.clone(),
+            label: Msg::RelateClaimsOpen,
+            outcome: Msg::OutcomeRelationRecorded,
+            offered: true,
+            on_demand,
+            data: data.clone(),
+            RelateClaimsFormView {
+                base,
+                draft,
+                issues,
+                status,
+                busy,
+                claims,
+                onedit: move |edit| editing.edit(&(), edit),
+                onsubmit: move |_| submitting.submit(&()),
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+pub(crate) mod tests {
+    use super::*;
+    use crate::form::tests::fixtures;
+    use crate::form::{FormModel, Submission};
+
+    fn id(n: u128) -> String {
+        Uuid::from_u128(n).to_string()
+    }
+
+    fn draft(from: u128, kind: &str, to: u128) -> RelateDraft {
+        RelateDraft {
+            from: id(from),
+            kind: kind.into(),
+            to: id(to),
+        }
+    }
+
+    fn fields(issues: &Issues<RelateField>) -> Vec<RelateField> {
+        [RelateField::From, RelateField::Kind, RelateField::To]
+            .into_iter()
+            .filter(|field| issues.message_of(*field).is_some())
+            .collect()
+    }
+
+    #[test]
+    fn relation_validation_reports_choices_and_self_relation() {
+        // Nothing chosen: all three, in screen order, with the server's sentences.
+        let issues = relate_validate(&RelateDraft::default());
+        assert_eq!(
+            fields(&issues),
+            [RelateField::From, RelateField::Kind, RelateField::To]
+        );
+        assert_eq!(
+            issues.message_of(RelateField::From),
+            Some(&Msg::ClaimChoiceRequired)
+        );
+        assert_eq!(
+            issues.message_of(RelateField::Kind),
+            Some(&Msg::RelationKindRequired)
+        );
+        assert_eq!(
+            issues.first().map(|issue| issue.field),
+            Some(RelateField::From)
+        );
+
+        // The same claim on both sides: refused, on the second.
+        let same = relate_validate(&draft(1, RELATION_DISPUTES, 1));
+        assert_eq!(fields(&same), [RelateField::To]);
+        assert_eq!(same.message_of(RelateField::To), Some(&Msg::SelfRelation));
+
+        // Positive control: two different claims and a kind are fine, both kinds.
+        for kind in [RELATION_DEPENDS_ON, RELATION_DISPUTES] {
+            assert!(relate_validate(&draft(1, kind, 2)).is_empty(), "{kind}");
+        }
+        // An unknown kind is no choice.
+        assert_eq!(
+            fields(&relate_validate(&draft(1, "Supports", 2))),
+            [RelateField::Kind]
+        );
+        // One claim missing is that claim's problem only (never a self relation).
+        assert_eq!(
+            fields(&relate_validate(&RelateDraft {
+                from: id(1),
+                kind: RELATION_DISPUTES.into(),
+                to: String::new(),
+            })),
+            [RelateField::To]
+        );
+    }
+
+    #[test]
+    fn choosing_another_claim_clears_the_self_relation_and_the_count_follows() {
+        let mut model = FormModel::<RelateSpec> {
+            draft: draft(1, RELATION_DISPUTES, 1),
+            ..FormModel::default()
+        };
+        assert_eq!(
+            model.submit(Uuid::from_u128(9)),
+            Submission::Invalid(RelateField::To)
+        );
+        assert_eq!(model.status, Some(FormStatus::Invalid(1)));
+        model.edit(RelateEdit::From(id(2)));
+        assert!(model.issues.is_empty());
+        assert_eq!(model.status, None, "no summary once nothing is left");
+
+        // A problem that still applies stays when another field changes.
+        let mut model = FormModel::<RelateSpec>::default();
+        model.submit(Uuid::from_u128(9));
+        assert_eq!(model.status, Some(FormStatus::Invalid(3)));
+        model.edit(RelateEdit::Kind(RELATION_DEPENDS_ON.into()));
+        assert_eq!(fields(&model.issues), [RelateField::From, RelateField::To]);
+        assert_eq!(model.status, Some(FormStatus::Invalid(2)));
+    }
+
+    #[test]
+    fn the_request_names_both_claims_and_the_kind() {
+        let WorkbenchActionWire::RelateClaim {
+            claim_id,
+            related_claim_id,
+            kind,
+        } = relate_action(&draft(1, RELATION_DEPENDS_ON, 2))
+        else {
+            panic!("a relate request");
+        };
+        assert_eq!(claim_id, Uuid::from_u128(1));
+        assert_eq!(related_claim_id, Uuid::from_u128(2));
+        assert_eq!(kind, "Depends on");
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct Shown {
+        draft: RelateDraft,
+        issues: Vec<Issue<RelateField>>,
+        status: Option<FormStatus>,
+    }
+
+    #[component]
+    fn Harness(shown: Shown) -> Element {
+        let claims = (1..=2)
+            .map(|n| {
+                let claim = fixtures::claim(n, 1);
+                (claim.claim_id.to_string(), claim.body)
+            })
+            .collect();
+        rsx! {
+            RelateClaimsFormView {
+                base: "relate-claims".to_owned(),
+                draft: shown.draft,
+                issues: Issues::new(shown.issues),
+                status: shown.status,
+                busy: false,
+                claims,
+            }
+        }
+    }
+
+    fn render(shown: Shown) -> String {
+        let mut vdom = VirtualDom::new_with_props(Harness, HarnessProps { shown });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn the_relation_form_offers_both_claims_the_kind_and_the_direction() {
+        let html = render(Shown {
+            draft: RelateDraft::default(),
+            issues: vec![],
+            status: None,
+        });
+        // Nothing is chosen for the member: three placeholders, all selected.
+        assert_eq!(html.matches("Choose explicitly").count(), 3, "{html}");
+        assert_eq!(html.matches(" selected").count(), 3, "{html}");
+        assert!(
+            html.contains(&format!("<option value=\"{}\">Claim 1</option>", id(1))),
+            "{html}"
+        );
+        assert!(
+            html.contains("<option value=\"Depends on\">Depends on</option>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<option value=\"Disputes\">Disputes</option>"),
+            "{html}"
+        );
+        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+        assert!(
+            at("id=\"relate-claims-from\"") < at("id=\"relate-claims-kind\"")
+                && at("id=\"relate-claims-kind\"") < at("id=\"relate-claims-to\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("Direction: From claim depends on or disputes To claim. All disputes remain unresolved."),
+            "{html}"
+        );
+        assert!(html.contains(">Relate claims</button>"), "{html}");
+        assert!(
+            !html.contains("aria-invalid") && !html.contains("role=\"alert\""),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_relation_form_renders_errors_linked_to_their_controls() {
+        let html = render(Shown {
+            draft: RelateDraft::default(),
+            issues: vec![
+                Issue {
+                    field: RelateField::From,
+                    message: Msg::ClaimChoiceRequired,
+                },
+                Issue {
+                    field: RelateField::Kind,
+                    message: Msg::RelationKindRequired,
+                },
+                Issue {
+                    field: RelateField::To,
+                    message: Msg::ClaimChoiceRequired,
+                },
+            ],
+            status: Some(FormStatus::Invalid(3)),
+        });
+        let form = &html[html.find("<form").expect("form")..];
+        let form = &form[..form.find('>').expect("form end")];
+        assert!(form.contains("novalidate"), "{html}");
+        assert!(
+            form.contains("aria-describedby=\"relate-claims-status\""),
+            "{html}"
+        );
+        for (slug, sentence) in [
+            ("from", "Choose a claim."),
+            ("kind", "Choose a relation kind"),
+            ("to", "Choose a claim."),
+        ] {
+            let control = &html[html
+                .find(&format!("<select id=\"relate-claims-{slug}\""))
+                .expect("select")..];
+            let control = &control[..control.find('>').expect("select end")];
+            assert!(control.contains("aria-invalid=\"true\""), "{control}");
+            assert!(
+                html.contains(&format!(
+                    "<p id=\"relate-claims-{slug}-error\" class=\"input-control__error\">{sentence}</p>"
+                )),
+                "{html}"
+            );
+        }
+        assert!(
+            html.contains("<span>Not submitted: 3 fields need attention.</span>"),
+            "{html}"
+        );
+    }
+
+    /// Whether the server's `message` shows on the rendered form, on its
+    /// field's control, as it came.
+    pub(crate) fn server_message_is_linked(message: &str) -> bool {
+        let Some(field) = RelateSpec::server_field(message) else {
+            return false;
+        };
+        let html = render(Shown {
+            draft: draft(1, RELATION_DISPUTES, 2),
+            issues: vec![Issue {
+                field,
+                message: Msg::ServerSentence(message.into()),
+            }],
+            status: Some(FormStatus::Rejected(message.into())),
+        });
+        let control_id = RelateSpec::field_id(field, "relate-claims");
+        let Some(at) = html.find(&format!(" id=\"{control_id}\"")) else {
+            return false;
+        };
+        let open = html[..at].rfind('<').unwrap_or(0);
+        let tag = &html[open..at + html[at..].find('>').unwrap_or(0)];
+        tag.contains("aria-invalid=\"true\"")
+            && tag.contains(&format!("{control_id}-error"))
+            && html.contains(&format!(
+                "<p id=\"{control_id}-error\" class=\"input-control__error\">{message}</p>"
+            ))
+    }
+
+    #[test]
+    fn every_mapped_relation_message_is_linked_on_the_rendered_form() {
+        use crate::workbench::SERVER_FIELD_ERRORS;
+        let mut checked = 0;
+        for (message, _) in SERVER_FIELD_ERRORS {
+            if RelateSpec::server_field(message).is_some() {
+                assert!(server_message_is_linked(message), "{message}");
+                checked += 1;
+            }
+        }
+        // The kind, the self relation and the duplicate.
+        assert_eq!(checked, 3);
+        assert_eq!(
+            RelateSpec::server_field("this claim relation already exists"),
+            Some(RelateField::To)
+        );
+        assert!(!server_message_is_linked("Purpose is required"));
+    }
+}

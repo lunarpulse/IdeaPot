@@ -6,13 +6,20 @@
 //! the controls are `controls.rs`'s. A surface's form names its fields and
 //! rules; nothing here knows a surface.
 
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
+use ideapot_wire::workbench::{TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire};
 
-use crate::command::{failure, Failure, CONFLICT};
-use crate::controls::{FeedbackMessage, Tone};
+use crate::command::{failure, Edited, Failure, Retry, CONFLICT};
+use crate::context_header::{ContentView, TopicContext};
+use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg};
 use crate::refusal::topic_read_refusal;
+use crate::workbench::{relation_anchor, submit_workbench};
 
 /// One problem of a form: the field it belongs to and its sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,24 +146,157 @@ pub(crate) fn FormStatusLine(id: String, status: Option<FormStatus>) -> Element 
     }
 }
 
+/// What a confirmed record asks the focus to go to once the read that holds
+/// it is on the screen. `past` is the version the record was at when the
+/// form was drafted: the read holds the commit only when the record is newer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Landing {
+    Claim { id: Uuid, past: Option<u64> },
+    Objection { id: Uuid, past: Option<u64> },
+    Invariant { id: Uuid, past: Option<u64> },
+    Purpose { past: u64 },
+    Relation { from: Uuid, to: Uuid, kind: String },
+}
+
+impl Landing {
+    /// The id of the element that takes the focus.
+    pub(crate) fn element_id(&self) -> String {
+        match self {
+            Landing::Claim { id, .. } => format!("claim-{id}"),
+            Landing::Objection { id, .. } => format!("objection-{id}"),
+            Landing::Invariant { id, .. } => format!("invariant-{id}"),
+            Landing::Purpose { .. } => "context-purpose".to_owned(),
+            Landing::Relation { from, to, kind } => relation_anchor(kind, *from, *to),
+        }
+    }
+
+    /// What the section's `data-focus-deferred` says while the focus waits
+    /// for the content view: the record's id (the element id for what has
+    /// none).
+    pub(crate) fn marker(&self) -> String {
+        match self {
+            Landing::Claim { id, .. }
+            | Landing::Objection { id, .. }
+            | Landing::Invariant { id, .. } => id.to_string(),
+            _ => self.element_id(),
+        }
+    }
+
+    /// Whether `data` holds the commit: the record exists and, when it was
+    /// drafted at a version, is newer than that.
+    pub(crate) fn drawn(&self, data: &TopicWorkbenchWire) -> bool {
+        let newer = |version: u64, past: &Option<u64>| past.is_none_or(|past| version > past);
+        match self {
+            Landing::Claim { id, past } => data
+                .claims
+                .iter()
+                .find(|claim| claim.claim_id == *id)
+                .is_some_and(|claim| newer(claim.version, past)),
+            Landing::Objection { id, past } => data
+                .claims
+                .iter()
+                .flat_map(|claim| claim.objections.iter())
+                .find(|objection| objection.objection_id == *id)
+                .is_some_and(|objection| newer(objection.version, past)),
+            Landing::Invariant { id, past } => data
+                .invariants
+                .iter()
+                .find(|invariant| invariant.invariant_id == *id)
+                .is_some_and(|invariant| newer(invariant.version, past)),
+            Landing::Purpose { past } => data.purpose_version > *past,
+            Landing::Relation { from, to, kind } => data.relations.iter().any(|relation| {
+                relation.claim_id == *from
+                    && relation.related_claim_id == *to
+                    && relation.kind == *kind
+            }),
+        }
+    }
+}
+
+/// Where a confirmed request leaves the focus: the record it made or changed,
+/// from the request that was sent (its pinned versions) and the id the server
+/// answered with. `None` for a request of a form that does not land.
+pub(crate) fn landing_of(action: &WorkbenchActionWire, recorded: Uuid) -> Option<Landing> {
+    use WorkbenchActionWire as Action;
+    Some(match action {
+        Action::RecordClaim { .. } => Landing::Claim {
+            id: recorded,
+            past: None,
+        },
+        Action::ReviewClaim {
+            claim_id, version, ..
+        } => Landing::Claim {
+            id: *claim_id,
+            past: Some(*version),
+        },
+        Action::RaiseObjection { .. } => Landing::Objection {
+            id: recorded,
+            past: None,
+        },
+        Action::MaintainObjection {
+            objection_id,
+            version,
+            ..
+        }
+        | Action::ResolveObjection {
+            objection_id,
+            version,
+            ..
+        } => Landing::Objection {
+            id: *objection_id,
+            past: Some(*version),
+        },
+        Action::RevisePurpose {
+            purpose_version, ..
+        } => Landing::Purpose {
+            past: *purpose_version,
+        },
+        Action::ProposeInvariant { .. } => Landing::Invariant {
+            id: recorded,
+            past: None,
+        },
+        Action::ReviseInvariant {
+            invariant_id,
+            version,
+            ..
+        } => Landing::Invariant {
+            id: *invariant_id,
+            past: Some(*version),
+        },
+        Action::RelateClaim {
+            claim_id,
+            related_claim_id,
+            kind,
+        } => Landing::Relation {
+            from: *claim_id,
+            to: *related_claim_id,
+            kind: kind.clone(),
+        },
+        _ => return None,
+    })
+}
+
 /// The state of a form opened on demand beside what it adds to. It closes only
 /// when the server has confirmed the record and then asks for the focus to go
 /// to that record, once.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OnDemand {
     pub(crate) open: bool,
-    /// What the last confirmed submission recorded; the success sentence is
-    /// shown while it is `Some`.
-    pub(crate) recorded: Option<Uuid>,
+    /// Whether the last confirmed submission's success sentence is shown.
+    pub(crate) recorded: bool,
     /// The record the focus is still to go to, once the read that holds it is
     /// on the screen.
-    pub(crate) focus_pending: Option<Uuid>,
+    pub(crate) focus_pending: Option<Landing>,
+    /// Whether the screen that holds the form has been left: a request the
+    /// frame still sends confirms into the state but must not schedule a
+    /// landing nobody is there for.
+    pub(crate) away: bool,
 }
 
 impl OnDemand {
     pub(crate) fn opened(&mut self) {
         self.open = true;
-        self.recorded = None;
+        self.recorded = false;
         self.focus_pending = None;
     }
 
@@ -164,28 +304,742 @@ impl OnDemand {
         self.open = false;
     }
 
-    pub(crate) fn committed(&mut self, id: Uuid) {
+    pub(crate) fn committed(&mut self, landing: Landing) {
         self.open = false;
-        self.recorded = Some(id);
-        self.focus_pending = Some(id);
+        self.recorded = true;
+        self.focus_pending = (!self.away).then_some(landing);
     }
 
     /// A submission settled: only a confirmed record closes the form; any
     /// failure, an unknown outcome included, leaves it as it is.
-    pub(crate) fn settled(&mut self, outcome: Result<Uuid, &FormStatus>) {
-        if let Ok(id) = outcome {
-            self.committed(id);
+    pub(crate) fn settled(&mut self, outcome: Result<Landing, &FormStatus>) {
+        if let Ok(landing) = outcome {
+            self.committed(landing);
         }
     }
 
     pub(crate) fn focus_applied(&mut self) {
         self.focus_pending = None;
     }
+
+    /// The screen that holds the form is gone: no wait stands, and a record
+    /// confirmed from now on is told (the sentence) but not landed on.
+    pub(crate) fn left(&mut self) {
+        self.away = true;
+        self.focus_pending = None;
+    }
+
+    pub(crate) fn returned(&mut self) {
+        self.away = false;
+    }
+}
+
+/// The focus of a confirmed record: once the read that holds it is on the
+/// screen and shown, the element takes the focus and the wait ends. While the
+/// official view hides the exploration content the attempt is deferred (the
+/// returned landing is the one waiting), and leaving the screen ends the wait:
+/// coming back much later must not pull the focus to an old record. The
+/// draft, the retained request and the success line are not touched.
+pub(crate) fn use_landing(
+    on_demand: Signal<OnDemand>,
+    data: Rc<TopicWorkbenchWire>,
+) -> Signal<Option<Landing>> {
+    let mut on_demand = on_demand;
+    let official = try_use_context::<TopicContext>()
+        .is_some_and(|context| (context.view)() == ContentView::Official);
+    let ready = on_demand()
+        .focus_pending
+        .filter(|landing| landing.drawn(&data));
+    let mut deferred = use_signal(|| None::<Landing>);
+    use_effect(use_reactive!(|ready, official| {
+        let Some(landing) = ready else {
+            if deferred.peek().is_some() {
+                deferred.set(None);
+            }
+            return;
+        };
+        if official {
+            if deferred.peek().as_ref() != Some(&landing) {
+                deferred.set(Some(landing));
+            }
+            return;
+        }
+        spawn(async move {
+            if crate::section_scroll::focus_element_when_shown(&landing.element_id()).await {
+                deferred.set(None);
+                if let Ok(mut state) = on_demand.try_write() {
+                    state.focus_applied();
+                }
+            }
+        });
+    }));
+    // Mounting says the screen is here; leaving ends the wait and tells later
+    // confirmations (answers to requests the frame still sends) that no
+    // screen is there to land on.
+    use_effect(move || {
+        if let Ok(mut state) = on_demand.try_write() {
+            state.returned();
+        }
+    });
+    use_drop(move || {
+        if let Ok(mut state) = on_demand.try_write() {
+            state.left();
+        }
+    });
+    deferred
+}
+
+/// The sentence beside a form's opening button after a confirmed record.
+#[component]
+pub(crate) fn FormOutcome(base: String, text: Msg) -> Element {
+    let t = use_text();
+    rsx! {
+        FeedbackMessage {
+            id: "{base}-outcome",
+            tone: Tone::Success,
+            text: t.get(text).into_owned(),
+        }
+    }
+}
+
+/// The button that opens a form in place (`{base}-toggle`, controlling
+/// `{base}-form`) and, beside it, the success sentence of the last confirmed
+/// record. A form that is no longer offered keeps the sentence and loses the
+/// button.
+#[component]
+pub(crate) fn FormToggle(
+    base: String,
+    label: Msg,
+    outcome: Msg,
+    on_demand: Signal<OnDemand>,
+    offered: bool,
+) -> Element {
+    let t = use_text();
+    let mut on_demand = on_demand;
+    let open = on_demand().open;
+    let recorded = on_demand().recorded;
+    rsx! {
+        if offered {
+            ActionControl {
+                id: "{base}-toggle",
+                label: t.get(label).into_owned(),
+                kind: ActionKind::Primary,
+                expanded: open,
+                controls: "{base}-form",
+                onclick: {
+                    let base = base.clone();
+                    move |_| {
+                        if on_demand.peek().open {
+                            on_demand.write().closed();
+                            crate::section_scroll::focus_element_when_settled(&format!(
+                                "{base}-toggle"
+                            ));
+                        } else {
+                            on_demand.write().opened();
+                            crate::section_scroll::focus_first_field_when_shown(&format!(
+                                "{base}-form"
+                            ));
+                        }
+                    }
+                },
+            }
+        }
+        if recorded {
+            FormOutcome { base: base.clone(), text: outcome }
+        }
+    }
+}
+
+/// The region a form opens into (`{base}-form`): hidden, never unmounted, so
+/// what was typed stays through closing; with its own way to close it.
+#[component]
+pub(crate) fn FormRegion(base: String, on_demand: Signal<OnDemand>, children: Element) -> Element {
+    let t = use_text();
+    let mut on_demand = on_demand;
+    let open = on_demand().open;
+    rsx! {
+        div { id: "{base}-form", class: "section stack", hidden: !open,
+            {children}
+            ActionControl {
+                id: "{base}-close",
+                label: t.get(Msg::FormClose).into_owned(),
+                kind: ActionKind::Secondary,
+                onclick: {
+                    let base = base.clone();
+                    move |_| {
+                        on_demand.write().closed();
+                        crate::section_scroll::focus_element_when_settled(&format!("{base}-toggle"));
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// A form opened in place where it belongs: the opening button with its
+/// success sentence, the form below it, and the focus that follows a confirmed
+/// record. `offered = false` (a finished objection) draws neither button nor
+/// form but keeps the sentence and the waiting focus.
+#[component]
+pub(crate) fn FormDisclosure(
+    base: String,
+    label: Msg,
+    outcome: Msg,
+    offered: bool,
+    on_demand: Signal<OnDemand>,
+    data: Rc<TopicWorkbenchWire>,
+    children: Element,
+) -> Element {
+    let deferred = use_landing(on_demand, data);
+    rsx! {
+        div {
+            class: "section stack",
+            "data-focus-deferred": deferred().map(|landing| landing.marker()),
+            div { class: "action-row",
+                FormToggle {
+                    base: base.clone(),
+                    label,
+                    outcome,
+                    on_demand,
+                    offered,
+                }
+            }
+            if offered {
+                FormRegion { base, on_demand, {children} }
+            }
+        }
+    }
+}
+
+/// The shape every S-02 authoring form has: `form#{base}-form-element`
+/// (named, `novalidate`, described by its status line), its fields in a
+/// fieldset that is disabled while a request is in flight, the submit button
+/// and the status line `{base}-status`. The fields are the children.
+#[component]
+pub(crate) fn FormShell(
+    base: String,
+    name: String,
+    submit: String,
+    working: String,
+    busy: bool,
+    status: Option<FormStatus>,
+    onsubmit: EventHandler<()>,
+    children: Element,
+) -> Element {
+    rsx! {
+        form {
+            id: "{base}-form-element",
+            "aria-label": name,
+            "aria-describedby": status.as_ref().map(|_| format!("{base}-status")),
+            novalidate: true,
+            onsubmit: move |event| {
+                event.prevent_default();
+                onsubmit.call(());
+            },
+            fieldset { class: "form-fields", disabled: busy, {children} }
+            div { class: "action-row",
+                ActionControl {
+                    id: "{base}-submit",
+                    label: submit,
+                    kind: ActionKind::Primary,
+                    submit: true,
+                    busy,
+                    busy_label: working,
+                }
+            }
+            FormStatusLine { id: format!("{base}-status"), status: status.clone() }
+        }
+    }
+}
+
+/// What a form kind is: its draft, its fields (declaration order is screen
+/// order), the rules that need only the input, and the request a valid draft
+/// makes. Everything about when and how a submission is sent and answered is
+/// [`FormModel`]'s, the same for every kind.
+pub(crate) trait FormSpec: Clone + PartialEq + Debug + 'static {
+    type Draft: Clone + Default + PartialEq + Debug;
+    type Field: Copy + Ord + Debug;
+    type Edit;
+    /// What the form reads from the workbench: its target and the current
+    /// values a revision starts from.
+    type Ctx;
+
+    /// Whether an untouched draft is the read itself (a revision starts from
+    /// the current values, a review from the current citations) until the
+    /// first edit pins what it was drafted against.
+    const FOLLOWS_READ: bool;
+
+    /// What the read says an untouched draft is, versions and baselines
+    /// included.
+    fn initial(ctx: &Self::Ctx) -> Self::Draft;
+    /// Applies the edit and says which field it changed.
+    fn apply(draft: &mut Self::Draft, edit: Self::Edit) -> Self::Field;
+    /// Every problem the client can know, none stopping the others.
+    fn validate(draft: &Self::Draft) -> Issues<Self::Field>;
+    /// Whether changing the field changes which other fields apply.
+    fn revalidates(field: Self::Field) -> bool;
+    /// The request of a draft that passed [`FormSpec::validate`].
+    fn action(draft: &Self::Draft) -> WorkbenchActionWire;
+    /// The id of the field's control (the group's, for a group).
+    fn field_id(field: Self::Field, base: &str) -> String;
+    /// The field a server refusal's sentence is tied to, among the fields this
+    /// form draws.
+    fn server_field(message: &str) -> Option<Self::Field>;
+}
+
+/// What a submit asks the form to do.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Submission<F> {
+    /// Problems were found: nothing is sent; the first field with one.
+    Invalid(F),
+    /// The input changed while an earlier submission is unconfirmed.
+    Edited,
+    /// A request is in flight.
+    Busy,
+    /// Send this request (a retained one, for an unchanged retry).
+    Send(Box<WorkbenchCommandWire>),
+}
+
+/// How an answer ended and the field to focus: the record the server confirmed,
+/// or the failure's status.
+pub(crate) type Settled<F> = (Result<Uuid, FormStatus>, Option<F>);
+
+/// A form's state, kept by the topic frame so it outlives a move between the
+/// topic's screens: the draft, its problems, the status line and the retained
+/// request. Every rule of what a submit, an edit, a result or a reload does is
+/// a method here, with no signal in it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FormModel<S: FormSpec> {
+    pub(crate) draft: S::Draft,
+    /// Whether `draft` is not what the member typed but what the read says
+    /// (see [`FormSpec::FOLLOWS_READ`]); the first edit or submit pins it.
+    pub(crate) following: bool,
+    pub(crate) issues: Issues<S::Field>,
+    pub(crate) status: Option<FormStatus>,
+    /// The retained request; its `conflicted` flag, not the status line, says
+    /// the draft is a rejected one that an explicit reload discards.
+    pub(crate) retry: Retry<WorkbenchCommandWire>,
+    pub(crate) applied_reload: Option<u64>,
+    /// Bumped by every reset: a request sent before it is a stale one, and
+    /// its late answer settles nothing.
+    pub(crate) generation: u64,
+}
+
+impl<S: FormSpec> Default for FormModel<S> {
+    fn default() -> Self {
+        Self {
+            draft: S::Draft::default(),
+            following: S::FOLLOWS_READ,
+            issues: Issues::none(),
+            status: None,
+            retry: Retry::new(),
+            applied_reload: None,
+            generation: 0,
+        }
+    }
+}
+
+impl<S: FormSpec> FormModel<S> {
+    /// Back to nothing (a refusal of the topic); a request still in flight
+    /// belongs to the generation before and is dropped when it answers.
+    pub(crate) fn reset(&mut self) {
+        let next = self.generation + 1;
+        *self = Self::default();
+        self.generation = next;
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.retry.pending
+    }
+
+    /// Whether a request of this form is in flight or its outcome is unknown:
+    /// the form stays where the member can confirm it, whatever the read says.
+    pub(crate) fn unsettled(&self) -> bool {
+        self.retry.pending || self.retry.unknown
+    }
+
+    /// The draft as drawn: the member's, or the read's while untouched.
+    pub(crate) fn shown(&self, ctx: &S::Ctx) -> S::Draft {
+        if self.following {
+            S::initial(ctx)
+        } else {
+            self.draft.clone()
+        }
+    }
+
+    /// The first touch pins what the draft was drafted against (the target's
+    /// version, a review's citation baseline); after it the read no longer
+    /// moves the draft.
+    pub(crate) fn pin(&mut self, ctx: &S::Ctx) {
+        if self.following {
+            self.draft = S::initial(ctx);
+            self.following = false;
+        }
+    }
+
+    /// Whether `generation` is a reload this model has not seen.
+    pub(crate) fn reload_is_new(&self, generation: u64) -> bool {
+        self.applied_reload != Some(generation)
+    }
+
+    /// An explicit read again discards only a conflicted draft (never a live
+    /// refresh) and forgets only a conflicted request; an in-flight or unknown
+    /// one keeps its exact request. A discarded revision starts from the
+    /// current values again.
+    pub(crate) fn observe_reload(&mut self, generation: u64) {
+        let seen = self.applied_reload.replace(generation);
+        if seen.is_none() || seen == Some(generation) {
+            return;
+        }
+        if self.retry.conflicted {
+            self.draft = S::Draft::default();
+            self.following = S::FOLLOWS_READ;
+            self.issues = Issues::none();
+            self.status = None;
+        }
+        self.retry.reloaded();
+    }
+
+    /// Applies an edit: the edited field's problem goes, and with a change of
+    /// a field that decides which others apply so does every problem that no
+    /// longer applies (a server refusal keeps its sentence until its own
+    /// field is edited); a count that was shown follows.
+    pub(crate) fn edit(&mut self, edit: S::Edit) {
+        let field = S::apply(&mut self.draft, edit);
+        self.issues.clear(field);
+        if S::revalidates(field) {
+            let current = S::validate(&self.draft);
+            self.issues.retain(|issue| {
+                matches!(issue.message, Msg::ServerSentence(_))
+                    || current.message_of(issue.field).is_some()
+            });
+        }
+        if matches!(self.status, Some(FormStatus::Invalid(_))) {
+            self.status = (!self.issues.is_empty()).then(|| FormStatus::Invalid(self.issues.len()));
+        }
+    }
+
+    /// One submit. An unconfirmed earlier submission is checked first: only
+    /// the same input confirms it, a changed one (valid or not) is not sent and
+    /// moves no focus. Otherwise every problem is found before anything is sent.
+    pub(crate) fn submit(&mut self, topic_id: Uuid) -> Submission<S::Field> {
+        if self.retry.pending {
+            return Submission::Busy;
+        }
+        let candidate = WorkbenchCommandWire {
+            command_id: Uuid::now_v7(),
+            topic_id,
+            action: S::action(&self.draft),
+        };
+        if !self.retry.unknown {
+            let found = S::validate(&self.draft);
+            if let Some(first) = found.first() {
+                let field = first.field;
+                self.status = Some(FormStatus::Invalid(found.len()));
+                self.issues = found;
+                return Submission::Invalid(field);
+            }
+        }
+        match self.retry.resubmit(0, candidate) {
+            Ok(Some(request)) => {
+                self.issues = Issues::none();
+                self.status = None;
+                Submission::Send(Box::new(request))
+            }
+            Ok(None) => Submission::Busy,
+            Err(Edited) => {
+                self.status = Some(FormStatus::UnconfirmedEdited);
+                Submission::Edited
+            }
+        }
+    }
+
+    /// The server's answer. Only a confirmed record clears the draft (the next
+    /// one starts from the read again); every failure keeps it. Returns how it
+    /// ended and the field to focus. `None` when the request was sent before a
+    /// reset: its answer is dropped.
+    pub(crate) fn settle(
+        &mut self,
+        generation: u64,
+        result: Result<Uuid, ServerFnError>,
+    ) -> Option<Settled<S::Field>> {
+        if generation != self.generation {
+            return None;
+        }
+        Some(match result {
+            Ok(recorded) => {
+                self.retry.succeeded();
+                self.draft = S::Draft::default();
+                self.following = S::FOLLOWS_READ;
+                self.issues = Issues::none();
+                self.status = None;
+                (Ok(recorded), None)
+            }
+            Err(error) => {
+                self.retry.failed(&failure(&error));
+                let failed = classify(&error);
+                let tied = match &failed {
+                    FormStatus::Rejected(text) => S::server_field(text).map(|field| {
+                        Issues::new(vec![Issue {
+                            field,
+                            message: Msg::ServerSentence(text.clone()),
+                        }])
+                    }),
+                    _ => None,
+                }
+                .unwrap_or_default();
+                let target = tied.first().map(|issue| issue.field);
+                self.issues = tied;
+                self.status = Some(failed.clone());
+                (Err(failed), target)
+            }
+        })
+    }
+}
+
+/// One form's frame state: its model and the on-demand state of the section
+/// that holds it.
+pub(crate) struct FormSlot<S: FormSpec> {
+    pub(crate) model: Signal<FormModel<S>>,
+    pub(crate) on_demand: Signal<OnDemand>,
+}
+
+impl<S: FormSpec> Clone for FormSlot<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: FormSpec> Copy for FormSlot<S> {}
+
+impl<S: FormSpec> PartialEq for FormSlot<S> {
+    fn eq(&self, other: &Self) -> bool {
+        self.model == other.model && self.on_demand == other.on_demand
+    }
+}
+
+/// A request the frame sends for one form: where its answer settles, and the
+/// form's id base for the focus that follows it.
+#[derive(Clone)]
+pub(crate) struct Outgoing {
+    key: Uuid,
+    generation: u64,
+    base: String,
+    request: WorkbenchCommandWire,
+}
+
+/// The frame's states of one kind of form, by target (the claim, objection or
+/// invariant it is about; the nil id for a form of the topic itself). A state
+/// appears when its form is first opened or touched and lives with the frame:
+/// leaving the evidence screen, closing the form or a failed read keeps it.
+/// The frame sends the requests, so an answer that arrives while the screen is
+/// away still settles the state.
+pub(crate) struct FormStore<S: FormSpec> {
+    slots: Signal<BTreeMap<Uuid, FormSlot<S>>>,
+    owner: ScopeId,
+    send: Callback<Outgoing>,
+}
+
+impl<S: FormSpec> Clone for FormStore<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: FormSpec> Copy for FormStore<S> {}
+
+impl<S: FormSpec> PartialEq for FormStore<S> {
+    fn eq(&self, other: &Self) -> bool {
+        self.slots == other.slots && self.owner == other.owner && self.send == other.send
+    }
+}
+
+/// The store of one kind of form, created once per topic by the topic frame.
+pub(crate) fn use_form_store<S: FormSpec>(workbench_revision: Signal<u64>) -> FormStore<S> {
+    let slots = use_signal(BTreeMap::<Uuid, FormSlot<S>>::new);
+    let owner = dioxus::core::current_scope_id();
+    let mut workbench_revision = workbench_revision;
+    let send = use_callback(move |outgoing: Outgoing| {
+        spawn(async move {
+            let Outgoing {
+                key,
+                generation,
+                base,
+                request,
+            } = outgoing;
+            let action = request.action.clone();
+            let result = submit_workbench(request)
+                .await
+                .map(|recorded| recorded.target_id);
+            let Some(slot) = slots.peek().get(&key).copied() else {
+                return;
+            };
+            let (mut model, mut on_demand) = (slot.model, slot.on_demand);
+            let Some((settled, focus)) = model.write().settle(generation, result) else {
+                return;
+            };
+            match settled {
+                Ok(recorded) => {
+                    if let Some(landing) = landing_of(&action, recorded) {
+                        on_demand.write().settled(Ok(landing));
+                    }
+                    workbench_revision += 1;
+                    crate::section_scroll::focus_element_when_settled(&format!("{base}-toggle"));
+                }
+                Err(status) => {
+                    on_demand.write().settled(Err(&status));
+                    if let Some(field) = focus {
+                        crate::section_scroll::focus_field_when_drawn(&S::field_id(field, &base));
+                    }
+                }
+            }
+        });
+    });
+    FormStore { slots, owner, send }
+}
+
+impl<S: FormSpec> FormStore<S> {
+    /// The state of the form for `key`, made when first asked for.
+    pub(crate) fn slot(self, key: Uuid) -> FormSlot<S> {
+        if let Some(slot) = self.slots.peek().get(&key).copied() {
+            return slot;
+        }
+        let slot = FormSlot {
+            model: Signal::new_in_scope(FormModel::default(), self.owner),
+            on_demand: Signal::new_in_scope(OnDemand::default(), self.owner),
+        };
+        let mut slots = self.slots;
+        slots.write().insert(key, slot);
+        slot
+    }
+
+    /// What a coded refusal of the topic does: nothing protected stays.
+    pub(crate) fn reset(self) {
+        let slots: Vec<FormSlot<S>> = self.slots.peek().values().copied().collect();
+        for slot in slots {
+            let (mut model, mut on_demand) = (slot.model, slot.on_demand);
+            model.write().reset();
+            let away = on_demand.peek().away;
+            on_demand.set(OnDemand {
+                away,
+                ..OnDemand::default()
+            });
+        }
+    }
+
+    /// An explicit read again, seen by the frame whether or not a screen shows
+    /// the form: a conflicted draft is discarded now, and a request still in
+    /// flight keeps its place, so an answer that conflicts later is not
+    /// mistaken for one an earlier read again already covered.
+    pub(crate) fn observe_reload(self, generation: u64) {
+        let slots: Vec<FormSlot<S>> = self.slots.peek().values().copied().collect();
+        for slot in slots {
+            let mut model = slot.model;
+            if model.peek().reload_is_new(generation) {
+                model.write().observe_reload(generation);
+            }
+        }
+    }
+}
+
+/// A form's handle in a component: the state for its target, sending through
+/// the frame, and the rules every form of the kind follows on an edit, a submit
+/// and a reload.
+pub(crate) struct FormHandle<S: FormSpec> {
+    pub(crate) slot: FormSlot<S>,
+    key: Uuid,
+    topic_id: Uuid,
+    base: String,
+    send: Callback<Outgoing>,
+}
+
+impl<S: FormSpec> Clone for FormHandle<S> {
+    fn clone(&self) -> Self {
+        Self {
+            slot: self.slot,
+            key: self.key,
+            topic_id: self.topic_id,
+            base: self.base.clone(),
+            send: self.send,
+        }
+    }
+}
+
+/// The handle of the form of `store` for `key`; it observes the reload
+/// generation (an explicit read again discards a conflicted draft).
+pub(crate) fn use_form<S: FormSpec>(
+    store: FormStore<S>,
+    key: Uuid,
+    topic_id: Uuid,
+    base: String,
+    reload_generation: u64,
+) -> FormHandle<S> {
+    let slot = store.slot(key);
+    let mut model = slot.model;
+    use_effect(use_reactive!(|reload_generation| {
+        if model.peek().reload_is_new(reload_generation) {
+            model.write().observe_reload(reload_generation);
+        }
+    }));
+    FormHandle {
+        slot,
+        key,
+        topic_id,
+        base,
+        send: store.send,
+    }
+}
+
+impl<S: FormSpec> FormHandle<S> {
+    /// The draft, problems, status line and busy flag to draw.
+    pub(crate) fn shown(
+        &self,
+        ctx: &S::Ctx,
+    ) -> (S::Draft, Issues<S::Field>, Option<FormStatus>, bool) {
+        let model = self.slot.model.read();
+        (
+            model.shown(ctx),
+            model.issues.clone(),
+            model.status.clone(),
+            model.busy(),
+        )
+    }
+
+    pub(crate) fn edit(&self, ctx: &S::Ctx, edit: S::Edit) {
+        let mut model = self.slot.model;
+        let mut model = model.write();
+        model.pin(ctx);
+        model.edit(edit);
+    }
+
+    /// Submits; an invalid draft moves the focus to its first problem.
+    pub(crate) fn submit(&self, ctx: &S::Ctx) {
+        let mut model = self.slot.model;
+        let submission = {
+            let mut model = model.write();
+            model.pin(ctx);
+            model.submit(self.topic_id)
+        };
+        let generation = model.peek().generation;
+        match submission {
+            Submission::Invalid(field) => {
+                crate::section_scroll::focus_field_when_drawn(&S::field_id(field, &self.base));
+            }
+            Submission::Send(request) => self.send.call(Outgoing {
+                key: self.key,
+                generation,
+                base: self.base.clone(),
+                request: *request,
+            }),
+            Submission::Edited | Submission::Busy => {}
+        }
+    }
 }
 
 #[cfg(all(test, feature = "server"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use ideapot_wire::workbench::ClaimRelationWire;
     use ideapot_wire::MessageCodeWire;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -277,6 +1131,7 @@ mod tests {
     #[test]
     fn on_demand_closes_and_targets_only_after_commit() {
         let id = Uuid::now_v7();
+        let landing = Landing::Claim { id, past: None };
         let mut form = OnDemand::default();
         form.opened();
         assert!(form.open);
@@ -292,22 +1147,22 @@ mod tests {
         ] {
             form.settled(Err(&status));
             assert!(form.open, "{status:?}");
-            assert_eq!(form.recorded, None, "{status:?}");
+            assert!(!form.recorded, "{status:?}");
             assert_eq!(form.focus_pending, None, "{status:?}");
         }
 
-        form.settled(Ok(id));
+        form.settled(Ok(landing.clone()));
         assert!(!form.open);
-        assert_eq!(form.recorded, Some(id));
-        assert_eq!(form.focus_pending, Some(id));
+        assert!(form.recorded);
+        assert_eq!(form.focus_pending, Some(landing));
 
         form.focus_applied();
         assert_eq!(form.focus_pending, None);
-        assert_eq!(form.recorded, Some(id), "the sentence outlives the focus");
+        assert!(form.recorded, "the sentence outlives the focus");
 
         form.opened();
         assert!(form.open);
-        assert_eq!(form.recorded, None);
+        assert!(!form.recorded);
     }
 
     #[test]
@@ -320,5 +1175,621 @@ mod tests {
         );
         assert_eq!(FormStatus::UnconfirmedEdited.tone(), Tone::Warning);
         assert_eq!(FormStatus::Unknown.tone(), Tone::Error);
+    }
+
+    // ── The shared model, on a small form of its own ──
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Note;
+
+    #[derive(Debug, Clone, Default, PartialEq)]
+    struct NoteDraft {
+        text: String,
+        reason: String,
+        version: u64,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum NoteField {
+        Text,
+        Reason,
+    }
+
+    enum NoteEdit {
+        Text(String),
+        Reason(String),
+    }
+
+    /// What the read says: the current text and its version.
+    type NoteCtx = (String, u64);
+
+    impl FormSpec for Note {
+        type Draft = NoteDraft;
+        type Field = NoteField;
+        type Edit = NoteEdit;
+        type Ctx = NoteCtx;
+        const FOLLOWS_READ: bool = true;
+
+        fn initial(ctx: &NoteCtx) -> NoteDraft {
+            NoteDraft {
+                text: ctx.0.clone(),
+                reason: String::new(),
+                version: ctx.1,
+            }
+        }
+
+        fn apply(draft: &mut NoteDraft, edit: NoteEdit) -> NoteField {
+            match edit {
+                NoteEdit::Text(text) => {
+                    draft.text = text;
+                    NoteField::Text
+                }
+                NoteEdit::Reason(reason) => {
+                    draft.reason = reason;
+                    NoteField::Reason
+                }
+            }
+        }
+
+        fn validate(draft: &NoteDraft) -> Issues<NoteField> {
+            let mut issues = Vec::new();
+            if draft.reason.trim().is_empty() {
+                issues.push(Issue {
+                    field: NoteField::Reason,
+                    message: Msg::ClaimBodyRequired,
+                });
+            }
+            if draft.text.trim().is_empty() {
+                issues.push(Issue {
+                    field: NoteField::Text,
+                    message: Msg::ClaimBodyRequired,
+                });
+            }
+            Issues::new(issues)
+        }
+
+        fn revalidates(_: NoteField) -> bool {
+            false
+        }
+
+        fn action(draft: &NoteDraft) -> WorkbenchActionWire {
+            WorkbenchActionWire::RevisePurpose {
+                purpose_version: draft.version,
+                purpose: draft.text.clone(),
+                reason: draft.reason.clone(),
+            }
+        }
+
+        fn field_id(field: NoteField, base: &str) -> String {
+            match field {
+                NoteField::Text => format!("{base}-text"),
+                NoteField::Reason => format!("{base}-reason"),
+            }
+        }
+
+        fn server_field(message: &str) -> Option<NoteField> {
+            (message == "Purpose is required").then_some(NoteField::Text)
+        }
+    }
+
+    type NoteModel = FormModel<Note>;
+
+    fn read(text: &str, version: u64) -> NoteCtx {
+        (text.to_owned(), version)
+    }
+
+    fn touched(model: &mut NoteModel, ctx: &NoteCtx, reason: &str) {
+        model.pin(ctx);
+        model.edit(NoteEdit::Reason(reason.into()));
+    }
+
+    fn sent(model: &mut NoteModel) -> WorkbenchCommandWire {
+        match model.submit(Uuid::from_u128(9)) {
+            Submission::Send(request) => *request,
+            other => panic!("expected a request, got {other:?}"),
+        }
+    }
+
+    fn lost() -> ServerFnError {
+        ServerFnError::Request(dioxus::fullstack::RequestError::Request("offline".into()))
+    }
+
+    #[test]
+    fn a_model_follows_the_read_until_the_first_edit_and_then_keeps_its_pin() {
+        let mut model = NoteModel::default();
+        // Untouched: the read is the draft, whatever it becomes.
+        assert_eq!(model.shown(&read("Now", 3)).version, 3);
+        let later = model.shown(&read("Later", 4));
+        assert_eq!((later.text.as_str(), later.version), ("Later", 4));
+
+        // The first edit pins what the draft was drafted against.
+        touched(&mut model, &read("Later", 4), "Scope grew");
+        let pinned = model.shown(&read("Newest", 5));
+        assert_eq!((pinned.text.as_str(), pinned.version), ("Later", 4));
+        // And the request carries the pinned version, not the read's.
+        let request = sent(&mut model);
+        let WorkbenchActionWire::RevisePurpose {
+            purpose_version,
+            purpose,
+            ..
+        } = request.action
+        else {
+            panic!("a purpose revision");
+        };
+        assert_eq!((purpose_version, purpose.as_str()), (4, "Later"));
+
+        // A confirmed record starts the next draft from the read again.
+        let generation = model.generation;
+        let _ = model.settle(generation, Ok(Uuid::from_u128(1)));
+        assert_eq!(model.shown(&read("Newest", 5)).version, 5);
+    }
+
+    #[test]
+    fn a_conflicted_draft_returns_to_the_read_on_read_again() {
+        let mut model = NoteModel::default();
+        model.observe_reload(1);
+        touched(&mut model, &read("Mine", 3), "Because");
+        sent(&mut model);
+        let generation = model.generation;
+        let conflict = ServerFnError::ServerError {
+            message: CONFLICT.into(),
+            code: 500,
+            details: None,
+        };
+        let _ = model.settle(generation, Err(conflict));
+        assert!(model.retry.conflicted);
+        // A live refresh of the same read changes nothing.
+        model.observe_reload(1);
+        assert_eq!(model.shown(&read("Theirs", 4)).text, "Mine");
+        // Read again: the discarded draft is the read's current values.
+        model.observe_reload(2);
+        let shown = model.shown(&read("Theirs", 4));
+        assert_eq!((shown.text.as_str(), shown.version), ("Theirs", 4));
+        assert!(shown.reason.is_empty());
+        assert!(model.issues.is_empty() && model.status.is_none());
+        assert_eq!(model.retry, Retry::new());
+    }
+
+    #[test]
+    fn an_unknown_outcome_is_compared_before_the_rules() {
+        let mut model = NoteModel::default();
+        touched(&mut model, &read("Mine", 3), "Because");
+        let first = sent(&mut model);
+        let generation = model.generation;
+        let _ = model.settle(generation, Err(lost()));
+        // Changed to something the rules refuse: not "invalid", not sent.
+        model.edit(NoteEdit::Reason(String::new()));
+        assert_eq!(model.submit(Uuid::from_u128(9)), Submission::Edited);
+        assert_eq!(model.status, Some(FormStatus::UnconfirmedEdited));
+        assert!(model.issues.is_empty());
+        // Put back, the retained request goes out again unchanged.
+        model.edit(NoteEdit::Reason("Because".into()));
+        assert_eq!(sent(&mut model), first);
+    }
+
+    #[test]
+    fn a_late_answer_after_reset_settles_nothing() {
+        for stale in [Err(lost()), Ok(Uuid::from_u128(5))] {
+            let mut model = NoteModel::default();
+            touched(&mut model, &read("Mine", 3), "Because");
+            let _ = sent(&mut model);
+            let old = model.generation;
+            model.reset();
+            assert_ne!(model.generation, old);
+            touched(&mut model, &read("Mine", 3), "Typed after");
+            assert!(model.settle(old, stale).is_none());
+            assert_eq!(model.draft.reason, "Typed after");
+            assert_eq!(model.retry, Retry::new());
+            assert!(matches!(
+                model.submit(Uuid::from_u128(9)),
+                Submission::Send(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_coded_refusal_of_a_submission_keeps_the_draft_and_the_frame() {
+        let mut model = NoteModel::default();
+        touched(&mut model, &read("Mine", 3), "Because");
+        sent(&mut model);
+        let generation = model.generation;
+        let refusal = crate::routes::topic_refused("not found");
+        let (settled, focus) = model
+            .settle(generation, Err(refusal))
+            .expect("a current request");
+        assert_eq!(settled, Err(FormStatus::TopicUnavailable));
+        assert_eq!(focus, None, "nothing to focus");
+        assert_eq!(model.status, Some(FormStatus::TopicUnavailable));
+        assert_eq!(model.draft.reason, "Because", "the draft stays");
+        assert_eq!(model.generation, generation, "the frame is not cleared");
+        assert!(!model.retry.unknown && !model.retry.conflicted);
+        // The same input goes out again as a new submission.
+        assert!(matches!(
+            model.submit(Uuid::from_u128(9)),
+            Submission::Send(_)
+        ));
+    }
+
+    #[test]
+    fn a_rejection_of_a_mapped_sentence_names_its_field_and_other_rejections_none() {
+        let mut model = NoteModel::default();
+        touched(&mut model, &read("Mine", 3), "Because");
+        sent(&mut model);
+        let generation = model.generation;
+        let (_, focus) = model
+            .settle(generation, Err(plain("Purpose is required")))
+            .expect("current");
+        assert_eq!(focus, Some(NoteField::Text));
+        assert_eq!(
+            model.issues.message_of(NoteField::Text),
+            Some(&Msg::ServerSentence("Purpose is required".into()))
+        );
+        // Editing the field the sentence is on clears it.
+        model.edit(NoteEdit::Text("Other".into()));
+        assert!(model.issues.is_empty());
+
+        sent(&mut model);
+        let generation = model.generation;
+        let (_, focus) = model
+            .settle(generation, Err(plain("Unmapped validation")))
+            .expect("current");
+        assert_eq!(focus, None);
+        assert!(model.issues.is_empty());
+    }
+
+    #[test]
+    fn landing_is_drawn_only_when_the_read_holds_the_commit() {
+        let (claim_id, objection_id, invariant_id) =
+            (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut claim = fixtures::claim(1, 2);
+        claim.objections = vec![fixtures::objection(2, 5)];
+        let mut data = fixtures::topic_data(vec![claim]);
+        data.invariants = vec![fixtures::invariant(3, 4)];
+        data.purpose_version = 3;
+        data.relations = vec![ClaimRelationWire {
+            claim_id,
+            related_claim_id: Uuid::from_u128(9),
+            kind: "Depends on".into(),
+            status: "unresolved".into(),
+        }];
+        let drawn = |landing: Landing| landing.drawn(&data);
+
+        // A new record only has to be there.
+        assert!(drawn(Landing::Claim {
+            id: claim_id,
+            past: None
+        }));
+        assert!(!drawn(Landing::Claim {
+            id: Uuid::from_u128(77),
+            past: None
+        }));
+        // A changed record has to be newer than the version it was drafted at.
+        assert!(drawn(Landing::Claim {
+            id: claim_id,
+            past: Some(1)
+        }));
+        assert!(!drawn(Landing::Claim {
+            id: claim_id,
+            past: Some(2)
+        }));
+        assert!(drawn(Landing::Objection {
+            id: objection_id,
+            past: Some(4)
+        }));
+        assert!(!drawn(Landing::Objection {
+            id: objection_id,
+            past: Some(5)
+        }));
+        assert!(drawn(Landing::Objection {
+            id: objection_id,
+            past: None
+        }));
+        assert!(drawn(Landing::Invariant {
+            id: invariant_id,
+            past: Some(3)
+        }));
+        assert!(!drawn(Landing::Invariant {
+            id: invariant_id,
+            past: Some(4)
+        }));
+        assert!(drawn(Landing::Purpose { past: 2 }));
+        assert!(!drawn(Landing::Purpose { past: 3 }));
+        // A relation has no version: all three values must match.
+        let relation = |kind: &str, to: u128| Landing::Relation {
+            from: claim_id,
+            to: Uuid::from_u128(to),
+            kind: kind.into(),
+        };
+        assert!(drawn(relation("Depends on", 9)));
+        assert!(!drawn(relation("Disputes", 9)));
+        assert!(!drawn(relation("Depends on", 8)));
+    }
+
+    #[test]
+    fn a_confirmed_request_lands_on_the_record_it_made_or_changed() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let recorded = Uuid::from_u128(40);
+        let review = WorkbenchActionWire::ReviewClaim {
+            claim_id: a,
+            version: 3,
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            condition: None,
+            result: "Kept".into(),
+            interprets: None,
+        };
+        assert_eq!(
+            landing_of(&review, recorded),
+            Some(Landing::Claim {
+                id: a,
+                past: Some(3)
+            })
+        );
+        let relate = WorkbenchActionWire::RelateClaim {
+            claim_id: a,
+            related_claim_id: b,
+            kind: "Disputes".into(),
+        };
+        assert_eq!(
+            landing_of(&relate, recorded),
+            Some(Landing::Relation {
+                from: a,
+                to: b,
+                kind: "Disputes".into()
+            })
+        );
+        // A new objection or invariant is the id the server answered with.
+        let raise = WorkbenchActionWire::RaiseObjection {
+            claim_id: a,
+            version: 1,
+            cited_evidence: None,
+            reason: "Why".into(),
+        };
+        assert_eq!(
+            landing_of(&raise, recorded),
+            Some(Landing::Objection {
+                id: recorded,
+                past: None
+            })
+        );
+        // A resolution that corrected the claim still lands on the objection.
+        let resolve = WorkbenchActionWire::ResolveObjection {
+            objection_id: b,
+            version: 2,
+            claim_version: 1,
+            status: "Accepted".into(),
+            known_reason: None,
+            state: "Uncertainty".into(),
+            evidence: vec![],
+            condition: None,
+            result: "Kept".into(),
+        };
+        assert_eq!(
+            landing_of(&resolve, a),
+            Some(Landing::Objection {
+                id: b,
+                past: Some(2)
+            })
+        );
+        // A material form does not land.
+        let withdraw = WorkbenchActionWire::WithdrawMaterial {
+            material_id: a,
+            reason: "Why".into(),
+        };
+        assert_eq!(landing_of(&withdraw, recorded), None);
+    }
+
+    #[test]
+    fn relation_anchor_keeps_the_dispute_form() {
+        let (from, to) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        assert_eq!(
+            relation_anchor("Disputes", from, to),
+            format!("relation-disputes-{from}-{to}")
+        );
+        assert_eq!(
+            relation_anchor("Depends on", from, to),
+            format!("relation-depends-on-{from}-{to}")
+        );
+        // The perspective notice names a dispute by the same anchor.
+        assert_eq!(
+            relation_anchor("Disputes", from.to_string(), to.to_string()),
+            relation_anchor("Disputes", from, to)
+        );
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct Disclosed {
+        offered: bool,
+        recorded: bool,
+    }
+
+    #[component]
+    fn DisclosureHarness(shown: Disclosed) -> Element {
+        let on_demand = use_signal(|| OnDemand {
+            open: false,
+            recorded: shown.recorded,
+            focus_pending: None,
+            ..OnDemand::default()
+        });
+        rsx! {
+            FormDisclosure {
+                base: "review-claim-1",
+                label: Msg::RecordClaimOpen,
+                outcome: Msg::ClaimRecorded,
+                offered: shown.offered,
+                on_demand,
+                data: std::rc::Rc::new(fixtures::topic_data(vec![])),
+                p { id: "inside", "the form" }
+            }
+        }
+    }
+
+    fn disclosed(offered: bool, recorded: bool) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            DisclosureHarness,
+            DisclosureHarnessProps {
+                shown: Disclosed { offered, recorded },
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn an_unoffered_toggle_keeps_its_outcome() {
+        let html = disclosed(false, true);
+        assert!(!html.contains("review-claim-1-toggle"), "{html}");
+        assert!(!html.contains("review-claim-1-form"), "{html}");
+        assert!(!html.contains("the form"), "{html}");
+        assert!(html.contains("id=\"review-claim-1-outcome\""), "{html}");
+        assert!(html.contains("Claim recorded."), "{html}");
+
+        // Positive control: offered, the toggle controls the hidden region.
+        let html = disclosed(true, true);
+        assert!(html.contains("id=\"review-claim-1-toggle\""), "{html}");
+        assert!(
+            html.contains("aria-controls=\"review-claim-1-form\""),
+            "{html}"
+        );
+        assert!(html.contains("aria-expanded=\"false\""), "{html}");
+        let region = &html[html.find("id=\"review-claim-1-form\"").expect("region")..];
+        assert!(
+            region.starts_with("id=\"review-claim-1-form\" class=\"section stack\" hidden=true"),
+            "{html}"
+        );
+        assert!(html.contains("the form"), "{html}");
+        // Nothing recorded, no sentence.
+        assert!(!disclosed(true, false).contains("review-claim-1-outcome"));
+    }
+
+    /// Wire values for the tests that need a read.
+    pub(crate) mod fixtures {
+        use ideapot_kernel::Uuid;
+        use ideapot_wire::workbench::{
+            ClaimWire, InvariantWire, MaterialWire, ObjectionWire, TopicWorkbenchWire,
+        };
+
+        /// An answer to `question`, or an opinion when there is none.
+        pub(crate) fn statement(
+            statement: u64,
+            question: Option<u64>,
+        ) -> ideapot_wire::workbench::ClientStatementCandidateWire {
+            use ideapot_wire::client_relay::ClientStatementKindWire;
+            ideapot_wire::workbench::ClientStatementCandidateWire {
+                statement,
+                version: 1,
+                kind: if question.is_some() {
+                    ClientStatementKindWire::Answer
+                } else {
+                    ClientStatementKindWire::Opinion
+                },
+                question,
+                recorder: "consultant".into(),
+                source_time_micros: 86_400_000_000,
+                superseded_by: None,
+            }
+        }
+
+        pub(crate) fn claim(id: u128, version: u64) -> ClaimWire {
+            ClaimWire {
+                claim_id: Uuid::from_u128(id),
+                version,
+                body: format!("Claim {id}"),
+                form: "Claim".into(),
+                state: "Uncertainty".into(),
+                contributor: "owner".into(),
+                evidence: vec![],
+                inaccessible_evidence_count: 0,
+                condition: None,
+                scope: None,
+                review_history: vec![],
+                evidence_unavailable_count: 0,
+                private_material_revisions: vec![],
+                interprets: vec![],
+                meaning_corrections: vec![],
+                objections: vec![],
+            }
+        }
+
+        pub(crate) fn objection(id: u128, version: u64) -> ObjectionWire {
+            ObjectionWire {
+                objection_id: Uuid::from_u128(id),
+                version,
+                status: "Reviewing".into(),
+                raised_by: "member".into(),
+                raised_at_micros: 0,
+                cited_evidence: None,
+                inaccessible_evidence_count: 0,
+                reason: "Why".into(),
+                positions: vec![],
+                resolutions: vec![],
+                correction: None,
+            }
+        }
+
+        pub(crate) fn invariant(id: u128, version: u64) -> InvariantWire {
+            InvariantWire {
+                invariant_id: Uuid::from_u128(id),
+                version,
+                statement: "Always".into(),
+                source: "Law".into(),
+                applicability: "All".into(),
+                status: "Active".into(),
+                latest_change: None,
+                history: vec![],
+            }
+        }
+
+        pub(crate) fn material(id: u128, title: &str, version: u64) -> MaterialWire {
+            MaterialWire {
+                material_id: Uuid::from_u128(id),
+                title: title.into(),
+                contributor: "tracer_owner".into(),
+                registered_at_micros: 0,
+                version,
+                audience: "Topic members".into(),
+                can_share: false,
+                can_revise: false,
+                versions: Vec::new(),
+                original_location: String::new(),
+                source_revision: String::new(),
+                authored_at_micros: None,
+                channel: "Markdown".into(),
+                digest: None,
+                size_bytes: None,
+                extraction: None,
+                extraction_reason: None,
+                has_original: false,
+                unconfirmed: false,
+                offline: None,
+                excluded: false,
+                can_withdraw: false,
+                can_report_access_lost: false,
+                withdrawal: None,
+                access_losses: Vec::new(),
+                online: None,
+            }
+        }
+
+        pub(crate) fn topic_data(claims: Vec<ClaimWire>) -> TopicWorkbenchWire {
+            TopicWorkbenchWire {
+                schema_version: 1,
+                topic_id: Uuid::from_u128(7),
+                title: "Pilot".into(),
+                purpose: "Ship the pilot".into(),
+                purpose_version: 1,
+                purpose_change: None,
+                topic_version: 1,
+                read_at_micros: 0,
+                related_members: vec![],
+                invariants: vec![],
+                materials: vec![],
+                claims,
+                relations: vec![],
+                summary: vec![],
+                inaccessible_evidence_count: 0,
+                client_statements: vec![],
+            }
+        }
     }
 }

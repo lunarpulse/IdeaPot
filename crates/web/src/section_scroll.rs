@@ -33,11 +33,12 @@ pub(crate) fn is_shown(element: &web_sys::Element) -> bool {
     element.closest("[hidden]").ok().flatten().is_none()
 }
 
-/// Focuses the first text field inside the element `container_id` once the
-/// renderer has shown it (a hidden element cannot take focus).
+/// Focuses the first field (text field, input or choice) inside the element
+/// `container_id` once the renderer has shown it (a hidden element cannot take
+/// focus).
 pub(crate) fn focus_first_field_when_shown(container_id: &str) {
     let _ = document::eval(&format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#{container_id} textarea, #{container_id} input')?.focus()));"
+        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#{container_id} textarea, #{container_id} input, #{container_id} select')?.focus()));"
     ));
 }
 

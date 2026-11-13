@@ -215,7 +215,7 @@ pub(crate) fn PartialPerspectiveNotice(
             PerspectiveTargetWire::Invariant { id } => format!("invariant-{id}"),
             PerspectiveTargetWire::Objection { id } => format!("objection-{id}"),
             PerspectiveTargetWire::Disputes { from, to } => {
-                format!("relation-disputes-{from}-{to}")
+                crate::workbench::relation_anchor("Disputes", from, to)
             }
         };
         let href = match &scope {
@@ -1777,6 +1777,7 @@ fn FrameTopic(id: String) -> Element {
     let mut sharing_focus_return = use_signal(|| "review-sharing".to_owned());
     let workbench_revision = use_signal(|| 0_u64);
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
+    let workbench_forms = crate::topic_frame::use_workbench_forms(workbench_revision);
     let mut expert_draft = use_signal(|| None::<crate::expert_request::ExpertDraft>);
     let mut expert_notice = use_signal(|| None::<String>);
     // The frame reads the workbench once for all four screens; a screen that
@@ -1790,6 +1791,15 @@ fn FrameTopic(id: String) -> Element {
         selected_objection,
         latch,
     );
+    // An explicit read again is seen here, not by whichever screen shows a
+    // form: a conflicted draft is discarded even while its screen is away.
+    let applied_reload = workbench.snapshot().map(|snapshot| snapshot.reload);
+    use_effect(use_reactive!(|applied_reload| {
+        if let Some(generation) = applied_reload {
+            claim_form.observe_reload(generation);
+            workbench_forms.observe_reload(generation);
+        }
+    }));
     let online = crate::online_material::use_online_material(
         Uuid::parse_str(&id).unwrap_or_default(),
         read_again(),
@@ -1806,6 +1816,7 @@ fn FrameTopic(id: String) -> Element {
         detail_request: perspective_target,
         workbench_revision,
         claim_form,
+        workbench_forms,
         selected_objection,
         session,
         workbench,
@@ -1890,6 +1901,7 @@ fn FrameTopic(id: String) -> Element {
             expert_draft.set(None);
             expert_notice.set(None);
             claim_form.reset();
+            workbench_forms.reset();
             message.set(None);
             pending.set(false);
         }

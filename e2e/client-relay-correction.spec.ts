@@ -4,12 +4,12 @@ import type { Request } from "@playwright/test";
 import {
   agreeOnWording, alreadySuperseded, checkUnderstanding, claimBox, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientRelayUnknown,
   clientStatement, cliLive, commandId, commitWorkbench, conflict, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections,
-  decisionPanel, disclosure, escape, events, executionItem, executionsRead, fillClientCorrection, fillLaterStatement, form, freshCommand, goToArea, impactAt,
+  decisionPanel, disclosure, escape, events, executionItem, executionsRead, fillClientCorrection, fillLaterStatement, form, formUnknown, freshCommand, goToArea, impactAt,
   impactChange, impactReview, interpretations, laterResult, live, noLeaks, noSuchClientStatement, nothingToCorrect, notificationKeys, notRecorder,
   officialize, onlyIds, openClientRelay, opened, openImpactReview, openPreview, openTopic, openTopicAttention, openUnderstanding, poseClientQuestion, probe, readyDecision, readyUnderstanding,
   reasonControl, reconsiderationPanel, recordClientAnswer, recordClientOpinion, recordLaterStatement, registerExecution, reloadClientRelay, reloadWorkbench, replay, run,
   loseNextResponse as loseNext, seedTopicAccounts, setupDecisionTopic, statementChanged, statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause,
-  supersedeRow, topicLine, topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead, workbenchUnknown,
+  supersedeRow, topicLine, topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead,
 } from "./support";
 import type { ClientCorrectionResult, ClientSupersessionResult } from "./support";
 
@@ -339,7 +339,7 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     const lostReview = await loseNext(owner, "submit_workbench");
     const reviewArrives = workbenchRead<WorkbenchView>(owner, value => value.claims.find(claim => claim.claim_id === P)?.version === 2);
     await review.getByRole("button", { name: "Review claim", exact: true }).click();
-    await expect(review.getByRole("alert")).toHaveText(workbenchUnknown);
+    await expect(review.getByRole("alert")).toHaveText(formUnknown);
     const lost = lostReview();
     const lostBody = JSON.parse(lost.body) as { request: { action: ReviewClaimAction } };
     expect(lostBody.request.action.ReviewClaim.version).toBe(1);
@@ -350,13 +350,13 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     expect(arrived.value.client_statements).toEqual([
       { statement: 1, version: 2, kind: "answer", question: 1, recorder: CONSULTANT, source_time_micros: utcMidnight(date) },
     ]);
-    await expect(review.getByRole("alert")).toHaveText(workbenchUnknown);
+    await expect(review.getByRole("alert")).toHaveText(formUnknown);
     const reloaded = workbenchRead<WorkbenchView>(owner, value => value.claims.find(claim => claim.claim_id === P)?.version === 2);
     await reloadWorkbench(owner);
     await reloaded;
     const kept = await form(owner.locator(`#claim-${P}`), "Review claim");
     await expect(kept.getByLabel("Review result", { exact: true })).toHaveValue(text.review);
-    await expect(kept.getByRole("alert")).toHaveText(workbenchUnknown);
+    await expect(kept.getByRole("alert")).toHaveText(formUnknown);
     await expect(statementCitations(kept).getByRole("checkbox", { name: `${choice} · wording v2`, exact: true })).toBeChecked();
     const confirmed = await commitWorkbench<ReviewClaimAction>(owner, kept, "Review claim");
     expect(confirmed.request.postData()).toBe(lost.body);

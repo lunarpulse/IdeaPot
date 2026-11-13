@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { contextHeader, disclosure, freshness, noLeaks, openEvidence, readAgainButton, readyWorkbenchCursor, routes, signIn, summaryOf, workspaceNav } from "./support";
+import { contextHeader, form, freshness, noLeaks, openEvidence, readAgainButton, readyWorkbenchCursor, routes, signIn, workspaceNav } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
@@ -78,9 +78,7 @@ test("cross-process notifications refresh authorized views, replay and revoke wi
     expect(await observer.evaluate(() => window.liveMarker)).toBe(unique);
 
     // A draft's baseline and focus survive ordinary invalidation.
-    const revision = disclosure(observer, "Revise purpose");
-    await summaryOf(revision).click();
-    const draft = revision.getByRole("form", { name: "Revise purpose", exact: true });
+    const draft = await form(observer, "Revise purpose");
     await draft.getByLabel("Purpose", { exact: true }).fill("Preserved draft");
     await draft.getByLabel("Change reason").fill("My change");
     await draft.getByLabel("Purpose", { exact: true }).focus();

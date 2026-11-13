@@ -27,7 +27,8 @@ use crate::context_header::{
 };
 use crate::context_summary::ContextSummary;
 use crate::i18n::Msg;
-use crate::topic_frame::{TopicFrameState, WorkbenchRead, WorkbenchResult, WorkbenchSnapshot};
+use crate::test_support::provide_frame;
+use crate::topic_frame::{TopicFrameState, WorkbenchResult, WorkbenchSnapshot};
 use crate::topic_links::AnchorScope;
 use crate::workspace_nav::Area;
 
@@ -357,7 +358,6 @@ struct RecordProps {
 fn RecordHarness(props: RecordProps) -> Element {
     use_context_provider(|| props.locale);
     provide_live();
-    let revision = use_signal(|| 0_u64);
     let selected = use_signal(|| None::<Uuid>);
     rsx! {
         ul {
@@ -367,7 +367,6 @@ fn RecordHarness(props: RecordProps) -> Element {
                 current: props.current,
                 readonly: true,
                 reload: 0,
-                workbench_revision: revision,
                 selected_objection: selected,
             }
         }
@@ -521,14 +520,12 @@ struct ClaimsProps {
 fn ClaimsHarness(props: ClaimsProps) -> Element {
     use_context_provider(|| props.locale);
     provide_live();
-    let revision = use_signal(|| 0_u64);
+    let claim_form = provide_frame(&props.data).claim_form;
     let selected = use_signal(|| None::<Uuid>);
-    let claim_form = crate::claim_form::use_claim_form_state(revision);
     rsx! {
         ClaimsSection {
             data: Rc::new(props.data.clone()),
             reload: 0,
-            workbench_revision: revision,
             selected_objection: selected,
             claim_form,
             show_list: true,
@@ -594,9 +591,7 @@ thread_local! {
 fn LeaveHarness(props: ClaimsProps) -> Element {
     use_context_provider(|| props.locale);
     provide_live();
-    let revision = use_signal(|| 0_u64);
-    let selected = use_signal(|| None::<Uuid>);
-    let claim_form = crate::claim_form::use_claim_form_state(revision);
+    let claim_form = provide_frame(&props.data).claim_form;
     let show = use_signal(|| true);
     LEAVE_HANDLES.with(|handles| *handles.borrow_mut() = Some((claim_form, show)));
     rsx! {
@@ -604,8 +599,7 @@ fn LeaveHarness(props: ClaimsProps) -> Element {
             ClaimsSection {
                 data: Rc::new(props.data.clone()),
                 reload: 0,
-                workbench_revision: revision,
-                selected_objection: selected,
+                selected_objection: Signal::new(None),
                 claim_form,
                 show_list: true,
             }
@@ -626,24 +620,341 @@ fn leaving_the_screen_ends_a_pending_focus_but_keeps_the_draft_and_the_success_l
     let (state, show) = LEAVE_HANDLES
         .with(|handles| handles.borrow_mut().take())
         .expect("the harness stored its handles");
-    let recorded = Uuid::from_u128(0xabc);
+    let landing = crate::form::Landing::Claim {
+        id: Uuid::from_u128(0xabc),
+        past: None,
+    };
     vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
         let (mut model, mut on_demand) = (state.model, state.on_demand);
         model.write().draft.body = "Typed before leaving".into();
-        on_demand.write().committed(recorded);
+        on_demand.write().committed(landing.clone());
     });
     vdom.render_immediate(&mut dioxus::core::NoOpMutations);
     // Still on the screen: the wait stands (the claim is not in this read).
-    assert_eq!(state.on_demand.peek().focus_pending, Some(recorded));
+    assert_eq!(state.on_demand.peek().focus_pending, Some(landing));
     vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
         let mut show = show;
         show.set(false);
     });
     vdom.render_immediate(&mut dioxus::core::NoOpMutations);
-    let after = *state.on_demand.peek();
+    let after = state.on_demand.peek().clone();
     assert_eq!(after.focus_pending, None, "the wait ends with the screen");
-    assert_eq!(after.recorded, Some(recorded), "the success line stays");
+    assert!(after.recorded, "the success line stays");
     assert_eq!(state.model.peek().draft.body, "Typed before leaving");
+}
+
+// ── The other authoring forms keep their state on the frame ────────────────
+
+type FrameHandles = (TopicFrameState, Signal<bool>);
+
+thread_local! {
+    static FORM_HANDLES: std::cell::RefCell<Option<FrameHandles>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[component]
+fn FormsHarness(props: ClaimsProps) -> Element {
+    use_context_provider(|| props.locale);
+    provide_live();
+    let frame = provide_frame(&props.data);
+    let show = use_signal(|| true);
+    FORM_HANDLES.with(|handles| *handles.borrow_mut() = Some((frame.clone(), show)));
+    rsx! {
+        if show() {
+            ClaimsSection {
+                data: Rc::new(props.data.clone()),
+                reload: 0,
+                selected_objection: Signal::new(None),
+                claim_form: frame.claim_form,
+                show_list: true,
+            }
+        }
+    }
+}
+
+fn mount_forms() -> (VirtualDom, TopicFrameState, Signal<bool>) {
+    let mut vdom = VirtualDom::new_with_props(
+        FormsHarness,
+        ClaimsProps {
+            data: e2_wire(),
+            locale: UiLocale::En,
+        },
+    );
+    vdom.rebuild_in_place();
+    let (frame, show) = FORM_HANDLES
+        .with(|handles| handles.borrow_mut().take())
+        .expect("the harness stored its handles");
+    (vdom, frame, show)
+}
+
+fn set_shown(vdom: &mut VirtualDom, show: Signal<bool>, on: bool) {
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        let mut show = show;
+        show.set(on);
+    });
+    vdom.render_immediate(&mut dioxus::core::NoOpMutations);
+}
+
+#[test]
+fn the_frame_keeps_each_forms_state_by_target_and_reset_clears_them_all() {
+    let (mut vdom, frame, show) = mount_forms();
+    let (one, two) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        // A review draft of claim 1 and an objection draft of claim 2: each is
+        // its own state, by target.
+        let reviews = frame.workbench_forms.review;
+        let mut review = reviews.slot(one).model;
+        review.write().following = false;
+        review.write().draft.result = "Typed review".into();
+        let raises = frame.workbench_forms.raise;
+        let mut raise = raises.slot(two).model;
+        raise.write().following = false;
+        raise.write().draft.reason = "Typed reason".into();
+        let mut unknown_status = reviews.slot(one).model;
+        unknown_status.write().status = Some(crate::form::FormStatus::Unknown);
+    });
+    vdom.render_immediate(&mut dioxus::core::NoOpMutations);
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("value=\"Typed review\""), "{html}");
+    assert!(html.contains("value=\"Typed reason\""), "{html}");
+    assert_eq!(html.matches("value=\"Typed review\"").count(), 1, "{html}");
+
+    // Leaving the screen and coming back: the same drafts, the same status line.
+    set_shown(&mut vdom, show, false);
+    assert!(!dioxus_ssr::render(&vdom).contains("Typed review"));
+    assert_eq!(
+        frame
+            .workbench_forms
+            .review
+            .slot(one)
+            .model
+            .peek()
+            .draft
+            .result,
+        "Typed review"
+    );
+    set_shown(&mut vdom, show, true);
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("value=\"Typed review\""), "{html}");
+    assert!(html.contains("value=\"Typed reason\""), "{html}");
+    assert!(
+        html.contains("Outcome unknown: the result could not be confirmed."),
+        "{html}"
+    );
+
+    // A coded refusal of the topic clears every kind of form and raises every
+    // generation, so a request sent before it settles nothing.
+    let before = frame
+        .workbench_forms
+        .review
+        .slot(one)
+        .model
+        .peek()
+        .generation;
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        frame.workbench_forms.reset();
+    });
+    vdom.render_immediate(&mut dioxus::core::NoOpMutations);
+    let model = frame.workbench_forms.review.slot(one).model;
+    assert_eq!(model.peek().draft.result, "");
+    assert!(model.peek().status.is_none());
+    assert_eq!(model.peek().generation, before + 1);
+    assert_eq!(
+        frame
+            .workbench_forms
+            .raise
+            .slot(two)
+            .model
+            .peek()
+            .draft
+            .reason,
+        ""
+    );
+    let html = dioxus_ssr::render(&vdom);
+    assert!(
+        !html.contains("Typed review") && !html.contains("Typed reason"),
+        "{html}"
+    );
+    assert!(!html.contains("Outcome unknown"), "{html}");
+}
+
+#[test]
+fn leaving_the_screen_ends_pending_landings_but_keeps_drafts_and_outcomes() {
+    let (mut vdom, frame, show) = mount_forms();
+    let one = Uuid::from_u128(1);
+    let landing = crate::form::Landing::Claim {
+        id: one,
+        past: Some(9),
+    };
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        let slot = frame.workbench_forms.review.slot(one);
+        let (mut model, mut on_demand) = (slot.model, slot.on_demand);
+        model.write().following = false;
+        model.write().draft.result = "Typed before leaving".into();
+        on_demand.write().committed(landing.clone());
+    });
+    vdom.render_immediate(&mut dioxus::core::NoOpMutations);
+    // Still on the screen: the wait stands (the read does not hold the commit).
+    let slot = frame.workbench_forms.review.slot(one);
+    assert_eq!(slot.on_demand.peek().focus_pending, Some(landing));
+    set_shown(&mut vdom, show, false);
+    let after = slot.on_demand.peek().clone();
+    assert_eq!(after.focus_pending, None, "the wait ends with the screen");
+    assert!(after.recorded, "the success line stays");
+    assert_eq!(slot.model.peek().draft.result, "Typed before leaving");
+    // Coming back, the sentence is still beside the button.
+    set_shown(&mut vdom, show, true);
+    let html = dioxus_ssr::render(&vdom);
+    assert!(
+        html.contains("id=\"review-claim-00000000-0000-0000-0000-000000000001-outcome\""),
+        "{html}"
+    );
+    assert!(html.contains("Review recorded."), "{html}");
+}
+
+#[test]
+fn a_confirmation_after_the_screen_was_left_tells_but_does_not_land() {
+    let (mut vdom, frame, show) = mount_forms();
+    let one = Uuid::from_u128(1);
+    let landing = crate::form::Landing::Claim {
+        id: one,
+        past: Some(0),
+    };
+    // Positive control: with the screen here, a confirmation schedules the
+    // landing.
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        let mut on_demand = frame.workbench_forms.review.slot(one).on_demand;
+        on_demand.write().settled(Ok(landing.clone()));
+    });
+    vdom.render_immediate(&mut dioxus::core::NoOpMutations);
+    assert!(frame
+        .workbench_forms
+        .review
+        .slot(one)
+        .on_demand
+        .peek()
+        .focus_pending
+        .is_some());
+
+    // The request was sent, the screen was left, and only then did the answer
+    // come: the sentence is kept, no landing is scheduled, and coming back
+    // does not pull the focus to the old record.
+    set_shown(&mut vdom, show, false);
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        let mut on_demand = frame.workbench_forms.review.slot(one).on_demand;
+        on_demand.write().settled(Ok(landing.clone()));
+    });
+    let slot = frame.workbench_forms.review.slot(one);
+    assert!(slot.on_demand.peek().recorded);
+    assert_eq!(slot.on_demand.peek().focus_pending, None);
+    set_shown(&mut vdom, show, true);
+    let html = dioxus_ssr::render(&vdom);
+    assert!(html.contains("Review recorded."), "{html}");
+    assert_eq!(slot.on_demand.peek().focus_pending, None);
+}
+
+#[test]
+fn a_read_again_while_a_request_is_pending_is_seen_by_the_frame_not_the_screen() {
+    use crate::form::Submission;
+    use crate::review_form::{ReviewCtx, ReviewEdit};
+    let (mut vdom, frame, show) = mount_forms();
+    let one = Uuid::from_u128(1);
+    set_shown(&mut vdom, show, false);
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        let reviews = frame.workbench_forms.review;
+        let mut model = reviews.slot(one).model;
+        let ctx = ReviewCtx {
+            data: Rc::new(e2_wire()),
+            claim_id: one,
+        };
+        reviews.observe_reload(1);
+        {
+            let mut model = model.write();
+            model.pin(&ctx);
+            model.edit(ReviewEdit::State(crate::workbench::UNCERTAINTY.into()));
+            model.edit(ReviewEdit::Result("Kept".into()));
+            assert!(matches!(model.submit(topic()), Submission::Send(_)));
+        }
+        // Read again while the request is pending and no screen shows the
+        // form: the frame sees it.
+        reviews.observe_reload(2);
+        let generation = model.peek().generation;
+        let conflict = ServerFnError::ServerError {
+            message: crate::command::CONFLICT.into(),
+            code: 500,
+            details: None,
+        };
+        model.write().settle(generation, Err(conflict));
+        assert!(model.peek().retry.conflicted);
+        // The screen comes back and meets the same reload generation: it is
+        // not a new one, so the now-conflicted draft is not discarded by a
+        // read again that came before the conflict.
+        assert!(!model.peek().reload_is_new(2));
+        assert_eq!(model.peek().draft.result, "Kept");
+        // The next read again does discard it.
+        reviews.observe_reload(3);
+        assert_eq!(model.peek().draft.result, "");
+    });
+}
+
+#[test]
+fn every_authoring_form_opens_closed_with_its_button_and_a_hidden_region() {
+    let html = render_area(e2_wire(), 1, false, UiLocale::En);
+    let claim = Uuid::from_u128(1);
+    let bases = [
+        "record-claim".to_owned(),
+        format!("review-claim-{claim}"),
+        format!("raise-objection-{claim}"),
+        "revise-purpose".to_owned(),
+        "propose-invariant".to_owned(),
+        "relate-claims".to_owned(),
+    ];
+    for base in &bases {
+        let toggle = &html[at(&html, &format!("<button id=\"{base}-toggle\""))..];
+        let toggle = &toggle[..toggle.find('>').expect("a tag end")];
+        assert!(
+            toggle.contains("aria-expanded=\"false\""),
+            "{base}: {toggle}"
+        );
+        assert!(
+            toggle.contains(&format!("aria-controls=\"{base}-form\"")),
+            "{base}: {toggle}"
+        );
+        let region = &html[at(&html, &format!("<div id=\"{base}-form\""))..];
+        let region = &region[..region.find('>').expect("a tag end")];
+        assert!(region.contains("hidden"), "{base}: {region}");
+        // The region holds the form (hidden, not unmounted).
+        assert!(
+            html.contains(&format!("id=\"{base}-form-element\"")),
+            "{base}"
+        );
+        // No success sentence before anything is recorded.
+        assert!(!html.contains(&format!("id=\"{base}-outcome\"")), "{base}");
+    }
+    // The records the focus lands on can take it.
+    for landing in [
+        "id=\"claim-00000000-0000-0000-0000-000000000001\"",
+        "id=\"relation-disputes-00000000-0000-0000-0000-000000000001-00000000-0000-0000-0000-000000000004\"",
+    ] {
+        let tag = &html[at(&html, landing)..];
+        let tag = &tag[..tag.find('>').expect("a tag end")];
+        assert!(tag.contains("tabindex=\"-1\""), "{landing}: {tag}");
+    }
+    // The old disclosure markup is gone from the S-02 authoring forms.
+    for old in [
+        "<summary>Review claim",
+        "<summary>Raise objection",
+        "<summary>Revise purpose",
+        "<summary>Relate claims",
+        "<summary>Propose invariant",
+    ] {
+        assert!(!html.contains(old), "{old}");
+    }
+    // Only the material form is still a disclosure of its own.
+    assert!(
+        html.contains("<summary>Register material</summary>"),
+        "{html}"
+    );
 }
 
 // ── Header ─────────────────────────────────────────────────────────────────
@@ -1106,8 +1417,7 @@ struct FrameProps {
     locale: UiLocale,
 }
 
-/// Mounts a screen of the topic frame with the contexts the frame provides; the
-/// frame's workbench read is already applied (the server never applies one).
+/// Mounts a screen of the topic frame with the contexts the frame provides.
 #[component]
 fn FrameHarness(props: FrameProps) -> Element {
     use_context_provider(|| props.locale);
@@ -1122,39 +1432,7 @@ fn FrameHarness(props: FrameProps) -> Element {
         read_again: Signal::new(0),
     });
     let _ = context;
-    let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
-    let latch = use_signal(crate::topic_frame::FrameLatch::default);
-    let workbench_revision = use_signal(|| 0_u64);
-    let selected_objection = use_signal(|| None::<Uuid>);
-    let session = use_signal(|| None::<ideapot_wire::AiSessionWire>);
-    let resource: Resource<WorkbenchResult> =
-        use_resource(|| async { Err(ServerFnError::new("pending")) });
-    let state = use_signal(|| crate::topic_frame::ReadState {
-        last: Some(Rc::new(WorkbenchSnapshot {
-            requested: None,
-            data: Rc::new(props.data.clone()),
-            cursor: "c1".into(),
-            reload: 0,
-        })),
-        refusal: None,
-    });
-    let online = crate::online_material::use_online_material(topic(), 0, workbench_revision);
-    let share_material = use_callback(|_: Uuid| {});
-    let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
-    use_context_provider(|| TopicFrameState {
-        detail_request,
-        workbench_revision,
-        claim_form,
-        selected_objection,
-        session,
-        workbench: WorkbenchRead {
-            resource,
-            state,
-            latch,
-        },
-        online,
-        share_material,
-    });
+    provide_frame(&props.data);
     let area = match props.area {
         0 => Area::Overview,
         1 => Area::Evidence,

@@ -10,14 +10,13 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::client_relay::ClientStatementKindWire;
 use ideapot_wire::workbench::{ClaimWire, ClientStatementCandidateWire, TopicWorkbenchWire};
 
-use crate::claim_form::{ClaimFormState, RecordClaimForm, FORM_CONTAINER};
-use crate::context_header::{ContentView, TopicContext};
-use crate::controls::{
-    ActionControl, ActionKind, DetailDisclosure, EmptyState, FeedbackMessage, Tone,
-};
+use crate::claim_form::{ClaimFormState, RecordClaimForm};
+use crate::controls::{DetailDisclosure, EmptyState};
+use crate::form::{use_landing, FormRegion, FormToggle};
 use crate::i18n::{use_text, Msg, Text};
+use crate::review_form::ReviewClaimForm;
 use crate::topic_links::TopicLink;
-use crate::workbench::{utc, Objections, WorkbenchForm, REVIEW_CLAIM};
+use crate::workbench::{utc, Objections};
 use crate::workspace_nav::Area;
 
 /// The accessible sentence for an access limit on a claim's citations.
@@ -208,7 +207,6 @@ pub(crate) fn ClaimRecord(
     current: Area,
     readonly: bool,
     reload: u64,
-    workbench_revision: Signal<u64>,
     selected_objection: Signal<Option<Uuid>>,
 ) -> Element {
     let t = use_text();
@@ -295,42 +293,20 @@ pub(crate) fn ClaimRecord(
                 }
             }
             if !readonly {
-                WorkbenchForm {
-                    topic_id: data.topic_id,
-                    mode: REVIEW_CLAIM,
-                    target: Some(claim.claim_id),
-                    viewed_version: claim.version,
+                ReviewClaimForm {
+                    data: data.clone(),
+                    claim_id: claim.claim_id,
                     reload_generation: reload,
-                    materials: data.materials.clone(),
-                    claims: data.claims.clone(),
-                    statements: data.client_statements.clone(),
-                    oncommitted: move |_| workbench_revision += 1,
                 }
             }
             Objections {
-                topic_id: data.topic_id,
+                data: data.clone(),
                 claim: claim.clone(),
-                materials: data.materials.clone(),
-                claims: data.claims.clone(),
                 reload_generation: reload,
-                oncommitted: move |_| workbench_revision += 1,
                 selected_objection,
                 current,
                 readonly,
             }
-        }
-    }
-}
-
-/// The sentence beside the "Record a claim" button after a confirmed record.
-#[component]
-pub(crate) fn RecordedOutcome() -> Element {
-    let t = use_text();
-    rsx! {
-        FeedbackMessage {
-            id: "record-claim-outcome",
-            tone: Tone::Success,
-            text: t.get(Msg::ClaimRecorded).into_owned(),
         }
     }
 }
@@ -345,7 +321,6 @@ pub(crate) fn RecordedOutcome() -> Element {
 pub(crate) fn ClaimsSection(
     data: Rc<TopicWorkbenchWire>,
     reload: u64,
-    workbench_revision: Signal<u64>,
     selected_objection: Signal<Option<Uuid>>,
     /// The form's state, kept by the topic frame beyond this screen.
     claim_form: ClaimFormState,
@@ -354,88 +329,30 @@ pub(crate) fn ClaimsSection(
     show_list: bool,
 ) -> Element {
     let t = use_text();
-    let mut on_demand = claim_form.on_demand;
-    let open = on_demand().open;
-    let recorded = on_demand().recorded.is_some();
-    // The new claim takes the focus once its record is on the screen and
-    // shown: not while the official view hides the exploration content, and
-    // not while another screen is open (the request stays until it can).
-    let official = try_use_context::<TopicContext>()
-        .is_some_and(|context| (context.view)() == ContentView::Official);
-    let new_claim = on_demand()
-        .focus_pending
-        .filter(|id| data.claims.iter().any(|claim| claim.claim_id == *id));
-    // The claim whose focus is waiting for the content view to come back, for
-    // whoever needs to know the attempt was made and deferred.
-    let mut deferred = use_signal(|| None::<Uuid>);
-    use_effect(use_reactive!(|new_claim, official| {
-        let Some(id) = new_claim else {
-            return;
-        };
-        if official {
-            if *deferred.peek() != Some(id) {
-                deferred.set(Some(id));
-            }
-            return;
-        }
-        spawn(async move {
-            if crate::section_scroll::focus_element_when_shown(&format!("claim-{id}")).await {
-                deferred.set(None);
-                on_demand.write().focus_applied();
-            }
-        });
-    }));
-    // Leaving the screen ends the wait: coming back much later must not pull
-    // the focus to an old claim. The draft, the retained request and the
-    // success line are not touched.
-    use_drop(move || {
-        if let Ok(mut state) = on_demand.try_write() {
-            state.focus_applied();
-        }
-    });
+    let on_demand = claim_form.on_demand;
+    let deferred = use_landing(on_demand, data.clone());
     rsx! {
         section {
             "aria-labelledby": "claims-heading",
             class: "section stack",
-            "data-focus-deferred": deferred().map(|id| id.to_string()),
+            "data-focus-deferred": deferred().map(|landing| landing.marker()),
             div { class: "action-row",
                 h2 { id: "claims-heading", class: "type-heading", "{t.get(Msg::ClaimsHeading)}" }
-                ActionControl {
-                    id: "record-claim-toggle",
-                    label: t.get(Msg::RecordClaimOpen).into_owned(),
-                    kind: ActionKind::Primary,
-                    expanded: open,
-                    controls: FORM_CONTAINER.to_string(),
-                    onclick: move |_| {
-                        if on_demand.peek().open {
-                            on_demand.write().closed();
-                            crate::section_scroll::focus_element_when_settled("record-claim-toggle");
-                        } else {
-                            on_demand.write().opened();
-                            crate::section_scroll::focus_first_field_when_shown(FORM_CONTAINER);
-                        }
-                    },
-                }
-                if recorded {
-                    RecordedOutcome {}
+                FormToggle {
+                    base: "record-claim",
+                    label: Msg::RecordClaimOpen,
+                    outcome: Msg::ClaimRecorded,
+                    on_demand,
+                    offered: true,
                 }
             }
-            div { id: FORM_CONTAINER, class: "section stack", hidden: !open,
+            FormRegion { base: "record-claim", on_demand,
                 RecordClaimForm {
                     state: claim_form,
                     topic_id: data.topic_id,
                     reload_generation: reload,
                     materials: data.materials.clone(),
                     statements: data.client_statements.clone(),
-                }
-                ActionControl {
-                    id: "record-claim-close",
-                    label: t.get(Msg::FormClose).into_owned(),
-                    kind: ActionKind::Secondary,
-                    onclick: move |_| {
-                        on_demand.write().closed();
-                        crate::section_scroll::focus_element_when_settled("record-claim-toggle");
-                    },
                 }
             }
             if show_list {
@@ -451,7 +368,6 @@ pub(crate) fn ClaimsSection(
                                 current: Area::Evidence,
                                 readonly: false,
                                 reload,
-                                workbench_revision,
                                 selected_objection,
                             }
                         }

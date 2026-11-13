@@ -165,6 +165,26 @@ const SCOPE: &[ScopeEntry] = &[
         checks: Checks::Both,
     },
     ScopeEntry {
+        path: "crates/web/src/review_form.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/objection_forms.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/topic_forms.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/relation_form.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
         path: "crates/web/src/topic_links.rs",
         items: None,
         checks: Checks::Both,

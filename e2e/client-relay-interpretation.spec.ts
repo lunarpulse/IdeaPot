@@ -7,7 +7,7 @@ import {
   noLeaks, noSuchStatement, notificationKeys, onlyIds, openClientRelay, openEvidence, openImpactReview, poseClientQuestion, probe, readAgainButton, readyOverview, recordClientAnswer,
   recordClientOpinion, reloadClientRelay, reloadWorkbench, replay, routes, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation,
   tooManyStatements, topicLine, utcDay,
-  utcMidnight, uuid, workbenchRead, workbenchUnknown,
+  utcMidnight, uuid, workbenchRead,
   formUnknown, recordCitationHelp, register,
 } from "./support";
 import type { ClientOpinionResult } from "./support";
@@ -655,7 +655,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
       const reflectedInterpretations = clientRelayRead<ClientRelayView>(owner, value =>
         [1, 2].every(number => citedBy(value, number).some(item => item.claim_id === P) === change.selected.includes(number)));
       await review.getByRole("button", { name: "Review claim", exact: true }).click();
-      await expect(review.getByRole("alert")).toHaveText(workbenchUnknown);
+      await expect(review.getByRole("alert")).toHaveText(formUnknown);
       expect(lostReview).toBeDefined();
       expect(lostReview!.ok, lostReview!.text).toBe(true);
       const original = JSON.parse(lostReview!.body) as { request: { action: ReviewClaimAction } };
@@ -668,7 +668,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
       expect(liveClaim.review_history).toHaveLength(change.version);
       expect(liveClaim.interprets ?? []).toEqual(change.selected.map(statement => ({ statement, version: 1 })));
       await reflectedInterpretations;
-      await expect(review.getByRole("alert")).toHaveText(workbenchUnknown);
+      await expect(review.getByRole("alert")).toHaveText(formUnknown);
 
       // Reload after the committed citations have arrived live must not
       // recompute Some(replacement/[]) as None or change the command identity.
@@ -678,7 +678,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
       await reloadedReview;
       const keptReview = await form(consultant.locator(`#claim-${P}`), "Review claim");
       await expect(keptReview.getByLabel("Review result", { exact: true })).toHaveValue(change.result);
-      await expect(keptReview.getByRole("alert")).toHaveText(workbenchUnknown);
+      await expect(keptReview.getByRole("alert")).toHaveText(formUnknown);
       for (const number of [1, 2]) {
         const box = statementCitations(keptReview).getByRole("checkbox", {
           name: statementChoice(number, "opinion", null, date, CONSULTANT), exact: true,

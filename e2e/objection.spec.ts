@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { decisionPanel as panel, form, goToArea, openDecision, proposalClickCommit, readAgainButton, signIn, submitForm, understanding, versionShown } from "./support";
+import { commit, decisionPanel as panel, form, goToArea, openDecision, proposalClickCommit, readAgainButton, signIn, submitForm, understanding, versionShown } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -40,7 +40,7 @@ test("raise, explicit maintained position and rejection record facts without cha
     const objection = await raise(record, "The cited conclusion needs a closer look", material);
     await expect(member.locator(`#${await objection.getAttribute("id")}`)).toContainText("Reviewing");
     const maintain = await form(objection, "Maintain objection");
-    await submitForm(maintain.page(), maintain, "Maintain objection", proposalClickCommit);
+    await commit(maintain.page(), maintain, "Maintain objection");
     await expect(objection).toContainText(`${handles[0]} maintained their position`);
     await expect(objection.getByText("No reason recorded", { exact: true })).toHaveCount(1);
     const resolve = await form(objection, "Resolve objection");
@@ -206,6 +206,7 @@ test("hidden citation exposes only a count to a second viewer and private eviden
     await resolve.getByRole("checkbox", { name: `${secretTitle} v1`, exact: true }).check();
     await resolve.getByRole("button", { name: "Resolve objection", exact: true }).click();
     await expect(resolve.getByRole("alert")).toContainText("Use evidence that every topic member can see to accept an objection");
+    await expect(resolve.getByRole("group", { name: "Readable evidence", exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(resolve.getByLabel("Review result", { exact: true })).toHaveValue("A private source is not a topic-wide basis");
     await goToArea(owner, "decision");
     expect(await topicVersion(owner)).toBe(before);
@@ -269,7 +270,7 @@ async function raise(record: Locator, reason: string, material: string) {
   await expect(target).toContainText("Target claim:");
   await target.getByRole("combobox", { name: "Target cited evidence", exact: true }).selectOption(`${material}:1`);
   await target.getByLabel("Reason", { exact: true }).fill(reason);
-  await submitForm(target.page(), target, "Raise objection", proposalClickCommit);
+  await commit(target.page(), target, "Raise objection");
   const result = record.locator('[id^="objection-"]').filter({ has: record.page().getByText(reason, { exact: true }) });
   await expect(result).toContainText("Reviewing");
   return result;

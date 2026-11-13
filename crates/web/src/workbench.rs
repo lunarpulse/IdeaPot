@@ -9,12 +9,13 @@ use crate::claim_record::{claim_title, ClaimsSection};
 use crate::context_header::{ContentView, TopicContext};
 use crate::controls::{ActionControl, ActionKind, DetailDisclosure, EmptyState};
 use crate::i18n::{use_text, Msg};
+use crate::relation_form::RelateClaimsForm;
+use crate::topic_forms::{ProposeInvariantForm, PurposeForm};
 use crate::topic_frame::{TopicFrameState, WorkbenchRead, WorkbenchSnapshot};
 use crate::topic_links::TopicLink;
 use crate::workspace_nav::Area;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
-use ideapot_wire::client_relay::ClientStatementKindWire;
 use ideapot_wire::workbench::*;
 use std::collections::BTreeMap;
 
@@ -352,18 +353,10 @@ pub(crate) fn use_workbench_read(
     }
 }
 
-/// The mode names of the workbench forms (the form's accessible name, its
-/// disclosure summary and its submit button). Form wording belongs to the
-/// form conventions, not to the screens that place them.
-pub(crate) const REVIEW_CLAIM: &str = "Review claim";
-pub(crate) const REVISE_PURPOSE: &str = "Revise purpose";
-pub(crate) const PROPOSE_INVARIANT: &str = "Propose invariant";
-pub(crate) const REVISE_INVARIANT: &str = "Revise invariant";
+/// The mode names of the material forms (the form's accessible name, its
+/// disclosure summary and its submit button). The S-02 authoring forms are
+/// not modes: they have their own modules on the shared form behaviour.
 pub(crate) const REGISTER_MATERIAL: &str = "Register material";
-pub(crate) const RELATE_CLAIMS: &str = "Relate claims";
-const RAISE_OBJECTION: &str = "Raise objection";
-const MAINTAIN_OBJECTION: &str = "Maintain objection";
-const RESOLVE_OBJECTION: &str = "Resolve objection";
 /// The claim and objection states the screens compare against.
 pub(crate) const IF_PREMISE: &str = "If premise";
 /// The server's tokens of a claim's verification state and contribution form
@@ -381,26 +374,27 @@ pub(crate) const VERIFICATION_STATE: &str = "Verification state";
 pub(crate) const CONFIRMATION_CONDITION: &str = "Confirmation condition";
 pub(crate) const REVIEW_RESULT: &str = "Review result";
 pub(crate) const READABLE_EVIDENCE: &str = "Readable evidence";
-const OBJECTION_REVIEWING: &str = "Reviewing";
-const OBJECTION_UNRESOLVED: &str = "Unresolved";
-
-/// What the purpose form starts from: the current purpose, no reason yet.
-fn revise_purpose_fields(purpose: &str) -> Fields {
-    Fields::from([
-        ("Purpose".into(), purpose.to_owned()),
-        ("Change reason".into(), String::new()),
-    ])
-}
-
-/// What the invariant form starts from: the current values, no reason yet.
-fn revise_invariant_fields(invariant: &InvariantWire) -> Fields {
-    Fields::from([
-        ("Statement".into(), invariant.statement.clone()),
-        ("Source".into(), invariant.source.clone()),
-        ("Applicability".into(), invariant.applicability.clone()),
-        ("Change reason".into(), String::new()),
-    ])
-}
+/// The field names of the other S-02 forms, and the tokens their choices send.
+pub(crate) const PURPOSE: &str = "Purpose";
+pub(crate) const CHANGE_REASON: &str = "Change reason";
+pub(crate) const STATEMENT: &str = "Statement";
+pub(crate) const SOURCE: &str = "Source";
+pub(crate) const APPLICABILITY: &str = "Applicability";
+pub(crate) const REASON: &str = "Reason";
+pub(crate) const KNOWN_REASON: &str = "Known reason";
+pub(crate) const RESOLUTION: &str = "Resolution";
+pub(crate) const TARGET_CITED_EVIDENCE: &str = "Target cited evidence";
+pub(crate) const RELATION_KIND: &str = "Relation kind";
+pub(crate) const TO_CLAIM: &str = "To claim";
+pub(crate) const RELATION_DEPENDS_ON: &str = "Depends on";
+pub(crate) const RELATION_DISPUTES: &str = "Disputes";
+pub(crate) const RESOLUTION_ACCEPTED: &str = "Accepted";
+pub(crate) const RESOLUTION_UNRESOLVED: &str = "Unresolved";
+pub(crate) const RESOLUTION_REJECTED: &str = "Rejected";
+/// An objection that cites no evidence of the claim.
+pub(crate) const CLAIM_ONLY: &str = "claim-only";
+pub(crate) const OBJECTION_REVIEWING: &str = "Reviewing";
+pub(crate) const OBJECTION_UNRESOLVED: &str = "Unresolved";
 
 /// Hands an objection to the person's private AI question (the question
 /// field takes the focus). The button's wording belongs to the objection form
@@ -539,14 +533,13 @@ pub(crate) fn EvidenceBody(
         ClaimsSection {
             data: data.clone(),
             reload,
-            workbench_revision,
             selected_objection,
             claim_form,
             show_list: !nothing_recorded,
         }
         if !nothing_recorded {
             RelationsSection { data: data.clone() }
-            InvariantsSection { data: data.clone(), reload, workbench_revision }
+            InvariantsSection { data: data.clone(), reload }
             MaterialsSection { data: data.clone(), reload, workbench_revision, onshare }
         }
         crate::sharing::ReceivedShares {
@@ -556,19 +549,16 @@ pub(crate) fn EvidenceBody(
         }
         crate::online_material::OnlineMaterialCommands { online }
         div { class: "section stack",
-            for mode in [REVISE_PURPOSE, PROPOSE_INVARIANT, REGISTER_MATERIAL, RELATE_CLAIMS] {
-                WorkbenchForm {
-                    key: "{mode}",
-                    topic_id: data.topic_id,
-                    mode,
-                    viewed_version: data.purpose_version,
-                    reload_generation: reload,
-                    initial_fields: if mode == REVISE_PURPOSE { revise_purpose_fields(&data.purpose) } else { Fields::new() },
-                    materials: data.materials.clone(),
-                    claims: data.claims.clone(),
-                    oncommitted: move |_| workbench_revision += 1,
-                }
+            PurposeForm { data: data.clone(), reload_generation: reload }
+            ProposeInvariantForm { data: data.clone(), reload_generation: reload }
+            WorkbenchForm {
+                topic_id: data.topic_id,
+                mode: REGISTER_MATERIAL,
+                viewed_version: data.purpose_version,
+                reload_generation: reload,
+                oncommitted: move |_| workbench_revision += 1,
             }
+            RelateClaimsForm { data: data.clone(), reload_generation: reload }
         }
     }
 }
@@ -586,7 +576,9 @@ fn RelationsSection(data: std::rc::Rc<TopicWorkbenchWire>) -> Element {
                 ul { class: "item-list",
                     for relation in &data.relations {
                         li {
-                            id: (relation.kind == "Disputes").then(|| format!("relation-disputes-{}-{}", relation.claim_id, relation.related_claim_id)),
+                            id: relation_anchor(&relation.kind, relation.claim_id, relation.related_claim_id),
+                            class: "focus-target",
+                            tabindex: "-1",
                             TopicLink {
                                 topic_id: topic.clone(),
                                 anchor: format!("claim-{}", relation.claim_id),
@@ -610,11 +602,7 @@ fn RelationsSection(data: std::rc::Rc<TopicWorkbenchWire>) -> Element {
 }
 
 #[component]
-fn InvariantsSection(
-    data: std::rc::Rc<TopicWorkbenchWire>,
-    reload: u64,
-    workbench_revision: Signal<u64>,
-) -> Element {
+fn InvariantsSection(data: std::rc::Rc<TopicWorkbenchWire>, reload: u64) -> Element {
     let t = use_text();
     rsx! {
         section { "aria-labelledby": "invariants-heading", class: "section stack",
@@ -628,6 +616,7 @@ fn InvariantsSection(
                             key: "{invariant.invariant_id}",
                             id: "invariant-{invariant.invariant_id}",
                             class: "claim-record",
+                            tabindex: "-1",
                             p { "{invariant.statement}" }
                             p { class: "claim-record__row", "{invariant.status}" }
                             p { class: "claim-record__row", "{t.get(Msg::InvariantSource(invariant.source.clone()))}" }
@@ -637,16 +626,10 @@ fn InvariantsSection(
                                 invariant_id: invariant.invariant_id,
                                 history: invariant.history.clone(),
                             }
-                            WorkbenchForm {
-                                topic_id: data.topic_id,
-                                mode: REVISE_INVARIANT,
-                                target: Some(invariant.invariant_id),
-                                viewed_version: invariant.version,
+                            crate::topic_forms::ReviseInvariantForm {
+                                data: data.clone(),
+                                invariant_id: invariant.invariant_id,
                                 reload_generation: reload,
-                                initial_fields: revise_invariant_fields(invariant),
-                                materials: data.materials.clone(),
-                                claims: data.claims.clone(),
-                                oncommitted: move |_| workbench_revision += 1,
                             }
                         }
                     }
@@ -699,17 +682,16 @@ fn MaterialsSection(
 
 #[component]
 pub(crate) fn Objections(
-    topic_id: Uuid,
+    data: std::rc::Rc<TopicWorkbenchWire>,
     claim: ClaimWire,
-    materials: Vec<MaterialWire>,
-    claims: Vec<ClaimWire>,
     reload_generation: u64,
-    oncommitted: EventHandler<()>,
     mut selected_objection: Signal<Option<Uuid>>,
     current: Area,
     #[props(default)] readonly: bool,
 ) -> Element {
     let t = use_text();
+    let topic_id = data.topic_id;
+    let materials = &data.materials;
     let unknown_reason = || t.get(Msg::NoReasonRecorded).into_owned();
     rsx! {
         section { "aria-labelledby": "objections-heading-{claim.claim_id}", class: "section stack",
@@ -718,7 +700,7 @@ pub(crate) fn Objections(
                 EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
             }
             for objection in &claim.objections {
-                article { key: "{objection.objection_id}", id: "objection-{objection.objection_id}", class: "claim-record",
+                article { key: "{objection.objection_id}", id: "objection-{objection.objection_id}", class: "claim-record", tabindex: "-1",
                     p { {t.get(Msg::ObjectionRaised { status: objection.status.clone(), by: objection.raised_by.clone(), at: utc(objection.raised_at_micros) }).into_owned()} }
                     p { class: "pre-wrap", "{objection.reason}" }
                     AskAiAboutObjection { objection_id: objection.objection_id, selected_objection }
@@ -748,15 +730,25 @@ pub(crate) fn Objections(
                         a { href: "#claim-history-content-{claim.claim_id}", class: "link-control", "{t.get(Msg::ViewPreviousState)}" }
                     }
                     if !readonly {
-                        WorkbenchForm { topic_id, mode: MAINTAIN_OBJECTION, target: Some(objection.objection_id), viewed_version: objection.version, reload_generation, materials: materials.clone(), claims: claims.clone(), oncommitted }
-                        if objection.status == OBJECTION_REVIEWING || objection.status == OBJECTION_UNRESOLVED {
-                            WorkbenchForm { topic_id, mode: RESOLVE_OBJECTION, target: Some(objection.objection_id), viewed_version: objection.version, reload_generation, materials: materials.clone(), claims: claims.clone(), oncommitted }
+                        crate::objection_forms::MaintainObjectionForm {
+                            data: data.clone(),
+                            objection_id: objection.objection_id,
+                            reload_generation,
+                        }
+                        crate::objection_forms::ResolveObjectionForm {
+                            data: data.clone(),
+                            objection_id: objection.objection_id,
+                            reload_generation,
                         }
                     }
                 }
             }
             if !readonly {
-                WorkbenchForm { topic_id, mode: RAISE_OBJECTION, target: Some(claim.claim_id), viewed_version: claim.version, reload_generation, materials, claims, oncommitted }
+                crate::objection_forms::RaiseObjectionForm {
+                    data: data.clone(),
+                    claim_id: claim.claim_id,
+                    reload_generation,
+                }
             }
         }
     }
@@ -986,13 +978,13 @@ fn MaterialRecord(
                 }
             }
             if material.can_revise {
-                WorkbenchForm { topic_id, mode: "Register new version", target: Some(material.material_id), viewed_version: material.version, reload_generation: reload_generation + material_reload(), original: OriginalKind::of_channel(&material.channel), materials: vec![], claims: vec![], oncommitted: move |_| { material_reload += 1; oncommitted.call(()); } }
+                WorkbenchForm { topic_id, mode: "Register new version", target: Some(material.material_id), viewed_version: material.version, reload_generation: reload_generation + material_reload(), original: OriginalKind::of_channel(&material.channel), oncommitted: move |_| { material_reload += 1; oncommitted.call(()); } }
             }
             if material.can_withdraw {
-                WorkbenchForm { topic_id, mode: "Withdraw material", target: Some(material.material_id), viewed_version: material.version, reload_generation, materials: vec![], claims: vec![], oncommitted }
+                WorkbenchForm { topic_id, mode: "Withdraw material", target: Some(material.material_id), viewed_version: material.version, reload_generation, oncommitted }
             }
             if material.can_report_access_lost {
-                WorkbenchForm { topic_id, mode: "Report original location unavailable", target: Some(material.material_id), viewed_version: material.version, reload_generation, materials: vec![], claims: vec![], oncommitted }
+                WorkbenchForm { topic_id, mode: "Report original location unavailable", target: Some(material.material_id), viewed_version: material.version, reload_generation, oncommitted }
             }
             if pending() { p { role: "status", "Loading material…" } }
             if error() { p { role: "alert", "Material unavailable" } }
@@ -1554,16 +1546,16 @@ pub(crate) fn focus_was_lost() -> bool {
 }
 
 pub(crate) fn submission_failure(error: ServerFnError) -> (String, bool) {
+    // The code, never the message text, says the topic is unreachable.
+    if crate::refusal::topic_read_refusal(&error).is_some() {
+        return ("Topic unavailable".into(), false);
+    }
     match error {
         ServerFnError::ServerError { message, .. }
             if message != "Topic workbench unavailable" =>
         {
             let conflict = message == "Context changed since you loaded it; reload to compare";
-            let text = if message == "not found" {
-                "Topic unavailable".into()
-            } else {
-                format!("Not committed: {message}. Your inputs are retained.")
-            };
+            let text = format!("Not committed: {message}. Your inputs are retained.");
             (text, conflict)
         }
         _ => (
@@ -1573,186 +1565,11 @@ pub(crate) fn submission_failure(error: ServerFnError) -> (String, bool) {
     }
 }
 
-/// A review starts from the target claim's citations moved to each visible
-/// material's current version. An excluded material is not carried forward
-/// (the server refuses to cite it); one the
-/// reviewer cannot see keeps its version.
-fn initial_evidence(
-    mode: &str,
-    target: Option<Uuid>,
-    claims: &[ClaimWire],
-    materials: &[MaterialWire],
-) -> Vec<MaterialCitationWire> {
-    if mode == "Review claim" {
-        claims
-            .iter()
-            .find(|claim| Some(claim.claim_id) == target)
-            .map(|claim| {
-                claim
-                    .evidence
-                    .iter()
-                    .filter_map(|citation| {
-                        match materials
-                            .iter()
-                            .find(|m| m.material_id == citation.material_id)
-                        {
-                            Some(material) if !citable(material) => None,
-                            Some(material) => Some(MaterialCitationWire {
-                                material_id: citation.material_id,
-                                version: material.version,
-                            }),
-                            None => Some(citation.clone()),
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    }
-}
-
 /// The field-error key of the cited client statements.
 pub(crate) const CLIENT_STATEMENTS: &str = "Client statements";
-const CITATIONS_LEGEND: &str = "Client statements this claim interprets (optional)";
-const CITATIONS_HELP: &str = "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay (S-11) do not change.";
-const REVIEW_CITATIONS_HELP: &str = "Current citations start selected. Unchecking removes a citation; the client statement itself does not change.";
 /// The server's limit and wording.
 pub(crate) const MAX_CITED_STATEMENTS: usize = 8;
 const TOO_MANY_STATEMENTS: &str = "Cite at most 8 client statements.";
-
-/// The client statements a claim cites, by number. A review starts from the
-/// target claim's current citations, each at the statement's current
-/// wording version, so keeping a citation of a since-corrected statement
-/// re-cites its current wording; a new claim starts from none.
-fn initial_citations(
-    mode: &str,
-    target: Option<Uuid>,
-    claims: &[ClaimWire],
-    statements: &[ClientStatementCandidateWire],
-) -> BTreeMap<u64, u64> {
-    current_client_citations(mode, target, claims)
-        .iter()
-        .map(|citation| {
-            let version = statements
-                .iter()
-                .find(|candidate| candidate.statement == citation.statement)
-                .map_or(citation.version, |candidate| candidate.version);
-            (citation.statement, version)
-        })
-        .collect()
-}
-
-fn current_client_citations<'a>(
-    mode: &str,
-    target: Option<Uuid>,
-    claims: &'a [ClaimWire],
-) -> &'a [ClientStatementCitationWire] {
-    if mode != "Review claim" {
-        return &[];
-    }
-    claims
-        .iter()
-        .find(|claim| Some(claim.claim_id) == target)
-        .map_or(&[], |claim| claim.interprets.as_slice())
-}
-
-/// The chosen statements in ascending number, so the same choice is the
-/// same action whatever order it was made in; more than the server takes is
-/// refused before any request.
-fn cited(selected: &BTreeMap<u64, u64>) -> Result<Vec<ClientStatementCitationWire>, &'static str> {
-    if selected.len() > MAX_CITED_STATEMENTS {
-        return Err(TOO_MANY_STATEMENTS);
-    }
-    Ok(selected
-        .iter()
-        .map(|(&statement, &version)| ClientStatementCitationWire { statement, version })
-        .collect())
-}
-
-/// A review replaces the claim's citations only when the choice differs
-/// from them, a different wording version of the same statement included;
-/// an unchanged choice sends nothing and keeps them.
-fn review_citations(
-    chosen: Vec<ClientStatementCitationWire>,
-    current: &[ClientStatementCitationWire],
-) -> Option<Vec<ClientStatementCitationWire>> {
-    let unchanged =
-        chosen.len() == current.len() && current.iter().all(|citation| chosen.contains(citation));
-    (!unchanged).then_some(chosen)
-}
-
-/// What a client statement is: an answer to a numbered question or an
-/// opinion the client gave on their own.
-fn statement_kind_text(kind: ClientStatementKindWire, question: Option<u64>) -> String {
-    match (kind, question) {
-        (ClientStatementKindWire::Answer, Some(question)) => {
-            format!("client answer to question {question}")
-        }
-        (ClientStatementKindWire::Answer, None) => "client answer".into(),
-        (ClientStatementKindWire::Opinion, _) => "client opinion".into(),
-    }
-}
-
-/// The accessible name of a citable statement: its number, its kind, when
-/// the client said it and who recorded it, its wording version once
-/// corrected and the statement that superseded it; never its words.
-fn statement_choice(statement: &ClientStatementCandidateWire) -> String {
-    let stamp = utc(statement.source_time_micros);
-    let date = stamp
-        .split_once(' ')
-        .map_or(stamp.as_str(), |(date, _)| date);
-    let mut name = format!(
-        "Client statement {} — {} · said on {} · recorded by {}",
-        statement.statement,
-        statement_kind_text(statement.kind, statement.question),
-        date,
-        statement.recorder
-    );
-    if statement.version > 1 {
-        name.push_str(&format!(" · wording v{}", statement.version));
-    }
-    if let Some(later) = statement.superseded_by {
-        name.push_str(&format!(" · superseded by statement {later}"));
-    }
-    name
-}
-
-/// The optional citations of a reviewed claim: every client statement of the
-/// topic by number, checked when chosen, the current ones starting selected.
-#[component]
-fn StatementCitations(
-    scope: String,
-    statements: Vec<ClientStatementCandidateWire>,
-    selected: Signal<BTreeMap<u64, u64>>,
-    errors: Signal<Fields>,
-) -> Element {
-    let error = errors.read().contains_key(CLIENT_STATEMENTS);
-    let described_by = error.then(|| field_error_id(&scope, CLIENT_STATEMENTS));
-    rsx! {
-        fieldset { class: "mt-3", "aria-describedby": described_by, legend { "{CITATIONS_LEGEND}" }
-            p { "{CITATIONS_HELP}" }
-            p { "{REVIEW_CITATIONS_HELP}" }
-            for statement in statements.iter() {
-                label { key: "{statement.statement}", class: "block",
-                    input { r#type: "checkbox", checked: selected.read().contains_key(&statement.statement), onchange: {
-                        let (number, version) = (statement.statement, statement.version);
-                        move |event: Event<FormData>| {
-                            errors.write().remove(CLIENT_STATEMENTS);
-                            if event.checked() {
-                                selected.write().insert(number, version);
-                            } else {
-                                selected.write().remove(&number);
-                            }
-                        }
-                    } }
-                    "{statement_choice(statement)}"
-                }
-            }
-        }
-        FieldError { name: CLIENT_STATEMENTS, errors, scope }
-    }
-}
 
 pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ("Purpose is required", "Purpose"),
@@ -1863,6 +1680,12 @@ pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         CLIENT_STATEMENTS,
     ),
     ("Choose a relation kind", "Relation kind"),
+    (
+        "an if-premise cannot become a verified fact directly",
+        VERIFICATION_STATE,
+    ),
+    ("a claim cannot relate to itself", "To claim"),
+    ("this claim relation already exists", "To claim"),
     (KIND_REQUIRED, OFFLINE_KIND),
     (CONTEXT_REQUIRED, PARTICIPATION_CONTEXT),
     (QUOTE_REQUIRED, DIRECT_QUOTE),
@@ -1966,12 +1789,6 @@ fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
         takes_interpretation(mode, input) && (field == INTERPRETATION || field == POSITION);
     interpretation
         || match mode {
-            "Revise purpose" => matches!(field, "Purpose" | "Change reason"),
-            "Propose invariant" => matches!(field, "Statement" | "Source" | "Applicability"),
-            "Revise invariant" => matches!(
-                field,
-                "Statement" | "Source" | "Applicability" | "Change reason"
-            ),
             "Register material" => {
                 matches!(field, MATERIAL_INPUT | "Material title" | "Audience")
                     || match input {
@@ -1986,49 +1803,34 @@ fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
                 field == file_field(mode, input.original()) || field == "Reason for new version"
             }
             "Withdraw material" | "Report original location unavailable" => field == "Reason",
-            "Review claim" => matches!(
-                field,
-                "Verification state"
-                    | "Confirmation condition"
-                    | "Review result"
-                    | "Readable evidence"
-                    | CLIENT_STATEMENTS
-            ),
-            "Raise objection" => matches!(field, "Reason" | "Target cited evidence"),
-            "Maintain objection" => field == "Known reason",
-            "Resolve objection" => matches!(
-                field,
-                "Resolution"
-                    | "Known reason"
-                    | "Verification state"
-                    | "Confirmation condition"
-                    | "Review result"
-                    | "Readable evidence"
-            ),
-            "Relate claims" => field == "Relation kind",
             _ => false,
         }
 }
 
-/// The claim field a server refusal message names, through the one table
-/// (`SERVER_FIELD_ERRORS`), among the fields the record-claim form renders.
-pub(crate) fn claim_server_field(message: &str) -> Option<&'static str> {
+/// The field a server refusal's sentence names, through the one table
+/// (`SERVER_FIELD_ERRORS`), among the fields `accepts` says the asking form
+/// draws.
+pub(crate) fn server_field_name(
+    message: &str,
+    accepts: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
     SERVER_FIELD_ERRORS
         .iter()
-        .find(|(text, field)| {
-            *text == message
-                && matches!(
-                    *field,
-                    CLAIM_BODY
-                        | CONTRIBUTION_FORM
-                        | VERIFICATION_STATE
-                        | CONFIRMATION_CONDITION
-                        | REVIEW_RESULT
-                        | READABLE_EVIDENCE
-                        | CLIENT_STATEMENTS
-                )
-        })
+        .find(|(text, field)| *text == message && accepts(field))
         .map(|(_, field)| *field)
+}
+
+/// The id of a relation's list item: the kind in lower case and hyphenated,
+/// then the two claims (`relation-disputes-…` is the dissent links' target).
+pub(crate) fn relation_anchor(
+    kind: &str,
+    from: impl std::fmt::Display,
+    to: impl std::fmt::Display,
+) -> String {
+    format!(
+        "relation-{}-{from}-{to}",
+        kind.to_ascii_lowercase().replace(' ', "-")
+    )
 }
 
 fn server_field_errors(mode: &str, input: MaterialInput, error: &ServerFnError) -> Fields {
@@ -2138,7 +1940,7 @@ fn workbench_field_errors(
     }
     if matches!(
         mode,
-        "Withdraw material" | "Report original location unavailable" | "Raise objection"
+        "Withdraw material" | "Report original location unavailable"
     ) && value(fields, "Reason").trim().is_empty()
     {
         errors.insert("Reason".into(), "A reason is required.".into());
@@ -2164,13 +1966,6 @@ fn workbench_field_errors(
             "Authored on must be a calendar date, or blank for Unknown.".into(),
         );
     }
-    if mode == "Relate claims" {
-        for field in ["From claim", "To claim"] {
-            if Uuid::parse_str(&value(fields, field)).is_err() {
-                errors.insert(field.into(), "Choose a claim.".into());
-            }
-        }
-    }
     errors
 }
 
@@ -2178,80 +1973,45 @@ fn workbench_field_errors(
 pub(crate) fn WorkbenchForm(
     topic_id: Uuid,
     mode: &'static str,
-    materials: Vec<MaterialWire>,
-    claims: Vec<ClaimWire>,
     oncommitted: EventHandler<()>,
     target: Option<Uuid>,
     viewed_version: u64,
     reload_generation: u64,
-    #[props(default)] initial_fields: Fields,
     /// A new version of an uploaded original takes only that channel's file.
     #[props(default)]
     original: Option<OriginalKind>,
-    /// The client statements of the topic a reviewed claim can cite, by
-    /// ascending number.
-    #[props(default)]
-    statements: Vec<ClientStatementCandidateWire>,
 ) -> Element {
-    let mut fields = use_signal(|| initial_fields.clone());
+    let mut fields = use_signal(Fields::new);
     let mut registration_generation = use_signal(|| 0_u64);
     let mut field_errors = use_signal(Fields::new);
-    let mut evidence = use_signal(|| initial_evidence(mode, target, &claims, &materials));
-    let mut citations = use_signal(|| initial_citations(mode, target, &claims, &statements));
-    // Keep the citation baseline with the draft version, not the latest live
-    // props: an unknown replacement/clear must reconstruct the same action.
-    let mut citation_baseline =
-        use_signal(|| current_client_citations(mode, target, &claims).to_vec());
     let mut retry = use_signal(|| None::<WorkbenchCommandWire>);
     let mut draft_version = use_signal(|| None::<u64>);
-    let current_claim_version = claims
-        .iter()
-        .find(|c| c.objections.iter().any(|o| Some(o.objection_id) == target))
-        .map(|c| c.version);
-    let mut draft_claim_version = use_signal(|| None::<u64>);
-    let mut dirty = use_signal(|| false);
     let mut conflicted = use_signal(|| false);
     let mut applied_reload = use_signal(|| reload_generation);
     let mut message = use_signal(|| None::<String>);
-    use_effect(use_reactive!(
-        |viewed_version, initial_fields, claims, materials, statements, reload_generation| {
-            let _ = viewed_version;
-            let reloading = *applied_reload.peek() != reload_generation;
-            applied_reload.set(reload_generation);
-            if reloading && *conflicted.peek() {
-                // Only explicit reload discards a rejected draft, never a live refresh.
-                if mode != "Register new version" {
-                    fields.write().clear();
-                    if mode == "Register material" {
-                        crate::sharing_policy::reset_registration_default(
-                            &mut fields.write(),
-                            crate::sharing_policy::RegistrationKind::Material,
-                            &mut registration_generation.write(),
-                        );
-                    }
-                }
-                retry.set(None);
-                draft_version.set(None);
-                if mode != "Register new version" {
-                    dirty.set(false);
-                }
-                conflicted.set(false);
-                message.set(None);
-                field_errors.write().clear();
-            }
-            if !dirty() {
-                fields.write().extend(initial_fields);
-                if mode == "Review claim" {
-                    evidence.set(initial_evidence(mode, target, &claims, &materials));
-                    citations.set(initial_citations(mode, target, &claims, &statements));
-                    let current = current_client_citations(mode, target, &claims);
-                    if citation_baseline.peek().as_slice() != current {
-                        citation_baseline.set(current.to_vec());
-                    }
+    use_effect(use_reactive!(|viewed_version, reload_generation| {
+        let _ = viewed_version;
+        let reloading = *applied_reload.peek() != reload_generation;
+        applied_reload.set(reload_generation);
+        if reloading && *conflicted.peek() {
+            // Only explicit reload discards a rejected draft, never a live refresh.
+            if mode != "Register new version" {
+                fields.write().clear();
+                if mode == "Register material" {
+                    crate::sharing_policy::reset_registration_default(
+                        &mut fields.write(),
+                        crate::sharing_policy::RegistrationKind::Material,
+                        &mut registration_generation.write(),
+                    );
                 }
             }
+            retry.set(None);
+            draft_version.set(None);
+            conflicted.set(false);
+            message.set(None);
+            field_errors.write().clear();
         }
-    ));
+    }));
     let mut pending = use_signal(|| false);
     let mut file_pending = use_signal(|| false);
     let mut file_valid = use_signal(|| false);
@@ -2280,14 +2040,6 @@ pub(crate) fn WorkbenchForm(
         MaterialInput::File(_) => None,
     };
     let interpreted = takes_interpretation(mode, input);
-    let state_options = [
-        "Verified fact",
-        "Conditional assumption",
-        "If premise",
-        "Uncertainty",
-    ]
-    .map(|s| (s.into(), s.into()))
-    .to_vec();
     let feedback_id = format!(
         "workbench-{}-{}",
         mode.replace(' ', "-"),
@@ -2296,19 +2048,11 @@ pub(crate) fn WorkbenchForm(
     let file_error = field_errors.read().get(file_label).cloned();
     let input_error = field_errors.read().get(MATERIAL_INPUT).cloned();
     let date_error = field_errors.read().get(AUTHORED_ON).cloned();
-    let evidence_error = field_errors.read().get("Readable evidence").cloned();
-    // Citations are offered when the topic has client statements, or when the
-    // reviewed claim already cites some; never to resolve an objection.
-    let offers_citations = mode == "Review claim"
-        && (!statements.is_empty()
-            || claims
-                .iter()
-                .any(|claim| Some(claim.claim_id) == target && !claim.interprets.is_empty()));
     let content = rsx! {
             if mode == "Register new version" { button { r#type: "button", onclick: move |_| oncommitted.call(()), "Reload material" } }
             form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
-                oninput: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); draft_claim_version.set(current_claim_version); } },
-                onchange: move |_| { dirty.set(true); if draft_version().is_none() { draft_version.set(Some(viewed_version)); draft_claim_version.set(current_claim_version); } },
+                oninput: move |_| { if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
+                onchange: move |_| { if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
                 onsubmit: move |event| {
                 event.prevent_default();
                 if online_mode || pending() || file_pending() || (mode == "Register new version" && conflicted()) { return; }
@@ -2317,24 +2061,11 @@ pub(crate) fn WorkbenchForm(
                 if offline_mode { if let Some((_, missing)) = offline_missing(offline_kind, &fields.read()).first() { message.set(Some(format!("{missing}."))); return; } }
                 if mode == "Register new version" && value(&fields.read(), "Reason for new version").trim().is_empty() { message.set(Some("Reason for new version is required.".into())); return; }
                 if matches!(mode, "Withdraw material" | "Report original location unavailable") && value(&fields.read(), "Reason").trim().is_empty() { message.set(Some("A reason is required.".into())); return; }
-                if mode == "Raise objection" && value(&fields.read(), "Reason").trim().is_empty() { message.set(Some("A reason is required.".into())); return; }
                 if interpreted && [INTERPRETATION, POSITION].iter().any(|field| value(&fields.read(), field).trim().is_empty()) { message.set(Some(format!("{INTERPRETATION_REQUIRED}."))); return; }
-                // Checked statements in ascending number; more than the server takes sends nothing.
-                let interprets = if mode == "Review claim" {
-                    match cited(&citations.read()) {
-                        Ok(interprets) => interprets,
-                        Err(text) => { field_errors.write().insert(CLIENT_STATEMENTS.into(), text.into()); message.set(Some(text.into())); return; }
-                    }
-                } else {
-                    Vec::new()
-                };
                 let version = *draft_version.write().get_or_insert(viewed_version);
                 let f = fields();
                 let get = |name| value(&f, name);
                 let action = match mode {
-                    "Revise purpose" => WorkbenchActionWire::RevisePurpose { purpose_version: version, purpose: get("Purpose"), reason: get("Change reason") },
-                    "Propose invariant" => WorkbenchActionWire::ProposeInvariant { statement: get("Statement"), source: get("Source"), applicability: get("Applicability") },
-                    "Revise invariant" => { let Some(invariant_id) = target else { return; }; WorkbenchActionWire::ReviseInvariant { invariant_id, version, statement: get("Statement"), source: get("Source"), applicability: get("Applicability"), reason: get("Change reason") } },
                     "Register new version" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::ReviseMaterial { material_id, version, filename: get("Filename"), body: get("Markdown"), reason: get("Reason for new version"), attachment: uploaded(), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)) } },
                     "Withdraw material" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::WithdrawMaterial { material_id, reason: get("Reason") } },
                     "Report original location unavailable" => { let Some(material_id) = target else { return; }; WorkbenchActionWire::ReportMaterialAccessLost { material_id, reason: get("Reason") } },
@@ -2346,27 +2077,6 @@ pub(crate) fn WorkbenchForm(
                         let offline = offline_kind.map(|kind| offline_record(kind, &f));
                         let file = offline.is_none();
                         WorkbenchActionWire::RegisterMaterial { filename: if file { get("Filename") } else { String::new() }, title: get("Material title"), body: if file { get("Markdown") } else { String::new() }, audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros, attachment: uploaded().filter(|_| file), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)), offline }
-                    },
-                    "Review claim" => {
-                        let Some(claim_id) = target else { return; };
-                        // Unchanged citations are not sent, so the review keeps them.
-                        WorkbenchActionWire::ReviewClaim { claim_id, version, state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result"), interprets: review_citations(interprets, &citation_baseline.read()) }
-                    },
-                    "Raise objection" => {
-                        let Some(claim_id) = target else { return; };
-                        let cited_evidence = claims.iter().find(|c| c.claim_id == claim_id).and_then(|c| c.evidence.iter().find(|e| format!("{}:{}", e.material_id, e.version) == get("Target cited evidence"))).cloned();
-                        WorkbenchActionWire::RaiseObjection { claim_id, version, cited_evidence, reason: get("Reason") }
-                    },
-                    "Maintain objection" => { let Some(objection_id) = target else { return; }; WorkbenchActionWire::MaintainObjection { objection_id, version, known_reason: optional(&f, "Known reason") } },
-                    "Resolve objection" => {
-                        let Some(objection_id) = target else { return; };
-                        let Some(claim) = claims.iter().find(|c| c.objections.iter().any(|o| o.objection_id == objection_id)) else { return; };
-                        let claim_version = draft_claim_version().unwrap_or(claim.version);
-                        WorkbenchActionWire::ResolveObjection { objection_id, version, claim_version, status: get("Resolution"), known_reason: optional(&f, "Known reason"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), result: get("Review result") }
-                    },
-                    "Relate claims" => {
-                        let (Ok(claim_id), Ok(related_claim_id)) = (Uuid::parse_str(&get("From claim")), Uuid::parse_str(&get("To claim"))) else { message.set(Some("Choose both claims.".into())); return; };
-                        WorkbenchActionWire::RelateClaim { claim_id, related_claim_id, kind: get("Relation kind") }
                     },
                     _ => return,
                 };
@@ -2407,7 +2117,6 @@ pub(crate) fn WorkbenchForm(
                         Ok(_) => {
                             retry.set(None);
                             draft_version.set(None);
-                            dirty.set(false);
                             conflicted.set(false);
                             field_errors.write().clear();
                             if mode == "Register material" || mode == "Register new version" {
@@ -2444,30 +2153,6 @@ pub(crate) fn WorkbenchForm(
             },
                 fieldset { disabled: pending(),
                     p { class: "mt-3", "Contributions are visible to all topic members. Material visibility follows your explicit Audience selection." }
-                    if mode == "Raise objection" {
-                        p { "Audience: Topic members. Your objection and reason are visible to all topic members, even when the target evidence is private." }
-                        if let Some(claim) = claims.iter().find(|c| Some(c.claim_id) == target) {
-                            p { "Target claim: {claim.body} · version {viewed_version}" }
-                            Choice { name: "Target cited evidence", fields, errors: field_errors, scope: feedback_id.clone(), options: std::iter::once(("claim-only".into(), "Claim only (no citation target)".into())).chain(claim.evidence.iter().filter_map(|e| materials.iter().find(|m| m.material_id == e.material_id).map(|m| (format!("{}:{}", e.material_id, e.version), format!("{} v{}", m.title, e.version))))).collect() }
-                        }
-                        TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
-                    }
-                    if mode == "Maintain objection" || mode == "Resolve objection" {
-                        p { "Audience: Topic members. Records an explicit action, not team consensus." }
-                        p { "Known reason is optional; unknown motives are never inferred." }
-                        TextField { name: "Known reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
-                    }
-                    if mode == "Resolve objection" {
-                        Choice { name: "Resolution", fields, errors: field_errors, scope: feedback_id.clone(), options: ["Accepted", "Unresolved", "Rejected"].map(|s| (s.into(), s.into())).to_vec() }
-                        p { "Acceptance requires evidence that every topic member can see and a review result. It corrects the claim's review state, not its text." }
-                    }
-                    if mode == "Revise purpose" { TextField { name: "Purpose", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
-                    if mode == "Propose invariant" || mode == "Revise invariant" {
-                        TextField { name: "Statement", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
-                        TextField { name: "Source", fields, errors: field_errors, scope: feedback_id.clone() }
-                        TextField { name: "Applicability", fields, errors: field_errors, scope: feedback_id.clone() }
-                    }
-                    if mode == "Revise purpose" || mode == "Revise invariant" { TextField { name: "Change reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                     if mode == "Register new version" { TextField { name: "Reason for new version", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
                     if matches!(mode, "Withdraw material" | "Report original location unavailable") {
                         TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
@@ -2617,50 +2302,6 @@ pub(crate) fn WorkbenchForm(
                         FieldError { name: AUTHORED_ON, errors: field_errors, scope: feedback_id.clone() }
                         }
                     }
-                    if mode == "Review claim" || (mode == "Resolve objection" && value(&fields.read(), "Resolution") == "Accepted") {
-                        TextField { name: "Confirmation condition", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
-                        Choice { name: "Verification state", fields, errors: field_errors, scope: feedback_id.clone(), options: state_options }
-                        TextField { name: "Review result", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
-                        fieldset { class: "mt-3", "aria-describedby": evidence_error.as_ref().map(|_| field_error_id(&feedback_id, "Readable evidence")), legend { "Readable evidence" }
-                            if mode == "Review claim" {
-                                p { "Current readable citations start selected. Unchecking removes those citations; unconfirmed, withdrawn or unavailable material is not carried forward; existing citations you cannot access are retained by the server." }
-                            }
-                            // The server's exclusion judgment also drives the AI picker.
-                            if !materials.iter().any(citable) { p { "None yet" } }
-                            for material in materials.iter().filter(|material| citable(material)) {
-                                {
-                                    let selected_version = evidence.read().iter()
-                                        .find(|citation| citation.material_id == material.material_id)
-                                        .map(|citation| citation.version);
-                                    rsx! { label { class: "block",
-                                        input { r#type: "checkbox", checked: selected_version.is_some(), onchange: {
-                                            let material_id = material.material_id; let version = material.version;
-                                            move |event: Event<FormData>| {
-                                                field_errors.write().remove("Readable evidence");
-                                                evidence.write().retain(|e| e.material_id != material_id);
-                                                if event.checked() { evidence.write().push(MaterialCitationWire { material_id, version }); }
-                                            }
-                                        } }
-                                        if let Some(version) = selected_version.filter(|version| *version != material.version) {
-                                            "{material.title} v{version} (now v{material.version})"
-                                        } else {
-                                            "{material.title} v{material.version}"
-                                        }
-                                    } }
-                                }
-                            }
-                        }
-                        FieldError { name: "Readable evidence", errors: field_errors, scope: feedback_id.clone() }
-                        if offers_citations {
-                            StatementCitations { scope: feedback_id.clone(), statements: statements.clone(), selected: citations, errors: field_errors }
-                        }
-                    }
-                    if mode == "Relate claims" {
-                        Choice { name: "From claim", fields, errors: field_errors, scope: feedback_id.clone(), options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
-                        Choice { name: "Relation kind", fields, errors: field_errors, scope: feedback_id.clone(), options: ["Depends on", "Disputes"].map(|s| (s.into(), s.into())).to_vec() }
-                        Choice { name: "To claim", fields, errors: field_errors, scope: feedback_id.clone(), options: claims.iter().map(|c| (c.claim_id.to_string(), c.body.clone())).collect() }
-                        p { "Direction: From claim depends on or disputes To claim. All disputes remain unresolved." }
-                    }
                     if !online_mode { button { r#type: "submit", disabled: pending() || file_pending(), class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent", if pending() { "Committing…" } else { "{mode}" } } }
                 }
                 p { id: "{feedback_id}", role: if message().as_deref() == Some("Committed.") { "status" } else { "alert" },
@@ -2688,18 +2329,10 @@ mod tests {
     #[test]
     fn server_errors_link_only_exact_messages_to_rendered_fields() {
         let mut forms: Vec<(&str, MaterialInput)> = [
-            "Revise purpose",
-            "Propose invariant",
-            "Revise invariant",
             "Register material",
             "Register new version",
             "Withdraw material",
             "Report original location unavailable",
-            "Review claim",
-            "Raise objection",
-            "Maintain objection",
-            "Resolve objection",
-            "Relate claims",
         ]
         .map(|mode| (mode, File(None)))
         .to_vec();
@@ -2712,11 +2345,14 @@ mod tests {
             forms.push(("Register material", Offline(Some(kind))));
         }
         for (message, field) in SERVER_FIELD_ERRORS {
-            // The record-claim form is not a `WorkbenchForm` mode: it reads the
-            // same table through `claim_server_field`, and its rendered form
-            // must show the message on the field's control.
+            // The authoring forms are not `WorkbenchForm` modes: each reads the
+            // same table through its own spec, and its rendered form must show
+            // the message on the field's control.
             let mut rendered = crate::claim_form::tests::server_message_is_linked(message)
-                && claim_server_field(message) == Some(*field);
+                || crate::review_form::tests::server_message_is_linked(message)
+                || crate::objection_forms::tests::server_message_is_linked(message)
+                || crate::topic_forms::tests::server_message_is_linked(message)
+                || crate::relation_form::tests::server_message_is_linked(message);
             for &(mode, original) in &forms {
                 let errors = server_field_errors(mode, original, &ServerFnError::new(*message));
                 if renders_field(mode, original, field) {
@@ -2732,13 +2368,39 @@ mod tests {
             }
             assert!(rendered, "unreachable field mapping: {message}");
         }
+        // The rows this table gained for the relation and review forms are
+        // there, each tied to its field and shown on a rendered form.
+        for (message, field) in [
+            (
+                "an if-premise cannot become a verified fact directly",
+                VERIFICATION_STATE,
+            ),
+            ("a claim cannot relate to itself", TO_CLAIM),
+            ("this claim relation already exists", TO_CLAIM),
+        ] {
+            assert!(
+                SERVER_FIELD_ERRORS.contains(&(message, field)),
+                "no row for {message}"
+            );
+        }
+        assert!(crate::review_form::tests::server_message_is_linked(
+            "an if-premise cannot become a verified fact directly"
+        ));
+        for message in [
+            "a claim cannot relate to itself",
+            "this claim relation already exists",
+        ] {
+            assert!(crate::relation_form::tests::server_message_is_linked(
+                message
+            ));
+        }
         assert_eq!(
             server_field_errors(
-                "Revise purpose",
+                "Withdraw material",
                 File(None),
-                &ServerFnError::new("Purpose is required")
+                &ServerFnError::new("A reason is required")
             ),
-            Fields::from([("Purpose".into(), "Purpose is required".into())])
+            Fields::from([("Reason".into(), "A reason is required".into())])
         );
         let empty = "The Markdown file must not be empty";
         assert_eq!(
@@ -2872,29 +2534,24 @@ mod tests {
                 "Choose a .png, .jpg or .webp file".into()
             )])
         );
-        let unconfirmed = "Material with unconfirmed extraction cannot be cited as evidence";
-        assert_eq!(
-            server_field_errors("Review claim", File(None), &ServerFnError::new(unconfirmed)),
-            Fields::from([("Readable evidence".into(), unconfirmed.into())])
-        );
         for message in [
-            "Purpose is required.",
+            "A reason is required.",
             "not found",
             "Topic workbench unavailable",
             "Context changed since you loaded it; reload to compare",
             "Unmapped validation",
         ] {
             assert!(server_field_errors(
-                "Revise purpose",
+                "Withdraw material",
                 File(None),
                 &ServerFnError::new(message)
             )
             .is_empty());
         }
         assert!(server_field_errors(
-            "Revise purpose",
+            "Withdraw material",
             File(None),
-            &ServerFnError::StreamError("Purpose is required".into())
+            &ServerFnError::StreamError("A reason is required".into())
         )
         .is_empty());
     }
@@ -3183,7 +2840,7 @@ mod tests {
     }
 
     #[test]
-    fn client_errors_cover_file_reason_date_and_each_claim_choice() {
+    fn client_errors_cover_file_reason_and_date() {
         let errors =
             workbench_field_errors("Register new version", File(None), &Fields::new(), false);
         assert_eq!(
@@ -3285,21 +2942,6 @@ mod tests {
             workbench_field_errors("Register material", File(None), &Fields::new(), true)
                 .is_empty()
         );
-        let mut fields = Fields::new();
-        assert_eq!(
-            workbench_field_errors("Relate claims", File(None), &fields, true),
-            Fields::from([
-                ("From claim".into(), "Choose a claim.".into()),
-                ("To claim".into(), "Choose a claim.".into()),
-            ])
-        );
-        fields.insert("From claim".into(), Uuid::from_u128(1).to_string());
-        assert_eq!(
-            workbench_field_errors("Relate claims", File(None), &fields, true).len(),
-            1
-        );
-        fields.insert("To claim".into(), Uuid::from_u128(2).to_string());
-        assert!(workbench_field_errors("Relate claims", File(None), &fields, true).is_empty());
     }
 
     #[test]
@@ -3573,42 +3215,17 @@ mod tests {
     }
 
     #[test]
-    fn two_review_forms_have_distinct_error_ids() {
-        let one = format!("workbench-Review-claim-{}", Uuid::from_u128(1));
-        let two = format!("workbench-Review-claim-{}", Uuid::from_u128(2));
-        let render = |scope: String| {
-            let mut vdom =
-                VirtualDom::new_with_props(ReviewErrorHarness, ReviewErrorHarnessProps { scope });
-            vdom.rebuild_in_place();
-            dioxus_ssr::render(&vdom)
-        };
-        let html = format!("{}{}", render(one.clone()), render(two.clone()));
-        for scope in [one, two] {
-            assert_eq!(
-                html.matches(&format!(
-                    "id=\"{}\"",
-                    field_error_id(&scope, "Review result")
-                ))
-                .count(),
-                1
-            );
-        }
-    }
-
-    #[component]
-    fn ReviewErrorHarness(scope: String) -> Element {
-        let fields = use_signal(Fields::new);
-        let errors = use_signal(|| {
-            Fields::from([("Review result".into(), "A review result is required".into())])
-        });
-        rsx! { TextField { name: "Review result", fields, errors, scope, multiline: true } }
-    }
-
-    #[test]
     fn submission_failures_distinguish_rejection_from_unknown_outcomes() {
+        // The code, never the message text, says the topic is unreachable.
         assert_eq!(
-            submission_failure(ServerFnError::new("not found")),
+            submission_failure(crate::routes::topic_refused("not found")),
             ("Topic unavailable".into(), false)
+        );
+        let (message, reset) = submission_failure(ServerFnError::new("not found"));
+        assert!(!reset);
+        assert!(
+            message.starts_with("Not committed: not found."),
+            "{message}"
         );
         let (message, reset) = submission_failure(ServerFnError::new(
             "Context changed since you loaded it; reload to compare",
@@ -3630,106 +3247,6 @@ mod tests {
         assert!(message.starts_with("Outcome unknown:"));
         assert!(message.contains("Your inputs are retained"));
         assert!(message.contains("same request is reused"));
-    }
-
-    #[test]
-    fn review_evidence_starts_with_the_target_claims_visible_citations() {
-        let claim_id = Uuid::now_v7();
-        let citation = MaterialCitationWire {
-            material_id: Uuid::now_v7(),
-            version: 3,
-        };
-        let claim = ClaimWire {
-            claim_id,
-            version: 2,
-            body: "A scoped claim".into(),
-            form: "Claim".into(),
-            state: "Conditional assumption".into(),
-            contributor: "Reviewer".into(),
-            evidence: vec![citation.clone()],
-            inaccessible_evidence_count: 1,
-            evidence_unavailable_count: 0,
-            private_material_revisions: Vec::new(),
-            objections: Vec::new(),
-            interprets: Vec::new(),
-            meaning_corrections: Vec::new(),
-            condition: None,
-            scope: None,
-            review_history: Vec::new(),
-        };
-        let claims = [claim];
-        assert_eq!(
-            initial_evidence("Review claim", Some(claim_id), &claims, &[]),
-            vec![citation]
-        );
-        assert!(initial_evidence("Review claim", None, &claims, &[]).is_empty());
-        let missing_claim_id = Uuid::now_v7();
-        assert!(initial_evidence("Review claim", Some(missing_claim_id), &claims, &[]).is_empty());
-    }
-
-    #[test]
-    fn review_evidence_drops_citations_whose_current_version_is_unconfirmed() {
-        let material = |id: u128, version: u64, extraction: Option<&str>| MaterialWire {
-            material_id: Uuid::from_u128(id),
-            title: "Brief".into(),
-            contributor: "Owner".into(),
-            version,
-            registered_at_micros: 0,
-            audience: "Topic members".into(),
-            can_share: false,
-            can_revise: true,
-            versions: Vec::new(),
-            original_location: "Unknown".into(),
-            source_revision: "Unknown".into(),
-            authored_at_micros: None,
-            channel: "PDF".into(),
-            digest: None,
-            size_bytes: None,
-            extraction: extraction.map(Into::into),
-            extraction_reason: None,
-            has_original: extraction.is_some(),
-            unconfirmed: extraction == Some(UNCONFIRMED_EXTRACTION),
-            excluded: extraction == Some(UNCONFIRMED_EXTRACTION),
-            can_withdraw: true,
-            can_report_access_lost: true,
-            withdrawal: None,
-            access_losses: Vec::new(),
-            offline: None,
-            online: None,
-        };
-        let cite = |id: u128, version: u64| MaterialCitationWire {
-            material_id: Uuid::from_u128(id),
-            version,
-        };
-        let claim_id = Uuid::now_v7();
-        let claims = [ClaimWire {
-            claim_id,
-            version: 1,
-            body: "Cites three originals".into(),
-            form: "Claim".into(),
-            state: "Uncertainty".into(),
-            contributor: "Reviewer".into(),
-            evidence: vec![cite(1, 1), cite(2, 1), cite(3, 1)],
-            inaccessible_evidence_count: 0,
-            evidence_unavailable_count: 0,
-            private_material_revisions: Vec::new(),
-            objections: Vec::new(),
-            interprets: Vec::new(),
-            meaning_corrections: Vec::new(),
-            condition: None,
-            scope: None,
-            review_history: Vec::new(),
-        }];
-        // 1: extracted, now v2 → carried to v2; 2: current version unconfirmed
-        // → dropped; 3: not visible to the reviewer → kept unchanged.
-        let materials = [
-            material(1, 2, Some(EXTRACTED)),
-            material(2, 2, Some(UNCONFIRMED_EXTRACTION)),
-        ];
-        assert_eq!(
-            initial_evidence("Review claim", Some(claim_id), &claims, &materials),
-            vec![cite(1, 2), cite(3, 1)]
-        );
     }
 
     #[test]
@@ -3878,8 +3395,12 @@ mod objection_tests {
     #[component]
     fn Harness() -> Element {
         let claim = claim();
+        let data = std::rc::Rc::new(crate::form::tests::fixtures::topic_data(
+            vec![claim.clone()],
+        ));
+        crate::test_support::provide_frame(&data);
         let selected_objection = use_signal(|| None);
-        rsx! { Objections { topic_id: Uuid::from_u128(3), claim: claim.clone(), materials: vec![], claims: vec![claim], reload_generation: 0, oncommitted: |_| {}, selected_objection, current: Area::Evidence } }
+        rsx! { Objections { data, claim, reload_generation: 0, selected_objection, current: Area::Evidence } }
     }
 
     #[test]
@@ -3899,64 +3420,19 @@ mod objection_tests {
         assert!(
             html.contains("href=\"#claim-history-content-00000000-0000-0000-0000-000000000001\"")
         );
+        // The raise form opens beside the list: a closed region and its opener.
         assert!(html.contains("Audience: Topic members"));
-        assert!(html.contains("Target claim: A disputed assertion"));
-        assert!(!html.contains("Target evidence:"));
-        assert!(!html.contains("aria-label=\"Resolve objection\""));
-        assert!(!html.contains("Directed relations"));
-    }
-
-    #[component]
-    fn ResolutionHarness() -> Element {
-        let claim = claim();
-        rsx! {
-            WorkbenchForm { topic_id: Uuid::from_u128(3), mode: "Resolve objection", target: Some(Uuid::from_u128(2)), viewed_version: 3, reload_generation: 0, initial_fields: Fields::from([("Resolution".into(), "Accepted".into())]), materials: vec![], claims: vec![claim], oncommitted: |_| {} }
-        }
-    }
-
-    #[test]
-    fn accepting_form_reuses_review_fields_and_explains_public_basis() {
-        let mut vdom = VirtualDom::new(ResolutionHarness);
-        vdom.rebuild_in_place();
-        let html = dioxus_ssr::render(&vdom);
-        for label in [
-            "Resolution",
-            "Known reason",
-            "Verification state",
-            "Confirmation condition",
-            "Review result",
-            "Readable evidence",
-        ] {
-            assert!(html.contains(label));
-        }
-        assert!(html.contains("every topic member can see"));
-        assert!(html.contains("not team consensus"));
-        assert!(!html.contains("Claim body"));
-    }
-
-    #[test]
-    fn raise_requires_a_reason_but_maintaining_never_invents_one() {
-        let input = MaterialInput::File(None);
-        assert_eq!(
-            workbench_field_errors("Raise objection", input, &Fields::new(), false),
-            Fields::from([("Reason".into(), "A reason is required.".into())])
-        );
+        assert!(html.contains("Target claim: A disputed assertion · version 2"));
+        assert!(html.contains("id=\"raise-objection-00000000-0000-0000-0000-000000000001-toggle\""));
         assert!(
-            workbench_field_errors("Maintain objection", input, &Fields::new(), false).is_empty()
+            html.contains("id=\"maintain-objection-00000000-0000-0000-0000-000000000002-toggle\"")
         );
-        assert_eq!(
-            server_field_errors(
-                "Resolve objection",
-                input,
-                &ServerFnError::new(
-                    "Use evidence that every topic member can see to accept an objection"
-                )
-            ),
-            Fields::from([(
-                "Readable evidence".into(),
-                "Use evidence that every topic member can see to accept an objection".into()
-            )])
-        );
+        assert!(!html.contains("Target evidence:"));
+        // A finished objection can no longer be resolved: neither the button nor
+        // the form is drawn.
+        assert!(!html.contains("aria-label=\"Resolve objection\""));
+        assert!(!html.contains("Resolve this objection"));
+        assert!(!html.contains("Directed relations"));
     }
 
     #[test]
@@ -4048,6 +3524,7 @@ mod invariant_history_tests {
 #[cfg(test)]
 mod interpretation_tests {
     use super::*;
+    use ideapot_wire::client_relay::ClientStatementKindWire;
     use ideapot_wire::ChangeKind;
 
     const TOPIC: u128 = 3;
@@ -4097,50 +3574,15 @@ mod interpretation_tests {
         }
     }
 
-    const ANSWER_CHOICE: &str =
-        "Client statement 1 — client answer to question 1 · said on 1970-01-02 · recorded by consultant";
-    const OPINION_CHOICE: &str =
-        "Client statement 2 — client opinion · said on 1970-01-02 · recorded by consultant";
-
-    /// The server-side rendering of an apostrophe.
-    fn esc(text: &str) -> String {
-        text.replace('\'', "&#39;")
-    }
-
     #[component]
-    fn FormHarness(
-        mode: &'static str,
-        target: Option<Uuid>,
-        claims: Vec<ClaimWire>,
-        statements: Vec<ClientStatementCandidateWire>,
-        initial_fields: Fields,
-    ) -> Element {
+    fn FormHarness(mode: &'static str) -> Element {
         rsx! {
-            WorkbenchForm { topic_id: Uuid::from_u128(TOPIC), mode, target, viewed_version: 2, reload_generation: 0, initial_fields, materials: vec![], claims, statements, oncommitted: |_| {} }
+            WorkbenchForm { topic_id: Uuid::from_u128(TOPIC), mode, target: None, viewed_version: 2, reload_generation: 0, oncommitted: |_| {} }
         }
     }
 
-    fn render_form(
-        mode: &'static str,
-        target: Option<Uuid>,
-        claims: Vec<ClaimWire>,
-        statements: Vec<ClientStatementCandidateWire>,
-    ) -> String {
-        let initial_fields = if mode == "Resolve objection" {
-            Fields::from([("Resolution".into(), "Accepted".into())])
-        } else {
-            Fields::new()
-        };
-        let mut vdom = VirtualDom::new_with_props(
-            FormHarness,
-            FormHarnessProps {
-                mode,
-                target,
-                claims,
-                statements,
-                initial_fields,
-            },
-        );
+    fn render_form(mode: &'static str) -> String {
+        let mut vdom = VirtualDom::new_with_props(FormHarness, FormHarnessProps { mode });
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
     }
@@ -4155,294 +3597,16 @@ mod interpretation_tests {
         }
     }
 
-    /// Whether the checkbox named `name` renders checked.
-    fn checked(html: &str, name: &str) -> bool {
-        let end = html.find(name).unwrap_or_else(|| panic!("{name}: {html}"));
-        let start = html[..end].rfind("<label").expect("a label");
-        html[start..end].contains("checked=true")
-    }
-
-    #[test]
-    fn no_client_statement_means_no_citation_fieldset() {
-        {
-            let mode = "Review claim";
-            let target = Some(Uuid::from_u128(1));
-            let html = render_form(mode, target, vec![claim(vec![])], vec![]);
-            assert!(
-                html.contains("<legend>Readable evidence</legend>"),
-                "{html}"
-            );
-            for absent in [CITATIONS_LEGEND, "Client statement", "client-statements"] {
-                assert!(!html.contains(absent), "{mode}: {absent}: {html}");
-            }
-        }
-    }
-
-    #[test]
-    fn review_claim_offers_every_client_statement_by_number_after_readable_evidence() {
-        let html = render_form(
-            "Review claim",
-            Some(Uuid::from_u128(1)),
-            vec![claim(vec![])],
-            vec![candidate(1, Some(1)), candidate(2, None)],
-        );
-        assert_in_order(
-            &html,
-            &[
-                "<legend>Readable evidence</legend>",
-                "</fieldset>",
-                &format!("<fieldset class=\"mt-3\"><legend>{CITATIONS_LEGEND}</legend>"),
-                &format!("<p>{}</p>", esc(CITATIONS_HELP)),
-                &format!("<p>{REVIEW_CITATIONS_HELP}</p>"),
-                "<label class=\"block\"><input type=\"checkbox\"",
-                &format!("{ANSWER_CHOICE}</label>"),
-                "<label class=\"block\"><input type=\"checkbox\"",
-                &format!("{OPINION_CHOICE}</label></fieldset>"),
-                "<button type=\"submit\"",
-            ],
-        );
-        assert!(!checked(&html, ANSWER_CHOICE));
-        assert!(!checked(&html, OPINION_CHOICE));
-        assert_eq!(
-            CITATIONS_HELP,
-            "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay (S-11) do not change."
-        );
-        assert_eq!(
-            CITATIONS_LEGEND,
-            "Client statements this claim interprets (optional)"
-        );
-    }
-
-    #[test]
-    fn review_claim_starts_from_the_current_citations() {
-        let html = render_form(
-            "Review claim",
-            Some(Uuid::from_u128(1)),
-            vec![claim(vec![cite(2)])],
-            vec![candidate(1, Some(1)), candidate(2, None)],
-        );
-        assert_in_order(
-            &html,
-            &[
-                &format!("<legend>{CITATIONS_LEGEND}</legend>"),
-                &format!("<p>{}</p>", esc(CITATIONS_HELP)),
-                &format!("<p>{REVIEW_CITATIONS_HELP}</p>"),
-                ANSWER_CHOICE,
-                OPINION_CHOICE,
-            ],
-        );
-        assert!(!checked(&html, ANSWER_CHOICE));
-        assert!(checked(&html, OPINION_CHOICE));
-        assert_eq!(
-            REVIEW_CITATIONS_HELP,
-            "Current citations start selected. Unchecking removes a citation; the client statement itself does not change."
-        );
-        // A claim that already cites statements is offered its citations
-        // even when no statement is listed.
-        let html = render_form(
-            "Review claim",
-            Some(Uuid::from_u128(1)),
-            vec![claim(vec![cite(2)])],
-            vec![],
-        );
-        assert!(html.contains(CITATIONS_LEGEND), "{html}");
-        assert!(html.contains(REVIEW_CITATIONS_HELP), "{html}");
-    }
-
-    #[test]
-    fn resolving_an_objection_never_offers_citations() {
-        let mut disputed = claim(vec![cite(1)]);
-        disputed.objections = vec![ObjectionWire {
-            objection_id: Uuid::from_u128(2),
-            version: 1,
-            status: "Reviewing".into(),
-            raised_by: "member".into(),
-            raised_at_micros: 0,
-            cited_evidence: None,
-            inaccessible_evidence_count: 0,
-            reason: "Check it".into(),
-            positions: vec![],
-            resolutions: vec![],
-            correction: None,
-        }];
-        let html = render_form(
-            "Resolve objection",
-            Some(Uuid::from_u128(2)),
-            vec![disputed],
-            vec![candidate(1, Some(1))],
-        );
-        assert!(
-            html.contains("<legend>Readable evidence</legend>"),
-            "{html}"
-        );
-        assert!(!html.contains(CITATIONS_LEGEND), "{html}");
-    }
-
     #[test]
     fn the_material_form_offers_online_material_as_a_third_input_and_no_online_controls_until_chosen(
     ) {
-        let html = render_form("Register material", None, vec![], vec![]);
+        let html = render_form("Register material");
         assert_in_order(&html, &["File", "Offline record", "Online material"]);
         // Online controls (and the context they need) only appear once chosen.
         assert!(!html.contains("Preview online material"), "{html}");
         assert!(!html.contains("Online source"), "{html}");
         // The generic title and the file input still serve the file path.
         assert!(html.contains("Material title"), "{html}");
-    }
-
-    #[component]
-    fn CitationErrorHarness() -> Element {
-        let selected = use_signal(BTreeMap::new);
-        let errors =
-            use_signal(|| Fields::from([(CLIENT_STATEMENTS.into(), TOO_MANY_STATEMENTS.into())]));
-        rsx! {
-            StatementCitations { scope: "workbench-Review-claim-x".to_owned(), statements: vec![candidate(1, Some(1))], selected, errors }
-        }
-    }
-
-    #[test]
-    fn a_citation_error_shows_under_the_citations_and_describes_them() {
-        let mut vdom = VirtualDom::new(CitationErrorHarness);
-        vdom.rebuild_in_place();
-        let html = dioxus_ssr::render(&vdom);
-        assert_in_order(
-            &html,
-            &[
-                "<fieldset class=\"mt-3\" aria-describedby=\"workbench-Review-claim-x-client-statements-error\">",
-                ANSWER_CHOICE,
-                "</fieldset>",
-                "<p id=\"workbench-Review-claim-x-client-statements-error\">Cite at most 8 client statements.</p>",
-            ],
-        );
-    }
-
-    #[test]
-    fn the_same_choice_is_the_same_action_and_more_than_eight_send_nothing() {
-        // Checked in either order, the statements go in ascending number.
-        let mut one_then_two = BTreeMap::new();
-        one_then_two.insert(1, 1);
-        one_then_two.insert(2, 1);
-        let mut two_then_one = BTreeMap::new();
-        two_then_one.insert(2, 1);
-        two_then_one.insert(1, 1);
-        assert_eq!(cited(&one_then_two), Ok(vec![cite(1), cite(2)]));
-        assert_eq!(cited(&one_then_two), cited(&two_then_one));
-        let action = |interprets| WorkbenchActionWire::RecordClaim {
-            body: "Monthly archiving is enough".into(),
-            form: "Claim".into(),
-            state: "Uncertainty".into(),
-            evidence: vec![],
-            condition: None,
-            scope: None,
-            review_result: None,
-            interprets,
-        };
-        assert_eq!(
-            action(cited(&one_then_two).expect("cited")),
-            action(cited(&two_then_one).expect("cited"))
-        );
-        // Nothing chosen: no citation.
-        assert_eq!(cited(&BTreeMap::new()), Ok(vec![]));
-        // Nine refuse with the server's wording; eight pass.
-        let nine: BTreeMap<u64, u64> = (1..=9).map(|statement| (statement, 1)).collect();
-        assert_eq!(cited(&nine), Err("Cite at most 8 client statements."));
-        let eight: BTreeMap<u64, u64> = (1..=8).map(|statement| (statement, 1)).collect();
-        assert_eq!(cited(&eight).map(|citations| citations.len()), Ok(8));
-        // A review sends its citations only when they change.
-        assert_eq!(
-            review_citations(vec![cite(1), cite(2)], &[cite(2), cite(1)]),
-            None
-        );
-        assert_eq!(review_citations(vec![], &[]), None);
-        assert_eq!(
-            review_citations(vec![cite(1)], &[cite(1), cite(2)]),
-            Some(vec![cite(1)])
-        );
-        assert_eq!(review_citations(vec![], &[cite(1)]), Some(vec![]));
-        assert_eq!(review_citations(vec![cite(1)], &[]), Some(vec![cite(1)]));
-        // A review starts from the target claim's citations; a new claim from none.
-        let claims = [claim(vec![cite(1), cite(3)])];
-        let statements = [candidate(1, Some(1)), candidate(3, None)];
-        assert_eq!(
-            initial_citations(
-                "Review claim",
-                Some(Uuid::from_u128(1)),
-                &claims,
-                &statements
-            ),
-            BTreeMap::from([(1, 1), (3, 1)])
-        );
-        assert!(initial_citations(
-            "Review claim",
-            Some(Uuid::from_u128(9)),
-            &claims,
-            &statements
-        )
-        .is_empty());
-    }
-
-    /// Statement 1 corrected to wording 2 after the claim cited wording 1:
-    /// the review starts from the current wording, so keeping the citation
-    /// re-cites it and clears the review need; a statement the read no
-    /// longer lists keeps its cited version.
-    #[test]
-    fn a_review_keeps_a_citation_at_the_current_wording_and_sends_it_when_the_version_moved() {
-        let target = Some(Uuid::from_u128(1));
-        let claims = [claim(vec![cite(1), cite(3)])];
-        let mut corrected = candidate(1, Some(1));
-        corrected.version = 2;
-        let selected = initial_citations("Review claim", target, &claims, &[corrected]);
-        assert_eq!(selected, BTreeMap::from([(1, 2), (3, 1)]));
-        let chosen = cited(&selected).expect("cited");
-        assert_eq!(
-            review_citations(
-                chosen.clone(),
-                current_client_citations("Review claim", target, &claims)
-            ),
-            Some(vec![
-                ClientStatementCitationWire {
-                    statement: 1,
-                    version: 2
-                },
-                cite(3)
-            ]),
-            "the same numbers at a newer wording are a change"
-        );
-        // Uncorrected statements start at their cited version: no change.
-        let selected = initial_citations(
-            "Review claim",
-            target,
-            &claims,
-            &[candidate(1, Some(1)), candidate(3, None)],
-        );
-        assert_eq!(
-            review_citations(
-                cited(&selected).expect("cited"),
-                current_client_citations("Review claim", target, &claims)
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn a_checkbox_name_says_a_corrected_wording_and_a_supersession() {
-        let mut said = candidate(1, Some(1));
-        assert_eq!(statement_choice(&said), ANSWER_CHOICE);
-        said.version = 2;
-        assert_eq!(
-            statement_choice(&said),
-            format!("{ANSWER_CHOICE} · wording v2")
-        );
-        said.superseded_by = Some(3);
-        assert_eq!(
-            statement_choice(&said),
-            format!("{ANSWER_CHOICE} · wording v2 · superseded by statement 3")
-        );
-        said.version = 1;
-        assert_eq!(
-            statement_choice(&said),
-            format!("{ANSWER_CHOICE} · superseded by statement 3")
-        );
     }
 
     fn relay_workbench(statements: Vec<ClientStatementCandidateWire>) -> TopicWorkbenchWire {
@@ -4537,68 +3701,6 @@ mod interpretation_tests {
         assert!(!data.claim_cited_client_statement_changed(&current));
         assert!(client_statement_changes(en(), &data, &current).is_empty());
         assert_eq!(data.claim_review_need(&current), None);
-    }
-
-    #[test]
-    fn a_review_uses_its_draft_citation_baseline_after_live_reflection_and_reload() {
-        let target = Some(Uuid::from_u128(1));
-        for (baseline, selected) in [(vec![cite(1)], vec![cite(2)]), (vec![cite(2)], vec![])] {
-            let original_claims = [claim(baseline.clone())];
-            let draft_baseline =
-                current_client_citations("Review claim", target, &original_claims).to_vec();
-            let original = review_citations(selected.clone(), &draft_baseline);
-            assert_eq!(original, Some(selected.clone()));
-            // The committed review is now reflected in props, even though its
-            // response was lost. The dirty draft survives both live and Reload.
-            let reflected_claims = [claim(selected.clone())];
-            assert_eq!(
-                review_citations(
-                    selected.clone(),
-                    current_client_citations("Review claim", target, &reflected_claims)
-                ),
-                None,
-                "latest props would incorrectly change the retained action"
-            );
-            for _refresh in ["live", "Reload"] {
-                assert_eq!(
-                    review_citations(selected.clone(), &draft_baseline),
-                    original
-                );
-            }
-            // Once the draft settles (or a confirmed Conflict is reloaded),
-            // the clean form adopts that reflected baseline.
-            let clean_baseline =
-                current_client_citations("Review claim", target, &reflected_claims).to_vec();
-            assert_eq!(review_citations(selected.clone(), &clean_baseline), None);
-        }
-    }
-
-    #[test]
-    fn citation_refusals_name_the_client_statements() {
-        for message in [
-            "Cite at most 8 client statements.",
-            "Cite each client statement only once.",
-            "Choose client statements recorded in this topic's client relay (S-11).",
-        ] {
-            {
-                let mode = "Review claim";
-                assert_eq!(
-                    server_field_errors(
-                        mode,
-                        MaterialInput::File(None),
-                        &ServerFnError::new(message)
-                    ),
-                    Fields::from([("Client statements".into(), message.into())]),
-                    "{mode}: {message}"
-                );
-            }
-            assert!(server_field_errors(
-                "Resolve objection",
-                MaterialInput::File(None),
-                &ServerFnError::new(message)
-            )
-            .is_empty());
-        }
     }
 
     #[component]

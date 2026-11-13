@@ -1105,6 +1105,7 @@
   }
 
   .claim-record:focus,
+  .focus-target:focus,
   .choice-group:focus {
     outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
     outline-offset: var(--ds-space-1);

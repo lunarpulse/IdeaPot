@@ -95,7 +95,9 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
                 }
             }
         }
-        Screen::Recorded => rsx! { crate::claim_record::RecordedOutcome {} },
+        Screen::Recorded => rsx! {
+            crate::form::FormOutcome { base: "record-claim".to_string(), text: Msg::ClaimRecorded }
+        },
         Screen::Status(status) => {
             rsx! { crate::form::FormStatusLine { id: "status".to_string(), status: Some(status) } }
         }
@@ -644,4 +646,353 @@ fn the_form_status_line_tells_every_outcome_in_korean() {
     });
     vdom.rebuild_in_place();
     assert_eq!(dioxus_ssr::render(&vdom), "");
+}
+
+/// The authoring forms of S-02 the Korean render is checked on.
+#[derive(Clone, Copy, PartialEq)]
+enum Authoring {
+    Review,
+    Raise,
+    Maintain,
+    Resolve,
+    Purpose,
+    Propose,
+    ReviseInvariant,
+    Relate,
+    /// Every form's opening button and success sentence.
+    Disclosures,
+}
+
+#[component]
+fn AuthoringHarness(locale: UiLocale, kind: Authoring) -> Element {
+    use_context_provider(|| locale);
+    authoring_screen(kind)
+}
+
+fn authoring_screen(kind: Authoring) -> Element {
+    use crate::form::tests::fixtures;
+    use crate::form::{FormStatus, Issue, Issues};
+    use crate::objection_forms::{
+        MaintainDraft, MaintainField, MaintainObjectionFormView, RaiseDraft, RaiseField,
+        RaiseObjectionFormView, ResolveDraft, ResolveField, ResolveObjectionFormView,
+    };
+    use crate::relation_form::{RelateClaimsFormView, RelateDraft, RelateField};
+    use crate::review_form::{ReviewClaimFormView, ReviewDraft, ReviewField};
+    use crate::topic_forms::{
+        InvariantDraft, InvariantField, InvariantFormView, PurposeDraft, PurposeField,
+        PurposeFormView,
+    };
+    let invalid = |count| Some(FormStatus::Invalid(count));
+    match kind {
+        Authoring::Review => rsx! {
+            ReviewClaimFormView {
+                base: "review-claim-1".to_owned(),
+                draft: ReviewDraft {
+                    state: crate::workbench::CONDITIONAL_ASSUMPTION.into(),
+                    ..ReviewDraft::default()
+                },
+                issues: Issues::new(vec![
+                    Issue { field: ReviewField::Result, message: Msg::ReviewResultRequired },
+                    Issue { field: ReviewField::Evidence, message: Msg::ClaimEvidenceRequired },
+                ]),
+                status: invalid(2),
+                busy: false,
+                materials: vec![fixtures::material(1, "Memo", 2)],
+                statements: vec![fixtures::statement(1, Some(4))],
+            }
+        },
+        Authoring::Raise => rsx! {
+            RaiseObjectionFormView {
+                base: "raise-objection-1".to_owned(),
+                draft: RaiseDraft { version: 2, ..RaiseDraft::default() },
+                issues: Issues::new(vec![Issue {
+                    field: RaiseField::Reason,
+                    message: Msg::ObjectionReasonRequired,
+                }]),
+                status: invalid(1),
+                busy: false,
+                claim_body: "A disputed claim".to_owned(),
+                citations: vec![("x:1".to_owned(), "Memo v1".to_owned())],
+            }
+        },
+        Authoring::Maintain => rsx! {
+            MaintainObjectionFormView {
+                base: "maintain-objection-2".to_owned(),
+                draft: MaintainDraft::default(),
+                issues: Issues::<MaintainField>::none(),
+                status: None,
+                busy: false,
+            }
+        },
+        Authoring::Resolve => rsx! {
+            ResolveObjectionFormView {
+                base: "resolve-objection-2".to_owned(),
+                draft: ResolveDraft {
+                    resolution: crate::workbench::RESOLUTION_ACCEPTED.into(),
+                    ..ResolveDraft::default()
+                },
+                issues: Issues::new(vec![
+                    Issue { field: ResolveField::State, message: Msg::ClaimStateRequired },
+                    Issue { field: ResolveField::Result, message: Msg::ReviewResultRequired },
+                    Issue { field: ResolveField::Evidence, message: Msg::AcceptanceEvidenceRequired },
+                ]),
+                status: invalid(3),
+                busy: false,
+                materials: vec![fixtures::material(1, "Memo", 2)],
+            }
+        },
+        Authoring::Purpose => rsx! {
+            PurposeFormView {
+                base: "revise-purpose".to_owned(),
+                draft: PurposeDraft::default(),
+                issues: Issues::new(vec![
+                    Issue { field: PurposeField::Purpose, message: Msg::PurposeRequired },
+                    Issue { field: PurposeField::Reason, message: Msg::ChangeReasonRequired },
+                ]),
+                status: invalid(2),
+                busy: false,
+            }
+        },
+        Authoring::Propose | Authoring::ReviseInvariant => rsx! {
+            InvariantFormView {
+                base: "propose-invariant".to_owned(),
+                revision: kind == Authoring::ReviseInvariant,
+                draft: InvariantDraft::default(),
+                issues: Issues::new(vec![
+                    Issue { field: InvariantField::Statement, message: Msg::InvariantStatementRequired },
+                    Issue { field: InvariantField::Source, message: Msg::InvariantSourceRequired },
+                    Issue { field: InvariantField::Applicability, message: Msg::InvariantApplicabilityRequired },
+                ]),
+                status: invalid(3),
+                busy: false,
+            }
+        },
+        Authoring::Relate => rsx! {
+            RelateClaimsFormView {
+                base: "relate-claims".to_owned(),
+                draft: RelateDraft::default(),
+                issues: Issues::new(vec![
+                    Issue { field: RelateField::From, message: Msg::ClaimChoiceRequired },
+                    Issue { field: RelateField::Kind, message: Msg::RelationKindRequired },
+                    Issue { field: RelateField::To, message: Msg::SelfRelation },
+                ]),
+                status: invalid(3),
+                busy: false,
+                claims: vec![("1".to_owned(), "A claim".to_owned())],
+            }
+        },
+        Authoring::Disclosures => {
+            let pairs = [
+                (Msg::ReviewClaimOpen, Msg::OutcomeClaimReviewed),
+                (Msg::RaiseObjectionOpen, Msg::OutcomeObjectionRaised),
+                (Msg::MaintainObjectionOpen, Msg::OutcomePositionMaintained),
+                (Msg::ResolveObjectionOpen, Msg::OutcomeResolutionRecorded),
+                (Msg::RevisePurposeOpen, Msg::OutcomePurposeRevised),
+                (Msg::ProposeInvariantOpen, Msg::OutcomeInvariantProposed),
+                (Msg::ReviseInvariantOpen, Msg::OutcomeInvariantRevised),
+                (Msg::RelateClaimsOpen, Msg::OutcomeRelationRecorded),
+            ];
+            rsx! {
+                for (index, (label, outcome)) in pairs.into_iter().enumerate() {
+                    Opener { key: "{index}", index, label, outcome }
+                }
+            }
+        }
+    }
+}
+
+/// One opening button with its recorded sentence, as a form draws them.
+#[component]
+fn Opener(index: usize, label: Msg, outcome: Msg) -> Element {
+    let on_demand = use_signal(|| crate::form::OnDemand {
+        open: false,
+        recorded: true,
+        focus_pending: None,
+        ..crate::form::OnDemand::default()
+    });
+    rsx! {
+        crate::form::FormToggle {
+            base: format!("form-{index}"),
+            label,
+            outcome,
+            on_demand,
+            offered: true,
+        }
+    }
+}
+
+fn render_authoring(locale: UiLocale, kind: Authoring) -> String {
+    let mut vdom =
+        VirtualDom::new_with_props(AuthoringHarness, AuthoringHarnessProps { locale, kind });
+    vdom.rebuild_in_place();
+    dioxus_ssr::render(&vdom)
+}
+
+/// The render without its request tokens (the `value` attributes).
+fn without_values(html: &str) -> String {
+    let mut text_only = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(" value=\"") {
+        text_only.push_str(&rest[..at]);
+        let after = &rest[at + " value=\"".len()..];
+        rest = &after[after.find('"').expect("a closed value") + 1..];
+    }
+    text_only.push_str(rest);
+    text_only
+}
+
+/// The S-02 authoring forms with problems, in Korean: every sentence the entry
+/// owns is Korean (the choice values stay the server's English tokens), and
+/// none of its English catalog values is left.
+#[test]
+fn the_s02_authoring_forms_with_problems_render_korean_and_keep_the_server_tokens() {
+    for (kind, texts) in [
+        (
+            Authoring::Review,
+            vec![
+                "aria-label=\"주장 검토\"",
+                "기여는 사안 구성원 모두에게 보입니다.",
+                "검증 상태",
+                "확인 조건",
+                "검토 결과를 입력하세요",
+                "검증된 사실에는 읽을 수 있는 근거가 필요합니다",
+                "지금 읽을 수 있는 인용이 선택된 채 시작합니다. 선택을 풀면 그 인용이 빠집니다.",
+                "지금 인용이 선택된 채 시작합니다. 선택을 풀면 인용이 빠지고 고객 진술 자체는 바뀌지 않습니다.",
+                "제출하지 않았습니다: 고칠 항목이 2개 있습니다.",
+                "주장 검토</button>",
+                "<option value=\"Verified fact\">검증된 사실</option>",
+            ],
+        ),
+        (
+            Authoring::Raise,
+            vec![
+                "aria-label=\"반론 제기\"",
+                "공개 대상: 사안 구성원. 반론과 이유는 대상 근거가 비공개여도 사안 구성원 모두에게 보입니다.",
+                "대상 주장: A disputed claim · 버전 2",
+                "반론 대상 근거",
+                "<option value=\"claim-only\">주장만(인용 대상 없음)</option>",
+                "반론 이유를 입력하세요",
+                "제출하지 않았습니다: 고칠 항목이 1개 있습니다.",
+                "반론 제기</button>",
+            ],
+        ),
+        (
+            Authoring::Maintain,
+            vec![
+                "aria-label=\"반론 유지\"",
+                "공개 대상: 사안 구성원. 팀 합의가 아니라 명시한 행동을 기록합니다.",
+                "알려진 이유는 선택입니다. 모르는 동기는 추정하지 않습니다.",
+                "알려진 이유",
+                "반론 유지</button>",
+            ],
+        ),
+        (
+            Authoring::Resolve,
+            vec![
+                "aria-label=\"반론 해결\"",
+                "<option value=\"Accepted\" selected=true>수용</option>",
+                "<option value=\"Unresolved\">미해결</option>",
+                "<option value=\"Rejected\">거절</option>",
+                "수용하려면 사안 구성원 모두가 볼 수 있는 근거와 검토 결과가 필요합니다. 주장 내용이 아니라 검토 상태를 바로잡습니다.",
+                "검증 상태를 고르세요",
+                "반론을 수용하려면 읽을 수 있는 근거가 필요합니다",
+                "제출하지 않았습니다: 고칠 항목이 3개 있습니다.",
+                "반론 해결</button>",
+            ],
+        ),
+        (
+            Authoring::Purpose,
+            vec![
+                "aria-label=\"목적 수정\"",
+                "목적을 입력하세요",
+                "변경 이유를 입력하세요",
+                "제출하지 않았습니다: 고칠 항목이 2개 있습니다.",
+                "목적 수정</button>",
+            ],
+        ),
+        (
+            Authoring::Propose,
+            vec![
+                "aria-label=\"불변 조건 제안\"",
+                "불변 조건 진술을 입력하세요",
+                "불변 조건 출처를 입력하세요",
+                "불변 조건 적용 범위를 입력하세요",
+                "불변 조건 제안</button>",
+            ],
+        ),
+        (
+            Authoring::ReviseInvariant,
+            vec![
+                "aria-label=\"불변 조건 수정\"",
+                "변경 이유",
+                "불변 조건 수정</button>",
+            ],
+        ),
+        (
+            Authoring::Relate,
+            vec![
+                "aria-label=\"주장 관계 기록\"",
+                "기준 주장",
+                "관계 종류",
+                "대상 주장",
+                "<option value=\"Depends on\">의존</option>",
+                "<option value=\"Disputes\">반박</option>",
+                "주장을 고르세요.",
+                "관계 종류를 고르세요",
+                "주장은 자기 자신과 관계 지을 수 없습니다",
+                "방향: 기준 주장이 대상 주장에 의존하거나 반박합니다. 모든 반박은 미해결로 남습니다.",
+                "주장 관계 기록</button>",
+            ],
+        ),
+        (
+            Authoring::Disclosures,
+            vec![
+                "이 주장 검토하기</button>",
+                "반론 제기하기</button>",
+                "이 반론 유지하기</button>",
+                "이 반론 해결하기</button>",
+                "목적 수정하기</button>",
+                "불변 조건 제안하기</button>",
+                "이 불변 조건 수정하기</button>",
+                "두 주장 관계 짓기</button>",
+                "<span>검토를 기록했습니다.</span>",
+                "<span>반론을 제기했습니다.</span>",
+                "<span>입장을 기록했습니다.</span>",
+                "<span>해결을 기록했습니다.</span>",
+                "<span>목적을 수정했습니다.</span>",
+                "<span>불변 조건을 제안했습니다.</span>",
+                "<span>불변 조건을 수정했습니다.</span>",
+                "<span>관계를 기록했습니다.</span>",
+            ],
+        ),
+    ] {
+        let korean = render_authoring(UiLocale::Ko, kind);
+        for text in texts {
+            assert!(korean.contains(text), "{text}: {korean}");
+        }
+        // No English catalog value is left on the form: the request tokens
+        // (the option values) are not text.
+        assert_eq!(
+            english_values_missing_from(&without_values(&korean)),
+            Vec::<String>::new(),
+            "{korean}"
+        );
+        // Positive control: the same form in English does carry them.
+        let english = render_authoring(UiLocale::En, kind);
+        assert!(
+            !english_values_missing_from(&english).is_empty(),
+            "{english}"
+        );
+    }
+    // The English sentences the entry keeps: the server's own words and the
+    // old sentence where nothing changed.
+    let english = render_authoring(UiLocale::En, Authoring::Relate);
+    for text in [
+        "Choose a claim.",
+        "Choose a relation kind",
+        "a claim cannot relate to itself",
+        "Not submitted: 3 fields need attention.",
+    ] {
+        assert!(english.contains(text), "{text}: {english}");
+    }
 }

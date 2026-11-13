@@ -77,10 +77,10 @@ export const readAgainButton = (page: Page) => contextHeader(page).getByRole("bu
 export const topicFrameParts = (page: Page) => page.locator("main > .screen-column > :not([data-area])");
 /** The sections that still stand under the overview's core: client relay summary, incoming expert requests, executions. */
 export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="incoming-expert-requests"], [data-component="executions"]');
-/** The parts of the evidence and claims area outside this screen's own markup (forms other than the claim form, their disclosures, material records, received shares). The claim form is on the shared form conventions and is measured. */
+/** The parts of the evidence and claims area outside this screen's own markup (the material forms' disclosures, material records, received shares). The S-02 authoring forms are on the shared form conventions and are measured. */
 export const evidenceLegacyParts = (page: Page): Locator[] => {
   const root = workbenchRoot(page);
-  return [root.locator("form:not(#record-claim-form form)"), root.locator("details:not(.detail-disclosure)"), root.locator('article[id^="material-"]'), root.locator('section[aria-label="Shared with you"]')];
+  return [root.locator("details:not(.detail-disclosure)"), root.locator('article[id^="material-"]'), root.locator('section[aria-label="Shared with you"]')];
 };
 export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
 export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
@@ -575,8 +575,6 @@ const summaryNamed = (scope: Scope, summary: string, name: string) => {
 /** The summary of any descendant disclosure whose text is exactly `name`; clicks it whether or not it is open. */
 export const disclosureSummary = (scope: Scope, name: string) => summaryNamed(scope, "summary", name);
 export const disclosureSummaryContaining = (scope: Scope, text: string | RegExp) => scope.locator("details > summary", { hasText: text });
-/** The summary of the last direct-child disclosure of `scope`. */
-export const lastDisclosureSummary = (scope: Locator) => scope.locator(":scope > details").last().locator("summary");
 /** The S-04 relation's earlier-versions disclosure. */
 export const relationPrevious = (scope: Scope, number: number) => scope.locator(`details#relation-${number}-previous`);
 
@@ -592,22 +590,52 @@ export async function openDisclosure(scope: Scope, name: string): Promise<Locato
   return details;
 }
 
-const RECORD_CLAIM = "Record claim";
+/** One sent workbench action, keyed by its variant (`{ ReviewClaim: { claim_id, … } }`). */
+type SentAction = Record<string, Record<string, unknown>>;
+/** An S-02 authoring form on the shared form conventions: its opener's name, its first field, the sentence beside the opener after a commit, and the id of the element the focus lands on. */
+type OnDemandForm = {
+  opener: string;
+  first: string;
+  outcome: string;
+  landing: (action: SentAction, result: { target_id: string }) => string;
+  /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution). */
+  removesOpener?: (action: SentAction) => boolean;
+};
+/** The S-02 authoring forms by name. Each opens in place from its opener, closes on the server's confirmation and moves the focus to the new or changed item. */
+const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
+  "Record claim": { opener: "Record a claim", first: "Claim body", outcome: "Claim recorded.", landing: (_, result) => `claim-${result.target_id}` },
+  "Review claim": { opener: "Review this claim", first: "Verification state", outcome: "Review recorded.", landing: action => `claim-${action.ReviewClaim.claim_id}` },
+  "Raise objection": { opener: "Raise an objection", first: "Target cited evidence", outcome: "Objection raised.", landing: (_, result) => `objection-${result.target_id}` },
+  "Maintain objection": { opener: "Maintain this objection", first: "Known reason", outcome: "Position recorded.", landing: action => `objection-${action.MaintainObjection.objection_id}` },
+  "Resolve objection": {
+    opener: "Resolve this objection", first: "Resolution", outcome: "Resolution recorded.", landing: action => `objection-${action.ResolveObjection.objection_id}`,
+    removesOpener: action => action.ResolveObjection.status === "Accepted" || action.ResolveObjection.status === "Rejected",
+  },
+  "Revise purpose": { opener: "Revise the purpose", first: "Purpose", outcome: "Purpose revised.", landing: () => "context-purpose" },
+  "Propose invariant": { opener: "Propose an invariant", first: "Statement", outcome: "Invariant proposed.", landing: (_, result) => `invariant-${result.target_id}` },
+  "Revise invariant": { opener: "Revise this invariant", first: "Statement", outcome: "Invariant revised.", landing: action => `invariant-${action.ReviseInvariant.invariant_id}` },
+  "Relate claims": {
+    opener: "Relate two claims", first: "From claim", outcome: "Relation recorded.",
+    landing: ({ RelateClaim: relation }) => `relation-${relation.kind === "Depends on" ? "depends-on" : "disputes"}-${relation.claim_id}-${relation.related_claim_id}`,
+  },
+};
 
 /**
- * The form named `name`, shown. `Record claim` is the evidence and claims area's on-demand form: when closed, its `Record a claim`
- * toggle opens it in place and focus moves to its first input. Every other form opens the disclosure whose summary is its name.
+ * The form named `name`, shown. An S-02 authoring form (`WORKBENCH_FORMS`) opens in place: when closed, its opener in `scope` opens it,
+ * `aria-expanded` turns true and focus moves to its first field; the form is the one in the region the opener controls. Every other form
+ * opens the disclosure whose summary is its name.
  */
 export async function form(scope: Scope, name: string): Promise<Locator> {
-  if (name !== RECORD_CLAIM) return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
-  const page = pageOf(scope);
-  const toggle = page.locator("#record-claim-toggle");
+  const onDemand = WORKBENCH_FORMS[name];
+  if (!onDemand) return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
+  const toggle = scope.getByRole("button", { name: onDemand.opener, exact: true });
+  const region = pageOf(scope).locator(`[id="${await toggle.getAttribute("aria-controls")}"]`);
   if ((await toggle.getAttribute("aria-expanded")) === "false") {
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(page.locator("#record-claim-form").getByRole("textbox", { name: "Claim body", exact: true })).toBeFocused();
+    await expect(region.getByLabel(onDemand.first, { exact: true })).toBeFocused();
   }
-  const found = scope.getByRole("form", { name, exact: true });
+  const found = region.getByRole("form", { name, exact: true });
   await expect(found).toBeVisible();
   return found;
 }
@@ -626,6 +654,13 @@ export type SubmitWait = {
 };
 
 export async function submitForm<R = { target_id: string }>(page: Page, target: Locator, name: string, wait: SubmitWait): Promise<R> {
+  const onDemand = WORKBENCH_FORMS[name];
+  // An on-demand form's id base: its region `{base}-form` holds the form (read before the commit, which may stop drawing the region).
+  const base = onDemand ? (await target.evaluate(element => element.parentElement?.closest('div[id$="-form"]')?.id ?? "")).replace(/-form$/, "") : "";
+  if (onDemand) {
+    expect(wait.post, `${name} needs its POST: the landing comes from the command and its result`).toBeTruthy();
+    expect(base, `${name}: the form is not inside its on-demand region`).toBeTruthy();
+  }
   let reflectedAfter = Infinity;
   // Register the listeners before clicking: the refresh read starts as soon as the commit completes.
   const refresh = wait.refresh
@@ -633,6 +668,7 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
     : undefined;
   const click = () => target.getByRole("button", { name, exact: true }).click();
   let result: unknown;
+  let action: SentAction = {};
   if (wait.post) {
     const [response] = await Promise.all([
       page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post!)),
@@ -644,22 +680,25 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
       reflectedAfter = submitted.startTime + Math.max(submitted.responseEnd, 0) - 1;
     }
     result = await response.json();
+    if (onDemand) {
+      const sent: WorkbenchPayload<SentAction> = response.request().postDataJSON();
+      action = sent.request.action;
+    }
   } else {
     await click();
   }
-  if (name === RECORD_CLAIM) {
-    // The claim form closes on the server's confirmation, says so beside its toggle, then moves the focus to the new claim once the read that holds it is applied.
-    expect(wait.post, "a recorded claim needs its POST: the new claim's id").toBeTruthy();
-    const response: { target_id: string } = result as R & { target_id: string };
-    const recorded = response.target_id;
-    await expect(page.locator("#record-claim-toggle")).toHaveAttribute("aria-expanded", "false");
+  if (onDemand) {
+    // The form closes on the server's confirmation, says so beside its opener, then moves the focus to the new or changed item once the read that holds it is applied.
+    const toggle = page.locator(`#${base}-toggle`);
+    if (onDemand.removesOpener?.(action)) await expect(toggle).toHaveCount(0);
+    else await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(target).toBeHidden();
-    await expect(recordClaimOutcome(page)).toHaveText("Claim recorded.");
+    await expect(formOutcome(page, base)).toHaveText(onDemand.outcome);
     if (refresh) await (await refresh).finished();
     if (wait.settle) await wait.settle(page);
-    const claim = page.locator(`#claim-${recorded}`);
-    await expect(claim).toBeFocused();
-    await expect(claim).toBeInViewport();
+    const landing = page.locator(`[id="${onDemand.landing(action, result as { target_id: string })}"]`);
+    await expect(landing).toBeFocused();
+    await expect(landing).toBeInViewport();
     return result as R;
   }
   if (!wait.replacesForm?.includes(name)) {
@@ -692,8 +731,6 @@ export const panelCommit = (kind: "understanding" | "agreement"): SubmitWait => 
   post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` }, status: "role", replacesForm: [PROPOSE_WORDING],
   settle: page => reflected(kind === "understanding" ? understanding(page) : decisionPanel(page)),
 });
-/** Click only; the status contains `Committed.`. */
-export const clickCommit: SubmitWait = { status: "role-contains" };
 /** Click only; the status contains `Committed.`, except where the proposal form is replaced. */
 export const proposalClickCommit: SubmitWait = { status: "role-contains", replacesForm: [PROPOSE_WORDING] };
 /** Click only; the `[role="status"]` element reads `Committed.`, except where the proposal form is replaced. */
@@ -702,8 +739,6 @@ export const attributeStatusCommit: SubmitWait = { status: "attribute", replaces
 export const endpointCommit = (endpoint: string): SubmitWait => ({ post: endpoint, status: "role" });
 /** A POST to `submit_{module}` and the status, except where the proposal form is replaced. */
 export const moduleCommit = (module: string): SubmitWait => ({ post: `submit_${module}`, status: "role", replacesForm: [PROPOSE_WORDING] });
-/** A POST to `submit_{module}` and the status, except where resolving an objection removes its form. */
-export const resolutionCommit = (module: string): SubmitWait => ({ post: `submit_${module}`, status: "role", replacesForm: ["Resolve objection"] });
 
 export function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
   return submitForm(page, target, name, workbenchCommit);
@@ -2033,19 +2068,18 @@ export const noInterpretation = "No team interpretation recorded";
 export const noSuchStatement = "Choose client statements recorded in this topic's client relay (S-11).";
 export const tooManyStatements = "Cite at most 8 client statements.";
 export const duplicateStatement = "Cite each client statement only once.";
-/** The S-02 form line of a workbench command whose response was lost. */
-export const workbenchUnknown = "Outcome unknown: the workbench could not confirm the result. Your inputs are retained; submit again to confirm (the same request is reused).";
-
-/** The claim form's line of a command whose response was lost (the form stays open, its inputs kept). */
+/** An S-02 authoring form's line of a command whose response was lost (the form stays open, its inputs kept). */
 export const formUnknown = "Outcome unknown: the result could not be confirmed. Your inputs are retained; submit again to confirm (the same request is reused).";
-/** The claim form's line when the input changed while the earlier submission is unconfirmed. */
+/** An S-02 authoring form's line when the input changed while the earlier submission is unconfirmed. */
 export const formUnconfirmedEdited = "The earlier submission is not confirmed yet. Submit it unchanged to confirm it before changing anything.";
 /** The claim form's help under the client statements it can cite. */
 export const recordCitationHelp = "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay do not change.";
 /** The claims section marks the new claim whose focus it deferred because its record is hidden (the official view); the marker is the app's own, not user text. */
 export const claimFocusDeferred = (page: Page, claim: string) => page.locator(`section[data-focus-deferred="${claim}"]`);
+/** The success sentence beside the opener of the S-02 authoring form whose ids start with `base` (`review-claim-{claim}`, `revise-purpose`, …) after a confirmed commit. */
+export const formOutcome = (page: Page, base: string) => page.locator(`[id="${base}-outcome"]`);
 /** The success sentence beside the claim form's toggle after a confirmed record. */
-export const recordClaimOutcome = (page: Page) => page.locator("#record-claim-outcome");
+export const recordClaimOutcome = (page: Page) => formOutcome(page, "record-claim");
 
 /** The context header's line `Purpose v{p} · Topic v{t}`. */
 export const topicLine = (page: Page) => contextHeader(page).locator(":scope > p").filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });

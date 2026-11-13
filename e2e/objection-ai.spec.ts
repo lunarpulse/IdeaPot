@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { clickCommit, decisionPanel, form, openDecision, openEvidence, signIn, submitForm } from "./support";
+import { commit, decisionPanel, form, openDecision, openEvidence, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -33,7 +33,7 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
       await openEvidence(page, topic);
       const objection = await raise(page.locator(`#claim-${claim}`), "Recorded concern about the inference", material);
       const maintain = await form(objection, "Maintain objection");
-      await submitForm(maintain.page(), maintain, "Maintain objection", clickCommit);
+      await commit(maintain.page(), maintain, "Maintain objection");
       const requests: Request[] = [];
       page.on("request", request => {
         if (request.method() === "POST" && /ask_topic_ai|open_topic_ai_session/.test(request.url())) requests.push(request);
@@ -164,7 +164,7 @@ async function topicVersion(page: Page) {
 async function raise(record: Locator, reason: string, material: string) {
   const target = await form(record, "Raise objection");
   await target.getByRole("combobox", { name: "Target cited evidence", exact: true }).selectOption(`${material}:1`);
-  await target.getByLabel("Reason", { exact: true }).fill(reason); await submitForm(target.page(), target, "Raise objection", clickCommit);
+  await target.getByLabel("Reason", { exact: true }).fill(reason); await commit(target.page(), target, "Raise objection");
   const result = record.locator('[id^="objection-"]').filter({ has: record.page().getByText(reason, { exact: true }) });
   await expect(result).toContainText("Reviewing"); return result;
 }

@@ -417,7 +417,8 @@ screen and the application shell (`app_shell.rs`, `workspace_nav.rs`,
 `context_header.rs`, `not_found.rs`) and the topic screens (`overview.rs`,
 `context_summary.rs`, `claim_record.rs`, `topic_links.rs`, `topic_areas.rs`, and
 the evidence-and-claims parts of `workbench.rs`; the shared form behaviour
-(`form.rs`) and the record-claim form (`claim_form.rs`); the frame in `routes.rs`, the
+(`form.rs`) and the S-02 authoring forms (`claim_form.rs`, `review_form.rs`,
+`objection_forms.rs`, `topic_forms.rs`, `relation_form.rs`); the frame in `routes.rs`, the
 understanding and decision panels, the private AI section and the sharing
 workspace are not yet in scope).
 Rules: C1–C5 (classes defined, no dynamic class, tokens declared and equal to
@@ -1073,12 +1074,13 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 68 spec files and 195 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 69 spec files and 199 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
 `topic-screen.spec.ts` (the restructured topic screen: the overview leads with the next step and the current context, then what needs attention and the state of each area, with no input in its core and a `[budget] topic-overview` line; the context summaries of the overview, the evidence-and-claims screen and the understanding-and-stance screen keep disagreements, conditions, uncertainty and access limits with a link to the claim, and a private material is never named; a claim is recorded from the on-demand form beside the claim list, which keeps its draft when closed and, once the server confirms a record, closes with **Claim recorded.** beside its button and moves the focus to the new claim, with a `[budget] topic-evidence` line; the header keeps the content view and the one freshness line across areas and survives a failed read; the understanding and decision screens open the evidence they rely on in place, the three area addresses refuse like the overview, with `[budget] topic-understanding` and `[budget] topic-decision` lines),
 `form-conventions.spec.ts` (the record-claim form on the shared form conventions: every problem at once with the focus on the first, the confirmation condition only for a conditional assumption and kept while hidden, the form closing on the server's confirmation with the focus on the new claim (also when the official view was on while it arrived) and an empty form on reopening, a draft and a lost response that survive a move to another area and are confirmed by the same request, recording the claim once, and an empty evidence group that takes the focus; the open form's error state meets the experience floor),
+`workbench-forms.spec.ts` (the other S-02 authoring forms on the same conventions, four tests: **Revise purpose**, **Propose invariant** and **Revise invariant** showing every problem at once with the focus on the first and nothing sent, then closing on the server's confirmation with the focus on the header's purpose line or the new or revised invariant and reopening from the current value; **Review claim** with its confirmation condition only for a conditional assumption, two problems whose count follows a change of state, and the focus on the reviewed claim after the commit; **Relate claims** with three problems, a claim related to itself refused on **To claim** without a request, and the focus on the new relation row; **Raise objection**, **Maintain objection** and **Resolve objection** with the acceptance fields only for **Accepted**, three acceptance problems, and a finished resolution that keeps **Resolution recorded.** but no longer offers its button; and a lost response on **Revise invariant**, **Relate claims**, **Raise objection**, **Maintain objection**, an unresolved **Resolve objection** and a final (**Accepted**) **Resolve objection** that keeps the open form, its inputs and its message and is confirmed by the very same request, recorded once (the final one even after the next read already shows the objection finished); a move to the overview and back is exercised on **Revise invariant** only (the form is still open, with its inputs and message, before anything reopens it), and a changed input refused with no problem shown on **Relate claims** only; a relation that already exists is refused by the server on **To claim** in `topic-workbench.spec.ts`; the open error state of **Revise purpose**, **Propose invariant**, **Revise invariant**, **Review claim**, **Relate claims**, **Raise objection**, **Resolve objection** and the open **Maintain objection** form meet the experience floor together with their opening buttons),
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
@@ -1136,7 +1138,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 67 baseline specifications first;
+The `existing` Playwright project runs the 68 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1385,28 +1387,52 @@ true and cannot be reviewed directly into verified facts. Contributions other
 than private materials are visible to all topic members.
 Validation errors appear inline and are linked to the offending controls' accessible descriptions; editing a field clears its error.
 
-**Record claim (form conventions).** The form is `novalidate`: submitting checks
-every rule it can know locally (body, contribution form, verification state, the
-confirmation condition of a conditional assumption, the review result and
-readable evidence of a verified fact, at most eight cited client statements; the
-server still checks the whole request) in
-screen order, shows all problems at once with one **Not submitted: N field(s)
-need attention.** alert, sends nothing, and moves the focus to the first problem.
-The **Confirmation condition** field is drawn only for a **Conditional
-assumption**; while hidden it keeps its text but is neither checked nor sent. The
-**Verification state** hint says what each state needs. A refusal the server
-still gives (for example evidence withdrawn meanwhile) is tied to its field in
-the server's wording, with the inputs kept and the focus on that field. When the
-server confirms the record the form closes and clears, **Claim recorded.** shows
-beside **Record a claim**, and the focus goes to that button and then to the new
-claim as soon as the read that holds it is on the screen. The draft and the retained request belong to the topic, not to the screen:
-moving to another area and back keeps them. A response that was
-lost keeps the form open with its inputs; submitting the same input again sends
-the very same request, and a changed input is not sent until the earlier one is
-confirmed. The help under the client statements reads: *Citing a client statement
-records this claim as the team's interpretation of what the client said. A
-citation is not evidence: a verified fact still needs readable evidence. The
-client's words on the client relay do not change.*
+**S-02 authoring forms (form conventions).** **Record claim**, **Review claim**,
+**Raise objection**, **Maintain objection**, **Resolve objection**, **Revise
+purpose**, **Propose invariant**, **Revise invariant** and **Relate claims** all
+start closed and open in place from their own button (**Record a claim**,
+**Review this claim**, **Raise an objection**, **Maintain this objection**,
+**Resolve this objection**, **Revise the purpose**, **Propose an invariant**,
+**Revise this invariant**, **Relate two claims**) with the focus on the first
+field. Each form is `novalidate`: submitting checks every rule it can know from
+its own inputs (required text such as a claim body, review result, objection
+reason, purpose, change reason or invariant statement, source and
+applicability; a chosen contribution form, verification state, resolution,
+relation kind and both claims; a claim that cannot relate to itself; the
+confirmation condition of a conditional assumption when recording a claim;
+readable evidence of a verified fact or an accepted objection; at most eight
+cited client statements; the server still checks the whole request) in screen
+order, shows all problems at once with one **Not submitted: N field(s) need
+attention.** alert, sends nothing, and moves the focus to the first problem.
+Rules that depend on stored records (whether every topic member can see a
+material, an if-premise, a claim's earlier confirmation condition, a relation
+that already exists, a position already maintained) stay with the server: such a
+refusal, like any refusal the server still gives (for example evidence withdrawn
+meanwhile), is tied to its field in the server's wording, with the inputs kept
+and the focus on that field. The **Confirmation condition** field is drawn only
+for a **Conditional assumption**, and the acceptance fields of **Resolve
+objection** only for **Accepted**; while hidden they keep their text but are
+neither checked nor sent. The **Verification state** hint says what each state
+needs. While one of the eight forms other than **Record claim** is submitting,
+its button reads **Submitting…**. When the server confirms the command the form
+closes and clears, a sentence shows beside its button (**Claim recorded.**,
+**Review recorded.**, **Objection raised.**, **Position recorded.**,
+**Resolution recorded.**, **Purpose revised.**, **Invariant proposed.**,
+**Invariant revised.**, **Relation recorded.**), and the focus goes to that button
+and then to the new or changed item (the claim, the objection, the invariant, the
+relation row, or the purpose line of the context header) as soon as the read that
+holds it is on the screen; an accepted or rejected objection no longer offers its
+**Resolve this objection** button but keeps the sentence. Opened again, a form
+starts empty, and a revision form starts from the current value. The drafts and
+retained requests belong to the topic, not to the screen: moving to another area
+and back keeps them. A response that was lost keeps the form open with its
+inputs; submitting the same input again sends the very same request, and a
+changed input is not sent until the earlier one is confirmed. A draft refused
+because someone changed its target first stays until the header's **Read
+again** discards it. The help under the client statements reads: *Citing a
+client statement records this claim as the team's interpretation of what the
+client said. A citation is not evidence: a verified fact still needs readable
+evidence. The client's words on the client relay do not change.*
 
 **Team interpretations of client statements (S-02).** When the topic's client
 relay (S-11) has client statements, **Record claim** and **Review claim** show
@@ -1422,7 +1448,10 @@ against this topic's client relay in the same snapshot. A citation is not
 evidence: a **Verified fact** still needs readable evidence, and citing a
 statement never changes the statement. A review starts with the current
 citations selected and sends `interprets` only when the selection changed (an
-empty list removes every citation). Another topic's number, an unknown number
+empty list removes every citation). Both forms show the same help under the
+group, without a screen code (the citation help quoted above); **Review claim**
+adds *Current citations start selected. Unchecking removes a citation; the
+client statement itself does not change.* Another topic's number, an unknown number
 and version 0 all get **Choose client statements recorded in this topic's
 client relay (S-11).**; nine citations get **Cite at most 8 client
 statements.** and a repeated number **Cite each client statement only once.**,

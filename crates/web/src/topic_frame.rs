@@ -13,9 +13,14 @@ use ideapot_wire::AiSessionWire;
 
 use crate::context_header::TopicContext;
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
+use crate::form::{use_form_store, FormStore};
 use crate::i18n::{use_text, Msg};
+use crate::objection_forms::{MaintainSpec, RaiseSpec, ResolveSpec};
 use crate::online_material::OnlineMaterial;
 use crate::refusal::{topic_read_refusal, Refusal};
+use crate::relation_form::RelateSpec;
+use crate::review_form::ReviewSpec;
+use crate::topic_forms::{ProposeSpec, PurposeSpec, ReviseInvariantSpec};
 
 /// A request for a record of the topic (an AI answer's link, the official
 /// view's way to exploration). Every request is its own: asking for the same
@@ -200,6 +205,66 @@ impl WorkbenchRead {
     }
 }
 
+/// The frame's states of the S-02 authoring forms, one store per kind of form
+/// (see [`crate::form::FormStore`]): drafts, problems, status lines, retained
+/// requests and the open or closed state outlive a move between the topic's
+/// screens, and a coded refusal of the topic clears them all.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct WorkbenchForms {
+    pub(crate) review: FormStore<ReviewSpec>,
+    pub(crate) raise: FormStore<RaiseSpec>,
+    pub(crate) maintain: FormStore<MaintainSpec>,
+    pub(crate) resolve: FormStore<ResolveSpec>,
+    pub(crate) purpose: FormStore<PurposeSpec>,
+    pub(crate) propose: FormStore<ProposeSpec>,
+    pub(crate) revise_invariant: FormStore<ReviseInvariantSpec>,
+    pub(crate) relate: FormStore<RelateSpec>,
+}
+
+/// The stores of the S-02 authoring forms, created once per topic by the
+/// topic frame.
+pub(crate) fn use_workbench_forms(workbench_revision: Signal<u64>) -> WorkbenchForms {
+    WorkbenchForms {
+        review: use_form_store(workbench_revision),
+        raise: use_form_store(workbench_revision),
+        maintain: use_form_store(workbench_revision),
+        resolve: use_form_store(workbench_revision),
+        purpose: use_form_store(workbench_revision),
+        propose: use_form_store(workbench_revision),
+        revise_invariant: use_form_store(workbench_revision),
+        relate: use_form_store(workbench_revision),
+    }
+}
+
+impl WorkbenchForms {
+    /// An explicit read again, seen by the frame whether or not a screen
+    /// shows the forms.
+    pub(crate) fn observe_reload(self, generation: u64) {
+        self.review.observe_reload(generation);
+        self.raise.observe_reload(generation);
+        self.maintain.observe_reload(generation);
+        self.resolve.observe_reload(generation);
+        self.purpose.observe_reload(generation);
+        self.propose.observe_reload(generation);
+        self.revise_invariant.observe_reload(generation);
+        self.relate.observe_reload(generation);
+    }
+
+    /// What a coded refusal of the topic does: nothing protected stays. A
+    /// request still in flight belongs to the generation before, and its late
+    /// answer settles nothing.
+    pub(crate) fn reset(self) {
+        self.review.reset();
+        self.raise.reset();
+        self.maintain.reset();
+        self.resolve.reset();
+        self.purpose.reset();
+        self.propose.reset();
+        self.revise_invariant.reset();
+        self.relate.reset();
+    }
+}
+
 /// Everything an area screen reads from its frame.
 #[derive(Clone)]
 pub(crate) struct TopicFrameState {
@@ -211,6 +276,8 @@ pub(crate) struct TopicFrameState {
     /// The record-claim form's draft and retained request, kept beyond the
     /// evidence screen.
     pub(crate) claim_form: crate::claim_form::ClaimFormState,
+    /// The other authoring forms' states, kept beyond the evidence screen.
+    pub(crate) workbench_forms: WorkbenchForms,
     pub(crate) selected_objection: Signal<Option<Uuid>>,
     pub(crate) session: Signal<Option<AiSessionWire>>,
     pub(crate) workbench: WorkbenchRead,

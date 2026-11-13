@@ -12,26 +12,24 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::workbench::{
     ClientStatementCandidateWire, ClientStatementCitationWire, MaterialCitationWire, MaterialWire,
-    WorkbenchActionWire, WorkbenchCommandWire,
+    WorkbenchActionWire,
 };
 
 use crate::claim_record::statement_kind;
-use crate::command::{failure, Edited, Retry};
 use crate::controls::{
     ActionControl, ActionKind, CheckOption, ChoiceGroup, InputControl, SelectControl,
 };
-use crate::form::{classify, FormStatus, FormStatusLine, Issue, Issues, OnDemand};
+use crate::form::{
+    use_form, use_form_store, FormModel, FormSpec, FormStatus, FormStatusLine, FormStore, Issue,
+    Issues, OnDemand,
+};
 use crate::i18n::{use_text, Msg, Text};
 use crate::workbench::{
-    citable, claim_server_field, submit_workbench, utc, CLAIM_BODY, CLIENT_STATEMENTS,
-    CONDITIONAL_ASSUMPTION, CONFIRMATION_CONDITION, CONTRIBUTION_FORM, FORM_CLAIM, FORM_INSIGHT,
-    FORM_OPINION, IF_PREMISE, MAX_CITED_STATEMENTS, READABLE_EVIDENCE, REVIEW_RESULT, UNCERTAINTY,
-    VERIFICATION_STATE, VERIFIED_FACT,
+    citable, server_field_name, utc, CLAIM_BODY, CLIENT_STATEMENTS, CONDITIONAL_ASSUMPTION,
+    CONFIRMATION_CONDITION, CONTRIBUTION_FORM, FORM_CLAIM, FORM_INSIGHT, FORM_OPINION, IF_PREMISE,
+    MAX_CITED_STATEMENTS, READABLE_EVIDENCE, REVIEW_RESULT, UNCERTAINTY, VERIFICATION_STATE,
+    VERIFIED_FACT,
 };
-
-/// The id of the element that holds the form: the first-problem focus and the
-/// first-field focus look inside it.
-pub(crate) const FORM_CONTAINER: &str = "record-claim-form";
 
 /// The fields of the form; the declaration order is the screen order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -156,15 +154,7 @@ pub(crate) fn apply_edit(draft: &mut ClaimDraft, edit: ClaimEdit) -> ClaimField 
             version,
             on,
         } => {
-            draft
-                .evidence
-                .retain(|citation| citation.material_id != material_id);
-            if on {
-                draft.evidence.push(MaterialCitationWire {
-                    material_id,
-                    version,
-                });
-            }
+            toggle_evidence(&mut draft.evidence, material_id, version, on);
             ClaimField::Evidence
         }
         ClaimEdit::Citation {
@@ -172,13 +162,40 @@ pub(crate) fn apply_edit(draft: &mut ClaimDraft, edit: ClaimEdit) -> ClaimField 
             version,
             on,
         } => {
-            if on {
-                draft.citations.insert(statement, version);
-            } else {
-                draft.citations.remove(&statement);
-            }
+            toggle_citation(&mut draft.citations, statement, version, on);
             ClaimField::Citations
         }
+    }
+}
+
+/// One cited material on or off: one citation per material, at the version it
+/// was chosen at.
+pub(crate) fn toggle_evidence(
+    evidence: &mut Vec<MaterialCitationWire>,
+    material_id: Uuid,
+    version: u64,
+    on: bool,
+) {
+    evidence.retain(|citation| citation.material_id != material_id);
+    if on {
+        evidence.push(MaterialCitationWire {
+            material_id,
+            version,
+        });
+    }
+}
+
+/// One cited client statement on or off, at the wording chosen.
+pub(crate) fn toggle_citation(
+    citations: &mut BTreeMap<u64, u64>,
+    statement: u64,
+    version: u64,
+    on: bool,
+) {
+    if on {
+        citations.insert(statement, version);
+    } else {
+        citations.remove(&statement);
     }
 }
 
@@ -212,7 +229,7 @@ pub(crate) fn validate(draft: &ClaimDraft) -> Issues<ClaimField> {
     Issues::new(issues)
 }
 
-fn optional(text: &str) -> Option<String> {
+pub(crate) fn optional(text: &str) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_owned())
 }
 
@@ -239,21 +256,6 @@ pub(crate) fn record_claim_action(draft: &ClaimDraft) -> WorkbenchActionWire {
     }
 }
 
-/// The problems a settled-as-rejected submission ties to a field: the server's
-/// sentence, as it came, on the field the one table names.
-fn rejected_issues(status: &FormStatus) -> Issues<ClaimField> {
-    let FormStatus::Rejected(text) = status else {
-        return Issues::none();
-    };
-    match claim_server_field(text).and_then(ClaimField::from_server_name) {
-        Some(field) => Issues::new(vec![Issue {
-            field,
-            message: Msg::ServerSentence(text.clone()),
-        }]),
-        None => Issues::none(),
-    }
-}
-
 /// A cited material's label: its title at the version chosen, and the current
 /// version when the material has moved on.
 fn evidence_label(t: Text, chosen: Option<u64>, material: &MaterialWire) -> String {
@@ -272,7 +274,7 @@ fn evidence_label(t: Text, chosen: Option<u64>, material: &MaterialWire) -> Stri
 
 /// A client statement's choice label: number, kind, when it was said, who
 /// recorded it; never its words.
-fn statement_label(t: Text, statement: &ClientStatementCandidateWire) -> String {
+pub(crate) fn statement_label(t: Text, statement: &ClientStatementCandidateWire) -> String {
     let stamp = utc(statement.source_time_micros);
     let date = stamp
         .split_once(' ')
@@ -287,6 +289,138 @@ fn statement_label(t: Text, statement: &ClientStatementCandidateWire) -> String 
         superseded_by: statement.superseded_by,
     })
     .into_owned()
+}
+
+/// The verification-state choice (the server's four tokens, labelled from the
+/// catalog), with its hint of what each state needs in advance.
+#[component]
+pub(crate) fn StateSelect(
+    id: String,
+    value: String,
+    #[props(default)] error: Option<String>,
+    onchange: EventHandler<String>,
+) -> Element {
+    let t = use_text();
+    let options = vec![
+        (
+            VERIFIED_FACT.to_owned(),
+            t.get(Msg::ClaimStateVerified).into_owned(),
+        ),
+        (
+            CONDITIONAL_ASSUMPTION.to_owned(),
+            t.get(Msg::ClaimStateConditional).into_owned(),
+        ),
+        (
+            IF_PREMISE.to_owned(),
+            t.get(Msg::ClaimStateIfPremise).into_owned(),
+        ),
+        (
+            UNCERTAINTY.to_owned(),
+            t.get(Msg::ClaimStateUncertainty).into_owned(),
+        ),
+    ];
+    rsx! {
+        SelectControl {
+            id,
+            label: t.get(Msg::ClaimStateLabel).into_owned(),
+            options,
+            value,
+            placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+            hint: t.get(Msg::ClaimStateHint).into_owned(),
+            error,
+            onchange: move |event: FormEvent| onchange.call(event.value()),
+        }
+    }
+}
+
+/// The readable-evidence group: every citable material of the topic, each
+/// chosen one at the version it was chosen at. Each check is `{id}-{material}`.
+#[component]
+pub(crate) fn EvidenceGroup(
+    id: String,
+    selected: Vec<MaterialCitationWire>,
+    materials: Vec<MaterialWire>,
+    #[props(default)] hint: Option<String>,
+    #[props(default)] error: Option<String>,
+    /// One check changed: the material, its current version, whether it is on.
+    onedit: EventHandler<(Uuid, u64, bool)>,
+) -> Element {
+    let t = use_text();
+    rsx! {
+        ChoiceGroup {
+            id: id.clone(),
+            legend: t.get(Msg::ClaimEvidenceLegend).into_owned(),
+            hint,
+            error,
+            if !materials.iter().any(citable) {
+                p { "{t.get(Msg::EmptyNone)}" }
+            }
+            for material in materials.iter().filter(|material| citable(material)) {
+                {
+                    let chosen = selected
+                        .iter()
+                        .find(|citation| citation.material_id == material.material_id)
+                        .map(|citation| citation.version);
+                    let (material_id, version) = (material.material_id, material.version);
+                    rsx! {
+                        CheckOption {
+                            key: "{material_id}",
+                            id: format!("{id}-{material_id}"),
+                            label: evidence_label(t, chosen, material),
+                            checked: chosen.is_some(),
+                            onchange: move |event: FormEvent| {
+                                onedit.call((material_id, version, event.checked()))
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The optional client-statement citations: each statement of the topic by
+/// number, never its words. Each check is `{id}-{number}`.
+#[component]
+pub(crate) fn StatementGroup(
+    id: String,
+    statements: Vec<ClientStatementCandidateWire>,
+    selected: BTreeMap<u64, u64>,
+    /// A sentence after the group's own hint.
+    #[props(default)]
+    note: Option<String>,
+    #[props(default)] error: Option<String>,
+    /// One check changed: the statement, its current wording, whether it is on.
+    onedit: EventHandler<(u64, u64, bool)>,
+) -> Element {
+    let t = use_text();
+    rsx! {
+        ChoiceGroup {
+            id: id.clone(),
+            legend: t.get(Msg::ClaimCitationsLegend).into_owned(),
+            hint: t.get(Msg::ClaimCitationsHelp).into_owned(),
+            error,
+            if let Some(note) = note {
+                p { class: "input-control__hint", "{note}" }
+            }
+            for statement in statements.iter() {
+                {
+                    let (number, version) = (statement.statement, statement.version);
+                    rsx! {
+                        CheckOption {
+                            key: "{number}",
+                            id: format!("{id}-{number}"),
+                            label: statement_label(t, statement),
+                            checked: selected.contains_key(&number),
+                            onchange: move |event: FormEvent| {
+                                onedit.call((number, version, event.checked()))
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The form as drawn for a draft and its problems; it holds no state, so it
@@ -308,24 +442,6 @@ pub(crate) fn RecordClaimFormView(
             .message_of(field)
             .map(|message| t.get(message.clone()).into_owned())
     };
-    let state_options = vec![
-        (
-            VERIFIED_FACT.to_owned(),
-            t.get(Msg::ClaimStateVerified).into_owned(),
-        ),
-        (
-            CONDITIONAL_ASSUMPTION.to_owned(),
-            t.get(Msg::ClaimStateConditional).into_owned(),
-        ),
-        (
-            IF_PREMISE.to_owned(),
-            t.get(Msg::ClaimStateIfPremise).into_owned(),
-        ),
-        (
-            UNCERTAINTY.to_owned(),
-            t.get(Msg::ClaimStateUncertainty).into_owned(),
-        ),
-    ];
     let form_options = vec![
         (
             FORM_CLAIM.to_owned(),
@@ -369,15 +485,11 @@ pub(crate) fn RecordClaimFormView(
                     error: error(ClaimField::Form),
                     onchange: move |event: FormEvent| onedit.call(ClaimEdit::Form(event.value())),
                 }
-                SelectControl {
+                StateSelect {
                     id: ClaimField::State.id(),
-                    label: t.get(Msg::ClaimStateLabel).into_owned(),
-                    options: state_options,
                     value: draft.state.clone(),
-                    placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
-                    hint: t.get(Msg::ClaimStateHint).into_owned(),
                     error: error(ClaimField::State),
-                    onchange: move |event: FormEvent| onedit.call(ClaimEdit::State(event.value())),
+                    onchange: move |value| onedit.call(ClaimEdit::State(value)),
                 }
                 if ClaimField::Condition.shown(&draft) {
                     InputControl {
@@ -404,67 +516,24 @@ pub(crate) fn RecordClaimFormView(
                     error: error(ClaimField::Scope),
                     oninput: move |event: FormEvent| onedit.call(ClaimEdit::Scope(event.value())),
                 }
-                ChoiceGroup {
+                EvidenceGroup {
                     id: ClaimField::Evidence.id(),
-                    legend: t.get(Msg::ClaimEvidenceLegend).into_owned(),
+                    selected: draft.evidence.clone(),
+                    materials: materials.clone(),
                     error: error(ClaimField::Evidence),
-                    if !materials.iter().any(citable) {
-                        p { "{t.get(Msg::EmptyNone)}" }
-                    }
-                    for material in materials.iter().filter(|material| citable(material)) {
-                        {
-                            let chosen = draft
-                                .evidence
-                                .iter()
-                                .find(|citation| citation.material_id == material.material_id)
-                                .map(|citation| citation.version);
-                            let (material_id, version) = (material.material_id, material.version);
-                            rsx! {
-                                CheckOption {
-                                    key: "{material_id}",
-                                    id: format!("record-claim-evidence-{material_id}"),
-                                    label: evidence_label(t, chosen, material),
-                                    checked: chosen.is_some(),
-                                    onchange: move |event: FormEvent| {
-                                        onedit
-                                            .call(ClaimEdit::Evidence {
-                                                material_id,
-                                                version,
-                                                on: event.checked(),
-                                            })
-                                    },
-                                }
-                            }
-                        }
-                    }
+                    onedit: move |(material_id, version, on)| {
+                        onedit.call(ClaimEdit::Evidence { material_id, version, on })
+                    },
                 }
                 if !statements.is_empty() {
-                    ChoiceGroup {
+                    StatementGroup {
                         id: ClaimField::Citations.id(),
-                        legend: t.get(Msg::ClaimCitationsLegend).into_owned(),
-                        hint: t.get(Msg::ClaimCitationsHelp).into_owned(),
+                        statements: statements.clone(),
+                        selected: draft.citations.clone(),
                         error: error(ClaimField::Citations),
-                        for statement in statements.iter() {
-                            {
-                                let (number, version) = (statement.statement, statement.version);
-                                rsx! {
-                                    CheckOption {
-                                        key: "{number}",
-                                        id: format!("record-claim-citations-{number}"),
-                                        label: statement_label(t, statement),
-                                        checked: draft.citations.contains_key(&number),
-                                        onchange: move |event: FormEvent| {
-                                            onedit
-                                                .call(ClaimEdit::Citation {
-                                                    statement: number,
-                                                    version,
-                                                    on: event.checked(),
-                                                })
-                                        },
-                                    }
-                                }
-                            }
-                        }
+                        onedit: move |(statement, version, on)| {
+                            onedit.call(ClaimEdit::Citation { statement, version, on })
+                        },
                     }
                 }
             }
@@ -483,221 +552,85 @@ pub(crate) fn RecordClaimFormView(
     }
 }
 
-/// What a submit asks the form to do.
+/// The record-claim form's rules on the shared model: nothing is read to start
+/// from, so a draft is always the member's own.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Submission {
-    /// Problems were found: nothing is sent; the control to put the focus on.
-    Invalid(&'static str),
-    /// The input changed while an earlier submission is unconfirmed.
-    Edited,
-    /// A request is in flight.
-    Busy,
-    /// Send this request (a retained one, for an unchanged retry).
-    Send(Box<WorkbenchCommandWire>),
+pub(crate) struct RecordClaimSpec;
+
+impl FormSpec for RecordClaimSpec {
+    type Draft = ClaimDraft;
+    type Field = ClaimField;
+    type Edit = ClaimEdit;
+    type Ctx = ();
+    const FOLLOWS_READ: bool = false;
+
+    fn initial(_: &()) -> ClaimDraft {
+        ClaimDraft::default()
+    }
+
+    fn apply(draft: &mut ClaimDraft, edit: ClaimEdit) -> ClaimField {
+        apply_edit(draft, edit)
+    }
+
+    fn validate(draft: &ClaimDraft) -> Issues<ClaimField> {
+        validate(draft)
+    }
+
+    fn revalidates(field: ClaimField) -> bool {
+        field == ClaimField::State
+    }
+
+    fn action(draft: &ClaimDraft) -> WorkbenchActionWire {
+        record_claim_action(draft)
+    }
+
+    fn field_id(field: ClaimField, _base: &str) -> String {
+        field.id().to_owned()
+    }
+
+    fn server_field(message: &str) -> Option<ClaimField> {
+        server_field_name(message, |name| ClaimField::from_server_name(name).is_some())
+            .and_then(ClaimField::from_server_name)
+    }
 }
 
 /// The form's state, kept by the topic frame so it outlives a move between
-/// the topic's screens: the draft, its problems, the status line and the
-/// retained request. Every rule of what a submit, an edit, a result or a
-/// reload does is a method here, with no signal in it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ClaimFormModel {
-    pub(crate) draft: ClaimDraft,
-    pub(crate) issues: Issues<ClaimField>,
-    pub(crate) status: Option<FormStatus>,
-    /// The retained request; its `conflicted` flag, not the status line, says
-    /// the draft is a rejected one that an explicit reload discards.
-    pub(crate) retry: Retry<WorkbenchCommandWire>,
-    applied_reload: Option<u64>,
-    /// Bumped by every reset: a request sent before it is a stale one, and
-    /// its late answer settles nothing.
-    pub(crate) generation: u64,
-}
-
-impl Default for ClaimFormModel {
-    fn default() -> Self {
-        Self {
-            draft: ClaimDraft::default(),
-            issues: Issues::none(),
-            status: None,
-            retry: Retry::new(),
-            applied_reload: None,
-            generation: 0,
-        }
-    }
-}
-
-impl ClaimFormModel {
-    /// Back to nothing (a refusal of the topic); a request still in flight
-    /// belongs to the generation before and is dropped when it answers.
-    pub(crate) fn reset(&mut self) {
-        let next = self.generation + 1;
-        *self = Self::default();
-        self.generation = next;
-    }
-
-    pub(crate) fn busy(&self) -> bool {
-        self.retry.pending
-    }
-
-    /// Whether `generation` is a reload this model has not seen.
-    pub(crate) fn reload_is_new(&self, generation: u64) -> bool {
-        self.applied_reload != Some(generation)
-    }
-
-    /// An explicit read again discards only a conflicted draft (never a live
-    /// refresh) and forgets only a conflicted request; an in-flight or unknown
-    /// one keeps its exact request.
-    pub(crate) fn observe_reload(&mut self, generation: u64) {
-        let seen = self.applied_reload.replace(generation);
-        if seen.is_none() || seen == Some(generation) {
-            return;
-        }
-        if self.retry.conflicted {
-            self.draft = ClaimDraft::default();
-            self.issues = Issues::none();
-            self.status = None;
-        }
-        self.retry.reloaded();
-    }
-
-    /// Applies an edit: the edited field's problem goes, and with a state
-    /// change so does every problem that no longer applies to the new state
-    /// (a server refusal keeps its sentence until its own field is edited);
-    /// a count that was shown follows.
-    pub(crate) fn edit(&mut self, edit: ClaimEdit) {
-        let field = apply_edit(&mut self.draft, edit);
-        self.issues.clear(field);
-        if field == ClaimField::State {
-            let current = validate(&self.draft);
-            self.issues.retain(|issue| {
-                matches!(issue.message, Msg::ServerSentence(_))
-                    || current.message_of(issue.field).is_some()
-            });
-        }
-        if matches!(self.status, Some(FormStatus::Invalid(_))) {
-            self.status = (!self.issues.is_empty()).then(|| FormStatus::Invalid(self.issues.len()));
-        }
-    }
-
-    /// One submit. An unconfirmed earlier submission is checked first: only
-    /// the same input confirms it, a changed one (valid or not) is not sent and
-    /// moves no focus. Otherwise every problem is found before anything is sent.
-    pub(crate) fn submit(&mut self, topic_id: Uuid) -> Submission {
-        if self.retry.pending {
-            return Submission::Busy;
-        }
-        let candidate = WorkbenchCommandWire {
-            command_id: Uuid::now_v7(),
-            topic_id,
-            action: record_claim_action(&self.draft),
-        };
-        if !self.retry.unknown {
-            let found = validate(&self.draft);
-            if let Some(first) = found.first() {
-                let target = first.field.id();
-                self.status = Some(FormStatus::Invalid(found.len()));
-                self.issues = found;
-                return Submission::Invalid(target);
-            }
-        }
-        match self.retry.resubmit(0, candidate) {
-            Ok(Some(request)) => {
-                self.issues = Issues::none();
-                self.status = None;
-                Submission::Send(Box::new(request))
-            }
-            Ok(None) => Submission::Busy,
-            Err(Edited) => {
-                self.status = Some(FormStatus::UnconfirmedEdited);
-                Submission::Edited
-            }
-        }
-    }
-
-    /// The server's answer. Only a confirmed record clears the draft; every
-    /// failure keeps it. Returns how it ended and the control to focus.
-    /// `None` when the request was sent before a reset: its answer is dropped.
-    pub(crate) fn settle(
-        &mut self,
-        generation: u64,
-        result: Result<Uuid, ServerFnError>,
-    ) -> Option<(Result<Uuid, FormStatus>, Option<&'static str>)> {
-        if generation != self.generation {
-            return None;
-        }
-        Some(match result {
-            Ok(recorded) => {
-                self.retry.succeeded();
-                self.draft = ClaimDraft::default();
-                self.issues = Issues::none();
-                self.status = None;
-                (Ok(recorded), None)
-            }
-            Err(error) => {
-                self.retry.failed(&failure(&error));
-                let failed = classify(&error);
-                let tied = rejected_issues(&failed);
-                let target = tied.first().map(|issue| issue.field.id());
-                self.issues = tied;
-                self.status = Some(failed.clone());
-                (Err(failed), target)
-            }
-        })
-    }
-}
+/// the topic's screens.
+pub(crate) type ClaimFormModel = FormModel<RecordClaimSpec>;
 
 /// The frame's claim-form state: the model, the on-demand state of the
-/// section that holds the form, and the way a request is sent. Created once
-/// per topic by the topic frame, so leaving the evidence screen keeps the
-/// draft, the retained request (and its command id) and what a confirmed
-/// record asks for; the frame sends the request, so an answer that arrives
-/// while the screen is away still settles it.
+/// section that holds the form, and the way a request is sent (the frame's
+/// store). Created once per topic by the topic frame, so leaving the evidence
+/// screen keeps the draft, the retained request (and its command id) and what
+/// a confirmed record asks for; the frame sends the request, so an answer that
+/// arrives while the screen is away still settles it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ClaimFormState {
     pub(crate) model: Signal<ClaimFormModel>,
     pub(crate) on_demand: Signal<OnDemand>,
-    send: Callback<(u64, WorkbenchCommandWire)>,
+    store: FormStore<RecordClaimSpec>,
 }
 
 pub(crate) fn use_claim_form_state(workbench_revision: Signal<u64>) -> ClaimFormState {
-    let mut model = use_signal(ClaimFormModel::default);
-    let mut on_demand = use_signal(OnDemand::default);
-    let mut workbench_revision = workbench_revision;
-    let send = use_callback(move |(generation, request): (u64, WorkbenchCommandWire)| {
-        spawn(async move {
-            let result = submit_workbench(request)
-                .await
-                .map(|recorded| recorded.target_id);
-            let Some((settled, focus)) = model.write().settle(generation, result) else {
-                return;
-            };
-            on_demand.write().settled(settled.as_ref().map(|id| *id));
-            match settled {
-                Ok(_) => {
-                    workbench_revision += 1;
-                    crate::section_scroll::focus_element_when_settled("record-claim-toggle");
-                }
-                Err(_) => {
-                    if let Some(target) = focus {
-                        crate::section_scroll::focus_field_when_drawn(target);
-                    }
-                }
-            }
-        });
-    });
+    let store = use_form_store::<RecordClaimSpec>(workbench_revision);
+    let slot = store.slot(Uuid::nil());
     ClaimFormState {
-        model,
-        on_demand,
-        send,
+        model: slot.model,
+        on_demand: slot.on_demand,
+        store,
     }
 }
 
 impl ClaimFormState {
+    /// An explicit read again, seen by the frame whether or not the screen is
+    /// there.
+    pub(crate) fn observe_reload(self, generation: u64) {
+        self.store.observe_reload(generation);
+    }
+
     /// What a coded refusal of the topic does: nothing protected stays.
-    pub(crate) fn reset(mut self) {
-        self.model.write().reset();
-        self.on_demand.set(OnDemand::default());
+    pub(crate) fn reset(self) {
+        self.store.reset();
     }
 }
 
@@ -711,35 +644,25 @@ pub(crate) fn RecordClaimForm(
     materials: Vec<MaterialWire>,
     statements: Vec<ClientStatementCandidateWire>,
 ) -> Element {
-    let mut model = state.model;
-    let send = state.send;
-    use_effect(use_reactive!(|reload_generation| {
-        if model.peek().reload_is_new(reload_generation) {
-            model.write().observe_reload(reload_generation);
-        }
-    }));
-    let current = model.read().clone();
-    let busy = current.busy();
+    let form = use_form(
+        state.store,
+        Uuid::nil(),
+        topic_id,
+        "record-claim".to_owned(),
+        reload_generation,
+    );
+    let (draft, issues, status, busy) = form.shown(&());
+    let editing = form.clone();
     rsx! {
         RecordClaimFormView {
-            draft: current.draft,
-            issues: current.issues,
-            status: current.status,
+            draft,
+            issues,
+            status,
             busy,
             materials,
             statements,
-            onedit: move |edit| model.write().edit(edit),
-            onsubmit: move |_| {
-                let submission = model.write().submit(topic_id);
-                let generation = model.peek().generation;
-                match submission {
-                    Submission::Invalid(target) => {
-                        crate::section_scroll::focus_field_when_drawn(target);
-                    }
-                    Submission::Send(request) => send.call((generation, *request)),
-                    Submission::Edited | Submission::Busy => {}
-                }
-            },
+            onedit: move |edit| editing.edit(&(), edit),
+            onsubmit: move |_| form.submit(&()),
         }
     }
 }
@@ -747,6 +670,10 @@ pub(crate) fn RecordClaimForm(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::command::Retry;
+    use ideapot_wire::workbench::WorkbenchCommandWire;
+
+    type Submission = crate::form::Submission<ClaimField>;
 
     fn draft(state: &str) -> ClaimDraft {
         ClaimDraft {
@@ -969,6 +896,27 @@ pub(crate) mod tests {
         );
         assert_eq!(state.citations, BTreeMap::from([(1, 1)]));
         assert_eq!(state.body, "b");
+    }
+
+    fn claim_server_field(message: &str) -> Option<&'static str> {
+        server_field_name(message, |name| ClaimField::from_server_name(name).is_some())
+    }
+
+    /// What a refusal in the server's words leaves on the form, through the
+    /// model's own `settle` (an unknown outcome stands for any other status).
+    fn rejected_issues(status: &FormStatus) -> Issues<ClaimField> {
+        let error = match status {
+            FormStatus::Rejected(text) => ServerFnError::ServerError {
+                message: text.clone(),
+                code: 500,
+                details: None,
+            },
+            _ => lost(),
+        };
+        let mut model = valid_model();
+        sent(&mut model);
+        let _ = settle_now(&mut model, Err(error));
+        model.issues
     }
 
     #[cfg(feature = "server")]
@@ -1498,7 +1446,7 @@ pub(crate) mod tests {
     fn settle_now(
         model: &mut ClaimFormModel,
         result: Result<Uuid, ServerFnError>,
-    ) -> (Result<Uuid, FormStatus>, Option<&'static str>) {
+    ) -> (Result<Uuid, FormStatus>, Option<ClaimField>) {
         let generation = model.generation;
         model.settle(generation, result).expect("a current request")
     }
@@ -1610,7 +1558,7 @@ pub(crate) mod tests {
         };
         assert!(matches!(
             model.submit(Uuid::from_u128(9)),
-            Submission::Invalid("record-claim-review-result")
+            Submission::Invalid(ClaimField::ReviewResult)
         ));
         assert_eq!(model.status, Some(FormStatus::Invalid(2)));
         model.edit(ClaimEdit::State(UNCERTAINTY.into()));
@@ -1663,7 +1611,7 @@ pub(crate) mod tests {
             }),
         );
         assert!(matches!(settled, Err(FormStatus::Rejected(_))));
-        assert_eq!(focus, Some("record-claim-evidence"));
+        assert_eq!(focus, Some(ClaimField::Evidence));
         assert_eq!(model.draft, draft(UNCERTAINTY));
     }
 

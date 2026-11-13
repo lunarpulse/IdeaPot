@@ -470,7 +470,7 @@
 - S-01 홈의 context-summary(사안마다 목적·내 상태·남은 것, 시안 s01 :132–137)는 12.6에서 하지 않았다. 사안 목록 읽기(`application/src/ports/topic.rs:20–25` `TopicListItem`, `TopicListItemWire`)에 목적과 구성원 상태가 없어 application·adapters(PG·Turso)·wire 변경이 필요하고 epic Boundaries 밖이다(사용자 결정 2026-11-13, 경계 예외 승인 뒤 다시 계획).
 - 개요에 임시로 남은 것(고객 중계 요약 → 엔트리 18, 받은 전문가 요청 → 엔트리 9, 실행 → 엔트리 16)과 네 영역 모두의 비공개 AI 절·공유 작업 공간(엔트리 9). 이 임시 배치 때문에 `[budget] topic-overview`·`topic-evidence`·`topic-understanding`·`topic-decision`은 길이·입력·탭 정지 예산을 넘을 수 있다(보고만, 판정 없음).
 - 이해와 입장·결정 패널 내부(구조·문구·클래스·구성원별 상태 표)와 개요 영역별 상태 줄의 "내 상태", 판단별로 그 판단이 기대는 근거만 고르는 요약(지금 제자리 근거 공개는 보이는 주장 전부)은 엔트리 7이다. 패널 자체의 다시 읽기(`Reload understanding`·`Reload decision`)와 오류 표시를 header의 최신 상태 하나로 합치는 것도 엔트리 7이다.
-- 남은 `"not found"` 비교 중 `workbench.rs`의 `submission_failure`(폼 실패, 엔트리 8 또는 epic-locale-completion).
+- 남은 `"not found"` 비교 중 `workbench.rs`의 `submission_failure`(폼 실패, 엔트리 8 또는 epic-locale-completion). — 해소(12.21): 코드 판정(`refusal::topic_read_refusal`)으로 바뀌었다. 자료 폼에 남은 다른 문장은 엔트리 15(아래 12.21 절 (a)).
 - `REVIEW_IMPACT` 상수의 표면 코드(`Review the impact (S-09)`)는 다른 표면(agreement·official·understanding)이 계속 쓴다(엔트리 16). S-02에는 코드 없는 새 카탈로그 키 `ReviewImpact`를 쓴다. `SCOPE_LINK` 상수는 S-02가 더는 쓰지 않아 지웠다(`ScopeObjectionLink` 키가 대신한다).
 - 자료 원문 detail-disclosure의 열 때 재확인은 엔트리 15가 같은 `DetailDisclosure`에 더한다. 자료 기록(`MaterialRecord`)·자료 폼은 이전 세대 그대로다.
 - `TopicFrame`(`routes.rs`)의 `experience-check` 범위 편입은 엔트리 9가 비공개 AI 절을 뺀 뒤. 근거와 주장 요약의 영역 맞춤(절 구분 코드가 생긴 뒤)은 epic-locale-completion.
@@ -478,8 +478,18 @@
 
 ## Deferred from: epic-experience-conformance 12.8 form conventions (2026-11-13)
 
-- S-02의 나머지 작성 폼(`Review claim`·이의 세 가지·`Revise purpose`·`Propose invariant`·`Revise invariant`·`Relate claims`)은 엔트리 21이 `form.rs`·`SelectControl`·`ChoiceGroup` 위로 옮긴다. 그때 `submission_failure`(`workbench.rs`)의 `"not found"` 비교와 `CITATIONS_HELP`의 "(S-11)"(Review claim 폼에 남음)도 카탈로그로 옮기며 없앤다.
+- S-02의 나머지 작성 폼(`Review claim`·이의 세 가지·`Revise purpose`·`Propose invariant`·`Revise invariant`·`Relate claims`)은 엔트리 21이 `form.rs`·`SelectControl`·`ChoiceGroup` 위로 옮긴다. 그때 `submission_failure`(`workbench.rs`)의 `"not found"` 비교와 `CITATIONS_HELP`의 "(S-11)"(Review claim 폼에 남음)도 카탈로그로 옮기며 없앤다. — 해소(12.21): 여덟 폼이 폼 규약 위로 옮겨졌고(`review_form`·`objection_forms`·`topic_forms`·`relation_form`), `submission_failure`는 코드로 판정하며 `CITATIONS_HELP`(“(S-11)” 포함) 상수는 지워졌다(카탈로그 `ClaimCitationsHelp`).
 - `command.rs`의 `failure`(`"not found"` 비교)는 그 함수를 쓰는 표면 엔트리(17·18)와 epic-locale-completion이 맡는다. 주장 작성 폼은 `form::classify`가 코드(`topic_read_refusal`)를 먼저 본다.
 - `Controller`/`Recovery`(산출물·고객 중계)는 결과 불명에서 폼을 숨기고 별도 확인 버튼을 둔다. 주장 작성 폼은 폼을 열어 둔 채 같은 입력의 제출로 확인한다(`Retry::resubmit`). 엔트리 17·18이 `form.rs`로 옮길 때 하나로 맞춘다.
 - 확인 조건만 조건부 필드로 둔 선택(검토 결과·근거는 모든 상태에서 보임)의 재검토는 엔트리 14 내부 사용 관찰에서 한다.
-- `WorkbenchError::NotFound`는 `submit_workbench`에서 접근할 수 없는 사안과 접근할 수 없는 인용 자료·관계 대상을 모두 뜻한다(AD-8: 서로 구별되지 않음). `workbench_failure`의 코드 거절 매핑 때문에 주장 작성 폼은 인용한 자료나 관계 대상을 읽을 수 없게 된 경우에도 "Topic unavailable"이라고 말한다. 둘을 가르려면 application 계층의 오류 변경이 필요하다 — 담당: 엔트리 21(또는 그 변경이 요구하는 application 변경). 배경: `story-form-conventions-plan.md` Review Triage Log G1.
+- `WorkbenchError::NotFound`는 `submit_workbench`에서 접근할 수 없는 사안과 접근할 수 없는 인용 자료·관계 대상을 모두 뜻한다(AD-8: 서로 구별되지 않음). `workbench_failure`의 코드 거절 매핑 때문에 주장 작성 폼은 인용한 자료나 관계 대상을 읽을 수 없게 된 경우에도 "Topic unavailable"이라고 말한다. 둘을 가르려면 application 계층의 오류 변경이 필요하다 — 담당: epic-locale-completion(거절 코드 전달; application `WorkbenchError` 변형과 `MessageCodeWire` 변형 하나). 12.21은 하지 않았다(USER-DECISION 17): 둘을 가르려면 application 오류 변형과 그것을 실어 나를 wire 거절 코드가 필요하고, 서버가 만드는 거절의 코드 전달은 epic Boundaries와 E6에 따라 epic-locale-completion의 일이다. 12.21의 여덟 폼은 이 경로(검토·해결 근거와 제기 대상 자료의 공유 종료, 관계 대상이 읽기에서 사라짐)를 `Topic unavailable`·입력 그대로·프레임 유지(사안 읽기는 정상이라 초안을 비우지 않음)로 다룬다. 배경: `story-form-conventions-plan.md` Review Triage Log G1, `story-s02-forms-plan.md` Matrix "인용 자료·관계 대상 접근 불가" 행.
+
+## Deferred from: epic-experience-conformance 12.21 S-02 forms (2026-11-13)
+
+- (a) 12.6 절·12.8 첫 줄의 `submission_failure` `"not found"` 비교는 해소됐다(코드 판정). 자료 폼(`Register material`·`Register new version`·`Withdraw material`·`Report original location unavailable`)의 다른 문장(“Outcome unknown: the workbench…”, `Committing…`, `Committed.`)과 자료 폼 상태의 프레임 소유는 엔트리 15.
+- (b) 12.8 첫 줄의 `CITATIONS_HELP` "(S-11)"은 해소됐다(상수 삭제). 같은 줄의 "S-02의 나머지 작성 폼 → 엔트리 21"도 해소 표시했다.
+- (c) 검토에서 확인 조건은 `Conditional assumption`일 때만 그려져, 조건부 가정이 아닌 상태로 검토하며 확인 조건을 붙이는 길이 없어졌다(USER-DECISION 5). 엔트리 14 내부 사용 관찰에서 재검토한다.
+- (d) 같은 이름의 여는 버튼이 기록마다 있다(“Review this claim”, “Raise an objection”, “Maintain this objection”, “Resolve this objection”, “Revise this invariant”). 기록 안에서는 구분되나 보조기술의 전역 버튼 목록에서는 같은 이름이다. 엔트리 12 게이트의 보조기술 점검에서 재검토한다.
+- (e) 저장된 기록에 기대는 규칙(자료 공개 범위, if 전제, 주장의 이전 확인 조건, 중복 관계, 이미 유지한 입장)은 클라이언트에서 미리 판정하지 않는다(USER-DECISION 4). 서버 거절이 `SERVER_FIELD_ERRORS` 한 표로 필드에 이어진다.
+- (f) 프레임 저장소(`WorkbenchForms`)의 항목은 사라진 대상(삭제된 반론, 끝난 해결)의 것도 사안을 떠나거나 코드 거절될 때까지 남는다(작은 값, 그려지지 않음). 정리가 필요해지면 엔트리 19.
+- (g) 12.8 절의 `WorkbenchError::NotFound` 줄(사안 접근 불가와 인용 자료·관계 대상 접근 불가가 같은 `Topic unavailable`)은 12.21이 하지 않았다. 담당을 "엔트리 21"에서 "epic-locale-completion(거절 코드 전달; application `WorkbenchError` 변형과 `MessageCodeWire` 변형 하나)"으로 바꾸고 이유와 12.21의 처리(입력 그대로·프레임 유지)를 그 줄에 적었다.

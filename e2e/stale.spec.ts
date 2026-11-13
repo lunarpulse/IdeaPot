@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { attributeStatusCommit, commit, decisionPanel as panel, disclosure, disclosureSummary, form, goToArea, hydrated, openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, signIn, submitForm, summaryOf, understanding, workbenchRoot } from "./support";
+import { attributeStatusCommit, commit, decisionPanel as panel, disclosureSummary, form, goToArea, hydrated, openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, signIn, submitForm, understanding, workbenchRoot } from "./support";
 import type { TopicArea } from "./support";
 
 declare global { interface Window { staleMarker?: string } }
@@ -191,12 +191,10 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await agree(member);
     await expect(panel(member).getByRole("status").filter({ hasText: /^Not consensus —/ })).toContainText("1 agree, 2 not stated");
     await goToArea(memberWork, "evidence");
-    const reviewDisclosure = disclosure(dependent, "Review claim");
-    await summaryOf(reviewDisclosure).click();
-    const review = reviewDisclosure.getByRole("form", { name: "Review claim", exact: true });
+    const review = await form(dependent, "Review claim");
     await review.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
     await review.getByLabel("Review result", { exact: true }).fill("Reviewed current memo");
-    await submitForm(memberWork, review, "Review claim", attributeStatusCommit);
+    await commit(memberWork, review, "Review claim");
     await expect(dependent).not.toContainText("Not current:");
     await expect(dependent).toContainText("Pilot prep meeting memo v4");
     for (const page of [owner, consultant]) {

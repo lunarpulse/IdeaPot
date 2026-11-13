@@ -92,3 +92,52 @@ pub(crate) fn render_routed_with_topics(
     vdom.rebuild_in_place();
     dioxus_ssr::render(&vdom)
 }
+
+/// The state the topic frame provides to what it mounts (the authoring forms
+/// keep their drafts there); the workbench read is already applied (the server
+/// never applies one).
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame(
+    data: &ideapot_wire::workbench::TopicWorkbenchWire,
+) -> crate::topic_frame::TopicFrameState {
+    use crate::topic_frame::{
+        use_workbench_forms, DetailRequest, FrameLatch, ReadState, TopicFrameState, WorkbenchRead,
+        WorkbenchResult, WorkbenchSnapshot,
+    };
+    let detail_request = use_signal(|| None::<DetailRequest>);
+    let latch = use_signal(FrameLatch::default);
+    let workbench_revision = use_signal(|| 0_u64);
+    let selected_objection = use_signal(|| None::<ideapot_kernel::Uuid>);
+    let session = use_signal(|| None::<ideapot_wire::AiSessionWire>);
+    let resource: Resource<WorkbenchResult> =
+        use_resource(|| async { Err(ServerFnError::new("pending")) });
+    let snapshot = Rc::new(WorkbenchSnapshot {
+        requested: None,
+        data: Rc::new(data.clone()),
+        cursor: "c1".into(),
+        reload: 0,
+    });
+    let state = use_signal(move || ReadState {
+        last: Some(snapshot),
+        refusal: None,
+    });
+    let online = crate::online_material::use_online_material(data.topic_id, 0, workbench_revision);
+    let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
+    let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
+    let workbench_forms = use_workbench_forms(workbench_revision);
+    use_context_provider(|| TopicFrameState {
+        detail_request,
+        workbench_revision,
+        claim_form,
+        workbench_forms,
+        selected_objection,
+        session,
+        workbench: WorkbenchRead {
+            resource,
+            state,
+            latch,
+        },
+        online,
+        share_material,
+    })
+}

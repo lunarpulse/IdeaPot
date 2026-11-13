@@ -166,17 +166,20 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - `cargo xtask experience-check` checks the modules of `SCOPE` in
   `xtask/src/experience.rs`: `app`, `app_shell`, `claim_form`, `claim_record`,
   `context_header`, `context_summary`, `controls`, `form`, `home`,
-  `locale_switch`, `login`, `not_found`, `overview`, `page_title`, `refusal`,
-  `topic_areas`,
+  `locale_switch`, `login`, `not_found`, `objection_forms`, `overview`,
+  `page_title`, `refusal`, `relation_form`, `review_form`, `topic_areas`,
+  `topic_forms`,
   `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
   items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
   `EvidenceBody`, the relations, invariants and materials sections,
   `InvariantHistory`, `Objections`). A surface entry adds its modules; entry 19
-  flips the scope to every product module. A `WorkbenchForm` mode and its
-  initial fields are named by a constant or a helper outside the scoped items
-  (`REVIEW_CLAIM`, `revise_purpose_fields`, …), and so is a server token a form
-  sends (`VERIFIED_FACT`, `CONDITIONAL_ASSUMPTION`, `FORM_CLAIM`, …, like
-  `IF_PREMISE`), because form wording belongs to the form conventions.
+  flips the scope to every product module. A material form's `WorkbenchForm`
+  mode is named by a constant outside the scoped items (`REGISTER_MATERIAL`, …),
+  and so are a server token a form sends (`VERIFIED_FACT`,
+  `CONDITIONAL_ASSUMPTION`, `FORM_CLAIM`, `RESOLUTION_ACCEPTED`,
+  `RELATION_DEPENDS_ON`, …, like `IF_PREMISE`) and a form field's server name
+  (`PURPOSE`, `TO_CLAIM`, …), because form wording belongs to the form
+  conventions.
 
 ## App shell
 
@@ -222,9 +225,10 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   the workbench (`use_workbench_read`), the private AI session and the sharing
   selection once, so a move between them keeps what the frame owns: the reads,
   the private AI draft, the sharing selection, the content view and the
-  selected objection. State local to a panel or form (the decision panel's
-  preview, an understanding or form draft) is lost when its screen is left
-  (panels stay as they are until entry 7). Each screen is one
+  selected objection. The S-02 authoring forms' drafts belong to the frame too
+  (Form conventions). Other state local to a panel or form (the decision
+  panel's preview, an understanding draft, a material form's draft) is lost
+  when its screen is left (panels stay as they are until entry 7). Each screen is one
   `main.screen[aria-label]` with one area root `section[data-area]`.
 - The overview leads with the next step (the first attention item, shown once;
   the list skips it), then the context-summary, the rest of what needs
@@ -248,7 +252,8 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - A form that is not part of the default view opens on demand in place: the
   opening button carries `aria-expanded` and `aria-controls`, the form is hidden
   (never unmounted) so closing keeps the draft, focus goes to the first field on
-  open and back to the button on close ("Record a claim").
+  open and back to the button on close (`form::FormToggle` and `FormRegion`;
+  "Record a claim", "Review this claim", "Relate two claims", …).
 - How current the screens are is one line in the header (`Up to date`,
   `Updating…`, `Not current: …`) and one `Read again`; a transient read failure
   keeps the last applied read and the drafts, a coded refusal of either read
@@ -259,10 +264,14 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - A form on the shared conventions is a component in a scoped module over
   `form.rs` (the problem list, the status line, the on-demand state) and the
   controls of `controls.rs` (`InputControl`, `SelectControl`, `ChoiceGroup` with
-  `CheckOption`, `ActionControl`, `FeedbackMessage`); `claim_form.rs`
-  (`RecordClaimForm`, drawn by the stateless `RecordClaimFormView`) is the first.
-  The other forms stay on `WorkbenchForm`, `Controller` and `Recovery` until
-  their surface entry moves them.
+  `CheckOption`, `ActionControl`, `FeedbackMessage`). Every S-02 authoring form
+  is on them: `claim_form.rs` (`RecordClaimForm`), `review_form.rs`
+  (`ReviewClaimForm`), `objection_forms.rs` (raise, maintain and resolve an
+  objection), `topic_forms.rs` (`PurposeForm`, `ProposeInvariantForm` and
+  `ReviseInvariantForm`) and `relation_form.rs` (`RelateClaimsForm`), each drawn by a
+  stateless `…View`. The material forms (register, new version, withdraw,
+  original location unavailable) stay on `WorkbenchForm`, `Controller` and
+  `Recovery` until entry 15; other surfaces' forms move with their entry.
 - Submitting checks every rule the client can know, with the server's sentences,
   in screen order (`Issues`, ordered by the field enum's declaration order), sends
   nothing while there is a problem, shows one `alert` with the count
@@ -273,27 +282,39 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   field) moves no focus.
 - The client check mirrors the server and decides nothing: the server checks
   every rule again, and its refusals are tied to a field through the one
-  `SERVER_FIELD_ERRORS` table (`claim_server_field`), shown as the server's own
+  `SERVER_FIELD_ERRORS` table (`server_field_name`, each form keeping only its
+  own drawn fields), shown as the server's own
   sentence (`Msg::ServerSentence`). Success is told only after the server's `Ok`.
-- A conditional field is drawn only for its condition, and one predicate
-  (`ClaimField::shown`) decides drawing, checking and sending: a hidden field
+- A conditional field is drawn only for its condition, and one predicate per
+  form (`ClaimField::shown` and the like) decides drawing, checking and sending: a hidden field
   keeps its value but is neither checked nor sent. The control that sets the
   condition says in advance what each state needs.
-- The form's state (`ClaimFormModel`: draft, problems, status line, retained
-  request; `OnDemand`) belongs to the topic frame (`ClaimFormState`, created
-  with the frame, reset by a coded refusal), not to the screen's component, and
-  the frame sends the request: a move to another screen keeps the draft and
-  the retained command id, and an answer that arrives meanwhile still settles
-  it. The rules (submit, edit, result, reload) are methods of the model.
+- The form's state (`form::FormModel<S: FormSpec>` — `ClaimFormModel` is the
+  record-claim spec's: draft, problems, status line, retained request,
+  generation; `OnDemand`) belongs to the topic frame (`ClaimFormState` and
+  `WorkbenchForms`, one entry per form and target, created with the frame, all
+  cleared by a coded refusal of the topic read; a coded refusal of a submission
+  keeps them), not to the screen's component, and the frame sends the request: a
+  move to another screen keeps the draft and the retained command id, and an
+  answer that arrives meanwhile still settles it, unless the entries were
+  cleared since (the generation). An untouched draft follows the read; the first
+  edit pins the versions it is drafted against (and a review's citation
+  baseline). The rules (submit, edit, result, reload) are methods of the model.
 - A failure keeps the draft. A failed submission is classified by
   `form::classify` (the refusal code first, never the message text, then
   `command::failure`); an unknown outcome keeps the form open and is confirmed
   only by the same input (`Retry::resubmit`: the same command id; a changed
   input is not sent). A conflict's draft is discarded only by the explicit
   `Read again`.
-- An on-demand form (`form::OnDemand`) closes and clears only after the server's
-  confirmation, says so beside its button (`status`), puts the focus on the
-  button, then on the record it created (`tabindex="-1"`) once the read that
-  holds it is on the screen, and opens again empty.
+- An on-demand form (`form::OnDemand`, `FormDisclosure`) closes and clears only
+  after the server's confirmation, says so beside its button (`status`), puts
+  the focus on the button, then on the record it created or changed
+  (`form::Landing`: the claim, the objection, the invariant, the relation row
+  `relation-{depends-on|disputes}-{from}-{to}`, the header's
+  `#context-purpose`; `tabindex="-1"`) once the read that holds it is on the
+  screen (`form::use_landing`: deferred while the official view hides it,
+  `data-focus-deferred`; ended when the screen is left), and opens again empty,
+  a revision form from the current value. A finished target (an accepted or
+  rejected objection) no longer draws its button but keeps the sentence.
 - Choices start empty with `FormChooseExplicitly`; their values are the server's
   tokens, never translated; every sentence is a `Msg` in both languages.

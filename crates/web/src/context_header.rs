@@ -113,7 +113,10 @@ pub(crate) fn ContextHeader(
             p { class: "type-meta", "{area}" }
             h1 { class: "type-heading", "{title}" }
             if let Some(facts) = facts {
-                p { class: "type-body",
+                p {
+                    id: "context-purpose",
+                    class: "type-body focus-target",
+                    tabindex: "-1",
                     "{t.get(Msg::HeaderPurpose(facts.purpose.clone()))}"
                 }
                 p { class: "type-meta",

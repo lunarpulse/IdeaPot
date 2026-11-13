@@ -29,7 +29,6 @@ pub(crate) fn ReliedEvidence(
     data: Rc<TopicWorkbenchWire>,
     current: Area,
     reload: u64,
-    workbench_revision: Signal<u64>,
     selected_objection: Signal<Option<Uuid>>,
     mut detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
 ) -> Element {
@@ -67,7 +66,6 @@ pub(crate) fn ReliedEvidence(
                             current,
                             readonly: true,
                             reload,
-                            workbench_revision,
                             selected_objection,
                         }
                     }
@@ -97,7 +95,6 @@ pub(crate) fn UnderstandingArea(topic_id: String) -> Element {
                 data: snapshot.data.clone(),
                 current: Area::Understanding,
                 reload: snapshot.reload,
-                workbench_revision: state.workbench_revision,
                 selected_objection: state.selected_objection,
                 detail_request: state.detail_request,
             }
@@ -140,7 +137,6 @@ pub(crate) fn DecisionArea(topic_id: String) -> Element {
                     data: snapshot.data.clone(),
                     current: Area::Decision,
                     reload: snapshot.reload,
-                    workbench_revision: state.workbench_revision,
                     selected_objection: state.selected_objection,
                     detail_request: state.detail_request,
                 }
