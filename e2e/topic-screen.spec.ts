@@ -246,7 +246,7 @@ test("a claim is recorded from the form next to the claim list", async ({ browse
     const claim = (await commit(page, reopened, "Record claim")).target_id;
     await expect(page.locator(`#claim-${claim}`).getByRole("heading", { name: body, exact: true })).toBeVisible();
 
-    await page.locator("#record-claim-close").click();
+    // The commit already closed the form (`commit` checks that and the new claim's focus).
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expectExperienceFloor(workbenchRoot(page), { exclude: evidenceLegacyParts(page), present: [toggle] });
     await reportDefaultViewBudget(page, testInfo, "topic-evidence", toggle);

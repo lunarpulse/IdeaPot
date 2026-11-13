@@ -41,6 +41,26 @@ pub(crate) fn focus_first_field_when_shown(container_id: &str) {
     ));
 }
 
+/// Focuses the form control `id` once the renderer has drawn its error state
+/// (two animation frames later): the control itself, or for a group its first
+/// input, or the group itself when it has none (an empty group takes the
+/// focus programmatically).
+pub(crate) fn focus_field_when_drawn(id: &str) {
+    let _ = document::eval(&format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const field = document.getElementById('{id}'); const target = field && (field.matches('input, select, textarea') ? field : (field.querySelector('input') ?? field)); target?.focus(); }}));"
+    ));
+}
+
+/// Focuses the element `id` after two animation frames when it is shown (no
+/// `hidden` ancestor) and says whether the focus landed; a hidden or missing
+/// element is left for a later try.
+pub(crate) async fn focus_element_when_shown(id: &str) -> bool {
+    let mut eval = document::eval(&format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} element.focus(); dioxus.send(document.activeElement === element); }}));"
+    ));
+    eval.recv::<bool>().await.unwrap_or(false)
+}
+
 /// Focuses the element `id` once the renderer has settled.
 pub(crate) fn focus_element_when_settled(id: &str) {
     let _ = document::eval(&format!(

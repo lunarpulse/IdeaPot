@@ -301,5 +301,57 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::EvidenceEmpty => "No evidence or claims yet.".into(),
         Msg::EvidenceReliedOn(count) => format!("Evidence and claims this relies on ({count})").into(),
         Msg::SummaryEmpty => "The summary has no judgments, conditions or disagreements yet.".into(),
+        Msg::FormInvalid(count) => if count == 1 {
+            "Not submitted: 1 field needs attention.".into()
+        } else {
+            format!("Not submitted: {count} fields need attention.").into()
+        },
+        Msg::FormRejected(text) => format!("Not committed: {text}. Your inputs are retained.").into(),
+        Msg::FormUnknown => "Outcome unknown: the result could not be confirmed. Your inputs are retained; submit again to confirm (the same request is reused).".into(),
+        Msg::FormUnconfirmedEdited => "The earlier submission is not confirmed yet. Submit it unchanged to confirm it before changing anything.".into(),
+        Msg::FormTopicUnavailable => "Topic unavailable".into(),
+        Msg::FormChooseExplicitly => "Choose explicitly".into(),
+        Msg::RecordClaimFormName => "Record claim".into(),
+        Msg::RecordClaimSubmit => "Record claim".into(),
+        Msg::RecordClaimWorking => "Recording…".into(),
+        Msg::ClaimAudienceNote => "Your claim is visible to all topic members and recorded as your contribution.".into(),
+        Msg::ClaimBodyLabel => "Claim body".into(),
+        Msg::ClaimFormLabel => "Contribution form".into(),
+        Msg::ClaimStateLabel => "Verification state".into(),
+        Msg::ClaimFormClaim => "Claim".into(),
+        Msg::ClaimFormOpinion => "Opinion".into(),
+        Msg::ClaimFormInsight => "Insight".into(),
+        Msg::ClaimStateVerified => "Verified fact".into(),
+        Msg::ClaimStateConditional => "Conditional assumption".into(),
+        Msg::ClaimStateIfPremise => "If premise".into(),
+        Msg::ClaimStateUncertainty => "Uncertainty".into(),
+        Msg::ClaimStateHint => "A conditional assumption needs its confirmation condition; a verified fact needs a review result and readable evidence.".into(),
+        Msg::ClaimConditionLabel => "Confirmation condition".into(),
+        Msg::ClaimReviewResultLabel => "Review result".into(),
+        Msg::ClaimScopeLabel => "Valid scope".into(),
+        Msg::ClaimEvidenceLegend => "Readable evidence".into(),
+        Msg::ClaimCitationsLegend => "Client statements this claim interprets (optional)".into(),
+        Msg::ClaimCitationsHelp => "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay do not change.".into(),
+        Msg::StatementChoice { statement, kind, date, recorder, version, superseded_by } => {
+            let mut name = format!(
+                "Client statement {statement} — {kind} · said on {date} · recorded by {recorder}"
+            );
+            if version > 1 {
+                name.push_str(&format!(" · wording v{version}"));
+            }
+            if let Some(later) = superseded_by {
+                name.push_str(&format!(" · superseded by statement {later}"));
+            }
+            name.into()
+        }
+        Msg::ClaimBodyRequired => "Claim body is required".into(),
+        Msg::ClaimFormRequired => "Choose a contribution form".into(),
+        Msg::ClaimStateRequired => "Choose a verification state".into(),
+        Msg::ClaimConditionRequired => "A confirmation condition is required for a conditional assumption".into(),
+        Msg::ClaimReviewResultRequired => "A review result is required for a verified fact".into(),
+        Msg::ClaimEvidenceRequired => "A verified fact requires readable evidence".into(),
+        Msg::ClaimTooManyCitations => "Cite at most 8 client statements.".into(),
+        Msg::ClaimRecorded => "Claim recorded.".into(),
+        Msg::ServerSentence(text) => text.into(),
     }
 }

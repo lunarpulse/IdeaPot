@@ -208,6 +208,9 @@ pub(crate) struct TopicFrameState {
     /// it, the area scrolls to it.
     pub(crate) detail_request: Signal<Option<DetailRequest>>,
     pub(crate) workbench_revision: Signal<u64>,
+    /// The record-claim form's draft and retained request, kept beyond the
+    /// evidence screen.
+    pub(crate) claim_form: crate::claim_form::ClaimFormState,
     pub(crate) selected_objection: Signal<Option<Uuid>>,
     pub(crate) session: Signal<Option<AiSessionWire>>,
     pub(crate) workbench: WorkbenchRead,

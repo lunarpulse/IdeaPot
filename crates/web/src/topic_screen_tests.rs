@@ -523,12 +523,14 @@ fn ClaimsHarness(props: ClaimsProps) -> Element {
     provide_live();
     let revision = use_signal(|| 0_u64);
     let selected = use_signal(|| None::<Uuid>);
+    let claim_form = crate::claim_form::use_claim_form_state(revision);
     rsx! {
         ClaimsSection {
             data: Rc::new(props.data.clone()),
             reload: 0,
             workbench_revision: revision,
             selected_objection: selected,
+            claim_form,
             show_list: true,
         }
     }
@@ -561,8 +563,87 @@ fn record_claim_opens_in_place_and_keeps_its_draft() {
     assert!(region.contains("aria-label=\"Record claim\""), "{region}");
     assert!(region.contains(">Record claim</button>"), "{region}");
     assert!(region.contains("id=\"record-claim-close\""), "{region}");
+    // The form is the shared-convention form: no browser-side validation, a
+    // submit button of its own, and no success sentence before a commit.
+    let form_tag = &region[at(region, "<form")..];
+    let form_tag = &form_tag[..form_tag.find('>').unwrap()];
+    assert!(form_tag.contains("novalidate"), "{form_tag}");
+    assert!(
+        region.contains("<button id=\"record-claim-submit\""),
+        "{region}"
+    );
+    assert!(!html.contains("record-claim-outcome"), "{html}");
+    // A claim record can take the focus a new record is moved to.
+    let record = &html[at(&html, "data-component=\"claim-record\"")..];
+    let record_open = &html[..at(&html, "data-component=\"claim-record\"")];
+    let record_open = &record_open[record_open.rfind("<li").unwrap()..];
+    assert!(record_open.contains("tabindex=\"-1\""), "{record_open}");
+    assert!(record_open.contains("id=\"claim-"), "{record_open}");
+    assert!(!record.is_empty());
     // The list follows the form.
     assert!(at(&html, "id=\"record-claim-form\"") < at(&html, "data-component=\"claim-record\""));
+}
+
+thread_local! {
+    /// The frame-owned state and the switch a leave test reaches from outside.
+    static LEAVE_HANDLES: std::cell::RefCell<Option<(crate::claim_form::ClaimFormState, Signal<bool>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[component]
+fn LeaveHarness(props: ClaimsProps) -> Element {
+    use_context_provider(|| props.locale);
+    provide_live();
+    let revision = use_signal(|| 0_u64);
+    let selected = use_signal(|| None::<Uuid>);
+    let claim_form = crate::claim_form::use_claim_form_state(revision);
+    let show = use_signal(|| true);
+    LEAVE_HANDLES.with(|handles| *handles.borrow_mut() = Some((claim_form, show)));
+    rsx! {
+        if show() {
+            ClaimsSection {
+                data: Rc::new(props.data.clone()),
+                reload: 0,
+                workbench_revision: revision,
+                selected_objection: selected,
+                claim_form,
+                show_list: true,
+            }
+        }
+    }
+}
+
+#[test]
+fn leaving_the_screen_ends_a_pending_focus_but_keeps_the_draft_and_the_success_line() {
+    let mut vdom = VirtualDom::new_with_props(
+        LeaveHarness,
+        ClaimsProps {
+            data: e2_wire(),
+            locale: UiLocale::En,
+        },
+    );
+    vdom.rebuild_in_place();
+    let (state, show) = LEAVE_HANDLES
+        .with(|handles| handles.borrow_mut().take())
+        .expect("the harness stored its handles");
+    let recorded = Uuid::from_u128(0xabc);
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        let (mut model, mut on_demand) = (state.model, state.on_demand);
+        model.write().draft.body = "Typed before leaving".into();
+        on_demand.write().committed(recorded);
+    });
+    vdom.render_immediate(&mut dioxus::core::NoOpMutations);
+    // Still on the screen: the wait stands (the claim is not in this read).
+    assert_eq!(state.on_demand.peek().focus_pending, Some(recorded));
+    vdom.runtime().in_scope(dioxus::prelude::ScopeId::ROOT, || {
+        let mut show = show;
+        show.set(false);
+    });
+    vdom.render_immediate(&mut dioxus::core::NoOpMutations);
+    let after = *state.on_demand.peek();
+    assert_eq!(after.focus_pending, None, "the wait ends with the screen");
+    assert_eq!(after.recorded, Some(recorded), "the success line stays");
+    assert_eq!(state.model.peek().draft.body, "Typed before leaving");
 }
 
 // ── Header ─────────────────────────────────────────────────────────────────
@@ -1059,9 +1140,11 @@ fn FrameHarness(props: FrameProps) -> Element {
     });
     let online = crate::online_material::use_online_material(topic(), 0, workbench_revision);
     let share_material = use_callback(|_: Uuid| {});
+    let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     use_context_provider(|| TopicFrameState {
         detail_request,
         workbench_revision,
+        claim_form,
         selected_objection,
         session,
         workbench: WorkbenchRead {
@@ -1290,7 +1373,7 @@ fn relied_evidence_in_korean_is_catalog_text() {
 fn workbench_not_found_is_the_coded_topic_refusal() {
     use crate::refusal::{topic_read_refusal, Refusal};
     use ideapot_application::services::workbench::WorkbenchError;
-    let refusal = crate::workbench::workbench_read_failure(WorkbenchError::NotFound);
+    let refusal = crate::workbench::workbench_failure(WorkbenchError::NotFound);
     assert_eq!(
         topic_read_refusal(&refusal),
         Some(Refusal::TopicUnavailable)
@@ -1301,7 +1384,7 @@ fn workbench_not_found_is_the_coded_topic_refusal() {
         WorkbenchError::Unavailable,
         WorkbenchError::Invalid("not found".into()),
     ] {
-        let error = crate::workbench::workbench_read_failure(other);
+        let error = crate::workbench::workbench_failure(other);
         assert_eq!(topic_read_refusal(&error), None, "{error:?}");
     }
 }

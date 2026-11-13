@@ -164,17 +164,19 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   never by comparing the message text. Another surface adds a variant and uses
   `refused`.
 - `cargo xtask experience-check` checks the modules of `SCOPE` in
-  `xtask/src/experience.rs`: `app`, `app_shell`, `claim_record`,
-  `context_header`, `context_summary`, `controls`, `home`, `locale_switch`,
-  `login`, `not_found`, `overview`, `page_title`, `refusal`, `topic_areas`,
+  `xtask/src/experience.rs`: `app`, `app_shell`, `claim_form`, `claim_record`,
+  `context_header`, `context_summary`, `controls`, `form`, `home`,
+  `locale_switch`, `login`, `not_found`, `overview`, `page_title`, `refusal`,
+  `topic_areas`,
   `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
   items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
   `EvidenceBody`, the relations, invariants and materials sections,
   `InvariantHistory`, `Objections`). A surface entry adds its modules; entry 19
   flips the scope to every product module. A `WorkbenchForm` mode and its
   initial fields are named by a constant or a helper outside the scoped items
-  (`RECORD_CLAIM`, `revise_purpose_fields`, …), because form wording belongs
-  to the form conventions.
+  (`REVIEW_CLAIM`, `revise_purpose_fields`, …), and so is a server token a form
+  sends (`VERIFIED_FACT`, `CONDITIONAL_ASSUMPTION`, `FORM_CLAIM`, …, like
+  `IF_PREMISE`), because form wording belongs to the form conventions.
 
 ## App shell
 
@@ -251,3 +253,47 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `Updating…`, `Not current: …`) and one `Read again`; a transient read failure
   keeps the last applied read and the drafts, a coded refusal of either read
   clears them and shows the same refusal screen on all four addresses.
+
+## Form conventions
+
+- A form on the shared conventions is a component in a scoped module over
+  `form.rs` (the problem list, the status line, the on-demand state) and the
+  controls of `controls.rs` (`InputControl`, `SelectControl`, `ChoiceGroup` with
+  `CheckOption`, `ActionControl`, `FeedbackMessage`); `claim_form.rs`
+  (`RecordClaimForm`, drawn by the stateless `RecordClaimFormView`) is the first.
+  The other forms stay on `WorkbenchForm`, `Controller` and `Recovery` until
+  their surface entry moves them.
+- Submitting checks every rule the client can know, with the server's sentences,
+  in screen order (`Issues`, ordered by the field enum's declaration order), sends
+  nothing while there is a problem, shows one `alert` with the count
+  (`FormStatus::Invalid`) and puts each sentence on its control (`aria-invalid`,
+  `aria-describedby`; a group's on the group). The form is `novalidate`. The
+  focus goes to the first problem (`section_scroll::focus_field_when_drawn`);
+  a failure that names no field (unknown outcome, conflict, a refusal without a
+  field) moves no focus.
+- The client check mirrors the server and decides nothing: the server checks
+  every rule again, and its refusals are tied to a field through the one
+  `SERVER_FIELD_ERRORS` table (`claim_server_field`), shown as the server's own
+  sentence (`Msg::ServerSentence`). Success is told only after the server's `Ok`.
+- A conditional field is drawn only for its condition, and one predicate
+  (`ClaimField::shown`) decides drawing, checking and sending: a hidden field
+  keeps its value but is neither checked nor sent. The control that sets the
+  condition says in advance what each state needs.
+- The form's state (`ClaimFormModel`: draft, problems, status line, retained
+  request; `OnDemand`) belongs to the topic frame (`ClaimFormState`, created
+  with the frame, reset by a coded refusal), not to the screen's component, and
+  the frame sends the request: a move to another screen keeps the draft and
+  the retained command id, and an answer that arrives meanwhile still settles
+  it. The rules (submit, edit, result, reload) are methods of the model.
+- A failure keeps the draft. A failed submission is classified by
+  `form::classify` (the refusal code first, never the message text, then
+  `command::failure`); an unknown outcome keeps the form open and is confirmed
+  only by the same input (`Retry::resubmit`: the same command id; a changed
+  input is not sent). A conflict's draft is discarded only by the explicit
+  `Read again`.
+- An on-demand form (`form::OnDemand`) closes and clears only after the server's
+  confirmation, says so beside its button (`status`), puts the focus on the
+  button, then on the record it created (`tabindex="-1"`) once the read that
+  holds it is on the screen, and opens again empty.
+- Choices start empty with `FormChooseExplicitly`; their values are the server's
+  tokens, never translated; every sentence is a `Msg` in both languages.

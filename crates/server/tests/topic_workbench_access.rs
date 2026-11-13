@@ -415,6 +415,16 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             kind: "Depends on".into(),
         },
     ];
+    // The workbench command refuses a topic the caller cannot reach with the
+    // read's message and the coded `TopicUnavailable` refusal on top of it.
+    let denied_write = dioxus::prelude::ServerFnError::ServerError {
+        message: "not found".into(),
+        code: 500,
+        details: Some(ideapot_wire::refusal_details(
+            ideapot_wire::MessageCodeWire::TopicUnavailable,
+        )),
+    }
+    .to_string();
     for action in actions {
         let denied = submit(outsider, topic, action.clone())
             .await
@@ -423,7 +433,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
             .await
             .expect_err("missing write");
         assert_eq!(denied.to_string(), missing.to_string());
-        assert_eq!(denied.to_string(), denied_read);
+        assert_eq!(denied.to_string(), denied_write);
     }
     for denied_evidence in [private, unrelated, Uuid::now_v7()] {
         let error = submit(
@@ -445,7 +455,8 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         )
         .await
         .expect_err("denied citation");
-        assert_eq!(error.to_string(), missing_material);
+        // The same `not found` as an unreachable topic, coded like it.
+        assert_eq!(error.to_string(), denied_write);
     }
     let foreign_claim = submit(
         owner,
@@ -476,7 +487,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         )
         .await
         .expect_err("unrelated or missing relation target");
-        assert_eq!(error.to_string(), missing_material);
+        assert_eq!(error.to_string(), denied_write);
     }
     for action in [
         WorkbenchActionWire::RegisterMaterial {

@@ -107,11 +107,12 @@ pub async fn read_workbench_material(
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
-/// A failed workbench read as the screen is told: a missing or inaccessible
-/// topic is the same coded refusal the topic read gives (so the screen never
-/// compares message text), every other failure stays a transient error.
+/// A failed workbench read or command as the screen is told: a missing or
+/// inaccessible topic is the same coded refusal the topic read gives (so the
+/// screen never compares message text), every other failure stays a transient
+/// error or a rejection in the server's wording.
 #[cfg(feature = "server")]
-pub(crate) fn workbench_read_failure(
+pub(crate) fn workbench_failure(
     error: ideapot_application::services::workbench::WorkbenchError,
 ) -> ServerFnError {
     use ideapot_application::services::workbench::WorkbenchError;
@@ -131,7 +132,7 @@ pub async fn read_topic_workbench_reflected(
     let (value, position) = service()?
         .read_reflected(actor_id, topic_id)
         .await
-        .map_err(workbench_read_failure)?;
+        .map_err(workbench_failure)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -192,7 +193,16 @@ pub async fn submit_workbench(
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(workbench_failure)
+}
+
+impl crate::command::Command for WorkbenchCommandWire {
+    fn command_id(&self) -> Uuid {
+        self.command_id
+    }
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self { command_id, ..self }
+    }
 }
 
 // Gregorian conversion, including pre-epoch timestamps; no browser-local timezone.
@@ -345,7 +355,6 @@ pub(crate) fn use_workbench_read(
 /// The mode names of the workbench forms (the form's accessible name, its
 /// disclosure summary and its submit button). Form wording belongs to the
 /// form conventions, not to the screens that place them.
-pub(crate) const RECORD_CLAIM: &str = "Record claim";
 pub(crate) const REVIEW_CLAIM: &str = "Review claim";
 pub(crate) const REVISE_PURPOSE: &str = "Revise purpose";
 pub(crate) const PROPOSE_INVARIANT: &str = "Propose invariant";
@@ -357,6 +366,21 @@ const MAINTAIN_OBJECTION: &str = "Maintain objection";
 const RESOLVE_OBJECTION: &str = "Resolve objection";
 /// The claim and objection states the screens compare against.
 pub(crate) const IF_PREMISE: &str = "If premise";
+/// The server's tokens of a claim's verification state and contribution form
+/// (request values: they are never translated, the forms show catalog labels).
+pub(crate) const VERIFIED_FACT: &str = "Verified fact";
+pub(crate) const CONDITIONAL_ASSUMPTION: &str = "Conditional assumption";
+pub(crate) const UNCERTAINTY: &str = "Uncertainty";
+pub(crate) const FORM_CLAIM: &str = "Claim";
+pub(crate) const FORM_OPINION: &str = "Opinion";
+pub(crate) const FORM_INSIGHT: &str = "Insight";
+/// The field names `SERVER_FIELD_ERRORS` ties the claim rules to.
+pub(crate) const CLAIM_BODY: &str = "Claim body";
+pub(crate) const CONTRIBUTION_FORM: &str = "Contribution form";
+pub(crate) const VERIFICATION_STATE: &str = "Verification state";
+pub(crate) const CONFIRMATION_CONDITION: &str = "Confirmation condition";
+pub(crate) const REVIEW_RESULT: &str = "Review result";
+pub(crate) const READABLE_EVIDENCE: &str = "Readable evidence";
 const OBJECTION_REVIEWING: &str = "Reviewing";
 const OBJECTION_UNRESOLVED: &str = "Unresolved";
 
@@ -474,6 +498,7 @@ pub(crate) fn EvidenceArea(topic_id: String) -> Element {
                     data,
                     reload,
                     workbench_revision: state.workbench_revision,
+                    claim_form: state.claim_form,
                     selected_objection: state.selected_objection,
                     detail_request,
                     online: state.online,
@@ -490,6 +515,7 @@ pub(crate) fn EvidenceBody(
     data: std::rc::Rc<TopicWorkbenchWire>,
     reload: u64,
     workbench_revision: Signal<u64>,
+    claim_form: crate::claim_form::ClaimFormState,
     selected_objection: Signal<Option<Uuid>>,
     detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
     online: crate::online_material::OnlineMaterial,
@@ -515,6 +541,7 @@ pub(crate) fn EvidenceBody(
             reload,
             workbench_revision,
             selected_objection,
+            claim_form,
             show_list: !nothing_recorded,
         }
         if !nothing_recorded {
@@ -1586,12 +1613,12 @@ fn initial_evidence(
 }
 
 /// The field-error key of the cited client statements.
-const CLIENT_STATEMENTS: &str = "Client statements";
+pub(crate) const CLIENT_STATEMENTS: &str = "Client statements";
 const CITATIONS_LEGEND: &str = "Client statements this claim interprets (optional)";
 const CITATIONS_HELP: &str = "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay (S-11) do not change.";
 const REVIEW_CITATIONS_HELP: &str = "Current citations start selected. Unchecking removes a citation; the client statement itself does not change.";
 /// The server's limit and wording.
-const MAX_CITED_STATEMENTS: usize = 8;
+pub(crate) const MAX_CITED_STATEMENTS: usize = 8;
 const TOO_MANY_STATEMENTS: &str = "Cite at most 8 client statements.";
 
 /// The client statements a claim cites, by number. A review starts from the
@@ -1691,12 +1718,11 @@ fn statement_choice(statement: &ClientStatementCandidateWire) -> String {
     name
 }
 
-/// The optional citations of a recorded or reviewed claim: every client
-/// statement of the topic by number, checked when chosen.
+/// The optional citations of a reviewed claim: every client statement of the
+/// topic by number, checked when chosen, the current ones starting selected.
 #[component]
 fn StatementCitations(
     scope: String,
-    review: bool,
     statements: Vec<ClientStatementCandidateWire>,
     selected: Signal<BTreeMap<u64, u64>>,
     errors: Signal<Fields>,
@@ -1706,9 +1732,7 @@ fn StatementCitations(
     rsx! {
         fieldset { class: "mt-3", "aria-describedby": described_by, legend { "{CITATIONS_LEGEND}" }
             p { "{CITATIONS_HELP}" }
-            if review {
-                p { "{REVIEW_CITATIONS_HELP}" }
-            }
+            p { "{REVIEW_CITATIONS_HELP}" }
             for statement in statements.iter() {
                 label { key: "{statement.statement}", class: "block",
                     input { r#type: "checkbox", checked: selected.read().contains_key(&statement.statement), onchange: {
@@ -1730,7 +1754,7 @@ fn StatementCitations(
     }
 }
 
-const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
+pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ("Purpose is required", "Purpose"),
     ("A change reason is required", "Change reason"),
     ("A reason is required", "Reason"),
@@ -1962,16 +1986,6 @@ fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
                 field == file_field(mode, input.original()) || field == "Reason for new version"
             }
             "Withdraw material" | "Report original location unavailable" => field == "Reason",
-            "Record claim" => matches!(
-                field,
-                "Claim body"
-                    | "Contribution form"
-                    | "Verification state"
-                    | "Confirmation condition"
-                    | "Review result"
-                    | "Readable evidence"
-                    | CLIENT_STATEMENTS
-            ),
             "Review claim" => matches!(
                 field,
                 "Verification state"
@@ -1994,6 +2008,27 @@ fn renders_field(mode: &str, input: MaterialInput, field: &str) -> bool {
             "Relate claims" => field == "Relation kind",
             _ => false,
         }
+}
+
+/// The claim field a server refusal message names, through the one table
+/// (`SERVER_FIELD_ERRORS`), among the fields the record-claim form renders.
+pub(crate) fn claim_server_field(message: &str) -> Option<&'static str> {
+    SERVER_FIELD_ERRORS
+        .iter()
+        .find(|(text, field)| {
+            *text == message
+                && matches!(
+                    *field,
+                    CLAIM_BODY
+                        | CONTRIBUTION_FORM
+                        | VERIFICATION_STATE
+                        | CONFIRMATION_CONDITION
+                        | REVIEW_RESULT
+                        | READABLE_EVIDENCE
+                        | CLIENT_STATEMENTS
+                )
+        })
+        .map(|(_, field)| *field)
 }
 
 fn server_field_errors(mode: &str, input: MaterialInput, error: &ServerFnError) -> Fields {
@@ -2153,13 +2188,10 @@ pub(crate) fn WorkbenchForm(
     /// A new version of an uploaded original takes only that channel's file.
     #[props(default)]
     original: Option<OriginalKind>,
-    /// The client statements of the topic a recorded or reviewed claim can
-    /// cite, by ascending number.
+    /// The client statements of the topic a reviewed claim can cite, by
+    /// ascending number.
     #[props(default)]
     statements: Vec<ClientStatementCandidateWire>,
-    /// Rendered without its own disclosure: the caller opens and closes it.
-    #[props(default)]
-    bare: bool,
 ) -> Element {
     let mut fields = use_signal(|| initial_fields.clone());
     let mut registration_generation = use_signal(|| 0_u64);
@@ -2209,7 +2241,7 @@ pub(crate) fn WorkbenchForm(
             }
             if !dirty() {
                 fields.write().extend(initial_fields);
-                if mode == "Review claim" || mode == "Record claim" {
+                if mode == "Review claim" {
                     evidence.set(initial_evidence(mode, target, &claims, &materials));
                     citations.set(initial_citations(mode, target, &claims, &statements));
                     let current = current_client_citations(mode, target, &claims);
@@ -2267,7 +2299,7 @@ pub(crate) fn WorkbenchForm(
     let evidence_error = field_errors.read().get("Readable evidence").cloned();
     // Citations are offered when the topic has client statements, or when the
     // reviewed claim already cites some; never to resolve an objection.
-    let offers_citations = matches!(mode, "Record claim" | "Review claim")
+    let offers_citations = mode == "Review claim"
         && (!statements.is_empty()
             || claims
                 .iter()
@@ -2288,7 +2320,7 @@ pub(crate) fn WorkbenchForm(
                 if mode == "Raise objection" && value(&fields.read(), "Reason").trim().is_empty() { message.set(Some("A reason is required.".into())); return; }
                 if interpreted && [INTERPRETATION, POSITION].iter().any(|field| value(&fields.read(), field).trim().is_empty()) { message.set(Some(format!("{INTERPRETATION_REQUIRED}."))); return; }
                 // Checked statements in ascending number; more than the server takes sends nothing.
-                let interprets = if matches!(mode, "Record claim" | "Review claim") {
+                let interprets = if mode == "Review claim" {
                     match cited(&citations.read()) {
                         Ok(interprets) => interprets,
                         Err(text) => { field_errors.write().insert(CLIENT_STATEMENTS.into(), text.into()); message.set(Some(text.into())); return; }
@@ -2315,7 +2347,6 @@ pub(crate) fn WorkbenchForm(
                         let file = offline.is_none();
                         WorkbenchActionWire::RegisterMaterial { filename: if file { get("Filename") } else { String::new() }, title: get("Material title"), body: if file { get("Markdown") } else { String::new() }, audience: get("Audience"), original_location: optional(&f, "Original location"), source_revision: optional(&f, "Original version"), authored_at_micros, attachment: uploaded().filter(|_| file), interpretation: interpreted.then(|| get(INTERPRETATION)), position: interpreted.then(|| get(POSITION)), offline }
                     },
-                    "Record claim" => WorkbenchActionWire::RecordClaim { body: get("Claim body"), form: get("Contribution form"), state: get("Verification state"), evidence: evidence(), condition: optional(&f, "Confirmation condition"), scope: optional(&f, "Valid scope"), review_result: optional(&f, "Review result"), interprets },
                     "Review claim" => {
                         let Some(claim_id) = target else { return; };
                         // Unchanged citations are not sent, so the review keeps them.
@@ -2586,12 +2617,7 @@ pub(crate) fn WorkbenchForm(
                         FieldError { name: AUTHORED_ON, errors: field_errors, scope: feedback_id.clone() }
                         }
                     }
-                    if mode == "Record claim" || mode == "Review claim" || (mode == "Resolve objection" && value(&fields.read(), "Resolution") == "Accepted") {
-                        if mode == "Record claim" {
-                            TextField { name: "Claim body", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
-                            Choice { name: "Contribution form", fields, errors: field_errors, scope: feedback_id.clone(), options: ["Claim", "Opinion", "Insight"].map(|s| (s.into(), s.into())).to_vec() }
-                            TextField { name: "Valid scope", fields, errors: field_errors, scope: feedback_id.clone() }
-                        }
+                    if mode == "Review claim" || (mode == "Resolve objection" && value(&fields.read(), "Resolution") == "Accepted") {
                         TextField { name: "Confirmation condition", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                         Choice { name: "Verification state", fields, errors: field_errors, scope: feedback_id.clone(), options: state_options }
                         TextField { name: "Review result", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
@@ -2626,7 +2652,7 @@ pub(crate) fn WorkbenchForm(
                         }
                         FieldError { name: "Readable evidence", errors: field_errors, scope: feedback_id.clone() }
                         if offers_citations {
-                            StatementCitations { scope: feedback_id.clone(), review: mode == "Review claim", statements: statements.clone(), selected: citations, errors: field_errors }
+                            StatementCitations { scope: feedback_id.clone(), statements: statements.clone(), selected: citations, errors: field_errors }
                         }
                     }
                     if mode == "Relate claims" {
@@ -2642,9 +2668,6 @@ pub(crate) fn WorkbenchForm(
                 }
             }
     };
-    if bare {
-        return content;
-    }
     rsx! {
         details { class: "mt-5 rounded border border-rule p-4",
             summary { "{mode}" }
@@ -2672,7 +2695,6 @@ mod tests {
             "Register new version",
             "Withdraw material",
             "Report original location unavailable",
-            "Record claim",
             "Review claim",
             "Raise objection",
             "Maintain objection",
@@ -2690,7 +2712,11 @@ mod tests {
             forms.push(("Register material", Offline(Some(kind))));
         }
         for (message, field) in SERVER_FIELD_ERRORS {
-            let mut rendered = false;
+            // The record-claim form is not a `WorkbenchForm` mode: it reads the
+            // same table through `claim_server_field`, and its rendered form
+            // must show the message on the field's control.
+            let mut rendered = crate::claim_form::tests::server_message_is_linked(message)
+                && claim_server_field(message) == Some(*field);
             for &(mode, original) in &forms {
                 let errors = server_field_errors(mode, original, &ServerFnError::new(*message));
                 if renders_field(mode, original, field) {
@@ -2848,7 +2874,7 @@ mod tests {
         );
         let unconfirmed = "Material with unconfirmed extraction cannot be cited as evidence";
         assert_eq!(
-            server_field_errors("Record claim", File(None), &ServerFnError::new(unconfirmed)),
+            server_field_errors("Review claim", File(None), &ServerFnError::new(unconfirmed)),
             Fields::from([("Readable evidence".into(), unconfirmed.into())])
         );
         for message in [
@@ -3636,7 +3662,6 @@ mod tests {
             initial_evidence("Review claim", Some(claim_id), &claims, &[]),
             vec![citation]
         );
-        assert!(initial_evidence("Record claim", Some(claim_id), &claims, &[]).is_empty());
         assert!(initial_evidence("Review claim", None, &claims, &[]).is_empty());
         let missing_claim_id = Uuid::now_v7();
         assert!(initial_evidence("Review claim", Some(missing_claim_id), &claims, &[]).is_empty());
@@ -4139,8 +4164,9 @@ mod interpretation_tests {
 
     #[test]
     fn no_client_statement_means_no_citation_fieldset() {
-        for mode in ["Record claim", "Review claim"] {
-            let target = (mode == "Review claim").then(|| Uuid::from_u128(1));
+        {
+            let mode = "Review claim";
+            let target = Some(Uuid::from_u128(1));
             let html = render_form(mode, target, vec![claim(vec![])], vec![]);
             assert!(
                 html.contains("<legend>Readable evidence</legend>"),
@@ -4153,11 +4179,11 @@ mod interpretation_tests {
     }
 
     #[test]
-    fn record_claim_offers_every_client_statement_by_number_after_readable_evidence() {
+    fn review_claim_offers_every_client_statement_by_number_after_readable_evidence() {
         let html = render_form(
-            "Record claim",
-            None,
-            vec![],
+            "Review claim",
+            Some(Uuid::from_u128(1)),
+            vec![claim(vec![])],
             vec![candidate(1, Some(1)), candidate(2, None)],
         );
         assert_in_order(
@@ -4167,6 +4193,7 @@ mod interpretation_tests {
                 "</fieldset>",
                 &format!("<fieldset class=\"mt-3\"><legend>{CITATIONS_LEGEND}</legend>"),
                 &format!("<p>{}</p>", esc(CITATIONS_HELP)),
+                &format!("<p>{REVIEW_CITATIONS_HELP}</p>"),
                 "<label class=\"block\"><input type=\"checkbox\"",
                 &format!("{ANSWER_CHOICE}</label>"),
                 "<label class=\"block\"><input type=\"checkbox\"",
@@ -4176,7 +4203,6 @@ mod interpretation_tests {
         );
         assert!(!checked(&html, ANSWER_CHOICE));
         assert!(!checked(&html, OPINION_CHOICE));
-        assert!(!html.contains(REVIEW_CITATIONS_HELP), "{html}");
         assert_eq!(
             CITATIONS_HELP,
             "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay (S-11) do not change."
@@ -4270,7 +4296,7 @@ mod interpretation_tests {
         let errors =
             use_signal(|| Fields::from([(CLIENT_STATEMENTS.into(), TOO_MANY_STATEMENTS.into())]));
         rsx! {
-            StatementCitations { scope: "workbench-Record-claim-x".to_owned(), review: false, statements: vec![candidate(1, Some(1))], selected, errors }
+            StatementCitations { scope: "workbench-Review-claim-x".to_owned(), statements: vec![candidate(1, Some(1))], selected, errors }
         }
     }
 
@@ -4282,10 +4308,10 @@ mod interpretation_tests {
         assert_in_order(
             &html,
             &[
-                "<fieldset class=\"mt-3\" aria-describedby=\"workbench-Record-claim-x-client-statements-error\">",
+                "<fieldset class=\"mt-3\" aria-describedby=\"workbench-Review-claim-x-client-statements-error\">",
                 ANSWER_CHOICE,
                 "</fieldset>",
-                "<p id=\"workbench-Record-claim-x-client-statements-error\">Cite at most 8 client statements.</p>",
+                "<p id=\"workbench-Review-claim-x-client-statements-error\">Cite at most 8 client statements.</p>",
             ],
         );
     }
@@ -4346,13 +4372,6 @@ mod interpretation_tests {
             ),
             BTreeMap::from([(1, 1), (3, 1)])
         );
-        assert!(initial_citations(
-            "Record claim",
-            Some(Uuid::from_u128(1)),
-            &claims,
-            &statements
-        )
-        .is_empty());
         assert!(initial_citations(
             "Review claim",
             Some(Uuid::from_u128(9)),
@@ -4561,7 +4580,8 @@ mod interpretation_tests {
             "Cite each client statement only once.",
             "Choose client statements recorded in this topic's client relay (S-11).",
         ] {
-            for mode in ["Record claim", "Review claim"] {
+            {
+                let mode = "Review claim";
                 assert_eq!(
                     server_field_errors(
                         mode,

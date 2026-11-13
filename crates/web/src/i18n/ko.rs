@@ -288,5 +288,53 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::EvidenceEmpty => "아직 근거와 주장이 없습니다.".into(),
         Msg::EvidenceReliedOn(count) => format!("이 판단이 기대는 근거와 주장 ({count})").into(),
         Msg::SummaryEmpty => "요약에 판단·조건·이견이 아직 없습니다.".into(),
+        Msg::FormInvalid(count) => format!("제출하지 않았습니다: 고칠 항목이 {count}개 있습니다.").into(),
+        Msg::FormRejected(text) => format!("기록하지 않았습니다: {text}. 입력은 그대로 두었습니다.").into(),
+        Msg::FormUnknown => "결과를 알 수 없습니다: 결과를 확인하지 못했습니다. 입력은 그대로 두었습니다. 다시 제출하면 같은 요청으로 확인합니다.".into(),
+        Msg::FormUnconfirmedEdited => "앞의 제출이 아직 확인되지 않았습니다. 바꾸기 전에 그대로 다시 제출해 확인하세요.".into(),
+        Msg::FormTopicUnavailable => "사안을 열 수 없음".into(),
+        Msg::FormChooseExplicitly => "직접 고르세요".into(),
+        Msg::RecordClaimFormName => "주장 기록하기".into(),
+        Msg::RecordClaimSubmit => "주장 기록하기".into(),
+        Msg::RecordClaimWorking => "기록하는 중…".into(),
+        Msg::ClaimAudienceNote => "주장은 사안 구성원 모두에게 보이고 내 기여로 기록됩니다.".into(),
+        Msg::ClaimBodyLabel => "주장 내용".into(),
+        Msg::ClaimFormLabel => "기여 형태".into(),
+        Msg::ClaimStateLabel => "검증 상태".into(),
+        Msg::ClaimFormClaim => "주장".into(),
+        Msg::ClaimFormOpinion => "의견".into(),
+        Msg::ClaimFormInsight => "통찰".into(),
+        Msg::ClaimStateVerified => "검증된 사실".into(),
+        Msg::ClaimStateConditional => "조건부 가정".into(),
+        Msg::ClaimStateIfPremise => "if 전제".into(),
+        Msg::ClaimStateUncertainty => "불확실성".into(),
+        Msg::ClaimStateHint => "조건부 가정에는 확인 조건이, 검증된 사실에는 검토 결과와 읽을 수 있는 근거가 필요합니다.".into(),
+        Msg::ClaimConditionLabel => "확인 조건".into(),
+        Msg::ClaimReviewResultLabel => "검토 결과".into(),
+        Msg::ClaimScopeLabel => "유효 범위".into(),
+        Msg::ClaimEvidenceLegend => "읽을 수 있는 근거".into(),
+        Msg::ClaimCitationsLegend => "이 주장이 해석하는 고객 진술(선택)".into(),
+        Msg::ClaimCitationsHelp => "고객 진술을 인용하면 이 주장이 고객의 말에 대한 팀의 해석으로 기록됩니다. 인용은 근거가 아닙니다. 검증된 사실에는 여전히 읽을 수 있는 근거가 필요합니다. 고객 중계의 고객 말은 바뀌지 않습니다.".into(),
+        Msg::StatementChoice { statement, kind, date, recorder, version, superseded_by } => {
+            let mut name = format!(
+                "고객 진술 {statement} — {kind} · {date}에 말함 · 기록자 {recorder}"
+            );
+            if version > 1 {
+                name.push_str(&format!(" · 문구 v{version}"));
+            }
+            if let Some(later) = superseded_by {
+                name.push_str(&format!(" · 진술 {later}로 대체됨"));
+            }
+            name.into()
+        }
+        Msg::ClaimBodyRequired => "주장 내용을 입력하세요".into(),
+        Msg::ClaimFormRequired => "기여 형태를 고르세요".into(),
+        Msg::ClaimStateRequired => "검증 상태를 고르세요".into(),
+        Msg::ClaimConditionRequired => "조건부 가정에는 확인 조건이 필요합니다".into(),
+        Msg::ClaimReviewResultRequired => "검증된 사실에는 검토 결과가 필요합니다".into(),
+        Msg::ClaimEvidenceRequired => "검증된 사실에는 읽을 수 있는 근거가 필요합니다".into(),
+        Msg::ClaimTooManyCitations => "고객 진술은 8개까지 인용할 수 있습니다.".into(),
+        Msg::ClaimRecorded => "주장을 기록했습니다.".into(),
+        Msg::ServerSentence(text) => text.into(),
     }
 }

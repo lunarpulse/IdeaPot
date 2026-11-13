@@ -277,6 +277,53 @@ pub(crate) enum Msg {
     /// The summary has nothing between the purpose and the next actions
     /// although the topic holds records (materials alone are not summarized).
     SummaryEmpty,
+    FormInvalid(usize),
+    FormRejected(String),
+    FormUnknown,
+    FormUnconfirmedEdited,
+    FormTopicUnavailable,
+    FormChooseExplicitly,
+    RecordClaimFormName,
+    RecordClaimSubmit,
+    RecordClaimWorking,
+    ClaimAudienceNote,
+    ClaimBodyLabel,
+    ClaimFormLabel,
+    ClaimStateLabel,
+    ClaimFormClaim,
+    ClaimFormOpinion,
+    ClaimFormInsight,
+    ClaimStateVerified,
+    ClaimStateConditional,
+    ClaimStateIfPremise,
+    ClaimStateUncertainty,
+    ClaimStateHint,
+    ClaimConditionLabel,
+    ClaimReviewResultLabel,
+    ClaimScopeLabel,
+    ClaimEvidenceLegend,
+    ClaimCitationsLegend,
+    ClaimCitationsHelp,
+    StatementChoice {
+        statement: u64,
+        /// One of the `StatementKind*` sentences.
+        kind: String,
+        date: String,
+        recorder: String,
+        version: u64,
+        superseded_by: Option<u64>,
+    },
+    ClaimBodyRequired,
+    ClaimFormRequired,
+    ClaimStateRequired,
+    ClaimConditionRequired,
+    ClaimReviewResultRequired,
+    ClaimEvidenceRequired,
+    ClaimTooManyCitations,
+    ClaimRecorded,
+    /// A sentence in the server's own wording, shown as it came (never
+    /// translated here).
+    ServerSentence(String),
 }
 
 impl Msg {
@@ -539,6 +586,50 @@ impl Msg {
         Msg::EvidenceEmpty,
         Msg::EvidenceReliedOn(0),
         Msg::SummaryEmpty,
+        Msg::FormInvalid(0),
+        Msg::FormRejected(String::new()),
+        Msg::FormUnknown,
+        Msg::FormUnconfirmedEdited,
+        Msg::FormTopicUnavailable,
+        Msg::FormChooseExplicitly,
+        Msg::RecordClaimFormName,
+        Msg::RecordClaimSubmit,
+        Msg::RecordClaimWorking,
+        Msg::ClaimAudienceNote,
+        Msg::ClaimBodyLabel,
+        Msg::ClaimFormLabel,
+        Msg::ClaimStateLabel,
+        Msg::ClaimFormClaim,
+        Msg::ClaimFormOpinion,
+        Msg::ClaimFormInsight,
+        Msg::ClaimStateVerified,
+        Msg::ClaimStateConditional,
+        Msg::ClaimStateIfPremise,
+        Msg::ClaimStateUncertainty,
+        Msg::ClaimStateHint,
+        Msg::ClaimConditionLabel,
+        Msg::ClaimReviewResultLabel,
+        Msg::ClaimScopeLabel,
+        Msg::ClaimEvidenceLegend,
+        Msg::ClaimCitationsLegend,
+        Msg::ClaimCitationsHelp,
+        Msg::StatementChoice {
+            statement: 0,
+            kind: String::new(),
+            date: String::new(),
+            recorder: String::new(),
+            version: 0,
+            superseded_by: None,
+        },
+        Msg::ClaimBodyRequired,
+        Msg::ClaimFormRequired,
+        Msg::ClaimStateRequired,
+        Msg::ClaimConditionRequired,
+        Msg::ClaimReviewResultRequired,
+        Msg::ClaimEvidenceRequired,
+        Msg::ClaimTooManyCitations,
+        Msg::ClaimRecorded,
+        Msg::ServerSentence(String::new()),
     ];
 }
 
@@ -773,6 +864,43 @@ fn example_index(msg: &Msg) -> usize {
         Msg::EvidenceEmpty => 170,
         Msg::EvidenceReliedOn(_) => 171,
         Msg::SummaryEmpty => 172,
+        Msg::FormInvalid(_) => 173,
+        Msg::FormRejected(_) => 174,
+        Msg::FormUnknown => 175,
+        Msg::FormUnconfirmedEdited => 176,
+        Msg::FormTopicUnavailable => 177,
+        Msg::FormChooseExplicitly => 178,
+        Msg::RecordClaimFormName => 179,
+        Msg::RecordClaimSubmit => 180,
+        Msg::RecordClaimWorking => 181,
+        Msg::ClaimAudienceNote => 182,
+        Msg::ClaimBodyLabel => 183,
+        Msg::ClaimFormLabel => 184,
+        Msg::ClaimStateLabel => 185,
+        Msg::ClaimFormClaim => 186,
+        Msg::ClaimFormOpinion => 187,
+        Msg::ClaimFormInsight => 188,
+        Msg::ClaimStateVerified => 189,
+        Msg::ClaimStateConditional => 190,
+        Msg::ClaimStateIfPremise => 191,
+        Msg::ClaimStateUncertainty => 192,
+        Msg::ClaimStateHint => 193,
+        Msg::ClaimConditionLabel => 194,
+        Msg::ClaimReviewResultLabel => 195,
+        Msg::ClaimScopeLabel => 196,
+        Msg::ClaimEvidenceLegend => 197,
+        Msg::ClaimCitationsLegend => 198,
+        Msg::ClaimCitationsHelp => 199,
+        Msg::StatementChoice { .. } => 200,
+        Msg::ClaimBodyRequired => 201,
+        Msg::ClaimFormRequired => 202,
+        Msg::ClaimStateRequired => 203,
+        Msg::ClaimConditionRequired => 204,
+        Msg::ClaimReviewResultRequired => 205,
+        Msg::ClaimEvidenceRequired => 206,
+        Msg::ClaimTooManyCitations => 207,
+        Msg::ClaimRecorded => 208,
+        Msg::ServerSentence(_) => 209,
     }
 }
 
@@ -830,6 +958,10 @@ mod tests {
         for msg in Msg::EXAMPLES {
             let english = en.get(msg.clone());
             let korean = ko.get(msg.clone());
+            // A server sentence is the argument and nothing else.
+            if matches!(msg, Msg::ServerSentence(_)) {
+                continue;
+            }
             assert!(!english.is_empty(), "{msg:?}");
             if !same_in_both(msg) {
                 assert!(!has_hangul(&english), "{msg:?}: {english}");
@@ -1240,5 +1372,106 @@ mod tests {
             ko.get(status(2)),
             "자료 3개 · 주장 5개 · 접근할 수 없는 근거 2개"
         );
+    }
+
+    /// The form conventions' sentences: the English values are the contract's
+    /// (the ones that existed before are the current sentences, the three
+    /// marked in the plan changed on purpose), not derived from the catalog.
+    #[test]
+    fn form_convention_english_equals_the_contract_sentences() {
+        let en = Text::new(UiLocale::En);
+        let fixed: &[(Msg, &str)] = &[
+            (Msg::FormInvalid(1), "Not submitted: 1 field needs attention."),
+            (Msg::FormInvalid(2), "Not submitted: 2 fields need attention."),
+            (
+                Msg::FormRejected("Withdrawn".into()),
+                "Not committed: Withdrawn. Your inputs are retained.",
+            ),
+            (
+                Msg::FormUnknown,
+                "Outcome unknown: the result could not be confirmed. Your inputs are retained; submit again to confirm (the same request is reused).",
+            ),
+            (
+                Msg::FormUnconfirmedEdited,
+                "The earlier submission is not confirmed yet. Submit it unchanged to confirm it before changing anything.",
+            ),
+            (Msg::FormTopicUnavailable, "Topic unavailable"),
+            (Msg::FormChooseExplicitly, "Choose explicitly"),
+            (Msg::RecordClaimFormName, "Record claim"),
+            (Msg::RecordClaimSubmit, "Record claim"),
+            (Msg::RecordClaimWorking, "Recording…"),
+            (
+                Msg::ClaimAudienceNote,
+                "Your claim is visible to all topic members and recorded as your contribution.",
+            ),
+            (Msg::ClaimBodyLabel, "Claim body"),
+            (Msg::ClaimFormLabel, "Contribution form"),
+            (Msg::ClaimStateLabel, "Verification state"),
+            (Msg::ClaimFormClaim, "Claim"),
+            (Msg::ClaimFormOpinion, "Opinion"),
+            (Msg::ClaimFormInsight, "Insight"),
+            (Msg::ClaimStateVerified, "Verified fact"),
+            (Msg::ClaimStateConditional, "Conditional assumption"),
+            (Msg::ClaimStateIfPremise, "If premise"),
+            (Msg::ClaimStateUncertainty, "Uncertainty"),
+            (
+                Msg::ClaimStateHint,
+                "A conditional assumption needs its confirmation condition; a verified fact needs a review result and readable evidence.",
+            ),
+            (Msg::ClaimConditionLabel, "Confirmation condition"),
+            (Msg::ClaimReviewResultLabel, "Review result"),
+            (Msg::ClaimScopeLabel, "Valid scope"),
+            (Msg::ClaimEvidenceLegend, "Readable evidence"),
+            (
+                Msg::ClaimCitationsLegend,
+                "Client statements this claim interprets (optional)",
+            ),
+            (
+                Msg::ClaimCitationsHelp,
+                "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay do not change.",
+            ),
+            (
+                Msg::StatementChoice {
+                    statement: 3,
+                    kind: "client opinion".into(),
+                    date: "2026-01-02".into(),
+                    recorder: "ana".into(),
+                    version: 1,
+                    superseded_by: None,
+                },
+                "Client statement 3 — client opinion · said on 2026-01-02 · recorded by ana",
+            ),
+            (
+                Msg::StatementChoice {
+                    statement: 3,
+                    kind: "client opinion".into(),
+                    date: "2026-01-02".into(),
+                    recorder: "ana".into(),
+                    version: 2,
+                    superseded_by: Some(5),
+                },
+                "Client statement 3 — client opinion · said on 2026-01-02 · recorded by ana · wording v2 · superseded by statement 5",
+            ),
+            (Msg::ClaimBodyRequired, "Claim body is required"),
+            (Msg::ClaimFormRequired, "Choose a contribution form"),
+            (Msg::ClaimStateRequired, "Choose a verification state"),
+            (
+                Msg::ClaimConditionRequired,
+                "A confirmation condition is required for a conditional assumption",
+            ),
+            (
+                Msg::ClaimReviewResultRequired,
+                "A review result is required for a verified fact",
+            ),
+            (
+                Msg::ClaimEvidenceRequired,
+                "A verified fact requires readable evidence",
+            ),
+            (Msg::ClaimTooManyCitations, "Cite at most 8 client statements."),
+            (Msg::ClaimRecorded, "Claim recorded."),
+        ];
+        for (msg, literal) in fixed {
+            assert_eq!(en.get(msg.clone()), *literal, "{msg:?}");
+        }
     }
 }

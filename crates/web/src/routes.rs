@@ -1776,6 +1776,7 @@ fn FrameTopic(id: String) -> Element {
     let mut sharing_open = use_signal(|| false);
     let mut sharing_focus_return = use_signal(|| "review-sharing".to_owned());
     let workbench_revision = use_signal(|| 0_u64);
+    let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     let mut expert_draft = use_signal(|| None::<crate::expert_request::ExpertDraft>);
     let mut expert_notice = use_signal(|| None::<String>);
     // The frame reads the workbench once for all four screens; a screen that
@@ -1804,6 +1805,7 @@ fn FrameTopic(id: String) -> Element {
     use_context_provider(|| TopicFrameState {
         detail_request: perspective_target,
         workbench_revision,
+        claim_form,
         selected_objection,
         session,
         workbench,
@@ -1887,6 +1889,7 @@ fn FrameTopic(id: String) -> Element {
             sharing_focus_return.set("review-sharing".into());
             expert_draft.set(None);
             expert_notice.set(None);
+            claim_form.reset();
             message.set(None);
             pending.set(false);
         }

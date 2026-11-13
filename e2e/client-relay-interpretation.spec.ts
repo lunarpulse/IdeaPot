@@ -8,6 +8,7 @@ import {
   recordClientOpinion, reloadClientRelay, reloadWorkbench, replay, routes, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation,
   tooManyStatements, topicLine, utcDay,
   utcMidnight, uuid, workbenchRead, workbenchUnknown,
+  formUnknown, recordCitationHelp, register,
 } from "./support";
 import type { ClientOpinionResult } from "./support";
 
@@ -46,7 +47,6 @@ type Lost = { request: Request; body: string; ok: boolean; text: string };
 // Exact S-11, S-02 and S-09 strings (crates/web/src/{client_relay,workbench,impact}.rs, crates/domain/src/client_relay.rs).
 const conditional = "Conditional assumption";
 const answerKind = "Client answer (client statement, verbatim)";
-const citationHelp = "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay (S-11) do not change.";
 const reviewCitationHelp = "Current citations start selected. Unchecking removes a citation; the client statement itself does not change.";
 const claimInterpretation = `${teamInterpretation} of:`;
 const opinionRecoveryReason = "Record opinion again to confirm sends your earlier request unchanged; it cannot record a second opinion.";
@@ -196,7 +196,7 @@ test("a member who is not related records a client answer and an opinion, two re
       await expect(cite.getByRole("checkbox").nth(index)).toHaveAccessibleName(name);
       await expect(cite.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
     }
-    await expect(record.getByText(citationHelp, { exact: true })).toHaveCount(1);
+    await expect(record.getByText(recordCitationHelp, { exact: true })).toHaveCount(1);
     await expect(record.getByText(reviewCitationHelp, { exact: true })).toHaveCount(0);
     await expect(topicLine(owner)).toHaveText(versionLine);
 
@@ -309,7 +309,7 @@ test("a member who is not related records a client answer and an opinion, two re
     await expectInterpretation(consultant, topic, 1, 2, { ...qLine, by: byLine("Uncertainty", OBSERVER, 2) });
     expect(bare(afterUncite.value)).toEqual(before);
 
-    // A verified fact that cites only a client statement, without readable evidence, is refused with the existing evidence wording.
+    // A verified fact that cites only a client statement, without readable evidence, is not sent: the form says what is missing.
     await backToEvidence(consultant);
     const fact = await form(consultant, "Record claim");
     await fact.getByLabel("Claim body", { exact: true }).fill(text.verified);
@@ -317,12 +317,16 @@ test("a member who is not related records a client answer and an opinion, two re
     await fact.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Verified fact");
     await fact.getByLabel("Review result", { exact: true }).fill(`The client said so in the meeting ${unique}`);
     await statementCitations(fact).getByRole("checkbox", { name: choices.answer, exact: true }).check();
-    const [refused] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("submit_workbench")),
-      fact.getByRole("button", { name: "Record claim", exact: true }).click(),
-    ]);
-    expect(refused.ok()).toBe(false);
-    await expect(fact.getByRole("alert")).toHaveText(noEvidence);
+    let factPosts = 0;
+    const countFactPost = (request: Request) => {
+      if (request.method() === "POST" && request.url().includes("submit_workbench")) factPosts++;
+    };
+    consultant.on("request", countFactPost);
+    await fact.getByRole("button", { name: "Record claim", exact: true }).click();
+    await expect(fact.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+    await expect(fact.getByRole("group", { name: "Readable evidence", exact: true })).toHaveAccessibleDescription("A verified fact requires readable evidence");
+    consultant.off("request", countFactPost);
+    expect(factPosts).toBe(0);
     await expect(consultant.locator("section[aria-labelledby=claims-heading] > ul.claim-list > li.claim-record")).toHaveCount(2);
     await expect(consultant.getByRole("heading", { name: text.verified, exact: true })).toHaveCount(0);
     await relayFromOverview<ClientRelayView>(consultant, topic);
@@ -345,8 +349,11 @@ test("a member who is not related records a client answer and an opinion, two re
 
 test("citations are checked against this topic's client relay: another topic's number, an unknown number and version 0 are refused alike, a later version conflicts, too many or repeated citations write nothing, and a nonmember or removed member gets not found", async ({ browser }) => {
   test.setTimeout(240_000);
-  const outside = { x: "", y: "", yTitle: "", ownerId: "" };
-  const fixture = await setupDecisionTopic(browser, "client-interpretation-checked", (directory, _topic, unique) => {
+  const outside = { x: "", y: "", yTitle: "", ownerId: "", memo: "" };
+  const fixture = await setupDecisionTopic(browser, "client-interpretation-checked", (directory, seeded, unique) => {
+    // One readable material of topic T, so a verified fact can cite evidence.
+    outside.memo = `Interpretation evidence ${unique}`;
+    register(directory, seeded, outside.memo);
     // Topic X has the consultant as a member and two opinions of its own; topic Y is the owner's alone.
     const x = seedTopicAccounts(directory, `client-interpretation-x-${unique}`, {
       owner: OWNER, title: `Client interpretation X ${unique}`, purpose: "Keep another topic of the consultant", members: [CONSULTANT],
@@ -391,6 +398,34 @@ test("citations are checked against this topic's client relay: another topic's n
       request: { ...R.payload.request, command_id, action: { RecordClaim: { ...R.payload.request.action.RecordClaim, interprets } } },
     });
     const send = (interprets: Citation[], command_id?: string) => replay(consultant, R.request, cite(interprets, command_id));
+
+    // The server stays the authority: a verified fact the form lets through, whose evidence is dropped on the wire, is refused in the
+    // server's wording, tied to the evidence group, with the inputs kept and the focus on the group.
+    const verified = await form(consultant, "Record claim");
+    await verified.getByLabel("Claim body", { exact: true }).fill(`${body} (verified)`);
+    await verified.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Claim");
+    await verified.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Verified fact");
+    await verified.getByLabel("Review result", { exact: true }).fill(`Checked with the client ${unique}`);
+    await verified.getByRole("checkbox", { name: `${outside.memo} v1`, exact: true }).check();
+    // A client statement is cited too: it is not evidence, so the refusal stays about the evidence.
+    await statementCitations(verified).getByRole("checkbox", { name: statementChoice(1, "opinion", null, date, CONSULTANT), exact: true }).check();
+    let strippedInterprets: unknown;
+    await consultant.route("**/*submit_workbench*", async route => {
+      const data = route.request().postDataJSON();
+      data.request.action.RecordClaim.evidence = [];
+      strippedInterprets = data.request.action.RecordClaim.interprets;
+      await route.continue({ postData: JSON.stringify(data) });
+    }, { times: 1 });
+    const [stripped] = await Promise.all([
+      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("submit_workbench")),
+      verified.getByRole("button", { name: "Record claim", exact: true }).click(),
+    ]);
+    expect(stripped.ok()).toBe(false);
+    expect(strippedInterprets).toEqual([{ statement: 1, version: 1 }]);
+    await expect(verified.getByRole("alert")).toHaveText(noEvidence);
+    await expect(verified.getByRole("group", { name: "Readable evidence", exact: true })).toHaveAccessibleDescription("verified facts require at least one readable evidence item");
+    await expect(verified.getByRole("checkbox", { name: `${outside.memo} v1`, exact: true })).toBeFocused();
+    await expect(verified.getByLabel("Claim body", { exact: true })).toHaveValue(`${body} (verified)`);
 
     // A number only topic X has, an unknown number and version 0 all get the same answer, without an identifier.
     const foreign = await send([{ statement: 2, version: 1 }]);
@@ -542,7 +577,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
     await statementCitations(record).getByRole("checkbox", { name: choice, exact: true }).check();
     const ownerSeesClaim = clientRelayRead<ClientRelayView>(owner, value => citedBy(value, 1).length === 1);
     await record.getByRole("button", { name: "Record claim", exact: true }).click();
-    await expect(record.getByRole("alert")).toHaveText(workbenchUnknown);
+    await expect(record.getByRole("alert")).toHaveText(formUnknown);
     expect(lostClaim).toBeDefined();
     expect(lostClaim!.ok, lostClaim!.text).toBe(true);
     const lostClaimBody = JSON.parse(lostClaim!.body) as { request: { action: RecordClaimAction } };

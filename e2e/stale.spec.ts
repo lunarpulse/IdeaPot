@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { attributeStatusCommit, decisionPanel as panel, disclosure, disclosureSummary, form, goToArea, hydrated, openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, signIn, submitForm, summaryOf, understanding, workbenchRoot } from "./support";
+import { attributeStatusCommit, commit, decisionPanel as panel, disclosure, disclosureSummary, form, goToArea, hydrated, openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, signIn, submitForm, summaryOf, understanding, workbenchRoot } from "./support";
 import type { TopicArea } from "./support";
 
 declare global { interface Window { staleMarker?: string } }
@@ -340,14 +340,19 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await claim.getByRole("button", { name: "Record claim", exact: true }).click();
     await expect(claim.getByRole("alert")).toContainText("Context changed since you loaded it; reload to compare");
     expect(submittedClaim).toMatchObject({ request: { action: { RecordClaim: { evidence: [{ material_id: material, version: 3 }] } } } });
+    // The rejected draft is still there, pinned to v3, until the explicit read again.
+    await expect(claim.getByLabel("Claim body", { exact: true })).toHaveValue("Draft pinned to memo v3");
+    await expect(pinnedEvidence).toBeChecked();
     await readAgainButton(page).click();
+    // The form stays open and the draft is gone.
+    await expect(claim).toBeVisible();
     await expect(claim.getByLabel("Claim body", { exact: true })).toHaveValue("");
     await expect(claim.getByRole("checkbox", { name: "Pilot prep meeting memo v4", exact: true })).not.toBeChecked();
     await claim.getByLabel("Claim body", { exact: true }).fill("Claim after explicit reload");
     await claim.getByRole("combobox", { name: "Contribution form", exact: true }).selectOption("Claim");
     await claim.getByRole("combobox", { name: "Verification state", exact: true }).selectOption("Uncertainty");
     await claim.getByRole("checkbox", { name: "Pilot prep meeting memo v4", exact: true }).check();
-    await submitForm(page, claim, "Record claim", attributeStatusCommit);
+    await commit(page, claim, "Record claim");
     await expect(page.getByRole("heading", { name: "Claim after explicit reload", exact: true })).toBeVisible();
   } finally {
     await context.close();

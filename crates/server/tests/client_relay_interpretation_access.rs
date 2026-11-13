@@ -65,6 +65,19 @@ fn refusal(message: &str) -> String {
     dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
+/// The coded refusal of a topic the caller cannot reach, as the workbench
+/// command answers it: the same message and a `TopicUnavailable` code.
+fn topic_unavailable(message: &str) -> String {
+    dioxus::prelude::ServerFnError::ServerError {
+        message: message.into(),
+        code: 500,
+        details: Some(ideapot_wire::refusal_details(
+            ideapot_wire::MessageCodeWire::TopicUnavailable,
+        )),
+    }
+    .to_string()
+}
+
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
     keys(&serde_json::to_string(value).expect("DTO"))
 }
@@ -448,7 +461,9 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
         );
     }
     assert_eq!(outsider_claims[0], outsider_claims[1]);
-    assert_eq!(outsider_claims[0], Err(not_found.clone()));
+    // `submit_workbench` refuses a missing or inaccessible topic with the same
+    // coded `TopicUnavailable` refusal the reads give (the message is unchanged).
+    assert_eq!(outsider_claims[0], Err(topic_unavailable("not found")));
     assert_eq!(store.event_count(), before, "every refusal writes nothing");
 
     // Every member reads the same S-11: the opinion apart from the answers,

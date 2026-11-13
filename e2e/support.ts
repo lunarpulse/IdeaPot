@@ -77,10 +77,10 @@ export const readAgainButton = (page: Page) => contextHeader(page).getByRole("bu
 export const topicFrameParts = (page: Page) => page.locator("main > .screen-column > :not([data-area])");
 /** The sections that still stand under the overview's core: client relay summary, incoming expert requests, executions. */
 export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="incoming-expert-requests"], [data-component="executions"]');
-/** The parts of the evidence and claims area outside this screen's own markup (forms, their disclosures, material records, received shares). */
+/** The parts of the evidence and claims area outside this screen's own markup (forms other than the claim form, their disclosures, material records, received shares). The claim form is on the shared form conventions and is measured. */
 export const evidenceLegacyParts = (page: Page): Locator[] => {
   const root = workbenchRoot(page);
-  return [root.locator("form"), root.locator("details:not(.detail-disclosure)"), root.locator('article[id^="material-"]'), root.locator('section[aria-label="Shared with you"]')];
+  return [root.locator("form:not(#record-claim-form form)"), root.locator("details:not(.detail-disclosure)"), root.locator('article[id^="material-"]'), root.locator('section[aria-label="Shared with you"]')];
 };
 export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
 export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
@@ -646,6 +646,21 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
     result = await response.json();
   } else {
     await click();
+  }
+  if (name === RECORD_CLAIM) {
+    // The claim form closes on the server's confirmation, says so beside its toggle, then moves the focus to the new claim once the read that holds it is applied.
+    expect(wait.post, "a recorded claim needs its POST: the new claim's id").toBeTruthy();
+    const response: { target_id: string } = result as R & { target_id: string };
+    const recorded = response.target_id;
+    await expect(page.locator("#record-claim-toggle")).toHaveAttribute("aria-expanded", "false");
+    await expect(target).toBeHidden();
+    await expect(recordClaimOutcome(page)).toHaveText("Claim recorded.");
+    if (refresh) await (await refresh).finished();
+    if (wait.settle) await wait.settle(page);
+    const claim = page.locator(`#claim-${recorded}`);
+    await expect(claim).toBeFocused();
+    await expect(claim).toBeInViewport();
+    return result as R;
   }
   if (!wait.replacesForm?.includes(name)) {
     if (wait.status === "role") await expect(target.getByRole("status")).toHaveText("Committed.");
@@ -2020,6 +2035,17 @@ export const tooManyStatements = "Cite at most 8 client statements.";
 export const duplicateStatement = "Cite each client statement only once.";
 /** The S-02 form line of a workbench command whose response was lost. */
 export const workbenchUnknown = "Outcome unknown: the workbench could not confirm the result. Your inputs are retained; submit again to confirm (the same request is reused).";
+
+/** The claim form's line of a command whose response was lost (the form stays open, its inputs kept). */
+export const formUnknown = "Outcome unknown: the result could not be confirmed. Your inputs are retained; submit again to confirm (the same request is reused).";
+/** The claim form's line when the input changed while the earlier submission is unconfirmed. */
+export const formUnconfirmedEdited = "The earlier submission is not confirmed yet. Submit it unchanged to confirm it before changing anything.";
+/** The claim form's help under the client statements it can cite. */
+export const recordCitationHelp = "Citing a client statement records this claim as the team's interpretation of what the client said. A citation is not evidence: a verified fact still needs readable evidence. The client's words on the client relay do not change.";
+/** The claims section marks the new claim whose focus it deferred because its record is hidden (the official view); the marker is the app's own, not user text. */
+export const claimFocusDeferred = (page: Page, claim: string) => page.locator(`section[data-focus-deferred="${claim}"]`);
+/** The success sentence beside the claim form's toggle after a confirmed record. */
+export const recordClaimOutcome = (page: Page) => page.locator("#record-claim-outcome");
 
 /** The context header's line `Purpose v{p} · Topic v{t}`. */
 export const topicLine = (page: Page) => contextHeader(page).locator(":scope > p").filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });

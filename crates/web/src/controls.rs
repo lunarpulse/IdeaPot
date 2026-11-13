@@ -183,6 +183,131 @@ pub fn InputControl(
     }
 }
 
+/// A labelled choice from a list, the same label, hint and error links as
+/// [`InputControl`]. The first option (empty value) is the placeholder, so
+/// nothing is chosen implicitly; `options` are `(value, label)`.
+#[component]
+pub fn SelectControl(
+    id: String,
+    label: String,
+    options: Vec<(String, String)>,
+    value: String,
+    placeholder: String,
+    #[props(default)] hint: Option<String>,
+    #[props(default)] error: Option<String>,
+    #[props(default)] onchange: Option<EventHandler<FormEvent>>,
+    #[props(default)] onmounted: Option<EventHandler<MountedEvent>>,
+) -> Element {
+    let describedby = join_ids([
+        hint.as_ref().map(|_| format!("{id}-hint")),
+        error.as_ref().map(|_| format!("{id}-error")),
+    ]);
+    let invalid = error.is_some();
+    rsx! {
+        div { class: "input-control", "data-component": "input-control",
+            label { r#for: "{id}", class: "input-control__label", "{label}" }
+            select {
+                id: "{id}",
+                class: "input-control__field",
+                value: "{value}",
+                "aria-describedby": describedby,
+                "aria-invalid": if invalid { "true" },
+                onmounted: move |event| {
+                    if let Some(handler) = onmounted {
+                        handler.call(event);
+                    }
+                },
+                onchange: move |event| {
+                    if let Some(handler) = onchange {
+                        handler.call(event);
+                    }
+                },
+                option { value: "", selected: value.is_empty(), "{placeholder}" }
+                for (option_value, option_label) in options {
+                    option {
+                        key: "{option_value}",
+                        value: "{option_value}",
+                        selected: option_value == value,
+                        "{option_label}"
+                    }
+                }
+            }
+            if let Some(hint) = hint {
+                p { id: "{id}-hint", class: "input-control__hint", "{hint}" }
+            }
+            if let Some(error) = error {
+                p { id: "{id}-error", class: "input-control__error", "{error}" }
+            }
+        }
+    }
+}
+
+/// A labelled set of checkboxes (`CheckOption` children) with one hint and one
+/// error for the group. With an error it is `aria-invalid` and programmatically
+/// focusable: its first input, or the group itself when it has none, is the
+/// focus target.
+#[component]
+pub fn ChoiceGroup(
+    id: String,
+    legend: String,
+    #[props(default)] hint: Option<String>,
+    #[props(default)] error: Option<String>,
+    children: Element,
+) -> Element {
+    let describedby = join_ids([
+        hint.as_ref().map(|_| format!("{id}-hint")),
+        error.as_ref().map(|_| format!("{id}-error")),
+    ]);
+    let invalid = error.is_some();
+    rsx! {
+        fieldset {
+            id: "{id}",
+            class: "choice-group",
+            "data-component": "input-control",
+            "aria-describedby": describedby,
+            "aria-invalid": if invalid { "true" },
+            // With a problem the group can take the focus itself (an empty
+            // group has no input to take it).
+            tabindex: if invalid { "-1" },
+            legend { class: "input-control__label", "{legend}" }
+            if let Some(hint) = hint {
+                p { id: "{id}-hint", class: "input-control__hint", "{hint}" }
+            }
+            {children}
+            if let Some(error) = error {
+                p { id: "{id}-error", class: "input-control__error", "{error}" }
+            }
+        }
+    }
+}
+
+/// One checkbox of a [`ChoiceGroup`]: the label wraps the input, so the whole
+/// row is the target.
+#[component]
+pub fn CheckOption(
+    id: String,
+    label: String,
+    checked: bool,
+    #[props(default)] onchange: Option<EventHandler<FormEvent>>,
+) -> Element {
+    rsx! {
+        label { class: "choice-group__option", r#for: "{id}",
+            input {
+                id: "{id}",
+                class: "choice-group__check",
+                r#type: "checkbox",
+                checked,
+                onchange: move |event| {
+                    if let Some(handler) = onchange {
+                        handler.call(event);
+                    }
+                },
+            }
+            "{label}"
+        }
+    }
+}
+
 /// A status sentence. Success and info are polite `status`; warning and error
 /// are `alert`. The symbol is drawn by the stylesheet (a `::before` with an
 /// empty alternative text), so it is neither part of the element's text nor
@@ -585,5 +710,130 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("<button"), "{html}");
+    }
+
+    #[component]
+    fn Select(error: bool, hint: bool, value: String) -> Element {
+        rsx! {
+            SelectControl {
+                id: "form",
+                label: "Contribution form",
+                options: vec![
+                    ("Claim".to_string(), "Claim".to_string()),
+                    ("Opinion".to_string(), "Opinion".to_string()),
+                ],
+                value,
+                placeholder: "Choose explicitly",
+                hint: if hint { Some("Pick one.".to_string()) } else { None },
+                error: if error { Some("Choose a contribution form".to_string()) } else { None },
+            }
+        }
+    }
+
+    #[test]
+    fn select_control_links_label_hint_and_error_and_selects_nothing_implicitly() {
+        let html = render(
+            Select,
+            SelectProps {
+                error: true,
+                hint: true,
+                value: String::new(),
+            },
+        );
+        assert!(html.contains("data-component=\"input-control\""), "{html}");
+        assert!(html.contains("<label for=\"form\""), "{html}");
+        assert!(html.contains("<select"), "{html}");
+        assert!(
+            html.contains("aria-describedby=\"form-hint form-error\""),
+            "{html}"
+        );
+        assert!(html.contains("aria-invalid=\"true\""), "{html}");
+        assert!(html.contains("id=\"form-hint\""), "{html}");
+        assert!(html.contains("id=\"form-error\""), "{html}");
+        assert!(
+            html.contains("<option value=\"\" selected=true>Choose explicitly</option>")
+                || html.contains("<option value=\"\" selected>Choose explicitly</option>"),
+            "{html}"
+        );
+        assert!(html.contains("value=\"Opinion\""), "{html}");
+
+        let html = render(
+            Select,
+            SelectProps {
+                error: false,
+                hint: false,
+                value: "Opinion".into(),
+            },
+        );
+        assert!(!html.contains("aria-describedby"), "{html}");
+        assert!(!html.contains("aria-invalid"), "{html}");
+        let chosen = between(&html, "<option value=\"Opinion\"", "</option>");
+        assert!(chosen.contains("selected"), "{html}");
+        let placeholder = between(&html, "<option value=\"\"", "</option>");
+        assert!(!placeholder.contains("selected"), "{html}");
+    }
+
+    #[component]
+    fn Group(error: bool, hint: bool) -> Element {
+        rsx! {
+            ChoiceGroup {
+                id: "evidence",
+                legend: "Readable evidence",
+                hint: if hint { Some("Check what applies.".to_string()) } else { None },
+                error: if error { Some("A verified fact requires readable evidence".to_string()) } else { None },
+                CheckOption { id: "evidence-memo", label: "Memo v3", checked: true }
+                CheckOption { id: "evidence-note", label: "Note v1", checked: false }
+            }
+        }
+    }
+
+    #[test]
+    fn choice_group_links_hint_and_error_and_labels_each_option() {
+        let html = render(
+            Group,
+            GroupProps {
+                error: true,
+                hint: true,
+            },
+        );
+        assert!(html.starts_with("<fieldset"), "{html}");
+        assert!(html.contains("class=\"choice-group\""), "{html}");
+        assert!(html.contains("data-component=\"input-control\""), "{html}");
+        let group = between(&html, "<fieldset", ">");
+        assert!(group.contains("aria-invalid=\"true\""), "{group}");
+        assert!(group.contains("tabindex=\"-1\""), "{group}");
+        assert!(
+            html.contains("aria-describedby=\"evidence-hint evidence-error\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("<legend class=\"input-control__label\">Readable evidence</legend>"),
+            "{html}"
+        );
+        assert!(html.contains("id=\"evidence-hint\""), "{html}");
+        assert!(
+            html.contains("<p id=\"evidence-error\" class=\"input-control__error\">"),
+            "{html}"
+        );
+        // Each option is a label wrapping its own checkbox.
+        let first = between(&html, "<label class=\"choice-group__option\"", "</label>");
+        assert!(first.contains("for=\"evidence-memo\""), "{html}");
+        assert!(first.contains("id=\"evidence-memo\""), "{html}");
+        assert!(first.contains("type=\"checkbox\""), "{html}");
+        assert!(first.contains("choice-group__check"), "{html}");
+        assert!(first.contains("checked"), "{html}");
+        assert!(first.ends_with("Memo v3"), "{first}");
+
+        let html = render(
+            Group,
+            GroupProps {
+                error: false,
+                hint: false,
+            },
+        );
+        assert!(!html.contains("aria-describedby"), "{html}");
+        assert!(!html.contains("aria-invalid"), "{html}");
+        assert!(!html.contains("tabindex"), "{html}");
+        assert!(!html.contains("input-control__error"), "{html}");
     }
 }

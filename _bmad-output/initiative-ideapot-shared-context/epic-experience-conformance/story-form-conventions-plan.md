@@ -3,8 +3,8 @@ title: '폼 규약 공용화: 일괄 검증, 첫 오류로 포커스, 조건부 
 type: 'feature'
 ticket: '8'
 created: '2026-11-13'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: built
+baseline_revision: '8dd133f69df1b75154600fa7ce0df8a7ad07ee12'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -110,11 +110,11 @@ deferred: []
 
 **Execution:**
 
-- [ ] **F1** `crates/web/src/i18n.rs`·`i18n/en.rs`·`i18n/ko.rs` — Design Notes "카탈로그" 키, `EXAMPLES`·`example_index`, 영어 고정 표에 ‡ 아닌 새 키. `crates/web/src/controls.rs` — `SelectControl`·`ChoiceGroup`(Design Notes "컨트롤")와 단위 테스트. `style/tailwind.css` — Design Notes "클래스"와 포커스 묶음.
-- [ ] **F2** `crates/web/src/form.rs`(새, plan-only) — Design Notes "공용 폼 동작"과 단위 테스트. `crates/web/src/section_scroll.rs` — `focus_first_invalid_when_drawn`. `crates/web/src/command.rs` — 필요하면 `Retry::resubmit`(plan-only, Design Notes)과 테스트. `crates/web/src/workbench.rs` — `workbench_read_failure` → `workbench_failure`(읽기·`submit_workbench` 둘 다), 서버 토큰 상수, `SERVER_FIELD_ERRORS`에서 메시지 → 주장 필드를 찾는 함수(plan-only `claim_server_field`, 표는 하나). `crates/web/src/lib.rs` — 모듈.
-- [ ] **F3** `crates/web/src/claim_form.rs`(새, plan-only) — `RecordClaimForm`(상태)·`RecordClaimFormView`(SSR 시험용 순수 렌더)·`ClaimDraft`·`ClaimField`·`validate`·`record_claim_action`(Design Notes "주장 작성 폼"). `crates/web/src/claim_record.rs` — `ClaimsSection`이 `RecordClaimForm`을 쓰고 성공 처리(닫기·성공 문장·포커스), `ClaimRecord` `li`에 `tabindex="-1"`. `crates/web/src/workbench.rs` — 주장 기록 분기·`bare`·`RECORD_CLAIM` 삭제, 옮긴 테스트 정리. 테스트: Design Notes "테스트"(영어·한국어). `xtask/src/experience.rs` — `SCOPE`에 `form.rs`·`claim_form.rs`(`Both`).
-- [ ] **F4** `e2e/support.ts`·`e2e/form-conventions.spec.ts`(새, 테스트 3개)·`e2e/playwright.config.ts` `testMatch`·Design Notes "e2e 이전"의 스펙들. `README.md`(:404–421 범위, :1075 `68 spec files and 192 tests`와 새 스펙 설명, :1079 `topic-screen.spec.ts` 설명의 주장 기록 줄, :1137 `existing` 67, :1380–1384 일괄 오류·첫 오류 포커스·조건부 확인 조건·성공 뒤 닫기, :1386–1398의 "(S-11)" 없는 도움말 — 주장 작성 폼만), `CONVENTIONS.md`(:166–177 범위 목록과 모드 상수 문장, 새 "Form conventions" 절), `deferred-work.md`(Design Notes "남김").
-- [ ] 각 배치 — Implementation Notes(한국어)에 바꾼 파일과 계획 밖 결정.
+- [x] **F1** `crates/web/src/i18n.rs`·`i18n/en.rs`·`i18n/ko.rs` — Design Notes "카탈로그" 키, `EXAMPLES`·`example_index`, 영어 고정 표에 ‡ 아닌 새 키. `crates/web/src/controls.rs` — `SelectControl`·`ChoiceGroup`(Design Notes "컨트롤")와 단위 테스트. `style/tailwind.css` — Design Notes "클래스"와 포커스 묶음.
+- [x] **F2** `crates/web/src/form.rs`(새, plan-only) — Design Notes "공용 폼 동작"과 단위 테스트. `crates/web/src/section_scroll.rs` — `focus_first_invalid_when_drawn`. `crates/web/src/command.rs` — 필요하면 `Retry::resubmit`(plan-only, Design Notes)과 테스트. `crates/web/src/workbench.rs` — `workbench_read_failure` → `workbench_failure`(읽기·`submit_workbench` 둘 다), 서버 토큰 상수, `SERVER_FIELD_ERRORS`에서 메시지 → 주장 필드를 찾는 함수(plan-only `claim_server_field`, 표는 하나). `crates/web/src/lib.rs` — 모듈.
+- [x] **F3** `crates/web/src/claim_form.rs`(새, plan-only) — `RecordClaimForm`(상태)·`RecordClaimFormView`(SSR 시험용 순수 렌더)·`ClaimDraft`·`ClaimField`·`validate`·`record_claim_action`(Design Notes "주장 작성 폼"). `crates/web/src/claim_record.rs` — `ClaimsSection`이 `RecordClaimForm`을 쓰고 성공 처리(닫기·성공 문장·포커스), `ClaimRecord` `li`에 `tabindex="-1"`. `crates/web/src/workbench.rs` — 주장 기록 분기·`bare`·`RECORD_CLAIM` 삭제, 옮긴 테스트 정리. 테스트: Design Notes "테스트"(영어·한국어). `xtask/src/experience.rs` — `SCOPE`에 `form.rs`·`claim_form.rs`(`Both`).
+- [x] **F4** `e2e/support.ts`·`e2e/form-conventions.spec.ts`(새, 테스트 3개)·`e2e/playwright.config.ts` `testMatch`·Design Notes "e2e 이전"의 스펙들. `README.md`(:404–421 범위, :1075 `68 spec files and 192 tests`와 새 스펙 설명, :1079 `topic-screen.spec.ts` 설명의 주장 기록 줄, :1137 `existing` 67, :1380–1384 일괄 오류·첫 오류 포커스·조건부 확인 조건·성공 뒤 닫기, :1386–1398의 "(S-11)" 없는 도움말 — 주장 작성 폼만), `CONVENTIONS.md`(:166–177 범위 목록과 모드 상수 문장, 새 "Form conventions" 절), `deferred-work.md`(Design Notes "남김").
+- [x] 각 배치 — Implementation Notes(한국어)에 바꾼 파일과 계획 밖 결정.
 
 **Acceptance Criteria:**
 
@@ -127,11 +127,60 @@ deferred: []
 
 ## Implementation Notes
 
+**F1 (카탈로그·컨트롤·스타일).** `i18n.rs`·`i18n/en.rs`·`i18n/ko.rs`: Design Notes "카탈로그"의 새 키 36개(`FormInvalid(n)`…`ClaimRecorded`)와 계획 밖 한 키 `ServerSentence(String)`(서버 거절 문장을 그대로 보이는 인자만의 키 — 필드 오류가 서버 문장을 `Msg`로 담기 위해. 영어·한국어 모두 인자 그대로, `same_in_both`에 등록)를 더했다. `EXAMPLES`·`example_index`(173–209)·영어 고정 표 테스트 `form_convention_english_equals_the_contract_sentences`. `controls.rs`: `SelectControl`·`ChoiceGroup`·`CheckOption`과 단위 테스트 2개. `style/tailwind.css`: `choice-group`·`choice-group__option`·`choice-group__check`(44px, `appearance: none`, 체크 표시 `::before`)·`form-fields`·`claim-record:focus`와 포커스 묶음에 `.choice-group__check:focus-visible`.
+
+**F2 (공용 폼 동작).** 새 `form.rs`: `Issue`·`Issues<F>`(`new`가 필드 순서로 정렬, `first`·`message_of`·`clear`·`len`)·`FormStatus`(`tone`·`message`)·`classify`(코드 먼저, 그다음 `command::failure`)·`FormStatusLine`·`OnDemand`. `command.rs`: `Retry::resubmit`과 `Edited`, 테스트 2개. `workbench.rs`: `workbench_read_failure` → `workbench_failure`(읽기·`submit_workbench` 둘 다 — 서버 함수 호출 한 줄은 전용 테스트 없음, 공유 함수 테스트 `workbench_not_found_is_the_coded_topic_refusal`이 매핑을 지키고 호출은 리뷰로 확인), 서버 토큰·필드 이름 상수, `claim_server_field`(표는 `SERVER_FIELD_ERRORS` 하나, `pub(crate)`로 공개), `impl Command for WorkbenchCommandWire`. `section_scroll.rs`: 첫 오류 포커스 helper. `lib.rs`: 모듈 둘.
+
+**F3 (주장 작성 폼 컷오버).** 새 `claim_form.rs`: `ClaimField`·`ClaimDraft`·`ClaimEdit`·`apply_edit`·`validate`·`record_claim_action`·`RecordClaimFormView`(상태 없는 렌더)·`RecordClaimForm`(상태·제출). `claim_record.rs`: `ClaimsSection`이 `RecordClaimForm`·`OnDemand`·성공 문장(`#record-claim-outcome`)·새 주장 포커스를 쓰고 `li.claim-record`에 `tabindex="-1"`, `statement_kind`를 `pub(crate)`로. `workbench.rs`: `WorkbenchForm`의 주장 기록 분기·`bare`·`RECORD_CLAIM`·`renders_field`의 `"Record claim"` 팔 삭제, 옮긴 테스트 정리(`review_claim_offers_every_client_statement_by_number_after_readable_evidence`로 바꿈, `server_errors_link_only_exact_messages_to_rendered_fields`는 `claim_server_field`를 "렌더하는 폼"으로 셈). `topic_screen_tests.rs`·`locale_ssr_tests.rs`(한국어 오류 상태 폼·상태 줄 테스트 2개). `xtask/src/experience.rs`: `SCOPE`에 `form.rs`·`claim_form.rs`(`Both`).
+
+**F4 (e2e·문서).** `e2e/support.ts`: `submitForm`의 주장 기록 분기(닫힘·`Claim recorded.`·`#claim-{id}` 포커스·화면 안), `formUnknown`·`formUnconfirmedEdited`·`recordCitationHelp`·`recordClaimOutcome`, `evidenceLegacyParts`가 주장 작성 폼을 제외하지 않음. 새 `e2e/form-conventions.spec.ts`(3개)·`playwright.config.ts`. 스펙 이전: `topic-workbench`(:134–167)·`partial-perspective`·`client-relay-interpretation`(근거 없는 검증된 사실은 클라이언트 차단, 같은 강도의 서버 경로는 `page.route`로 근거를 비운 요청 — 이 경로의 자료는 둘째 테스트의 `setupDecisionTopic` 준비 단계에서 `register`로 하나 등록)·`stale`(`commit`)·`topic-screen`(닫기 클릭 삭제). `README.md`·`CONVENTIONS.md`("Form conventions" 절)·`deferred-work.md`(12.8 절).
+
+**계획 밖 결정(이유).** (1) 첫 오류 포커스는 계획의 "컨테이너 안 문서 순서 DOM 질의" 대신 `Issues::first()`의 필드 id를 JS에 넘긴다(`section_scroll::focus_field_when_drawn`): 정렬된 목록이 실제로 쓰이고(`first`가 테스트 전용 죽은 코드가 되지 않음) DOM 순서에 기대지 않는다. 그 결과 `ChoiceGroup`의 `data-invalid` 표식은 필요 없어 뺐다(그룹은 `aria-describedby`와 오류 `p`). (2) `OnDemand::settled(Result<Uuid, &FormStatus>)`를 더하고 폼은 `oncommitted: EventHandler<Uuid>` 대신 `onsettled: EventHandler<Result<Uuid, FormStatus>>`로 끝을 알린다(결과 불명 가드를 상태 기계 테스트로 잡기 위해). (3) `Retry::resubmit`은 `Result<Option<T>, Edited>`(`Ok(None)` = 요청 진행 중). (4) 계획의 `settle` 함수는 따로 두지 않고 `RecordClaimForm`의 제출 클로저가 `classify`·`Retry`·`rejected_issues`로 처리한다(한 곳). (5) 손대지 않은 초안이 새 자료·진술 목록을 따르는 "dirty" 추적은 두지 않았다: 새 주장 초안의 시작값이 빈 근거·빈 인용이라 따를 것이 없고, 선택지 목록은 렌더가 늘 읽기에서 그린다. (6) 근거 자료가 하나도 없는데 검증된 사실을 제출하면 근거 그룹에 포커스를 받을 입력이 없다(deferred-work에 적음). (7) 상태를 바꾼 뒤에도 이전 필드의 오류는 그 필드를 고치거나 다시 제출할 때까지 남는다(조건 오류만 조건이 숨으면 함께 지움).
+
+**검증 결과.** F1: `cargo test -p ideapot-web --features server --lib -- i18n controls` 28 passed, `cargo xtask experience-check` `0 violations in 122 scoped items`. F2: `-- form command workbench refusal` 150 passed. F3: `-- claim_form claim_record topic_screen locale_ssr workbench form command i18n controls refusal` 222 passed, 전체 `--lib` 647 passed, `cargo xtask experience-check` `0 violations in 146 scoped items`, `--self-test` 12 rules 통과, `cargo fmt --check` 깨끗, workspace clippy(pg+turso, `-D warnings`)·wasm clippy 경고 0. F4: `check:helpers` `0 violations in 68 spec files`, self-test 통과, `--list` `Total: 192 tests in 68 files`, 바뀐 스펙 6개와 새 스펙의 `tsc`(저장소 밖 `/tmp/tsc5`의 typescript@5, strict) 오류는 기존 `partial-perspective.spec.ts:169`의 `Promise.withResolvers`(lib 설정) 한 건뿐.
+
+**서버 크레이트 시험 변경.** 제품 코드(`domain`·`application`·`adapters`·`wire`·`server`)는 그대로이고, `crates/server/tests/client_relay_interpretation_access.rs`의 기대값 한 곳만 F2의 코드 거절에 맞췄다(Review Triage Log G1).
+
+**가드 제거 검사(하나씩 지우고 실패 확인 뒤 복원).** (1) `validate`를 첫 문제에서 멈추게(`else if` 사슬) → `claim_form::tests::validation_reports_every_issue_in_field_order` 실패. (2) 숨은 조건 검사·전송 → `a_hidden_condition_is_neither_checked_nor_sent`(+`too_many_citations_is_an_issue`·`validation_reports…`) 실패. (3) 조건 늘 렌더 → `the_condition_field_renders_only_for_a_conditional_assumption` 실패. (4a) `novalidate` 제거 → `the_form_renders_errors_linked_to_their_controls` 실패; (4c) 본문 오류 연결 제거 → 같은 테스트와 `locale_ssr_tests::the_record_claim_form_with_problems_renders_korean_and_keeps_the_server_tokens` 실패; (4b) `SelectControl`의 `aria-describedby` 제거 → `controls::tests::select_control_links_label_hint_and_error_and_selects_nothing_implicitly` 실패; (4d) `ChoiceGroup`의 `aria-describedby` 제거 → `choice_group_links_hint_and_error_and_labels_each_option` 실패. (5) `classify`의 코드 판정 제거 → `form::tests::classify_reads_the_refusal_code_before_the_message` 실패. (6) 실패 때도 닫기 → `form::tests::on_demand_closes_and_targets_only_after_commit` 실패. (7) `resubmit` 비교 제거 → `command::tests::an_unknown_outcome_resubmits_only_the_unchanged_request` 실패. (8) `Issues` 정렬 제거 → `form::tests::issues_keep_field_order_whatever_the_insert_order` 실패. 브라우저에서만 보이는 가드(첫 오류 포커스 JS, 새 주장 포커스)는 e2e `form-conventions` 1·2가 지킨다. 실행하지 않은 것: Playwright·compose e2e(PG·Turso)와 Manual checks(오케스트레이터).
+
 ## Plan Change Log
 
 - 2026-11-13 계획 결정: 사용자 (c) 선택(Main 전달) — STOP S1(S-02의 나머지 작성 폼 담당 없음)은 새 엔트리 21 "S-02의 나머지 작성 폼을 폼 규약으로"로 닫혔다(tickets.toml: `after = [8]`, 표 순서 8 바로 뒤·15 앞, 19는 `after = [10, 21]`, 13의 after에 21 추가; epic Notes Decision 줄). 이 계획의 범위는 주장 작성 폼 그대로이고, `Review claim`·이의 세 가지·`Revise purpose`·`Propose/Revise invariant`·`Relate claims`는 엔트리 21이 `form.rs`·`SelectControl`·`ChoiceGroup` 위로 옮긴다. 반영: Never 문구, Design Notes "남김"(deferred-work의 S1 문장 대신 엔트리 21 지시), USER-DECISION 1–13 승인 표시, STOP S1 절 → 해소 기록. 같은 전달로 USER-DECISION 기본안 13개 모두 그대로 승인.
+- 2026-11-13 구현 중 계획 밖 결정(Implementation Notes): 첫 오류 포커스가 `Issues::first()`의 필드 id를 쓰고 `ChoiceGroup`의 `data-invalid`는 두지 않음, `onsettled`·`OnDemand::settled`, `Retry::resubmit`의 반환형, 새 카탈로그 키 `ServerSentence`. 계약(`<intent-contract>`)의 문장은 바뀌지 않았다.
 
 ## Review Triage Log
+
+2026-11-13 리뷰 1차(4개 렌즈) 트리아지. 항목마다 코드에서 먼저 확인했다. 가드는 하나씩 지워 실패를 본 뒤 복원했다. Rust 테스트 655개(수정 전 647), `--list` 195 tests in 68 files(수정 전 192: 새 e2e 테스트 3개).
+
+- R1 [맞음] 초안·오류·상태·`Retry`가 라우트 아래 `RecordClaimForm`의 신호였다(영역을 떠나면 언마운트). 고침: 상태를 `ClaimFormModel`(순수 구조체: 초안·문제 목록·상태 줄·보존된 요청)과 `OnDemand`로 모아 `ClaimFormState`(`use_claim_form_state`)로 `FrameTopic`이 사안마다 하나 만들고 `TopicFrameState.claim_form` → `EvidenceArea` → `EvidenceBody` → `ClaimsSection` → `RecordClaimForm`으로 넘긴다. 요청은 프레임의 콜백이 보낸다(프레임 스코프의 `spawn`이라 영역을 떠나도 응답이 상태를 정리한다). 코드 거절 때 `claim_form.reset()`. 시험: `the_form_draws_the_draft_of_the_state_it_is_given`, 모델 상태 시험(아래).
+- R2 [맞음] 충돌 판정이 상태 줄에 기대 무효 재제출이 줄을 바꾸면 "다시 읽기"가 초안을 못 비웠다. 고침: `observe_reload`가 `retry.conflicted`(표시와 무관)로 판정. 시험 `a_conflicted_draft_is_discarded_by_read_again_however_the_status_line_changed`; 가드(상태 줄로 판정) → 실패.
+- R3 [맞음] 결과 불명 뒤 바뀐 입력이 일반 검증을 먼저 거쳤다. 고침: `ClaimFormModel::submit`이 결과 불명이면 검증 전에 `Retry::resubmit`으로 비교(무효든 유효든 `UnconfirmedEdited`, 포커스 없음, 요청 없음). 시험 `a_changed_input_after_an_unknown_outcome_is_checked_against_the_request_before_the_rules`(무효·유효 둘 다); 가드(검증 먼저) → 실패.
+- R4 [맞음] `ChoiceGroup`이 `aria-invalid`를 그리지 않았다. 고침: 오류가 있으면 `aria-invalid="true"`, 없으면 생략. controls 시험(두 방향)·`a_group_problem_marks_the_group_and_describes_it`(양성 대조 포함); 가드 → controls 시험 실패.
+- R5 [맞음] 빈 근거 그룹에는 포커스 대상이 없었다. 고침: 오류 있는 `ChoiceGroup`은 `tabindex="-1"`(그룹이 직접 포커스를 받음, `.choice-group:focus` 링), `focus_field_when_drawn`이 첫 입력이 없으면 그룹 자체로 폴백. deferred-work의 예외 항목 삭제. 시험: 빈 그룹 렌더(`tabindex`·`None yet`·체크박스 없음); 가드(tabindex 제거) → 실패. e2e `an empty evidence group` 추가.
+- R6 [맞음] 대기 포커스가 숨은 기록에서 소비됐다. 고침: `ClaimsSection`이 콘텐츠 뷰(`TopicContext.view`)를 구독해 공식 뷰에서는 시도하지 않고, 새 `section_scroll::focus_element_when_shown`이 숨김 조상이 없고 포커스가 실제로 닿았을 때만 `true`를 돌려줘 그때만 `focus_applied()`. 영역을 떠난 동안에는 상태가 프레임에 남아 돌아오면 이어진다. 브라우저에서만 보이는 동작이라 e2e `a new claim takes the focus once it is shown…`(읽기를 잡아 두고 Official view를 켠 뒤 Exploration으로 복귀)가 지킨다.
+- R7 [맞음] 상태를 바꿔도 이전 상태의 오류·개수가 남았다. 고침: `ClaimFormModel::edit`이 상태 변경 뒤 더는 적용되지 않는 클라이언트 오류를 지우고(서버 문장은 그 필드를 고칠 때까지 유지) 보이던 개수를 다시 센다(0이면 요약 없음). 시험 `leaving_a_state_clears_the_problems_that_no_longer_apply_and_the_count_follows`; 가드 → 실패.
+- R8 [맞음] 고아 검사가 `claim_server_field(message) == Some(field)`로 자기 증명이었다. 고침: 테스트 전용 `claim_form::tests::server_message_is_linked`가 `RecordClaimFormView`에 해당 서버 문장을 필드 오류로 넣어 그리고 컨트롤/그룹의 `aria-invalid`·`aria-describedby`·오류 `p`(문장 그대로)를 확인하며, `server_errors_link_only_exact_messages_to_rendered_fields`가 이를 쓴다. 시험 `every_mapped_server_message_is_linked_on_the_rendered_form`(양성 대조: 표에 없는 문장은 연결 안 됨); 가드(근거 오류 연결 제거) → 두 시험 실패.
+- R9 [맞음] `StatementCitations.review`는 운영에서 항상 true였다. 고침: prop·분기 삭제(Review claim 전용), 관련 시험의 범위 이름을 Review claim으로.
+- R10 [맞음] README가 "서버가 검사하는 모든 규칙"이라 과장했다. 고침: "로컬에서 알 수 있는 모든 규칙(서버는 전체 요청을 검사)"로 바꾸고 프레임 소유(영역 이동 뒤에도 초안·보존 요청 유지) 문장과 CONVENTIONS 항목을 더했다.
+- R11 [맞음] 한국어 SSR이 `Text::get`만 확인했다. 고침: 성공 줄을 `claim_record::RecordedOutcome`으로 떼어 `ClaimsSection`이 쓰고, 한국어 시험이 실제 렌더(`id`·`role="status"`·`<span>주장을 기록했습니다.</span>`·영어 카탈로그 값 없음, 영어 양성 대조)를 확인한다.
+- R12 [맞음] 결과 불명이 초안을 지우지 않음을 지키는 시험이 없었다(`on_demand_…`는 초안이 없음). 고침: 상태가 순수 모델이라 `an_unknown_outcome_keeps_the_draft_and_the_request_and_only_a_confirmation_clears_them`(불명 뒤 초안·요청 유지, 같은 입력의 확인이 같은 요청을 보내고 성공이 비움); 가드(실패 때 초안 비움) → 이 시험 외 3개도 실패.
+- E1 [맞음] `form-conventions` 3: 응답 유실 뒤 본문을 비운(무효) 입력 제출 → `UnconfirmedEdited`, `aria-invalid` 없음, 본문에 포커스 없음, POST 그대로 1; 복원해 원래 요청 확인.
+- E2 [맞음] `client-relay-interpretation` 서버 경로 시험에 고객 진술 인용도 선택(요청의 `interprets`가 `[{statement:1,version:1}]`임을 확인)하고 근거만 비워 보낸다; 기록 없음 단언은 이어지는 "주장 하나" 단언이 지킨다.
+- E3 [맞음] `form-conventions` 1의 바닥 측정 대상을 `#record-claim-form`(폼과 `Close` 형제 포함)으로.
+- E4 [맞음] `form-conventions` 2: 검토 결과·유효 범위·근거를 채워 기록한 뒤 다시 열어 전부 빔·체크 해제를 확인하고, 조건부 가정을 다시 골라 조건이 비어 있음을 확인(고객 진술은 이 토픽에 없어 자료로 대신).
+- E5 [맞음] `stale.spec`: 읽기 전에 거절된 본문과 v3 고정 체크박스가 남아 있음을, 읽은 뒤 폼이 열린 채 초안이 비워짐을 단언.
+- E6 [맞음] 새 `a draft and an unconfirmed submission outlive a move to another area`: 초안을 쓰고 개요로 갔다 돌아와도 그대로, 응답 유실 뒤 다른 영역으로 갔다 돌아와도 같은 경고 줄이고 확인 제출이 바이트까지 같은 요청·같은 `target_id`·주장 하나.
+- E7 [맞음] R5·R6의 e2e(위): `a problem in an empty evidence group takes the focus to the group`, `a new claim takes the focus once it is shown, also when the official view was on while it arrived`. 시간 대기 없음(요청을 `page.route`로 잡아 두고 풀기).
+
+2026-11-13 패치 검증 리뷰 트리아지(P1–P3). 코드에서 먼저 확인했다.
+
+- P1 [맞음] `reset()`이 모델만 비우고 프레임 소유 제출 작업은 계속 돌아, 늦은 응답이 초기화된 모델을 정리했다(결과 불명이면 `request=None`인 채 `unknown=true`로 이후 모든 제출이 `Edited`, 늦은 성공이 복구 뒤 새로 쓴 초안을 지움). 고침: `ClaimFormModel.generation`을 `reset()`이 올리고, 제출 때 그 세대를 요청과 함께 콜백에 실어 보내 `settle(generation, …)`이 세대가 다르면 `None`을 돌려주며 콜백은 그대로 끝낸다. 시험 `an_answer_to_a_request_sent_before_a_reset_settles_nothing`(불명·성공 둘 다, 복구 뒤 초안 유지·`Retry` 초기·다음 제출 정상); 가드(세대 비교 제거) 결과는 아래 "가드".
+- P2 [맞음] 프레임 소유 `focus_pending`이 영역을 떠나도 남아 한참 뒤 돌아오면 옛 주장으로 포커스·스크롤이 갔다. 고침: `ClaimsSection`이 사라질 때(`use_drop`, 프레임이 함께 내려가는 경우를 위해 `try_write`) `focus_applied()`로 대기만 끝내고 초안·보존된 요청·성공 줄은 그대로 둔다. 같은 영역의 공식 뷰 전환은 섹션을 언마운트하지 않으므로 R6 경로는 그대로 전달된다. 시험 `leaving_the_screen_ends_a_pending_focus_but_keeps_the_draft_and_the_success_line`(`VirtualDom`으로 섹션을 내림; 보이는 동안은 대기 유지가 양성 대조); 가드는 아래.
+- P3 [맞음] 공식 뷰 e2e가 주장이 DOM에 들어온 직후 바로 Exploration으로 바꿔 숨은 동안의 시도를 증명하지 못했다. 고침: 섹션이 숨은 기록 때문에 미룬 새 주장의 id를 `data-focus-deferred`(앱의 표식, 사용자 문장 아님)로 내고, e2e가 `claimFocusDeferred` helper로 그 표식을 기다린 뒤 `not.toBeFocused`를 확인하고 나서 Exploration으로 돌아간다(시간 대기 없음).
+
+- G1 [맞음] 전체 게이트에서 `crates/server/tests/client_relay_interpretation_access.rs`의 `client_opinions_and_interpretations_are_member_recorded_refused_alike_and_read_alike`가 실패했다: 비구성원의 `submit_workbench` 거절이 계획된 F2 변경(`workbench_failure`)으로 코드 있는 `not found (details: TopicUnavailable)`가 됐는데 기대값은 코드 없는 `not found`였다. 제품 코드는 그대로이고 시험의 기대값만 코드 있는 형태(`topic_unavailable("not found")`)로 고쳤다(실제 사안과 무작위 사안의 거절이 같고 아무것도 쓰이지 않는다는 요점은 그대로). `crates/server/tests` 전체를 훑어 `submit_workbench` 결과를 `not_found`와 견주는 다른 곳을 찾았으나 없다(다른 파일의 `not_found`는 읽기·다른 명령의 거절 비교). 그 훑기는 `not_found` 변수 이름이 가까이 있는 비교만 찾아 `topic_workbench_access.rs:426`(`denied_read`라는 다른 이름의 읽기 거절 문자열과 `submit` 결과를 견줌)을 놓쳤다: 같은 파일의 `submit` 헬퍼 결과를 어떤 변수와 견주든(이름 무관) 거절 문자열 단언을 모두 봐야 한다. 이 파일에서는 `submit`의 거절 단언 세 곳(:426 비구성원 쓰기, 근거 인용 거절, 관계 대상 거절)을 `denied_write`로 고쳤다. 이 지점도 같은 방식으로 `denied_write`(메시지 `not found` + `TopicUnavailable` 코드)로 고쳤다. 부수 사실: 접근 불가 자료·관계 대상의 `WorkbenchError::NotFound`도 같은 코드 거절이 된다(계획 D10의 "`NotFound` → `topic_refused`" 그대로의 결과이고, 메시지는 같다)(읽기 쪽 `denied_read` 단언은 읽기라 그대로). 시험: `cargo test -p ideapot-server --test topic_workbench_access`.
+
+**수치 변경.** e2e 테스트가 3개 늘어 스택당 195 tests(68 files)다. 위의 동결 계약(:122)·F4 문장의 192는 그대로 두고 여기에 적는다; README의 수치는 195로 맞췄다.
 
 ## Design Notes
 
@@ -272,3 +321,11 @@ pub(crate) struct OnDemand { open: bool, recorded: Option<Uuid>, focus_pending: 
 13. **위험 `high`.** 티켓 `medium`에서 올림(머리말 이유).
 
 **STOP S1 — 해소(2026-11-13, 사용자 (c)).** S-02의 나머지 작성 폼(`Review claim`, 이의 세 가지, `Revise purpose`, `Propose invariant`·`Revise invariant`, `Relate claims`)은 새 엔트리 21이 맡는다(8 뒤, 15 앞; 19는 21 뒤). 이 계획은 주장 작성 폼만 한다. 기록: Plan Change Log.
+
+## Auto Run Result
+
+- status: built. 기준 revision `8dd133f`.
+- 게이트(`/tmp/ideapot-32-gates.sh`): fmt, clippy(기본·s3·extract), local/s3 blob, extraction, pg_ignored, conformance, `xtask verify`(experience-check 0 violations / 154 items와 양성 대조), wasm build·clippy, license 통과. workspace test는 첫 실행에서 server 통합 시험 두 개(G1: `submit_workbench`의 코드 거절로 바뀐 기대값)가 실패했고, 시험만 고친 뒤 `--no-fail-fast` 확인을 거쳐 3184 passed / 0 failed. web lib 657.
+- e2e 전체(최종 트리): PG 193 passed, 1 failed(`invariant-impact.spec.ts:28` goto 15 s 부하 flake), 1 did not run(`sharing-defaults`, 의존). Turso 193 passed, 1 failed(`connector-failures.spec.ts:86` 소유자 알림 수를 poll 없이 한 번 읽는 기존 경쟁), 1 did not run. 새 스택 표적 재실행: PG `invariant-impact` 1/1과 `sharing-defaults --no-deps` 1/1, Turso `connector-failures` 3/3과 `sharing-defaults --no-deps` 1/1 통과. 스택당 195 tests / 68 files(`existing` 67; 계약의 192에 리뷰 E6·E7의 3개를 더함, Review Triage Log).
+- 기본 보기 예산(보고만): 12.6과 같음(topic-evidence 3534px로 +5px, 닫힌 폼의 성공 문장 자리). 폼은 닫힌 채 시작한다.
+- 리뷰: thorough lens 4개(edge Rust·edge e2e·intent·audit, gpt-6.1-sol·terra)와 패치 검증 리뷰(sol). 구현자 sonnet-5.5와 다름. 위 Review Triage Log(R1–R12, E1–E7, P1–P3, G1).

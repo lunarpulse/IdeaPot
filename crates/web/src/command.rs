@@ -194,6 +194,25 @@ impl<T: Command> Retry<T> {
         Some(request)
     }
 
+    /// A submission of a form that stays open while an outcome is unknown.
+    /// With no unknown outcome it is [`Retry::submit`]. With one, only the
+    /// retained request unchanged is sent again (the same command id, to
+    /// confirm it); a changed candidate sends nothing and is `Err(Edited)`,
+    /// so the earlier request is never replaced before it is confirmed.
+    /// `Ok(None)`: a request is in flight.
+    pub(crate) fn resubmit(&mut self, version: u64, candidate: T) -> Result<Option<T>, Edited> {
+        if !self.unknown {
+            return Ok(self.submit(version, |_| candidate));
+        }
+        let Some(previous) = self.request.clone() else {
+            return Err(Edited);
+        };
+        if candidate.with_command_id(previous.command_id()) != previous {
+            return Err(Edited);
+        }
+        Ok(self.recover())
+    }
+
     pub(crate) fn succeeded(&mut self) {
         *self = Self::new();
     }
@@ -212,6 +231,10 @@ impl<T: Command> Retry<T> {
         }
     }
 }
+
+/// The input changed while an earlier request's outcome is still unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Edited;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Outcome {
@@ -394,5 +417,81 @@ fn OutcomeText(id: String, outcome: Outcome) -> Element {
         }
     } else {
         rsx! { p { id: "{id}-error", role: "alert", "{outcome.text}" } }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Say {
+        command_id: Uuid,
+        text: &'static str,
+    }
+
+    impl Command for Say {
+        fn command_id(&self) -> Uuid {
+            self.command_id
+        }
+        fn with_command_id(self, command_id: Uuid) -> Self {
+            Self { command_id, ..self }
+        }
+    }
+
+    fn say(text: &'static str) -> Say {
+        Say {
+            command_id: Uuid::now_v7(),
+            text,
+        }
+    }
+
+    #[test]
+    fn an_unknown_outcome_resubmits_only_the_unchanged_request() {
+        let mut retry = Retry::<Say>::new();
+        let sent = retry
+            .resubmit(1, say("hello"))
+            .expect("nothing is unconfirmed yet")
+            .expect("not in flight");
+        retry.failed(&Failure::Unknown);
+
+        // Changed input: nothing is sent and the earlier request stays.
+        assert_eq!(retry.resubmit(1, say("changed")), Err(Edited));
+        assert_eq!(retry.request, Some(sent.clone()));
+        assert!(retry.unknown);
+
+        // The same input again is the very same request, the same command id.
+        let again = retry
+            .resubmit(1, say("hello"))
+            .expect("unchanged input confirms")
+            .expect("not in flight");
+        assert_eq!(again, sent);
+        assert!(retry.pending);
+
+        // While it is in flight another submit sends nothing.
+        assert_eq!(retry.resubmit(1, say("hello")), Ok(None));
+    }
+
+    #[test]
+    fn without_an_unknown_outcome_resubmit_is_submit() {
+        let mut retry = Retry::<Say>::new();
+        let first = retry
+            .resubmit(1, say("hello"))
+            .expect("free")
+            .expect("not in flight");
+        retry.failed(&Failure::Rejected("no".into()));
+        // A rejected request is retained for unchanged input and replaced by a
+        // new command for changed input.
+        let same = retry
+            .resubmit(1, say("hello"))
+            .expect("free")
+            .expect("not in flight");
+        assert_eq!(same, first);
+        retry.failed(&Failure::Rejected("no".into()));
+        let other = retry
+            .resubmit(1, say("other"))
+            .expect("free")
+            .expect("not in flight");
+        assert_ne!(other.command_id, first.command_id);
     }
 }

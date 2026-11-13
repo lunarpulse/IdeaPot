@@ -20,6 +20,11 @@ enum Screen {
     LoginFailed,
     Topics(Option<Result<Vec<ideapot_wire::TopicListItemWire>, String>>),
     Outcome(Option<crate::home::OpenOutcome>),
+    /// The record-claim form of a conditional assumption with three problems.
+    ClaimForm,
+    /// The sentence beside the claim toggle after a confirmed record.
+    Recorded,
+    Status(crate::form::FormStatus),
 }
 
 #[component]
@@ -47,6 +52,53 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
         Screen::LoginFailed => rsx! { crate::login::LoginBody { failed: true } },
         Screen::Topics(topics) => rsx! { crate::home::TopicsList { topics } },
         Screen::Outcome(outcome) => rsx! { crate::home::OpenOutcomeMessage { outcome } },
+        Screen::ClaimForm => {
+            use crate::claim_form::{ClaimDraft, ClaimField, RecordClaimFormView};
+            use crate::form::{FormStatus, Issue, Issues};
+            let draft = ClaimDraft {
+                state: crate::workbench::CONDITIONAL_ASSUMPTION.into(),
+                ..ClaimDraft::default()
+            };
+            let issues = Issues::new(vec![
+                Issue {
+                    field: ClaimField::Condition,
+                    message: Msg::ClaimConditionRequired,
+                },
+                Issue {
+                    field: ClaimField::Body,
+                    message: Msg::ClaimBodyRequired,
+                },
+                Issue {
+                    field: ClaimField::Form,
+                    message: Msg::ClaimFormRequired,
+                },
+            ]);
+            let statements = vec![ideapot_wire::workbench::ClientStatementCandidateWire {
+                statement: 1,
+                version: 2,
+                kind: ideapot_wire::client_relay::ClientStatementKindWire::Answer,
+                question: Some(4),
+                recorder: "consultant".into(),
+                source_time_micros: 86_400_000_000,
+                superseded_by: Some(3),
+            }];
+            rsx! {
+                RecordClaimFormView {
+                    draft,
+                    issues,
+                    status: Some(FormStatus::Invalid(3)),
+                    busy: false,
+                    materials: vec![],
+                    statements,
+                    onedit: |_| {},
+                    onsubmit: |_| {},
+                }
+            }
+        }
+        Screen::Recorded => rsx! { crate::claim_record::RecordedOutcome {} },
+        Screen::Status(status) => {
+            rsx! { crate::form::FormStatusLine { id: "status".to_string(), status: Some(status) } }
+        }
     }
 }
 
@@ -475,4 +527,121 @@ fn unknown_refusal_code_renders_generic() {
     assert!(!html.contains("not found"), "{html}");
     let html = refusal_html(UiLocale::Ko, &unknown);
     assert!(html.contains("요청이 거절되었습니다."), "{html}");
+}
+
+/// The record-claim form with problems, in Korean: every sentence the entry
+/// owns is Korean (the choice values stay the server's English tokens), and
+/// none of its English catalog values is left.
+#[test]
+fn the_record_claim_form_with_problems_renders_korean_and_keeps_the_server_tokens() {
+    let korean = render(UiLocale::Ko, Screen::ClaimForm);
+    for text in [
+        "주장 내용",
+        "기여 형태",
+        "검증 상태",
+        "확인 조건",
+        "검토 결과",
+        "유효 범위",
+        "읽을 수 있는 근거",
+        "이 주장이 해석하는 고객 진술(선택)",
+        "직접 고르세요",
+        "주장 내용을 입력하세요",
+        "기여 형태를 고르세요",
+        "조건부 가정에는 확인 조건이 필요합니다",
+        "제출하지 않았습니다: 고칠 항목이 3개 있습니다.",
+        "조건부 가정에는 확인 조건이, 검증된 사실에는 검토 결과와 읽을 수 있는 근거가 필요합니다.",
+        "고객 진술 1 — 질문 4에 대한 고객 답변 · 1970-01-02에 말함 · 기록자 consultant · 문구 v2 · 진술 3로 대체됨",
+        "아직 없음",
+        "주장 기록하기</button>",
+        "aria-label=\"주장 기록하기\"",
+        "<option value=\"Conditional assumption\" selected=true>조건부 가정</option>",
+        "<option value=\"Verified fact\">검증된 사실</option>",
+        "<option value=\"If premise\">if 전제</option>",
+        "<option value=\"Claim\">주장</option>",
+    ] {
+        assert!(korean.contains(text), "{text}: {korean}");
+    }
+    // The option values are request tokens, not text: leave them out, and
+    // no English catalog value is left on the form.
+    let mut text_only = String::new();
+    let mut rest = korean.as_str();
+    while let Some(at) = rest.find(" value=\"") {
+        text_only.push_str(&rest[..at]);
+        let after = &rest[at + " value=\"".len()..];
+        rest = &after[after.find('"').expect("a closed value") + 1..];
+    }
+    text_only.push_str(rest);
+    assert_eq!(
+        english_values_missing_from(&text_only),
+        Vec::<String>::new(),
+        "{korean}"
+    );
+    // Positive control: the same form in English does carry them.
+    let english = render(UiLocale::En, Screen::ClaimForm);
+    assert!(
+        !english_values_missing_from(&english).is_empty(),
+        "{english}"
+    );
+    for text in [
+        "Claim body is required",
+        "Not submitted: 3 fields need attention.",
+    ] {
+        assert!(english.contains(text), "{text}: {english}");
+    }
+    // The success presentation itself: the polite status line, in Korean, and
+    // no English catalog value on it.
+    let recorded = render(UiLocale::Ko, Screen::Recorded);
+    assert!(
+        recorded.contains("id=\"record-claim-outcome\""),
+        "{recorded}"
+    );
+    assert!(recorded.contains("role=\"status\""), "{recorded}");
+    assert!(
+        recorded.contains("<span>주장을 기록했습니다.</span>"),
+        "{recorded}"
+    );
+    assert_eq!(
+        english_values_missing_from(&recorded),
+        Vec::<String>::new(),
+        "{recorded}"
+    );
+    // Positive control: English renders the English sentence on the same line.
+    let english_recorded = render(UiLocale::En, Screen::Recorded);
+    assert!(
+        english_recorded.contains("<span>Claim recorded.</span>"),
+        "{english_recorded}"
+    );
+}
+
+#[test]
+fn the_form_status_line_tells_every_outcome_in_korean() {
+    use crate::form::FormStatus;
+    for (status, text, role) in [
+        (
+            FormStatus::Unknown,
+            "결과를 알 수 없습니다: 결과를 확인하지 못했습니다. 입력은 그대로 두었습니다. 다시 제출하면 같은 요청으로 확인합니다.",
+            "alert",
+        ),
+        (
+            FormStatus::UnconfirmedEdited,
+            "앞의 제출이 아직 확인되지 않았습니다. 바꾸기 전에 그대로 다시 제출해 확인하세요.",
+            "alert",
+        ),
+        (FormStatus::TopicUnavailable, "사안을 열 수 없음", "alert"),
+        (
+            FormStatus::Rejected("Withdrawn".into()),
+            "기록하지 않았습니다: Withdrawn. 입력은 그대로 두었습니다.",
+            "alert",
+        ),
+    ] {
+        let html = render(UiLocale::Ko, Screen::Status(status));
+        assert!(html.contains(&format!("<span>{text}</span>")), "{text}: {html}");
+        assert!(html.contains(&format!("role=\"{role}\"")), "{html}");
+    }
+    // No status, no line.
+    let mut vdom = VirtualDom::new(|| {
+        rsx! { crate::form::FormStatusLine { id: "status".to_string(), status: None } }
+    });
+    vdom.rebuild_in_place();
+    assert_eq!(dioxus_ssr::render(&vdom), "");
 }

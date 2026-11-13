@@ -475,3 +475,11 @@
 - 자료 원문 detail-disclosure의 열 때 재확인은 엔트리 15가 같은 `DetailDisclosure`에 더한다. 자료 기록(`MaterialRecord`)·자료 폼은 이전 세대 그대로다.
 - `TopicFrame`(`routes.rs`)의 `experience-check` 범위 편입은 엔트리 9가 비공개 AI 절을 뺀 뒤. 근거와 주장 요약의 영역 맞춤(절 구분 코드가 생긴 뒤)은 epic-locale-completion.
 - 이해와 입장·결정의 "제자리 근거 공개"를 여는 JS(`section_scroll::reveal_fragment_in_relied_evidence`)는 문서 하나에 `hashchange` 처리기 하나를 한 번 묶는다. 영역 화면이 늘어 같은 일을 하게 되면 Rust 쪽 신호로 옮길 만하다.
+
+## Deferred from: epic-experience-conformance 12.8 form conventions (2026-11-13)
+
+- S-02의 나머지 작성 폼(`Review claim`·이의 세 가지·`Revise purpose`·`Propose invariant`·`Revise invariant`·`Relate claims`)은 엔트리 21이 `form.rs`·`SelectControl`·`ChoiceGroup` 위로 옮긴다. 그때 `submission_failure`(`workbench.rs`)의 `"not found"` 비교와 `CITATIONS_HELP`의 "(S-11)"(Review claim 폼에 남음)도 카탈로그로 옮기며 없앤다.
+- `command.rs`의 `failure`(`"not found"` 비교)는 그 함수를 쓰는 표면 엔트리(17·18)와 epic-locale-completion이 맡는다. 주장 작성 폼은 `form::classify`가 코드(`topic_read_refusal`)를 먼저 본다.
+- `Controller`/`Recovery`(산출물·고객 중계)는 결과 불명에서 폼을 숨기고 별도 확인 버튼을 둔다. 주장 작성 폼은 폼을 열어 둔 채 같은 입력의 제출로 확인한다(`Retry::resubmit`). 엔트리 17·18이 `form.rs`로 옮길 때 하나로 맞춘다.
+- 확인 조건만 조건부 필드로 둔 선택(검토 결과·근거는 모든 상태에서 보임)의 재검토는 엔트리 14 내부 사용 관찰에서 한다.
+- `WorkbenchError::NotFound`는 `submit_workbench`에서 접근할 수 없는 사안과 접근할 수 없는 인용 자료·관계 대상을 모두 뜻한다(AD-8: 서로 구별되지 않음). `workbench_failure`의 코드 거절 매핑 때문에 주장 작성 폼은 인용한 자료나 관계 대상을 읽을 수 없게 된 경우에도 "Topic unavailable"이라고 말한다. 둘을 가르려면 application 계층의 오류 변경이 필요하다 — 담당: 엔트리 21(또는 그 변경이 요구하는 application 변경). 배경: `story-form-conventions-plan.md` Review Triage Log G1.

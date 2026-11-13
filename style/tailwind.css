@@ -544,6 +544,64 @@
     line-height: var(--ds-type-meta-line-height);
   }
 
+  .choice-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .choice-group__option {
+    display: flex;
+    align-items: center;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    min-height: var(--ds-space-control-min);
+    color: var(--ds-color-ink-primary);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+    overflow-wrap: anywhere;
+  }
+  .choice-group__check {
+    appearance: none;
+    display: inline-grid;
+    flex: none;
+    place-content: center;
+    box-sizing: border-box;
+    width: var(--ds-space-control-min);
+    height: var(--ds-space-control-min);
+    margin: 0;
+    background-color: var(--ds-color-surface-raised);
+    border: 1px solid var(--ds-color-control-border);
+    border-radius: var(--ds-radius-sm);
+    cursor: pointer;
+  }
+  .choice-group__check:checked {
+    background-color: var(--ds-color-primary);
+    border-color: var(--ds-color-primary);
+  }
+  .choice-group__check:checked::before {
+    content: "✓";
+    color: var(--ds-color-on-primary);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-heading-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: 1;
+  }
+  .form-fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-3);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
   .feedback-message {
     display: flex;
     align-items: flex-start;
@@ -1046,8 +1104,14 @@
     }
   }
 
+  .claim-record:focus,
+  .choice-group:focus {
+    outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
+    outline-offset: var(--ds-space-1);
+  }
   .action-control:focus-visible,
   .input-control__field:focus-visible,
+  .choice-group__check:focus-visible,
   .topic-link:focus-visible,
   .link-control:focus-visible,
   .skip-link:focus-visible,
