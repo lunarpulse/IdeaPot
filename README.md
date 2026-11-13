@@ -70,6 +70,54 @@ When recreating the devcontainer from the host, keep both Compose files
 (`docker-compose.yml` and `docker-compose.k3d.yml`) and rebuild the image; see
 MagicPot's README. Never remove the data PVC or the namespace for this operation.
 
+### ☸️ Alternative: attachments in the shared RustFS on the host k3d-dev cluster
+
+The host's `k3d-dev` cluster runs one shared RustFS 1.0.4 (the same tag and digest as the
+compose `e2e` profile) for several projects: namespace `object-storage`, owned by the host's
+`~/Projects/infrastructure/object-storage/rustfs` (README there). The devcontainer reaches its
+S3 API as `http://k3d-dev-server-0:31920` (path-style, plain HTTP, region `us-east-1`; NodePort
+registered in `Projects/_shared/k8s/README.md`). The compose `e2e` profiles keep their own
+RustFS.
+
+IdeaPot gets bucket `ideapot-attachments` and a key scoped to it: list the bucket, get/put/delete
+its objects, read its versioning and object lock configuration, and create only this bucket name.
+It cannot touch other buckets, change bucket configuration or reach the admin API. The RustFS
+root key stays in the cluster.
+
+**The bucket must never have versioning (`Enabled` or `Suspended`), object lock or a default
+retention**: the server, daemon and CLI refuse to start against such a bucket, and IdeaPot's key
+cannot set them.
+
+**On the host** (once; idempotent, never prints keys):
+
+```bash
+cd ~/Projects/infrastructure
+python3 object-storage/rustfs/rustfs.py project ideapot ideapot-attachments --profile app --app-creates-bucket
+python3 object-storage/rustfs/rustfs.py env ideapot --out ~/Projects/Tools/MagicPot/IdeaPot/.env.k3d.rustfs \
+  --prefix IDEAPOT_S3_ --extra IDEAPOT_BLOB_BACKEND=s3   # mode 0600, git-ignored; --replace regenerates
+```
+
+`.env.k3d.rustfs.example` lists the keys. **In the devcontainer**:
+
+```bash
+cd ~/dev_ws/IdeaPot
+set -a; . ./.env; . ./.env.k3d; . ./.env.k3d.rustfs; set +a
+CHECK=~/dev_ws/.devcontainer/scripts/check_k3d_services.sh
+S3_ACCESS_KEY_ID="$IDEAPOT_S3_ACCESS_KEY_ID" S3_SECRET_ACCESS_KEY="$IDEAPOT_S3_SECRET_ACCESS_KEY" \
+  bash "$CHECK" s3 --port "${IDEAPOT_S3_ENDPOINT##*:}" --bucket "$IDEAPOT_S3_BUCKET" \
+  --deny-bucket rustfs-deny-check --allow-missing-bucket   # drop --allow-missing-bucket once created
+cargo run -p ideapot-cli -- blob-bucket create   # first run creates the bucket
+```
+
+With a scoped key, RustFS 1.0.4 answers a create of an existing bucket with `409
+BucketAlreadyExists` (only its root key counts as a bucket owner), so `blob-bucket create`
+succeeds on the run that creates the bucket and fails on later runs. The server and daemon never
+create buckets; their startup check reads versioning and object lock and is unaffected.
+
+The RustFS volume is **not backed up**. Deleting its PVC or the `object-storage` namespace
+detaches the data; deleting the retained volume, the k3d cluster or the node's Docker volume
+destroys it.
+
 
 ---
 

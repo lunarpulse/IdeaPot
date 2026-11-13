@@ -23,10 +23,13 @@ node_modules/
 test-results/
 playwright-report/
 .env
-# k3d mode credentials (generated, mode 0600) and the script's temp files; the example is tracked
+# k3d mode credentials (generated, mode 0600) and the generators' temp files; the examples are tracked
 .env.k3d
 .env.k3d.*
 !.env.k3d.example
+# Shared k3d RustFS: IdeaPot's bucket-scoped key, written by infrastructure's rustfs.py env
+.env.k3d.rustfs
+!.env.k3d.rustfs.example
 # Grafana service-account token for `cargo xtask observe` (GRAFANA_TOKEN_FILE)
 .grafana-token
 
