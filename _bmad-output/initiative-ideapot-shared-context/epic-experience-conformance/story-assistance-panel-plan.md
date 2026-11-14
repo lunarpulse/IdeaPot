@@ -3,7 +3,7 @@ title: '비공개 AI 보조 패널(S-03)과 공유 미리보기(S-04) 연결'
 type: 'feature'
 ticket: '9'
 created: '2026-11-13'
-status: 'built'
+status: done
 baseline_revision: 'fc760e7eaa89958052dde874ba4d2f987be2660c'
 route: 'full'
 route_source: 'auto'
