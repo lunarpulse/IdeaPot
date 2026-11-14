@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { attributeStatusCommit, decisionPanel as panel, form, goToArea, openDecision, ready, readyDecisionHydrated, sharingPreview, signIn, submitForm, topicVersion as understandingVersion, understanding, workbenchRoot } from "./support";
+import { attributeStatusCommit, decisionPanel as panel, form, goToArea, materialState, openDecision, ready, readyDecisionHydrated, sharingPreview, signIn, submitForm, topicVersion as understandingVersion, understanding, workbenchRoot } from "./support";
 import type { TopicArea } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -117,13 +117,16 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     // The member keeps the decision area, and its open preview, through the withdrawal made on the evidence area.
     await goToArea(owner, "evidence");
     const record = owner.locator(`#material-${withdrawn}`);
+    // Before the withdrawal a new version is offered (the positive control for its absence below).
+    await expect(record.getByRole("button", { name: "Register a new version", exact: true })).toBeVisible();
     const withdrawForm = await form(record, "Withdraw material");
     const reason = "The registrant no longer stands behind the original";
     await withdrawForm.getByLabel("Reason", { exact: true }).fill(reason);
     await withdrawForm.getByRole("button", { name: "Withdraw material", exact: true }).click();
     await expect(record).toContainText(`Withdrawn by ${handles[0]} on`);
     await expect(record).toContainText(reason);
-    await expect(record.getByRole("form", { name: "Register new version", exact: true })).toHaveCount(0);
+    await expect(materialState(record)).toContainText("Withdrawn");
+    await expect(record.getByRole("button", { name: "Register a new version", exact: true })).toHaveCount(0);
     await expect(panel(member).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
     await expect(panel(member)).toContainText(`“${withdrawnTitle}” was withdrawn`);
     await expect(panel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
@@ -141,6 +144,9 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await lossForm.getByRole("button", { name: "Report original location unavailable", exact: true }).click();
     await expect(lossRecord).toContainText(`Original location unavailable (reported by ${handles[1]} on`);
     await expect(lossRecord).toContainText("The publisher removed the original location");
+    // A different named state from the withdrawal (whose record names it).
+    await expect(materialState(lossRecord)).toContainText("Original location unavailable");
+    await expect(materialState(lossRecord)).not.toContainText("Withdrawn");
     await expect(member.locator(`#claim-${lostClaim}`)).toContainText("Evidence withdrawn/unavailable");
     await goToArea(member, "decision");
     await expect(panel(member)).toContainText(`“${lostTitle}” has an unavailable original location`);

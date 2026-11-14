@@ -90,6 +90,8 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
 
     // Notifications refresh materials registered by another member without a reload.
     const freshTopicTitle = `New topic attachment ${unique}`;
+    // The earlier success closed the consultant's form; it opens again.
+    await form(consultant, "Register material");
     await registration.getByLabel("Material title").fill(freshTopicTitle);
     await registration.getByLabel("Material file").setInputFiles({ name: "new-topic.md", mimeType: "text/markdown", buffer: Buffer.from("New topic material") });
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });

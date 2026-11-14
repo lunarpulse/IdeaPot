@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
-import { contextSummary, decisionPanel as panel, disclosureSummary, form, goToArea, noLeaks, partialPerspectiveNotice, readyOverview, reloadWorkbench, routes, sharingPreview, signIn, submitForm, topicCommit, understanding, workbenchRoot } from "./support";
+import { contextSummary, decisionPanel as panel, form, goToArea, materialBody, noLeaks, partialPerspectiveNotice, readyOverview, reloadWorkbench, routes, sharingPreview, signIn, submitForm, topicCommit, understanding, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["jimin", "junho", "minseo"];
@@ -67,7 +67,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
       await expect(record).toContainText("Version 1");
       await expect(record).toContainText("Topic members");
       await record.getByRole("button", { name: "Open material", exact: true }).click();
-      await expect(record.locator(":scope > pre")).toHaveText(readFileSync(materialPath(filename), "utf8"));
+      await expect(materialBody(record)).toHaveText(readFileSync(materialPath(filename), "utf8"));
       await record.getByRole("button", { name: "Close material", exact: true }).click();
     }
     await expect(jimin.locator(`#material-${plan}`)).toContainText("jimin · Version 1");
@@ -239,8 +239,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await jimin.evaluate(value => { (window as Window & { kf2Document?: string }).kf2Document = value; }, unique);
     await goToArea(minseo, "evidence");
     const notesRecord = minseo.locator(`#material-${notes}`);
-    await disclosureSummary(notesRecord, "Register new version").click();
-    const revision = notesRecord.getByRole("form", { name: "Register new version", exact: true });
+    const revision = await form(notesRecord, "Register new version");
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles(materialPath("client-interview-notes-v2.md"));
     const changeReason = "Cedar can no longer attend guided setup and requests an asynchronous path.";
     await revision.getByLabel("Reason for new version", { exact: true }).fill(changeReason);
@@ -275,10 +274,10 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(oldNotes).toContainText("minseo · Version 2");
     await oldNotes.getByText("Version history", { exact: true }).click();
     await oldNotes.getByRole("button", { name: "Open version 1", exact: true }).click();
-    await expect(oldNotes.locator(":scope > pre")).toHaveText(readFileSync(materialPath("client-interview-notes.md"), "utf8"));
+    await expect(materialBody(oldNotes)).toHaveText(readFileSync(materialPath("client-interview-notes.md"), "utf8"));
     await expect(oldNotes.getByText("Showing version 1; the current version is 2.", { exact: true })).toBeVisible();
     await oldNotes.getByRole("button", { name: "Open version 2", exact: true }).click();
-    await expect(oldNotes.locator(":scope > pre")).toHaveText(readFileSync(materialPath("client-interview-notes-v2.md"), "utf8"));
+    await expect(materialBody(oldNotes)).toHaveText(readFileSync(materialPath("client-interview-notes-v2.md"), "utf8"));
     for (const page of [jimin, junho]) await noLeaks(page, [privateQuestion, answerMarker]);
     for (const [index, page] of pages.entries()) {
       await goToArea(page, "understanding");

@@ -185,6 +185,26 @@ const SCOPE: &[ScopeEntry] = &[
         checks: Checks::Both,
     },
     ScopeEntry {
+        path: "crates/web/src/materials.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/material_forms.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/permission_panel.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/online_material.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
         path: "crates/web/src/topic_links.rs",
         items: None,
         checks: Checks::Both,
@@ -201,7 +221,6 @@ const SCOPE: &[ScopeEntry] = &[
             "EvidenceBody",
             "RelationsSection",
             "InvariantsSection",
-            "MaterialsSection",
             "InvariantHistory",
             "Objections",
         ]),

@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
 import {
-  cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, live, noLeaks, notified, onlinePreview,
-  onlineRegister, openEvidence, openMembersFixture, openSession, probe, readAgainButton, ready, register, reloadWorkbench, replay, routes, seedMembersTopic, signInMembers,
+  cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, goToArea, live, noLeaks, notified, onlinePreview,
+  onlineRegister, onlineRegistered, openEvidence, openMembersFixture, openSession, probe, readAgainButton, ready, register, reloadWorkbench, replay, routes, seedMembersTopic,
+  signInMembers,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -38,8 +39,6 @@ const fetchableNow = "The document can be fetched now. Preview it again before r
 const stored = "What will be stored: the address, the source, the collection time, the version and the text copy below.";
 const storedUnconfirmed = "What will be stored: the address, the source, the collection time and this reason. The material is marked unconfirmed and is never offered as evidence or AI context.";
 const neverOffered = "Never offered as evidence or AI context.";
-const unknownOutcome = "Outcome unknown: the online material may have been registered.";
-const retryLabel = "Retry registering the online material";
 const reasons = {
   denied: "The source denied access",
   tooLarge: "The document exceeds the size limit",
@@ -141,6 +140,8 @@ test("a member previews an allowed online document and registers it for themselv
     const receipt = JSON.parse(registered.text) as Receipt;
     expect(Object.keys(receipt).sort()).toEqual(receiptKeys);
     expect(await fakeHits(path)).toBe(2);
+    // The form closed on the receipt, says so beside its opener and moved the focus to the new record.
+    await onlineRegistered(owner, receipt);
 
     const record = owner.locator(`#material-${receipt.material_id}`);
     await expect(record.getByRole("heading", { name: title, exact: true })).toBeVisible();
@@ -158,7 +159,9 @@ test("a member previews an allowed online document and registers it for themselv
     await expect(source.getByText(/^Unconfirmed: /)).toHaveCount(0);
     await expect(record.getByText(`Original location: ${address}`, { exact: true })).toBeVisible();
     await expect(record.getByText(`Original version: ${tracerDocument.etag}`, { exact: true })).toBeVisible();
-    await expect(disclosureSummaryContaining(record, "Register new version")).toHaveCount(0);
+    // An online material is never revised (its other action is offered).
+    await expect(record.getByRole("button", { name: "Withdraw this material", exact: true })).toBeVisible();
+    await expect(record.getByRole("button", { name: "Register a new version", exact: true })).toHaveCount(0);
     await record.getByRole("button", { name: "Open material", exact: true }).click();
     await expect(record.getByText("Stored copy", { exact: true })).toBeVisible();
     const storedCopy = record.locator("pre").filter({ hasText: copy.marker });
@@ -359,7 +362,7 @@ test("failed fetches show their reason and register only as unconfirmed, never a
     const refusedChange = await onlineRegister(owner, "Register online material");
     expect(refusedChange.response.ok(), refusedChange.text).toBe(false);
     expect(refusedChange.text).toContain(changed);
-    await expect(alerted(owner, changed)).toBeVisible();
+    await expect(alerted(owner, `Not committed: ${changed} Your inputs are retained.`)).toBeVisible();
     expect(await fakeHits(changedPath)).toBe(2);
 
     // A document that fails in the preview but answers at registration is refused as unconfirmed.
@@ -373,7 +376,7 @@ test("failed fetches show their reason and register only as unconfirmed, never a
     const refusedRecovery = await onlineRegister(owner, "Register as unconfirmed");
     expect(refusedRecovery.response.ok(), refusedRecovery.text).toBe(false);
     expect(refusedRecovery.text).toContain(fetchableNow);
-    await expect(alerted(owner, fetchableNow)).toBeVisible();
+    await expect(alerted(owner, `Not committed: ${fetchableNow} Your inputs are retained.`)).toBeVisible();
     expect(await fakeHits(laterPath)).toBe(2);
 
     // Fence: a second Topic members material arrives after both refusals; the topic has the unconfirmed material and two fences only.
@@ -407,7 +410,9 @@ test("a lost registration response keeps its recovery through live updates and R
       await route.abort("failed");
     }, { times: 1 });
     await previewed.preview.getByRole("button", { name: "Register online material", exact: true }).click();
-    await expect(owner.getByText(unknownOutcome, { exact: true })).toBeVisible();
+    // The form stays open with its preview and says the outcome is unknown.
+    await expect(previewed.form.getByRole("alert")).toHaveText(formUnknown);
+    await expect(owner.getByRole("button", { name: "Register a material", exact: true })).toHaveAttribute("aria-expanded", "true");
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
     expect(lost!.body).not.toBeNull();
@@ -418,18 +423,29 @@ test("a lost registration response keeps its recovery through live updates and R
     const lostResult = JSON.parse(lost!.text) as Receipt;
     expect(Object.keys(lostResult).sort()).toEqual(receiptKeys);
     expect(await fakeHits(path)).toBe(2);
-    const retry = owner.getByRole("button", { name: retryLabel, exact: true });
+    // Confirming is pressing the same register button again, under the kept preview.
+    const retry = previewed.preview.getByRole("button", { name: "Register online material", exact: true });
     await expect(retry).toBeEnabled();
 
     // A live update and an explicit Reload keep the retained request and its recovery.
     const fenceTitle = `Lost fence ${unique}`;
     register(directory, topic, fenceTitle);
     await expect(owner.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible(cliLive);
-    await expect(owner.getByText(unknownOutcome, { exact: true })).toBeVisible();
+    await expect(previewed.form.getByRole("alert")).toHaveText(formUnknown);
     await expect(retry).toBeEnabled();
     await reloadWorkbench(owner);
     await expect(owner.locator(`#material-${lostResult.material_id}`).getByRole("heading", { name: title, exact: true })).toBeVisible();
-    await expect(owner.getByText(unknownOutcome, { exact: true })).toBeVisible();
+    await expect(previewed.form.getByRole("alert")).toHaveText(formUnknown);
+    await expect(retry).toBeEnabled();
+
+    // A move to another area and back: the form is still open before anything reopens it, and keeps its preview, inputs and unknown status.
+    await goToArea(owner, "overview");
+    await goToArea(owner, "evidence");
+    await expect(owner.getByRole("button", { name: "Register a material", exact: true })).toHaveAttribute("aria-expanded", "true");
+    await expect(previewed.form.getByRole("alert")).toHaveText(formUnknown);
+    await expect(previewed.preview).toBeVisible();
+    await expect(previewed.form.getByLabel("Address", { exact: true })).toHaveValue(address);
+    await expect(previewed.form.getByLabel("Material title", { exact: true })).toHaveValue(title);
     await expect(retry).toBeEnabled();
 
     // The retry is the same request; it returns the original receipt without fetching again or recording a second material.
@@ -440,8 +456,9 @@ test("a lost registration response keeps its recovery through live updates and R
     expect(receipt.ok(), await receipt.text()).toBe(true);
     expect(receipt.request().postData()).toBe(lost!.body);
     expect(await receipt.json()).toEqual(lostResult);
-    await expect(retry).toHaveCount(0);
-    await expect(owner.getByText(unknownOutcome, { exact: true })).toHaveCount(0);
+    await onlineRegistered(owner, lostResult);
+    await expect(retry).toBeHidden();
+    await expect(owner.getByText(formUnknown, { exact: true })).toHaveCount(0);
     await expect(materialsOf(owner).getByRole("heading", { name: title, exact: true })).toHaveCount(1);
     await expect(materialsOf(owner).getByRole("article")).toHaveCount(2);
     expect(await fakeHits(path)).toBe(2);

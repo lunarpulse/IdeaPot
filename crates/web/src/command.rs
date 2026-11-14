@@ -25,6 +25,12 @@ pub(crate) fn topic_command_ports(
 }
 
 pub(crate) const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+/// The sentence of a refusal that says the topic cannot be reached.
+pub(crate) const UNAVAILABLE: &str = "Topic unavailable";
+/// What the server says of a topic or record the member may not know, and of
+/// a service it cannot reach (request tokens: the screens never show them).
+pub(crate) const NOT_FOUND: &str = "not found";
+pub(crate) const SERVICE_UNAVAILABLE: &str = "unavailable";
 
 /// How a submission failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,8 +49,8 @@ pub(crate) fn failure(error: &ServerFnError) -> Failure {
     match error {
         ServerFnError::ServerError { message, .. } => match message.as_str() {
             CONFLICT => Failure::Conflict,
-            "not found" => Failure::Rejected("Topic unavailable".into()),
-            "Topic workbench unavailable" | "unavailable" => Failure::Unknown,
+            NOT_FOUND => Failure::Rejected(UNAVAILABLE.into()),
+            "Topic workbench unavailable" | SERVICE_UNAVAILABLE => Failure::Unknown,
             other => Failure::Rejected(other.into()),
         },
         _ => Failure::Unknown,

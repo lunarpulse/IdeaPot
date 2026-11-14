@@ -996,3 +996,322 @@ fn the_s02_authoring_forms_with_problems_render_korean_and_keep_the_server_token
         assert!(english.contains(text), "{text}: {english}");
     }
 }
+
+/// The material forms with problems, in Korean: everything the entry owns is
+/// the catalog's (the choice values and the server's sentences stay as the
+/// server says them), and none of its English values is left; the English
+/// render is the positive control.
+#[test]
+fn the_material_forms_with_problems_render_korean_and_keep_the_server_tokens() {
+    use crate::form::{FormStatus, Issue};
+    use crate::material_forms::tests::{
+        render_register_in, render_source_change_in, render_version_in,
+    };
+    use crate::material_forms::{
+        InputKind, OfflineKind, RegisterDraft, RegisterField, SourceChangeField, VersionField,
+    };
+    use crate::materials::OriginalKind;
+    fn invalid<F>(field: F, message: Msg) -> Issue<F> {
+        Issue { field, message }
+    }
+    let register = |locale| {
+        render_register_in(
+            RegisterDraft::default(),
+            vec![
+                invalid(RegisterField::Title, Msg::MaterialTitleRequired),
+                invalid(RegisterField::File, Msg::ChooseRegistrationFile),
+                invalid(RegisterField::Audience, Msg::AudienceRequired),
+            ],
+            Some(FormStatus::Invalid(3)),
+            locale,
+        )
+    };
+    let korean = register(UiLocale::Ko);
+    for text in [
+        "aria-label=\"자료 등록\"",
+        "기여는 사안 구성원 모두에게 보입니다. 자료의 공개 범위는 직접 고른 공개 대상을 따릅니다.",
+        "자료 입력",
+        "파일</label>",
+        "오프라인 기록</label>",
+        "온라인 자료</label>",
+        "자료 제목",
+        "자료 파일",
+        "자료 제목을 입력하세요",
+        "비어 있지 않은 UTF-8 .md 파일, .pdf나 .docx 파일 또는 .png, .jpg, .webp 이미지를 고르세요.",
+        "이 자료를 열 수 있는 사람을 고르세요",
+        "제출하지 않았습니다: 고칠 항목이 3개 있습니다.",
+        "마크다운 원본 미리보기",
+        "<option value=\"Topic members\">사안 구성원</option>",
+        "<option value=\"Only me\">나만</option>",
+        "접근과 효과",
+        "<dt>기본값</dt>",
+        "<dt>내 선택</dt>",
+        "기본값은 새 자료에만 적용되고 이전 자료를 공개하지 않습니다.",
+        "원본 위치",
+        "원본 버전",
+        "작성일(UTC 날짜)",
+        "자료 등록</button>",
+    ] {
+        assert!(korean.contains(text), "{text}: {korean}");
+    }
+    let english = register(UiLocale::En);
+    for msg in [
+        Msg::RegisterMaterialFormName,
+        Msg::MaterialAudienceNote,
+        Msg::MaterialInputLegend,
+        Msg::MaterialTitleLabel,
+        Msg::MaterialFileLabel,
+        Msg::MaterialTitleRequired,
+        Msg::ChooseRegistrationFile,
+        Msg::AudienceRequired,
+        Msg::MarkdownPreviewHeading,
+        Msg::PermissionHeading,
+        Msg::PermissionDefault,
+        Msg::PermissionChoice,
+        Msg::PermissionDefaultNote,
+        Msg::OriginalLocationLabel,
+        Msg::OriginalVersionLabel,
+        Msg::AuthoredOnLabel,
+        Msg::DefaultLoading,
+    ] {
+        let value = Text::new(UiLocale::En).get(msg.clone());
+        assert!(english.contains(value.as_ref()), "English control: {msg:?}");
+        assert!(
+            !korean.contains(value.as_ref()),
+            "English left: {msg:?}: {korean}"
+        );
+    }
+
+    // The offline branch and the image fields.
+    let offline = render_register_in(
+        RegisterDraft {
+            input: InputKind::Offline,
+            offline_kind: Some(OfflineKind::Record),
+            ..RegisterDraft::default()
+        },
+        vec![
+            invalid(RegisterField::OfflineKind, Msg::OfflineKindRequired),
+            invalid(RegisterField::Context, Msg::ContextRequired),
+            invalid(RegisterField::Quote, Msg::QuoteRequired),
+        ],
+        Some(FormStatus::Invalid(3)),
+        UiLocale::Ko,
+    );
+    for text in [
+        "오프라인 기록 종류",
+        "참여 맥락",
+        "직접 인용",
+        "기록자 해석",
+        "<option value=\"Record\" selected=true>직접 기록</option>",
+        "<option value=\"Explanation\">기록자 설명</option>",
+        "<option value=\"Missing\">기록 없음</option>",
+        "오프라인 기록의 종류를 고르세요",
+        "누가 어떤 역할로 참여했는지 입력하세요",
+        "기록의 직접 인용을 입력하세요",
+        "오프라인 기록은 내가 가진 회의 기록이나 종이 기록을 글로 입력한 것입니다.",
+        "직접 인용은 기록 자체의 말입니다.",
+    ] {
+        assert!(offline.contains(text), "{text}: {offline}");
+    }
+    for english in [
+        "Offline record kind",
+        "Participation context",
+        "Direct record",
+        "Recorder explanation",
+        "An offline record is a meeting",
+        "Enter the direct quote of the record",
+    ] {
+        assert!(
+            !offline.contains(english),
+            "English left: {english}: {offline}"
+        );
+    }
+
+    // A new version of an image, a withdrawal and a report.
+    let version = render_version_in(
+        Some(OriginalKind::Image),
+        vec![
+            invalid(VersionField::File, Msg::ChooseImage),
+            invalid(VersionField::Interpretation, Msg::InterpretationRequired),
+            invalid(VersionField::Position, Msg::InterpretationRequired),
+            invalid(VersionField::Reason, Msg::VersionReasonRequired),
+        ],
+        Some(FormStatus::Invalid(4)),
+        UiLocale::Ko,
+    );
+    for text in [
+        "aria-label=\"새 버전 등록\"",
+        "자료 파일",
+        ".png, .jpg, .webp 파일을 고르세요.",
+        "해석과 이미지 안 위치를 입력하세요",
+        "새 버전의 이유를 입력하세요",
+        "이미지 안 위치",
+        "다시 읽기",
+        "제출하지 않았습니다: 고칠 항목이 4개 있습니다.",
+        "새 버전 등록</button>",
+    ] {
+        assert!(version.contains(text), "{text}: {version}");
+    }
+    for english in [
+        "Register new version",
+        "Reason for new version",
+        "Position in image",
+        "Read again",
+    ] {
+        assert!(
+            !version.contains(english),
+            "English left: {english}: {version}"
+        );
+    }
+    let withdrawal = render_source_change_in(
+        true,
+        vec![invalid(
+            SourceChangeField::Reason,
+            Msg::MaterialReasonRequired,
+        )],
+        Some(FormStatus::Invalid(1)),
+        UiLocale::Ko,
+    );
+    for text in [
+        "aria-label=\"자료 철회\"",
+        "이유를 입력하세요",
+        "제출하지 않았습니다: 고칠 항목이 1개 있습니다.",
+        "자료 철회</button>",
+    ] {
+        assert!(withdrawal.contains(text), "{text}: {withdrawal}");
+    }
+    let report = render_source_change_in(false, vec![], None, UiLocale::Ko);
+    assert!(
+        report.contains("aria-label=\"원본 위치 접근 불가 보고\""),
+        "{report}"
+    );
+    assert!(
+        report.contains("원본 위치 접근 불가 보고</button>"),
+        "{report}"
+    );
+    for english in ["Report original location unavailable", "Withdraw material"] {
+        assert!(
+            !report.contains(english) && !withdrawal.contains(english),
+            "{english}"
+        );
+    }
+}
+
+/// The materials section, a source-record and its permission-panel in Korean:
+/// labels, state names, lines, the panel, the opening buttons; the
+/// titles, the server's tokens and sentences stay as they are.
+#[test]
+fn the_materials_section_renders_korean_and_the_english_render_is_the_control() {
+    use crate::form::tests::fixtures;
+    use ideapot_wire::workbench::ChangeReasonWire;
+    let mut withdrawn = fixtures::material(1, "Brief", 2);
+    withdrawn.withdrawal = Some(ChangeReasonWire {
+        reason: "Wrong file".into(),
+        changed_by: "owner".into(),
+        changed_at_micros: 0,
+    });
+    withdrawn.excluded = true;
+    withdrawn.can_share = true;
+    withdrawn.can_revise = true;
+    withdrawn.can_withdraw = true;
+    withdrawn.can_report_access_lost = true;
+    let mut pdf = fixtures::material(2, "Memo", 1);
+    pdf.channel = "PDF".into();
+    pdf.has_original = true;
+    pdf.extraction = Some("Extraction unconfirmed".into());
+    pdf.unconfirmed = true;
+    pdf.excluded = true;
+    pdf.audience = "Only me".into();
+    let mut data = fixtures::topic_data(vec![]);
+    data.materials = vec![withdrawn, pdf];
+    data.inaccessible_evidence_count = 1;
+    let korean = crate::materials::tests::render_in(data.clone(), UiLocale::Ko, true);
+    for text in [
+        "자료",
+        "자료 등록하기</button>",
+        "인용 근거 1개에 접근할 수 없습니다. 독립 검토의 한계이며 반박이 아닙니다.",
+        "owner · 버전 2 ·",
+        "· 사안 구성원</p>",
+        "형식: 마크다운",
+        "상태:",
+        "철회됨",
+        "확인되지 않음",
+        "원본과 추출",
+        "<h4 class=\"type-label\">원본</h4>",
+        "원본 열기",
+        "<h4 class=\"type-label\">추출</h4>",
+        "원본 위치: ",
+        "작성일: 알 수 없음",
+        "이 자료를 인용한 주장",
+        "접근과 효과",
+        "<dt>열 수 있는 사람</dt>",
+        "<dt>근거와 AI 맥락</dt>",
+        "사안 구성원 모두가 열 수 있습니다.",
+        "나와, 내가 명시적으로 공유한 사람만 열 수 있습니다.",
+        "근거나 AI 맥락으로 쓰이지 않습니다.",
+        "공유하기 전에 받는 사람과 권한을 먼저 보여 줍니다.",
+        "자료 열기</button>",
+        "버전 이력",
+        "새 버전 등록하기</button>",
+        "이 자료 철회하기</button>",
+        "원본 위치 접근 불가 알리기</button>",
+        "공유</button>",
+        "철회한 사람",
+    ] {
+        // A few of these are fragments of one catalog sentence; each must be
+        // somewhere in the render.
+        let found =
+            korean.contains(text) || (text == "철회한 사람" && korean.contains("owner이(가) "));
+        assert!(found, "{text}: {korean}");
+    }
+    let english = crate::materials::tests::render_in(data, UiLocale::En, true);
+    for msg in [
+        Msg::StateLabel,
+        Msg::StateWithdrawn,
+        Msg::StateUnconfirmed,
+        Msg::OriginalAndExtractionGroup,
+        Msg::OriginalHeading,
+        Msg::OpenOriginalLink,
+        Msg::LinkedClaimsHeading,
+        Msg::PermissionHeading,
+        Msg::PermissionWho,
+        Msg::PermissionEffect,
+        Msg::PermissionTopicMembers,
+        Msg::PermissionOnlyMe,
+        Msg::PermissionExcluded,
+        Msg::PermissionShareNote,
+        Msg::OpenMaterialAction,
+        Msg::VersionHistoryHeading,
+        Msg::RegisterMaterialOpen,
+        Msg::RegisterVersionOpen,
+        Msg::WithdrawMaterialOpen,
+        Msg::ReportLocationOpen,
+    ] {
+        let value = Text::new(UiLocale::En).get(msg.clone());
+        assert!(
+            english.contains(value.as_ref()),
+            "English control: {msg:?}: {english}"
+        );
+        assert!(
+            !korean.contains(value.as_ref()),
+            "English left: {msg:?}: {korean}"
+        );
+    }
+    // The heading is the catalog's; the server's own token that says
+    // "Extraction unconfirmed" is as the server said it.
+    assert!(
+        english.contains("<h4 class=\"type-label\">Extraction</h4>"),
+        "{english}"
+    );
+    assert!(
+        !korean.contains("<h4 class=\"type-label\">Extraction</h4>"),
+        "{korean}"
+    );
+    // The server's own words and the member's own are as they came.
+    assert!(korean.contains(": Wrong file"), "{korean}");
+    assert!(
+        korean.contains("Brief") && korean.contains("Memo"),
+        "{korean}"
+    );
+    assert!(korean.contains("Extraction unconfirmed"), "{korean}");
+}

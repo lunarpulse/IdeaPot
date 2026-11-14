@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, importAgain, live, noLeaks, notified,
-  onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, register, seedMembersTopic, signInMembers,
+  cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, importAgain, live, noLeaks,
+  notified, onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, register, seedMembersTopic, signInMembers,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -38,8 +38,6 @@ const reasons = {
   unreadable: "The source sent a response that could not be read",
 };
 const memberBusy = "You already have an import in progress. Wait for it to finish, then try again.";
-const unknownRegistration = "Outcome unknown: the online material may have been registered.";
-const retryRegistration = "Retry registering the online material";
 const unknownImport = "Outcome unknown: the import may have been recorded.";
 const retryImport = "Retry importing the online material";
 const noStoredCopy = "No stored copy: the import is unconfirmed.";
@@ -164,7 +162,8 @@ test("an outage registered as unconfirmed survives a lost response, stays out of
     const copy = markedCopy(unique);
     await serve(online, path, { status: 503, content_type: "text/plain; charset=utf-8", body: providerMarker, headers: { "x-provider-note": providerMarker } });
 
-    // Register as unconfirmed with the response lost: one server fetch, recovered by the retry without another fetch or a second material.
+    // Register as unconfirmed with the response lost: one server fetch, confirmed by pressing the same button again in the form that stayed
+    // open, without another fetch or a second material.
     const previewed = await onlinePreview(owner, { source: docsSource, address, title });
     expect(JSON.parse(previewed.text)).toMatchObject({ outcome: "unconfirmed", reason: reasons.providerError });
     expect(await fakeHits(path)).toBe(1);
@@ -174,14 +173,15 @@ test("an outage registered as unconfirmed survives a lost response, stays out of
       lost = { body: route.request().postData(), ok: response.ok(), text: await response.text() };
       await route.abort("failed");
     }, { times: 1 });
-    await previewed.preview.getByRole("button", { name: "Register as unconfirmed", exact: true }).click();
-    await expect(owner.getByText(unknownRegistration, { exact: true })).toBeVisible();
+    const registerUnconfirmed = previewed.preview.getByRole("button", { name: "Register as unconfirmed", exact: true });
+    await registerUnconfirmed.click();
+    await expect(previewed.form.getByRole("alert")).toHaveText(formUnknown);
     expect(lost?.ok, lost?.text).toBe(true);
     const lostRegistration = JSON.parse(lost!.text) as { material_id: string; cursor: string };
     expect(await fakeHits(path)).toBe(2);
     const [receipt] = await Promise.all([
       owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("register_online_material")),
-      owner.getByRole("button", { name: retryRegistration, exact: true }).click(),
+      registerUnconfirmed.click(),
     ]);
     expect(receipt.request().postData()).toBe(lost!.body);
     expect(await receipt.json()).toEqual(lostRegistration);

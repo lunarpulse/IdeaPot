@@ -35,10 +35,11 @@ pub(crate) fn is_shown(element: &web_sys::Element) -> bool {
 
 /// Focuses the first field (text field, input or choice) inside the element
 /// `container_id` once the renderer has shown it (a hidden element cannot take
-/// focus).
+/// focus). Of a group of radios the chosen one is the field: it is the one
+/// tab stop of the group.
 pub(crate) fn focus_first_field_when_shown(container_id: &str) {
     let _ = document::eval(&format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#{container_id} textarea, #{container_id} input, #{container_id} select')?.focus()));"
+        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#{container_id} textarea, #{container_id} input:not([type=radio]), #{container_id} input[type=radio]:checked, #{container_id} select')?.focus()));"
     ));
 }
 

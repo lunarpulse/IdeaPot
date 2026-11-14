@@ -1074,13 +1074,14 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 69 spec files and 199 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 70 spec files and 203 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
 `topic-screen.spec.ts` (the restructured topic screen: the overview leads with the next step and the current context, then what needs attention and the state of each area, with no input in its core and a `[budget] topic-overview` line; the context summaries of the overview, the evidence-and-claims screen and the understanding-and-stance screen keep disagreements, conditions, uncertainty and access limits with a link to the claim, and a private material is never named; a claim is recorded from the on-demand form beside the claim list, which keeps its draft when closed and, once the server confirms a record, closes with **Claim recorded.** beside its button and moves the focus to the new claim, with a `[budget] topic-evidence` line; the header keeps the content view and the one freshness line across areas and survives a failed read; the understanding and decision screens open the evidence they rely on in place, the three area addresses refuse like the overview, with `[budget] topic-understanding` and `[budget] topic-decision` lines),
 `form-conventions.spec.ts` (the record-claim form on the shared form conventions: every problem at once with the focus on the first, the confirmation condition only for a conditional assumption and kept while hidden, the form closing on the server's confirmation with the focus on the new claim (also when the official view was on while it arrived) and an empty form on reopening, a draft and a lost response that survive a move to another area and are confirmed by the same request, recording the claim once, and an empty evidence group that takes the focus; the open form's error state meets the experience floor),
 `workbench-forms.spec.ts` (the other S-02 authoring forms on the same conventions, four tests: **Revise purpose**, **Propose invariant** and **Revise invariant** showing every problem at once with the focus on the first and nothing sent, then closing on the server's confirmation with the focus on the header's purpose line or the new or revised invariant and reopening from the current value; **Review claim** with its confirmation condition only for a conditional assumption, two problems whose count follows a change of state, and the focus on the reviewed claim after the commit; **Relate claims** with three problems, a claim related to itself refused on **To claim** without a request, and the focus on the new relation row; **Raise objection**, **Maintain objection** and **Resolve objection** with the acceptance fields only for **Accepted**, three acceptance problems, and a finished resolution that keeps **Resolution recorded.** but no longer offers its button; and a lost response on **Revise invariant**, **Relate claims**, **Raise objection**, **Maintain objection**, an unresolved **Resolve objection** and a final (**Accepted**) **Resolve objection** that keeps the open form, its inputs and its message and is confirmed by the very same request, recorded once (the final one even after the next read already shows the objection finished); a move to the overview and back is exercised on **Revise invariant** only (the form is still open, with its inputs and message, before anything reopens it), and a changed input refused with no problem shown on **Relate claims** only; a relation that already exists is refused by the server on **To claim** in `topic-workbench.spec.ts`; the open error state of **Revise purpose**, **Propose invariant**, **Revise invariant**, **Review claim**, **Relate claims**, **Raise objection**, **Resolve objection** and the open **Maintain objection** form meet the experience floor together with their opening buttons),
+`materials-screen.spec.ts` (the S-05 materials screen, four tests with `tracer_owner` and `tracer_observer`: the source-records keep the original apart from its extraction or interpretation and name withdrawal and a lost original location as different states, each with its own line, a withdrawn material is not offered as evidence or AI context and a registrant-only material is never named to a member who cannot open it (only the count of cited items out of reach), with the claims citing a material listed as short claim-records and the permission-panel saying who can open it; the file and image registration showing every problem at once (title, file and audience; then an image's interpretation and position, drawn only for an image) with the focus on the first and nothing uploaded or sent, then uploading once and landing on the new material, and reopening empty with the file input still chosen; the offline record and the online preview on the same conventions; and a lost response on a registration, a new version, a withdrawal and a PDF registration that keeps each form's inputs across a move to another area, is confirmed by the very same request (a PDF without a second upload) and is recorded once, a withdrawal staying offered until it is confirmed although the next read already shows it; the closed materials section and every open error state meet the experience floor),
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
@@ -1138,7 +1139,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 68 baseline specifications first;
+The `existing` Playwright project runs the 69 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1693,9 +1694,9 @@ their notifications and nonmembers never see it; it cannot be shared
 (session materials or breadth-and-depth inputs) and has no **Register new
 version**. Its registrant may cite a fetched one as claim evidence; an
 unconfirmed one is never offered. When a registration's response is lost,
-**Outcome unknown: the online material may have been registered.** and **Retry
-registering the online material** stay outside the form through live updates
-and **Reload workbench**, and the retry resends the exact request (same command
+**Outcome unknown: the result could not be confirmed.** appears in the registration form
+(the preview and the inputs stay) through live updates and **Reload workbench**; pressing
+the same register button again resends the exact request (same command
 ID), which returns the original receipt without fetching again.
 
 **Failed fetches and Import again.** A fetch fails with exactly one closed
@@ -1798,6 +1799,27 @@ recovery; and a lost registration response recovered with the byte-identical
 request after live updates and Reload. It needs the compose profiles; a native
 Playwright run outside compose has no fake source.
 
+**Material forms (S-05).** **Register a material** (beside the **Materials**
+heading) and, in each source-record, **Register a new version**, **Withdraw
+this material** and **Report the original location unavailable** open their
+form in place, on the shared form conventions: every problem at once in field
+order with the focus on the first, nothing uploaded or sent while there is one,
+a chosen original uploaded once after the checks and before the request, and the
+draft, the chosen file, the retained request and the tasks they wait for (reading
+the file, fetching an online preview) kept by the topic frame through a
+move to another area; a file the browser refuses is the file field's problem at
+once. The permission panel explains the audience of a shared material without the
+recipients' names (the meta line says it as the server did), and the one import-again confirmation
+is drawn once for the page, whichever material it was for. A confirmed request closes the form, says **Material
+registered.**, **New version registered.**, **Material withdrawn.**,
+**Original location reported unavailable.** or **Online material registered.**
+beside its button and moves the focus to the material; a withdrawal or report
+whose answer was lost stays offered, with its form, until the same request
+confirms it. Each source-record names its state (**Available**,
+**Withdrawn**, **Original location unavailable** or **Unconfirmed**) apart from
+the original and its extraction or interpretation, lists the claims that cite it
+and shows who can open it and what it is used for.
+
 Registrants can use **Register new version** on their **Topic members**
 materials (never on offline records) with a non-empty UTF-8 `.md` file and **Reason for new version**; a
 PDF, DOCX or image material takes a new original of the same channel only
@@ -1808,7 +1830,8 @@ Titles and original source metadata remain unchanged. **Version history**
 retains each version's contributor, time and reason (and, for originals, its
 extraction state and **Open original version k**); **Open version k** reads
 that authorized historical body. Open current bodies follow material updates.
-Conflicts retain the file and reason; **Reload material** enables comparison
+Conflicts retain the file and reason; the form's **Read again** (or the header's)
+keeps them and pins the draft to the current version for comparison
 before resubmitting. Outcome-unknown retries reuse the original request.
 Claims retain their cited versions and show **Not current** when readable
 evidence changes. Reviewing a claim starts its readable citations at the current

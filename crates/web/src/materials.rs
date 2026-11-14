@@ -1,0 +1,1772 @@
+//! S-05: the materials of a topic, in the evidence and claims area. The
+//! section lists each material as a source-record: what it is and who gave it
+//! (provider, version, time, audience), its state by name (available,
+//! withdrawn, original location unavailable, unconfirmed), the original apart
+//! from what was extracted or interpreted from it, where it came from, the
+//! claims that cite it, and who can open it and what it is used for.
+//! Materials the member cannot read are never named: only how many cited
+//! items are out of reach.
+
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+use ideapot_wire::workbench::{
+    ChangeReasonWire, MaterialDetailWire, MaterialWire, TopicWorkbenchWire,
+};
+
+use crate::claim_record::{inaccessible_line, ClaimReference};
+use crate::controls::{
+    ActionControl, ActionKind, DetailDisclosure, EmptyState, FeedbackMessage, Tone,
+};
+use crate::form::{use_landing, FormRegion, FormToggle};
+use crate::i18n::{use_text, Msg, Text};
+use crate::material_forms::{
+    InputKind, RegisterMaterialForm, ReportForm, VersionForm, WithdrawForm,
+};
+use crate::permission_panel::{effect_of, who_can_open, PanelRow, PermissionPanel};
+use crate::topic_frame::TopicFrameState;
+use crate::workbench::{
+    image_interpretation, offline_blocks, read_workbench_material_reflected, utc, utc_date,
+    ACCEPT_DOCX, ACCEPT_IMAGE, ACCEPT_PDF, AUDIENCE_ONLY_ME, AUDIENCE_TOPIC_MEMBERS, CHANNEL_DOCX,
+    CHANNEL_IMAGE, CHANNEL_MARKDOWN, CHANNEL_OFFLINE, CHANNEL_ONLINE, CHANNEL_PDF, EXTRACTED,
+    UNCONFIRMED_EXTRACTION,
+};
+use crate::workspace_nav::Area;
+
+/// The first 12 hex digits of a SHA-256 digest; the record's `title` carries the full value.
+pub(crate) fn digest_prefix(digest: &str) -> &str {
+    digest.get(..12).unwrap_or(digest)
+}
+
+/// The binary input channel of an uploaded original, as `MaterialWire::channel` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OriginalKind {
+    Pdf,
+    Docx,
+    /// PNG, JPEG or WebP; its body is a contributor interpretation, never extracted.
+    Image,
+}
+
+impl OriginalKind {
+    pub(crate) fn of_filename(name: &str) -> Option<Self> {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".pdf") {
+            Some(Self::Pdf)
+        } else if lower.ends_with(".docx") {
+            Some(Self::Docx)
+        } else if [".png", ".jpg", ".jpeg", ".webp"]
+            .iter()
+            .any(|extension| lower.ends_with(extension))
+        {
+            Some(Self::Image)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn of_channel(channel: &str) -> Option<Self> {
+        match channel {
+            CHANNEL_PDF => Some(Self::Pdf),
+            CHANNEL_DOCX => Some(Self::Docx),
+            CHANNEL_IMAGE => Some(Self::Image),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> Msg {
+        match self {
+            Self::Pdf => Msg::ChannelPdf,
+            Self::Docx => Msg::ChannelDocx,
+            Self::Image => Msg::ChannelImage,
+        }
+    }
+
+    /// Whether `bytes` start with the signature of the channel (`%PDF-`, a zip
+    /// local header) or, for an image, of the format its extension names
+    /// (PNG, JPEG, `RIFF????WEBP`); the server checks them again.
+    pub(crate) fn matches(self, name: &str, bytes: &[u8]) -> bool {
+        match self {
+            Self::Pdf => bytes.starts_with(b"%PDF-"),
+            Self::Docx => bytes.starts_with(b"PK\x03\x04"),
+            Self::Image => {
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".png") {
+                    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                    bytes.starts_with(b"\xFF\xD8\xFF")
+                } else if lower.ends_with(".webp") {
+                    bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(&b"WEBP"[..])
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// The file control's `accept` of a form that takes this channel.
+    pub(crate) fn accept(self) -> &'static str {
+        match self {
+            Self::Pdf => ACCEPT_PDF,
+            Self::Docx => ACCEPT_DOCX,
+            Self::Image => ACCEPT_IMAGE,
+        }
+    }
+
+    pub(crate) fn choose(self) -> Msg {
+        match self {
+            Self::Pdf => Msg::ChoosePdf,
+            Self::Docx => Msg::ChooseDocx,
+            Self::Image => Msg::ChooseImage,
+        }
+    }
+
+    pub(crate) fn only(self) -> Msg {
+        match self {
+            Self::Pdf => Msg::OnlyPdf,
+            Self::Docx => Msg::OnlyDocx,
+            Self::Image => Msg::OnlyImage,
+        }
+    }
+
+    pub(crate) fn mismatch(self) -> Msg {
+        match self {
+            Self::Pdf => Msg::MismatchPdf,
+            Self::Docx => Msg::MismatchDocx,
+            Self::Image => Msg::MismatchImage,
+        }
+    }
+
+    /// What the form says about a selected original before it is uploaded.
+    pub(crate) fn selected_note(self) -> Msg {
+        match self {
+            Self::Pdf | Self::Docx => Msg::OriginalNoteDocument,
+            Self::Image => Msg::OriginalNoteImage,
+        }
+    }
+}
+
+/// The download route of a material's original; `None` opens the current version.
+pub(crate) fn original_href(topic_id: Uuid, material_id: Uuid, version: Option<u64>) -> String {
+    let path = format!("/api/topics/{topic_id}/materials/{material_id}/original");
+    match version {
+        Some(version) => format!("{path}?version={version}"),
+        None => path,
+    }
+}
+
+/// A version body as S-05 presents it for its `channel`: an offline record's
+/// direct quote, recorder interpretation and missing reason apart, an image's
+/// position and interpretation, never their raw markers; anything else as is.
+/// Shared material content renders through the same component.
+#[component]
+pub(crate) fn MaterialBody(channel: String, body: String) -> Element {
+    let t = use_text();
+    if channel == CHANNEL_OFFLINE {
+        if let Some(blocks) = offline_blocks(&body) {
+            return rsx! {
+                if let Some(quote) = blocks.quote {
+                    div {
+                        role: "group",
+                        "aria-label": t.get(Msg::OfflineQuoteLabel).into_owned(),
+                        class: "source-record__group",
+                        h4 { class: "type-label", "{t.get(Msg::OfflineQuoteLabel)}" }
+                        pre { class: "source-record__body", "{quote}" }
+                    }
+                }
+                if let Some(interpretation) = blocks.interpretation {
+                    div {
+                        role: "group",
+                        "aria-label": t.get(Msg::OfflineInterpretationLabel).into_owned(),
+                        class: "source-record__group",
+                        h4 { class: "type-label", "{t.get(Msg::OfflineInterpretationLabel)}" }
+                        pre { class: "source-record__body", "{interpretation}" }
+                    }
+                }
+                if let Some(reason) = blocks.reason {
+                    div {
+                        role: "group",
+                        "aria-label": t.get(Msg::OfflineMissingReasonLabel).into_owned(),
+                        class: "source-record__group",
+                        h4 { class: "type-label", "{t.get(Msg::OfflineMissingReasonLabel)}" }
+                        pre { class: "source-record__body", "{reason}" }
+                    }
+                }
+            };
+        }
+    } else if OriginalKind::of_channel(&channel) == Some(OriginalKind::Image) {
+        if let Some((position, interpretation)) = image_interpretation(&body) {
+            return rsx! {
+                p { class: "source-record__row",
+                    {t.get(Msg::ImagePositionLine { position: position.to_owned() }).into_owned()}
+                }
+                pre { class: "source-record__body", "{interpretation}" }
+            };
+        }
+    }
+    rsx! {
+        pre { class: "source-record__body", "{body}" }
+    }
+}
+
+/// The name a channel token is shown by; a token the screen does not know is
+/// shown as the server said it.
+fn channel_msg(channel: &str) -> Msg {
+    match channel {
+        CHANNEL_MARKDOWN => Msg::ChannelMarkdown,
+        CHANNEL_PDF => Msg::ChannelPdf,
+        CHANNEL_DOCX => Msg::ChannelDocx,
+        CHANNEL_IMAGE => Msg::ChannelImage,
+        CHANNEL_OFFLINE => Msg::ChannelOffline,
+        CHANNEL_ONLINE => Msg::ChannelOnline,
+        other => Msg::ServerSentence(other.to_owned()),
+    }
+}
+
+/// The name an audience token is shown by.
+fn audience_msg(audience: &str) -> Msg {
+    match audience {
+        AUDIENCE_TOPIC_MEMBERS => Msg::AudienceTopicMembers,
+        AUDIENCE_ONLY_ME => Msg::AudienceOnlyMe,
+        other => Msg::ServerSentence(other.to_owned()),
+    }
+}
+
+/// The states a material is in, by name. A material that is none of them is
+/// available. Withdrawal, a lost original location and an unconfirmed input
+/// are different things (and may all hold), so each has its own name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MaterialState {
+    Available,
+    Withdrawn,
+    LocationUnavailable,
+    Unconfirmed,
+}
+
+impl MaterialState {
+    fn msg(self) -> Msg {
+        match self {
+            Self::Available => Msg::StateAvailable,
+            Self::Withdrawn => Msg::StateWithdrawn,
+            Self::LocationUnavailable => Msg::StateLocationUnavailable,
+            Self::Unconfirmed => Msg::StateUnconfirmed,
+        }
+    }
+}
+
+/// One state of a material by its name, with the symbol that tells it from
+/// the others (the stylesheet draws it, so colour is never the only signal).
+#[component]
+fn StateName(state: MaterialState) -> Element {
+    let t = use_text();
+    let name = t.get(state.msg());
+    match state {
+        MaterialState::Available => rsx! {
+            span { class: "source-record__state-name source-record__state--available", "{name}" }
+        },
+        MaterialState::Withdrawn => rsx! {
+            span { class: "source-record__state-name source-record__state--withdrawn", "{name}" }
+        },
+        MaterialState::LocationUnavailable => rsx! {
+            span { class: "source-record__state-name source-record__state--lost", "{name}" }
+        },
+        MaterialState::Unconfirmed => rsx! {
+            span { class: "source-record__state-name source-record__state--unconfirmed", "{name}" }
+        },
+    }
+}
+
+/// The states of `material`, in the order the record names them.
+pub(crate) fn material_states(material: &MaterialWire) -> Vec<MaterialState> {
+    let mut states = Vec::new();
+    if material.withdrawal.is_some() {
+        states.push(MaterialState::Withdrawn);
+    }
+    if !material.access_losses.is_empty() {
+        states.push(MaterialState::LocationUnavailable);
+    }
+    if material.unconfirmed
+        || material
+            .online
+            .as_ref()
+            .is_some_and(|online| online.issue.is_some())
+        || material.extraction.as_deref() == Some(UNCONFIRMED_EXTRACTION)
+    {
+        states.push(MaterialState::Unconfirmed);
+    }
+    if states.is_empty() {
+        states.push(MaterialState::Available);
+    }
+    states
+}
+
+/// What a material's body shows: the answer to the read for the opening the
+/// member asked for (the current version, or one chosen from the history). An
+/// answer that belongs to an earlier opening, or to a body since closed,
+/// settles nothing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct BodyRead {
+    pub(crate) detail: Option<MaterialDetailWire>,
+    pub(crate) pending: bool,
+    pub(crate) failed: bool,
+    pub(crate) generation: u64,
+}
+
+impl BodyRead {
+    /// An opening (or the lack of one) starts: whatever was read for an
+    /// earlier one no longer answers it.
+    pub(crate) fn begin(&mut self, open: bool) -> u64 {
+        self.generation += 1;
+        self.pending = open;
+        self.failed = false;
+        self.detail = None;
+        self.generation
+    }
+
+    /// The read for the opening of `generation` answers. `false` when that
+    /// opening is no longer the current one.
+    pub(crate) fn answer(
+        &mut self,
+        generation: u64,
+        result: Result<MaterialDetailWire, ()>,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        match result {
+            Ok(detail) => {
+                self.failed = false;
+                self.detail = Some(detail);
+            }
+            Err(()) => {
+                self.detail = None;
+                self.failed = true;
+            }
+        }
+        self.pending = false;
+        true
+    }
+}
+
+/// The materials section: its heading with the button that opens the
+/// registration in place (not a dialog), the form, the count of cited items
+/// the member cannot access (never their names), and one source-record per
+/// material. A confirmed registration closes the form, says so beside the
+/// button and moves the focus to the button, then to the new material once the
+/// read that holds it is on the screen.
+#[component]
+pub(crate) fn MaterialsSection(
+    data: Rc<TopicWorkbenchWire>,
+    reload: u64,
+    onshare: Callback<Uuid>,
+    /// Whether the list (or its empty state) is shown: the whole-area empty
+    /// state of a topic with nothing recorded stands in for it.
+    show_list: bool,
+) -> Element {
+    let t = use_text();
+    let frame = use_context::<TopicFrameState>();
+    let register = frame.material_forms.register.slot(Uuid::nil());
+    let on_demand = register.on_demand;
+    let deferred = use_landing(on_demand, data.clone());
+    // The branch the member registered on says what the success sentence is.
+    let outcome = if register.model.read().draft.input == InputKind::Online {
+        Msg::OutcomeOnlineRegistered
+    } else {
+        Msg::OutcomeMaterialRegistered
+    };
+    rsx! {
+        section {
+            "aria-labelledby": "materials-heading",
+            class: "section stack",
+            "data-focus-deferred": deferred().map(|landing| landing.marker()),
+            div { class: "action-row",
+                h2 { id: "materials-heading", class: "type-heading", "{t.get(Msg::MaterialsHeading)}" }
+                FormToggle {
+                    base: "register-material",
+                    label: Msg::RegisterMaterialOpen,
+                    outcome,
+                    on_demand,
+                    offered: true,
+                }
+            }
+            FormRegion { base: "register-material", on_demand,
+                RegisterMaterialForm { data: data.clone(), reload_generation: reload }
+            }
+            if show_list && data.materials.is_empty() {
+                EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+            }
+            if data.inaccessible_evidence_count > 0 {
+                p { "{inaccessible_line(t, data.inaccessible_evidence_count)}" }
+            }
+            ImportFeedback {}
+            for material in data.materials.iter().filter(|_| show_list) {
+                SourceRecord {
+                    key: "{material.material_id}",
+                    data: data.clone(),
+                    material: material.clone(),
+                    reload,
+                    onshare,
+                }
+            }
+        }
+    }
+}
+
+/// The line of a change that took a material out of use: who, when and why,
+/// then where its impact is reviewed.
+fn change_lines(
+    t: Text,
+    topic_id: Uuid,
+    change: &ChangeReasonWire,
+    wording: impl Fn(String, String, String) -> Msg,
+) -> Element {
+    rsx! {
+        p { class: "source-record__row",
+            "{t.get(wording(change.changed_by.clone(), utc(change.changed_at_micros), change.reason.clone()))}"
+        }
+        a {
+            class: "link-control",
+            href: "{crate::impact::impact_href(topic_id)}",
+            "{t.get(Msg::ReviewImpact)}"
+        }
+    }
+}
+
+/// The import-again action of an unconfirmed online material: the fetch in
+/// progress shows on the button. What the page's one import reports is
+/// [`ImportFeedback`]'s.
+#[component]
+fn ImportAgain(material_id: Uuid, version: u64) -> Element {
+    let t = use_text();
+    let Some(import) = try_use_context::<crate::online_material::OnlineMaterial>() else {
+        return rsx! {};
+    };
+    rsx! {
+        ActionControl {
+            id: "material-{material_id}-import",
+            label: t.get(Msg::ImportAgainAction).into_owned(),
+            kind: ActionKind::Secondary,
+            busy: import.importing(),
+            busy_label: if import.fetching() { t.get(Msg::FetchingAction).into_owned() } else { t.get(Msg::ImportAgainAction).into_owned() },
+            onclick: move |_| import.import_again(material_id, version),
+        }
+    }
+}
+
+/// What the page's one import says, drawn once whichever material it was for:
+/// when its outcome is unknown, the confirmation that sends the same request
+/// again, and the last result. It does not depend on the material still
+/// being importable: an import whose answer was lost may already have been
+/// recorded, and the next read then says it is not importable any more.
+#[component]
+fn ImportFeedback() -> Element {
+    let t = use_text();
+    let Some(import) = try_use_context::<crate::online_material::OnlineMaterial>() else {
+        return rsx! {};
+    };
+    let retry = import.import.retry.read().clone();
+    rsx! {
+        if retry.unknown {
+            FeedbackMessage {
+                id: "online-import-error",
+                tone: Tone::Error,
+                text: t.get(Msg::ImportUnknown).into_owned(),
+            }
+            p { id: "online-import-recovery-reason", class: "type-meta",
+                "{t.get(Msg::ImportRecoveryReason)}"
+            }
+            ActionControl {
+                id: "online-import-recovery",
+                label: t.get(Msg::ImportRecoveryAction).into_owned(),
+                kind: ActionKind::Secondary,
+                busy: retry.pending,
+                busy_label: t.get(Msg::RetryingAction).into_owned(),
+                described_by: "online-import-recovery-reason",
+                onclick: move |_| {
+                    if let Some(request) = import.import.recover() {
+                        import.send_import.call(request);
+                    }
+                },
+            }
+        }
+        crate::command::OutcomeLine {
+            id: "online-import".to_owned(),
+            slot: import.import.outcome,
+        }
+    }
+}
+
+/// One material as a source-record: the article that every link and focus to
+/// the material goes to (`#material-{id}`).
+#[component]
+pub(crate) fn SourceRecord(
+    data: Rc<TopicWorkbenchWire>,
+    material: MaterialWire,
+    reload: u64,
+    onshare: Callback<Uuid>,
+) -> Element {
+    let t = use_text();
+    let topic_id = data.topic_id;
+    let material_id = material.material_id;
+    let minimum_cursor = crate::live_updates::use_minimum(
+        Some(topic_id.to_string()),
+        &[
+            ideapot_wire::ChangeKind::Material,
+            ideapot_wire::ChangeKind::Share,
+        ],
+    );
+    // What was asked for: nothing (closed), the current version or one chosen
+    // from the history. Reading it again on every opening checks the member's
+    // current permission.
+    let mut selected = use_signal(|| None::<Option<u64>>);
+    let mut body_read = use_signal(BodyRead::default);
+    let current_version = material.version;
+    use_effect(use_reactive!(|current_version| {
+        let _ = current_version;
+        let minimum = minimum_cursor();
+        let asked = selected();
+        let generation = body_read.write().begin(asked.is_some());
+        if let Some(version) = asked {
+            spawn(async move {
+                let result = crate::live_updates::read_reflected(|| {
+                    read_workbench_material_reflected(
+                        topic_id.to_string(),
+                        material_id.to_string(),
+                        version,
+                        minimum.clone(),
+                    )
+                })
+                .await
+                .map(|(value, _)| value)
+                .map_err(|_| ());
+                body_read.write().answer(generation, result);
+            });
+        }
+    }));
+    let read = body_read();
+    let pending = read.pending;
+    let failed = read.failed;
+    let open = selected().is_some();
+    let (shown_version, latest_version) =
+        read.detail
+            .as_ref()
+            .map_or((current_version, current_version), |value| {
+                (
+                    selected().flatten().unwrap_or(value.material.version),
+                    current_version.max(value.material.version),
+                )
+            });
+    let shown = read.detail;
+    // The shown version's original and extraction; the current version's while closed.
+    let shown_record = shown.as_ref().and_then(|value| {
+        value
+            .material
+            .versions
+            .iter()
+            .find(|record| record.version == shown_version)
+    });
+    let (has_original, extraction, extraction_reason) = match shown_record {
+        Some(record) => (
+            record.has_original,
+            record.extraction.clone(),
+            record.extraction_reason.clone(),
+        ),
+        None => (
+            material.has_original,
+            material.extraction.clone(),
+            material.extraction_reason.clone(),
+        ),
+    };
+    let original_version = shown
+        .as_ref()
+        .map(|_| shown_version)
+        .filter(|version| *version != latest_version);
+    // An image's version body is the contributor's interpretation, never an extraction.
+    let image = OriginalKind::of_channel(&material.channel) == Some(OriginalKind::Image);
+    let known_time = material
+        .authored_at_micros
+        .map(utc_date)
+        .unwrap_or_else(|| t.get(Msg::ValueUnknown).into_owned());
+    let states = material_states(&material);
+    let online = material.online.is_some();
+    let linked: Vec<_> = data
+        .claims
+        .iter()
+        .filter(|claim| {
+            claim
+                .evidence
+                .iter()
+                .any(|citation| citation.material_id == material_id)
+        })
+        .cloned()
+        .collect();
+    let panel_rows = vec![
+        PanelRow::new(Msg::PermissionWho, who_can_open(&material.audience, online)),
+        PanelRow::new(Msg::PermissionEffect, effect_of(material.excluded, online)),
+    ];
+    let note = material.can_share.then_some(Msg::PermissionShareNote);
+    rsx! {
+        article {
+            id: "material-{material_id}",
+            class: "source-record",
+            tabindex: "-1",
+            "data-component": "source-record",
+            "aria-labelledby": "material-{material_id}-title",
+            h3 { id: "material-{material_id}-title", class: "type-heading", "{material.title}" }
+            p { class: "source-record__row",
+                {t.get(Msg::MaterialMeta { contributor: material.contributor.clone(), version: material.version, at: utc(material.registered_at_micros), audience: t.get(audience_msg(&material.audience)).into_owned() }).into_owned()}
+            }
+            p { class: "source-record__row",
+                {t.get(Msg::ChannelLine { channel: t.get(channel_msg(&material.channel)).into_owned() }).into_owned()}
+            }
+            p { class: "source-record__state",
+                span { "{t.get(Msg::StateLabel)}" }
+                for state in states.iter().copied() {
+                    StateName { key: "{state:?}", state }
+                }
+            }
+            if let Some(change) = &material.withdrawal {
+                {change_lines(t, topic_id, change, |who, at, reason| Msg::WithdrawnBy { who, at, reason })}
+            }
+            for change in &material.access_losses {
+                {change_lines(t, topic_id, change, |who, at, reason| Msg::LocationUnavailableBy { who, at, reason })}
+            }
+            if let Some(online) = &material.online {
+                div {
+                    role: "group",
+                    "aria-label": t.get(Msg::OnlineSourceLabel).into_owned(),
+                    class: "source-record__group",
+                    p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source: online.source.clone() }).into_owned()} }
+                    p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary: online.boundary.clone() }).into_owned()} }
+                    p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(online.collected_at_micros) }).into_owned()} }
+                    if let Some(kind) = &online.version_kind {
+                        p { class: "source-record__row", {t.get(Msg::OnlineVersionKindLine { kind: kind.clone() }).into_owned()} }
+                    }
+                    if let Some(sha) = &online.sha256 {
+                        p { class: "source-record__row", title: "{sha}",
+                            {t.get(Msg::OnlineStoredShaLine { prefix: digest_prefix(sha).to_owned() }).into_owned()}
+                        }
+                    }
+                    if let Some(issue) = &online.issue {
+                        p { class: "source-record__row", {t.get(Msg::OnlineUnconfirmedLine { issue: issue.clone() }).into_owned()} }
+                        p { class: "source-record__row", "{t.get(Msg::OnlineNeverOffered)}" }
+                    }
+                    if online.can_import_again {
+                        ImportAgain { material_id, version: current_version }
+                    }
+                }
+            }
+            // The original first, then its position-marked extraction or, for
+            // an image, the contributor's unverified interpretation.
+            if has_original {
+                div {
+                    role: "group",
+                    "aria-label": if image { t.get(Msg::OriginalAndInterpretationGroup).into_owned() } else { t.get(Msg::OriginalAndExtractionGroup).into_owned() },
+                    class: "source-record__parts",
+                    div { class: "source-record__original",
+                        h4 { class: "type-label", "{t.get(Msg::OriginalHeading)}" }
+                        a {
+                            class: "link-control",
+                            href: original_href(topic_id, material_id, original_version),
+                            download: "",
+                            "{t.get(Msg::OpenOriginalLink)}"
+                        }
+                    }
+                    if image {
+                        div { class: "source-record__derived",
+                            h4 { class: "type-label", "{t.get(Msg::InterpretationLabel)}" }
+                            if let Some(extraction) = &extraction {
+                                p { "{extraction}" }
+                            }
+                            if let Some(reason) = &extraction_reason {
+                                p { {t.get(Msg::ExtractionReasonLine { reason: reason.clone() }).into_owned()} }
+                            }
+                            if let Some(value) = &shown {
+                                MaterialBody { channel: material.channel.clone(), body: value.body.clone() }
+                            } else {
+                                p { "{t.get(Msg::OpenToReadInterpretation)}" }
+                            }
+                        }
+                    } else {
+                        div { class: "source-record__derived",
+                            h4 { class: "type-label", "{t.get(Msg::ExtractionHeading)}" }
+                            if let Some(extraction) = &extraction {
+                                p { "{extraction}" }
+                            }
+                            if let Some(reason) = &extraction_reason {
+                                p { {t.get(Msg::ExtractionReasonLine { reason: reason.clone() }).into_owned()} }
+                            }
+                            if let Some(value) = &shown {
+                                if value.body.is_empty() {
+                                    p { "{t.get(Msg::NoExtractedText)}" }
+                                } else {
+                                    pre { class: "source-record__body", "{value.body}" }
+                                }
+                            } else if extraction.as_deref() == Some(EXTRACTED) {
+                                p { "{t.get(Msg::OpenToReadExtraction)}" }
+                            }
+                        }
+                    }
+                }
+            } else if let Some(extraction) = &extraction {
+                p { class: "source-record__row", "{extraction}" }
+            }
+            // An offline record shows who recorded it, when and who took
+            // part, then its direct quote and the recorder's interpretation
+            // apart, or why no record exists; never its raw block markers.
+            if let Some(offline) = &material.offline {
+                div {
+                    role: "group",
+                    "aria-label": t.get(Msg::ChannelOffline).into_owned(),
+                    class: "source-record__group",
+                    p { class: "source-record__row", {t.get(Msg::OfflineKindLine { kind: offline.kind.clone() }).into_owned()} }
+                    if let Some(status) = &offline.status {
+                        p { class: "source-record__row", "{status}" }
+                    }
+                    p { class: "source-record__row", {t.get(Msg::OfflineRecorderLine { recorder: material.contributor.clone() }).into_owned()} }
+                    p { class: "source-record__row", {t.get(Msg::OfflineKnownTimeLine { time: known_time.clone() }).into_owned()} }
+                    p { class: "source-record__row source-record__body",
+                        {t.get(Msg::OfflineContextLine { context: offline.participation_context.clone() }).into_owned()}
+                    }
+                    if let Some(value) = &shown {
+                        MaterialBody { channel: material.channel.clone(), body: value.body.clone() }
+                    } else {
+                        p { class: "source-record__row", "{t.get(Msg::OpenToReadRecord)}" }
+                    }
+                }
+            }
+            p { class: "source-record__row", {t.get(Msg::OriginalLocationLine { value: material.original_location.clone() }).into_owned()} }
+            p { class: "source-record__row", {t.get(Msg::OriginalVersionLine { value: material.source_revision.clone() }).into_owned()} }
+            if material.offline.is_none() {
+                p { class: "source-record__row", {t.get(Msg::AuthoredOnLine { value: known_time.clone() }).into_owned()} }
+            }
+            if let Some(digest) = &material.digest {
+                p { class: "source-record__row", title: "{digest}",
+                    {t.get(Msg::DigestLine { prefix: digest_prefix(digest).to_owned() }).into_owned()}
+                }
+            }
+            if let Some(size) = material.size_bytes {
+                p { class: "source-record__row", {t.get(Msg::SizeLine { bytes: size }).into_owned()} }
+            }
+            section {
+                "aria-labelledby": "material-{material_id}-claims-heading",
+                class: "source-record__group",
+                h4 { id: "material-{material_id}-claims-heading", class: "type-label",
+                    "{t.get(Msg::LinkedClaimsHeading)}"
+                }
+                if linked.is_empty() {
+                    EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+                } else {
+                    ul { class: "item-list",
+                        for claim in linked {
+                            ClaimReference {
+                                key: "{claim.claim_id}",
+                                data: data.clone(),
+                                claim,
+                                material_id,
+                                current: Area::Evidence,
+                            }
+                        }
+                    }
+                }
+            }
+            PermissionPanel {
+                id: "material-{material_id}-permission",
+                heading: Msg::PermissionHeading,
+                rows: panel_rows,
+                note,
+                if material.can_share {
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "share-material-{material_id}",
+                            label: t.get(Msg::ShareAction).into_owned(),
+                            kind: ActionKind::Secondary,
+                            onclick: move |_| onshare.call(material_id),
+                        }
+                    }
+                }
+            }
+            div { class: "action-row",
+                ActionControl {
+                    id: "material-{material_id}-open",
+                    label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
+                    kind: ActionKind::Secondary,
+                    expanded: open,
+                    controls: "material-{material_id}-content",
+                    busy: pending,
+                    busy_label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
+                    onclick: move |_| {
+                        if selected.peek().is_some() {
+                            selected.set(None);
+                        } else {
+                            selected.set(Some(None));
+                        }
+                    },
+                }
+            }
+            div { id: "material-{material_id}-content", class: "source-record__group", hidden: !open,
+                if pending {
+                    FeedbackMessage {
+                        id: "material-{material_id}-loading",
+                        tone: Tone::Info,
+                        text: t.get(Msg::LoadingMaterial).into_owned(),
+                    }
+                }
+                if failed {
+                    FeedbackMessage {
+                        id: "material-{material_id}-unavailable",
+                        tone: Tone::Error,
+                        text: t.get(Msg::MaterialUnavailable).into_owned(),
+                    }
+                }
+                if let Some(value) = &shown {
+                    if shown_version == latest_version {
+                        p { class: "source-record__row", {t.get(Msg::ShowingVersionCurrent { version: shown_version }).into_owned()} }
+                    } else {
+                        p { class: "source-record__row",
+                            {t.get(Msg::ShowingVersionOther { shown: shown_version, current: latest_version }).into_owned()}
+                        }
+                    }
+                    // A Markdown body is the material itself; an original's
+                    // extraction and an offline record's blocks show above.
+                    if !has_original && material.offline.is_none() {
+                        if material.online.is_some() && !value.body.is_empty() {
+                            h4 { class: "type-label", "{t.get(Msg::StoredCopyHeading)}" }
+                        }
+                        if material.online.is_some() && value.body.is_empty() {
+                            p { class: "source-record__row", "{ideapot_wire::connector::ONLINE_NO_STORED_COPY}" }
+                        }
+                        if material.online.is_none() || !value.body.is_empty() {
+                            pre { class: "source-record__body", "{value.body}" }
+                        }
+                    }
+                }
+            }
+            DetailDisclosure {
+                id: format!("material-{material_id}-versions"),
+                summary: t.get(Msg::VersionHistoryHeading).into_owned(),
+                ol { class: "item-list",
+                    for record in &material.versions {
+                        li { key: "{record.version}", class: "source-record__group",
+                            p { class: "source-record__row",
+                                {t.get(Msg::VersionLine { version: record.version, by: record.recorded_by.clone(), at: utc(record.recorded_at_micros) }).into_owned()}
+                            }
+                            if let Some(issue) = &record.online_issue {
+                                p { class: "source-record__row", {t.get(Msg::OnlineUnconfirmedLine { issue: issue.clone() }).into_owned()} }
+                            }
+                            if let Some(reason) = &record.reason {
+                                p { class: "source-record__row", {t.get(Msg::VersionReasonLine { reason: reason.clone() }).into_owned()} }
+                            }
+                            if record.has_original {
+                                if let Some(extraction) = &record.extraction {
+                                    p { class: "source-record__row",
+                                        if let Some(reason) = &record.extraction_reason {
+                                            {t.get(Msg::VersionExtractionReasonLine { extraction: extraction.clone(), reason: reason.clone() }).into_owned()}
+                                        } else {
+                                            {t.get(Msg::VersionExtractionLine { extraction: extraction.clone() }).into_owned()}
+                                        }
+                                    }
+                                }
+                                a {
+                                    class: "link-control",
+                                    href: original_href(topic_id, material_id, Some(record.version)),
+                                    download: "",
+                                    {t.get(Msg::OpenOriginalVersion { version: record.version }).into_owned()}
+                                }
+                            }
+                            div { class: "action-row",
+                                ActionControl {
+                                    id: "material-{material_id}-version-{record.version}",
+                                    label: t.get(Msg::OpenVersionAction { version: record.version }).into_owned(),
+                                    kind: ActionKind::Secondary,
+                                    onclick: {
+                                        let version = record.version;
+                                        move |_| selected.set(Some(Some(version)))
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            VersionForm { data: data.clone(), material: material.clone(), reload_generation: reload }
+            WithdrawForm { data: data.clone(), material: material.clone(), reload_generation: reload }
+            ReportForm { data: data.clone(), material: material.clone(), reload_generation: reload }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+pub(crate) mod tests {
+    use super::*;
+    use crate::form::tests::fixtures;
+    use ideapot_wire::connector::OnlineMaterialWire;
+    use ideapot_wire::workbench::{MaterialVersionWire, OfflineMaterialWire};
+    use ideapot_wire::UiLocale;
+
+    #[derive(Clone, PartialEq)]
+    struct Shown {
+        data: TopicWorkbenchWire,
+        locale: UiLocale,
+        page_state: bool,
+    }
+
+    #[component]
+    fn Harness(shown: Shown) -> Element {
+        use_context_provider(|| shown.locale);
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let frame = crate::test_support::provide_frame(&shown.data);
+        if shown.page_state {
+            crate::online_material::use_online_material(
+                shown.data.topic_id,
+                0,
+                frame.workbench_revision,
+            );
+        }
+        rsx! {
+            MaterialsSection {
+                data: Rc::new(shown.data.clone()),
+                reload: 0,
+                onshare: |_| {},
+                show_list: true,
+            }
+        }
+    }
+
+    pub(crate) fn render_in(
+        data: TopicWorkbenchWire,
+        locale: UiLocale,
+        page_state: bool,
+    ) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            Harness,
+            HarnessProps {
+                shown: Shown {
+                    data,
+                    locale,
+                    page_state,
+                },
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn render(materials: Vec<MaterialWire>) -> String {
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = materials;
+        render_in(data, UiLocale::En, true)
+    }
+
+    /// The article of material `n`, up to the start of the next one.
+    fn record(html: &str, n: u128) -> String {
+        let start = html
+            .find(&format!("<article id=\"material-{}\"", Uuid::from_u128(n)))
+            .unwrap_or_else(|| panic!("no record {n}: {html}"));
+        let rest = &html[start + 1..];
+        let end = rest.find("<article ").unwrap_or(rest.len());
+        html[start..start + 1 + end].to_owned()
+    }
+
+    fn state_line(record: &str) -> String {
+        let start = record
+            .find("class=\"source-record__state\"")
+            .expect("a state line");
+        let rest = &record[start..];
+        rest[..rest.find("</p>").expect("end")].to_owned()
+    }
+
+    fn change(who: &str, reason: &str) -> ChangeReasonWire {
+        ChangeReasonWire {
+            reason: reason.into(),
+            changed_by: who.into(),
+            changed_at_micros: 0,
+        }
+    }
+
+    fn assert_in_order(html: &str, texts: &[&str]) {
+        let mut from = 0;
+        for text in texts {
+            let at = html[from..]
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} missing after {from}: {html}"));
+            from += at + text.len();
+        }
+    }
+
+    #[test]
+    fn withdrawal_and_original_location_loss_are_distinct_named_states() {
+        let mut withdrawn = fixtures::material(1, "Withdrawn one", 2);
+        withdrawn.withdrawal = Some(change("owner", "Superseded"));
+        withdrawn.excluded = true;
+        let mut lost = fixtures::material(2, "Lost one", 1);
+        lost.access_losses = vec![change("member", "The file server is gone")];
+        lost.excluded = true;
+        let mut both = fixtures::material(3, "Both", 1);
+        both.withdrawal = Some(change("owner", "Wrong file"));
+        both.access_losses = vec![change("member", "Moved")];
+        both.excluded = true;
+        let fine = fixtures::material(4, "Fine", 1);
+        let html = render(vec![withdrawn, lost, both, fine]);
+
+        let a = record(&html, 1);
+        assert!(state_line(&a).contains("Withdrawn"), "{a}");
+        assert!(
+            !state_line(&a).contains("Original location unavailable"),
+            "{a}"
+        );
+        assert!(a.contains("Withdrawn by owner on 1970-01-01"), "{a}");
+        assert!(a.contains(": Superseded"), "{a}");
+        assert!(a.contains("Review the impact"), "{a}");
+        assert!(
+            !a.contains("Original location unavailable (reported by"),
+            "{a}"
+        );
+
+        let b = record(&html, 2);
+        assert!(
+            state_line(&b).contains("Original location unavailable"),
+            "{b}"
+        );
+        assert!(!state_line(&b).contains("Withdrawn"), "{b}");
+        assert!(
+            b.contains("Original location unavailable (reported by member on 1970-01-01"),
+            "{b}"
+        );
+        assert!(!b.contains("Withdrawn by"), "{b}");
+
+        // Both hold: both are named, each with its own line.
+        let c = record(&html, 3);
+        let line = state_line(&c);
+        assert!(
+            line.contains("Withdrawn") && line.contains("Original location unavailable"),
+            "{c}"
+        );
+        assert!(c.contains("Withdrawn by owner"), "{c}");
+        assert!(c.contains("reported by member"), "{c}");
+        // Neither is told as a rebuttal.
+        for text in [&a, &b, &c] {
+            assert!(!text.to_lowercase().contains("rebut"), "{text}");
+            assert!(
+                text.contains("Not offered as evidence or AI context."),
+                "{text}"
+            );
+        }
+
+        // The state is a name with its own marker, so colour is never the only signal.
+        assert!(a.contains("source-record__state--withdrawn"), "{a}");
+        assert!(b.contains("source-record__state--lost"), "{b}");
+        assert!(!a.contains("source-record__state--lost"), "{a}");
+
+        // Positive control: a material that is none of these is available.
+        let d = record(&html, 4);
+        assert!(state_line(&d).contains("State:"), "{d}");
+        assert!(state_line(&d).contains("Available"), "{d}");
+        assert!(d.contains("source-record__state--available"), "{d}");
+        assert!(!d.contains("Review the impact"), "{d}");
+        assert!(
+            d.contains("Can be cited as evidence and offered as AI context."),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn unconfirmed_material_is_named_and_excluded() {
+        // An image's extraction is always unconfirmed.
+        let mut image = fixtures::material(1, "Scan", 1);
+        image.channel = CHANNEL_IMAGE.into();
+        image.has_original = true;
+        image.unconfirmed = true;
+        image.excluded = true;
+        image.extraction = Some(UNCONFIRMED_EXTRACTION.into());
+        image.extraction_reason =
+            Some("Interpretation entered by a contributor; not verified".into());
+        // An unclear PDF extraction.
+        let mut pdf = fixtures::material(2, "Brief", 1);
+        pdf.channel = CHANNEL_PDF.into();
+        pdf.has_original = true;
+        pdf.excluded = true;
+        pdf.extraction = Some(UNCONFIRMED_EXTRACTION.into());
+        // A recorder explanation.
+        let mut offline = fixtures::material(3, "Minutes", 1);
+        offline.channel = CHANNEL_OFFLINE.into();
+        offline.unconfirmed = true;
+        offline.excluded = true;
+        offline.offline = Some(OfflineMaterialWire {
+            kind: "Recorder explanation".into(),
+            participation_context: "Mina (chair)".into(),
+            status: Some("Recorder explanation — not verified".into()),
+        });
+        // A failed online import.
+        let mut online = fixtures::material(4, "Doc", 1);
+        online.channel = CHANNEL_ONLINE.into();
+        online.excluded = true;
+        online.online = Some(OnlineMaterialWire {
+            source: "Team docs".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 0,
+            version_kind: None,
+            sha256: None,
+            issue: Some("The source denied access".into()),
+            can_import_again: false,
+        });
+        let html = render(vec![image, pdf, offline, online]);
+        for n in 1..=4 {
+            let record = record(&html, n);
+            assert!(state_line(&record).contains("Unconfirmed"), "{n}: {record}");
+            assert!(
+                record.contains("source-record__state--unconfirmed"),
+                "{n}: {record}"
+            );
+            assert!(
+                record.contains("Not offered as evidence or AI context."),
+                "{n}: {record}"
+            );
+            assert!(!state_line(&record).contains("Available"), "{n}: {record}");
+        }
+        assert!(
+            record(&html, 4).contains("Unconfirmed: The source denied access"),
+            "{html}"
+        );
+        // An unconfirmed online material says the same in the panel: not offered.
+        assert!(!record(&html, 4).contains("never sent to the AI"), "{html}");
+
+        // Positive control: a clean online material can be cited but never goes to the AI.
+        let mut clean = fixtures::material(5, "Clean", 1);
+        clean.channel = CHANNEL_ONLINE.into();
+        clean.online = Some(OnlineMaterialWire {
+            source: "Team docs".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 0,
+            version_kind: Some("ETag".into()),
+            sha256: Some("ab".repeat(32)),
+            issue: None,
+            can_import_again: false,
+        });
+        let html = render(vec![clean]);
+        let record = record(&html, 5);
+        assert!(state_line(&record).contains("Available"), "{record}");
+        assert!(
+            record.contains("Can be cited as evidence; never sent to the AI."),
+            "{record}"
+        );
+        assert!(
+            record.contains("Only you can open it; online material cannot be shared yet."),
+            "{record}"
+        );
+    }
+
+    #[test]
+    fn the_original_and_its_extraction_are_separate_groups_in_reading_order() {
+        let mut pdf = fixtures::material(1, "Brief", 1);
+        pdf.channel = CHANNEL_PDF.into();
+        pdf.has_original = true;
+        pdf.extraction = Some(EXTRACTED.into());
+        let mut image = fixtures::material(2, "Scan", 1);
+        image.channel = CHANNEL_IMAGE.into();
+        image.has_original = true;
+        image.unconfirmed = true;
+        image.excluded = true;
+        image.extraction = Some(UNCONFIRMED_EXTRACTION.into());
+        let markdown = fixtures::material(3, "Notes", 1);
+        let html = render(vec![pdf, image, markdown]);
+
+        let pdf = record(&html, 1);
+        assert!(
+            pdf.contains("aria-label=\"Original and extraction\""),
+            "{pdf}"
+        );
+        assert_in_order(
+            &pdf,
+            &[
+                "class=\"source-record__parts\"",
+                "class=\"source-record__original\"",
+                "<h4 class=\"type-label\">Original</h4>",
+                "Open original",
+                "class=\"source-record__derived\"",
+                "<h4 class=\"type-label\">Extraction</h4>",
+                "Open material to read the extracted text.",
+            ],
+        );
+        // An image has an interpretation, never an extraction.
+        let image = record(&html, 2);
+        assert!(
+            image.contains("aria-label=\"Original and interpretation\""),
+            "{image}"
+        );
+        assert!(
+            image.contains("<h4 class=\"type-label\">Interpretation</h4>"),
+            "{image}"
+        );
+        assert!(
+            !image.contains("<h4 class=\"type-label\">Extraction</h4>"),
+            "{image}"
+        );
+        assert!(
+            image.contains("Open material to read the interpretation and its position."),
+            "{image}"
+        );
+        // Markdown is the material itself: no original, no derived part.
+        let markdown = record(&html, 3);
+        assert!(!markdown.contains("source-record__parts"), "{markdown}");
+        assert!(!markdown.contains("Open original"), "{markdown}");
+    }
+
+    #[test]
+    fn a_source_record_lists_the_claims_citing_it_as_claim_records() {
+        let (cited, other) = (
+            fixtures::material(1, "Cited", 2),
+            fixtures::material(2, "Not cited", 1),
+        );
+        let mut first = fixtures::claim(10, 1);
+        first.evidence = vec![ideapot_wire::workbench::MaterialCitationWire {
+            material_id: Uuid::from_u128(1),
+            version: 1,
+        }];
+        let mut second = fixtures::claim(11, 1);
+        second.evidence = vec![ideapot_wire::workbench::MaterialCitationWire {
+            material_id: Uuid::from_u128(1),
+            version: 2,
+        }];
+        second.state = "If premise".into();
+        // Cites only the other material: it must not be listed under the first.
+        let mut elsewhere = fixtures::claim(12, 1);
+        elsewhere.evidence = vec![ideapot_wire::workbench::MaterialCitationWire {
+            material_id: Uuid::from_u128(2),
+            version: 1,
+        }];
+        let mut data = fixtures::topic_data(vec![first, second, elsewhere]);
+        data.materials = vec![cited, other];
+        let html = render_in(data, UiLocale::En, true);
+
+        let cited = record(&html, 1);
+        assert!(cited.contains("Claims citing this material"), "{cited}");
+        assert_eq!(
+            cited.matches("data-component=\"claim-record\"").count(),
+            2,
+            "{cited}"
+        );
+        assert!(cited.contains("Claim 10"), "{cited}");
+        assert!(cited.contains("Claim 11"), "{cited}");
+        assert!(!cited.contains("Claim 12"), "{cited}");
+        // Each is a short claim-record: the body links to the full record on
+        // this screen; the state, condition and cited version follow.
+        assert!(
+            cited.contains("#claim-00000000-0000-0000-0000-00000000000a"),
+            "{cited}"
+        );
+        assert!(cited.contains("Cited v1 (now v2)"), "{cited}");
+        assert!(cited.contains("Cited v2"), "{cited}");
+        assert!(cited.contains("Not adopted as true"), "{cited}");
+        // The full record's id, forms and history are not drawn twice.
+        assert!(!cited.contains("id=\"claim-"), "{cited}");
+        assert!(!cited.contains("<form"), "{cited}");
+
+        // Positive control: a material nothing cites says so.
+        let other = record(&html, 2);
+        assert_eq!(
+            other.matches("data-component=\"claim-record\"").count(),
+            1,
+            "{other}"
+        );
+        assert!(other.contains("Claim 12"), "{other}");
+        let none = {
+            let mut data = fixtures::topic_data(vec![]);
+            data.materials = vec![fixtures::material(5, "Alone", 1)];
+            record(&render_in(data, UiLocale::En, true), 5)
+        };
+        assert!(none.contains("None yet"), "{none}");
+        assert!(!none.contains("data-component=\"claim-record\""), "{none}");
+    }
+
+    #[test]
+    fn inaccessible_evidence_is_only_a_count_and_independent_review_limit() {
+        assert_eq!(
+            inaccessible_line(Text::new(UiLocale::En), 2),
+            "2 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"
+        );
+        // A material the member cannot read is not in the read: the section
+        // names nothing, only how many cited items are out of reach.
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![fixtures::material(1, "Readable", 1)];
+        data.inaccessible_evidence_count = 1;
+        let html = render_in(data, UiLocale::En, true);
+        assert!(
+            html.contains("1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal"),
+            "{html}"
+        );
+        assert!(!html.contains(&Uuid::from_u128(99).to_string()), "{html}");
+        assert_eq!(
+            html.matches("data-component=\"source-record\"").count(),
+            1,
+            "{html}"
+        );
+        // Positive control: the readable one is there, and without a limit no line.
+        assert!(html.contains("Readable"), "{html}");
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![fixtures::material(1, "Readable", 1)];
+        assert!(!render_in(data, UiLocale::En, true).contains("you cannot access"));
+    }
+
+    fn detail(version: u64, body: &str) -> MaterialDetailWire {
+        MaterialDetailWire {
+            material: fixtures::material(1, "M", version),
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn a_material_body_read_answers_only_its_own_opening() {
+        let mut read = BodyRead::default();
+        // Opening starts a read; its answer is the body.
+        let opening = read.begin(true);
+        assert!(read.pending && read.detail.is_none());
+        assert!(read.answer(opening, Ok(detail(1, "First"))));
+        assert!(!read.pending);
+        assert_eq!(read.detail.as_ref().map(|d| d.body.as_str()), Some("First"));
+
+        // Opening again (a live change, another version) reads again, and the
+        // answer of the earlier one, arriving late, settles nothing.
+        let early = read.begin(true);
+        let later = read.begin(true);
+        assert!(!read.answer(early, Ok(detail(1, "Late"))));
+        assert!(
+            read.pending && read.detail.is_none(),
+            "still waiting for its own"
+        );
+        assert!(read.answer(later, Ok(detail(2, "Second"))));
+        assert_eq!(
+            read.detail.as_ref().map(|d| d.body.as_str()),
+            Some("Second")
+        );
+
+        // Closing drops the body, and an answer that was on its way is not
+        // shown for a body that is closed.
+        let asked = read.begin(true);
+        let closed = read.begin(false);
+        assert!(!read.answer(asked, Ok(detail(2, "Too late"))));
+        assert!(read.detail.is_none() && !read.pending && !read.failed);
+        assert_ne!(asked, closed);
+
+        // A refusal says so without a name, and a later opening clears it.
+        let refused = read.begin(true);
+        assert!(read.answer(refused, Err(())));
+        assert!(read.failed && read.detail.is_none() && !read.pending);
+        read.begin(true);
+        assert!(!read.failed);
+    }
+
+    #[test]
+    fn originals_open_the_current_version_unless_one_is_chosen() {
+        let (topic, material) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let path = format!("/api/topics/{topic}/materials/{material}/original");
+        assert_eq!(original_href(topic, material, None), path);
+        assert_eq!(
+            original_href(topic, material, Some(2)),
+            format!("{path}?version=2")
+        );
+    }
+
+    #[test]
+    fn digest_prefix_shows_twelve_hex_digits() {
+        let digest = "0123456789abcdef".repeat(4);
+        assert_eq!(digest_prefix(&digest), "0123456789ab");
+        assert_eq!(digest_prefix("abc"), "abc");
+    }
+
+    fn online(issue: Option<&str>, can_import_again: bool) -> OnlineMaterialWire {
+        OnlineMaterialWire {
+            source: "Fake team docs".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 1_700_000_000_000_000,
+            version_kind: issue.is_none().then(|| "ETag".to_owned()),
+            sha256: None,
+            issue: issue.map(Into::into),
+            can_import_again,
+        }
+    }
+
+    fn version(number: u64, issue: Option<&str>) -> MaterialVersionWire {
+        MaterialVersionWire {
+            version: number,
+            recorded_by: "mina".into(),
+            recorded_at_micros: 0,
+            reason: None,
+            extraction: None,
+            extraction_reason: None,
+            has_original: false,
+            online_issue: issue.map(Into::into),
+        }
+    }
+
+    fn online_record(
+        online: OnlineMaterialWire,
+        versions: Vec<MaterialVersionWire>,
+    ) -> MaterialWire {
+        MaterialWire {
+            title: "Online doc".into(),
+            contributor: "mina".into(),
+            version: versions.len() as u64,
+            audience: "Only me".into(),
+            versions,
+            original_location: "http://connector-fake:8090/docs/a.md".into(),
+            source_revision: "Unknown".into(),
+            channel: CHANNEL_ONLINE.into(),
+            unconfirmed: online.issue.is_some(),
+            excluded: online.issue.is_some(),
+            online: Some(online),
+            ..fixtures::material(7, "Online doc", 1)
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_material_offers_import_again_only_to_its_registrant_with_the_page_state() {
+        let reason = "The source denied access";
+        let render = |material: MaterialWire, page_state: bool| {
+            let mut data = fixtures::topic_data(vec![]);
+            data.materials = vec![material];
+            render_in(data, UiLocale::En, page_state)
+        };
+        let html = render(
+            online_record(online(Some(reason), true), vec![version(1, Some(reason))]),
+            true,
+        );
+        assert!(html.contains("Import again"), "{html}");
+        assert!(html.contains(&format!("Unconfirmed: {reason}")), "{html}");
+        assert!(
+            html.contains("Never offered as evidence or AI context."),
+            "{html}"
+        );
+        assert!(!html.contains("Fetching…"), "{html}");
+        // Not the registrant (or not unconfirmed any more): no button.
+        let html = render(
+            online_record(online(Some(reason), false), vec![version(1, Some(reason))]),
+            true,
+        );
+        assert!(!html.contains("Import again"), "{html}");
+    }
+
+    #[test]
+    fn import_again_keeps_its_controller_and_draws_shared_controls() {
+        #[component]
+        fn Unknown(material: MaterialWire) -> Element {
+            use_context_provider(|| crate::live_updates::LiveState {
+                notification: Signal::new(None),
+                #[cfg(feature = "web")]
+                epoch: Signal::new(0),
+                applied: Signal::new(None),
+            });
+            let mut data = fixtures::topic_data(vec![]);
+            data.materials = vec![material.clone()];
+            let frame = crate::test_support::provide_frame(&data);
+            let online = crate::online_material::use_online_material(
+                data.topic_id,
+                0,
+                frame.workbench_revision,
+            );
+            // An import whose answer was lost: the controller keeps the request.
+            let mut retry = online.import.retry;
+            retry.write().submit(0, |_| {
+                ideapot_wire::connector::ImportOnlineMaterialAgainRequestWire {
+                    topic_id: data.topic_id,
+                    command_id: Uuid::from_u128(5),
+                    material_id: material.material_id,
+                    expected_version: 1,
+                }
+            });
+            retry.write().failed(&crate::command::Failure::Unknown);
+            rsx! {
+                MaterialsSection {
+                    data: Rc::new(data.clone()),
+                    reload: 0,
+                    onshare: |_| {},
+                    show_list: true,
+                }
+            }
+        }
+        let reason = "The source denied access";
+        let material = online_record(online(Some(reason), true), vec![version(1, Some(reason))]);
+        let mut vdom = VirtualDom::new_with_props(Unknown, UnknownProps { material });
+        vdom.rebuild_in_place();
+        let html = dioxus_ssr::render(&vdom);
+        // The outcome is unknown: the button waits, and the same request is
+        // offered again beside the shared feedback and action controls.
+        assert!(html.contains("<p id=\"online-import-error\""), "{html}");
+        assert!(html.contains("role=\"alert\""), "{html}");
+        assert!(
+            html.contains("Outcome unknown: the import may have been recorded."),
+            "{html}"
+        );
+        assert!(
+            html.contains("Retry sends the same request again; nothing is imported twice."),
+            "{html}"
+        );
+        let recovery = &html[html
+            .find("id=\"online-import-recovery\"")
+            .expect("the recovery")..];
+        let recovery = &recovery[..recovery.find("</button>").expect("end")];
+        assert!(
+            recovery.contains("data-component=\"action-control\""),
+            "{recovery}"
+        );
+        assert!(
+            recovery.contains("aria-describedby=\"online-import-recovery-reason\""),
+            "{recovery}"
+        );
+        assert!(
+            recovery.ends_with("Retry importing the online material"),
+            "{recovery}"
+        );
+        // The import button is not a fetch in progress, but it cannot start another.
+        let import = &html[html
+            .find("id=\"material-00000000-0000-0000-0000-000000000007-import\"")
+            .expect("the button")..];
+        let import = &import[..import.find("</button>").expect("end")];
+        assert!(import.contains("disabled"), "{import}");
+        assert!(import.ends_with("Import again"), "{import}");
+    }
+
+    /// The page with the given materials whose one import's answer was lost.
+    #[component]
+    fn LostImport(materials: Vec<MaterialWire>, retried: usize, result: Option<String>) -> Element {
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = materials.clone();
+        let frame = crate::test_support::provide_frame(&data);
+        let online =
+            crate::online_material::use_online_material(data.topic_id, 0, frame.workbench_revision);
+        let mut retry = online.import.retry;
+        retry.write().submit(0, |_| {
+            ideapot_wire::connector::ImportOnlineMaterialAgainRequestWire {
+                topic_id: data.topic_id,
+                command_id: Uuid::from_u128(5),
+                material_id: materials[retried].material_id,
+                expected_version: 1,
+            }
+        });
+        retry.write().failed(&crate::command::Failure::Unknown);
+        if let Some(text) = result.clone() {
+            online.import.report(true, text);
+        }
+        rsx! {
+            MaterialsSection {
+                data: Rc::new(data.clone()),
+                reload: 0,
+                onshare: |_| {},
+                show_list: true,
+            }
+        }
+    }
+
+    fn render_lost(materials: Vec<MaterialWire>, retried: usize) -> String {
+        render_lost_with(materials, retried, None)
+    }
+
+    fn render_lost_with(
+        materials: Vec<MaterialWire>,
+        retried: usize,
+        result: Option<String>,
+    ) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            LostImport,
+            LostImportProps {
+                materials,
+                retried,
+                result,
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn a_lost_import_is_confirmed_even_after_the_read_says_it_is_no_longer_importable() {
+        let reason = "The source denied access";
+        // The import was recorded: the live read shows the material confirmed
+        // (nothing to import again), but the retained request is still unknown.
+        let recorded = online_record(online(None, false), vec![version(2, None)]);
+        let html = render_lost(vec![recorded], 0);
+        assert!(
+            !html.contains("Import again"),
+            "no longer importable: {html}"
+        );
+        assert!(html.contains("id=\"online-import-error\""), "{html}");
+        assert!(html.contains("id=\"online-import-recovery\""), "{html}");
+        assert!(
+            html.contains("Retry importing the online material"),
+            "{html}"
+        );
+        // Positive control: still importable, the same one confirmation.
+        let pending = online_record(online(Some(reason), true), vec![version(1, Some(reason))]);
+        let html = render_lost(vec![pending], 0);
+        assert_eq!(
+            html.matches("id=\"online-import-recovery\"").count(),
+            1,
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn two_importable_records_share_one_recovery_and_one_result_line() {
+        let reason = "The source denied access";
+        let first = online_record(online(Some(reason), true), vec![version(1, Some(reason))]);
+        let second = MaterialWire {
+            material_id: Uuid::from_u128(8),
+            ..online_record(online(Some(reason), true), vec![version(1, Some(reason))])
+        };
+        let html = render_lost_with(
+            vec![first, second],
+            1,
+            Some("Imported again as version 2.".into()),
+        );
+        // The one result is one line, whatever the number of records.
+        assert_eq!(
+            html.matches("id=\"online-import-result\"").count(),
+            1,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("Imported again as version 2.").count(),
+            1,
+            "{html}"
+        );
+        // Two import buttons (one per material), one confirmation for the one
+        // retained request: no duplicate ids, no second button that would
+        // resend the other record's request.
+        assert_eq!(html.matches(">Import again</button>").count(), 2, "{html}");
+        assert_eq!(
+            html.matches("id=\"online-import-recovery\"").count(),
+            1,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("id=\"online-import-error\"").count(),
+            1,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("id=\"online-import-recovery-reason\"").count(),
+            1,
+            "{html}"
+        );
+        // Nothing unknown, nothing drawn.
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![online_record(
+            online(Some(reason), true),
+            vec![version(1, Some(reason))],
+        )];
+        let html = render_in(data, UiLocale::En, true);
+        assert!(!html.contains("online-import-recovery"), "{html}");
+    }
+
+    #[test]
+    fn the_meta_line_says_the_audience_as_the_server_did_and_the_panel_draws_no_names() {
+        for (audience, panel) in [
+            (
+                "Only me · shared with joon, mina",
+                "Only you can open it, and anyone you explicitly share it with.",
+            ),
+            (
+                "Shared with you by tracer_owner",
+                "Shared with you. Only the person who registered it and the people they chose can open it.",
+            ),
+        ] {
+            let mut shared = fixtures::material(1, "Shared one", 1);
+            shared.audience = audience.into();
+            shared.contributor = "registrant".into();
+            let html = render(vec![shared]);
+            let record = record(&html, 1);
+            // The meta line is the server's sentence (the contributor chose the
+            // recipients; the recipient is told who shared it).
+            assert!(
+                record.contains(&format!(
+                    "registrant · Version 1 · 1970-01-01 00:00:00 UTC · {audience}"
+                )),
+                "{record}"
+            );
+            // The permission panel explains who can open it, without a name.
+            let from = record.find("-permission\"").expect("the panel");
+            let to = from + record[from..].find("-open\"").expect("the open action");
+            let panel_html = &record[from..to];
+            assert!(panel_html.contains(panel), "{panel_html}");
+            for name in ["joon", "mina", "tracer_owner", "shared with"] {
+                assert!(!panel_html.contains(name), "{name}: {panel_html}");
+            }
+        }
+        // Positive control: the plain audiences are as before.
+        let html = render(vec![fixtures::material(2, "Plain", 1)]);
+        assert!(record(&html, 2).contains("Every topic member can open it."));
+    }
+
+    #[test]
+    fn the_version_history_names_the_reason_of_each_unconfirmed_version_and_only_those() {
+        let reason = "The source could not be reached or reported an error";
+        let html = render(vec![online_record(
+            online(None, false),
+            vec![version(1, Some(reason)), version(2, None)],
+        )]);
+        assert!(!html.contains("Import again"), "{html}");
+        // The current version is confirmed: only the history keeps the reason.
+        assert_eq!(html.matches("Unconfirmed:").count(), 1, "{html}");
+        assert_in_order(
+            &html,
+            &[
+                "Version 1 ·",
+                &format!("Unconfirmed: {reason}"),
+                "Version 2 ·",
+            ],
+        );
+        // Each version opens by itself.
+        assert!(html.contains("Open version 1"), "{html}");
+        assert!(html.contains("Open version 2"), "{html}");
+    }
+
+    #[test]
+    fn the_source_record_has_its_name_label_and_focus_target() {
+        let html = render(vec![fixtures::material(1, "Notes", 1)]);
+        let tag = &html[html.find("<article").expect("an article")..];
+        let tag = &tag[..tag.find('>').expect("end")];
+        for attribute in [
+            "class=\"source-record\"",
+            "data-component=\"source-record\"",
+            "tabindex=\"-1\"",
+            "aria-labelledby=\"material-00000000-0000-0000-0000-000000000001-title\"",
+        ] {
+            assert!(tag.contains(attribute), "{attribute}: {tag}");
+        }
+        assert!(
+            html.contains("<h3 id=\"material-00000000-0000-0000-0000-000000000001-title\""),
+            "{html}"
+        );
+        // The body opens by a toggle that names what it controls.
+        assert!(
+            html.contains(
+                "aria-controls=\"material-00000000-0000-0000-0000-000000000001-content\""
+            ),
+            "{html}"
+        );
+        assert!(html.contains("aria-expanded=\"false\""), "{html}");
+        let content = &html[html
+            .find("id=\"material-00000000-0000-0000-0000-000000000001-content\"")
+            .expect("content")..];
+        assert!(
+            content[..content.find('>').unwrap()].contains("hidden"),
+            "{content}"
+        );
+        // The meta line carries provider, version, time and audience.
+        assert!(
+            html.contains("tracer_owner · Version 1 · 1970-01-01 00:00:00 UTC · Topic members"),
+            "{html}"
+        );
+    }
+}

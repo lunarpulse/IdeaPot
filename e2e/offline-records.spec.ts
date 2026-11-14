@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
-import { commit, disclosureSummaryContaining, form, openEvidence, permissionPanel, readAgainButton, reloadWorkbench, sharingPreview, signIn } from "./support";
+import { commit, form, openEvidence, permissionPanel, readAgainButton, reloadWorkbench, sharingPreview, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -24,7 +24,8 @@ test("S-05 offline records: recorder, known time and participation context, quot
   const interpretation = `Read as a firm deadline ${unique}`;
   const explanation = `Joon recalls the team agreed to pause ${unique}`;
   const reason = `Nobody took notes on the call ${unique}`;
-  const contextRequired = "Enter who took part and in which role.";
+  // The field has a hint, so its description is the hint, then the problem (the shared input-control order).
+  const contextRequired = "Who took part and in which role, for example \"Mina (chair), Joon (note-taker)\". Enter who took part and in which role";
   const ownerContext = await browser.newContext();
   const memberContext = await browser.newContext();
   try {
@@ -80,7 +81,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await reasonField.fill(reason);
     await contextField.fill("   ");
     await registration.getByRole("button", { name: "Register material", exact: true }).click();
-    await expect(alert).toHaveText(contextRequired);
+    await expect(alert).toHaveText("Not submitted: 1 field needs attention.");
     await expect(contextField).toHaveAttribute("aria-invalid", "true");
     await expect(contextField).toHaveAccessibleDescription(contextRequired);
     await expect(reasonField).not.toHaveAttribute("aria-invalid");
@@ -107,11 +108,13 @@ test("S-05 offline records: recorder, known time and participation context, quot
     await expect(missingGroup.getByRole("group", { name: "Direct quote", exact: true })).toHaveCount(0);
     await expect(missingGroup.getByRole("group", { name: "Recorder interpretation", exact: true })).toHaveCount(0);
     await expect(missingRecord).not.toContainText("[missing record]");
-    // An offline record is never revised; a new record is registered instead.
-    await expect(disclosureSummaryContaining(missingRecord, "Register new version")).toHaveCount(0);
+    // An offline record is never revised; a new record is registered instead (its other action is offered).
+    await expect(missingRecord.getByRole("button", { name: "Withdraw this material", exact: true })).toBeVisible();
+    await expect(missingRecord.getByRole("button", { name: "Register a new version", exact: true })).toHaveCount(0);
 
     // A recorder explanation: the interpretation alone, never verified. The
-    // input choice survives the previous commit.
+    // success closed the form; reopened, the input choice survives the previous commit.
+    await form(member, "Register material");
     await expect(offlineInput).toBeChecked();
     await registration.getByLabel("Material title").fill(explanationTitle);
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
@@ -132,6 +135,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
 
     // A direct record: recorder, known time, participation context, and the
     // quote and the recorder's interpretation shown apart.
+    await form(member, "Register material");
     await registration.getByLabel("Material title").fill(recordTitle);
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
     await kind.selectOption({ label: "Direct record" });
@@ -193,6 +197,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     // its reason without the block marker.
     const sharedTitle = `Private call ${unique}`;
     const sharedReason = `The call was not recorded ${unique}`;
+    await form(member, "Register material");
     await registration.getByLabel("Material title").fill(sharedTitle);
     await registration.getByLabel("Audience").selectOption({ label: "Only me" });
     await kind.selectOption({ label: "Missing record" });

@@ -308,6 +308,93 @@ pub fn CheckOption(
     }
 }
 
+/// One radio of a [`ChoiceGroup`] (the group names the question, `name` ties
+/// the options together so one is chosen): the label wraps the input, so the
+/// whole row is the target.
+#[component]
+pub fn RadioOption(
+    id: String,
+    name: String,
+    value: String,
+    label: String,
+    checked: bool,
+    #[props(default)] onchange: Option<EventHandler<FormEvent>>,
+) -> Element {
+    rsx! {
+        label { class: "choice-group__option", r#for: "{id}",
+            input {
+                id: "{id}",
+                class: "choice-group__radio",
+                r#type: "radio",
+                name: "{name}",
+                value: "{value}",
+                checked,
+                onchange: move |event| {
+                    if let Some(handler) = onchange {
+                        handler.call(event);
+                    }
+                },
+            }
+            "{label}"
+        }
+    }
+}
+
+/// A labelled file input shaped like [`InputControl`] (label, hint and error
+/// linked by `aria-describedby`). A file input's value cannot be set, so a
+/// draft that dropped the chosen file empties the control by changing
+/// `generation`, which remounts the control (its root carries the key).
+#[component]
+pub fn FileControl(
+    id: String,
+    label: String,
+    accept: String,
+    generation: u64,
+    #[props(default)] hint: Option<String>,
+    #[props(default)] error: Option<String>,
+    #[props(default)] disabled: bool,
+    #[props(default)] onchange: Option<EventHandler<FormEvent>>,
+) -> Element {
+    let describedby = join_ids([
+        hint.as_ref().map(|_| format!("{id}-hint")),
+        error.as_ref().map(|_| format!("{id}-error")),
+    ]);
+    let invalid = error.is_some();
+    rsx! {
+        // A key only remounts inside a list (the diff of a single node never
+        // compares keys, and a template honours only its first root's), so the
+        // control is the one keyed item of a one-item loop.
+        for generation in [generation] {
+            div {
+                key: "{id}-{generation}",
+                class: "input-control",
+                "data-component": "input-control",
+                label { r#for: "{id}", class: "input-control__label", "{label}" }
+                input {
+                    id: "{id}",
+                    class: "input-control__field",
+                    r#type: "file",
+                    accept: accept.clone(),
+                    disabled,
+                    "aria-describedby": describedby.clone(),
+                    "aria-invalid": if invalid { "true" },
+                    onchange: move |event| {
+                        if let Some(handler) = onchange {
+                            handler.call(event);
+                        }
+                    },
+                }
+                if let Some(hint) = hint.clone() {
+                    p { id: "{id}-hint", class: "input-control__hint", "{hint}" }
+                }
+                if let Some(error) = error.clone() {
+                    p { id: "{id}-error", class: "input-control__error", "{error}" }
+                }
+            }
+        }
+    }
+}
+
 /// A status sentence. Success and info are polite `status`; warning and error
 /// are `alert`. The symbol is drawn by the stylesheet (a `::before` with an
 /// empty alternative text), so it is neither part of the element's text nor
@@ -835,5 +922,234 @@ mod tests {
         assert!(!html.contains("aria-invalid"), "{html}");
         assert!(!html.contains("tabindex"), "{html}");
         assert!(!html.contains("input-control__error"), "{html}");
+    }
+
+    #[component]
+    fn Radios(error: bool) -> Element {
+        rsx! {
+            ChoiceGroup {
+                id: "material-input",
+                legend: "Material input",
+                error: if error { Some("Choose an input".to_string()) } else { None },
+                RadioOption {
+                    id: "material-input-file",
+                    name: "material-input",
+                    value: "File",
+                    label: "File",
+                    checked: true,
+                }
+                RadioOption {
+                    id: "material-input-offline",
+                    name: "material-input",
+                    value: "Offline record",
+                    label: "Offline record",
+                    checked: false,
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_radio_option_is_a_labelled_radio_in_its_group() {
+        let html = render(Radios, RadiosProps { error: false });
+        assert!(html.starts_with("<fieldset"), "{html}");
+        assert!(
+            html.contains("<legend class=\"input-control__label\">Material input</legend>"),
+            "{html}"
+        );
+        // Each option is a label wrapping its own radio of the one group.
+        let first = between(&html, "<label class=\"choice-group__option\"", "</label>");
+        assert!(first.contains("for=\"material-input-file\""), "{html}");
+        assert!(first.contains("id=\"material-input-file\""), "{html}");
+        assert!(first.contains("type=\"radio\""), "{html}");
+        assert!(first.contains("name=\"material-input\""), "{html}");
+        assert!(first.contains("value=\"File\""), "{html}");
+        assert!(first.contains("choice-group__radio"), "{html}");
+        assert!(first.contains("checked"), "{html}");
+        assert!(first.ends_with("File"), "{first}");
+        // Only the chosen one is checked (positive control above).
+        let second = between(
+            &html[html.find("material-input-offline").expect("second") - 40..],
+            "<input",
+            ">",
+        );
+        assert!(second.contains("value=\"Offline record\""), "{html}");
+        assert!(!second.contains("checked"), "{second}");
+        assert!(!html.contains("aria-invalid"), "{html}");
+
+        let html = render(Radios, RadiosProps { error: true });
+        assert!(
+            html.contains("aria-describedby=\"material-input-error\""),
+            "{html}"
+        );
+    }
+
+    #[component]
+    fn Picker(error: bool, hint: bool, generation: u64) -> Element {
+        rsx! {
+            FileControl {
+                id: "material-file",
+                label: "Material file",
+                accept: ".md,.pdf",
+                generation,
+                hint: if hint { Some("Choose a file.".to_string()) } else { None },
+                error: if error { Some("Choose a .pdf file.".to_string()) } else { None },
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_control_links_its_error_and_accepts_only_its_types() {
+        let html = render(
+            Picker,
+            PickerProps {
+                error: true,
+                hint: true,
+                generation: 0,
+            },
+        );
+        assert!(html.contains("data-component=\"input-control\""), "{html}");
+        assert!(html.contains("<label for=\"material-file\""), "{html}");
+        assert!(html.contains("type=\"file\""), "{html}");
+        assert!(html.contains("accept=\".md,.pdf\""), "{html}");
+        assert!(
+            html.contains("aria-describedby=\"material-file-hint material-file-error\""),
+            "{html}"
+        );
+        assert!(html.contains("aria-invalid=\"true\""), "{html}");
+        assert!(html.contains("id=\"material-file-error\""), "{html}");
+
+        // Positive control: without a problem nothing is linked or invalid.
+        let html = render(
+            Picker,
+            PickerProps {
+                error: false,
+                hint: false,
+                generation: 1,
+            },
+        );
+        assert!(!html.contains("aria-describedby"), "{html}");
+        assert!(!html.contains("aria-invalid"), "{html}");
+        assert!(!html.contains("material-file-error"), "{html}");
+    }
+
+    type Signals = Option<(Signal<u64>, Signal<String>)>;
+
+    #[derive(Clone)]
+    struct Handles(std::rc::Rc<std::cell::RefCell<Signals>>);
+
+    impl PartialEq for Handles {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+
+    #[component]
+    fn Generations(out: Handles) -> Element {
+        let generation = use_signal(|| 0_u64);
+        let label = use_signal(|| "Material file".to_string());
+        *out.0.borrow_mut() = Some((generation, label));
+        rsx! {
+            FileControl {
+                id: "material-file",
+                label: label(),
+                accept: ".md",
+                generation: generation(),
+            }
+        }
+    }
+
+    /// The generation is what empties a file control (its value cannot be
+    /// set): the input must be a new element, not the same one re-rendered.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_new_file_control_generation_creates_the_input_again() {
+        use dioxus::core::{Mutation, ScopeId};
+        let out = Handles(std::rc::Rc::new(std::cell::RefCell::new(None)));
+        let mut vdom =
+            VirtualDom::new_with_props(Generations, GenerationsProps { out: out.clone() });
+        vdom.rebuild_to_vec();
+        let (mut generation, mut label) = (*out.0.borrow()).expect("the handles");
+        let created = |edits: &[Mutation]| {
+            edits
+                .iter()
+                .filter(|edit| matches!(edit, Mutation::LoadTemplate { .. }))
+                .count()
+        };
+        // Control: a change that is not a new generation updates in place.
+        vdom.runtime()
+            .in_scope(ScopeId::ROOT, || label.set("Another label".into()));
+        vdom.wait_for_work().await;
+        let in_place = vdom.render_immediate_to_vec();
+        assert_eq!(created(&in_place.edits), 0, "{:?}", in_place.edits);
+        // A new generation builds the control again, input included.
+        vdom.runtime().in_scope(ScopeId::ROOT, || generation.set(1));
+        vdom.wait_for_work().await;
+        let remounted = vdom.render_immediate_to_vec();
+        assert!(created(&remounted.edits) >= 1, "{:?}", remounted.edits);
+
+        // And the same generation again does not.
+        vdom.runtime()
+            .in_scope(ScopeId::ROOT, || label.set("Third label".into()));
+        vdom.wait_for_work().await;
+        let again = vdom.render_immediate_to_vec();
+        assert_eq!(created(&again.edits), 0, "{:?}", again.edits);
+    }
+
+    /// A checked radio or checkbox is filled with the primary colour, and its
+    /// own `color` is what the text contrast of the control is measured
+    /// from: it has to be the colour that is drawn on the fill.
+    #[test]
+    fn a_checked_choice_draws_its_mark_colour_on_its_fill() {
+        let css = include_str!("../../../style/tailwind.css");
+        let rule = |selector: &str| {
+            let start = css.find(&format!("  {selector} {{")).expect(selector);
+            let end = start + css[start..].find('}').expect("end");
+            &css[start..end]
+        };
+        for kind in ["check", "radio"] {
+            let checked = rule(&format!(".choice-group__{kind}:checked"));
+            assert!(
+                checked.contains("background-color: var(--ds-color-primary);")
+                    && checked.contains("color: var(--ds-color-on-primary);"),
+                "{kind}: {checked}"
+            );
+            // Unchecked, the ink is on the raised surface.
+            let plain = rule(&format!(".choice-group__{kind}"));
+            assert!(
+                plain.contains("background-color: var(--ds-color-surface-raised);")
+                    && plain.contains("color: var(--ds-color-ink-primary);"),
+                "{kind}: {plain}"
+            );
+        }
+        // The file selector button is drawn from tokens too.
+        let button = rule(".input-control__field::file-selector-button");
+        for token in [
+            "--ds-color-ink-primary",
+            "--ds-color-surface",
+            "--ds-color-control-border",
+        ] {
+            assert!(button.contains(token), "{button}");
+        }
+    }
+
+    /// The file control's label names its input (`for` and `id`), in the default
+    /// and the error state, so the input has an accessible name.
+    #[test]
+    fn a_file_control_is_named_by_its_label_in_every_state() {
+        for (error, generation) in [(false, 0), (true, 3)] {
+            let html = render(
+                Picker,
+                PickerProps {
+                    error,
+                    hint: false,
+                    generation,
+                },
+            );
+            assert!(html.contains("<label for=\"material-file\""), "{html}");
+            let input = between(&html, "<input", ">");
+            assert!(input.contains("id=\"material-file\""), "{input}");
+            assert!(input.contains("type=\"file\""), "{input}");
+            assert_eq!(input.contains("aria-invalid=\"true\""), error, "{input}");
+        }
     }
 }

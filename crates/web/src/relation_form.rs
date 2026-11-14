@@ -8,10 +8,12 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
-use ideapot_wire::workbench::{TopicWorkbenchWire, WorkbenchActionWire};
+use ideapot_wire::workbench::{TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire};
 
 use crate::controls::SelectControl;
-use crate::form::{use_form, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues};
+use crate::form::{
+    use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues,
+};
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::{
@@ -108,6 +110,7 @@ impl FormSpec for RelateSpec {
     type Field = RelateField;
     type Edit = RelateEdit;
     type Ctx = ();
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = false;
 
     fn initial(_: &()) -> RelateDraft {
@@ -141,8 +144,8 @@ impl FormSpec for RelateSpec {
         field != RelateField::Kind
     }
 
-    fn action(draft: &RelateDraft) -> WorkbenchActionWire {
-        relate_action(draft)
+    fn request(topic_id: Uuid, draft: &RelateDraft) -> WorkbenchCommandWire {
+        workbench_request(topic_id, relate_action(draft))
     }
 
     fn field_id(field: RelateField, base: &str) -> String {

@@ -121,15 +121,17 @@ pub(crate) fn provide_frame(
         last: Some(snapshot),
         refusal: None,
     });
-    let online = crate::online_material::use_online_material(data.topic_id, 0, workbench_revision);
+    crate::online_material::use_online_material(data.topic_id, 0, workbench_revision);
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     let workbench_forms = use_workbench_forms(workbench_revision);
+    let material_forms = crate::material_forms::use_material_forms(workbench_revision);
     use_context_provider(|| TopicFrameState {
         detail_request,
         workbench_revision,
         claim_form,
         workbench_forms,
+        material_forms,
         selected_objection,
         session,
         workbench: WorkbenchRead {
@@ -137,7 +139,6 @@ pub(crate) fn provide_frame(
             state,
             latch,
         },
-        online,
         share_material,
     })
 }

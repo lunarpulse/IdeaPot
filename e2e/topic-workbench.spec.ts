@@ -97,7 +97,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(revisedVersion.getByText("Reason: Versions matter", { exact: true })).toBeVisible();
     await expect(revisedVersion.getByText(/^Changed by tracer_owner at .* UTC$/)).toBeVisible();
 
-    const registration = await form(owner, "Register material");
+    let registration = await form(owner, "Register material");
     await expectSharingSelection(registration, "Audience", initialPolicy);
     await registration.getByLabel("Material title").fill("Shared source");
     for (const [name, bytes, reason] of [
@@ -106,7 +106,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
       ["binary.md", Buffer.from([0xff, 0xfe, 0x80]), "The file must be valid UTF-8."],
     ] as const) {
       await registration.getByLabel("Material file").setInputFiles({ name, mimeType: "text/markdown", buffer: bytes });
-      await expect(registration.getByRole("alert")).toHaveText(reason);
+      // A refused file is the file control's own problem at once; no status line is drawn for it.
       await expect(registration.getByLabel("Material file")).toHaveAttribute("aria-invalid", "true");
       await expect(registration.getByLabel("Material file")).toHaveAccessibleDescription(reason);
       await expect(registration.getByLabel("Material title")).toHaveValue("Shared source");
@@ -118,13 +118,22 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     // Exercise required-audience validation even when a persisted default exists.
     await registration.getByLabel("Audience").selectOption({ label: "Choose explicitly" });
     await expect(registration.getByLabel("Audience")).toHaveValue("");
+    let materialPosts = 0;
+    const countMaterialPost = (request: Request) => {
+      if (request.method() === "POST" && request.url().includes("submit_workbench")) materialPosts++;
+    };
+    owner.on("request", countMaterialPost);
     await registration.getByRole("button", { name: "Register material", exact: true }).click();
-    await expect(registration.getByRole("alert")).toBeVisible();
+    await expect(registration.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
     await expect(registration.getByLabel("Audience")).toHaveAttribute("aria-invalid", "true");
     await expect(registration.getByLabel("Audience")).toHaveAccessibleDescription("Choose who can access this material");
     await expect(registration.getByLabel("Material title")).toHaveValue("Shared source");
+    owner.off("request", countMaterialPost);
+    expect(materialPosts).toBe(0);
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
     await commit(owner, registration, "Register material");
+    // The success closes the form; reopened, it holds no problem.
+    registration = await form(owner, "Register material");
     await expect(registration.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(owner.getByRole("region", { name: "Materials", exact: true }).getByText("Original location: Unknown", { exact: true })).toBeVisible();
     await registration.getByLabel("Material title").fill(secretTitle);
@@ -132,6 +141,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     await expect(registration.getByText(secretBody, { exact: true })).toBeVisible();
     await registration.getByLabel("Audience").selectOption({ label: "Only me" });
     const privateResult = await commit(owner, registration, "Register material");
+    registration = await form(owner, "Register material");
     const privateId = privateResult.target_id as string;
     expect(privateId).toBeTruthy();
     await registration.getByLabel("Material title").fill(`Unreferenced secret ${unique}`);

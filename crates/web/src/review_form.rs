@@ -14,14 +14,16 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::workbench::{
     ClaimWire, ClientStatementCandidateWire, ClientStatementCitationWire, MaterialCitationWire,
-    MaterialWire, TopicWorkbenchWire, WorkbenchActionWire,
+    MaterialWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
 
 use crate::claim_form::{
     optional, toggle_citation, toggle_evidence, EvidenceGroup, StateSelect, StatementGroup,
 };
 use crate::controls::InputControl;
-use crate::form::{use_form, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues};
+use crate::form::{
+    use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues,
+};
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::{
@@ -232,6 +234,7 @@ impl FormSpec for ReviewSpec {
     type Field = ReviewField;
     type Edit = ReviewEdit;
     type Ctx = ReviewCtx;
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = true;
 
     fn initial(ctx: &ReviewCtx) -> ReviewDraft {
@@ -297,8 +300,8 @@ impl FormSpec for ReviewSpec {
         field == ReviewField::State
     }
 
-    fn action(draft: &ReviewDraft) -> WorkbenchActionWire {
-        review_action(draft)
+    fn request(topic_id: Uuid, draft: &ReviewDraft) -> WorkbenchCommandWire {
+        workbench_request(topic_id, review_action(draft))
     }
 
     fn field_id(field: ReviewField, base: &str) -> String {

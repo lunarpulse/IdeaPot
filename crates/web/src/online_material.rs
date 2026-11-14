@@ -1,45 +1,24 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-05 online material: the allowed sources, the no-write preview and the
-//! register command, whose retained request lives in a controller owned by
-//! the workbench page (never by the `<details>` form), so live refreshes, a
-//! reload and the form coming and going cannot drop it. The form reads the
-//! controller from context; the recovery of an unknown outcome sits outside
-//! the form and sends the exact retained request again.
+//! register command, which is the online branch of the registration form (the
+//! form's draft, preview and retained request live in the topic frame, so
+//! live refreshes, a reload, a move between screens and the form closing
+//! cannot drop them), and importing an unconfirmed online material again.
 use crate::command::{
-    failure, use_controller, Command, Controller, Failure, OutcomeLine, Recovery, RecoveryWording,
-    CONFLICT,
+    failure, use_controller, Command, Controller, Failure, CONFLICT, UNAVAILABLE,
 };
-use crate::workbench::{utc, Choice, FieldError, Fields, TextField};
+use crate::controls::{
+    ActionControl, ActionKind, FeedbackMessage, InputControl, SelectControl, Tone,
+};
+use crate::form::{
+    use_form, FormHandle, FormModel, FormRequest, FormSpec, FormStatus, FormStore, Issue, Issues,
+    Landing,
+};
+use crate::i18n::{use_text, Msg};
+use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::connector::*;
-
-/// The registration radio of the S-05 material form.
-pub(crate) const ONLINE_INPUT: &str = "Online material";
-pub(crate) const SOURCE: &str = "Online source";
-pub(crate) const ADDRESS: &str = "Address";
-pub(crate) const TITLE: &str = "Material title";
-const SCOPE: &str = "online-material";
-const NOTICE: &str = "Online material is fetched from an allowed source when you preview it and again when you register it. Only you can see it. It cannot be shared yet and is never sent to the AI.";
-const NO_SOURCES: &str = "No online sources are configured for this deployment.";
-const STORED_NOTE: &str = "What will be stored: the address, the source, the collection time, the version and the text copy below.";
-const UNCONFIRMED_NOTE: &str = "What will be stored: the address, the source, the collection time and this reason. The material is marked unconfirmed and is never offered as evidence or AI context.";
-const REGISTERED: &str = "Online material registered.";
-const PREVIEW_UNKNOWN: &str = "The preview could not be completed. Try again.";
-const UNKNOWN: &str = "Outcome unknown: the online material may have been registered.";
-const RECOVERY: RecoveryWording = RecoveryWording {
-    reason: "Retry sends the same request again; nothing is registered twice.",
-    label: "Retry registering the online material",
-    busy: "Retrying…",
-};
-
-const IMPORT_SCOPE: &str = "online-import";
-const IMPORT_UNKNOWN: &str = "Outcome unknown: the import may have been recorded.";
-const IMPORT_RECOVERY: RecoveryWording = RecoveryWording {
-    reason: "Retry sends the same request again; nothing is imported twice.",
-    label: "Retry importing the online material",
-    busy: "Retrying…",
-};
 
 impl Command for ImportOnlineMaterialAgainRequestWire {
     fn command_id(&self) -> Uuid {
@@ -64,7 +43,7 @@ impl Command for OnlineMaterialRegisterWire {
 #[cfg(feature = "server")]
 fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError> {
     let state = crate::app_state::app_state();
-    let missing = || ServerFnError::new("unavailable");
+    let missing = || ServerFnError::new(crate::command::SERVICE_UNAVAILABLE);
     Ok(ideapot_application::ConnectorPorts {
         commit: state.topic_commit.as_deref().ok_or_else(missing)?,
         reads: state.workbench_read.as_deref().ok_or_else(missing)?,
@@ -82,8 +61,9 @@ fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError>
 pub async fn online_sources(topic_id: String) -> Result<OnlineSourcesWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+    let topic =
+        Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
     ideapot_application::online_sources(&ports()?, &principal, topic)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -96,7 +76,7 @@ pub async fn preview_online_material(
 ) -> Result<OnlineMaterialPreviewWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
     ideapot_application::preview_online_material(&ports()?, &principal, request)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -108,7 +88,7 @@ pub async fn register_online_material(
 ) -> Result<OnlineMaterialReceiptWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
     ideapot_application::register_online_material(&ports()?, &principal, request)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -122,16 +102,13 @@ pub async fn import_online_material_again(
 ) -> Result<ImportOnlineMaterialAgainWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
     ideapot_application::import_online_material_again(&ports()?, &principal, request)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
-/// The sentence of a refusal that is an authorization failure.
-const UNAVAILABLE: &str = "Topic unavailable";
-
-/// Whether a failed register request is a definitive refusal of the request
+/// Whether a failed import request is a definitive refusal of the request
 /// itself, after which the next attempt is a new command. A conflict resets on
 /// reload; an unauthorized or unavailable topic leaves the original request
 /// unresolved.
@@ -154,28 +131,619 @@ pub(crate) struct Previewed {
     result: OnlineMaterialPreviewWire,
 }
 
-/// The page-owned state of the online-material form.
+impl FormRequest for OnlineMaterialRegisterWire {
+    async fn send(self) -> Result<Uuid, ServerFnError> {
+        register_online_material(self)
+            .await
+            .map(|receipt| receipt.material_id)
+    }
+
+    fn landing(&self, recorded: Uuid) -> Option<Landing> {
+        Some(Landing::Material {
+            id: recorded,
+            past: None,
+        })
+    }
+}
+
+// ── The online branch of the registration form ───────────────────────────
+
+/// The fields of the online branch; the declaration order is the screen order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum OnlineField {
+    Source,
+    Address,
+    Title,
+}
+
+impl OnlineField {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Source => "online-source",
+            Self::Address => "online-address",
+            Self::Title => "online-title",
+        }
+    }
+}
+
+/// What has been entered, and the preview it earned: a preview belongs to the
+/// source and address it was made for.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct OnlineDraft {
+    pub(crate) source: String,
+    pub(crate) address: String,
+    pub(crate) title: String,
+    pub(crate) preview: Option<Previewed>,
+    /// Whether a preview is being fetched.
+    pub(crate) previewing: bool,
+    /// Why the preview was refused, in the server's words, shown where the
+    /// preview would be.
+    pub(crate) preview_problem: Option<Msg>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OnlineEdit {
+    Source(String),
+    Address(String),
+    Title(String),
+}
+
+/// The sentence of an address the browser can judge without the connection's
+/// origins.
+fn address_message(problem: &str) -> Msg {
+    match problem {
+        ONLINE_ADDRESS_EMPTY => Msg::OnlineAddressEmpty,
+        ONLINE_ADDRESS_CONTROL => Msg::OnlineAddressControl,
+        ONLINE_ADDRESS_TOO_LONG => Msg::OnlineAddressTooLong,
+        other => Msg::ServerSentence(other.to_owned()),
+    }
+}
+
+/// The sentence of a title the browser can judge.
+fn title_message(problem: &str) -> Msg {
+    match problem {
+        ONLINE_TITLE_EMPTY => Msg::OnlineTitleEmpty,
+        ONLINE_TITLE_CONTROL => Msg::OnlineTitleControl,
+        ONLINE_TITLE_TOO_LONG => Msg::OnlineTitleTooLong,
+        other => Msg::ServerSentence(other.to_owned()),
+    }
+}
+
+/// What a preview needs: a source and an address, both checked at once.
+pub(crate) fn preview_problems(draft: &OnlineDraft) -> Issues<OnlineField> {
+    let mut issues = Vec::new();
+    if draft.source.is_empty() {
+        issues.push(Issue {
+            field: OnlineField::Source,
+            message: Msg::OnlineChooseSource,
+        });
+    }
+    if let Some(problem) = online_address_problem(&draft.address) {
+        issues.push(Issue {
+            field: OnlineField::Address,
+            message: address_message(problem),
+        });
+    }
+    Issues::new(issues)
+}
+
+/// The online registration: only a previewed document is registered, under a
+/// title the browser can judge.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OnlineSpec;
+
+impl FormSpec for OnlineSpec {
+    type Draft = OnlineDraft;
+    type Field = OnlineField;
+    type Edit = OnlineEdit;
+    type Ctx = ();
+    type Request = OnlineMaterialRegisterWire;
+    const FOLLOWS_READ: bool = false;
+
+    fn initial(_: &()) -> OnlineDraft {
+        OnlineDraft::default()
+    }
+
+    /// A different source or address discards the preview made for the
+    /// earlier ones, and with it the refusal of a preview.
+    fn apply(draft: &mut OnlineDraft, edit: OnlineEdit) -> OnlineField {
+        let field = match edit {
+            OnlineEdit::Source(text) => {
+                draft.source = text;
+                OnlineField::Source
+            }
+            OnlineEdit::Address(text) => {
+                draft.address = text;
+                OnlineField::Address
+            }
+            OnlineEdit::Title(text) => {
+                draft.title = text;
+                return OnlineField::Title;
+            }
+        };
+        draft.preview_problem = None;
+        let stale = draft.preview.as_ref().is_some_and(|shown| {
+            !preview_is_current(
+                (&shown.connection, &shown.address),
+                (&draft.source, &draft.address),
+            )
+        });
+        if stale {
+            draft.preview = None;
+        }
+        field
+    }
+
+    fn validate(draft: &OnlineDraft) -> Issues<OnlineField> {
+        let mut issues = Vec::new();
+        if draft.preview.is_none() {
+            issues.push(Issue {
+                field: OnlineField::Source,
+                message: Msg::OnlineChooseSource,
+            });
+        }
+        if let Some(problem) = online_title_problem(&draft.title) {
+            issues.push(Issue {
+                field: OnlineField::Title,
+                message: title_message(problem),
+            });
+        }
+        Issues::new(issues)
+    }
+
+    fn revalidates(_: OnlineField) -> bool {
+        false
+    }
+
+    fn request(topic_id: Uuid, draft: &OnlineDraft) -> OnlineMaterialRegisterWire {
+        let (connection, address, expectation) = match &draft.preview {
+            Some(shown) => (
+                shown.connection.clone(),
+                shown.address.clone(),
+                match &shown.result {
+                    OnlineMaterialPreviewWire::Fetched { sha256, .. } => {
+                        OnlineExpectationWire::Fetched {
+                            sha256: sha256.clone(),
+                        }
+                    }
+                    OnlineMaterialPreviewWire::Unconfirmed { .. } => {
+                        OnlineExpectationWire::Unconfirmed
+                    }
+                },
+            ),
+            None => (
+                draft.source.clone(),
+                draft.address.clone(),
+                OnlineExpectationWire::Unconfirmed,
+            ),
+        };
+        OnlineMaterialRegisterWire {
+            topic_id,
+            command_id: Uuid::now_v7(),
+            connection,
+            address,
+            title: draft.title.clone(),
+            expectation,
+        }
+    }
+
+    fn field_id(field: OnlineField, base: &str) -> String {
+        format!("{base}-{}", field.slug())
+    }
+
+    /// A refusal of the registration is the form's status line; the server's
+    /// sentences name no field here.
+    fn server_field(_: &str) -> Option<OnlineField> {
+        None
+    }
+
+    /// A definitive refusal recorded nothing: the next attempt is a new command.
+    fn forgets_refused() -> bool {
+        true
+    }
+}
+
+/// The online branch on the frame's state: the model of the online
+/// registration, and what the registration form draws for the branch.
+#[derive(Clone)]
+pub(crate) struct OnlineForm {
+    handle: FormHandle<OnlineSpec>,
+    preview: Callback<(Uuid, String)>,
+}
+
+/// How a preview is fetched: the server function, or a stand-in in a test.
+pub(crate) type PreviewFetch = fn(
+    OnlineMaterialPreviewRequestWire,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<OnlineMaterialPreviewWire, ServerFnError>>>,
+>;
+
+/// The preview as the server function fetches it.
+pub(crate) fn fetch_preview(
+    request: OnlineMaterialPreviewRequestWire,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<OnlineMaterialPreviewWire, ServerFnError>>>,
+> {
+    Box::pin(preview_online_material(request))
+}
+
+/// What asking for a preview does to the draft.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PreviewStart {
+    /// One is already being fetched.
+    Busy,
+    /// The source or address is not fit to preview; the first field with a problem.
+    Invalid(OnlineField),
+    /// Fetch this connection and address; the answer belongs to `generation`.
+    Go {
+        connection: String,
+        address: String,
+        generation: u64,
+    },
+}
+
+/// Starts a preview: every problem of the source and address at once, or the
+/// draft marked as fetching.
+pub(crate) fn begin_preview(model: &mut FormModel<OnlineSpec>) -> PreviewStart {
+    if model.draft.previewing {
+        return PreviewStart::Busy;
+    }
+    let found = preview_problems(&model.draft);
+    if let Some(first) = found.first() {
+        let field = first.field;
+        model.status = Some(FormStatus::Invalid(found.len()));
+        model.issues = found;
+        return PreviewStart::Invalid(field);
+    }
+    model.issues = Issues::none();
+    model.status = None;
+    model.draft.previewing = true;
+    model.draft.preview_problem = None;
+    PreviewStart::Go {
+        connection: model.draft.source.clone(),
+        address: model.draft.address.clone(),
+        generation: model.generation,
+    }
+}
+
+/// Settles a preview. An answer of a request sent before a reset (the topic
+/// was refused) settles nothing; any other ends the fetching, and one for
+/// fields the member has since changed is dropped.
+pub(crate) fn finish_preview(
+    model: &mut FormModel<OnlineSpec>,
+    generation: u64,
+    connection: String,
+    address: String,
+    answer: Result<OnlineMaterialPreviewWire, ServerFnError>,
+) -> bool {
+    if model.generation != generation {
+        return false;
+    }
+    model.draft.previewing = false;
+    match answer {
+        Ok(result) => {
+            let current = (model.draft.source.clone(), model.draft.address.clone());
+            if preview_is_current((&connection, &address), (&current.0, &current.1)) {
+                model.draft.preview = Some(Previewed {
+                    connection,
+                    address,
+                    result,
+                });
+            }
+        }
+        Err(error) => {
+            model.draft.preview = None;
+            model.draft.preview_problem = Some(match failure(&error) {
+                Failure::Rejected(text) => Msg::ServerSentence(text),
+                Failure::Conflict => Msg::ServerSentence(CONFLICT.into()),
+                Failure::Unknown => Msg::OnlinePreviewUnknown,
+            });
+        }
+    }
+    true
+}
+
+/// The preview task of the online branch, owned by the topic frame (the
+/// calling scope's lifetime is not the draft's): leaving the evidence screen
+/// while a preview is fetched does not leave the draft fetching for good.
+pub(crate) fn use_preview(
+    store: FormStore<OnlineSpec>,
+    fetch: PreviewFetch,
+) -> Callback<(Uuid, String)> {
+    use_callback(move |(topic_id, base): (Uuid, String)| {
+        let mut model = store.slot(Uuid::nil()).model;
+        let start = begin_preview(&mut model.write());
+        match start {
+            PreviewStart::Busy => {}
+            PreviewStart::Invalid(field) => {
+                crate::section_scroll::focus_field_when_drawn(&OnlineSpec::field_id(field, &base));
+            }
+            PreviewStart::Go {
+                connection,
+                address,
+                generation,
+            } => {
+                spawn(async move {
+                    let request = OnlineMaterialPreviewRequestWire {
+                        topic_id,
+                        connection: connection.clone(),
+                        address: address.clone(),
+                    };
+                    let answer = fetch(request).await;
+                    finish_preview(&mut model.write(), generation, connection, address, answer);
+                });
+            }
+        }
+    })
+}
+
+/// The online branch of the registration of `topic_id`, on the frame's store;
+/// `preview` is the frame's preview task.
+pub(crate) fn use_online_form(
+    store: FormStore<OnlineSpec>,
+    preview: Callback<(Uuid, String)>,
+    topic_id: Uuid,
+    base: String,
+    reload_generation: u64,
+) -> OnlineForm {
+    let handle = use_form(store, Uuid::nil(), topic_id, base, reload_generation);
+    OnlineForm { handle, preview }
+}
+
+impl OnlineForm {
+    /// The status line of the branch: what the last preview or registration said.
+    pub(crate) fn status(&self) -> Option<FormStatus> {
+        self.handle.slot.model.read().status.clone()
+    }
+
+    /// Whether the branch is working: fetching a preview or registering.
+    pub(crate) fn busy(&self) -> bool {
+        let model = self.handle.slot.model.read();
+        model.busy() || model.draft.previewing
+    }
+
+    /// Previews what the source and address name (Enter in the branch's
+    /// fields does the same).
+    pub(crate) fn preview(&self) {
+        self.preview
+            .call((self.handle.topic_id(), self.handle.base()));
+    }
+
+    /// What the registration form draws for the branch.
+    pub(crate) fn view(&self) -> Element {
+        let (draft, issues, _, busy) = self.handle.shown(&());
+        let busy = busy || draft.previewing;
+        let (editing, registering) = (self.handle.clone(), self.handle.clone());
+        let previewing = self.clone();
+        rsx! {
+            OnlineFormBody {
+                base: self.handle.base(),
+                topic_id: self.handle.topic_id(),
+                draft,
+                issues,
+                busy,
+                onedit: move |edit| editing.edit(&(), edit),
+                onpreview: move |_| previewing.preview(),
+                onregister: move |_| registering.submit(&()),
+            }
+        }
+    }
+}
+
+/// The online branch with the sources the deployment allows: they are read
+/// once the branch is drawn, so no other input asks for them.
+#[component]
+fn OnlineFormBody(
+    base: String,
+    topic_id: Uuid,
+    draft: OnlineDraft,
+    issues: Issues<OnlineField>,
+    busy: bool,
+    onedit: EventHandler<OnlineEdit>,
+    onpreview: EventHandler<()>,
+    onregister: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    let topic = topic_id.to_string();
+    let sources = use_resource(use_reactive!(
+        |topic| async move { online_sources(topic).await }
+    ));
+    let listed = match &*sources.read_unchecked() {
+        None => {
+            return rsx! {
+                FeedbackMessage {
+                    id: "{base}-online-loading",
+                    tone: Tone::Info,
+                    text: t.get(Msg::OnlineSourcesLoading).into_owned(),
+                }
+            }
+        }
+        Some(Err(_)) => {
+            return rsx! {
+                FeedbackMessage {
+                    id: "{base}-online-failed",
+                    tone: Tone::Error,
+                    text: t.get(Msg::OnlineSourcesFailed).into_owned(),
+                }
+            }
+        }
+        Some(Ok(listed)) => listed.sources.clone(),
+    };
+    rsx! {
+        OnlineFormView {
+            base,
+            draft,
+            issues,
+            busy,
+            sources: listed,
+            onedit,
+            onpreview,
+            onregister,
+        }
+    }
+}
+
+/// The online branch as drawn: the source, the address, the title, the
+/// preview of what would be stored and, beside it, the way to register it.
+#[component]
+pub(crate) fn OnlineFormView(
+    base: String,
+    draft: OnlineDraft,
+    issues: Issues<OnlineField>,
+    busy: bool,
+    sources: Vec<OnlineSourceWire>,
+    #[props(default)] onedit: EventHandler<OnlineEdit>,
+    #[props(default)] onpreview: EventHandler<()>,
+    #[props(default)] onregister: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    let error = |field: OnlineField| {
+        issues
+            .message_of(field)
+            .map(|message| t.get(message.clone()).into_owned())
+    };
+    let id = |field: OnlineField| OnlineSpec::field_id(field, &base);
+    if sources.is_empty() {
+        return rsx! {
+            p { class: "type-meta", "{t.get(Msg::OnlineNotice)}" }
+            p { class: "type-meta", "{t.get(Msg::OnlineNoSources)}" }
+        };
+    }
+    let options: Vec<(String, String)> = sources
+        .iter()
+        .map(|source| {
+            (
+                source.connection.clone(),
+                format!("{} — {}", source.label, source.boundary),
+            )
+        })
+        .collect();
+    let allowed = sources
+        .iter()
+        .find(|source| source.connection == draft.source)
+        .map(|source| source.origins.join(", "));
+    rsx! {
+        p { class: "type-meta", "{t.get(Msg::OnlineNotice)}" }
+        SelectControl {
+            id: id(OnlineField::Source),
+            label: t.get(Msg::OnlineSourceLabel).into_owned(),
+            options,
+            value: draft.source.clone(),
+            placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+            error: error(OnlineField::Source),
+            onchange: move |event: FormEvent| onedit.call(OnlineEdit::Source(event.value())),
+        }
+        if let Some(allowed) = allowed {
+            p { class: "type-meta", {t.get(Msg::OnlineAllowedPrefix { origins: allowed }).into_owned()} }
+        }
+        InputControl {
+            id: id(OnlineField::Address),
+            label: t.get(Msg::OnlineAddressLabel).into_owned(),
+            value: Some(draft.address.clone()),
+            error: error(OnlineField::Address),
+            oninput: move |event: FormEvent| onedit.call(OnlineEdit::Address(event.value())),
+        }
+        InputControl {
+            id: id(OnlineField::Title),
+            label: t.get(Msg::MaterialTitleLabel).into_owned(),
+            value: Some(draft.title.clone()),
+            error: error(OnlineField::Title),
+            oninput: move |event: FormEvent| onedit.call(OnlineEdit::Title(event.value())),
+        }
+        div { class: "action-row",
+            ActionControl {
+                id: "{base}-online-preview",
+                label: t.get(Msg::PreviewOnlineAction).into_owned(),
+                kind: ActionKind::Secondary,
+                busy,
+                busy_label: t.get(Msg::FetchingAction).into_owned(),
+                onclick: move |_| onpreview.call(()),
+            }
+        }
+        if let Some(problem) = draft.preview_problem.clone() {
+            FeedbackMessage {
+                id: "{base}-online-preview-problem",
+                tone: Tone::Error,
+                text: t.get(problem).into_owned(),
+            }
+        }
+        if let Some(shown) = draft.preview.clone() {
+            section { "data-component": "online-preview", class: "source-record__group",
+                h4 { class: "type-label", "{t.get(Msg::PreviewHeading)}" }
+                match shown.result.clone() {
+                    OnlineMaterialPreviewWire::Fetched { address, final_address, source, boundary, collected_at_micros, version_kind, version, sha256, format, size_bytes, chars, body } => rsx! {
+                        p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineAddressLine { address }).into_owned()} }
+                        if let Some(final_address) = final_address {
+                            p { class: "source-record__row", {t.get(Msg::OnlineFetchedFromLine { address: final_address }).into_owned()} }
+                        }
+                        p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(collected_at_micros) }).into_owned()} }
+                        if let Some(etag) = version {
+                            p { class: "source-record__row", {t.get(Msg::OnlineVersionEtagLine { kind: version_kind.clone(), etag }).into_owned()} }
+                        } else {
+                            p { class: "source-record__row", {t.get(Msg::OnlineVersionKindOnlyLine { kind: version_kind.clone() }).into_owned()} }
+                        }
+                        p { class: "source-record__row", title: "{sha256}", {t.get(Msg::OnlineShaLine { sha: sha256.clone() }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineFormatLine { format, bytes: size_bytes, chars }).into_owned()} }
+                        p { class: "type-meta", "{t.get(Msg::OnlineStoredNote)}" }
+                        pre { class: "source-record__body", "{body}" }
+                        div { class: "action-row",
+                            ActionControl {
+                                id: "{base}-online-register",
+                                label: t.get(Msg::RegisterOnlineAction).into_owned(),
+                                kind: ActionKind::Primary,
+                                busy,
+                                busy_label: t.get(Msg::FormSubmitting).into_owned(),
+                                onclick: move |_| onregister.call(()),
+                            }
+                        }
+                    },
+                    OnlineMaterialPreviewWire::Unconfirmed { address, source, boundary, collected_at_micros, reason } => rsx! {
+                        p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineAddressLine { address }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(collected_at_micros) }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineCouldNotFetch { reason }).into_owned()} }
+                        p { class: "type-meta", "{t.get(Msg::OnlineUnconfirmedNote)}" }
+                        div { class: "action-row",
+                            ActionControl {
+                                id: "{base}-online-register",
+                                label: t.get(Msg::RegisterUnconfirmedAction).into_owned(),
+                                kind: ActionKind::Secondary,
+                                busy,
+                                busy_label: t.get(Msg::FormSubmitting).into_owned(),
+                                onclick: move |_| onregister.call(()),
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+// ── Importing an unconfirmed online material again ───────────────────────
+
+/// The page-owned state of the import-again action: one retained request for
+/// the page, so live refreshes, a reload and the record coming and going
+/// cannot drop it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct OnlineMaterial {
     pub(crate) topic_id: Uuid,
-    pub(crate) command: Controller<OnlineMaterialRegisterWire>,
-    preview: Signal<Option<Previewed>>,
-    previewing: Signal<bool>,
-    send: Callback<OnlineMaterialRegisterWire>,
-    fetch: Callback<(String, String)>,
     /// The import-again controller: one retained request for the page.
     pub(crate) import: Controller<ImportOnlineMaterialAgainRequestWire>,
-    send_import: Callback<ImportOnlineMaterialAgainRequestWire>,
+    pub(crate) send_import: Callback<ImportOnlineMaterialAgainRequestWire>,
 }
 
-/// Owns the controller, the preview and the send paths in the calling
-/// (page-level) component and offers them to the forms below it.
+/// Owns the controller and the send path in the calling (page-level)
+/// component and offers them to the records below it.
 pub(crate) fn use_online_material(
     topic_id: Uuid,
     reload_generation: u64,
     revision: Signal<u64>,
 ) -> OnlineMaterial {
-    let command = use_controller::<OnlineMaterialRegisterWire>(reload_generation);
+    let t = use_text();
     let import = use_controller::<ImportOnlineMaterialAgainRequestWire>(reload_generation);
     let send_import = use_callback(move |request: ImportOnlineMaterialAgainRequestWire| {
         import.sending();
@@ -191,13 +759,16 @@ pub(crate) fn use_online_material(
                 // nothing and is a result line, not a retained request.
                 Some(answer) => match (answer.outcome, answer.version, answer.reason) {
                     (ImportOnlineOutcomeWire::Imported, Some(version), _) => {
-                        import.report(true, online_imported(version));
+                        import.report(true, t.get(Msg::OnlineImported { version }).into_owned());
                         revision += 1;
                     }
                     (_, _, Some(reason)) => {
-                        import.report(false, online_still_unconfirmed(&reason));
+                        import.report(
+                            false,
+                            t.get(Msg::OnlineStillUnconfirmed { reason }).into_owned(),
+                        );
                     }
-                    _ => import.report(false, PREVIEW_UNKNOWN.into()),
+                    _ => import.report(false, t.get(Msg::OnlinePreviewUnknown).into_owned()),
                 },
                 None => {
                     let mut retained = import.retry;
@@ -213,120 +784,13 @@ pub(crate) fn use_online_material(
             }
         });
     });
-    let mut preview = use_signal(|| None::<Previewed>);
-    let mut previewing = use_signal(|| false);
-    let send = use_callback(move |request: OnlineMaterialRegisterWire| {
-        command.sending();
-        let mut revision = revision;
-        spawn(async move {
-            let sent = register_online_material(request).await;
-            let resets = sent
-                .as_ref()
-                .err()
-                .is_some_and(|error| resets_identity(&failure(error)));
-            if command.settle(sent, CONFLICT).is_some() {
-                preview.set(None);
-                command.report(true, REGISTERED.into());
-                revision += 1;
-            } else {
-                // A definitive refusal other than a conflict forgets the
-                // command: the next attempt is a new one. An unknown outcome,
-                // and an authorization failure (which says nothing about
-                // whether the original was recorded), keep the exact request
-                // for the recovery.
-                let mut retained = command.retry;
-                if resets {
-                    let settled = retained.peek().clone();
-                    if !settled.unknown && !settled.conflicted {
-                        retained.write().request = None;
-                    }
-                } else if !retained.peek().conflicted {
-                    retained.write().failed(&Failure::Unknown);
-                }
-            }
-        });
-    });
-    let fetch = use_callback(move |(connection, address): (String, String)| {
-        command.sending();
-        previewing.set(true);
-        spawn(async move {
-            let request = OnlineMaterialPreviewRequestWire {
-                topic_id,
-                connection: connection.clone(),
-                address: address.clone(),
-            };
-            match preview_online_material(request).await {
-                // An answer for fields the member has since changed is dropped.
-                Ok(result) => {
-                    let current = (
-                        command
-                            .fields
-                            .peek()
-                            .get(SOURCE)
-                            .cloned()
-                            .unwrap_or_default(),
-                        command
-                            .fields
-                            .peek()
-                            .get(ADDRESS)
-                            .cloned()
-                            .unwrap_or_default(),
-                    );
-                    if preview_is_current((&connection, &address), (&current.0, &current.1)) {
-                        preview.set(Some(Previewed {
-                            connection,
-                            address,
-                            result,
-                        }));
-                    }
-                }
-                Err(error) => {
-                    preview.set(None);
-                    let text = match failure(&error) {
-                        Failure::Rejected(text) => text,
-                        Failure::Conflict => CONFLICT.into(),
-                        Failure::Unknown => PREVIEW_UNKNOWN.into(),
-                    };
-                    command.report(false, text);
-                }
-            }
-            previewing.set(false);
-        });
-    });
     let state = OnlineMaterial {
         topic_id,
-        command,
-        preview,
-        previewing,
-        send,
-        fetch,
         import,
         send_import,
     };
     use_context_provider(|| state);
     state
-}
-
-/// Outside the form: the result line and, while an outcome is unknown, the
-/// recovery that sends the exact retained request again.
-#[component]
-pub(crate) fn OnlineMaterialCommands(online: OnlineMaterial) -> Element {
-    let retry = online.command.retry.read().clone();
-    let import = online.import.retry.read().clone();
-    rsx! {
-        if retry.unknown {
-            Recovery { id: "online-material", wording: RECOVERY, unknown: UNKNOWN, pending: retry.pending,
-                onretry: move |_| { if let Some(request) = online.command.recover() { online.send.call(request); } }
-            }
-        }
-        OutcomeLine { id: "online-material".to_owned(), slot: online.command.outcome }
-        if import.unknown {
-            Recovery { id: IMPORT_SCOPE, wording: IMPORT_RECOVERY, unknown: IMPORT_UNKNOWN, pending: import.pending,
-                onretry: move |_| { if let Some(request) = online.import.recover() { online.send_import.call(request); } }
-            }
-        }
-        OutcomeLine { id: IMPORT_SCOPE.to_owned(), slot: online.import.outcome }
-    }
 }
 
 impl OnlineMaterial {
@@ -357,143 +821,6 @@ impl OnlineMaterial {
         if let Some(request) = request {
             self.send_import.call(request);
         }
-    }
-}
-
-fn value(fields: &Signal<Fields>, name: &str) -> String {
-    fields.read().get(name).cloned().unwrap_or_default()
-}
-
-/// The online section of the register form: source, address, preview and
-/// the register buttons. Hidden while a request's outcome is unknown.
-#[component]
-pub(crate) fn OnlineMaterialForm() -> Element {
-    let online = use_context::<OnlineMaterial>();
-    let topic = online.topic_id.to_string();
-    let sources = use_resource(use_reactive!(
-        |topic| async move { online_sources(topic).await }
-    ));
-    let command = online.command;
-    let mut retained = command.retry;
-    let fields = command.fields;
-    let mut errors = command.errors;
-    let mut preview = online.preview;
-    let retry = command.retry.read().clone();
-    let busy = retry.pending || retry.unknown || (online.previewing)();
-    // A preview belongs to the connection and address it was made for.
-    let connection = value(&fields, SOURCE);
-    let address = value(&fields, ADDRESS);
-    use_effect(use_reactive!(|connection, address| {
-        let stale = preview
-            .peek()
-            .as_ref()
-            .is_some_and(|shown| shown.connection != connection || shown.address != address);
-        if stale {
-            preview.set(None);
-        }
-    }));
-    if retry.unknown {
-        return rsx! {};
-    }
-    let listed = match &*sources.read_unchecked() {
-        None => return rsx! { p { role: "status", "Loading online sources…" } },
-        Some(Err(_)) => return rsx! { p { role: "alert", "Online sources could not be loaded." } },
-        Some(Ok(listed)) => listed.sources.clone(),
-    };
-    if listed.is_empty() {
-        return rsx! { p { "{NOTICE}" } p { "{NO_SOURCES}" } };
-    }
-    let options: Vec<(String, String)> = listed
-        .iter()
-        .map(|source| {
-            (
-                source.connection.clone(),
-                format!("{} — {}", source.label, source.boundary),
-            )
-        })
-        .collect();
-    let allowed = listed
-        .iter()
-        .find(|source| source.connection == connection)
-        .map(|source| source.origins.join(", "));
-    let shown = preview.read().clone();
-    rsx! {
-        p { class: "mt-3", "{NOTICE}" }
-        Choice { name: SOURCE, options, fields, errors, scope: SCOPE.to_owned() }
-        if let Some(allowed) = allowed { p { "Allowed addresses start with: {allowed}" } }
-        TextField { name: ADDRESS, fields, errors, scope: SCOPE.to_owned() }
-        TextField { name: TITLE, fields, errors, scope: SCOPE.to_owned() }
-        button { r#type: "button", class: "mt-3 rounded border border-rule px-4 py-3", disabled: busy,
-            onclick: move |_| {
-                let connection = value(&fields, SOURCE);
-                let address = value(&fields, ADDRESS);
-                errors.write().clear();
-                if connection.is_empty() { errors.write().insert(SOURCE.into(), ONLINE_CHOOSE_SOURCE.into()); return; }
-                if let Some(problem) = online_address_problem(&address) { errors.write().insert(ADDRESS.into(), problem.into()); return; }
-                online.fetch.call((connection, address));
-            },
-            if (online.previewing)() { "Fetching…" } else { "Preview online material" }
-        }
-        if let Some(shown) = shown {
-            section { "data-component": "online-preview", class: "mt-3",
-                h4 { class: "font-semibold", "Preview" }
-                match shown.result.clone() {
-                    OnlineMaterialPreviewWire::Fetched { address, final_address, source, boundary, collected_at_micros, version_kind, version, sha256, format, size_bytes, chars, body } => rsx! {
-                        p { "Source: {source}" }
-                        p { "Source boundary: {boundary}" }
-                        p { "Address: {address}" }
-                        if let Some(final_address) = final_address { p { "Fetched from: {final_address}" } }
-                        p { "Collected at: {utc(collected_at_micros)}" }
-                        if let Some(etag) = version { p { "Version: {version_kind} {etag}" } } else { p { "Version: {version_kind}" } }
-                        p { title: "{sha256}", "SHA-256: {sha256}" }
-                        p { "Format: {format} · {size_bytes} bytes · {chars} characters" }
-                        p { "{STORED_NOTE}" }
-                        pre { class: "whitespace-pre-wrap", "{body}" }
-                        button { r#type: "button", class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent", disabled: busy,
-                            onclick: move |_| {
-                                if let Some(problem) = online_title_problem(&value(&fields, TITLE)) { errors.write().insert(TITLE.into(), problem.into()); return; }
-                                let candidate = OnlineMaterialRegisterWire {
-                                    topic_id: online.topic_id,
-                                    command_id: Uuid::nil(),
-                                    connection: shown.connection.clone(),
-                                    address: shown.address.clone(),
-                                    title: value(&fields, TITLE),
-                                    expectation: OnlineExpectationWire::Fetched { sha256: sha256.clone() },
-                                };
-                                let request = retained.write().submit(0, |_| candidate);
-                                if let Some(request) = request { online.send.call(request); }
-                            },
-                            "Register online material"
-                        }
-                    },
-                    OnlineMaterialPreviewWire::Unconfirmed { address, source, boundary, collected_at_micros, reason } => rsx! {
-                        p { "Source: {source}" }
-                        p { "Source boundary: {boundary}" }
-                        p { "Address: {address}" }
-                        p { "Collected at: {utc(collected_at_micros)}" }
-                        p { "Could not fetch: {reason}." }
-                        p { "{UNCONFIRMED_NOTE}" }
-                        button { r#type: "button", class: "mt-3 rounded border border-rule px-4 py-3", disabled: busy,
-                            onclick: move |_| {
-                                if let Some(problem) = online_title_problem(&value(&fields, TITLE)) { errors.write().insert(TITLE.into(), problem.into()); return; }
-                                let candidate = OnlineMaterialRegisterWire {
-                                    topic_id: online.topic_id,
-                                    command_id: Uuid::nil(),
-                                    connection: shown.connection.clone(),
-                                    address: shown.address.clone(),
-                                    title: value(&fields, TITLE),
-                                    expectation: OnlineExpectationWire::Unconfirmed,
-                                };
-                                let request = retained.write().submit(0, |_| candidate);
-                                if let Some(request) = request { online.send.call(request); }
-                            },
-                            "Register as unconfirmed"
-                        }
-                    },
-                }
-            }
-        }
-        FieldError { name: SOURCE, errors, scope: SCOPE.to_owned() }
     }
 }
 
@@ -563,7 +890,7 @@ mod tests {
         assert!(!resets_identity(&Failure::Unknown));
         assert!(!resets_identity(&Failure::Conflict));
         // The server's `not found` is what maps to the unavailable sentence.
-        let error = ServerFnError::new("not found");
+        let error = ServerFnError::new(crate::command::NOT_FOUND);
         assert_eq!(failure(&error), Failure::Rejected(UNAVAILABLE.into()));
     }
 
@@ -589,5 +916,583 @@ mod tests {
         retry.failed(&Failure::Conflict);
         retry.reloaded();
         assert!(retry.request.is_none());
+    }
+
+    // ── The online branch ──
+
+    use crate::form::{FormModel, Submission};
+    use ideapot_wire::UiLocale;
+
+    const TOPIC: Uuid = Uuid::from_u128(9);
+
+    fn fetched(sha: &str) -> OnlineMaterialPreviewWire {
+        OnlineMaterialPreviewWire::Fetched {
+            address: "http://a.test/x.md".into(),
+            final_address: None,
+            source: "Team docs".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 0,
+            version_kind: "ETag".into(),
+            version: Some("v1".into()),
+            sha256: sha.into(),
+            format: "text/markdown".into(),
+            size_bytes: 12,
+            chars: 12,
+            body: "Hello, team".into(),
+        }
+    }
+
+    fn previewed(result: OnlineMaterialPreviewWire) -> Previewed {
+        Previewed {
+            connection: "fake-docs".into(),
+            address: "http://a.test/x.md".into(),
+            result,
+        }
+    }
+
+    /// A model with a source, an address, a title and the preview they earned.
+    fn ready() -> FormModel<OnlineSpec> {
+        let mut model = FormModel::<OnlineSpec>::default();
+        model.edit(OnlineEdit::Source("fake-docs".into()));
+        model.edit(OnlineEdit::Address("http://a.test/x.md".into()));
+        model.edit(OnlineEdit::Title("Team doc".into()));
+        model.draft.preview = Some(previewed(fetched(&"0".repeat(64))));
+        model
+    }
+
+    fn sentence(msg: Msg) -> String {
+        crate::i18n::Text::new(UiLocale::En).get(msg).into_owned()
+    }
+
+    #[test]
+    fn online_preview_reports_source_and_address_at_once() {
+        // Nothing chosen and a blank address: both are named, in screen order.
+        let issues = preview_problems(&OnlineDraft::default());
+        assert_eq!(issues.len(), 2);
+        assert_eq!(
+            issues.first().map(|issue| issue.field),
+            Some(OnlineField::Source),
+            "the focus goes to the source"
+        );
+        assert_eq!(
+            sentence(issues.message_of(OnlineField::Source).cloned().unwrap()),
+            ONLINE_CHOOSE_SOURCE
+        );
+        assert_eq!(
+            sentence(issues.message_of(OnlineField::Address).cloned().unwrap()),
+            ONLINE_ADDRESS_EMPTY
+        );
+        // Each alone, and neither: the positive controls.
+        let source_only = OnlineDraft {
+            address: "http://a.test/x.md".into(),
+            ..OnlineDraft::default()
+        };
+        assert_eq!(preview_problems(&source_only).len(), 1);
+        let address_only = OnlineDraft {
+            source: "fake-docs".into(),
+            ..OnlineDraft::default()
+        };
+        assert_eq!(
+            preview_problems(&address_only)
+                .first()
+                .map(|issue| issue.field),
+            Some(OnlineField::Address)
+        );
+        let both = OnlineDraft {
+            source: "fake-docs".into(),
+            address: "http://a.test/x.md".into(),
+            ..OnlineDraft::default()
+        };
+        assert!(preview_problems(&both).is_empty());
+        // The address rules are the wire's: control characters, then too long.
+        for (address, wire) in [
+            (" a\n", ONLINE_ADDRESS_CONTROL),
+            (
+                &"a".repeat(ONLINE_ADDRESS_MAX_CHARS + 1)[..],
+                ONLINE_ADDRESS_TOO_LONG,
+            ),
+        ] {
+            let draft = OnlineDraft {
+                source: "c".into(),
+                address: address.into(),
+                ..OnlineDraft::default()
+            };
+            assert_eq!(
+                sentence(
+                    preview_problems(&draft)
+                        .message_of(OnlineField::Address)
+                        .cloned()
+                        .unwrap()
+                ),
+                wire
+            );
+        }
+    }
+
+    #[test]
+    fn registering_needs_a_title_the_browser_can_judge_and_a_preview() {
+        let mut model = ready();
+        model.edit(OnlineEdit::Title("  ".into()));
+        assert_eq!(model.submit(TOPIC), Submission::Invalid(OnlineField::Title));
+        assert_eq!(
+            sentence(
+                model
+                    .issues
+                    .message_of(OnlineField::Title)
+                    .cloned()
+                    .unwrap()
+            ),
+            ONLINE_TITLE_EMPTY
+        );
+        assert_eq!(model.status, Some(FormStatus::Invalid(1)));
+        // Without a preview there is nothing to register.
+        let mut empty = FormModel::<OnlineSpec>::default();
+        empty.edit(OnlineEdit::Title("Doc".into()));
+        assert_eq!(
+            empty.submit(TOPIC),
+            Submission::Invalid(OnlineField::Source)
+        );
+        // The request carries the previewed document's own connection, address and digest.
+        let mut model = ready();
+        let Submission::Send(request) = model.submit(TOPIC) else {
+            panic!("a request");
+        };
+        assert_eq!(request.connection, "fake-docs");
+        assert_eq!(request.address, "http://a.test/x.md");
+        assert_eq!(request.title, "Team doc");
+        assert_eq!(
+            request.expectation,
+            OnlineExpectationWire::Fetched {
+                sha256: "0".repeat(64)
+            }
+        );
+        // A document that could not be fetched is registered as unconfirmed.
+        let mut unconfirmed = ready();
+        unconfirmed.draft.preview = Some(previewed(OnlineMaterialPreviewWire::Unconfirmed {
+            address: "http://a.test/x.md".into(),
+            source: "Team docs".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 0,
+            reason: "The source denied access".into(),
+        }));
+        let Submission::Send(request) = unconfirmed.submit(TOPIC) else {
+            panic!("a request");
+        };
+        assert_eq!(request.expectation, OnlineExpectationWire::Unconfirmed);
+    }
+
+    #[test]
+    fn a_different_source_or_address_discards_the_preview_and_a_title_does_not() {
+        let mut model = ready();
+        model.draft.preview_problem = Some(Msg::OnlinePreviewUnknown);
+        model.edit(OnlineEdit::Title("Other title".into()));
+        assert!(
+            model.draft.preview.is_some(),
+            "a title is not what was previewed"
+        );
+        assert!(model.draft.preview_problem.is_some());
+        model.edit(OnlineEdit::Address("http://a.test/other.md".into()));
+        assert!(model.draft.preview.is_none());
+        assert!(model.draft.preview_problem.is_none());
+        let mut model = ready();
+        model.edit(OnlineEdit::Source("other".into()));
+        assert!(model.draft.preview.is_none());
+        // The same value typed again is still the preview's.
+        let mut model = ready();
+        model.edit(OnlineEdit::Address("http://a.test/x.md".into()));
+        assert!(model.draft.preview.is_some());
+    }
+
+    #[test]
+    fn the_online_form_stays_open_with_its_preview_on_an_unknown_outcome() {
+        let mut model = ready();
+        let Submission::Send(first) = model.submit(TOPIC) else {
+            panic!("a request");
+        };
+        let generation = model.generation;
+        let lost =
+            ServerFnError::Request(dioxus::fullstack::RequestError::Request("offline".into()));
+        let _ = model.settle(generation, Err(lost));
+        // The status says so, the preview and the inputs stay, and the form is
+        // still the one that registers.
+        assert_eq!(model.status, Some(FormStatus::Unknown));
+        assert!(model.draft.preview.is_some());
+        assert_eq!(model.draft.title, "Team doc");
+        assert!(
+            model.unsettled(),
+            "the form is not left until it is confirmed"
+        );
+        // The same input confirms it: the exact request again.
+        let Submission::Send(again) = model.submit(TOPIC) else {
+            panic!("the same request");
+        };
+        assert_eq!(*again, *first);
+        // A changed title is not sent and not an error: the earlier one has to be confirmed first.
+        let generation = model.generation;
+        let lost =
+            ServerFnError::Request(dioxus::fullstack::RequestError::Request("offline".into()));
+        let _ = model.settle(generation, Err(lost));
+        model.edit(OnlineEdit::Title("Another title".into()));
+        assert_eq!(model.submit(TOPIC), Submission::Edited);
+        assert_eq!(model.status, Some(FormStatus::UnconfirmedEdited));
+        assert!(model.issues.is_empty());
+        // Drawn: the preview and its register button are still there with the status.
+        let html = render_view(model.draft.clone(), vec![], false);
+        assert!(html.contains("data-component=\"online-preview\""), "{html}");
+        assert!(
+            html.contains("id=\"register-material-online-register\""),
+            "{html}"
+        );
+        assert!(html.contains("Register online material"), "{html}");
+    }
+
+    #[test]
+    fn a_final_refusal_frees_the_identity_and_the_rest_keep_it() {
+        // The document changed: nothing was recorded, so the next attempt is new.
+        let mut model = ready();
+        let Submission::Send(first) = model.submit(TOPIC) else {
+            panic!("a request");
+        };
+        let generation = model.generation;
+        let _ = model.settle(generation, Err(ServerFnError::new(ONLINE_CHANGED)));
+        assert_eq!(
+            model.status,
+            Some(FormStatus::Rejected(ONLINE_CHANGED.into()))
+        );
+        assert_eq!(
+            model
+                .status
+                .as_ref()
+                .map(|status| sentence(status.message())),
+            Some(format!(
+                "Not committed: {ONLINE_CHANGED} Your inputs are retained."
+            )),
+            "one period"
+        );
+        let Submission::Send(second) = model.submit(TOPIC) else {
+            panic!("a request");
+        };
+        assert_ne!(second.command_id, first.command_id);
+        // An unreachable topic, an unknown outcome and a conflict keep it.
+        for error in [
+            ServerFnError::new(crate::command::NOT_FOUND),
+            ServerFnError::Request(dioxus::fullstack::RequestError::Request("offline".into())),
+            ServerFnError::ServerError {
+                message: CONFLICT.into(),
+                code: 500,
+                details: None,
+            },
+        ] {
+            let mut model = ready();
+            let Submission::Send(first) = model.submit(TOPIC) else {
+                panic!("a request");
+            };
+            let generation = model.generation;
+            let _ = model.settle(generation, Err(error));
+            assert_eq!(model.retry.request, Some(*first));
+        }
+        // And the success is the new material's.
+        let mut model = ready();
+        let Submission::Send(request) = model.submit(TOPIC) else {
+            panic!("a request");
+        };
+        let recorded = Uuid::from_u128(77);
+        assert_eq!(
+            request.landing(recorded),
+            Some(Landing::Material {
+                id: recorded,
+                past: None
+            })
+        );
+        let generation = model.generation;
+        let _ = model.settle(generation, Ok(recorded));
+        assert_eq!(
+            model.draft,
+            OnlineDraft::default(),
+            "the next one starts empty"
+        );
+    }
+
+    fn sources() -> Vec<OnlineSourceWire> {
+        vec![OnlineSourceWire {
+            connection: "fake-docs".into(),
+            label: "Team docs".into(),
+            boundary: "Connection-internal document".into(),
+            origins: vec!["http://a.test/".into()],
+        }]
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct ViewShown {
+        draft: OnlineDraft,
+        issues: Vec<Issue<OnlineField>>,
+        sources: Vec<OnlineSourceWire>,
+        locale: UiLocale,
+    }
+
+    #[component]
+    fn ViewHarness(shown: ViewShown) -> Element {
+        use_context_provider(|| shown.locale);
+        rsx! {
+            OnlineFormView {
+                base: "register-material",
+                draft: shown.draft.clone(),
+                issues: Issues::new(shown.issues.clone()),
+                busy: false,
+                sources: shown.sources.clone(),
+            }
+        }
+    }
+
+    pub(crate) fn render_view_in(
+        draft: OnlineDraft,
+        issues: Vec<Issue<OnlineField>>,
+        sources: Vec<OnlineSourceWire>,
+        locale: UiLocale,
+    ) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            ViewHarness,
+            ViewHarnessProps {
+                shown: ViewShown {
+                    draft,
+                    issues,
+                    sources,
+                    locale,
+                },
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn render_view(draft: OnlineDraft, issues: Vec<Issue<OnlineField>>, empty: bool) -> String {
+        render_view_in(
+            draft,
+            issues,
+            if empty { vec![] } else { sources() },
+            UiLocale::En,
+        )
+    }
+
+    #[test]
+    fn the_online_branch_draws_its_errors_linked_and_only_a_previewed_document_registers() {
+        let draft = OnlineDraft::default();
+        let html = render_view(
+            draft.clone(),
+            vec![
+                Issue {
+                    field: OnlineField::Source,
+                    message: Msg::OnlineChooseSource,
+                },
+                Issue {
+                    field: OnlineField::Address,
+                    message: Msg::OnlineAddressEmpty,
+                },
+            ],
+            false,
+        );
+        for (id, text) in [
+            ("register-material-online-source", ONLINE_CHOOSE_SOURCE),
+            ("register-material-online-address", ONLINE_ADDRESS_EMPTY),
+        ] {
+            assert!(
+                html.contains(&format!("aria-describedby=\"{id}-error\"")),
+                "{id}: {html}"
+            );
+            assert!(
+                html.contains(&format!(
+                    "<p id=\"{id}-error\" class=\"input-control__error\">{text}</p>"
+                )),
+                "{id}: {html}"
+            );
+        }
+        assert!(html.contains("Preview online material"), "{html}");
+        // No preview, no register button.
+        assert!(!html.contains("Register online material"), "{html}");
+        assert!(!html.contains("Register as unconfirmed"), "{html}");
+        // The allowed addresses follow the chosen source.
+        let chosen = OnlineDraft {
+            source: "fake-docs".into(),
+            ..draft
+        };
+        let html = render_view(chosen, vec![], false);
+        assert!(
+            html.contains("Allowed addresses start with: http://a.test/"),
+            "{html}"
+        );
+        // A preview that was refused says so in the server's words, in an alert.
+        let refused = OnlineDraft {
+            preview_problem: Some(Msg::ServerSentence(ONLINE_ADDRESS_NOT_ALLOWED.into())),
+            ..OnlineDraft::default()
+        };
+        let html = render_view(refused, vec![], false);
+        assert!(html.contains("role=\"alert\""), "{html}");
+        assert!(html.contains(ONLINE_ADDRESS_NOT_ALLOWED), "{html}");
+        // A fetched preview offers the plain register; a failed fetch offers
+        // the unconfirmed one, with the reason.
+        let html = render_view(ready().draft, vec![], false);
+        assert!(html.contains("Register online material"), "{html}");
+        assert!(!html.contains("Register as unconfirmed"), "{html}");
+        assert!(html.contains("What will be stored: the address, the source, the collection time, the version and the text copy below."), "{html}");
+        let mut unconfirmed = ready().draft;
+        unconfirmed.preview = Some(previewed(OnlineMaterialPreviewWire::Unconfirmed {
+            address: "http://a.test/x.md".into(),
+            source: "Team docs".into(),
+            boundary: "Connection-internal document".into(),
+            collected_at_micros: 0,
+            reason: "The source denied access".into(),
+        }));
+        let html = render_view(unconfirmed, vec![], false);
+        assert!(html.contains("Register as unconfirmed"), "{html}");
+        assert!(
+            html.contains("Could not fetch: The source denied access."),
+            "{html}"
+        );
+        // No source is configured: the notice and the way it is.
+        let html = render_view(OnlineDraft::default(), vec![], true);
+        assert!(
+            html.contains("No online sources are configured for this deployment."),
+            "{html}"
+        );
+        assert!(!html.contains("Preview online material"), "{html}");
+    }
+
+    #[test]
+    fn the_online_english_equals_the_wire_sentences() {
+        // Where the browser judges what the server also judges, the catalog's
+        // English is the wire's sentence.
+        for (msg, wire) in [
+            (Msg::OnlineChooseSource, ONLINE_CHOOSE_SOURCE),
+            (Msg::OnlineAddressEmpty, ONLINE_ADDRESS_EMPTY),
+            (Msg::OnlineAddressControl, ONLINE_ADDRESS_CONTROL),
+            (Msg::OnlineAddressTooLong, ONLINE_ADDRESS_TOO_LONG),
+            (Msg::OnlineTitleEmpty, ONLINE_TITLE_EMPTY),
+            (Msg::OnlineTitleControl, ONLINE_TITLE_CONTROL),
+            (Msg::OnlineTitleTooLong, ONLINE_TITLE_TOO_LONG),
+        ] {
+            assert_eq!(sentence(msg), wire);
+        }
+        for (wire, msg) in [
+            (ONLINE_ADDRESS_EMPTY, address_message(ONLINE_ADDRESS_EMPTY)),
+            (
+                ONLINE_ADDRESS_CONTROL,
+                address_message(ONLINE_ADDRESS_CONTROL),
+            ),
+            (
+                ONLINE_ADDRESS_TOO_LONG,
+                address_message(ONLINE_ADDRESS_TOO_LONG),
+            ),
+            (ONLINE_TITLE_EMPTY, title_message(ONLINE_TITLE_EMPTY)),
+            (ONLINE_TITLE_CONTROL, title_message(ONLINE_TITLE_CONTROL)),
+            (ONLINE_TITLE_TOO_LONG, title_message(ONLINE_TITLE_TOO_LONG)),
+        ] {
+            assert_eq!(sentence(msg), wire);
+        }
+        // A sentence the browser does not know is the server's, as it came.
+        assert_eq!(
+            address_message("Something new"),
+            Msg::ServerSentence("Something new".into())
+        );
+        assert_eq!(
+            sentence(Msg::OnlineImported { version: 3 }),
+            online_imported(3)
+        );
+        assert_eq!(
+            sentence(Msg::OnlineStillUnconfirmed {
+                reason: "The source denied access".into()
+            }),
+            online_still_unconfirmed("The source denied access")
+        );
+        assert_eq!(
+            sentence(Msg::OnlineSourceLabel),
+            "Online source",
+            "the field's server name"
+        );
+    }
+
+    #[test]
+    fn a_preview_that_never_answers_to_a_reset_leaves_nothing_fetching() {
+        let mut model = FormModel::<OnlineSpec>::default();
+        model.edit(OnlineEdit::Source("fake-docs".into()));
+        model.edit(OnlineEdit::Address("http://a.test/x.md".into()));
+        let PreviewStart::Go {
+            connection,
+            address,
+            generation,
+        } = begin_preview(&mut model)
+        else {
+            panic!("a preview starts");
+        };
+        assert!(model.draft.previewing);
+        assert_eq!(
+            begin_preview(&mut model),
+            PreviewStart::Busy,
+            "one at a time"
+        );
+        // The answer settles the draft whenever it comes, with no screen needed.
+        assert!(finish_preview(
+            &mut model,
+            generation,
+            connection.clone(),
+            address.clone(),
+            Ok(fetched(&"0".repeat(64)))
+        ));
+        assert!(!model.draft.previewing && model.draft.preview.is_some());
+        // A refusal ends it too, in the server's words.
+        let mut refused = FormModel::<OnlineSpec>::default();
+        refused.edit(OnlineEdit::Source("c".into()));
+        refused.edit(OnlineEdit::Address("http://a.test/x.md".into()));
+        let PreviewStart::Go {
+            connection,
+            address,
+            generation,
+        } = begin_preview(&mut refused)
+        else {
+            panic!("a preview starts");
+        };
+        assert!(finish_preview(
+            &mut refused,
+            generation,
+            connection,
+            address,
+            Err(ServerFnError::new(ONLINE_ADDRESS_NOT_ALLOWED))
+        ));
+        assert!(!refused.draft.previewing);
+        assert_eq!(
+            refused.draft.preview_problem,
+            Some(Msg::ServerSentence(ONLINE_ADDRESS_NOT_ALLOWED.into()))
+        );
+        // A reset (the topic was refused) clears the draft, and the answer that
+        // was on its way settles nothing of the new one.
+        let mut stale = FormModel::<OnlineSpec>::default();
+        stale.edit(OnlineEdit::Source("c".into()));
+        stale.edit(OnlineEdit::Address("http://a.test/x.md".into()));
+        let PreviewStart::Go {
+            connection,
+            address,
+            generation,
+        } = begin_preview(&mut stale)
+        else {
+            panic!("a preview starts");
+        };
+        stale.reset();
+        assert!(!stale.draft.previewing);
+        stale.edit(OnlineEdit::Source("c".into()));
+        stale.edit(OnlineEdit::Address("http://a.test/x.md".into()));
+        assert!(!finish_preview(
+            &mut stale,
+            generation,
+            connection,
+            address,
+            Ok(fetched(&"1".repeat(64)))
+        ));
+        assert!(stale.draft.preview.is_none());
+        // Invalid input starts nothing and names the first field.
+        let mut empty = FormModel::<OnlineSpec>::default();
+        assert_eq!(
+            begin_preview(&mut empty),
+            PreviewStart::Invalid(OnlineField::Source)
+        );
+        assert!(!empty.draft.previewing);
     }
 }

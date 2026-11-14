@@ -311,6 +311,58 @@ pub(crate) fn ClaimRecord(
     }
 }
 
+/// A claim as another record names it: a claim-record in short, for the claims
+/// that cite one material. It is the claim's body as a link to the full record
+/// on this screen (which holds the id, the forms and the history, so none are
+/// drawn twice), its state and condition, and the version of `material_id` it
+/// cites.
+#[component]
+pub(crate) fn ClaimReference(
+    data: Rc<TopicWorkbenchWire>,
+    claim: ClaimWire,
+    material_id: Uuid,
+    current: Area,
+) -> Element {
+    let t = use_text();
+    let condition = claim
+        .condition
+        .clone()
+        .unwrap_or_else(|| t.get(Msg::ValueUnknown).into_owned());
+    let cited = claim
+        .evidence
+        .iter()
+        .find(|citation| citation.material_id == material_id);
+    let material = data
+        .materials
+        .iter()
+        .find(|material| material.material_id == material_id);
+    rsx! {
+        li { class: "claim-record", "data-component": "claim-record",
+            TopicLink {
+                topic_id: data.topic_id.to_string(),
+                anchor: format!("claim-{}", claim.claim_id),
+                current,
+                "{claim.body}"
+            }
+            p { class: "claim-record__row",
+                {t.get(Msg::ClaimMeta { state: claim.state.clone(), form: claim.form.clone(), contributor: claim.contributor.clone() }).into_owned()}
+            }
+            if claim.state == crate::workbench::IF_PREMISE {
+                p { class: "claim-record__row", "{t.get(Msg::ClaimNotAdopted)}" }
+            }
+            p { class: "claim-record__row", "{t.get(Msg::ClaimCondition(condition.clone()))}" }
+            if let (Some(citation), Some(material)) = (cited, material) {
+                p { class: "claim-record__row",
+                    {t.get(Msg::CitationVersion { title: material.title.clone(), version: citation.version }).into_owned()}
+                    if citation.version != material.version {
+                        "{t.get(Msg::CitationNow(material.version))}"
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The claims of a topic: the heading with the button that opens the
 /// "Record a claim" form in place (not a dialog), the form, and the list. The
 /// form is hidden, never unmounted, so what was typed stays through closing.

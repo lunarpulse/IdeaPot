@@ -1778,6 +1778,7 @@ fn FrameTopic(id: String) -> Element {
     let workbench_revision = use_signal(|| 0_u64);
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     let workbench_forms = crate::topic_frame::use_workbench_forms(workbench_revision);
+    let material_forms = crate::material_forms::use_material_forms(workbench_revision);
     let mut expert_draft = use_signal(|| None::<crate::expert_request::ExpertDraft>);
     let mut expert_notice = use_signal(|| None::<String>);
     // The frame reads the workbench once for all four screens; a screen that
@@ -1798,9 +1799,11 @@ fn FrameTopic(id: String) -> Element {
         if let Some(generation) = applied_reload {
             claim_form.observe_reload(generation);
             workbench_forms.observe_reload(generation);
+            material_forms.observe_reload(generation);
         }
     }));
-    let online = crate::online_material::use_online_material(
+    // The import-again state is offered to the records through the context.
+    crate::online_material::use_online_material(
         Uuid::parse_str(&id).unwrap_or_default(),
         read_again(),
         workbench_revision,
@@ -1817,10 +1820,10 @@ fn FrameTopic(id: String) -> Element {
         workbench_revision,
         claim_form,
         workbench_forms,
+        material_forms,
         selected_objection,
         session,
         workbench,
-        online,
         share_material,
     });
     use_context_provider(|| AnchorScope {
@@ -1902,6 +1905,7 @@ fn FrameTopic(id: String) -> Element {
             expert_notice.set(None);
             claim_form.reset();
             workbench_forms.reset();
+            material_forms.reset();
             message.set(None);
             pending.set(false);
         }

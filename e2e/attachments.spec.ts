@@ -89,6 +89,12 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     const file = registration.getByLabel("Material file", { exact: true });
     await expect(file).toHaveAttribute("accept", ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp");
 
+    // A rejected selection is blocked at submission too: the one problem is summarised and nothing is uploaded or committed.
+    let blockedPosts = 0;
+    const countBlocked = (sent: Request) => {
+      if (sent.method() === "POST" && (sent.url().includes("submit_workbench") || sent.url().includes("/attachments"))) blockedPosts++;
+    };
+    member.on("request", countBlocked);
     // Client checks: unsupported extension and a .pdf/.docx name without the channel's signature.
     for (const [name, mimeType, buffer, reason] of [
       ["notes.txt", "text/plain", Buffer.from("Plain text"), UNSUPPORTED],
@@ -96,11 +102,16 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
       ["fake.docx", DOCX_TYPE, Buffer.from("not a docx"), "The file is not a DOCX."],
     ] as const) {
       await file.setInputFiles({ name, mimeType, buffer });
-      await expect(registration.getByRole("alert")).toHaveText(reason);
+      // A refused file is the file control's own problem at once; no status line is drawn for it.
       await expect(file).toHaveAttribute("aria-invalid", "true");
       await expect(file).toHaveAccessibleDescription(reason);
       await expect(materials.getByRole("article")).toHaveCount(0);
+      await registration.getByRole("button", { name: "Register material", exact: true }).click();
+      await expect(registration.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+      await expect(file).toBeFocused();
+      expect(blockedPosts).toBe(0);
     }
+    member.off("request", countBlocked);
 
     // The upload route enforces each channel's versioned input budget; nothing is committed.
     let commits = 0;
@@ -158,7 +169,8 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     await expect(sideBySide.getByText("No extracted text.", { exact: true })).toBeVisible();
     await record.getByRole("button", { name: "Close material", exact: true }).click();
 
-    // A Markdown control material and a private PDF only its registrant can open.
+    // A Markdown control material and a private PDF only its registrant can open. The success closed the form; it opens again for each.
+    await form(member, "Register material");
     await registration.getByLabel("Material title").fill(markdownTitle);
     await file.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(`# Notes ${unique}`) });
     await expect(registration.getByText(`# Notes ${unique}`, { exact: true })).toBeVisible();
@@ -169,6 +181,7 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     await expect(markdownRecord.getByRole("link", { name: "Open original", exact: true })).toHaveCount(0);
     await expect(markdownRecord.getByRole("group", { name: "Original and extraction", exact: true })).toHaveCount(0);
     await expect(markdownRecord.locator('input[type="file"]')).toHaveAttribute("accept", ".md");
+    await form(member, "Register material");
     await registration.getByLabel("Material title").fill(privateTitle);
     await file.setInputFiles({ name: "scan.pdf", mimeType: PDF_TYPE, buffer: pdf(`private ${unique}`) });
     await registration.getByLabel("Audience").selectOption({ label: "Only me" });
@@ -227,6 +240,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     const registration = await form(member, "Register material");
     const file = registration.getByLabel("Material file", { exact: true });
     const register = async (title: string, name: string, mimeType: string, buffer: Buffer, label: string) => {
+      await form(member, "Register material");
       await registration.getByLabel("Material title").fill(title);
       await file.setInputFiles({ name, mimeType, buffer });
       await expect(registration.getByText(`${label} original: ${name} · ${buffer.length} bytes`, { exact: false })).toBeVisible();
@@ -284,7 +298,7 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
     const revisionFile = revision.getByLabel("Material file", { exact: true });
     await expect(revisionFile).toHaveAttribute("accept", ".pdf");
     await revisionFile.setInputFiles({ name: "extraction-text.docx", mimeType: DOCX_TYPE, buffer: textDocx });
-    await expect(revision.getByRole("alert")).toHaveText("Only .pdf files are supported.");
+    await expect(revisionFile).toHaveAttribute("aria-invalid", "true");
     await expect(revisionFile).toHaveAccessibleDescription("Only .pdf files are supported.");
     await revisionFile.setInputFiles({ name: "extraction-revised.pdf", mimeType: PDF_TYPE, buffer: revisedPdf });
     await expect(revision.getByText(`PDF original: extraction-revised.pdf · ${revisedPdf.length} bytes`, { exact: false })).toBeVisible();
@@ -353,7 +367,7 @@ test("S-05 image originals: contributor interpretation beside the original, neve
   const revisedInterpretation = `The sign now reads "Entrance" ${unique}`;
   const revisedPosition = "bottom-left door";
   const notImage = "The file is not a PNG, JPEG or WebP image";
-  const required = "Enter the interpretation and its position in the image.";
+  const required = "Enter the interpretation and its position in the image";
   const reason = "Extraction reason: Interpretation entered by a contributor; not verified";
   const ownerContext = await browser.newContext();
   const memberContext = await browser.newContext();
@@ -376,6 +390,12 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     // Only an image asks for an interpretation and its position.
     await expect(interpretationField).toHaveCount(0);
 
+    // A rejected selection is blocked at submission too: the one problem is summarised and nothing is uploaded or committed.
+    let blockedPosts = 0;
+    const countBlocked = (sent: Request) => {
+      if (sent.method() === "POST" && (sent.url().includes("submit_workbench") || sent.url().includes("/attachments"))) blockedPosts++;
+    };
+    member.on("request", countBlocked);
     // Client checks: GIF and SVG are not originals; an image name must match its signature.
     for (const [name, mimeType, buffer, rejection] of [
       ["anim.gif", "image/gif", Buffer.from("GIF89a"), UNSUPPORTED],
@@ -384,11 +404,16 @@ test("S-05 image originals: contributor interpretation beside the original, neve
       ["photo.png", PNG_TYPE, jpeg("renamed"), `${notImage}.`],
     ] as const) {
       await file.setInputFiles({ name, mimeType, buffer });
-      await expect(alert).toHaveText(rejection);
+      // A refused file is the file control's own problem at once; no status line is drawn for it.
       await expect(file).toHaveAttribute("aria-invalid", "true");
       await expect(file).toHaveAccessibleDescription(rejection);
       await expect(interpretationField).toHaveCount(0);
+      await registration.getByRole("button", { name: "Register material", exact: true }).click();
+      await expect(registration.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+      await expect(file).toBeFocused();
+      expect(blockedPosts).toBe(0);
     }
+    member.off("request", countBlocked);
     // The upload route checks the name and the signature again and stores nothing.
     for (const [name, buffer, rejection] of [
       ["fake.png", Buffer.from("not a png"), notImage],
@@ -407,14 +432,15 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await file.setInputFiles({ name: "sign.png", mimeType: PNG_TYPE, buffer: onePixelPng });
     await expect(registration.getByText(`Image original: sign.png · ${onePixelPng.length} bytes. The original is uploaded when you submit; no text is extracted from it.`, { exact: false })).toBeVisible();
     await registration.getByRole("button", { name: "Register material", exact: true }).click();
-    await expect(alert).toHaveText(required);
+    await expect(alert).toHaveText("Not submitted: 2 fields need attention.");
     for (const field of [interpretationField, positionField]) {
       await expect(field).toHaveAttribute("aria-invalid", "true");
       await expect(field).toHaveAccessibleDescription(required);
     }
     await interpretationField.fill(interpretation);
     await registration.getByRole("button", { name: "Register material", exact: true }).click();
-    await expect(alert).toHaveText(required);
+    await expect(alert).toHaveText("Not submitted: 1 field needs attention.");
+    await expect(positionField).toHaveAccessibleDescription(required);
     await expect(interpretationField).not.toHaveAttribute("aria-invalid");
     await expect(positionField).toHaveAttribute("aria-invalid", "true");
     await positionField.fill(position);
@@ -472,7 +498,8 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     expect(opened.headers()["content-disposition"]).toMatch(/^attachment;.*\.png"?$/);
     expect((await opened.body()).equals(onePixelPng)).toBe(true);
 
-    // A Markdown control material is offered as evidence and AI material; the image never is.
+    // A Markdown control material is offered as evidence and AI material; the image never is. The success closed the form; it opens again.
+    await form(member, "Register material");
     await registration.getByLabel("Material title").fill(markdownTitle);
     await file.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(`# Notes ${unique}`) });
     await expect(registration.getByText(`# Notes ${unique}`, { exact: true })).toBeVisible();
@@ -498,11 +525,17 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     commits = 0;
     member.on("request", countCommit);
     await revisionFile.setInputFiles({ name: "brief.pdf", mimeType: PDF_TYPE, buffer: pdf(`brief ${unique}`) });
-    await expect(revision.getByRole("alert")).toHaveText("Only .png, .jpg or .webp files are supported.");
+    // A refused file is the file control's own problem at once; no status line is drawn for it.
+    await expect(revisionFile).toHaveAttribute("aria-invalid", "true");
     await expect(revisionFile).toHaveAccessibleDescription("Only .png, .jpg or .webp files are supported.");
+    await revision.getByLabel("Interpretation", { exact: true }).fill(revisedInterpretation);
+    await revision.getByLabel("Position in image", { exact: true }).fill(revisedPosition);
     await revision.getByLabel("Reason for new version", { exact: true }).fill("Retaken photo of the sign");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
-    await expect(revision.getByRole("alert")).toHaveText("Choose a .png, .jpg or .webp file.");
+    // Submitted with the refused file, that file is the one problem; nothing is uploaded or committed.
+    await expect(revision.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+    await expect(revisionFile).toHaveAccessibleDescription("Only .png, .jpg or .webp files are supported.");
+    await expect(revisionFile).toBeFocused();
     member.off("request", countCommit);
     expect(commits).toBe(0);
     await expect(record).toContainText("tracer_observer · Version 1");
@@ -510,8 +543,6 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     // A new JPEG with a new interpretation and position becomes version 2; version 1 still opens.
     await revisionFile.setInputFiles({ name: "photo.jpg", mimeType: JPEG_TYPE, buffer: revisedImage });
     await expect(revision.getByText(`Image original: photo.jpg · ${revisedImage.length} bytes`, { exact: false })).toBeVisible();
-    await revision.getByLabel("Interpretation", { exact: true }).fill(revisedInterpretation);
-    await revision.getByLabel("Position in image", { exact: true }).fill(revisedPosition);
     const revisedUpload = member.waitForResponse(response => response.request().method() === "POST" && response.url().includes(`/api/topics/${topic}/attachments`));
     await commit(member, revision, "Register new version");
     expect((await revisedUpload).status()).toBe(200);

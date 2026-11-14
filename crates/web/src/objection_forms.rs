@@ -13,12 +13,14 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::workbench::{
     ClaimWire, MaterialCitationWire, MaterialWire, ObjectionWire, TopicWorkbenchWire,
-    WorkbenchActionWire,
+    WorkbenchActionWire, WorkbenchCommandWire,
 };
 
 use crate::claim_form::{optional, toggle_evidence, EvidenceGroup, StateSelect};
 use crate::controls::{InputControl, SelectControl};
-use crate::form::{use_form, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues};
+use crate::form::{
+    use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues,
+};
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::{
@@ -134,6 +136,7 @@ impl FormSpec for RaiseSpec {
     type Field = RaiseField;
     type Edit = RaiseEdit;
     type Ctx = ObjectionCtx;
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = true;
 
     fn initial(ctx: &ObjectionCtx) -> RaiseDraft {
@@ -170,8 +173,8 @@ impl FormSpec for RaiseSpec {
         false
     }
 
-    fn action(draft: &RaiseDraft) -> WorkbenchActionWire {
-        raise_action(draft)
+    fn request(topic_id: Uuid, draft: &RaiseDraft) -> WorkbenchCommandWire {
+        workbench_request(topic_id, raise_action(draft))
     }
 
     fn field_id(field: RaiseField, base: &str) -> String {
@@ -352,6 +355,7 @@ impl FormSpec for MaintainSpec {
     type Field = MaintainField;
     type Edit = MaintainEdit;
     type Ctx = ObjectionCtx;
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = true;
 
     fn initial(ctx: &ObjectionCtx) -> MaintainDraft {
@@ -382,8 +386,8 @@ impl FormSpec for MaintainSpec {
         false
     }
 
-    fn action(draft: &MaintainDraft) -> WorkbenchActionWire {
-        maintain_action(draft)
+    fn request(topic_id: Uuid, draft: &MaintainDraft) -> WorkbenchCommandWire {
+        workbench_request(topic_id, maintain_action(draft))
     }
 
     fn field_id(_: MaintainField, base: &str) -> String {
@@ -621,6 +625,7 @@ impl FormSpec for ResolveSpec {
     type Field = ResolveField;
     type Edit = ResolveEdit;
     type Ctx = ObjectionCtx;
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = true;
 
     fn initial(ctx: &ObjectionCtx) -> ResolveDraft {
@@ -675,8 +680,8 @@ impl FormSpec for ResolveSpec {
         field == ResolveField::Resolution
     }
 
-    fn action(draft: &ResolveDraft) -> WorkbenchActionWire {
-        resolve_action(draft)
+    fn request(topic_id: Uuid, draft: &ResolveDraft) -> WorkbenchCommandWire {
+        workbench_request(topic_id, resolve_action(draft))
     }
 
     fn field_id(field: ResolveField, base: &str) -> String {

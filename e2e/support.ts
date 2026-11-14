@@ -77,11 +77,12 @@ export const readAgainButton = (page: Page) => contextHeader(page).getByRole("bu
 export const topicFrameParts = (page: Page) => page.locator("main > .screen-column > :not([data-area])");
 /** The sections that still stand under the overview's core: client relay summary, incoming expert requests, executions. */
 export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="incoming-expert-requests"], [data-component="executions"]');
-/** The parts of the evidence and claims area outside this screen's own markup (the material forms' disclosures, material records, received shares). The S-02 authoring forms are on the shared form conventions and are measured. */
-export const evidenceLegacyParts = (page: Page): Locator[] => {
-  const root = workbenchRoot(page);
-  return [root.locator("details:not(.detail-disclosure)"), root.locator('article[id^="material-"]'), root.locator('section[aria-label="Shared with you"]')];
-};
+/** The parts of the evidence and claims area outside this screen's own markup (received shares). The S-02 authoring forms, the S-05 material records and the material forms are on the shared conventions and are measured. */
+export const evidenceLegacyParts = (page: Page): Locator[] => [workbenchRoot(page).locator('section[aria-label="Shared with you"]')];
+/** A material record's state line (`State: Available`, `Withdrawn`, `Original location unavailable`, `Unconfirmed`). */
+export const materialState = (record: Locator) => record.locator(".source-record__state");
+/** The body of the version a source-record shows: the one `pre` of its content region (not the preview of a form drawn in the same record). */
+export const materialBody = (record: Locator) => record.locator('[id^="material-"][id$="-content"] > pre.source-record__body');
 export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
 export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
 export const aiGeneratedNotice = (scope: Scope) => scope.locator('[data-component="ai-generated-notice"]');
@@ -592,16 +593,16 @@ export async function openDisclosure(scope: Scope, name: string): Promise<Locato
 
 /** One sent workbench action, keyed by its variant (`{ ReviewClaim: { claim_id, … } }`). */
 type SentAction = Record<string, Record<string, unknown>>;
-/** An S-02 authoring form on the shared form conventions: its opener's name, its first field, the sentence beside the opener after a commit, and the id of the element the focus lands on. */
+/** An on-demand authoring form on the shared form conventions (S-02, S-05): its opener's name, its first field (a label, or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on. */
 type OnDemandForm = {
   opener: string;
-  first: string;
+  first: string | ((region: Locator) => Locator);
   outcome: string;
   landing: (action: SentAction, result: { target_id: string }) => string;
   /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution). */
   removesOpener?: (action: SentAction) => boolean;
 };
-/** The S-02 authoring forms by name. Each opens in place from its opener, closes on the server's confirmation and moves the focus to the new or changed item. */
+/** The on-demand authoring forms by name. Each opens in place from its opener, closes on the server's confirmation and moves the focus to the new or changed item. */
 const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
   "Record claim": { opener: "Record a claim", first: "Claim body", outcome: "Claim recorded.", landing: (_, result) => `claim-${result.target_id}` },
   "Review claim": { opener: "Review this claim", first: "Verification state", outcome: "Review recorded.", landing: action => `claim-${action.ReviewClaim.claim_id}` },
@@ -618,10 +619,25 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     opener: "Relate two claims", first: "From claim", outcome: "Relation recorded.",
     landing: ({ RelateClaim: relation }) => `relation-${relation.kind === "Depends on" ? "depends-on" : "disputes"}-${relation.claim_id}-${relation.related_claim_id}`,
   },
+  "Register material": {
+    opener: "Register a material", first: region => region.getByRole("group", { name: "Material input", exact: true }).getByRole("radio", { checked: true }),
+    outcome: "Material registered.", landing: (_, result) => `material-${result.target_id}`,
+  },
+  "Register new version": {
+    opener: "Register a new version", first: region => region.locator('input[type="file"]'), outcome: "New version registered.",
+    landing: action => `material-${action.ReviseMaterial.material_id}`,
+  },
+  "Withdraw material": {
+    opener: "Withdraw this material", first: "Reason", outcome: "Material withdrawn.", landing: action => `material-${action.WithdrawMaterial.material_id}`, removesOpener: () => true,
+  },
+  "Report original location unavailable": {
+    opener: "Report the original location unavailable", first: "Reason", outcome: "Original location reported unavailable.",
+    landing: action => `material-${action.ReportMaterialAccessLost.material_id}`, removesOpener: () => true,
+  },
 };
 
 /**
- * The form named `name`, shown. An S-02 authoring form (`WORKBENCH_FORMS`) opens in place: when closed, its opener in `scope` opens it,
+ * The form named `name`, shown. An on-demand authoring form (`WORKBENCH_FORMS`) opens in place: when closed, its opener in `scope` opens it,
  * `aria-expanded` turns true and focus moves to its first field; the form is the one in the region the opener controls. Every other form
  * opens the disclosure whose summary is its name.
  */
@@ -633,7 +649,7 @@ export async function form(scope: Scope, name: string): Promise<Locator> {
   if ((await toggle.getAttribute("aria-expanded")) === "false") {
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(region.getByLabel(onDemand.first, { exact: true })).toBeFocused();
+    await expect(typeof onDemand.first === "string" ? region.getByLabel(onDemand.first, { exact: true }) : onDemand.first(region)).toBeFocused();
   }
   const found = region.getByRole("form", { name, exact: true });
   await expect(found).toBeVisible();
@@ -3316,6 +3332,17 @@ export async function onlineRegister<P = object>(page: Page, button: "Register o
     onlinePreviewSection(page).getByRole("button", { name: button, exact: true }).click(),
   ]);
   return { payload: response.request().postDataJSON(), request: response.request(), response, text: await response.text() };
+}
+
+/** After a confirmed online registration (`receipt` is its answer): the registration form closed, says so beside its opener, and the focus is on the new material's record. */
+export async function onlineRegistered(page: Page, receipt: { material_id: string }): Promise<void> {
+  const toggle = page.locator("#register-material-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(`[id="${await toggle.getAttribute("aria-controls")}"]`)).toBeHidden();
+  await expect(formOutcome(page, "register-material")).toHaveText("Online material registered.");
+  const record = page.locator(`[id="material-${receipt.material_id}"]`);
+  await expect(record).toBeFocused();
+  await expect(record).toBeInViewport();
 }
 
 /** Presses **Import again** in the online material `record` and returns the request the browser sent and the server's answer, whatever it is. */

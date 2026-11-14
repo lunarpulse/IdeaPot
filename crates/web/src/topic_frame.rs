@@ -16,7 +16,6 @@ use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::form::{use_form_store, FormStore};
 use crate::i18n::{use_text, Msg};
 use crate::objection_forms::{MaintainSpec, RaiseSpec, ResolveSpec};
-use crate::online_material::OnlineMaterial;
 use crate::refusal::{topic_read_refusal, Refusal};
 use crate::relation_form::RelateSpec;
 use crate::review_form::ReviewSpec;
@@ -278,10 +277,13 @@ pub(crate) struct TopicFrameState {
     pub(crate) claim_form: crate::claim_form::ClaimFormState,
     /// The other authoring forms' states, kept beyond the evidence screen.
     pub(crate) workbench_forms: WorkbenchForms,
+    /// The material forms' states (the registration with its online branch,
+    /// and a new version, a withdrawal and a report per material), kept
+    /// beyond the evidence screen.
+    pub(crate) material_forms: crate::material_forms::MaterialForms,
     pub(crate) selected_objection: Signal<Option<Uuid>>,
     pub(crate) session: Signal<Option<AiSessionWire>>,
     pub(crate) workbench: WorkbenchRead,
-    pub(crate) online: OnlineMaterial,
     /// Opens the sharing preview for one material.
     pub(crate) share_material: Callback<Uuid>,
 }

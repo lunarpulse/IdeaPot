@@ -539,7 +539,7 @@ pub fn SharedContent(content: SharingContentWire, onfollow: EventHandler<String>
             }
             // An offline record's or image's body shows as S-05 shows it.
             if let Some(channel) = structured_channel(&content) {
-                crate::workbench::MaterialBody { channel, body: content.body.clone() }
+                crate::materials::MaterialBody { channel, body: content.body.clone() }
             } else if !content.body.is_empty() {
                 p { class: "whitespace-pre-wrap", "{content.body}" }
             }

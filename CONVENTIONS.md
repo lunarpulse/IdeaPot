@@ -166,20 +166,23 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - `cargo xtask experience-check` checks the modules of `SCOPE` in
   `xtask/src/experience.rs`: `app`, `app_shell`, `claim_form`, `claim_record`,
   `context_header`, `context_summary`, `controls`, `form`, `home`,
-  `locale_switch`, `login`, `not_found`, `objection_forms`, `overview`,
-  `page_title`, `refusal`, `relation_form`, `review_form`, `topic_areas`,
+  `locale_switch`, `login`, `material_forms`, `materials`, `not_found`,
+  `objection_forms`, `online_material`, `overview`, `page_title`,
+  `permission_panel`, `refusal`, `relation_form`, `review_form`, `topic_areas`,
   `topic_forms`,
   `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
   items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
-  `EvidenceBody`, the relations, invariants and materials sections,
+  `EvidenceBody`, the relations and invariants sections,
   `InvariantHistory`, `Objections`). A surface entry adds its modules; entry 19
-  flips the scope to every product module. A material form's `WorkbenchForm`
-  mode is named by a constant outside the scoped items (`REGISTER_MATERIAL`, …),
-  and so are a server token a form sends (`VERIFIED_FACT`,
-  `CONDITIONAL_ASSUMPTION`, `FORM_CLAIM`, `RESOLUTION_ACCEPTED`,
-  `RELATION_DEPENDS_ON`, …, like `IF_PREMISE`) and a form field's server name
-  (`PURPOSE`, `TO_CLAIM`, …), because form wording belongs to the form
-  conventions.
+  flips the scope to every product module. A server token a form sends or reads
+  (`VERIFIED_FACT`, `CONDITIONAL_ASSUMPTION`, `FORM_CLAIM`, `RESOLUTION_ACCEPTED`,
+  `RELATION_DEPENDS_ON`, …, like `IF_PREMISE`; the material channels, audiences and
+  offline kinds `CHANNEL_PDF`, `AUDIENCE_ONLY_ME`, `OFFLINE_KIND_RECORD`, …),
+  a form field's server name (`PURPOSE`, `TO_CLAIM`, `MATERIAL_TITLE`, …) and the
+  server's body markers (`image_interpretation`, `offline_blocks`) are named by
+  constants and items outside the scoped modules, because form wording belongs to
+  the form conventions; so is the upload to the attachment route (`upload.rs`),
+  which is transport only.
 
 ## App shell
 
@@ -227,7 +230,7 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   the private AI draft, the sharing selection, the content view and the
   selected objection. The S-02 authoring forms' drafts belong to the frame too
   (Form conventions). Other state local to a panel or form (the decision
-  panel's preview, an understanding draft, a material form's draft) is lost
+  panel's preview, an understanding draft) is lost
   when its screen is left (panels stay as they are until entry 7). Each screen is one
   `main.screen[aria-label]` with one area root `section[data-area]`.
 - The overview leads with the next step (the first attention item, shown once;
@@ -269,9 +272,11 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   (`ReviewClaimForm`), `objection_forms.rs` (raise, maintain and resolve an
   objection), `topic_forms.rs` (`PurposeForm`, `ProposeInvariantForm` and
   `ReviseInvariantForm`) and `relation_form.rs` (`RelateClaimsForm`), each drawn by a
-  stateless `…View`. The material forms (register, new version, withdraw,
-  original location unavailable) stay on `WorkbenchForm`, `Controller` and
-  `Recovery` until entry 15; other surfaces' forms move with their entry.
+  stateless `…View`. The S-05 material forms (register, with its online branch,
+  new version, withdraw, original location unavailable) are on them too
+  (`material_forms.rs`, `online_material.rs`); every authoring form of S-02 and
+  S-05 is on these conventions, and another surface's form keeps its own
+  `Controller` and `Recovery` until its entry.
 - Submitting checks every rule the client can know, with the server's sentences,
   in screen order (`Issues`, ordered by the field enum's declaration order), sends
   nothing while there is a problem, shows one `alert` with the count
@@ -292,7 +297,7 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - The form's state (`form::FormModel<S: FormSpec>` — `ClaimFormModel` is the
   record-claim spec's: draft, problems, status line, retained request,
   generation; `OnDemand`) belongs to the topic frame (`ClaimFormState` and
-  `WorkbenchForms`, one entry per form and target, created with the frame, all
+  `WorkbenchForms` and `MaterialForms`, one entry per form and target, created with the frame, all
   cleared by a coded refusal of the topic read; a coded refusal of a submission
   keeps them), not to the screen's component, and the frame sends the request: a
   move to another screen keeps the draft and the retained command id, and an
@@ -305,7 +310,31 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `command::failure`); an unknown outcome keeps the form open and is confirmed
   only by the same input (`Retry::resubmit`: the same command id; a changed
   input is not sent). A conflict's draft is discarded only by the explicit
-  `Read again`.
+  `Read again` (the header's or a form's own); a kind may keep it instead
+  (`FormSpec::keeps_on_read_again`: a new version keeps its chosen file and
+  reason and is pinned to the current version at the next touch).
+- A kind with a file takes it through the same model (`FormSpec::upload`,
+  `attach`, `after_refusal`): the chosen original is uploaded once after every
+  check passed and before the request, the reference the upload returned stays
+  in the draft (so an unconfirmed request is confirmed with the same request,
+  without a second upload), and a refusal that says the stored original is gone
+  drops only the reference. A request that was refused for good frees its
+  command id (`FormSpec::forgets_refused`; the online registration) while an
+  unreachable topic, an unknown outcome and a conflict keep it. A material form
+  is drawn for an action while the read allows it **or** while its request is in
+  flight or unconfirmed (`material_forms::action_offered`).
+  What a form waits for outside the request (the read of a picked file, an
+  online preview) is run by the frame too (`MaterialForms::read_register`,
+  `read_version`, `online_preview`: callbacks of the frame's scope) and
+  carries the model's generation, so leaving the screen never leaves a draft
+  waiting for an answer, and an answer of a draft that was reset settles
+  nothing. A pick the browser refuses is the file field's problem at once;
+  a confirmed registration or revision gives the file control a new
+  generation, so the chosen file does not outlive the draft.
+  (A `key` remounts only inside a list: Dioxus's diff of a single node never
+  compares keys, so `FileControl` is the one keyed item of a one-item loop.
+  A confirmation also advances the model's generation, because the counters of
+  a new draft start again.)
 - An on-demand form (`form::OnDemand`, `FormDisclosure`) closes and clears only
   after the server's confirmation, says so beside its button (`status`), puts
   the focus on the button, then on the record it created or changed

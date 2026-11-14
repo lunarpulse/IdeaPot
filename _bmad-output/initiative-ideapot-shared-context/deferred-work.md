@@ -472,7 +472,7 @@
 - 이해와 입장·결정 패널 내부(구조·문구·클래스·구성원별 상태 표)와 개요 영역별 상태 줄의 "내 상태", 판단별로 그 판단이 기대는 근거만 고르는 요약(지금 제자리 근거 공개는 보이는 주장 전부)은 엔트리 7이다. 패널 자체의 다시 읽기(`Reload understanding`·`Reload decision`)와 오류 표시를 header의 최신 상태 하나로 합치는 것도 엔트리 7이다.
 - 남은 `"not found"` 비교 중 `workbench.rs`의 `submission_failure`(폼 실패, 엔트리 8 또는 epic-locale-completion). — 해소(12.21): 코드 판정(`refusal::topic_read_refusal`)으로 바뀌었다. 자료 폼에 남은 다른 문장은 엔트리 15(아래 12.21 절 (a)).
 - `REVIEW_IMPACT` 상수의 표면 코드(`Review the impact (S-09)`)는 다른 표면(agreement·official·understanding)이 계속 쓴다(엔트리 16). S-02에는 코드 없는 새 카탈로그 키 `ReviewImpact`를 쓴다. `SCOPE_LINK` 상수는 S-02가 더는 쓰지 않아 지웠다(`ScopeObjectionLink` 키가 대신한다).
-- 자료 원문 detail-disclosure의 열 때 재확인은 엔트리 15가 같은 `DetailDisclosure`에 더한다. 자료 기록(`MaterialRecord`)·자료 폼은 이전 세대 그대로다.
+- 자료 원문 detail-disclosure의 열 때 재확인은 엔트리 15가 같은 `DetailDisclosure`에 더한다. 자료 기록(`MaterialRecord`)·자료 폼은 이전 세대 그대로다. — 해소(12.15): 자료 본문은 열 때마다 다시 읽는 `Open material` 토글(USER-DECISION 10)이고 `Version history`만 `DetailDisclosure`다. 자료 기록은 source-record, 자료 폼은 폼 규약 위로 옮겨졌다.
 - `TopicFrame`(`routes.rs`)의 `experience-check` 범위 편입은 엔트리 9가 비공개 AI 절을 뺀 뒤. 근거와 주장 요약의 영역 맞춤(절 구분 코드가 생긴 뒤)은 epic-locale-completion.
 - 이해와 입장·결정의 "제자리 근거 공개"를 여는 JS(`section_scroll::reveal_fragment_in_relied_evidence`)는 문서 하나에 `hashchange` 처리기 하나를 한 번 묶는다. 영역 화면이 늘어 같은 일을 하게 되면 Rust 쪽 신호로 옮길 만하다.
 
@@ -486,10 +486,22 @@
 
 ## Deferred from: epic-experience-conformance 12.21 S-02 forms (2026-11-13)
 
-- (a) 12.6 절·12.8 첫 줄의 `submission_failure` `"not found"` 비교는 해소됐다(코드 판정). 자료 폼(`Register material`·`Register new version`·`Withdraw material`·`Report original location unavailable`)의 다른 문장(“Outcome unknown: the workbench…”, `Committing…`, `Committed.`)과 자료 폼 상태의 프레임 소유는 엔트리 15.
+- (a) 12.6 절·12.8 첫 줄의 `submission_failure` `"not found"` 비교는 해소됐다(코드 판정). 자료 폼(`Register material`·`Register new version`·`Withdraw material`·`Report original location unavailable`)의 다른 문장(“Outcome unknown: the workbench…”, `Committing…`, `Committed.`)과 자료 폼 상태의 프레임 소유는 엔트리 15. — 해소(12.15): 다섯 자료 폼(온라인 포함)이 폼 규약 위로 옮겨졌고 상태는 프레임 `MaterialForms`가 가진다.
 - (b) 12.8 첫 줄의 `CITATIONS_HELP` "(S-11)"은 해소됐다(상수 삭제). 같은 줄의 "S-02의 나머지 작성 폼 → 엔트리 21"도 해소 표시했다.
 - (c) 검토에서 확인 조건은 `Conditional assumption`일 때만 그려져, 조건부 가정이 아닌 상태로 검토하며 확인 조건을 붙이는 길이 없어졌다(USER-DECISION 5). 엔트리 14 내부 사용 관찰에서 재검토한다.
 - (d) 같은 이름의 여는 버튼이 기록마다 있다(“Review this claim”, “Raise an objection”, “Maintain this objection”, “Resolve this objection”, “Revise this invariant”). 기록 안에서는 구분되나 보조기술의 전역 버튼 목록에서는 같은 이름이다. 엔트리 12 게이트의 보조기술 점검에서 재검토한다.
 - (e) 저장된 기록에 기대는 규칙(자료 공개 범위, if 전제, 주장의 이전 확인 조건, 중복 관계, 이미 유지한 입장)은 클라이언트에서 미리 판정하지 않는다(USER-DECISION 4). 서버 거절이 `SERVER_FIELD_ERRORS` 한 표로 필드에 이어진다.
 - (f) 프레임 저장소(`WorkbenchForms`)의 항목은 사라진 대상(삭제된 반론, 끝난 해결)의 것도 사안을 떠나거나 코드 거절될 때까지 남는다(작은 값, 그려지지 않음). 정리가 필요해지면 엔트리 19.
 - (g) 12.8 절의 `WorkbenchError::NotFound` 줄(사안 접근 불가와 인용 자료·관계 대상 접근 불가가 같은 `Topic unavailable`)은 12.21이 하지 않았다. 담당을 "엔트리 21"에서 "epic-locale-completion(거절 코드 전달; application `WorkbenchError` 변형과 `MessageCodeWire` 변형 하나)"으로 바꾸고 이유와 12.21의 처리(입력 그대로·프레임 유지)를 그 줄에 적었다.
+
+## Deferred from: epic-experience-conformance 12.15 S-05 materials screen (2026-11-13)
+
+- (a) 12.6 절의 "자료 원문 detail-disclosure의 열 때 재확인"과 12.21 절 (a)의 자료 폼 줄은 해소됐다(위 줄에 표시).
+- (b) permission-panel의 수신자별 표시(내가 공유한 사람 이름): `OwnShareWire`/`SharingContentWire`에 자료 id가 없어 자료에 이을 수 없고 wire·application 변경과 서버 접근 시험이 필요하다. 사용자 결정(2026-11-13 (b))으로 미뤘다 — 경계 예외 승인 뒤 다시 계획한다. 지금 패널은 열 수 있는 사람·근거와 AI 맥락의 효과·공유 경로(S-04 미리보기에서 받는 사람 확인)만 보인다.
+- (c) 자료 기록 하나에 행동 버튼이 다섯까지(`Open material`·여는 버튼 셋·`Share`)라 `[budget] topic-evidence`의 행동 수가 늘 수 있다(보고만). 엔트리 14 관찰 뒤 행동 묶음을 다시 본다.
+- (d) 온라인 자료의 "가져올 부분 선택"은 epic-connector-inputs(:392 그대로).
+- (e) `command.rs`의 `Recovery`는 가져오기 다시에서 더는 쓰지 않으나 산출물·고객 중계가 쓴다(엔트리 17·18). 자료 쪽 `Retry importing the online material` 확인은 이제 공용 컨트롤(`ActionControl`·`FeedbackMessage`)이 그린다.
+- (f) 파일 선택을 취소하면(빈 선택) 고른 파일만 비워진다(제출하면 파일 필요 오류가 난다). 브라우저가 거절한 선택(확장자·서명·UTF-8·빈 파일)은 그 자리에서 파일 필드의 오류로 보인다.
+- (g) 필드 이름·서버 토큰 상수(`MATERIAL_TITLE`·`CHANNEL_PDF`·`OFFLINE_KIND_RECORD` …)와 서버 본문 표지 해석(`image_interpretation`·`offline_blocks`)은 `experience-check`의 T3 때문에 범위 밖 `workbench.rs`에 남고, 원본 업로드(`upload.rs`)는 전송만이라 범위 밖이다. 엔트리 19가 범위를 모든 제품 모듈로 바꿀 때 함께 옮긴다.
+- (h) 새 버전 폼의 파일 컨트롤 세대는 자료 버전에서 정한다(`VersionSpec::initial`): 확정된 개정을 담은 읽기가 적용되면 컨트롤이 비워지고, 그 사이 폼을 다시 열면 이전 파일 이름이 잠깐 보일 수 있다(초안은 비어 있음).
+- (i) 가져오기 다시의 확인·결과 줄은 쪽에 하나(`ImportFeedback`)라 어느 자료의 것인지 이름으로 말하지 않는다(요청이 하나뿐이라 모호하지 않다). 자료마다 따로 보이려면 `Controller`를 자료별로 바꿔야 한다(엔트리 17·18 이후).

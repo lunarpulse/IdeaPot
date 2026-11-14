@@ -8,17 +8,21 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::future::Future;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
-use ideapot_wire::workbench::{TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire};
+use ideapot_wire::workbench::{
+    MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
+};
 
-use crate::command::{failure, Edited, Failure, Retry, CONFLICT};
+use crate::command::{failure, Command, Edited, Failure, Retry, CONFLICT, UNAVAILABLE};
 use crate::context_header::{ContentView, TopicContext};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg};
 use crate::refusal::topic_read_refusal;
+use crate::upload::{upload_original, UploadFailure};
 use crate::workbench::{relation_anchor, submit_workbench};
 
 /// One problem of a form: the field it belongs to and its sentence.
@@ -91,6 +95,8 @@ pub(crate) enum FormStatus {
     Conflict(String),
     /// The server may or may not have recorded it.
     Unknown,
+    /// The original could not be uploaded, so nothing was committed.
+    UploadUnavailable,
     /// The input changed while an earlier submission is unconfirmed.
     UnconfirmedEdited,
     /// The topic can no longer be reached by this member.
@@ -114,6 +120,7 @@ impl FormStatus {
                 Msg::FormRejected(text.clone())
             }
             FormStatus::Unknown => Msg::FormUnknown,
+            FormStatus::UploadUnavailable => Msg::FormUploadUnavailable,
             FormStatus::UnconfirmedEdited => Msg::FormUnconfirmedEdited,
             FormStatus::TopicUnavailable => Msg::FormTopicUnavailable,
         }
@@ -156,6 +163,9 @@ pub(crate) enum Landing {
     Invariant { id: Uuid, past: Option<u64> },
     Purpose { past: u64 },
     Relation { from: Uuid, to: Uuid, kind: String },
+    Material { id: Uuid, past: Option<u64> },
+    MaterialWithdrawn { id: Uuid },
+    MaterialReported { id: Uuid },
 }
 
 impl Landing {
@@ -167,6 +177,9 @@ impl Landing {
             Landing::Invariant { id, .. } => format!("invariant-{id}"),
             Landing::Purpose { .. } => "context-purpose".to_owned(),
             Landing::Relation { from, to, kind } => relation_anchor(kind, *from, *to),
+            Landing::Material { id, .. }
+            | Landing::MaterialWithdrawn { id }
+            | Landing::MaterialReported { id } => format!("material-{id}"),
         }
     }
 
@@ -177,7 +190,10 @@ impl Landing {
         match self {
             Landing::Claim { id, .. }
             | Landing::Objection { id, .. }
-            | Landing::Invariant { id, .. } => id.to_string(),
+            | Landing::Invariant { id, .. }
+            | Landing::Material { id, .. }
+            | Landing::MaterialWithdrawn { id }
+            | Landing::MaterialReported { id } => id.to_string(),
             _ => self.element_id(),
         }
     }
@@ -209,6 +225,23 @@ impl Landing {
                     && relation.related_claim_id == *to
                     && relation.kind == *kind
             }),
+            Landing::Material { id, past } => data
+                .materials
+                .iter()
+                .find(|material| material.material_id == *id)
+                .is_some_and(|material| newer(material.version, past)),
+            Landing::MaterialWithdrawn { id } => data
+                .materials
+                .iter()
+                .find(|material| material.material_id == *id)
+                .is_some_and(|material| material.withdrawal.is_some()),
+            Landing::MaterialReported { id } => data
+                .materials
+                .iter()
+                .find(|material| material.material_id == *id)
+                .is_some_and(|material| {
+                    !material.can_report_access_lost && !material.access_losses.is_empty()
+                }),
         }
     }
 }
@@ -272,7 +305,24 @@ pub(crate) fn landing_of(action: &WorkbenchActionWire, recorded: Uuid) -> Option
             to: *related_claim_id,
             kind: kind.clone(),
         },
-        _ => return None,
+        Action::RegisterMaterial { .. } => Landing::Material {
+            id: recorded,
+            past: None,
+        },
+        Action::ReviseMaterial {
+            material_id,
+            version,
+            ..
+        } => Landing::Material {
+            id: *material_id,
+            past: Some(*version),
+        },
+        Action::WithdrawMaterial { material_id, .. } => {
+            Landing::MaterialWithdrawn { id: *material_id }
+        }
+        Action::ReportMaterialAccessLost { material_id, .. } => {
+            Landing::MaterialReported { id: *material_id }
+        }
     })
 }
 
@@ -511,7 +561,7 @@ pub(crate) fn FormDisclosure(
     }
 }
 
-/// The shape every S-02 authoring form has: `form#{base}-form-element`
+/// The shape every authoring form has: `form#{base}-form-element`
 /// (named, `novalidate`, described by its status line), its fields in a
 /// fieldset that is disabled while a request is in flight, the submit button
 /// and the status line `{base}-status`. The fields are the children.
@@ -524,6 +574,13 @@ pub(crate) fn FormShell(
     busy: bool,
     status: Option<FormStatus>,
     onsubmit: EventHandler<()>,
+    /// The submit button's kind: a withdrawal cannot be undone.
+    #[props(default = ActionKind::Primary)]
+    kind: ActionKind,
+    /// Whether the form draws its own submit button; a branch whose action
+    /// is elsewhere in the form has none.
+    #[props(default = true)]
+    submit_shown: bool,
     children: Element,
 ) -> Element {
     rsx! {
@@ -538,13 +595,15 @@ pub(crate) fn FormShell(
             },
             fieldset { class: "form-fields", disabled: busy, {children} }
             div { class: "action-row",
-                ActionControl {
-                    id: "{base}-submit",
-                    label: submit,
-                    kind: ActionKind::Primary,
-                    submit: true,
-                    busy,
-                    busy_label: working,
+                if submit_shown {
+                    ActionControl {
+                        id: "{base}-submit",
+                        label: submit,
+                        kind,
+                        submit: true,
+                        busy,
+                        busy_label: working,
+                    }
                 }
             }
             FormStatusLine { id: format!("{base}-status"), status: status.clone() }
@@ -552,10 +611,55 @@ pub(crate) fn FormShell(
     }
 }
 
+/// The request a form sends: how it is retained (its command id), sent and
+/// where its confirmation lands.
+pub(crate) trait FormRequest: Command + Debug + 'static {
+    /// Sends it; the id of the record the server confirmed.
+    fn send(self) -> impl Future<Output = Result<Uuid, ServerFnError>>;
+    /// Where the focus goes once the read holds what the confirmed request
+    /// made or changed; `recorded` is the id the server answered with.
+    fn landing(&self, recorded: Uuid) -> Option<Landing>;
+}
+
+impl FormRequest for WorkbenchCommandWire {
+    async fn send(self) -> Result<Uuid, ServerFnError> {
+        submit_workbench(self)
+            .await
+            .map(|recorded| recorded.target_id)
+    }
+
+    fn landing(&self, recorded: Uuid) -> Option<Landing> {
+        landing_of(&self.action, recorded)
+    }
+}
+
+/// A new workbench command for `action`.
+pub(crate) fn workbench_request(
+    topic_id: Uuid,
+    action: WorkbenchActionWire,
+) -> WorkbenchCommandWire {
+    WorkbenchCommandWire {
+        command_id: Uuid::now_v7(),
+        topic_id,
+        action,
+    }
+}
+
+/// A chosen original that has to be uploaded before the request can carry its
+/// reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingUpload {
+    pub(crate) filename: String,
+    pub(crate) bytes: Rc<[u8]>,
+}
+
 /// What a form kind is: its draft, its fields (declaration order is screen
 /// order), the rules that need only the input, and the request a valid draft
 /// makes. Everything about when and how a submission is sent and answered is
-/// [`FormModel`]'s, the same for every kind.
+/// [`FormModel`]'s, the same for every kind. The provided methods are what
+/// only some kinds need (an original to upload, a draft that survives a
+/// conflict, a request that is forgotten once refused); a kind that needs none
+/// of them leaves them as they are.
 pub(crate) trait FormSpec: Clone + PartialEq + Debug + 'static {
     type Draft: Clone + Default + PartialEq + Debug;
     type Field: Copy + Ord + Debug;
@@ -563,6 +667,8 @@ pub(crate) trait FormSpec: Clone + PartialEq + Debug + 'static {
     /// What the form reads from the workbench: its target and the current
     /// values a revision starts from.
     type Ctx;
+    /// The request a valid draft makes: retained, sent and landed on.
+    type Request: FormRequest;
 
     /// Whether an untouched draft is the read itself (a revision starts from
     /// the current values, a review from the current citations) until the
@@ -579,30 +685,83 @@ pub(crate) trait FormSpec: Clone + PartialEq + Debug + 'static {
     /// Whether changing the field changes which other fields apply.
     fn revalidates(field: Self::Field) -> bool;
     /// The request of a draft that passed [`FormSpec::validate`].
-    fn action(draft: &Self::Draft) -> WorkbenchActionWire;
+    fn request(topic_id: Uuid, draft: &Self::Draft) -> Self::Request;
     /// The id of the field's control (the group's, for a group).
     fn field_id(field: Self::Field, base: &str) -> String;
     /// The field a server refusal's sentence is tied to, among the fields this
     /// form draws.
     fn server_field(message: &str) -> Option<Self::Field>;
+    /// The same, among the fields this draft draws (a form with branches
+    /// draws different fields in each); the refusal is tied to what is on
+    /// the screen.
+    fn server_field_in(_draft: &Self::Draft, message: &str) -> Option<Self::Field> {
+        Self::server_field(message)
+    }
+
+    /// The original that still has to be uploaded: chosen, and without the
+    /// reference an earlier upload returned.
+    fn upload(_draft: &Self::Draft) -> Option<PendingUpload> {
+        None
+    }
+    /// The field that names the chosen original, where an upload's refusal
+    /// is shown.
+    fn upload_field(_draft: &Self::Draft) -> Option<Self::Field> {
+        None
+    }
+    /// Keeps the reference an upload returned.
+    fn attach(_draft: &mut Self::Draft, _attachment: MaterialAttachmentWire) {}
+    /// What a refusal in the server's wording does to the draft: the stored
+    /// original is gone, so only its reference is dropped.
+    fn after_refusal(_draft: &mut Self::Draft, _message: &str) {}
+    /// Whether a refusal that is final lets the next attempt be a new command
+    /// (a request nothing about which was recorded).
+    fn forgets_refused() -> bool {
+        false
+    }
+    /// Whether a conflicted draft survives an explicit read again (the
+    /// version it was pinned at is dropped, so the next touch pins the
+    /// current one) instead of being discarded.
+    fn keeps_on_read_again(_draft: &mut Self::Draft) -> bool {
+        false
+    }
+    /// Pins what a draft that no longer follows the read lacks: the current
+    /// version after [`FormSpec::keeps_on_read_again`].
+    fn refresh_pin(_draft: &mut Self::Draft, _ctx: &Self::Ctx) {}
+    /// The draft after a confirmed record: what the next one keeps.
+    fn after_success(_previous: &Self::Draft) -> Self::Draft {
+        Self::Draft::default()
+    }
 }
 
 /// What a submit asks the form to do.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Submission<F> {
+pub(crate) enum Submission<F, R> {
     /// Problems were found: nothing is sent; the first field with one.
     Invalid(F),
     /// The input changed while an earlier submission is unconfirmed.
     Edited,
     /// A request is in flight.
     Busy,
+    /// Upload this original, then submit again.
+    Upload(PendingUpload),
     /// Send this request (a retained one, for an unchanged retry).
-    Send(Box<WorkbenchCommandWire>),
+    Send(Box<R>),
 }
 
 /// How an answer ended and the field to focus: the record the server confirmed,
 /// or the failure's status.
 pub(crate) type Settled<F> = (Result<Uuid, FormStatus>, Option<F>);
+
+/// How an upload ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Uploaded<F> {
+    /// The upload was started before a reset: its answer is dropped.
+    Stale,
+    /// The reference is kept; submit again.
+    Done,
+    /// Nothing was sent; the field to focus, if the refusal names one.
+    Failed(Option<F>),
+}
 
 /// A form's state, kept by the topic frame so it outlives a move between the
 /// topic's screens: the draft, its problems, the status line and the retained
@@ -618,7 +777,9 @@ pub(crate) struct FormModel<S: FormSpec> {
     pub(crate) status: Option<FormStatus>,
     /// The retained request; its `conflicted` flag, not the status line, says
     /// the draft is a rejected one that an explicit reload discards.
-    pub(crate) retry: Retry<WorkbenchCommandWire>,
+    pub(crate) retry: Retry<S::Request>,
+    /// Whether the original is being uploaded before the request.
+    pub(crate) uploading: bool,
     pub(crate) applied_reload: Option<u64>,
     /// Bumped by every reset: a request sent before it is a stale one, and
     /// its late answer settles nothing.
@@ -633,6 +794,7 @@ impl<S: FormSpec> Default for FormModel<S> {
             issues: Issues::none(),
             status: None,
             retry: Retry::new(),
+            uploading: false,
             applied_reload: None,
             generation: 0,
         }
@@ -648,14 +810,17 @@ impl<S: FormSpec> FormModel<S> {
         self.generation = next;
     }
 
+    /// Whether the form is working: uploading the original or waiting for the
+    /// answer.
     pub(crate) fn busy(&self) -> bool {
-        self.retry.pending
+        self.retry.pending || self.uploading
     }
 
-    /// Whether a request of this form is in flight or its outcome is unknown:
-    /// the form stays where the member can confirm it, whatever the read says.
+    /// Whether a request of this form is in flight, its original is being
+    /// uploaded or its outcome is unknown: the form stays where the member
+    /// can confirm it, whatever the read says.
     pub(crate) fn unsettled(&self) -> bool {
-        self.retry.pending || self.retry.unknown
+        self.retry.pending || self.retry.unknown || self.uploading
     }
 
     /// The draft as drawn: the member's, or the read's while untouched.
@@ -669,11 +834,13 @@ impl<S: FormSpec> FormModel<S> {
 
     /// The first touch pins what the draft was drafted against (the target's
     /// version, a review's citation baseline); after it the read no longer
-    /// moves the draft.
+    /// moves the draft, except for what a kind asks to be pinned again.
     pub(crate) fn pin(&mut self, ctx: &S::Ctx) {
         if self.following {
             self.draft = S::initial(ctx);
             self.following = false;
+        } else {
+            S::refresh_pin(&mut self.draft, ctx);
         }
     }
 
@@ -685,15 +852,18 @@ impl<S: FormSpec> FormModel<S> {
     /// An explicit read again discards only a conflicted draft (never a live
     /// refresh) and forgets only a conflicted request; an in-flight or unknown
     /// one keeps its exact request. A discarded revision starts from the
-    /// current values again.
+    /// current values again; a kind that keeps its conflicted draft keeps it
+    /// and only clears what the conflict said.
     pub(crate) fn observe_reload(&mut self, generation: u64) {
         let seen = self.applied_reload.replace(generation);
         if seen.is_none() || seen == Some(generation) {
             return;
         }
         if self.retry.conflicted {
-            self.draft = S::Draft::default();
-            self.following = S::FOLLOWS_READ;
+            if !S::keeps_on_read_again(&mut self.draft) {
+                self.draft = S::Draft::default();
+                self.following = S::FOLLOWS_READ;
+            }
             self.issues = Issues::none();
             self.status = None;
         }
@@ -721,16 +891,13 @@ impl<S: FormSpec> FormModel<S> {
 
     /// One submit. An unconfirmed earlier submission is checked first: only
     /// the same input confirms it, a changed one (valid or not) is not sent and
-    /// moves no focus. Otherwise every problem is found before anything is sent.
-    pub(crate) fn submit(&mut self, topic_id: Uuid) -> Submission<S::Field> {
-        if self.retry.pending {
+    /// moves no focus. Otherwise every problem is found before anything is
+    /// sent, and an original that is not uploaded yet is uploaded before the
+    /// request.
+    pub(crate) fn submit(&mut self, topic_id: Uuid) -> Submission<S::Field, S::Request> {
+        if self.retry.pending || self.uploading {
             return Submission::Busy;
         }
-        let candidate = WorkbenchCommandWire {
-            command_id: Uuid::now_v7(),
-            topic_id,
-            action: S::action(&self.draft),
-        };
         if !self.retry.unknown {
             let found = S::validate(&self.draft);
             if let Some(first) = found.first() {
@@ -739,7 +906,14 @@ impl<S: FormSpec> FormModel<S> {
                 self.issues = found;
                 return Submission::Invalid(field);
             }
+            if let Some(upload) = S::upload(&self.draft) {
+                self.uploading = true;
+                self.issues = Issues::none();
+                self.status = None;
+                return Submission::Upload(upload);
+            }
         }
+        let candidate = S::request(topic_id, &self.draft);
         match self.retry.resubmit(0, candidate) {
             Ok(Some(request)) => {
                 self.issues = Issues::none();
@@ -754,10 +928,52 @@ impl<S: FormSpec> FormModel<S> {
         }
     }
 
+    /// The upload's answer. A reference is kept for the request (and for an
+    /// unchanged retry, which then sends the same request); a failure keeps
+    /// the draft and says why. A refusal of the file is tied to the file's
+    /// field.
+    pub(crate) fn uploaded(
+        &mut self,
+        generation: u64,
+        result: Result<MaterialAttachmentWire, UploadFailure>,
+    ) -> Uploaded<S::Field> {
+        if generation != self.generation {
+            return Uploaded::Stale;
+        }
+        self.uploading = false;
+        match result {
+            Ok(attachment) => {
+                S::attach(&mut self.draft, attachment);
+                Uploaded::Done
+            }
+            Err(UploadFailure::Rejected(reason)) => {
+                let field = S::upload_field(&self.draft);
+                self.issues = field
+                    .map(|field| {
+                        Issues::new(vec![Issue {
+                            field,
+                            message: Msg::ServerSentence(reason.clone()),
+                        }])
+                    })
+                    .unwrap_or_default();
+                self.status = Some(FormStatus::Rejected(reason));
+                Uploaded::Failed(field)
+            }
+            Err(UploadFailure::NotFound) => {
+                self.status = Some(FormStatus::TopicUnavailable);
+                Uploaded::Failed(None)
+            }
+            Err(UploadFailure::Unavailable) => {
+                self.status = Some(FormStatus::UploadUnavailable);
+                Uploaded::Failed(None)
+            }
+        }
+    }
+
     /// The server's answer. Only a confirmed record clears the draft (the next
-    /// one starts from the read again); every failure keeps it. Returns how it
-    /// ended and the field to focus. `None` when the request was sent before a
-    /// reset: its answer is dropped.
+    /// one starts from what the kind keeps, or the read again); every failure
+    /// keeps it. Returns how it ended and the field to focus. `None` when the
+    /// request was sent before a reset: its answer is dropped.
     pub(crate) fn settle(
         &mut self,
         generation: u64,
@@ -769,7 +985,11 @@ impl<S: FormSpec> FormModel<S> {
         Some(match result {
             Ok(recorded) => {
                 self.retry.succeeded();
-                self.draft = S::Draft::default();
+                // The draft that follows is a new one: what was asked of the
+                // old one (a file being read) must not answer it, though its
+                // counters start again.
+                self.generation += 1;
+                self.draft = S::after_success(&self.draft);
                 self.following = S::FOLLOWS_READ;
                 self.issues = Issues::none();
                 self.status = None;
@@ -778,13 +998,23 @@ impl<S: FormSpec> FormModel<S> {
             Err(error) => {
                 self.retry.failed(&failure(&error));
                 let failed = classify(&error);
+                if let FormStatus::Rejected(text) = &failed {
+                    S::after_refusal(&mut self.draft, text);
+                    // A final refusal recorded nothing: the next attempt is a
+                    // new command. An unreachable topic says nothing about it.
+                    if S::forgets_refused() && text != UNAVAILABLE {
+                        self.retry.request = None;
+                    }
+                }
                 let tied = match &failed {
-                    FormStatus::Rejected(text) => S::server_field(text).map(|field| {
-                        Issues::new(vec![Issue {
-                            field,
-                            message: Msg::ServerSentence(text.clone()),
-                        }])
-                    }),
+                    FormStatus::Rejected(text) => {
+                        S::server_field_in(&self.draft, text).map(|field| {
+                            Issues::new(vec![Issue {
+                                field,
+                                message: Msg::ServerSentence(text.clone()),
+                            }])
+                        })
+                    }
                     _ => None,
                 }
                 .unwrap_or_default();
@@ -818,14 +1048,23 @@ impl<S: FormSpec> PartialEq for FormSlot<S> {
     }
 }
 
-/// A request the frame sends for one form: where its answer settles, and the
+/// What the frame sends for one form: where its answer settles, and the
 /// form's id base for the focus that follows it.
-#[derive(Clone)]
-pub(crate) struct Outgoing {
-    key: Uuid,
-    generation: u64,
-    base: String,
-    request: WorkbenchCommandWire,
+pub(crate) enum Outgoing<S: FormSpec> {
+    /// An original to upload; the request follows its reference.
+    Upload {
+        key: Uuid,
+        generation: u64,
+        base: String,
+        topic_id: Uuid,
+        upload: PendingUpload,
+    },
+    Send {
+        key: Uuid,
+        generation: u64,
+        base: String,
+        request: S::Request,
+    },
 }
 
 /// The frame's states of one kind of form, by target (the claim, objection or
@@ -837,7 +1076,7 @@ pub(crate) struct Outgoing {
 pub(crate) struct FormStore<S: FormSpec> {
     slots: Signal<BTreeMap<Uuid, FormSlot<S>>>,
     owner: ScopeId,
-    send: Callback<Outgoing>,
+    send: Callback<Outgoing<S>>,
 }
 
 impl<S: FormSpec> Clone for FormStore<S> {
@@ -854,46 +1093,110 @@ impl<S: FormSpec> PartialEq for FormStore<S> {
     }
 }
 
-/// The store of one kind of form, created once per topic by the topic frame.
-pub(crate) fn use_form_store<S: FormSpec>(workbench_revision: Signal<u64>) -> FormStore<S> {
-    let slots = use_signal(BTreeMap::<Uuid, FormSlot<S>>::new);
-    let owner = dioxus::core::current_scope_id();
+/// Sends what the frame was asked to send and settles the form's state with
+/// the answer: an upload is followed by the request that carries its
+/// reference, a confirmed request closes the form and asks for the focus.
+async fn drive<S: FormSpec>(
+    slots: Signal<BTreeMap<Uuid, FormSlot<S>>>,
+    workbench_revision: Signal<u64>,
+    first: Outgoing<S>,
+) {
     let mut workbench_revision = workbench_revision;
-    let send = use_callback(move |outgoing: Outgoing| {
-        spawn(async move {
-            let Outgoing {
+    let mut outgoing = first;
+    loop {
+        match outgoing {
+            Outgoing::Upload {
+                key,
+                generation,
+                base,
+                topic_id,
+                upload,
+            } => {
+                let result = upload_original(topic_id, &upload.filename, &upload.bytes).await;
+                let Some(slot) = slots.peek().get(&key).copied() else {
+                    return;
+                };
+                let mut model = slot.model;
+                let uploaded = model.write().uploaded(generation, result);
+                match uploaded {
+                    Uploaded::Stale => return,
+                    Uploaded::Failed(field) => {
+                        if let Some(field) = field {
+                            crate::section_scroll::focus_field_when_drawn(&S::field_id(
+                                field, &base,
+                            ));
+                        }
+                        return;
+                    }
+                    Uploaded::Done => {
+                        let submission = model.write().submit(topic_id);
+                        match submission {
+                            Submission::Send(request) => {
+                                outgoing = Outgoing::Send {
+                                    key,
+                                    generation,
+                                    base,
+                                    request: *request,
+                                };
+                            }
+                            Submission::Invalid(field) => {
+                                crate::section_scroll::focus_field_when_drawn(&S::field_id(
+                                    field, &base,
+                                ));
+                                return;
+                            }
+                            Submission::Upload(_) | Submission::Edited | Submission::Busy => {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            Outgoing::Send {
                 key,
                 generation,
                 base,
                 request,
-            } = outgoing;
-            let action = request.action.clone();
-            let result = submit_workbench(request)
-                .await
-                .map(|recorded| recorded.target_id);
-            let Some(slot) = slots.peek().get(&key).copied() else {
-                return;
-            };
-            let (mut model, mut on_demand) = (slot.model, slot.on_demand);
-            let Some((settled, focus)) = model.write().settle(generation, result) else {
-                return;
-            };
-            match settled {
-                Ok(recorded) => {
-                    if let Some(landing) = landing_of(&action, recorded) {
-                        on_demand.write().settled(Ok(landing));
+            } => {
+                let result = request.clone().send().await;
+                let Some(slot) = slots.peek().get(&key).copied() else {
+                    return;
+                };
+                let (mut model, mut on_demand) = (slot.model, slot.on_demand);
+                let Some((settled, focus)) = model.write().settle(generation, result) else {
+                    return;
+                };
+                match settled {
+                    Ok(recorded) => {
+                        if let Some(landing) = request.landing(recorded) {
+                            on_demand.write().settled(Ok(landing));
+                        }
+                        workbench_revision += 1;
+                        crate::section_scroll::focus_element_when_settled(&format!(
+                            "{base}-toggle"
+                        ));
                     }
-                    workbench_revision += 1;
-                    crate::section_scroll::focus_element_when_settled(&format!("{base}-toggle"));
-                }
-                Err(status) => {
-                    on_demand.write().settled(Err(&status));
-                    if let Some(field) = focus {
-                        crate::section_scroll::focus_field_when_drawn(&S::field_id(field, &base));
+                    Err(status) => {
+                        on_demand.write().settled(Err(&status));
+                        if let Some(field) = focus {
+                            crate::section_scroll::focus_field_when_drawn(&S::field_id(
+                                field, &base,
+                            ));
+                        }
                     }
                 }
+                return;
             }
-        });
+        }
+    }
+}
+
+/// The store of one kind of form, created once per topic by the topic frame.
+pub(crate) fn use_form_store<S: FormSpec>(workbench_revision: Signal<u64>) -> FormStore<S> {
+    let slots = use_signal(BTreeMap::<Uuid, FormSlot<S>>::new);
+    let owner = dioxus::core::current_scope_id();
+    let send = use_callback(move |outgoing: Outgoing<S>| {
+        spawn(drive::<S>(slots, workbench_revision, outgoing));
     });
     FormStore { slots, owner, send }
 }
@@ -907,6 +1210,22 @@ impl<S: FormSpec> FormStore<S> {
         let slot = FormSlot {
             model: Signal::new_in_scope(FormModel::default(), self.owner),
             on_demand: Signal::new_in_scope(OnDemand::default(), self.owner),
+        };
+        let mut slots = self.slots;
+        slots.write().insert(key, slot);
+        slot
+    }
+
+    /// The state of the form for `key` sharing the on-demand state of a form
+    /// of another kind that opens and closes with it (a branch of one form).
+    /// Made once; the first call decides.
+    pub(crate) fn slot_sharing(self, key: Uuid, on_demand: Signal<OnDemand>) -> FormSlot<S> {
+        if let Some(slot) = self.slots.peek().get(&key).copied() {
+            return slot;
+        }
+        let slot = FormSlot {
+            model: Signal::new_in_scope(FormModel::default(), self.owner),
+            on_demand,
         };
         let mut slots = self.slots;
         slots.write().insert(key, slot);
@@ -950,7 +1269,7 @@ pub(crate) struct FormHandle<S: FormSpec> {
     key: Uuid,
     topic_id: Uuid,
     base: String,
-    send: Callback<Outgoing>,
+    send: Callback<Outgoing<S>>,
 }
 
 impl<S: FormSpec> Clone for FormHandle<S> {
@@ -991,6 +1310,15 @@ pub(crate) fn use_form<S: FormSpec>(
 }
 
 impl<S: FormSpec> FormHandle<S> {
+    /// The id base of the form's controls.
+    pub(crate) fn base(&self) -> String {
+        self.base.clone()
+    }
+
+    pub(crate) fn topic_id(&self) -> Uuid {
+        self.topic_id
+    }
+
     /// The draft, problems, status line and busy flag to draw.
     pub(crate) fn shown(
         &self,
@@ -1025,11 +1353,18 @@ impl<S: FormSpec> FormHandle<S> {
             Submission::Invalid(field) => {
                 crate::section_scroll::focus_field_when_drawn(&S::field_id(field, &self.base));
             }
-            Submission::Send(request) => self.send.call(Outgoing {
+            Submission::Send(request) => self.send.call(Outgoing::Send {
                 key: self.key,
                 generation,
                 base: self.base.clone(),
                 request: *request,
+            }),
+            Submission::Upload(upload) => self.send.call(Outgoing::Upload {
+                key: self.key,
+                generation,
+                base: self.base.clone(),
+                topic_id: self.topic_id,
+                upload,
             }),
             Submission::Edited | Submission::Busy => {}
         }
@@ -1208,6 +1543,7 @@ pub(crate) mod tests {
         type Field = NoteField;
         type Edit = NoteEdit;
         type Ctx = NoteCtx;
+        type Request = WorkbenchCommandWire;
         const FOLLOWS_READ: bool = true;
 
         fn initial(ctx: &NoteCtx) -> NoteDraft {
@@ -1252,12 +1588,15 @@ pub(crate) mod tests {
             false
         }
 
-        fn action(draft: &NoteDraft) -> WorkbenchActionWire {
-            WorkbenchActionWire::RevisePurpose {
-                purpose_version: draft.version,
-                purpose: draft.text.clone(),
-                reason: draft.reason.clone(),
-            }
+        fn request(topic_id: Uuid, draft: &NoteDraft) -> WorkbenchCommandWire {
+            workbench_request(
+                topic_id,
+                WorkbenchActionWire::RevisePurpose {
+                    purpose_version: draft.version,
+                    purpose: draft.text.clone(),
+                    reason: draft.reason.clone(),
+                },
+            )
         }
 
         fn field_id(field: NoteField, base: &str) -> String {
@@ -1571,12 +1910,16 @@ pub(crate) mod tests {
                 past: Some(2)
             })
         );
-        // A material form does not land.
+        // A material form lands on its material, from the version it was
+        // drafted at; a new one on the id the server answered with.
         let withdraw = WorkbenchActionWire::WithdrawMaterial {
             material_id: a,
             reason: "Why".into(),
         };
-        assert_eq!(landing_of(&withdraw, recorded), None);
+        assert_eq!(
+            landing_of(&withdraw, recorded),
+            Some(Landing::MaterialWithdrawn { id: a })
+        );
     }
 
     #[test]
@@ -1660,6 +2003,656 @@ pub(crate) mod tests {
         assert!(html.contains("the form"), "{html}");
         // Nothing recorded, no sentence.
         assert!(!disclosed(true, false).contains("review-claim-1-outcome"));
+    }
+
+    // ── A kind with an original to upload, a pinned version and a final refusal ──
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Doc;
+
+    #[derive(Debug, Clone, Default, PartialEq)]
+    struct DocDraft {
+        file: Option<PendingUpload>,
+        attachment: Option<MaterialAttachmentWire>,
+        version: Option<u64>,
+        reason: String,
+        kind: String,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum DocField {
+        File,
+        Reason,
+    }
+
+    enum DocEdit {
+        File(Option<PendingUpload>),
+        Reason(String),
+        Kind(String),
+    }
+
+    /// What the read says: the material's current version.
+    type DocCtx = u64;
+
+    impl FormSpec for Doc {
+        type Draft = DocDraft;
+        type Field = DocField;
+        type Edit = DocEdit;
+        type Ctx = DocCtx;
+        type Request = WorkbenchCommandWire;
+        const FOLLOWS_READ: bool = false;
+
+        fn initial(_: &DocCtx) -> DocDraft {
+            DocDraft::default()
+        }
+
+        fn apply(draft: &mut DocDraft, edit: DocEdit) -> DocField {
+            match edit {
+                DocEdit::File(file) => {
+                    draft.file = file;
+                    draft.attachment = None;
+                    DocField::File
+                }
+                DocEdit::Reason(reason) => {
+                    draft.reason = reason;
+                    DocField::Reason
+                }
+                DocEdit::Kind(kind) => {
+                    draft.kind = kind;
+                    DocField::Reason
+                }
+            }
+        }
+
+        fn validate(draft: &DocDraft) -> Issues<DocField> {
+            let mut issues = Vec::new();
+            if draft.file.is_none() {
+                issues.push(Issue {
+                    field: DocField::File,
+                    message: Msg::ClaimBodyRequired,
+                });
+            }
+            if draft.reason.trim().is_empty() {
+                issues.push(Issue {
+                    field: DocField::Reason,
+                    message: Msg::ClaimBodyRequired,
+                });
+            }
+            Issues::new(issues)
+        }
+
+        fn revalidates(_: DocField) -> bool {
+            false
+        }
+
+        fn request(topic_id: Uuid, draft: &DocDraft) -> WorkbenchCommandWire {
+            workbench_request(
+                topic_id,
+                WorkbenchActionWire::ReviseMaterial {
+                    material_id: Uuid::from_u128(5),
+                    version: draft.version.unwrap_or(0),
+                    filename: draft
+                        .file
+                        .as_ref()
+                        .map(|file| file.filename.clone())
+                        .unwrap_or_default(),
+                    body: String::new(),
+                    reason: draft.reason.clone(),
+                    attachment: draft.attachment.clone(),
+                    interpretation: None,
+                    position: None,
+                },
+            )
+        }
+
+        fn field_id(field: DocField, base: &str) -> String {
+            match field {
+                DocField::File => format!("{base}-file"),
+                DocField::Reason => format!("{base}-reason"),
+            }
+        }
+
+        fn server_field(message: &str) -> Option<DocField> {
+            (message == "The image exceeds the input size limit").then_some(DocField::File)
+        }
+
+        fn upload(draft: &DocDraft) -> Option<PendingUpload> {
+            draft.file.clone().filter(|_| draft.attachment.is_none())
+        }
+
+        fn upload_field(_: &DocDraft) -> Option<DocField> {
+            Some(DocField::File)
+        }
+
+        fn attach(draft: &mut DocDraft, attachment: MaterialAttachmentWire) {
+            draft.attachment = Some(attachment);
+        }
+
+        fn after_refusal(draft: &mut DocDraft, message: &str) {
+            if message.ends_with("upload the file again") {
+                draft.attachment = None;
+            }
+        }
+
+        fn forgets_refused() -> bool {
+            true
+        }
+
+        fn keeps_on_read_again(draft: &mut DocDraft) -> bool {
+            draft.version = None;
+            true
+        }
+
+        fn refresh_pin(draft: &mut DocDraft, ctx: &DocCtx) {
+            draft.version.get_or_insert(*ctx);
+        }
+
+        fn after_success(previous: &DocDraft) -> DocDraft {
+            DocDraft {
+                kind: previous.kind.clone(),
+                ..DocDraft::default()
+            }
+        }
+    }
+
+    type DocModel = FormModel<Doc>;
+
+    fn pdf() -> PendingUpload {
+        PendingUpload {
+            filename: "memo.pdf".into(),
+            bytes: Rc::from(&b"%PDF-1.7"[..]),
+        }
+    }
+
+    pub(crate) fn sample_attachment() -> MaterialAttachmentWire {
+        MaterialAttachmentWire {
+            blob: ideapot_kernel::blob::BlobRef::of(
+                ideapot_kernel::blob::BlobKey(Uuid::from_u128(7)),
+                b"%PDF-1.7",
+            ),
+            media_type: "application/pdf".into(),
+        }
+    }
+
+    /// A draft with a file and a reason, pinned at version `3`.
+    fn doc_ready() -> DocModel {
+        let mut model = DocModel::default();
+        model.pin(&3);
+        model.edit(DocEdit::File(Some(pdf())));
+        model.edit(DocEdit::Reason("Newer scan".into()));
+        model
+    }
+
+    const TOPIC: Uuid = Uuid::from_u128(9);
+
+    fn doc_sent(model: &mut DocModel) -> WorkbenchCommandWire {
+        match model.submit(TOPIC) {
+            Submission::Send(request) => *request,
+            other => panic!("expected a request, got {other:?}"),
+        }
+    }
+
+    /// Submits, uploads and submits again, as the frame does.
+    fn doc_uploaded_and_sent(model: &mut DocModel) -> WorkbenchCommandWire {
+        assert!(matches!(model.submit(TOPIC), Submission::Upload(_)));
+        let generation = model.generation;
+        assert_eq!(
+            model.uploaded(generation, Ok(sample_attachment())),
+            Uploaded::Done
+        );
+        doc_sent(model)
+    }
+
+    #[test]
+    fn an_upload_happens_once_after_validation_and_before_the_request() {
+        let mut model = DocModel::default();
+        model.pin(&3);
+        // Problems first: nothing is uploaded for a draft that is not valid.
+        model.edit(DocEdit::File(Some(pdf())));
+        assert_eq!(
+            model.submit(TOPIC),
+            Submission::Invalid(DocField::Reason),
+            "the reason is missing"
+        );
+        assert!(!model.uploading, "no upload for an invalid draft");
+
+        model.edit(DocEdit::Reason("Newer scan".into()));
+        assert_eq!(model.submit(TOPIC), Submission::Upload(pdf()));
+        assert!(model.uploading && model.unsettled());
+        assert_eq!(
+            model.submit(TOPIC),
+            Submission::Busy,
+            "one upload at a time"
+        );
+
+        // The reference comes back: the request carries it, and the file is
+        // not uploaded again.
+        let generation = model.generation;
+        assert_eq!(
+            model.uploaded(generation, Ok(sample_attachment())),
+            Uploaded::Done
+        );
+        assert!(!model.uploading);
+        let request = doc_sent(&mut model);
+        let WorkbenchActionWire::ReviseMaterial {
+            attachment,
+            version,
+            ..
+        } = request.action
+        else {
+            panic!("a new version");
+        };
+        assert_eq!(attachment, Some(sample_attachment()));
+        assert_eq!(version, 3, "the pinned version");
+    }
+
+    #[test]
+    fn an_unknown_registration_resubmits_the_same_uploaded_reference() {
+        let mut model = doc_ready();
+        let first = doc_uploaded_and_sent(&mut model);
+        let generation = model.generation;
+        let _ = model.settle(generation, Err(lost()));
+        assert!(model.retry.unknown);
+        // Unchanged: the same request (same command id, same reference), with
+        // no second upload.
+        assert_eq!(doc_sent(&mut model), first);
+        // A changed reason is not sent and does not upload either.
+        let generation = model.generation;
+        let _ = model.settle(generation, Err(lost()));
+        model.edit(DocEdit::Reason("Other".into()));
+        assert_eq!(model.submit(TOPIC), Submission::Edited);
+        assert!(!model.uploading);
+        assert_eq!(model.draft.attachment, Some(sample_attachment()), "kept");
+    }
+
+    #[test]
+    fn a_refusal_to_upload_again_drops_only_the_reference() {
+        let mut model = doc_ready();
+        let first = doc_uploaded_and_sent(&mut model);
+        let generation = model.generation;
+        let _ = model.settle(
+            generation,
+            Err(plain(
+                "The uploaded original expired; upload the file again",
+            )),
+        );
+        assert_eq!(model.draft.attachment, None, "the reference is gone");
+        assert_eq!(model.draft.file, Some(pdf()), "the file stays");
+        assert_eq!(model.draft.reason, "Newer scan", "so does the reason");
+        // The next submit uploads again and sends a new command.
+        let second = doc_uploaded_and_sent(&mut model);
+        assert_ne!(second.command_id, first.command_id);
+
+        // Any other refusal keeps the reference.
+        let generation = model.generation;
+        let _ = model.settle(
+            generation,
+            Err(plain("The image exceeds the input size limit")),
+        );
+        assert_eq!(model.draft.attachment, Some(sample_attachment()));
+    }
+
+    #[test]
+    fn upload_failures_keep_the_draft_and_say_why() {
+        for (failure, status, focus) in [
+            (
+                UploadFailure::Rejected("The image exceeds the input size limit".into()),
+                FormStatus::Rejected("The image exceeds the input size limit".into()),
+                Some(DocField::File),
+            ),
+            (UploadFailure::NotFound, FormStatus::TopicUnavailable, None),
+            (
+                UploadFailure::Unavailable,
+                FormStatus::UploadUnavailable,
+                None,
+            ),
+        ] {
+            let mut model = doc_ready();
+            let before = model.draft.clone();
+            assert!(matches!(model.submit(TOPIC), Submission::Upload(_)));
+            let generation = model.generation;
+            assert_eq!(
+                model.uploaded(generation, Err(failure)),
+                Uploaded::Failed(focus)
+            );
+            assert_eq!(model.status.as_ref(), Some(&status));
+            assert_eq!(model.draft, before, "{status:?}: the draft stays");
+            assert!(!model.uploading && !model.unsettled());
+            // A refused file is the file field's problem, in the server's words.
+            assert_eq!(
+                model.issues.message_of(DocField::File).is_some(),
+                focus.is_some()
+            );
+            // Submitting again uploads again.
+            assert!(matches!(model.submit(TOPIC), Submission::Upload(_)));
+        }
+        assert_eq!(FormStatus::UploadUnavailable.tone(), Tone::Error);
+        assert_eq!(
+            FormStatus::UploadUnavailable.message(),
+            Msg::FormUploadUnavailable
+        );
+
+        // An answer to an upload started before a reset settles nothing.
+        let mut model = doc_ready();
+        assert!(matches!(model.submit(TOPIC), Submission::Upload(_)));
+        let old = model.generation;
+        model.reset();
+        assert_eq!(
+            model.uploaded(old, Ok(sample_attachment())),
+            Uploaded::Stale
+        );
+        assert_eq!(model.draft, DocDraft::default());
+    }
+
+    #[test]
+    fn an_upload_in_flight_keeps_the_form_unsettled() {
+        let mut model = doc_ready();
+        assert!(!model.unsettled() && !model.busy());
+        assert!(matches!(model.submit(TOPIC), Submission::Upload(_)));
+        // Nothing is pending or unknown yet: only the upload says so.
+        assert!(!model.retry.pending && !model.retry.unknown);
+        assert!(model.unsettled());
+        assert!(model.busy(), "the button says it is working");
+        let generation = model.generation;
+        let _ = model.uploaded(generation, Err(UploadFailure::Unavailable));
+        assert!(!model.unsettled() && !model.busy());
+    }
+
+    #[test]
+    fn a_kept_draft_takes_the_current_version_after_read_again() {
+        let mut model = doc_ready();
+        model.observe_reload(1);
+        let _ = doc_uploaded_and_sent(&mut model);
+        let generation = model.generation;
+        let conflict = ServerFnError::ServerError {
+            message: CONFLICT.into(),
+            code: 500,
+            details: None,
+        };
+        let _ = model.settle(generation, Err(conflict));
+        assert!(model.retry.conflicted);
+        // A live refresh of the same read changes nothing.
+        model.observe_reload(1);
+        assert_eq!(model.draft.version, Some(3));
+
+        // Read again: the draft stays (file, reference, reason), the problem
+        // and the old pin go, and the next touch pins the current version.
+        model.observe_reload(2);
+        assert_eq!(model.draft.file, Some(pdf()));
+        assert_eq!(model.draft.attachment, Some(sample_attachment()));
+        assert_eq!(model.draft.reason, "Newer scan");
+        assert_eq!(model.draft.version, None);
+        assert!(model.status.is_none() && model.issues.is_empty());
+        assert_eq!(model.retry, Retry::new());
+        model.pin(&5);
+        assert_eq!(model.draft.version, Some(5), "the current version");
+        let request = doc_sent(&mut model);
+        let WorkbenchActionWire::ReviseMaterial {
+            version,
+            attachment,
+            ..
+        } = request.action
+        else {
+            panic!("a new version");
+        };
+        assert_eq!((version, attachment), (5, Some(sample_attachment())));
+
+        // A kind that does not keep its draft discards it, as before.
+        let mut note = NoteModel::default();
+        note.observe_reload(1);
+        touched(&mut note, &read("Mine", 3), "Because");
+        sent(&mut note);
+        let generation = note.generation;
+        let conflict = ServerFnError::ServerError {
+            message: CONFLICT.into(),
+            code: 500,
+            details: None,
+        };
+        let _ = note.settle(generation, Err(conflict));
+        note.observe_reload(2);
+        assert_eq!(note.shown(&read("Theirs", 4)).text, "Theirs");
+    }
+
+    #[test]
+    fn a_refused_request_is_forgotten_only_when_the_spec_says_so() {
+        // A kind that forgets: a final refusal frees the identity.
+        let mut model = doc_ready();
+        let first = doc_uploaded_and_sent(&mut model);
+        let generation = model.generation;
+        let _ = model.settle(generation, Err(plain("The document changed")));
+        assert_eq!(model.retry.request, None);
+        let second = doc_sent(&mut model);
+        assert_ne!(second.command_id, first.command_id);
+
+        // An unreachable topic, an unknown outcome and a conflict keep it.
+        for error in [
+            plain("not found"),
+            lost(),
+            ServerFnError::ServerError {
+                message: CONFLICT.into(),
+                code: 500,
+                details: None,
+            },
+            crate::routes::topic_refused("not found"),
+        ] {
+            let mut model = doc_ready();
+            let first = doc_uploaded_and_sent(&mut model);
+            let generation = model.generation;
+            let _ = model.settle(generation, Err(error));
+            assert_eq!(model.retry.request, Some(first));
+        }
+
+        // A kind that does not (the default): the same input is the same
+        // command after a refusal.
+        let mut note = NoteModel::default();
+        touched(&mut note, &read("Mine", 3), "Because");
+        let first = sent(&mut note);
+        let generation = note.generation;
+        let _ = note.settle(generation, Err(plain("Purpose is required")));
+        assert_eq!(note.retry.request, Some(first.clone()));
+        assert_eq!(sent(&mut note), first);
+    }
+
+    #[test]
+    fn after_success_keeps_what_the_spec_keeps() {
+        let mut model = doc_ready();
+        model.edit(DocEdit::Kind("Offline record".into()));
+        let _ = doc_uploaded_and_sent(&mut model);
+        let generation = model.generation;
+        let _ = model.settle(generation, Ok(Uuid::from_u128(1)));
+        assert_eq!(model.draft.kind, "Offline record", "what the kind keeps");
+        assert_eq!(model.draft.file, None);
+        assert_eq!(model.draft.attachment, None);
+        assert_eq!(model.draft.reason, "");
+        assert_eq!(model.retry, Retry::new());
+
+        // The default starts from nothing (the note's text is the read's).
+        let mut note = NoteModel::default();
+        touched(&mut note, &read("Mine", 3), "Because");
+        sent(&mut note);
+        let generation = note.generation;
+        let _ = note.settle(generation, Ok(Uuid::from_u128(1)));
+        assert_eq!(note.draft, NoteDraft::default());
+    }
+
+    #[test]
+    fn material_landings_are_drawn_only_when_the_read_holds_the_change() {
+        use ideapot_wire::workbench::ChangeReasonWire;
+        let change = || ChangeReasonWire {
+            reason: "Why".into(),
+            changed_by: "owner".into(),
+            changed_at_micros: 0,
+        };
+        let mut plain_material = fixtures::material(1, "Plain", 2);
+        plain_material.can_withdraw = true;
+        plain_material.can_report_access_lost = true;
+        let mut withdrawn = fixtures::material(2, "Withdrawn", 3);
+        withdrawn.withdrawal = Some(change());
+        let mut reported = fixtures::material(3, "Reported", 1);
+        reported.access_losses = vec![change()];
+        // Reported by someone else, and still mine to report: not mine yet.
+        let mut elsewhere = fixtures::material(4, "Elsewhere", 1);
+        elsewhere.access_losses = vec![change()];
+        elsewhere.can_report_access_lost = true;
+        let mut data = fixtures::topic_data(vec![]);
+        data.materials = vec![plain_material, withdrawn, reported, elsewhere];
+        let drawn = |landing: Landing| landing.drawn(&data);
+        let id = |n: u128| Uuid::from_u128(n);
+
+        // A new material only has to be there.
+        assert!(drawn(Landing::Material {
+            id: id(1),
+            past: None
+        }));
+        assert!(!drawn(Landing::Material {
+            id: id(77),
+            past: None
+        }));
+        // A new version has to be newer than the version it was drafted at.
+        assert!(drawn(Landing::Material {
+            id: id(1),
+            past: Some(1)
+        }));
+        assert!(!drawn(Landing::Material {
+            id: id(1),
+            past: Some(2)
+        }));
+        // A withdrawal has to be on the record.
+        assert!(drawn(Landing::MaterialWithdrawn { id: id(2) }));
+        assert!(!drawn(Landing::MaterialWithdrawn { id: id(1) }));
+        // A report has to be this member's own, and no longer offered.
+        assert!(drawn(Landing::MaterialReported { id: id(3) }));
+        assert!(!drawn(Landing::MaterialReported { id: id(1) }));
+        assert!(!drawn(Landing::MaterialReported { id: id(4) }));
+
+        // They land on the material's article.
+        for landing in [
+            Landing::Material {
+                id: id(1),
+                past: None,
+            },
+            Landing::MaterialWithdrawn { id: id(1) },
+            Landing::MaterialReported { id: id(1) },
+        ] {
+            assert_eq!(landing.element_id(), format!("material-{}", id(1)));
+            assert_eq!(landing.marker(), id(1).to_string());
+        }
+
+        // And a request lands where it made or changed something.
+        let revise = WorkbenchActionWire::ReviseMaterial {
+            material_id: id(1),
+            version: 4,
+            filename: String::new(),
+            body: String::new(),
+            reason: "Why".into(),
+            attachment: None,
+            interpretation: None,
+            position: None,
+        };
+        assert_eq!(
+            landing_of(&revise, id(99)),
+            Some(Landing::Material {
+                id: id(1),
+                past: Some(4)
+            })
+        );
+        let register = WorkbenchActionWire::RegisterMaterial {
+            filename: String::new(),
+            title: "T".into(),
+            body: String::new(),
+            audience: "Only me".into(),
+            original_location: None,
+            source_revision: None,
+            authored_at_micros: None,
+            attachment: None,
+            interpretation: None,
+            position: None,
+            offline: None,
+        };
+        assert_eq!(
+            landing_of(&register, id(99)),
+            Some(Landing::Material {
+                id: id(99),
+                past: None
+            })
+        );
+        let report = WorkbenchActionWire::ReportMaterialAccessLost {
+            material_id: id(1),
+            reason: "Why".into(),
+        };
+        assert_eq!(
+            landing_of(&report, id(99)),
+            Some(Landing::MaterialReported { id: id(1) })
+        );
+    }
+
+    #[component]
+    fn ShellHarness(danger: bool, hidden_submit: bool, plain: bool) -> Element {
+        if plain {
+            return rsx! {
+                FormShell {
+                    base: "shell",
+                    name: "Shell form",
+                    submit: "Send",
+                    working: "Sending…",
+                    busy: false,
+                    status: None,
+                    onsubmit: move |_| {},
+                    p { "fields" }
+                }
+            };
+        }
+        rsx! {
+            FormShell {
+                base: "shell",
+                name: "Shell form",
+                submit: "Send",
+                working: "Sending…",
+                busy: false,
+                status: None,
+                onsubmit: move |_| {},
+                kind: if danger { ActionKind::Danger } else { ActionKind::Primary },
+                submit_shown: !hidden_submit,
+                p { "fields" }
+            }
+        }
+    }
+
+    fn shell(danger: bool, hidden_submit: bool, plain: bool) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            ShellHarness,
+            ShellHarnessProps {
+                danger,
+                hidden_submit,
+                plain,
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn form_shell_defaults_keep_the_s02_markup() {
+        // Without the new props: a primary submit button, always drawn.
+        let html = shell(false, false, true);
+        assert!(html.contains("id=\"shell-submit\""), "{html}");
+        assert!(html.contains("type=\"submit\""), "{html}");
+        assert!(html.contains("class=\"action-control\""), "{html}");
+        assert!(!html.contains("action-control--danger"), "{html}");
+        assert!(html.contains("id=\"shell-form-element\""), "{html}");
+        assert!(html.contains("novalidate"), "{html}");
+        // Explicit defaults are the same markup.
+        assert_eq!(html, shell(false, false, false));
+
+        // Positive controls: a danger submit, and no submit at all.
+        let html = shell(true, false, false);
+        assert!(
+            html.contains("action-control action-control--danger"),
+            "{html}"
+        );
+        let html = shell(false, true, false);
+        assert!(!html.contains("shell-submit"), "{html}");
+        assert!(html.contains("<p>fields</p>"), "{html}");
     }
 
     /// Wire values for the tests that need a read.

@@ -908,6 +908,7 @@ fn every_authoring_form_opens_closed_with_its_button_and_a_hidden_region() {
         "revise-purpose".to_owned(),
         "propose-invariant".to_owned(),
         "relate-claims".to_owned(),
+        "register-material".to_owned(),
     ];
     for base in &bases {
         let toggle = &html[at(&html, &format!("<button id=\"{base}-toggle\""))..];
@@ -940,21 +941,20 @@ fn every_authoring_form_opens_closed_with_its_button_and_a_hidden_region() {
         let tag = &tag[..tag.find('>').expect("a tag end")];
         assert!(tag.contains("tabindex=\"-1\""), "{landing}: {tag}");
     }
-    // The old disclosure markup is gone from the S-02 authoring forms.
+    // The old disclosure markup is gone from every authoring form, the
+    // material forms included.
     for old in [
         "<summary>Review claim",
         "<summary>Raise objection",
         "<summary>Revise purpose",
         "<summary>Relate claims",
         "<summary>Propose invariant",
+        "<summary>Register material",
+        "<summary>Register new version",
+        "<summary>Withdraw material",
     ] {
         assert!(!html.contains(old), "{old}");
     }
-    // Only the material form is still a disclosure of its own.
-    assert!(
-        html.contains("<summary>Register material</summary>"),
-        "{html}"
-    );
 }
 
 // ── Header ─────────────────────────────────────────────────────────────────
@@ -1481,6 +1481,74 @@ fn the_evidence_screen_leads_with_the_summary_then_the_claims_and_opens_no_form(
     for retired in ["Core summary", "Read at", "Reload workbench"] {
         assert!(!html.contains(retired), "{retired}: {html}");
     }
+}
+
+#[test]
+fn claim_references_add_no_duplicate_claim_anchor() {
+    // Two claims cite one material: the material lists both as short
+    // claim-records, and the screen still has exactly one element per claim id.
+    let mut data = e2_wire();
+    data.materials = vec![crate::form::tests::fixtures::material(1, "Cited brief", 2)];
+    for id in [1_usize, 3] {
+        data.claims[id - 1].evidence = vec![MaterialCitationWire {
+            material_id: Uuid::from_u128(1),
+            version: 1,
+        }];
+    }
+    let html = render_area(data, 1, false, UiLocale::En);
+    let material = &html[at(
+        &html,
+        "<article id=\"material-00000000-0000-0000-0000-000000000001\"",
+    )..];
+    let material = &material[..material.find("</article>").expect("the record's end")];
+    assert_eq!(
+        material.matches("data-component=\"claim-record\"").count(),
+        2,
+        "{material}"
+    );
+    for id in 1..=4_u128 {
+        assert_eq!(
+            html.matches(&format!("id=\"claim-{}\"", Uuid::from_u128(id)))
+                .count(),
+            1,
+            "claim {id}"
+        );
+    }
+    // The short ones link to the full records.
+    assert!(
+        material.contains("#claim-00000000-0000-0000-0000-000000000001"),
+        "{material}"
+    );
+    assert!(
+        material.contains("#claim-00000000-0000-0000-0000-000000000003"),
+        "{material}"
+    );
+    assert!(!material.contains("id=\"claim-"), "{material}");
+}
+
+#[test]
+fn an_evidence_screen_with_nothing_recorded_still_offers_to_register_a_material() {
+    // The empty topic is where a first material is registered.
+    let html = render_area(wire(vec![], vec![]), 1, false, UiLocale::En);
+    assert!(html.contains("id=\"materials-heading\""), "{html}");
+    let toggle = &html[at(&html, "<button id=\"register-material-toggle\"")..];
+    let toggle = &toggle[..toggle.find('>').expect("a tag end")];
+    assert!(toggle.contains("aria-expanded=\"false\""), "{toggle}");
+    assert!(
+        toggle.contains("aria-controls=\"register-material-form\""),
+        "{toggle}"
+    );
+    assert!(
+        html.contains("id=\"register-material-form-element\""),
+        "{html}"
+    );
+    // The list and its empty line are the area's own empty state's.
+    assert_eq!(
+        html.matches("No evidence or claims yet.").count(),
+        1,
+        "{html}"
+    );
+    assert!(!html.contains("data-component=\"source-record\""), "{html}");
 }
 
 #[test]

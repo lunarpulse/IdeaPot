@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::workbench::{
     ClientStatementCandidateWire, ClientStatementCitationWire, MaterialCitationWire, MaterialWire,
-    WorkbenchActionWire,
+    WorkbenchActionWire, WorkbenchCommandWire,
 };
 
 use crate::claim_record::statement_kind;
@@ -20,8 +20,8 @@ use crate::controls::{
     ActionControl, ActionKind, CheckOption, ChoiceGroup, InputControl, SelectControl,
 };
 use crate::form::{
-    use_form, use_form_store, FormModel, FormSpec, FormStatus, FormStatusLine, FormStore, Issue,
-    Issues, OnDemand,
+    use_form, use_form_store, workbench_request, FormModel, FormSpec, FormStatus, FormStatusLine,
+    FormStore, Issue, Issues, OnDemand,
 };
 use crate::i18n::{use_text, Msg, Text};
 use crate::workbench::{
@@ -562,6 +562,7 @@ impl FormSpec for RecordClaimSpec {
     type Field = ClaimField;
     type Edit = ClaimEdit;
     type Ctx = ();
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = false;
 
     fn initial(_: &()) -> ClaimDraft {
@@ -580,8 +581,8 @@ impl FormSpec for RecordClaimSpec {
         field == ClaimField::State
     }
 
-    fn action(draft: &ClaimDraft) -> WorkbenchActionWire {
-        record_claim_action(draft)
+    fn request(topic_id: Uuid, draft: &ClaimDraft) -> WorkbenchCommandWire {
+        workbench_request(topic_id, record_claim_action(draft))
     }
 
     fn field_id(field: ClaimField, _base: &str) -> String {
@@ -673,7 +674,7 @@ pub(crate) mod tests {
     use crate::command::Retry;
     use ideapot_wire::workbench::WorkbenchCommandWire;
 
-    type Submission = crate::form::Submission<ClaimField>;
+    type Submission = crate::form::Submission<ClaimField, WorkbenchCommandWire>;
 
     fn draft(state: &str) -> ClaimDraft {
         ClaimDraft {

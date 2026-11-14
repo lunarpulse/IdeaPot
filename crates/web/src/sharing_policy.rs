@@ -263,7 +263,7 @@ impl RegistrationKind {
         }
     }
 
-    fn audience(self, policy: &SharingPolicyWire) -> Option<&str> {
+    pub(crate) fn audience(self, policy: &SharingPolicyWire) -> Option<&str> {
         match (self, policy.effective_default.as_deref()) {
             (Self::Material, Some("Only me")) => Some("Only me"),
             (Self::Material, Some("Topic members")) => Some("Topic members"),

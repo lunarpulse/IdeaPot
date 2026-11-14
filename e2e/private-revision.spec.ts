@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { decisionPanel as panel, disclosureSummary, goToArea, openDecision, ready, readyDecisionHydrated, settledTopicText, sharingPreview, signIn, workbenchRoot } from "./support";
+import { decisionPanel as panel, form, goToArea, materialBody, openDecision, ready, readyDecisionHydrated, settledTopicText, sharingPreview, signIn, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -53,8 +53,7 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     const initialNotifications = await notifications(member);
     await goToArea(owner, "evidence");
     const record = owner.locator(`#material-${material}`);
-    await disclosureSummary(record, "Register new version").click();
-    const revision = record.getByRole("form", { name: "Register new version", exact: true });
+    const revision = await form(record, "Register new version");
     await revision.getByLabel("Markdown file", { exact: true }).setInputFiles({ name: "memo.md", mimeType: "text/markdown", buffer: Buffer.from("# Private version two") });
     await revision.getByLabel("Reason for new version", { exact: true }).fill("Private evidence corrected");
     await revision.getByRole("button", { name: "Register new version", exact: true }).click();
@@ -67,10 +66,10 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await record.getByText("Version history", { exact: true }).click();
     await expect(record).toContainText("Reason: Private evidence corrected");
     await record.getByRole("button", { name: "Open version 1", exact: true }).click();
-    await expect(record.locator(":scope > pre")).toHaveText("# Private version one");
+    await expect(materialBody(record)).toHaveText("# Private version one");
     await expect(record.getByText("Showing version 1; the current version is 2.", { exact: true })).toBeVisible();
     await record.getByRole("button", { name: "Open version 2", exact: true }).click();
-    await expect(record.locator(":scope > pre")).toHaveText("# Private version two");
+    await expect(materialBody(record)).toHaveText("# Private version two");
     expect(await dto(member, request)).toBe(beforeDto);
     expect(await card.innerText()).toBe(beforeCard);
     expect(await settledTopicText(member, workbenchRoot(member))).toBe(beforeText);

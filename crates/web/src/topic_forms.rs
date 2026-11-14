@@ -10,10 +10,12 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
-use ideapot_wire::workbench::{TopicWorkbenchWire, WorkbenchActionWire};
+use ideapot_wire::workbench::{TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire};
 
 use crate::controls::InputControl;
-use crate::form::{use_form, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues};
+use crate::form::{
+    use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues,
+};
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::{
@@ -93,6 +95,7 @@ impl FormSpec for PurposeSpec {
     type Field = PurposeField;
     type Edit = PurposeEdit;
     type Ctx = Rc<TopicWorkbenchWire>;
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = true;
 
     fn initial(data: &Rc<TopicWorkbenchWire>) -> PurposeDraft {
@@ -124,8 +127,8 @@ impl FormSpec for PurposeSpec {
         false
     }
 
-    fn action(draft: &PurposeDraft) -> WorkbenchActionWire {
-        purpose_action(draft)
+    fn request(topic_id: Uuid, draft: &PurposeDraft) -> WorkbenchCommandWire {
+        workbench_request(topic_id, purpose_action(draft))
     }
 
     fn field_id(field: PurposeField, base: &str) -> String {
@@ -339,6 +342,7 @@ impl FormSpec for ProposeSpec {
     type Field = InvariantField;
     type Edit = InvariantEdit;
     type Ctx = ();
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = false;
 
     fn initial(_: &()) -> InvariantDraft {
@@ -357,12 +361,15 @@ impl FormSpec for ProposeSpec {
         false
     }
 
-    fn action(draft: &InvariantDraft) -> WorkbenchActionWire {
-        WorkbenchActionWire::ProposeInvariant {
-            statement: draft.statement.clone(),
-            source: draft.source.clone(),
-            applicability: draft.applicability.clone(),
-        }
+    fn request(topic_id: Uuid, draft: &InvariantDraft) -> WorkbenchCommandWire {
+        workbench_request(
+            topic_id,
+            WorkbenchActionWire::ProposeInvariant {
+                statement: draft.statement.clone(),
+                source: draft.source.clone(),
+                applicability: draft.applicability.clone(),
+            },
+        )
     }
 
     fn field_id(field: InvariantField, base: &str) -> String {
@@ -391,6 +398,7 @@ impl FormSpec for ReviseInvariantSpec {
     type Field = InvariantField;
     type Edit = InvariantEdit;
     type Ctx = InvariantCtx;
+    type Request = WorkbenchCommandWire;
     const FOLLOWS_READ: bool = true;
 
     fn initial(ctx: &InvariantCtx) -> InvariantDraft {
@@ -427,15 +435,18 @@ impl FormSpec for ReviseInvariantSpec {
         false
     }
 
-    fn action(draft: &InvariantDraft) -> WorkbenchActionWire {
-        WorkbenchActionWire::ReviseInvariant {
-            invariant_id: draft.invariant_id,
-            version: draft.version,
-            statement: draft.statement.clone(),
-            source: draft.source.clone(),
-            applicability: draft.applicability.clone(),
-            reason: draft.reason.clone(),
-        }
+    fn request(topic_id: Uuid, draft: &InvariantDraft) -> WorkbenchCommandWire {
+        workbench_request(
+            topic_id,
+            WorkbenchActionWire::ReviseInvariant {
+                invariant_id: draft.invariant_id,
+                version: draft.version,
+                statement: draft.statement.clone(),
+                source: draft.source.clone(),
+                applicability: draft.applicability.clone(),
+                reason: draft.reason.clone(),
+            },
+        )
     }
 
     fn field_id(field: InvariantField, base: &str) -> String {
@@ -802,7 +813,7 @@ pub(crate) mod tests {
         proposal.edit(InvariantEdit::Statement("Always review".into()));
         assert_eq!(proposal.shown(&()).statement, "Always review");
         let WorkbenchActionWire::ProposeInvariant { statement, .. } =
-            ProposeSpec::action(&proposal.draft)
+            ProposeSpec::request(Uuid::nil(), &proposal.draft).action
         else {
             panic!("a proposal");
         };
