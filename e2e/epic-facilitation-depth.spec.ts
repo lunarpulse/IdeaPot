@@ -6,7 +6,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
   adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attentionItems, attentionReasons, attentionRead, attentionText, checkForm, checkOpener, commandId,
-  composeExpertRequest, composer, disagree, earlierAnswer, events, expertOpener, expertReuse, facilitationMode, findExpertAnswers, findReuseCandidates, form, goToArea, incoming, incomingRead,
+  composeExpertRequest, composer, decisionPanel, disagree, earlierAnswer, events, expectTopicVersion, expertOpener, expertReuse, facilitationMode, findExpertAnswers, findReuseCandidates, form,
+  formOpener, goToArea, incoming, incomingRead,
   kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, probe, proposalsOf,
   qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentItem, sentList, shareQaWith,
   signIn, submitUnderstanding, topicVersion, understand, understanding, workbench, register,
@@ -79,7 +80,7 @@ const incomingKeys = ["context_topic_version", "question", "reason", "request_id
 const dissentHeading = "Important · Dissent and conditional premises";
 const pendingVisible = `Pending — ${handles[1]} can see this request. No response yet.`;
 const pendingHidden = "Pending — the recipient can no longer see this request. The question it used is not returned.";
-const noDecision = "No decision wording yet.";
+const noDecision = "No decision wording yet";
 
 test("a chosen facilitation mode, existing answers, an expert exchange and each member's attention list stay scoped and presume no agreement", async ({ browser }) => {
   const fixture = await setup(browser);
@@ -289,7 +290,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await expect(privateBlock(owner).getByText(`For Topic v${v}, from your breadth and depth check 1.`, { exact: true })).toBeVisible();
 
     // No shared key question exists: the private set alone is checked. One unmarked point holds alignment.
-    const understandingForm = await form(understanding(owner), "Check understanding");
+    let understandingForm = await form(understanding(owner), "Check understanding");
     await expect(understandingForm.getByRole("group", { name: privateLegend, exact: true })).toBeVisible();
     for (const point of [costPoint, ...recordPoints]) {
       await expect(understand(understandingForm, point)).not.toBeChecked();
@@ -308,7 +309,8 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Alignment held at Topic v${v}: 1 key question(s) unanswered or unclear.`);
     await expect(latestCheck(owner).getByText("Not marked", { exact: true })).toHaveCount(1);
 
-    // Marking every point, one as disagreement, aligns; the bystander's unresolved objection does not matter.
+    // Marking every point, one as disagreement, aligns; the bystander's unresolved objection does not matter. (The confirmed check closed the form.)
+    understandingForm = await form(understanding(owner), "Check understanding");
     await understandingForm.getByLabel(ownerQuestion, { exact: true }).fill(ownerAnswer);
     await understandingForm.getByLabel(recordQuestion, { exact: true }).fill(secondAnswer);
     await disagree(understandingForm, costPoint).check();
@@ -321,7 +323,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await expect(latestCheck(owner).getByText("Disagreement you marked does not hold your alignment.", { exact: true })).toBeVisible();
     await expect(latestCheck(owner).getByText("You marked: I disagree or have an objection", { exact: true })).toHaveCount(1);
     await goToArea(owner, "decision");
-    await expect(owner.getByText(noDecision, { exact: true })).toBeVisible();
+    await expect(decisionPanel(owner).getByRole("heading", { name: noDecision, exact: true })).toBeVisible();
     await goToArea(owner, "understanding");
 
     // Revised cited evidence: the answer, proposals, set and attention items all go stale without a reload.
@@ -332,13 +334,17 @@ test("a breadth and depth check's private questions hold only their owner's alig
     const expertRead = attentionRead<AttentionList>(expert, topic, () => true, 30_000);
     const bystanderRead = attentionRead<AttentionList>(bystander, topic, () => true, 30_000);
     workbench(fixture.directory, topic, handles[0], { ReviseMaterial: { material_id: fixture.material, version: 1, filename: "evidence.md", body: `# Pilot evidence v2 ${unique}`, reason: `Pilot evidence revised ${unique}` } });
-    await expect(understanding(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${v + 1} ·`, { timeout: 30_000 });
+    await expectTopicVersion(understanding(owner), v + 1, { timeout: 30_000 });
     await expect(qaArticle(owner, question)).toContainText(staleAnswer, { timeout: 30_000 });
     await expect(proposalsOf(owner, 1).getByText(staleProposals, { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(proposalsOf(owner, 1).getByRole("button")).toHaveCount(0);
     await expect(privateBlock(owner).getByText(staleSet, { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(privateBlock(owner).locator("ol")).toHaveCount(0);
-    await expect((await form(understanding(owner), "Check understanding")).getByRole("group", { name: privateLegend, exact: true })).toHaveCount(0);
+    // No shared key question and no current private set: nothing is left to check against, so the opener says why and does not open.
+    const staleCheck = formOpener(understanding(owner), "Check understanding");
+    await expect(staleCheck).toHaveAttribute("aria-disabled", "true");
+    await expect(staleCheck).toHaveAccessibleDescription("Add a key question before checking understanding.");
+    await expect(understanding(owner).getByRole("group", { name: privateLegend, exact: true })).toHaveCount(0);
     await expect(latestCheck(owner).locator("p").first()).toHaveText(`Aligned at Topic v${v}.`);
     // The attention list is on the overview.
     await goToArea(owner, "overview");
@@ -378,7 +384,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     expect(attentionReasons((await withdrawn).list)).toEqual([reasons.claimChanged, outdatedTwice, dissent].sort());
     for (const page of fixture.pages) {
       await goToArea(page, "decision");
-      await expect(page.getByText(noDecision, { exact: true })).toBeVisible();
+      await expect(decisionPanel(page).getByRole("heading", { name: noDecision, exact: true })).toBeVisible();
     }
   } finally { await fixture.close(); }
 });

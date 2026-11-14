@@ -169,7 +169,8 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `locale_switch`, `login`, `material_forms`, `materials`, `not_found`,
   `objection_forms`, `online_material`, `overview`, `page_title`,
   `permission_panel`, `refusal`, `relation_form`, `review_form`, `topic_areas`,
-  `topic_forms`,
+  `topic_forms`, `understanding`, `understanding_forms`, `agreement`,
+  `agreement_forms`, `member_states`, `wording_refinement`,
   `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
   items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
   `EvidenceBody`, the relations and invariants sections,
@@ -229,9 +230,15 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   selection once, so a move between them keeps what the frame owns: the reads,
   the private AI draft, the sharing selection, the content view and the
   selected objection. The S-02 authoring forms' drafts belong to the frame too
-  (Form conventions). Other state local to a panel or form (the decision
-  panel's preview, an understanding draft) is lost
-  when its screen is left (panels stay as they are until entry 7). Each screen is one
+  (Form conventions). All of it is topic-scoped: `TopicFrame` renders `FrameTopic`
+  as the one item of a keyed loop (`routes::TopicScope`), because a `key` on a
+  single node never remounts it, so a move to another topic (the route component
+  stays) starts every read, latch, draft, request and preview from nothing.
+  Other state local to a panel or form (the decision
+  panel's preview) is lost
+  when its screen is left. The S-07 and S-08 drafts, requests, the wording
+  editor and the officialization request belong to the frame too, and so do
+  both panels' reads. Each screen is one
   `main.screen[aria-label]` with one area root `section[data-area]`.
 - The overview leads with the next step (the first attention item, shown once;
   the list skips it), then the context-summary, the rest of what needs
@@ -258,9 +265,12 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   open and back to the button on close (`form::FormToggle` and `FormRegion`;
   "Record a claim", "Review this claim", "Relate two claims", …).
 - How current the screens are is one line in the header (`Up to date`,
-  `Updating…`, `Not current: …`) and one `Read again`; a transient read failure
-  keeps the last applied read and the drafts, a coded refusal of either read
-  clears them and shows the same refusal screen on all four addresses.
+  `Updating…`, `Not current: …`) and one `Read again`; the frame makes four
+  reads (the topic, the workbench, the understanding and the agreement), a
+  transient failure of any of them keeps the last applied read and the drafts,
+  a coded refusal of any of them (`topic_frame::panel_read_refused` for the
+  panel reads) clears them and shows the same refusal screen on all four
+  addresses, and `Read again` reads all four again.
 
 ## Form conventions
 
@@ -276,7 +286,13 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   new version, withdraw, original location unavailable) are on them too
   (`material_forms.rs`, `online_material.rs`); every authoring form of S-02 and
   S-05 is on these conventions, and another surface's form keeps its own
-  `Controller` and `Recovery` until its entry.
+  `Controller` and `Recovery` until its entry. So are the S-07 forms (a key
+  question, an understanding check and a stance: `understanding_forms.rs`) and
+  the S-08 forms (a decision wording, its revision and a statement:
+  `agreement_forms.rs`), which keep their states in the frame
+  (`UnderstandingForms`, `AgreementForms`); `AgreementForms` also owns the
+  officialization request and the wording editor's refinement, which the frame
+  sends (`spawn` from its own scope), each carrying the generation it started in.
 - Submitting checks every rule the client can know, with the server's sentences,
   in screen order (`Issues`, ordered by the field enum's declaration order), sends
   nothing while there is a problem, shows one `alert` with the count
@@ -311,8 +327,12 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   only by the same input (`Retry::resubmit`: the same command id; a changed
   input is not sent). A conflict's draft is discarded only by the explicit
   `Read again` (the header's or a form's own); a kind may keep it instead
-  (`FormSpec::keeps_on_read_again`: a new version keeps its chosen file and
-  reason and is pinned to the current version at the next touch).
+  (`FormSpec::keeps_on_read_again`: a new version, an understanding check, a
+  stance, a decision wording, a revision and a statement keep their inputs and
+  are pinned to the current version at the next touch by `refresh_pin`). A first
+  decision wording that a conflict refused becomes the revision's draft when the
+  read now holds a decision and the revision form is untouched
+  (`agreement_forms::observe_wording_reload`, called by the frame).
 - A kind with a file takes it through the same model (`FormSpec::upload`,
   `attach`, `after_refusal`): the chosen original is uploaded once after every
   check passed and before the request, the reference the upload returned stays
@@ -322,7 +342,9 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   command id (`FormSpec::forgets_refused`; the online registration) while an
   unreachable topic, an unknown outcome and a conflict keep it. A material form
   is drawn for an action while the read allows it **or** while its request is in
-  flight or unconfirmed (`material_forms::action_offered`).
+  flight or unconfirmed (`form::action_offered`; the S-07 and S-08 forms use it
+  for what is offered: an unconfirmed first decision wording stays offered even
+  when the next read already holds a decision).
   What a form waits for outside the request (the read of a picked file, an
   online preview) is run by the frame too (`MaterialForms::read_register`,
   `read_version`, `online_preview`: callbacks of the frame's scope) and
@@ -340,7 +362,11 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   the focus on the button, then on the record it created or changed
   (`form::Landing`: the claim, the objection, the invariant, the relation row
   `relation-{depends-on|disputes}-{from}-{to}`, the header's
-  `#context-purpose`; `tabindex="-1"`) once the read that holds it is on the
+  `#context-purpose`, a key question `#key-question-{id}`, an understanding
+  check `#check-{id}`, a stance `#stance-{id}`, the decision wording
+  `#decision-wording` and the member's own row `#alignment-member-you`; the S-07
+  and S-08 ones are found in `LandingReads`, the understanding and agreement
+  reads next to the workbench's; `tabindex="-1"`) once the read that holds it is on the
   screen (`form::use_landing`: deferred while the official view hides it,
   `data-focus-deferred`; ended when the screen is left), and opens again empty,
   a revision form from the current value. A finished target (an accepted or

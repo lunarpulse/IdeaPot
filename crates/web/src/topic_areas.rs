@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
-use ideapot_wire::workbench::TopicWorkbenchWire;
+use ideapot_wire::workbench::{ClaimWire, TopicWorkbenchWire};
 
 use crate::claim_record::ClaimRecord;
 use crate::context_header::{ContentView, TopicContext};
@@ -31,6 +31,10 @@ pub(crate) fn ReliedEvidence(
     reload: u64,
     selected_objection: Signal<Option<Uuid>>,
     mut detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
+    /// The claims the current decision wording links as premises (the decision
+    /// screen only): they come first, the topic's other claims below them.
+    #[props(default)]
+    premises: Vec<Uuid>,
 ) -> Element {
     let t = use_text();
     use_effect(crate::section_scroll::reveal_fragment_in_relied_evidence);
@@ -48,21 +52,76 @@ pub(crate) fn ReliedEvidence(
         t.get(Msg::InaccessibleEvidence(data.inaccessible_evidence_count))
             .into_owned()
     });
+    let (relied, others) = if current == Area::Decision {
+        relied_split(&data.claims, &premises)
+    } else {
+        (Vec::new(), data.claims.iter().collect())
+    };
+    let summary = if !relied.is_empty() {
+        Msg::ReliedPremises {
+            count: relied.len(),
+        }
+    } else if current == Area::Decision {
+        Msg::EvidenceOnTopic {
+            count: data.claims.len(),
+        }
+    } else {
+        Msg::EvidenceReliedOn(data.claims.len())
+    };
+    let others_summary = t
+        .get(Msg::OtherClaims {
+            count: others.len(),
+        })
+        .into_owned();
     rsx! {
         ContextSummary { data: data.clone(), current, related_members: false }
         DetailDisclosure {
             id: "relied-evidence".to_owned(),
-            summary: t.get(Msg::EvidenceReliedOn(data.claims.len())).into_owned(),
+            summary: t.get(summary).into_owned(),
             note,
             if data.claims.is_empty() {
                 EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
-            } else {
+            }
+            if !relied.is_empty() {
                 ul { class: "claim-list item-list",
-                    for claim in data.claims.iter() {
+                    for claim in relied.iter() {
                         ClaimRecord {
                             key: "{claim.claim_id}",
                             data: data.clone(),
-                            claim: claim.clone(),
+                            claim: (*claim).clone(),
+                            current,
+                            readonly: true,
+                            reload,
+                            selected_objection,
+                        }
+                    }
+                }
+                if !others.is_empty() {
+                    DetailDisclosure {
+                        id: "other-evidence".to_owned(),
+                        summary: others_summary,
+                        ul { class: "claim-list item-list",
+                            for claim in others.iter() {
+                                ClaimRecord {
+                                    key: "{claim.claim_id}",
+                                    data: data.clone(),
+                                    claim: (*claim).clone(),
+                                    current,
+                                    readonly: true,
+                                    reload,
+                                    selected_objection,
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if !others.is_empty() {
+                ul { class: "claim-list item-list",
+                    for claim in others.iter() {
+                        ClaimRecord {
+                            key: "{claim.claim_id}",
+                            data: data.clone(),
+                            claim: (*claim).clone(),
                             current,
                             readonly: true,
                             reload,
@@ -72,6 +131,24 @@ pub(crate) fn ReliedEvidence(
                 }
             }
         }
+    }
+}
+
+/// The topic's claims under the decision screen's relied-on evidence: the
+/// ones the decision wording links as premises, in recorded order, and the
+/// rest. A decision whose premises are none of the claims read (or has none)
+/// relies on nothing here: every claim stays below the one summary.
+pub(crate) fn relied_split<'a>(
+    claims: &'a [ClaimWire],
+    premises: &[Uuid],
+) -> (Vec<&'a ClaimWire>, Vec<&'a ClaimWire>) {
+    let (relied, others): (Vec<&ClaimWire>, Vec<&ClaimWire>) = claims
+        .iter()
+        .partition(|claim| premises.contains(&claim.claim_id));
+    if relied.is_empty() {
+        (Vec::new(), others)
+    } else {
+        (relied, others)
     }
 }
 
@@ -98,7 +175,7 @@ pub(crate) fn UnderstandingArea(topic_id: String) -> Element {
                 selected_objection: state.selected_objection,
                 detail_request: state.detail_request,
             }
-            crate::understanding::TopicUnderstanding { key: "understanding-{topic_id}", topic_id: topic_id.clone() }
+            crate::understanding::TopicUnderstanding { key: "understanding-{topic_id}" }
         }
     }
 }
@@ -116,6 +193,21 @@ pub(crate) fn DecisionArea(topic_id: String) -> Element {
         return rsx! { AreaPending {} };
     };
     let official = (context.view)() == ContentView::Official;
+    // The claims the current decision wording relies on, from the frame's
+    // agreement read; none until it is read.
+    let premises: Vec<Uuid> = state
+        .agreement
+        .snapshot()
+        .and_then(|read| {
+            read.data.decision.as_ref().map(|decision| {
+                decision
+                    .premises
+                    .iter()
+                    .map(|premise| premise.claim_id)
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
     rsx! {
         section {
             class: "section stack",
@@ -139,11 +231,11 @@ pub(crate) fn DecisionArea(topic_id: String) -> Element {
                     reload: snapshot.reload,
                     selected_objection: state.selected_objection,
                     detail_request: state.detail_request,
+                    premises,
                 }
             }
             crate::agreement::TopicAgreement {
                 key: "agreement-{topic_id}",
-                topic_id: topic_id.clone(),
                 private_session: state.session,
             }
         }

@@ -445,7 +445,7 @@
 
 ## Deferred from: epic-experience-conformance 12.3 experience tracer (2026-11-12)
 
-- 12.3은 사안 읽기(`load_topic_ai_reflected`) 한 경로만 거절 코드로 옮겼다. 남은 `"not found"` 문자열 비교(각 표면 엔트리가 `MessageCodeWire`에 변형을 더해 `refused`로 바꾸거나 epic-locale-completion이 서버 문장 전체를 코드화한다): `agreement.rs:452,731`, `artifacts.rs:880`, `client_relay.rs:1354`, `command.rs:46`, `concept.rs:979`, `execution.rs:768`, `expert_request.rs:1080`, `impact.rs:457`, `official.rs:211`, `sharing_policy.rs:14,126,218`, `understanding.rs:122`, `wording_clarification.rs:141`, `wording_refinement.rs:178`, `workbench.rs:478,1342`, 그리고 `attention.rs`의 `UNAUTHENTICATED_MESSAGE`·`NOT_FOUND_MESSAGE` 비교(AttentionList). 기준: `grep -n '"not found"' crates/web/src/*.rs`.
+- 12.3은 사안 읽기(`load_topic_ai_reflected`) 한 경로만 거절 코드로 옮겼다. 남은 `"not found"` 문자열 비교(각 표면 엔트리가 `MessageCodeWire`에 변형을 더해 `refused`로 바꾸거나 epic-locale-completion이 서버 문장 전체를 코드화한다): `artifacts.rs:880`, `client_relay.rs:1354`, `command.rs:46`, `concept.rs:979`, `execution.rs:768`, `expert_request.rs:1080`, `impact.rs:457`, `official.rs:211`, `sharing_policy.rs:14,126,218`, `wording_clarification.rs:141`, `workbench.rs:478,1342`, 그리고 `attention.rs`의 `UNAUTHENTICATED_MESSAGE`·`NOT_FOUND_MESSAGE` 비교(AttentionList). 기준: `grep -n '"not found"' crates/web/src/*.rs`. — 12.7이 `agreement.rs`·`understanding.rs`·`wording_refinement.rs`의 비교를 없앴다(서버 함수는 `command::NOT_FOUND` 상수로, 폼 실패는 `command::failure`로). 이해·합의 읽기의 거절 판정 하나는 서버 함수가 `"not found"` 메시지로 거절하므로 `topic_frame::panel_read_refused`에 남는다(12.7 절 (a)).
 - `--ds-*` 토큰 이름은 엔트리 19가 이전 세대 `@theme`을 정리할 때 다시 본다. attention-list의 컨트롤·클래스는 이전 세대 그대로이고 경험 바닥에서 제외한다(엔트리 20).
 
 ## Deferred from: epic-experience-conformance 12.5 app shell (2026-11-12)
@@ -469,9 +469,9 @@
 
 - S-01 홈의 context-summary(사안마다 목적·내 상태·남은 것, 시안 s01 :132–137)는 12.6에서 하지 않았다. 사안 목록 읽기(`application/src/ports/topic.rs:20–25` `TopicListItem`, `TopicListItemWire`)에 목적과 구성원 상태가 없어 application·adapters(PG·Turso)·wire 변경이 필요하고 epic Boundaries 밖이다(사용자 결정 2026-11-13, 경계 예외 승인 뒤 다시 계획).
 - 개요에 임시로 남은 것(고객 중계 요약 → 엔트리 18, 받은 전문가 요청 → 엔트리 9, 실행 → 엔트리 16)과 네 영역 모두의 비공개 AI 절·공유 작업 공간(엔트리 9). 이 임시 배치 때문에 `[budget] topic-overview`·`topic-evidence`·`topic-understanding`·`topic-decision`은 길이·입력·탭 정지 예산을 넘을 수 있다(보고만, 판정 없음).
-- 이해와 입장·결정 패널 내부(구조·문구·클래스·구성원별 상태 표)와 개요 영역별 상태 줄의 "내 상태", 판단별로 그 판단이 기대는 근거만 고르는 요약(지금 제자리 근거 공개는 보이는 주장 전부)은 엔트리 7이다. 패널 자체의 다시 읽기(`Reload understanding`·`Reload decision`)와 오류 표시를 header의 최신 상태 하나로 합치는 것도 엔트리 7이다.
+- 이해와 입장·결정 패널 내부(구조·문구·클래스·구성원별 상태 표)와 개요 영역별 상태 줄의 "내 상태", 판단별로 그 판단이 기대는 근거만 고르는 요약(지금 제자리 근거 공개는 보이는 주장 전부)은 엔트리 7이다. 패널 자체의 다시 읽기(`Reload understanding`·`Reload decision`)와 오류 표시를 header의 최신 상태 하나로 합치는 것도 엔트리 7이다. — 해소(12.7): 두 패널은 구성원별 상태 표(alignment-record·consensus-panel)로 다시 짰고, 이해·합의 읽기는 프레임이 한 번 읽어 header의 `Read again`·최신 상태 하나로 합쳤다. 판단별 근거 요약은 현재 문구의 전제까지만 옮겼다(12.7 절 (e)).
 - 남은 `"not found"` 비교 중 `workbench.rs`의 `submission_failure`(폼 실패, 엔트리 8 또는 epic-locale-completion). — 해소(12.21): 코드 판정(`refusal::topic_read_refusal`)으로 바뀌었다. 자료 폼에 남은 다른 문장은 엔트리 15(아래 12.21 절 (a)).
-- `REVIEW_IMPACT` 상수의 표면 코드(`Review the impact (S-09)`)는 다른 표면(agreement·official·understanding)이 계속 쓴다(엔트리 16). S-02에는 코드 없는 새 카탈로그 키 `ReviewImpact`를 쓴다. `SCOPE_LINK` 상수는 S-02가 더는 쓰지 않아 지웠다(`ScopeObjectionLink` 키가 대신한다).
+- `REVIEW_IMPACT` 상수의 표면 코드(`Review the impact (S-09)`)는 다른 표면(agreement·official·understanding)이 계속 쓴다(엔트리 16). — 12.7이 S-07·S-08에서 `Msg::ReviewImpact`로 바꿨다; 상수는 impact·official에 남는다(엔트리 16). S-02에는 코드 없는 새 카탈로그 키 `ReviewImpact`를 쓴다. `SCOPE_LINK` 상수는 S-02가 더는 쓰지 않아 지웠다(`ScopeObjectionLink` 키가 대신한다).
 - 자료 원문 detail-disclosure의 열 때 재확인은 엔트리 15가 같은 `DetailDisclosure`에 더한다. 자료 기록(`MaterialRecord`)·자료 폼은 이전 세대 그대로다. — 해소(12.15): 자료 본문은 열 때마다 다시 읽는 `Open material` 토글(USER-DECISION 10)이고 `Version history`만 `DetailDisclosure`다. 자료 기록은 source-record, 자료 폼은 폼 규약 위로 옮겨졌다.
 - `TopicFrame`(`routes.rs`)의 `experience-check` 범위 편입은 엔트리 9가 비공개 AI 절을 뺀 뒤. 근거와 주장 요약의 영역 맞춤(절 구분 코드가 생긴 뒤)은 epic-locale-completion.
 - 이해와 입장·결정의 "제자리 근거 공개"를 여는 JS(`section_scroll::reveal_fragment_in_relied_evidence`)는 문서 하나에 `hashchange` 처리기 하나를 한 번 묶는다. 영역 화면이 늘어 같은 일을 하게 되면 Rust 쪽 신호로 옮길 만하다.
@@ -505,3 +505,13 @@
 - (g) 필드 이름·서버 토큰 상수(`MATERIAL_TITLE`·`CHANNEL_PDF`·`OFFLINE_KIND_RECORD` …)와 서버 본문 표지 해석(`image_interpretation`·`offline_blocks`)은 `experience-check`의 T3 때문에 범위 밖 `workbench.rs`에 남고, 원본 업로드(`upload.rs`)는 전송만이라 범위 밖이다. 엔트리 19가 범위를 모든 제품 모듈로 바꿀 때 함께 옮긴다.
 - (h) 새 버전 폼의 파일 컨트롤 세대는 자료 버전에서 정한다(`VersionSpec::initial`): 확정된 개정을 담은 읽기가 적용되면 컨트롤이 비워지고, 그 사이 폼을 다시 열면 이전 파일 이름이 잠깐 보일 수 있다(초안은 비어 있음).
 - (i) 가져오기 다시의 확인·결과 줄은 쪽에 하나(`ImportFeedback`)라 어느 자료의 것인지 이름으로 말하지 않는다(요청이 하나뿐이라 모호하지 않다). 자료마다 따로 보이려면 `Controller`를 자료별로 바꿔야 한다(엔트리 17·18 이후).
+
+## Deferred from: epic-experience-conformance 12.7 alignment and consensus (2026-11-14)
+
+- (a) 이해·합의 서버 함수(`read_topic_understanding_reflected`·`read_topic_agreement_reflected`)는 거절을 코드 없는 메시지 `"not found"`로 한다(STOP S2 (b), 서버 시험 `crates/server/tests/*_access.rs`가 그 메시지를 단언해 바꾸지 않았다). 프레임이 이 읽기의 거절을 알아보도록 `topic_frame::panel_read_refused`가 코드를 먼저 보고 그다음 그 메시지를 거절로 읽는다(이 크레이트에서 패널 읽기의 문자열 비교는 이 한 곳). 서버 함수가 코드 거절(`refusal::refused`)을 돌려주도록 바꾸면(서버 시험 기대값 포함) 비교가 사라진다 — epic-locale-completion 또는 엔트리 17·18. 폼 제출의 `"not found"`는 `command::failure` 한 곳에 있다.
+- (b) `official.rs`의 `OfficialContent`(개요·근거와 주장·결정의 공식 보기, `section#decision` 밖)는 12.6·12.7 범위 밖으로 남았다 — 엔트리 12가 범위를 전체로 바꾸기 전에 소유 엔트리가 필요하다(제안: 17 또는 19). `official.rs`와 `impact.rs`는 각자 `premises_line`·`chain_line`을 가진다(12.7이 `agreement.rs`에서 옮겼다).
+- (c) `ReconsiderationPanel`·`NoChangeOutcome`의 결과 불명 요청과 `WordingClarifications`의 요청 상태는 여전히 결정 패널 컴포넌트가 소유해 영역 이동에 사라진다 — 엔트리 16·9가 옮길 때 프레임으로(12.7은 두 컴포넌트의 마크업·상태 기계를 바꾸지 않았다).
+- (d) 구성원 표의 입장 칸은 합의 읽기 행의 핸들과 이해 읽기 `StanceWire.member`의 핸들을 맞춰 채운다(STOP S1 (b): wire에 구성원 키가 없다). 핸들이 같은 두 구성원이 생기면(핸들은 작업 공간 안에서 고유하다고 가정한다) 구성원 키가 필요해지고, 그때는 wire 변경으로 다시 계획한다.
+- (e) 결정 화면의 근거 공개는 현재 문구의 전제까지만 "판단이 기대는 근거"로 가른다(전제 먼저, 나머지는 `other-evidence` 하위 공개). 주장 하나가 기대는 근거별 요약은 epic-locale-completion 이후 요약 구조가 생기면. 전제가 없거나 결정이 없는 결정 화면의 요약은 `Evidence on this topic ({n})`이고 이해 화면은 `Evidence and claims this relies on ({n})` 그대로다.
+- (f) `REVIEW_IMPACT` 상수(표면 코드 `Review the impact (S-09)`)는 impact·official에 남는다(엔트리 16); S-07·S-08은 `Msg::ReviewImpact`("Review the impact")를 쓴다.
+- (g) S-08 표명 폼의 `Reason visibility`는 permission-panel 없이 선택만 있다(티켓은 S-07만; USER-DECISION 8). 문구의 `Conditions`·`Uncertainty`는 계획의 `dl` 대신 이전 세대 그대로 `h4`+`p`로 남겼다(e2e 구조 선택자 보존).

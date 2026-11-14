@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
   agreeOnWording, checkUnderstanding, clientRelay, clientRelayUnknown, clientReview, clientReviewForm, cliLive, commandId, conditionsOnlyForConditional,
-  conditionsRequired, conflict, containsJsonString, decisionPanel, events, fillClientReview, form, freshCommand, goToArea, impactChange, impactReviewCause, live,
+  conditionsRequired, conflict, containsJsonString, decisionPanel, events, expectTopicVersion, fillClientReview, form, freshCommand, goToArea, impactChange, impactReviewCause, live,
   loseNextResponse, marksNotAllowed, noLeaks, noSuchEvidence, noSuchResultRelay, noSuchReview, notificationKeys, notMarked, notTheRecorder, officialContent,
   officializeFrom, officialReview, openClientRelay, opened, openHeading, openOfficialView, openResultPreview, openWorkbench, outcomeLabel, pastReview,
   poseClientQuestion, probe, reasonControl, reconsiderationPanel, recordClientAnswer, recordClientReview, recordResultRelay, register, reloadClientRelay,
@@ -56,8 +56,6 @@ const reviewKeys = [
 ];
 const evidenceKeys = ["available", "current_version", "title", "version"];
 
-/** The S-02 decision panel's topic version line (`Topic v… ·`). */
-const decisionAt = (page: Page) => decisionPanel(page).locator("[data-reflected-cursor] > p").first();
 
 /** Waits until `page`'s probe heard exactly `count` notifications for `topic`, all content-free `client_relay` ones, and returns them. */
 async function clientRelayNotifications(page: Page, topic: string, count: number) {
@@ -166,7 +164,7 @@ test("silence, agreement, officialization and a relay are never acceptance; a re
     await expect(officialReview(owner)).toHaveText(acceptedLine, live);
     await expect(officialContent(owner).locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(owner.locator("#decision-official-status")).toHaveText(statusLine(1, a));
-    await expect(decisionAt(owner)).toContainText(`Topic v${a} ·`);
+    await expectTopicVersion(decisionPanel(owner), a);
     expect(await officialContent(owner).locator("#official-current-heading #official-client-review").count()).toBe(0);
     expect(await owner.locator("#decision-official-status #official-client-review").count()).toBe(0);
     expect(await officialReview(owner).locator("#official-current-heading, #decision-official-status").count()).toBe(0);
@@ -225,7 +223,7 @@ test("silence, agreement, officialization and a relay are never acceptance; a re
     // The understanding panel stands on its own area; the owner's official view stays on through the moves.
     for (const page of [owner, observer]) {
       await goToArea(page, "understanding");
-      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, cliLive);
+      await expectTopicVersion(understanding(page), a + 1, cliLive);
     }
     await checkUnderstanding(owner, flow.question, `Owner understands the finance pilot ${unique}`, `Owner rechecked the finance pilot ${unique}`);
     await checkUnderstanding(observer, flow.question, `Observer understands the finance pilot ${unique}`, `Observer rechecked the finance pilot ${unique}`);
@@ -330,7 +328,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     await expect(reviewStatus(observer)).toHaveText(reviewLine("not_accepted", 1, 1, 1, today));
     await expect(officialReview(owner)).toHaveText(reviewLine("not_accepted", 1, 1, 1, today), live);
     await expect(officialContent(owner).locator("#official-current-heading")).toHaveText("Official version 1 (current)");
-    await expect(decisionAt(owner)).toContainText(`Topic v${a} ·`);
+    await expectTopicVersion(decisionPanel(owner), a);
     await expect(owner.locator("#decision-official-status")).toBeVisible();
     await expect(reconsiderationPanel(owner)).toHaveCount(0);
     for (const page of [owner, consultant]) await clientRelayNotifications(page, topic, 1);
@@ -384,7 +382,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     await expect(clientReview(consultant, 3).locator("#client-review-3-replaces")).toHaveText(`Corrects the record of response 2. Reason: ${reason}`);
     await expect(clientReview(consultant, 3).locator("#client-review-3-context")).toHaveText(notMarked);
     await expect(officialContent(owner).locator("#official-current-heading")).toHaveText("Official version 1 (under reconsideration)");
-    await expect(decisionAt(owner)).toContainText(`Topic v${a + 1} ·`);
+    await expectTopicVersion(decisionPanel(owner), a + 1);
     await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1));
 
     // Every changed request is refused and writes nothing. The base replaces the current response 3 so the later steps are judged.
@@ -427,7 +425,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     expect(afterRefusals.result_relays?.[0].reviews?.map(item => item.review)).toEqual([1, 2, 3]);
     expect(containsJsonString(afterRefusals, ids.private)).toBe(false);
     expect(containsJsonString(afterRefusals, ids.privateTitle)).toBe(false);
-    await expect(decisionAt(owner)).toContainText(`Topic v${a + 1} ·`);
+    await expectTopicVersion(decisionPanel(owner), a + 1);
     await noLeaks(consultant, [ids.privateTitle]);
     // The single topic page this check was written for held the workbench and both panels: the owner's four screens show none of it.
     for (const area of ["overview", "evidence", "understanding", "decision"] as const) {

@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { attributeStatusCommit, commit, decisionPanel as panel, form, goToArea, hydrated, materialBody, openEvidence, openUnderstanding, readAgainButton, readyWorkbenchCursor, signIn, submitForm, topicCommit, understanding, workbenchRoot } from "./support";
+import {
+  commit, decisionPanel as panel, expectActionAllowed, expectTopicVersion, form, goToArea, hydrated, keyQuestions, latestCheck, materialBody, openEvidence,
+  openUnderstanding, readAgainButton, readyWorkbenchCursor, shownTopicVersion, signIn, submitForm, topicCommit, understanding, workbenchRoot,
+} from "./support";
 import type { TopicArea } from "./support";
 
 declare global { interface Window { staleMarker?: string } }
@@ -128,19 +131,21 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await openUnderstanding(member, other, null);
     await addQuestion(member, question);
     await align(member, question, "Other topic answer", "Other topic reason");
-    const otherAligned = await understanding(member).getByText(/^Aligned at Topic/).innerText();
+    // The check record's outcome line (the member's row in the table of members names the same state without the record's full stop).
+    const otherAligned = await latestCheck(member).locator("p").first().innerText();
+    expect(otherAligned).toMatch(/^Aligned at Topic v\d+\.$/);
     await openUnderstanding(member, topic, null);
     await addQuestion(owner, question);
-    await expect(understanding(owner).getByRole("article").filter({ hasText: question })).toBeVisible();
-    const preparedVersion = Number((await understanding(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+    await expect(keyQuestions(understanding(owner)).filter({ hasText: question })).toBeVisible();
+    const preparedVersion = await shownTopicVersion(understanding(owner));
     for (const page of pages) {
-      await expect(understanding(page).getByRole("article").filter({ hasText: question })).toBeVisible();
+      await expect(keyQuestions(understanding(page)).filter({ hasText: question })).toBeVisible();
       await goToArea(page, "decision");
-      await expect(panel(page).getByText(new RegExp(`^Topic v${preparedVersion} ·`))).toBeVisible();
+      await expectTopicVersion(panel(page), preparedVersion);
     }
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Run the bounded pilot");
-    await submitForm(owner, propose, "Propose decision wording", attributeStatusCommit);
+    await submitForm(owner, propose, "Propose decision wording", topicCommit("agreement"));
     for (const page of pages) await expect(panel(page).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     const privateAnswer = `Private answer ${unique}`;
     const privateReason = `Private check reason ${unique}`;
@@ -151,7 +156,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
       await agree(page);
     }
     await expect(panel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
-    const before = Number((await panel(member).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+    const before = await shownTopicVersion(panel(member));
     await panel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
     await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
     await member.evaluate(() => { window.staleMarker = "retained"; });
@@ -216,14 +221,14 @@ test("material revisions invalidate only this topic's evidence, understanding an
     await invalidation.press("Escape");
     await expect(invalidation).toHaveCount(0);
     await expect(previewOpener).toBeFocused();
-    await expect(previewOpener).toHaveAttribute("aria-disabled", "false");
+    await expectActionAllowed(previewOpener);
     await previewOpener.click();
     await expect(member.getByRole("region", { name: "Official content preview" })).toBeVisible();
     const statement = await form(panel(owner), "Your statement");
     await statement.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Dissent");
     await statement.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
     await statement.getByLabel("Reason", { exact: true }).fill("Reconsidering the pilot");
-    await submitForm(owner, statement, "Submit statement", attributeStatusCommit);
+    await submitForm(owner, statement, "Submit statement", topicCommit("agreement"));
     await expect(invalidation).toContainText("consensus was lost");
     await expect(invalidation).not.toContainText("the topic context changed");
     await agree(owner);
@@ -237,7 +242,7 @@ test("material revisions invalidate only this topic's evidence, understanding an
     const wording = await form(panel(owner), "Revise wording");
     await wording.getByLabel("Decision wording", { exact: true }).fill("Run only the reversible bounded pilot");
     await wording.getByLabel("Reason for revision", { exact: true }).fill("Clarify the approved boundary");
-    await submitForm(owner, wording, "Revise wording", attributeStatusCommit);
+    await submitForm(owner, wording, "Revise wording", topicCommit("agreement"));
     await expect(invalidation).toContainText("the decision wording changed");
     await expect(invalidation).not.toContainText("the topic context changed");
     await invalidation.press("Escape");
@@ -311,7 +316,10 @@ test("new-version drafts keep their inputs across validation errors and stale-ve
     await expect(revision.getByText("# Draft version two", { exact: true })).toBeVisible();
     await expect(header(2)).toBeVisible();
     // The form's own Read again (not the header's) keeps the draft and pins it to the current version.
+    const reread = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_workbench"));
     await record.getByRole("button", { name: "Read again", exact: true }).click();
+    // The next submission is built from the read that holds version 2: wait for that read before submitting.
+    await (await reread).finished();
     await expect(revision.getByLabel("Reason for new version", { exact: true })).toHaveValue(reason);
     await submitForm(page, revision, "Register new version", topicCommit("workbench"));
     await expect(header(3)).toBeVisible();
@@ -368,18 +376,18 @@ function workbench(directory: string, topic_id: string, action: unknown): { targ
 async function addQuestion(page: Page, question: string) {
   const target = await form(understanding(page), "Add key question");
   await target.getByLabel("Key question", { exact: true }).fill(question);
-  await submitForm(page, target, "Add key question", attributeStatusCommit);
+  await submitForm(page, target, "Add key question", topicCommit("understanding"));
 }
 async function align(page: Page, question: string, answer: string, reason: string) {
   const target = await form(understanding(page), "Check understanding");
   await target.getByLabel(question, { exact: true }).fill(answer);
   await target.getByLabel("Reason", { exact: true }).fill(reason);
-  await submitForm(page, target, "Check understanding", attributeStatusCommit);
+  await submitForm(page, target, "Check understanding", topicCommit("understanding"));
 }
 async function agree(page: Page) {
   const target = await form(panel(page), "Your statement");
   await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed the current context");
-  await submitForm(page, target, "Submit statement", attributeStatusCommit);
+  await submitForm(page, target, "Submit statement", topicCommit("agreement"));
 }

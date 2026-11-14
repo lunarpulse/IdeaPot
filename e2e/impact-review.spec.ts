@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersionOf, form, goToArea, impactChange, impactRead, impactReview, importArtifact,
+  agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersion, expectTopicVersionOf, form, goToArea, impactChange, impactRead, impactReview, importArtifact,
   linkArtifact, live, nextStep, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, registerExecution, replay, routes, seedPremiseClaims,
   seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench, workspaceNav,
   importedImpactText,
@@ -135,7 +135,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     const revised = impactRead<ImpactReviewRead>(consultant, value => value.changes.length === 1);
     as(handles[0], { ReviseMaterial: { material_id: material, version: 1, filename: "pilot-log.md", body: `# ${text.material} v2`, reason: text.reason } });
     const t = t0 + 1;
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t} ·`, cliLive);
+    await expectTopicVersion(decisionPanel(owner), t, cliLive);
     await expectTopicVersionOf(view, decisionPanel(owner));
     const read = await revised;
     expect(read.value.topic_version).toBe(t);
@@ -240,9 +240,9 @@ test("a material revision shows its cause, the affected claim and objection, the
     await openDecision(owner, topic);
     for (const page of [owner, observer]) {
       await goToArea(page, "decision");
-      await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t} ·`, live);
+      await expectTopicVersion(decisionPanel(page), t, live);
       await goToArea(page, "understanding");
-      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t} ·`, live);
+      await expectTopicVersion(understanding(page), t, live);
     }
     const question = `What does the pilot include ${unique}?`;
     const observed = { answer: `Observer understands the revised pilot ${unique}`, check: `Observer rechecked the revised pilot ${unique}`, reason: `Observer private reason again ${unique}` };
@@ -431,9 +431,9 @@ test("an accepted objection's correction and an invariant revision show correcte
     // Both related members check again, agree and officialize version 2: the row's official version 1 becomes past.
     for (const page of [owner, observer]) {
       await goToArea(page, "decision");
-      await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t1} ·`, live);
+      await expectTopicVersion(decisionPanel(page), t1, live);
       await goToArea(page, "understanding");
-      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t1} ·`, live);
+      await expectTopicVersion(understanding(page), t1, live);
     }
     await checkUnderstanding(owner, agreed.question, `Owner understands the corrected pilot ${unique}`, `Owner rechecked the corrected pilot ${unique}`);
     await checkUnderstanding(observer, agreed.question, `Observer understands the corrected pilot ${unique}`, `Observer rechecked the corrected pilot ${unique}`);
@@ -584,7 +584,7 @@ test("a premise chain change and an overlapping material revision determine the 
     // Revising the pilot log Q cites records the material cause and a premise cause from one source: one row, two versions.
     const overlapped = impactRead<ImpactReviewRead>(consultant, value => value.changes.length === 2);
     workbench(fixture.directory, topic, handles[0], { ReviseMaterial: { material_id: claims.material, version: 1, filename: "pilot-log.md", body: `# ${text.material} v2`, reason: `The pilot log gained a second week ${unique}` } });
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t + 2} ·`, cliLive);
+    await expectTopicVersion(decisionPanel(owner), t + 2, cliLive);
     await expectTopicVersionOf(view, decisionPanel(owner));
     const both = await overlapped;
     expect(both.value.topic_version).toBe(t + 2);

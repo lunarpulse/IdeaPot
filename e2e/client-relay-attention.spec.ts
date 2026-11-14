@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
   acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionRead, attentionReasons, checkUnderstanding,
-  cliLive, containsJsonString, contextCause, decisionPanel, events, goToArea, itemByKey, live, markedReviewImpact, noLeaks, noRelayRecords,
+  cliLive, containsJsonString, contextCause, decisionPanel, expectTopicVersion, events, goToArea, itemByKey, live, markedReviewImpact, noLeaks, noRelayRecords,
   notificationKeys, officialize, openClientRelay, openDecision, openPreview, openResultPreview, openTopicAttention, openUnderstanding, pastReview,
   poseClientQuestion, probe, readAnswer, readResponse, recheckAction, recordClientAnswer, recordClientNoResponse,
   recordClientRelay, recordClientReview, recordResultRelay, relayCounts, relaySummary, relaySummaryRead, replay,
@@ -54,16 +54,16 @@ async function watchAreas(page: Page, topic: string): Promise<Areas> {
 }
 /** The decision and understanding areas kept open in `areas` show topic version `version`, which arrived without navigating. */
 async function at(areas: Areas, version: number) {
-  await expect(decisionPanel(areas.decision).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
-  await expect(understanding(areas.understanding).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
+  await expectTopicVersion(decisionPanel(areas.decision), version, cliLive);
+  await expectTopicVersion(understanding(areas.understanding), version, cliLive);
   await areas.stayed();
 }
 /** The decision and understanding areas of `page` show topic version `version` on a fresh read; the page ends on the understanding area. */
 async function areasAt(page: Page, version: number) {
   await goToArea(page, "decision");
-  await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
+  await expectTopicVersion(decisionPanel(page), version, cliLive);
   await goToArea(page, "understanding");
-  await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
+  await expectTopicVersion(understanding(page), version, cliLive);
 }
 async function formalize(page: Page, version: number) {
   await goToArea(page, "decision");

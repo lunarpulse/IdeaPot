@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
   agreeOnWording, checkUnderstanding, clientQuestion, clientRelayRead, clientRelayUnknown, cliLive, commandId, containsJsonString, currencyCurrent,
-  currencyReconsidered, currencyReplaced, decisionPanel, escape, events, fillResultRelay, freshCommand, goToArea, live, loseNextResponse, noLeaks, noOfficialToRelay,
+  currencyReconsidered, currencyReplaced, decisionPanel, expectTopicVersion, escape, events, fillResultRelay, freshCommand, goToArea, live, loseNextResponse, noLeaks, noOfficialToRelay,
   notificationKeys, officialContent, officializeFrom, officialReview, openClientRelay, openOfficialView, openResultPreview, openWorkbench,
   poseClientQuestion, previewFirst, probe, recordClientAnswer, recordResultRelay, relayedBeforeOfficialization, reloadClientRelay, reloadReflected, replay,
   resultBoundary, resultExcluded, resultPreview, resultRelay, resultRelayConflict, resultRelayForm, resultReview, reviewBeforeReconsideration,
@@ -159,7 +159,7 @@ test("a member who is not related previews only the official content and records
     await expect(officialReview(owner)).toHaveAttribute("data-client-review", "relayed");
     await expect(officialContent(owner).locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(owner.locator("#decision-official-status")).toHaveText(statusLine(1, a));
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a} ·`);
+    await expectTopicVersion(decisionPanel(owner), a);
 
     // Both probes heard one content-free `client_relay` notification for this topic.
     for (const page of [owner, observer]) {
@@ -251,7 +251,7 @@ test("a member who is not related previews only the official content and records
     // The understanding panel stands on its own area; the owner's official view stays on through the moves.
     for (const page of [owner, observer]) {
       await goToArea(page, "understanding");
-      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, cliLive);
+      await expectTopicVersion(understanding(page), a + 1, cliLive);
     }
     await checkUnderstanding(owner, flow.question, `Owner understands the finance pilot ${unique}`, `Owner rechecked the finance pilot ${unique}`);
     await checkUnderstanding(observer, flow.question, `Observer understands the finance pilot ${unique}`, `Observer rechecked the finance pilot ${unique}`);

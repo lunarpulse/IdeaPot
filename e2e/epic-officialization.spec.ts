@@ -6,13 +6,13 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page, Request } from "@playwright/test";
 import {
   agreeOnWording, attentionRead, attentionReasons, attentionText, checkUnderstanding, commandId, commit, contextHeader, contextSummary, decisionPanel, disclosure,
-  executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, goToArea, haltedClosed, haltedOpen, haltedState, holds,
+  executionItem, executionRequest, executions, executionsRead, expectTopicVersion, expectTopicVersionOf, form, goToArea, haltedClosed, haltedOpen, haltedState, holds,
   impactAt, impactChange, impactRead, impactReview, impactScope, importArtifact, itemByKey, judgeScopeObjection, kinds, linkArtifact, live, missing,
   noLeaks, officialContent, officialize, opened, openDecision, openDisclosure, openEvidence, openHeading, openImpactReview, openOfficialView, openPreview,
   openRefinement, openSession, openTopic, openTopicAttention, premiseStatus, previewOpener, previewRegion, probe, raiseScopeObjection,
   reconsiderationPanel, reconsiderationRecord, recordProgress, refinementRegion, registerExecution, relatedMembers,
   reloadReflected, remaining, reofficializedLine, routes, run, scopeJudgedLine, scopeObjection, seedPremiseClaims, seedTopicAccounts,
-  settledTopicText, signIn, stateDecision, stateJudgment, submitRefinement, suggestWording, topicVersion, understanding, wordingClarification, workbench,
+  settledTopicText, shownTopicVersion, signIn, stateDecision, stateJudgment, submitRefinement, suggestWording, topicVersion, understanding, wordingClarification, workbench,
   workbenchRoot, workspaceNav,
   closedByOfficial,
   importedImpactText,
@@ -93,7 +93,7 @@ function keyOf(list: AttentionList, reason: string): string {
 
 /** The topic version the decision panel of `page` (on the decision area) shows. */
 async function decisionVersion(page: Page): Promise<number> {
-  return Number((await decisionPanel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+  return shownTopicVersion(decisionPanel(page));
 }
 
 /** `noLeaks` on each of the open topic's four areas, which the single topic page used to show at once; ends on the decision area. */
@@ -195,7 +195,7 @@ test("a premise change found by a related expert reopens the official decision, 
       const audit = await commit(observer, registration, "Register material");
       expect(audit.target_id).toBeTruthy();
       await goToArea(observer, "decision");
-      await expect(decisionPanel(observer).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a} ·`);
+      await expectTopicVersion(decisionPanel(observer), a);
       await expect(contextHeader(observer)).toContainText(`Topic v${a}`);
       // Every member keeps the decision area and the overview open from before the review, the page itself where it already is and
       // a second tab of the same session otherwise; R reviews the claim in another tab, so R's own decision area stays open too.
@@ -216,7 +216,7 @@ test("a premise change found by a related expert reopens the official decision, 
       await review.getByRole("checkbox", { name: `Team folder audit ${unique} v1`, exact: true }).check();
       await review.getByLabel("Review result", { exact: true }).fill(`Two team folders have no notes ${unique}`);
       await commit(reviewer, review, "Review claim");
-      await expect(decisionPanel(observer).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, live);
+      await expectTopicVersion(decisionPanel(observer), a + 1, live);
       t = await decisionVersion(observer);
       expect(t).toBe(a + 1);
       for (const page of [decisionViews[0]!, decisionViews[2]!, member]) await expectTopicVersionOf(decisionPanel(page), decisionPanel(observer));
@@ -640,7 +640,7 @@ test("an unresolved participation objection, a hold and silent judges settle not
     await review.getByLabel("Review result", { exact: true }).fill(`Three folders are not enough ${unique}`);
     await commit(observer, review, "Review claim");
     await goToArea(observer, "decision");
-    await expect(decisionPanel(observer).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 1} ·`, live);
+    await expectTopicVersion(decisionPanel(observer), a + 1, live);
     const t = await decisionVersion(observer);
     expect(t).toBe(a + 1);
     for (const page of pages) {

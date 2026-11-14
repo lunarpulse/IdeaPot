@@ -5,9 +5,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attentionText, checkUnderstanding, decisionPanel, disclosure, events, expectTopicVersionOf, feedbackMessage, form, goToArea, kinds, loseAgreementAcknowledgement, notificationKeys,
-  officialContent, opened, openDecision, openOfficialView, openTopicAttention, premiseBox, premiseStatus, probe, register, reloadReflected, replay, seedPremiseClaims, seedTopic,
-  signIn, stateDecision, submitTo, summaryOf, topicVersion, understanding, uuids, workbench,
+  attentionText, checkUnderstanding, decisionPanel, disclosure, events, expectActionAllowed, expectTopicVersion, expectTopicVersionOf, feedbackMessage, form, formOpener,
+  goToArea, keyQuestions, kinds, loseAgreementAcknowledgement, notificationKeys, officialContent, opened, openDecision, openOfficialView, openTopicAttention, premiseBox,
+  premiseStatus, probe, readAgainReflected, register, replay, seedPremiseClaims, seedTopic, shownTopicVersion, signIn, stateDecision, submitTo, summaryOf, topicVersion,
+  understanding, uuids, workbench,
 } from "./support";
 import type { PremiseClaims } from "./support";
 
@@ -57,7 +58,9 @@ test("a linked premise's chain change advances the topic for every member, and s
     // The consultant reads the same premise list (above) but is offered no wording form or premise choices.
     await expect(decisionPanel(owner).locator("legend", { hasText: "Premises (optional)" })).toHaveCount(1);
     await expect(decisionPanel(consultant).getByText(notRelated, { exact: true })).toBeVisible();
-    await expect(disclosure(decisionPanel(consultant), "Revise wording")).toHaveCount(0);
+    await expect(formOpener(decisionPanel(owner), "Revise wording")).toHaveCount(1);
+    await expect(formOpener(decisionPanel(consultant), "Revise wording")).toHaveCount(0);
+    await expect(formOpener(decisionPanel(consultant), "Propose decision wording")).toHaveCount(0);
     await expect(decisionPanel(consultant).locator("legend", { hasText: "Premises (optional)" })).toHaveCount(0);
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees to the pilot ${unique}`);
     await stateDecision(observer, "Agree", "Holder", `Observer private reason ${unique}`);
@@ -80,7 +83,7 @@ test("a linked premise's chain change advances the topic for every member, and s
     await probe(consultant);
     await review(fixture, claims.q, claims.text.qCondition, `Two folders had no notes ${unique}`);
     const changedAt = t + 1;
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${changedAt} ·`);
+    await expectTopicVersion(decisionPanel(owner), changedAt);
     for (const page of [observer, consultant]) await expectTopicVersionOf(decisionPanel(page), decisionPanel(owner));
     const changed = `Premise changed — review needed: “${claims.text.q}”, on which decision premise “${claims.text.p}” depends, changed from Conditional assumption to Uncertainty at Topic v${changedAt}.`;
     for (const page of fixture.pages) {
@@ -156,7 +159,7 @@ test("a revised Topic members material cited in the premise chain shows the prem
     const reason = `The pilot log gained a second week ${unique}`;
     workbench(fixture.directory, fixture.topic, handles[0], { ReviseMaterial: { material_id: claims.material, version: 1, filename: "pilot-log.md", body: `# ${claims.text.material} v2`, reason } });
     const changedAt = t + 2;
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${changedAt} ·`);
+    await expectTopicVersion(decisionPanel(owner), changedAt);
     for (const page of [observer, consultant]) await expectTopicVersionOf(decisionPanel(page), decisionPanel(owner));
     const materialReason = `No longer current: “${claims.text.material}” changed from v1 to v2 at Topic v${t + 1}. Reason: ${reason}.`;
     const premiseChange = `Premise changed — review needed: “${claims.text.material}” changed from v1 to v2 at Topic v${changedAt}; it is cited by “${claims.text.q}”, on which decision premise “${claims.text.p}” depends.`;
@@ -221,7 +224,7 @@ test("a revision replaces the premise set; former premises, citation-only review
     // The committed revision arrives live and an explicit reload follows; the form keeps the exact unconfirmed request.
     for (const page of fixture.pages) await expect(decisionPanel(page).getByRole("heading", { name: `Decision wording v2 · Topic v${t}`, exact: true })).toBeVisible();
     await freshAgreement(owner);
-    await expect(revise.getByRole("status")).toContainText("Outcome unknown:");
+    await expect(revise.getByRole("alert")).toContainText("Outcome unknown:");
     await expect(premiseBox(revise, conditional, claims.text.u)).toBeChecked();
     await expect(premiseBox(revise, conditional, claims.text.p)).not.toBeChecked();
     await expect(revise.getByLabel("Reason for revision", { exact: true })).toHaveValue(reason);
@@ -338,12 +341,12 @@ async function align(fixture: Fixture): Promise<string> {
   const add = await form(understanding(owner), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(question);
   await submitTo(owner, add, "Add key question", "understanding");
-  for (const page of fixture.pages) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
+  for (const page of fixture.pages) await expect(keyQuestions(understanding(page)).getByText(question, { exact: true })).toBeVisible();
   for (const page of fixture.pages.slice(1)) await expectTopicVersionOf(understanding(page), understanding(owner));
   const version = await topicVersion(owner);
   for (const page of fixture.pages) {
     await goToArea(page, "decision");
-    await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`);
+    await expectTopicVersion(decisionPanel(page), version);
   }
   for (const page of [owner, observer]) await goToArea(page, "understanding");
   await checkUnderstanding(owner, question, `Owner understands the pilot ${unique}`, `Owner checked the pilot ${unique}`);
@@ -362,7 +365,7 @@ async function propose(fixture: Fixture, wording: string, premises: string[]): P
   const sent = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_agreement"));
   await submitTo(owner, proposal, "Propose decision wording", "agreement");
   const action = ((await sent).postDataJSON() as AgreementBody).request.action.ProposeDecision!;
-  const topicVersion = Number((await decisionPanel(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+  const topicVersion = await shownTopicVersion(decisionPanel(owner));
   for (const page of fixture.pages) await expect(decisionPanel(page).getByRole("heading", { name: `Decision wording v1 · Topic v${topicVersion}`, exact: true })).toBeVisible();
   return { action, topicVersion };
 }
@@ -371,7 +374,7 @@ async function propose(fixture: Fixture, wording: string, premises: string[]): P
 async function officialize(fixture: Fixture, topicVersion: number) {
   const observer = fixture.pages[1];
   const opener = decisionPanel(observer).getByRole("button", { name: "Preview official content", exact: true });
-  await expect(opener).toHaveAttribute("aria-disabled", "false");
+  await expectActionAllowed(opener);
   await opener.click();
   const preview = decisionPanel(observer).getByRole("region", { name: "Official content preview", exact: true });
   await expect(preview).toBeFocused();
@@ -400,7 +403,7 @@ async function review(fixture: Fixture, claim: string, condition: string, result
   workbench(fixture.directory, fixture.topic, handles[0], { ReviewClaim: { claim_id: claim, version, condition, state: "Uncertainty", evidence: [], result } });
 }
 
-/** Reloads S-08 and returns the agreement read it applied. */
+/** Reads S-08 again (the header's `Read again`) and returns the agreement read it applied. */
 function freshAgreement(page: Page): Promise<AgreementRead> {
-  return reloadReflected<AgreementRead>(page, decisionPanel(page), "Reload decision", "read_topic_agreement_reflected");
+  return readAgainReflected<AgreementRead>(page, decisionPanel(page), "read_topic_agreement_reflected");
 }

@@ -1,10 +1,18 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-07 keeps private understanding and independently disclosed stance separate.
-use crate::workbench::{submission_failure, utc, Choice, Fields, TextField};
+use crate::controls::{DetailDisclosure, EmptyState, FeedbackMessage, Tone};
+use crate::form::LandingReads;
+use crate::i18n::{use_text, Msg, Text};
+use crate::member_states::{member_rows, MemberStateTable, StanceKind};
+use crate::permission_panel::{PanelRow, PermissionPanel};
+use crate::topic_frame::{AgreementSnapshot, TopicFrameState, UnderstandingSnapshot};
+use crate::understanding_forms::{CheckForm, KeyQuestionForm, StanceForm};
+use crate::workbench::{utc, OUTCOME_ALIGNED};
 use dioxus::prelude::*;
+#[cfg(feature = "server")]
 use ideapot_kernel::Uuid;
 use ideapot_wire::understanding::*;
-use std::collections::BTreeMap;
+use std::rc::Rc;
 
 #[cfg(feature = "server")]
 fn service(
@@ -35,8 +43,10 @@ pub async fn read_topic_understanding(
     topic_id: String,
 ) -> Result<TopicUnderstandingWire, ServerFnError> {
     let actor = crate::workbench::principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id)
+        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+    let topic_id =
+        Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
     service()?
         .read(actor_id, topic_id)
         .await
@@ -48,8 +58,10 @@ pub async fn read_topic_understanding_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<TopicUnderstandingWire>, ServerFnError> {
     let actor = crate::workbench::principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id)
+        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+    let topic_id =
+        Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
     let (value, position) = service()?
         .read_reflected(actor_id, topic_id)
         .await
@@ -87,106 +99,220 @@ pub async fn submit_understanding(
     .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
+/// The kinds of change that make the understanding read start again.
+const UNDERSTANDING_KINDS: &[ideapot_wire::ChangeKind] = &[
+    ideapot_wire::ChangeKind::Topic,
+    ideapot_wire::ChangeKind::Understanding,
+    ideapot_wire::ChangeKind::AiSession,
+];
+
+/// The frame's understanding read. It runs in the frame, not in the panel:
+/// the four screens share it, moving between them never reads again, and a
+/// failed refresh leaves the last applied read in place. A confirmed S-07
+/// submission (`revision`) and an explicit read again (`reload`) start it
+/// again.
+pub(crate) fn use_understanding_read(
+    topic_id: String,
+    revision: Signal<u64>,
+    reload: Signal<u64>,
+    latch: Signal<crate::topic_frame::FrameLatch>,
+) -> crate::topic_frame::PanelRead<crate::topic_frame::UnderstandingSnapshot> {
+    crate::topic_frame::use_panel_read(
+        crate::topic_frame::FrameRead::Understanding,
+        UNDERSTANDING_KINDS,
+        topic_id,
+        revision,
+        reload,
+        latch,
+        read_topic_understanding_reflected,
+    )
+}
+
+/// The understanding screen's panel: the table of members, who can see what,
+/// the key questions, the viewer's own understanding checks and stances, and
+/// the stances shared with the viewer. It reads nothing itself: the frame's
+/// understanding and agreement reads are drawn, and the forms keep their
+/// states in the frame.
 #[component]
-pub fn TopicUnderstanding(topic_id: String) -> Element {
-    let mut live = use_context::<crate::live_updates::LiveState>();
-    let minimum = crate::live_updates::use_minimum(
-        Some(topic_id.clone()),
-        &[
-            ideapot_wire::ChangeKind::Topic,
-            ideapot_wire::ChangeKind::Understanding,
-            ideapot_wire::ChangeKind::AiSession,
-        ],
-    );
-    let mut reload = use_signal(|| 0_u64);
-    let mut snapshot = use_signal(|| None::<(TopicUnderstandingWire, String)>);
-    let mut hydrated = use_signal(|| false);
-    use_effect(move || hydrated.set(true));
-    let mut resource = use_resource(use_reactive!(|topic_id| {
-        let _ = reload();
-        let minimum = minimum();
-        async move {
-            let result = crate::live_updates::read_reflected(|| {
-                read_topic_understanding_reflected(topic_id.clone(), minimum.clone())
-            })
-            .await;
-            if let Ok((_, cursor)) = &result {
-                if minimum.is_some() {
-                    live.applied.set(Some(cursor.clone()));
-                }
-            }
-            result
-        }
-    }));
-    let response = resource.read();
-    let denied = matches!(&*response, Some(Err(ServerFnError::ServerError { message, .. })) if message == "not found");
-    if denied {
-        if snapshot.peek().is_some() {
-            snapshot.set(None);
-        }
-    } else if let Some(Ok(value)) = &*response {
-        if snapshot.peek().as_ref() != Some(value) {
-            snapshot.set(Some(value.clone()));
-        }
-    }
-    let failed = matches!(&*response, Some(Err(_)));
-    let loaded = snapshot();
+pub fn TopicUnderstanding() -> Element {
+    let t = use_text();
+    let frame = use_context::<TopicFrameState>();
+    let hydrated = crate::topic_frame::use_hydrated();
+    let snapshot = frame.understanding.snapshot();
+    let agreement = frame.agreement.snapshot();
+    let failed = frame.understanding.failed();
+    let agreement_failed = frame.agreement.failed();
+    let version = snapshot
+        .as_ref()
+        .map(|read| read.data.topic_version.to_string());
     rsx! {
-        section { id: "understanding", "data-component": "alignment-record", "data-hydrated": "{hydrated}", class: "mt-8 rounded border border-rule bg-surface-card p-5",
-            h2 { class: "text-doc-h3", "Understanding and stance" }
-            if denied { p { role: "alert", "Topic unavailable" } }
-            else if let Some((data, cursor)) = loaded {
-                div { "data-reflected-cursor": "{cursor}",
-                    p { "Topic v{data.topic_version} · Read at {utc(data.read_at_micros)}" }
-                    if failed { p { role: "alert", "Understanding updates could not be loaded. Your inputs are retained." } }
-                    button { r#type: "button", onclick: move |_| { reload += 1; resource.restart(); }, "Reload understanding" }
-                    h3 { class: "mt-5 font-semibold", "Key questions" }
-                    if data.key_questions.is_empty() { p { "None yet" } }
-                    for question in &data.key_questions { article { key: "{question.question_id}", p { "{question.question}" } p { "{question.posed_by} · {utc(question.posed_at_micros)}" } } }
-                    UnderstandingForm { mode: "Add key question", topic_id: data.topic_id, viewed_version: data.topic_version, questions: data.key_questions.clone(), personal: None, reload_generation: reload(), oncommitted: move |_| resource.restart() }
-                    h3 { class: "mt-5 font-semibold", "Your understanding" }
-                    p { "Only you can see your understanding checks." }
-                    p { "An understanding check is not agreement with any decision." }
-                    if let Some(set) = &data.my_key_questions {
-                        PrivateKeyQuestions {
-                            set: set.clone(),
-                            topic_version: data.topic_version,
-                            latest_check_current: data.my_checks.first().is_some_and(|check| check.topic_version == data.topic_version),
-                        }
-                    }
-                    UnderstandingForm { mode: "Check understanding", topic_id: data.topic_id, viewed_version: data.topic_version, questions: data.key_questions.clone(), personal: data.my_key_questions.clone().filter(|set| set.status == PersonalSetStatusWire::Current), reload_generation: reload(), oncommitted: move |_| resource.restart() }
-                    if let Some(check) = data.my_checks.first() {
-                        CheckRecord { check: check.clone() }
-                        if check.invalidation.is_some() {
-                            p { "Check your understanding again at Topic v{data.topic_version}; only this topic's key questions need re-checking." }
-                        }
-                        if check_has_change_reason(check) {
-                            a { id: "understanding-impact-link", class: "block underline", href: "{crate::impact::impact_href(data.topic_id)}", "{crate::impact::REVIEW_IMPACT}" }
-                        }
-                        if check.topic_version != data.topic_version { p { "Recorded for Topic v{check.topic_version}; the topic is now at v{data.topic_version}." } }
-                    } else { p { "None yet" } }
-                    if data.my_checks.len() > 1 { details { summary { "Understanding history" } for check in data.my_checks.iter().skip(1) { CheckRecord { key: "{check.alignment_id}", check: check.clone() } } } }
-                    h3 { class: "mt-5 font-semibold", "Your stance" }
-                    p { "Recorded separately from your understanding check; not agreement with a decision." }
-                    UnderstandingForm { mode: "Record stance", topic_id: data.topic_id, viewed_version: data.topic_version, questions: data.key_questions.clone(), personal: None, reload_generation: reload(), oncommitted: move |_| resource.restart() }
-                    if let Some(stance) = data.my_stances.first() { p { "Current stance" } StanceRecord { stance: stance.clone() } } else { p { "None yet" } }
-                    if data.my_stances.len() > 1 { details { summary { "Stance history" } for stance in data.my_stances.iter().skip(1) { StanceRecord { key: "{stance.stance_id}", stance: stance.clone() } } } }
-                    h3 { class: "mt-5 font-semibold", "Stances shared by other members" }
-                    if data.shared_stances.is_empty() { p { "None yet" } }
-                    for stance in &data.shared_stances { StanceRecord { key: "{stance.stance_id}", stance: stance.clone() } }
+        section {
+            id: "understanding",
+            class: "alignment-record",
+            "data-component": "alignment-record",
+            "data-hydrated": "{hydrated}",
+            "data-topic-version": version,
+            if let Some(read) = snapshot {
+                UnderstandingBody { read, agreement, agreement_failed }
+            } else if failed {
+                FeedbackMessage {
+                    id: "understanding-load-failed",
+                    tone: Tone::Error,
+                    text: t.get(Msg::UnderstandingLoadFailed).into_owned(),
                 }
-            } else if failed { p { role: "alert", "Understanding could not be loaded." } button { onclick: move |_| resource.restart(), "Retry understanding" } }
-            else { p { role: "status", "Loading understanding…" } }
+            } else {
+                p { role: "status", class: "type-meta", "{t.get(Msg::UnderstandingLoading)}" }
+            }
         }
     }
 }
+
+#[component]
+fn UnderstandingBody(
+    read: Rc<UnderstandingSnapshot>,
+    agreement: Option<Rc<AgreementSnapshot>>,
+    agreement_failed: bool,
+) -> Element {
+    let t = use_text();
+    let data = read.data.clone();
+    let reload = read.reload;
+    let reads = LandingReads {
+        workbench: None,
+        understanding: Some(data.clone()),
+        agreement: agreement.as_ref().map(|read| read.data.clone()),
+    };
+    let latest_check = data.my_checks.first().cloned();
+    let latest_check_current = latest_check
+        .as_ref()
+        .is_some_and(|check| check.topic_version == data.topic_version);
+    let visibility_rows = vec![
+        PanelRow::new(Msg::VisKeyQuestions, Msg::VisKeyQuestionsValue),
+        PanelRow::new(Msg::VisOwn, Msg::VisOwnValue),
+        PanelRow::new(Msg::VisStances, Msg::VisStancesValue),
+        PanelRow::new(Msg::VisStatements, Msg::VisStatementsValue),
+    ];
+    rsx! {
+        div { class: "stack", "data-reflected-cursor": "{read.cursor}",
+            if let Some(agreement) = &agreement {
+                MemberStateTable {
+                    rows: member_rows(&agreement.data, Some(&data)),
+                    decision_area: false,
+                }
+            } else if agreement_failed {
+                FeedbackMessage {
+                    id: "understanding-decision-load-failed",
+                    tone: Tone::Error,
+                    text: t.get(Msg::DecisionLoadFailed).into_owned(),
+                }
+            } else {
+                p { role: "status", class: "type-meta", "{t.get(Msg::DecisionLoading)}" }
+            }
+            PermissionPanel {
+                id: "understanding-visibility",
+                heading: Msg::VisibilityHeading,
+                rows: visibility_rows,
+            }
+            section { class: "stack", "aria-labelledby": "key-questions-heading",
+                h3 { id: "key-questions-heading", class: "type-label", "{t.get(Msg::KeyQuestionsHeading)}" }
+                if data.key_questions.is_empty() {
+                    EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+                } else {
+                    ol { class: "item-list",
+                        for question in data.key_questions.iter() {
+                            li {
+                                key: "{question.question_id}",
+                                id: crate::form::record_anchor("key-question", &question.question_id),
+                                class: "alignment-record__entry",
+                                tabindex: "-1",
+                                p { class: "alignment-record__text", "{question.question}" }
+                                p { class: "type-meta", "{question.posed_by} · {utc(question.posed_at_micros)}" }
+                            }
+                        }
+                    }
+                }
+                KeyQuestionForm { wire: data.clone(), reads: reads.clone(), reload_generation: reload }
+            }
+            section { class: "stack", "aria-labelledby": "your-understanding-heading",
+                h3 { id: "your-understanding-heading", class: "type-label", "{t.get(Msg::YourUnderstandingHeading)}" }
+                if let Some(set) = &data.my_key_questions {
+                    PrivateKeyQuestions {
+                        set: set.clone(),
+                        topic_version: data.topic_version,
+                        latest_check_current,
+                    }
+                }
+                CheckForm { wire: data.clone(), reads: reads.clone(), reload_generation: reload }
+                if let Some(check) = latest_check {
+                    CheckRecord { check: check.clone(), latest: true }
+                    if check.invalidation.is_some() {
+                        p { {t.get(Msg::CheckAgain { version: data.topic_version }).into_owned()} }
+                    }
+                    if check_has_change_reason(&check) {
+                        a {
+                            id: "understanding-impact-link",
+                            class: "link-control",
+                            href: "{crate::impact::impact_href(data.topic_id)}",
+                            "{t.get(Msg::ReviewImpact)}"
+                        }
+                    }
+                    if check.topic_version != data.topic_version {
+                        p { {t.get(Msg::RecordedForVersion { recorded: check.topic_version, current: data.topic_version }).into_owned()} }
+                    }
+                } else {
+                    EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+                }
+                if data.my_checks.len() > 1 {
+                    DetailDisclosure {
+                        id: "understanding-history",
+                        summary: t.get(Msg::UnderstandingHistory).into_owned(),
+                        for check in data.my_checks.iter().skip(1) {
+                            CheckRecord { key: "{check.alignment_id}", check: check.clone() }
+                        }
+                    }
+                }
+            }
+            section { class: "stack", "aria-labelledby": "your-stance-heading",
+                h3 { id: "your-stance-heading", class: "type-label", "{t.get(Msg::YourStanceHeading)}" }
+                StanceForm { wire: data.clone(), reads: reads.clone(), reload_generation: reload }
+                if let Some(stance) = data.my_stances.first() {
+                    p { "{t.get(Msg::CurrentStance)}" }
+                    StanceRecord { stance: stance.clone() }
+                } else {
+                    EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+                }
+                if data.my_stances.len() > 1 {
+                    DetailDisclosure {
+                        id: "stance-history",
+                        summary: t.get(Msg::StanceHistory).into_owned(),
+                        for stance in data.my_stances.iter().skip(1) {
+                            StanceRecord { key: "{stance.stance_id}", stance: stance.clone() }
+                        }
+                    }
+                }
+            }
+            DetailDisclosure {
+                id: "shared-stances",
+                summary: t.get(Msg::SharedStancesSummary { count: data.shared_stances.len() }).into_owned(),
+                if data.shared_stances.is_empty() {
+                    EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+                }
+                for stance in data.shared_stances.iter() {
+                    StanceRecord { key: "{stance.stance_id}", stance: stance.clone() }
+                }
+            }
+        }
+    }
+}
+
 /// The latest check shows a "No longer current" or generic context-change
-/// reason; S-09 lists what changed.
+/// reason; the impact review lists what changed.
 fn check_has_change_reason(check: &AlignmentCheckWire) -> bool {
     check.invalidation.is_some() || !check.invalidation_reasons.is_empty() || check.context_changed
 }
+
 #[component]
-fn CheckRecord(check: AlignmentCheckWire) -> Element {
+fn CheckRecord(check: AlignmentCheckWire, #[props(default)] latest: bool) -> Element {
+    let t = use_text();
     let unresolved = check
         .answers
         .iter()
@@ -212,84 +338,114 @@ fn CheckRecord(check: AlignmentCheckWire) -> Element {
                         .any(|mark| mark.mark == MisunderstandingMarkWire::Unmarked)
             })
             .count();
-    rsx! { article { class: "mt-4 rounded border border-rule p-4",
-        if check.outcome == "Aligned" { p { "Aligned at Topic v{check.topic_version}." } }
-        else { p { "Alignment held at Topic v{check.topic_version}: {unresolved} key question(s) unanswered or unclear." } }
-        if let Some(cause) = &check.invalidation {
-            p { "Invalidated at Topic v{cause.topic_version}" }
-            if check.invalidation_reasons.is_empty() || cause.cause.is_none() {
-                p { role: "alert", "{invalidation_text(cause)}" }
+    let outcome = if check.outcome == OUTCOME_ALIGNED {
+        t.get(Msg::CheckAligned {
+            version: check.topic_version,
+        })
+        .into_owned()
+    } else {
+        t.get(Msg::CheckHeld {
+            version: check.topic_version,
+            unresolved,
+        })
+        .into_owned()
+    };
+    let any_disagreement = check.personal_answers.iter().any(|answer| {
+        answer
+            .marks
+            .iter()
+            .any(|mark| mark.mark == MisunderstandingMarkWire::Disagree)
+    });
+    rsx! {
+        article {
+            id: crate::form::record_anchor("check", &check.alignment_id),
+            class: "alignment-record__entry",
+            tabindex: "-1",
+            "data-latest": if latest { "true" },
+            p { "{outcome}" }
+            if let Some(cause) = &check.invalidation {
+                p { {t.get(Msg::CheckInvalidated { version: cause.topic_version }).into_owned()} }
+                if check.invalidation_reasons.is_empty() || cause.cause.is_none() {
+                    p { role: "alert", "{invalidation_text(cause, t)}" }
+                }
             }
-        }
-        if !check.invalidation_reasons.is_empty() {
-            for reason in &check.invalidation_reasons { p { role: "alert", "{reason}" } }
-        } else if check.context_changed { p { "Topic context changed — review your understanding again." } }
-        p { "{check.reason}" } p { "{utc(check.recorded_at_micros)}" }
-        for answer in &check.answers { div { p { "{answer.question}" } p { "{answer.answer.as_deref().unwrap_or(\"Unanswered\")}" } if answer.meaning_unclear { p { "Meaning still unclear" } } } }
-        if !check.personal_answers.is_empty() {
-            p { class: "mt-3", "Private key questions (only you can see these)" }
-            for (index, answer) in check.personal_answers.iter().enumerate() {
-                div { key: "{index}",
-                    p { "{answer.question.as_deref().unwrap_or(\"Question no longer available\")}" }
-                    p { "{answer.answer.as_deref().unwrap_or(\"Unanswered\")}" }
-                    for (position, mark) in answer.marks.iter().enumerate() {
-                        div { key: "{position}",
-                            p { "{mark.misunderstanding}" }
-                            p { "{mark_text(mark.mark)}" }
-                        }
+            if !check.invalidation_reasons.is_empty() {
+                for reason in &check.invalidation_reasons {
+                    p { role: "alert", "{reason}" }
+                }
+            } else if check.context_changed {
+                p { "{t.get(Msg::CheckContextChanged)}" }
+            }
+            p { "{check.reason}" }
+            p { "{utc(check.recorded_at_micros)}" }
+            for answer in &check.answers {
+                div {
+                    p { "{answer.question}" }
+                    p { "{answer.answer.clone().unwrap_or_else(|| t.get(Msg::Unanswered).into_owned())}" }
+                    if answer.meaning_unclear {
+                        p { "{t.get(Msg::MeaningUnclear)}" }
                     }
                 }
             }
-            if check.personal_answers.iter().any(|answer| answer.marks.iter().any(|mark| mark.mark == MisunderstandingMarkWire::Disagree)) {
-                p { "Disagreement you marked does not hold your alignment." }
+            if !check.personal_answers.is_empty() {
+                p { "{t.get(Msg::PrivateAnswersHeading)}" }
+                for (index, answer) in check.personal_answers.iter().enumerate() {
+                    div { key: "{index}",
+                        p { "{answer.question.clone().unwrap_or_else(|| t.get(Msg::QuestionUnavailable).into_owned())}" }
+                        p { "{answer.answer.clone().unwrap_or_else(|| t.get(Msg::Unanswered).into_owned())}" }
+                        for (position, mark) in answer.marks.iter().enumerate() {
+                            div { key: "{position}",
+                                p { "{mark.misunderstanding}" }
+                                p { "{t.get(mark_text(mark.mark))}" }
+                            }
+                        }
+                    }
+                }
+                if any_disagreement {
+                    p { "{t.get(Msg::DisagreementNoHold)}" }
+                }
             }
         }
-    } }
-}
-#[component]
-fn StanceRecord(stance: StanceWire) -> Element {
-    let visibility = if stance.audience == "Holder" {
-        "Only me"
-    } else {
-        "Topic members"
-    };
-    rsx! { article { class: "mt-4 rounded border border-rule p-4", p { "{stance.member}: {stance.position}" } p { "{stance.reason}" } p { "{visibility} · Topic v{stance.topic_version} · {utc(stance.recorded_at_micros)}" } } }
-}
-
-/// The text shown for one mark on a recorded check.
-fn mark_text(mark: MisunderstandingMarkWire) -> &'static str {
-    match mark {
-        MisunderstandingMarkWire::Unmarked => "Not marked",
-        MisunderstandingMarkWire::Understood => "You marked: I understand",
-        MisunderstandingMarkWire::Disagree => "You marked: I disagree or have an objection",
     }
 }
 
-/// The request for the member's private answers: every question of the set,
-/// every point with its mark (unmarked until the member chooses).
-fn personal_request(
-    set: &PersonalKeyQuestionSetWire,
-    text: &BTreeMap<Uuid, String>,
-    marks: &BTreeMap<(Uuid, usize), MisunderstandingMarkWire>,
-) -> PersonalAnswersInputWire {
-    PersonalAnswersInputWire {
-        set_id: set.set_id,
-        answers: set
-            .questions
-            .iter()
-            .map(|question| PersonalAnswerInputWire {
-                question_id: question.question_id,
-                answer: text.get(&question.question_id).cloned().unwrap_or_default(),
-                marks: (0..question.misunderstandings.len())
-                    .map(|index| {
-                        marks
-                            .get(&(question.question_id, index))
-                            .copied()
-                            .unwrap_or(MisunderstandingMarkWire::Unmarked)
-                    })
-                    .collect(),
-            })
-            .collect(),
+#[component]
+fn StanceRecord(stance: StanceWire) -> Element {
+    let t = use_text();
+    let position = match StanceKind::of_wire(&stance.position) {
+        StanceKind::Support => Msg::StanceSupport,
+        StanceKind::Oppose => Msg::StanceOppose,
+        StanceKind::Undecided => Msg::StanceUndecided,
+    };
+    let audience = if stance.audience == crate::workbench::STANCE_ONLY_ME {
+        Msg::AudienceOnlyMe
+    } else {
+        Msg::AudienceTopicMembers
+    };
+    let position = t.get(position).into_owned();
+    let meta = t.get(Msg::StanceMeta {
+        audience: t.get(audience).into_owned(),
+        version: stance.topic_version,
+        at: utc(stance.recorded_at_micros),
+    });
+    rsx! {
+        article {
+            id: crate::form::record_anchor("stance", &stance.stance_id),
+            class: "alignment-record__entry",
+            tabindex: "-1",
+            p { "{stance.member}: {position}" }
+            p { "{stance.reason}" }
+            p { "{meta}" }
+        }
+    }
+}
+
+/// The text shown for one mark on a recorded check.
+fn mark_text(mark: MisunderstandingMarkWire) -> Msg {
+    match mark {
+        MisunderstandingMarkWire::Unmarked => Msg::MarkNone,
+        MisunderstandingMarkWire::Understood => Msg::MarkedUnderstood,
+        MisunderstandingMarkWire::Disagree => Msg::MarkedDisagree,
     }
 }
 
@@ -301,302 +457,82 @@ fn PrivateKeyQuestions(
     topic_version: u64,
     latest_check_current: bool,
 ) -> Element {
+    let t = use_text();
     rsx! {
-        div { id: "private-key-questions", "data-component": "private-key-questions", class: "mt-4 rounded border border-rule p-4",
-            h4 { "Your private key questions" }
-            p { "Only you can see these questions, your answers and that you have them." }
+        div {
+            id: "private-key-questions",
+            "data-component": "private-key-questions",
+            class: "alignment-record__entry",
+            h4 { "{t.get(Msg::PrivateQuestionsHeading)}" }
+            p { "{t.get(Msg::PrivateQuestionsOnly)}" }
             if set.status == PersonalSetStatusWire::Current {
-                p { "For Topic v{set.topic_version}, from your breadth and depth check {set.source_check}." }
-                ol { class: "mt-2 list-decimal pl-6",
+                p { {t.get(Msg::PrivateSetSource { version: set.topic_version, check: set.source_check }).into_owned()} }
+                ol { class: "alignment-record__list",
                     for question in set.questions.iter() {
-                        li { key: "{question.question_id}", class: "mt-2",
-                            p { class: "whitespace-pre-wrap", "{question.question}" }
-                            p { if question.edited { "Edited by you from an AI proposal" } else { "생성된 내용(검증 아님)" } }
-                            for (index, text) in question.misunderstandings.iter().enumerate() {
-                                p { key: "{index}", class: "whitespace-pre-wrap", "Possible misunderstanding — 생성된 내용(검증 아님): {text}" }
-                            }
-                        }
-                    }
-                }
-                p { "Answer each question and mark each possible misunderstanding to align. Marking a point as disagreement does not hold your alignment." }
-                if !set.included_in_latest_check && latest_check_current {
-                    p { "Your latest understanding check does not include these questions. Check your understanding again to include them." }
-                }
-            } else if set.status == PersonalSetStatusWire::Superseded {
-                p { "Your private key questions were for Topic v{set.topic_version}; the topic is now at v{topic_version}. They are not required now. Review the proposals in your breadth and depth check {set.source_check} to use them at Topic v{topic_version}." }
-            } else if set.status == PersonalSetStatusWire::Stale {
-                p { "Your private key questions are out of date because evidence they used changed. They are not required now. Run a new breadth and depth check for current questions." }
-            } else {
-                p { "Your private key questions are no longer available because access to a source they used changed. They are not required now." }
-            }
-        }
-    }
-}
-
-/// Answers for the topic's key questions; blank answers are omitted unless the
-/// meaning is marked unclear.
-fn alignment_answers(
-    questions: &[KeyQuestionWire],
-    answers: &BTreeMap<Uuid, String>,
-    unclear: &BTreeMap<Uuid, bool>,
-) -> Vec<KeyQuestionAnswerInputWire> {
-    questions
-        .iter()
-        .filter_map(|question| {
-            let answer = answers.get(&question.question_id);
-            let meaning_unclear = unclear.get(&question.question_id).copied().unwrap_or(false);
-            (meaning_unclear || answer.is_some_and(|text| !text.trim().is_empty())).then(|| {
-                KeyQuestionAnswerInputWire {
-                    question_id: question.question_id,
-                    answer: answer.cloned().unwrap_or_default(),
-                    meaning_unclear,
-                }
-            })
-        })
-        .collect()
-}
-
-fn understanding_field_errors(mode: &str, fields: &Fields) -> Fields {
-    let required: &[(&str, &str)] = match mode {
-        "Add key question" => &[("Key question", "Enter a key question.")],
-        "Check understanding" => &[("Reason", "Enter a reason.")],
-        "Record stance" => &[
-            ("Position", "Choose a position explicitly."),
-            ("Visibility", "Choose visibility explicitly."),
-            ("Reason", "Enter a reason."),
-        ],
-        _ => &[],
-    };
-    required
-        .iter()
-        .filter(|(field, _)| {
-            fields
-                .get(*field)
-                .is_none_or(|value| value.trim().is_empty())
-        })
-        .map(|(field, message)| ((*field).into(), (*message).into()))
-        .collect()
-}
-
-#[component]
-fn UnderstandingForm(
-    mode: &'static str,
-    topic_id: Uuid,
-    viewed_version: u64,
-    questions: Vec<KeyQuestionWire>,
-    personal: Option<PersonalKeyQuestionSetWire>,
-    reload_generation: u64,
-    oncommitted: EventHandler<()>,
-) -> Element {
-    let mut fields = use_signal(BTreeMap::<String, String>::new);
-    let mut registration_generation = use_signal(|| 0_u64);
-    let mut field_errors = use_signal(Fields::new);
-    let mut answers = use_signal(BTreeMap::<Uuid, String>::new);
-    let mut unclear = use_signal(BTreeMap::<Uuid, bool>::new);
-    let mut personal_text = use_signal(BTreeMap::<Uuid, String>::new);
-    let mut personal_marks = use_signal(BTreeMap::<(Uuid, usize), MisunderstandingMarkWire>::new);
-    let mut draft_version = use_signal(|| None::<u64>);
-    let mut retry = use_signal(|| None::<UnderstandingCommandWire>);
-    let mut pending = use_signal(|| false);
-    let mut message = use_signal(|| None::<String>);
-    let mut conflicted = use_signal(|| false);
-    let mut applied_reload = use_signal(|| reload_generation);
-    use_effect(use_reactive!(|reload_generation| {
-        if *applied_reload.peek() != reload_generation && *conflicted.peek() {
-            // Comparing a new context is explicit; preserve the user's answers.
-            draft_version.set(None);
-            retry.set(None);
-            conflicted.set(false);
-            message.set(None);
-            field_errors.write().clear();
-        }
-        applied_reload.set(reload_generation);
-    }));
-    let feedback_id = format!("understanding-{}", mode.replace(' ', "-"));
-    rsx! { details { class: "mt-4 rounded border border-rule p-4", summary { "{mode}" }
-        form { "aria-label": "{mode}", "aria-describedby": "{feedback_id}",
-            oninput: move |_| { if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
-            onchange: move |_| { if draft_version().is_none() { draft_version.set(Some(viewed_version)); } },
-            onsubmit: move |event| {
-                event.prevent_default(); if pending() { return; }
-                let version = *draft_version.write().get_or_insert(viewed_version);
-                let f = fields(); let get = |name: &str| f.get(name).cloned().unwrap_or_default();
-                field_errors.set(understanding_field_errors(mode, &f));
-                let action = match mode {
-                    "Add key question" => { let question = get("Key question"); if question.trim().is_empty() { message.set(Some("Enter a key question. Your inputs are retained.".into())); return; } UnderstandingActionWire::PoseKeyQuestion { question } },
-                    "Check understanding" => {
-                        if questions.is_empty() && personal.is_none() { message.set(Some("Add a key question before checking understanding. Your inputs are retained.".into())); return; }
-                        let reason = get("Reason"); if reason.trim().is_empty() { message.set(Some("Enter a reason. Your inputs are retained.".into())); return; }
-                        UnderstandingActionWire::RecordAlignment { topic_version: version, answers: alignment_answers(&questions, &answers.read(), &unclear.read()), reason, personal: personal.as_ref().map(|set| personal_request(set, &personal_text.read(), &personal_marks.read())) }
-                    },
-                    "Record stance" => {
-                        let position = get("Position"); let audience = get("Visibility"); let reason = get("Reason");
-                        if position.is_empty() || audience.is_empty() || reason.trim().is_empty() { message.set(Some("Choose Position and Visibility explicitly and enter a Reason. Your inputs are retained.".into())); return; }
-                        UnderstandingActionWire::RecordStance { topic_version: version, position, reason, audience }
-                    }, _ => return,
-                };
-                let request = retry().filter(|request| request.action == action).unwrap_or_else(|| UnderstandingCommandWire { command_id: Uuid::now_v7(), topic_id, action });
-                retry.set(Some(request.clone())); pending.set(true); message.set(None);
-                spawn(async move {
-                    match submit_understanding(request).await {
-                        Ok(_) => {
-                            retry.set(None);
-                            draft_version.set(None);
-                            conflicted.set(false);
-                            field_errors.write().clear();
-                            fields.write().clear();
-                            if mode == "Record stance" {
-                                crate::sharing_policy::reset_registration_default(&mut fields.write(), crate::sharing_policy::RegistrationKind::Stance, &mut registration_generation.write());
-                            }
-                            answers.write().clear();
-                            unclear.write().clear();
-                            personal_text.write().clear();
-                            personal_marks.write().clear();
-                            message.set(Some("Committed.".into()));
-                            oncommitted.call(());
-                        },
-                        Err(error) => { let (text, conflict) = submission_failure(error); if conflict { conflicted.set(true); } message.set(Some(text)); }
-                    }
-                    pending.set(false);
-                });
-            },
-            fieldset { disabled: pending(),
-                if mode == "Add key question" { p { "Visible to all topic members. Every key question must be answered for alignment." } TextField { name: "Key question", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true } }
-                if mode == "Check understanding" {
-                    for question in &questions {
-                        { let id = question.question_id; let answer = answers.read().get(&id).cloned().unwrap_or_default(); let checked = unclear.read().get(&id).copied().unwrap_or(false);
-                            rsx! { div { key: "{id}", class: "mt-3",
-                                label { class: "flex flex-col", "{question.question}" textarea { value: "{answer}", oninput: move |event| { answers.write().insert(id, event.value()); } } }
-                                label { input { r#type: "checkbox", "aria-label": "Meaning still unclear: {question.question}", checked, onchange: move |event| { unclear.write().insert(id, event.checked()); } } "Meaning still unclear" }
-                            } }
-                        }
-                    }
-                    if let Some(set) = &personal {
-                        fieldset { class: "mt-3",
-                            legend { "Your private key questions (only you can see these)" }
-                            for question in &set.questions {
-                                { let id = question.question_id; let answer = personal_text.read().get(&id).cloned().unwrap_or_default();
-                                    rsx! { div { key: "{id}", class: "mt-3",
-                                        label { class: "flex flex-col", "{question.question}" textarea { value: "{answer}", oninput: move |event| { personal_text.write().insert(id, event.value()); } } }
-                                        for (index, text) in question.misunderstandings.iter().enumerate() {
-                                            fieldset { key: "{index}", class: "mt-2",
-                                                legend { "{text}" }
-                                                label { input { r#type: "radio", name: "mark-{id}-{index}", "aria-label": "I understand: {text}", checked: personal_marks.read().get(&(id, index)) == Some(&MisunderstandingMarkWire::Understood), onchange: move |_| { personal_marks.write().insert((id, index), MisunderstandingMarkWire::Understood); } } " I understand" }
-                                                label { input { r#type: "radio", name: "mark-{id}-{index}", "aria-label": "I disagree or have an objection: {text}", checked: personal_marks.read().get(&(id, index)) == Some(&MisunderstandingMarkWire::Disagree), onchange: move |_| { personal_marks.write().insert((id, index), MisunderstandingMarkWire::Disagree); } } " I disagree or have an objection" }
-                                            }
-                                        }
-                                    } }
+                        li { key: "{question.question_id}",
+                            p { class: "alignment-record__text", "{question.question}" }
+                            p {
+                                if question.edited {
+                                    "{t.get(Msg::PrivateEditedByYou)}"
+                                } else {
+                                    "{t.get(Msg::AiGeneratedMarker)}"
                                 }
                             }
-                            p { "Disagreeing is recorded only in your private check. To tell other members, raise an objection or record your stance." }
+                            for (index, text) in question.misunderstandings.iter().enumerate() {
+                                p { key: "{index}", class: "alignment-record__text",
+                                    {t.get(Msg::PossibleMisunderstanding { marker: t.get(Msg::AiGeneratedMarker).into_owned(), text: text.clone() }).into_owned()}
+                                }
+                            }
                         }
                     }
-                    TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
                 }
-                if mode == "Record stance" {
-                    Choice { name: "Position", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Support".into(), "Support".into()), ("Oppose".into(), "Oppose".into()), ("Undecided".into(), "Undecided".into())] }
-                    TextField { name: "Reason", fields, errors: field_errors, scope: feedback_id.clone(), multiline: true }
-                    Choice { name: "Visibility", fields, errors: field_errors, scope: feedback_id.clone(), options: vec![("Holder".into(), "Only me".into()), ("TopicMembers".into(), "Topic members".into())] }
-                    {rsx! { crate::sharing_policy::RegistrationDefault { key: "stance-default-{registration_generation}", topic_id, kind: crate::sharing_policy::RegistrationKind::Stance, fields } }}
+                p { "{t.get(Msg::PrivateAnswerHelp)}" }
+                if !set.included_in_latest_check && latest_check_current {
+                    p { "{t.get(Msg::PrivateNotInLatest)}" }
                 }
-                button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3", if pending() { "Committing…" } else { "{mode}" } }
+            } else if set.status == PersonalSetStatusWire::Superseded {
+                p { {t.get(Msg::PrivateSuperseded { set_version: set.topic_version, current: topic_version, check: set.source_check }).into_owned()} }
+            } else if set.status == PersonalSetStatusWire::Stale {
+                p { "{t.get(Msg::PrivateStale)}" }
+            } else {
+                p { "{t.get(Msg::PrivateRevoked)}" }
             }
-            if let Some(text) = message() { p { id: "{feedback_id}", role: "status", "{text}" } }
         }
-    } }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn field_errors_cover_each_required_field_and_recompute_after_correction() {
-        let empty = Fields::new();
-        assert_eq!(
-            understanding_field_errors("Record stance", &empty),
-            Fields::from([
-                ("Position".into(), "Choose a position explicitly.".into()),
-                ("Visibility".into(), "Choose visibility explicitly.".into()),
-                ("Reason".into(), "Enter a reason.".into()),
-            ])
-        );
-        let mut fields = Fields::from([("Position".into(), "Support".into())]);
-        let errors = understanding_field_errors("Record stance", &fields);
-        assert!(!errors.contains_key("Position"));
-        assert_eq!(errors.len(), 2);
-        fields.insert("Visibility".into(), "Holder".into());
-        fields.insert("Reason".into(), " A reason ".into());
-        assert!(understanding_field_errors("Record stance", &fields).is_empty());
-        for (mode, field, message) in [
-            ("Add key question", "Key question", "Enter a key question."),
-            ("Check understanding", "Reason", "Enter a reason."),
-        ] {
-            assert_eq!(
-                understanding_field_errors(mode, &empty),
-                Fields::from([(field.into(), message.into())])
-            );
-            assert!(understanding_field_errors(
-                mode,
-                &Fields::from([(field.into(), "Answer".into())])
-            )
-            .is_empty());
-        }
-    }
-
-    fn question(id: u128) -> KeyQuestionWire {
-        KeyQuestionWire {
-            question_id: Uuid::from_u128(id),
-            question: format!("Question {id}"),
-            posed_by: "member".into(),
-            posed_at_micros: 0,
-        }
-    }
-
-    #[test]
-    fn alignment_answers_omit_blanks_but_keep_unclear_questions() {
-        let questions = [question(1), question(2), question(3), question(4)];
-        let answers = BTreeMap::from([
-            (questions[0].question_id, " Answer ".into()),
-            (questions[1].question_id, " \n ".into()),
-        ]);
-        let unclear = BTreeMap::from([(questions[2].question_id, true)]);
-        assert_eq!(
-            alignment_answers(&questions, &answers, &unclear),
-            vec![
-                KeyQuestionAnswerInputWire {
-                    question_id: questions[0].question_id,
-                    answer: " Answer ".into(),
-                    meaning_unclear: false,
-                },
-                KeyQuestionAnswerInputWire {
-                    question_id: questions[2].question_id,
-                    answer: String::new(),
-                    meaning_unclear: true,
-                },
-            ]
-        );
     }
 }
 
-fn invalidation_text(change: &ideapot_wire::understanding::AlignmentInvalidationWire) -> String {
-    let action = match change.cause.as_ref().map(|c| c.kind.as_str()) {
-        Some("MaterialWithdrawn") => "was withdrawn".to_owned(),
-        Some("MaterialAccessLost") => "has an unavailable original location".to_owned(),
-        _ => format!(
-            "changed from v{} to v{}",
-            change.previous_version, change.version
-        ),
+fn invalidation_text(
+    change: &ideapot_wire::understanding::AlignmentInvalidationWire,
+    t: Text,
+) -> String {
+    let title = change.material_title.clone();
+    let reason = change.reason.clone();
+    let msg = match change.cause.as_ref().map(|cause| cause.kind.as_str()) {
+        Some(crate::workbench::CAUSE_MATERIAL_WITHDRAWN) => Msg::InvalidationWithdrawn {
+            title,
+            version: change.topic_version,
+            reason,
+        },
+        Some(crate::workbench::CAUSE_MATERIAL_ACCESS_LOST) => Msg::InvalidationAccessLost {
+            title,
+            version: change.topic_version,
+            reason,
+        },
+        _ => Msg::InvalidationChanged {
+            title,
+            from: change.previous_version,
+            to: change.version,
+            version: change.topic_version,
+            reason,
+        },
     };
-    format!(
-        "No longer current: “{}” {} at Topic v{}. Reason: {}.",
-        change.material_title, action, change.topic_version, change.reason
-    )
+    t.get(msg).into_owned()
 }
-
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod withdrawal_tests {
     use super::*;
+    use ideapot_kernel::Uuid;
+    use ideapot_wire::UiLocale;
     #[test]
     fn source_causes_do_not_render_as_version_changes() {
         use ideapot_wire::{
@@ -623,7 +559,7 @@ mod withdrawal_tests {
                 },
                 event_id: Uuid::from_u128(2),
             });
-            let rendered = invalidation_text(&change);
+            let rendered = invalidation_text(&change, Text::new(UiLocale::En));
             assert!(rendered.contains(text));
             assert!(rendered.contains("Reason: Gone"));
             assert!(!rendered.contains("changed from"));
@@ -643,7 +579,13 @@ mod withdrawal_tests {
             invalidation_reasons: vec![],
             personal_answers: Vec::new(),
         };
-        let mut vdom = VirtualDom::new_with_props(CheckRecord, CheckRecordProps { check });
+        let mut vdom = VirtualDom::new_with_props(
+            CheckRecord,
+            CheckRecordProps {
+                check,
+                latest: false,
+            },
+        );
         vdom.rebuild_in_place();
         let html = dioxus_ssr::render(&vdom);
         assert!(html.contains("Topic context changed"));
@@ -652,7 +594,13 @@ mod withdrawal_tests {
     }
 
     fn render_check(check: AlignmentCheckWire) -> String {
-        let mut vdom = VirtualDom::new_with_props(CheckRecord, CheckRecordProps { check });
+        let mut vdom = VirtualDom::new_with_props(
+            CheckRecord,
+            CheckRecordProps {
+                check,
+                latest: false,
+            },
+        );
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
     }
@@ -759,9 +707,12 @@ mod withdrawal_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod private_key_question_tests {
     use super::*;
+    use crate::form::Issues;
+    use crate::understanding_forms::{CheckDraft, CheckFormView};
+    use ideapot_kernel::Uuid;
 
     const Q1: &str = "Owner edited question about the pilot scope";
     const Q2: &str = "Which record would most change your understanding";
@@ -994,7 +945,13 @@ mod private_key_question_tests {
     }
 
     fn render_check(check: AlignmentCheckWire) -> String {
-        render(CheckRecord, CheckRecordProps { check })
+        render(
+            CheckRecord,
+            CheckRecordProps {
+                check,
+                latest: false,
+            },
+        )
     }
 
     const ONE_HELD: &str = "Alignment held at Topic v3: 1 key question(s) unanswered or unclear.";
@@ -1105,15 +1062,25 @@ mod private_key_question_tests {
 
     #[component]
     fn FormHarness(props: FormHarnessProps) -> Element {
+        let data = TopicUnderstandingWire {
+            schema_version: 1,
+            topic_id: Uuid::from_u128(9),
+            topic_version: 5,
+            read_at_micros: 0,
+            key_questions: props.questions,
+            my_checks: vec![],
+            my_stances: vec![],
+            shared_stances: vec![],
+            my_key_questions: props.personal,
+        };
         rsx! {
-            UnderstandingForm {
-                mode: "Check understanding",
-                topic_id: Uuid::from_u128(9),
-                viewed_version: 5,
-                questions: props.questions,
-                personal: props.personal,
-                reload_generation: 0,
-                oncommitted: move |_| {},
+            CheckFormView {
+                base: "check-understanding",
+                data: Rc::new(data),
+                draft: CheckDraft::default(),
+                issues: Issues::none(),
+                status: None,
+                busy: false,
             }
         }
     }
@@ -1139,17 +1106,17 @@ mod private_key_question_tests {
         assert_in_order(
             &html,
             &[
-                "Shared question<textarea",
-                "<legend>Your private key questions (only you can see these)</legend>",
-                format!("{Q1}<textarea").as_str(),
-                format!("<legend>{P1}</legend>").as_str(),
+                ">Shared question</label>",
+                ">Your private key questions (only you can see these)</legend>",
+                format!(">{Q1}</label>").as_str(),
+                format!(">{P1}</legend>").as_str(),
                 format!("aria-label=\"I understand: {P1}\"").as_str(),
                 format!("aria-label=\"I disagree or have an objection: {P1}\"").as_str(),
-                format!("{Q2}<textarea").as_str(),
-                format!("<legend>{P2A}</legend>").as_str(),
+                format!(">{Q2}</label>").as_str(),
+                format!(">{P2A}</legend>").as_str(),
                 format!("aria-label=\"I understand: {P2A}\"").as_str(),
                 format!("aria-label=\"I disagree or have an objection: {P2A}\"").as_str(),
-                format!("<legend>{P2B}</legend>").as_str(),
+                format!(">{P2B}</legend>").as_str(),
                 format!("aria-label=\"I understand: {P2B}\"").as_str(),
                 format!("aria-label=\"I disagree or have an objection: {P2B}\"").as_str(),
                 "Disagreeing is recorded only in your private check. To tell other members, raise an objection or record your stance.",
@@ -1174,7 +1141,7 @@ mod private_key_question_tests {
                 personal: None,
             },
         );
-        assert!(form.contains("Shared question<textarea"), "{form}");
+        assert!(form.contains(">Shared question</label>"), "{form}");
         assert!(form.contains("Meaning still unclear"));
         let record = render_check(check(Vec::new()));
         for html in [form, record] {
@@ -1183,72 +1150,400 @@ mod private_key_question_tests {
             }
         }
     }
+}
 
-    #[test]
-    fn personal_request_answers_every_question_with_one_mark_per_point() {
-        let set = set(PersonalSetStatusWire::Current, false);
-        let (first, second) = (set.questions[0].question_id, set.questions[1].question_id);
-        let text = BTreeMap::from([(second, " Second answer ".to_owned())]);
-        let marks = BTreeMap::from([
-            ((second, 1), MisunderstandingMarkWire::Disagree),
-            // A mark for a point or question the set does not have is ignored.
-            ((second, 5), MisunderstandingMarkWire::Understood),
-            (
-                (Uuid::from_u128(99), 0),
-                MisunderstandingMarkWire::Understood,
-            ),
-        ]);
-        assert_eq!(
-            personal_request(&set, &text, &marks),
-            PersonalAnswersInputWire {
-                set_id: set.set_id,
-                answers: vec![
-                    PersonalAnswerInputWire {
-                        question_id: first,
-                        answer: String::new(),
-                        marks: vec![MisunderstandingMarkWire::Unmarked],
-                    },
-                    PersonalAnswerInputWire {
-                        question_id: second,
-                        answer: " Second answer ".into(),
-                        marks: vec![
-                            MisunderstandingMarkWire::Unmarked,
-                            MisunderstandingMarkWire::Disagree,
-                        ],
-                    },
-                ],
-            }
+#[cfg(all(test, feature = "server"))]
+mod screen_tests {
+    use super::*;
+    use crate::form::tests::fixtures;
+    use crate::member_states::tests::{agreement, check, decision, member, stance, understanding};
+    use ideapot_wire::agreement::{DecisionUnderstandingWire, TopicAgreementWire};
+    use ideapot_wire::UiLocale;
+
+    #[derive(Clone, PartialEq)]
+    struct Shown {
+        understanding: TopicUnderstandingWire,
+        agreement: Option<TopicAgreementWire>,
+        locale: UiLocale,
+    }
+
+    #[component]
+    fn Harness(shown: Shown) -> Element {
+        use_context_provider(|| shown.locale);
+        let workbench = fixtures::topic_data(vec![]);
+        crate::test_support::provide_frame_reads(
+            &workbench,
+            Some(shown.understanding.clone()),
+            shown.agreement.clone(),
         );
-        // With nothing entered every question is present and every point unmarked.
-        let untouched = personal_request(&set, &BTreeMap::new(), &BTreeMap::new());
-        assert_eq!(untouched.answers.len(), set.questions.len());
-        for (answer, question) in untouched.answers.iter().zip(&set.questions) {
-            assert_eq!(answer.answer, "");
-            assert_eq!(answer.marks.len(), question.misunderstandings.len());
-            assert!(answer
-                .marks
-                .iter()
-                .all(|mark| *mark == MisunderstandingMarkWire::Unmarked));
+        rsx! { TopicUnderstanding {} }
+    }
+
+    fn render(shown: Shown) -> String {
+        let mut vdom = VirtualDom::new_with_props(Harness, HarnessProps { shown });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    /// The viewer is `owner`; `observer` is the other related member. The
+    /// owner has an aligned check at the current version, no stance.
+    fn shown(locale: UiLocale) -> Shown {
+        let mut mine = understanding();
+        mine.topic_version = 3;
+        mine.key_questions = vec![KeyQuestionWire {
+            question_id: id(5),
+            question: "Which scope?".into(),
+            posed_by: "owner".into(),
+            posed_at_micros: 0,
+        }];
+        mine.my_checks = vec![check("Aligned", 3)];
+        let mut together = agreement(vec![member("owner", true), member("observer", false)]);
+        together.decision = Some(decision());
+        Shown {
+            understanding: mine,
+            agreement: Some(together),
+            locale,
         }
     }
 
+    fn at(html: &str, needle: &str) -> usize {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} missing in {html}"))
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct Slot {
+        agreement: Option<TopicAgreementWire>,
+        failed: bool,
+    }
+
+    #[component]
+    fn SlotHarness(slot: Slot) -> Element {
+        use_context_provider(|| UiLocale::En);
+        let workbench = fixtures::topic_data(vec![]);
+        crate::test_support::provide_frame_reads(&workbench, None, None);
+        let read = Rc::new(crate::topic_frame::PanelSnapshot {
+            data: Rc::new(shown(UiLocale::En).understanding),
+            cursor: "c1".into(),
+            reload: 0,
+        });
+        rsx! {
+            UnderstandingBody {
+                read,
+                agreement: slot.agreement.map(|data| {
+                    Rc::new(crate::topic_frame::PanelSnapshot {
+                        data: Rc::new(data),
+                        cursor: "c1".into(),
+                        reload: 0,
+                    })
+                }),
+                agreement_failed: slot.failed,
+            }
+        }
+    }
+
+    fn render_slot(slot: Slot) -> String {
+        let mut vdom = VirtualDom::new_with_props(SlotHarness, SlotHarnessProps { slot });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
     #[test]
-    fn alignment_answers_never_carry_private_answers() {
-        let set = set(PersonalSetStatusWire::Current, false);
-        let shared = topic_question();
-        // The private text map is separate; even an id collision in the shared
-        // map cannot add a private question to the shared answers.
-        let answers = BTreeMap::from([
-            (shared.question_id, "Shared answer".to_owned()),
-            (set.questions[0].question_id, "Private answer".to_owned()),
-        ]);
-        assert_eq!(
-            alignment_answers(std::slice::from_ref(&shared), &answers, &BTreeMap::new()),
-            vec![KeyQuestionAnswerInputWire {
-                question_id: shared.question_id,
-                answer: "Shared answer".into(),
-                meaning_unclear: false,
-            }]
+    fn the_decision_slot_says_loading_failed_or_shows_the_table() {
+        let loading = render_slot(Slot {
+            agreement: None,
+            failed: false,
+        });
+        assert!(loading.contains("Loading decision…"), "{loading}");
+        assert!(
+            !loading.contains("The decision could not be loaded."),
+            "{loading}"
         );
+        let failed = render_slot(Slot {
+            agreement: None,
+            failed: true,
+        });
+        assert!(
+            failed.contains("The decision could not be loaded."),
+            "{failed}"
+        );
+        assert!(
+            failed.contains("id=\"understanding-decision-load-failed\""),
+            "{failed}"
+        );
+        assert!(!failed.contains("Loading decision…"), "{failed}");
+        let loaded = render_slot(Slot {
+            agreement: shown(UiLocale::En).agreement,
+            failed: true,
+        });
+        assert!(loaded.contains("class=\"member-states\""), "{loaded}");
+        assert!(
+            !loaded.contains("The decision could not be loaded."),
+            "{loaded}"
+        );
+        assert!(!loaded.contains("Loading decision…"), "{loaded}");
+    }
+
+    #[test]
+    fn the_understanding_screen_shows_the_member_table_and_visibility_panel() {
+        let html = render(shown(UiLocale::En));
+        assert!(
+            html.contains("data-component=\"alignment-record\""),
+            "{html}"
+        );
+        assert!(html.contains("data-topic-version=\"3\""), "{html}");
+        // The order: the table, who can see what, key questions, own
+        // understanding, own stance, the stances shared with the viewer.
+        let order = [
+            at(&html, "class=\"member-states\""),
+            at(&html, "class=\"limit-line\""),
+            at(&html, "Each column is its own record"),
+            at(&html, "data-component=\"permission-panel\""),
+            at(&html, "id=\"key-questions-heading\""),
+            at(&html, "id=\"your-understanding-heading\""),
+            at(&html, "id=\"your-stance-heading\""),
+            at(&html, "id=\"shared-stances\""),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+        // The viewer's row: aligned, no stance, no statement; the other
+        // member's alignment is a limit, with the one count line.
+        assert!(
+            html.contains("data-state=\"aligned\">Aligned at Topic v3<"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-state=\"none\">No stance recorded<"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-state=\"limit\">Cannot be confirmed with your access<"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-state=\"none-shared\">No stance shared with you<"),
+            "{html}"
+        );
+        assert!(html.contains("1 member&#39;s understanding cannot be confirmed with your access — a limit of confirmation, not missing understanding."), "{html}");
+        assert_eq!(html.matches("class=\"limit-line\"").count(), 1);
+        // Who can see what: the four rows.
+        for text in [
+            "Who can see what",
+            "Every topic member.",
+            "Only you, including that you have them.",
+            "The audience you choose for each stance: only you, or every topic member.",
+            "Related members of the decision see each statement; its reason only as you choose.",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        // The five repeated notices the table and the panel replaced.
+        for gone in [
+            "Only you can see your understanding checks.",
+            "An understanding check is not agreement with any decision.",
+            "Recorded separately from your understanding check; not agreement with a decision.",
+            "Visible to all topic members. Every key question must be answered for alignment.",
+            "Reload understanding",
+            "Read at ",
+        ] {
+            assert!(!html.contains(gone), "{gone}: {html}");
+        }
+        // Positive control: the same check finds them in markup that has the
+        // legacy button and the read time line.
+        assert_eq!(
+            crate::member_states::tests::present(
+                &crate::member_states::tests::legacy_markup(),
+                &["Reload understanding", "Read at "],
+            ),
+            ["Reload understanding", "Read at "]
+        );
+        // Its three forms open from their buttons; the stance form has its
+        // own permission-panel with the sharing default.
+        for opener in [
+            "id=\"add-key-question-toggle\"",
+            "id=\"check-understanding-toggle\"",
+            "id=\"record-stance-toggle\"",
+        ] {
+            assert!(html.contains(opener), "{opener}: {html}");
+        }
+        assert!(html.contains("id=\"record-stance-permission\""), "{html}");
+        // Until the sharing policy is read its row says so.
+        assert!(html.contains("Loading sharing default…"), "{html}");
+    }
+
+    #[test]
+    fn the_table_waits_for_the_decision_read_and_says_so() {
+        let mut waiting = shown(UiLocale::En);
+        waiting.agreement = None;
+        let html = render(waiting);
+        assert!(!html.contains("member-states"), "{html}");
+        assert!(html.contains("Loading decision…"), "{html}");
+        // The rest of the screen is there without it.
+        assert!(html.contains("id=\"your-stance-heading\""), "{html}");
+    }
+
+    /// Whether `text` holds an identifier (8-4-4-4-12 hex groups).
+    fn has_identifier(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let hex = |b: u8| b.is_ascii_hexdigit();
+        let groups = [8_usize, 4, 4, 4, 12];
+        (0..bytes.len()).any(|start| {
+            let mut at = start;
+            for (index, len) in groups.iter().enumerate() {
+                if index > 0 {
+                    if bytes.get(at) != Some(&b'-') {
+                        return false;
+                    }
+                    at += 1;
+                }
+                if !bytes
+                    .get(at..at + len)
+                    .is_some_and(|run| run.iter().all(|b| hex(*b)))
+                {
+                    return false;
+                }
+                at += len;
+            }
+            true
+        })
+    }
+
+    #[test]
+    fn the_screen_never_carries_a_record_identifier() {
+        // Positive control: the detector finds an identifier.
+        assert!(has_identifier(&format!("x id=\"check-{}\"", id(7))));
+        assert!(!has_identifier("check-000000000007"));
+        // The screen with a key question, checks, own and shared stances,
+        // and the check form's per-question controls draws none: the
+        // records are named by their pseudonym.
+        let mut data = shown(UiLocale::En);
+        data.understanding.my_checks = vec![check("Aligned", 3), check("Held", 2)];
+        data.understanding.my_stances = vec![stance("owner", "Support", "Holder", 4, 3)];
+        data.understanding.shared_stances =
+            vec![stance("observer", "Oppose", "TopicMembers", 6, 3)];
+        let html = render(data);
+        assert!(html.contains("id=\"check-"), "{html}");
+        assert!(
+            html.contains("-answer-0\""),
+            "the check form's controls are drawn: {html}"
+        );
+        assert!(!has_identifier(&html), "{html}");
+    }
+
+    #[test]
+    fn records_have_landing_ids() {
+        let mut data = shown(UiLocale::En);
+        data.understanding.my_checks = vec![check("Aligned", 3)];
+        data.understanding.my_stances = vec![stance("owner", "Support", "Holder", 4, 3)];
+        data.understanding.shared_stances =
+            vec![stance("observer", "Oppose", "TopicMembers", 6, 3)];
+        let html = render(data);
+        let anchor = |kind: &str, record: Uuid| {
+            format!("id=\"{}\"", crate::form::record_anchor(kind, &record))
+        };
+        assert!(html.contains(&anchor("key-question", id(5))), "{html}");
+        assert!(html.contains(&anchor("check", id(7))), "{html}");
+        // The latest check is marked, and only the latest.
+        assert_eq!(html.matches("data-latest=\"true\"").count(), 1, "{html}");
+        for (record, record_id) in [
+            ("key-question", id(5)),
+            ("check", id(7)),
+            ("stance", id(104)),
+        ] {
+            let at = html.find(&anchor(record, record_id)).expect(record);
+            let tag = &html[html[..at].rfind('<').unwrap()..];
+            let tag = &tag[..tag.find('>').unwrap()];
+            assert!(tag.contains("tabindex=\"-1\""), "{record}: {tag}");
+        }
+        // Own stance and shared stance are records with ids of their own.
+        assert!(html.contains(&anchor("stance", id(104))), "{html}");
+        assert!(html.contains(&anchor("stance", id(106))), "{html}");
+        assert!(html.contains("observer: Oppose"), "{html}");
+        assert!(
+            html.contains("Stances shared by other members (1)"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn an_older_check_is_history_and_the_latest_says_when_it_is_not_current() {
+        let mut data = shown(UiLocale::En);
+        data.understanding.topic_version = 4;
+        data.agreement.as_mut().unwrap().topic_version = 4;
+        let mut latest = check("Aligned", 3);
+        latest.alignment_id = id(8);
+        data.understanding.my_checks = vec![latest, check("Held", 2)];
+        let html = render(data);
+        assert!(
+            html.contains("Recorded for Topic v3; the topic is now at v4."),
+            "{html}"
+        );
+        assert!(html.contains("id=\"understanding-history\""), "{html}");
+        assert!(
+            html.contains(
+                "data-state=\"not-current\">Aligned at Topic v3; the topic is now at v4<"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_understanding_screen_in_korean_is_catalog_text() {
+        let html = render(shown(UiLocale::Ko));
+        for text in [
+            "구성원별 이해·입장·표명",
+            "이해 정렬",
+            "내 권한으로 확인할 수 없음",
+            "각 열은 따로 기록됩니다.",
+            "누가 무엇을 보나",
+            "핵심 질문 더하기",
+            "내 이해 확인하기",
+            "내 입장 기록하기",
+            "맥락 v3에서 정렬 확인됨",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        for english in [
+            "Members&#39; understanding",
+            "Who can see what",
+            "Cannot be confirmed with your access",
+            "Each column is its own record",
+            "Add a key question",
+            "Check your understanding",
+            "Record your stance",
+            "Aligned at Topic",
+            "No stance recorded",
+            "Key questions",
+            "Your understanding",
+        ] {
+            assert!(!html.contains(english), "{english}: {html}");
+        }
+        // Positive control: the English render has what the Korean one lacks.
+        let en = render(shown(UiLocale::En));
+        assert!(en.contains("Who can see what") && en.contains("Add a key question"));
+    }
+
+    #[test]
+    fn a_viewer_outside_the_decision_still_sees_the_screen_with_a_not_related_row() {
+        let mut data = shown(UiLocale::En);
+        let together = data.agreement.as_mut().unwrap();
+        together.viewer_related = false;
+        together.related_members = vec![
+            {
+                let mut other = member("owner", false);
+                other.understanding = DecisionUnderstandingWire::NotVisible;
+                other
+            },
+            member("observer", false),
+        ];
+        let html = render(data);
+        assert!(html.contains("id=\"alignment-member-you\""), "{html}");
+        assert!(
+            html.contains("data-state=\"not-related\">Not related to this decision<"),
+            "{html}"
+        );
+        assert_eq!(html.matches("class=\"limit-line\"").count(), 1, "{html}");
     }
 }

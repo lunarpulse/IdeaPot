@@ -1,6 +1,5 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! S-12: member-visible sharing defaults, with server-authoritative administrator writes.
-use crate::workbench::Fields;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{SetSharingDefaultWire, SharingPolicyWire};
@@ -256,13 +255,6 @@ pub(crate) enum RegistrationKind {
 }
 
 impl RegistrationKind {
-    fn field(self) -> &'static str {
-        match self {
-            Self::Material => "Audience",
-            Self::Stance => "Visibility",
-        }
-    }
-
     pub(crate) fn audience(self, policy: &SharingPolicyWire) -> Option<&str> {
         match (self, policy.effective_default.as_deref()) {
             (Self::Material, Some("Only me")) => Some("Only me"),
@@ -270,65 +262,6 @@ impl RegistrationKind {
             (Self::Stance, Some("Only me")) => Some("Holder"),
             (Self::Stance, Some("Topic members")) => Some("TopicMembers"),
             _ => None,
-        }
-    }
-}
-
-fn preselect_registration(fields: &mut Fields, policy: &SharingPolicyWire, kind: RegistrationKind) {
-    if let Some(audience) = kind.audience(policy) {
-        // An explicit selection (including returning to Choose explicitly) wins,
-        // even when the policy request finishes after the user starts editing.
-        fields
-            .entry(kind.field().into())
-            .or_insert_with(|| audience.into());
-    }
-}
-
-/// A committed or explicitly discarded registration draft remounts its policy loader.
-/// Never call this for a live refresh or a rejected submission whose inputs are retained.
-pub(crate) fn reset_registration_default(
-    fields: &mut Fields,
-    kind: RegistrationKind,
-    generation: &mut u64,
-) {
-    fields.remove(kind.field());
-    *generation += 1;
-}
-
-/// Loaded once per new registration draft. Policy refreshes never rewrite a draft.
-#[component]
-pub(crate) fn RegistrationDefault(
-    topic_id: Uuid,
-    kind: RegistrationKind,
-    fields: Signal<Fields>,
-) -> Element {
-    let policy = use_resource(move || read_sharing_policy(topic_id.to_string()));
-    use_effect(move || {
-        if let Some(Ok(policy)) = &*policy.read() {
-            if !fields.peek().contains_key(kind.field()) && kind.audience(policy).is_some() {
-                preselect_registration(&mut fields.write(), policy, kind);
-            }
-        }
-    });
-    let content = match &*policy.read() {
-        Some(Ok(policy)) => rsx! { DefaultSource { policy: policy.clone() } },
-        Some(Err(_)) => {
-            rsx! { p { role: "alert", "Sharing defaults could not be loaded. Choose visibility explicitly." } }
-        }
-        None => rsx! { p { "Loading sharing default…" } },
-    };
-    content
-}
-
-#[component]
-fn DefaultSource(policy: SharingPolicyWire) -> Element {
-    rsx! {
-        p { "data-component": "sharing-default-source",
-            if let (Some(audience), Some(source)) = (&policy.effective_default, &policy.source) {
-                "Default: {audience} · {source}. You can change this selection."
-            } else {
-                "No sharing default is set. Choose explicitly."
-            }
         }
     }
 }
@@ -376,13 +309,8 @@ mod tests {
     fn absent_policy_keeps_both_registration_choices_explicit() {
         let policy = policy(None, None);
         for kind in [RegistrationKind::Material, RegistrationKind::Stance] {
-            let mut fields = Fields::new();
-            preselect_registration(&mut fields, &policy, kind);
-            assert!(fields.is_empty());
+            assert_eq!(kind.audience(&policy), None);
         }
-        let mut vdom = VirtualDom::new_with_props(DefaultSource, DefaultSourceProps { policy });
-        vdom.rebuild_in_place();
-        assert!(dioxus_ssr::render(&vdom).contains("No sharing default is set. Choose explicitly."));
     }
 
     #[test]
@@ -393,111 +321,15 @@ mod tests {
         ] {
             for source in ["Topic default", "Workspace default"] {
                 let policy = policy(Some(audience), Some(source));
-                let mut material_fields = Fields::new();
-                preselect_registration(&mut material_fields, &policy, RegistrationKind::Material);
-                assert_eq!(
-                    material_fields.get("Audience").map(String::as_str),
-                    Some(material)
-                );
-                let mut stance_fields = Fields::new();
-                preselect_registration(&mut stance_fields, &policy, RegistrationKind::Stance);
-                assert_eq!(
-                    stance_fields.get("Visibility").map(String::as_str),
-                    Some(stance)
-                );
-                let mut vdom =
-                    VirtualDom::new_with_props(DefaultSource, DefaultSourceProps { policy });
-                vdom.rebuild_in_place();
-                let html = dioxus_ssr::render(&vdom);
-                assert!(html.contains(source));
-                assert!(html.contains(audience));
-                assert!(html.contains("You can change this selection."));
+                assert_eq!(RegistrationKind::Material.audience(&policy), Some(material));
+                assert_eq!(RegistrationKind::Stance.audience(&policy), Some(stance));
             }
         }
-    }
-
-    #[test]
-    fn loaded_or_changed_policy_never_replaces_a_concrete_or_explicitly_empty_choice() {
+        // A default that is not one of the two audiences maps to nothing.
+        let unknown = policy(Some("Everyone"), Some("Workspace default"));
         for kind in [RegistrationKind::Material, RegistrationKind::Stance] {
-            for selection in ["", "Only me", "Topic members", "Holder", "TopicMembers"] {
-                let mut fields = Fields::from([(kind.field().into(), selection.into())]);
-                for audience in ["Only me", "Topic members"] {
-                    preselect_registration(
-                        &mut fields,
-                        &policy(Some(audience), Some("Workspace default")),
-                        kind,
-                    );
-                    assert_eq!(
-                        fields.get(kind.field()).map(String::as_str),
-                        Some(selection)
-                    );
-                }
-            }
+            assert_eq!(kind.audience(&unknown), None);
         }
-    }
-
-    #[test]
-    fn successive_registration_drafts_reload_defaults_but_preserve_active_choices() {
-        for kind in [RegistrationKind::Material, RegistrationKind::Stance] {
-            let mut generation = 0;
-            let mut fields = Fields::new();
-            for (index, audience) in [
-                Some("Only me"),
-                Some("Topic members"),
-                None,
-                Some("Only me"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let policy = policy(audience, audience.map(|_| "Workspace default"));
-                preselect_registration(&mut fields, &policy, kind);
-                assert_eq!(
-                    fields.get(kind.field()).map(String::as_str),
-                    kind.audience(&policy)
-                );
-                assert_eq!(generation, index as u64);
-                // User changes, including Choose explicitly, survive within this draft.
-                fields.insert(kind.field().into(), String::new());
-                preselect_registration(&mut fields, &policy, kind);
-                assert_eq!(fields.get(kind.field()).map(String::as_str), Some(""));
-                reset_registration_default(&mut fields, kind, &mut generation);
-                assert!(!fields.contains_key(kind.field()));
-            }
-            assert_eq!(generation, 4);
-        }
-    }
-
-    #[test]
-    fn explicitly_discarded_material_draft_reloads_current_policy_even_after_fields_clear() {
-        let mut fields = Fields::from([
-            ("Audience".into(), "Only me".into()),
-            ("Material title".into(), "Rejected draft".into()),
-        ]);
-        let mut generation = 0;
-        // Explicit reload discards the conflicted draft before restarting its loader.
-        fields.clear();
-        reset_registration_default(&mut fields, RegistrationKind::Material, &mut generation);
-        assert_eq!(generation, 1);
-        assert!(fields.is_empty());
-        preselect_registration(
-            &mut fields,
-            &policy(Some("Topic members"), Some("Topic default")),
-            RegistrationKind::Material,
-        );
-        assert_eq!(
-            fields.get("Audience").map(String::as_str),
-            Some("Topic members")
-        );
-        assert!(!fields.contains_key("Material title"));
-        fields.clear();
-        reset_registration_default(&mut fields, RegistrationKind::Material, &mut generation);
-        preselect_registration(&mut fields, &policy(None, None), RegistrationKind::Material);
-        assert_eq!(generation, 2);
-        assert!(
-            fields.is_empty(),
-            "no policy still requires an explicit choice"
-        );
     }
 
     #[test]

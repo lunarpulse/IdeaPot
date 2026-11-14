@@ -4,14 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
-import { form, openUnderstanding, readySurface, reloadReflected, signIn, submitForm, understanding, understandingCommit } from "./support";
+import {
+  appliedCursor, expectTopicVersion, form, formOpener, formUnconfirmedEdited, formUnknown, freshness, keyQuestions, memberRow, openSharedStances,
+  openUnderstanding, readAgainButton, readAgainReflected, readySurface, shownTopicVersion, signIn, stateCell, submitForm, understanding, understandingCommit,
+} from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const observerPassword = process.env.TRACER_OBSERVER_PASSWORD;
 if (!cli || !ownerPassword || !observerPassword) throw new Error("Set IDEAPOT_CLI and both TRACER account passwords");
+
+const notCurrent = "Not current: updates could not be loaded. Your current view has been kept.";
+/** The key question field has a hint; its description is the hint, then the problem. */
+const keyQuestionHint = "Every key question must be answered for alignment.";
+
+/** Counts the POSTs the page sends to a URL containing `fragment` from now on. */
+function countPosts(page: Page, fragment: string): () => number {
+  let posts = 0;
+  page.on("request", (request: Request) => {
+    if (request.method() === "POST" && request.url().includes(fragment)) posts++;
+  });
+  return () => posts;
+}
 
 test("S-07 records versioned private understanding and independent explicitly disclosed stances", async ({ browser }) => {
   const directory = mkdtempSync(join(tmpdir(), "ideapot-understanding-"));
@@ -37,30 +53,42 @@ test("S-07 records versioned private understanding and independent explicitly di
     await openUnderstanding(member, topic, null);
     const ownerSurface = await readySurface(understanding(owner));
     const memberSurface = await readySurface(understanding(member));
-    // Typing pins a draft to the version it was started on, so this rejected draft stays in the member's context.
-    const noQuestions = await form(understanding(member), "Check understanding");
-    await noQuestions.getByLabel("Reason", { exact: true }).fill("Cannot align without questions");
-    await noQuestions.getByRole("button", { name: "Check understanding", exact: true }).click();
-    await expect(noQuestions.getByRole("status")).toContainText("Add a key question");
+    const posts = countPosts(owner, "submit_understanding");
+    const memberPosts = countPosts(member, "submit_understanding");
+    // Without a key question there is nothing to check: the opener says why, does not open and nothing is sent.
+    const blockedCheck = formOpener(understanding(member), "Check understanding");
+    await expect(blockedCheck).toHaveAttribute("aria-disabled", "true");
+    await expect(blockedCheck).toHaveAccessibleDescription("Add a key question before checking understanding.");
+    await blockedCheck.click({ force: true });
+    await expect(blockedCheck).toHaveAttribute("aria-expanded", "false");
+    await expect(memberSurface.getByRole("form", { name: "Check understanding", exact: true })).toHaveCount(0);
+    expect(memberPosts()).toBe(0);
     const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill(" ");
     await add.getByRole("button", { name: "Add key question", exact: true }).click();
-    await expect(add.getByRole("status")).toContainText("Enter a key question");
+    await expect(add.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
     await expect(add.getByLabel("Key question", { exact: true })).toHaveAttribute("aria-invalid", "true");
-    await expect(add.getByLabel("Key question", { exact: true })).toHaveAccessibleDescription("Enter a key question.");
+    await expect(add.getByLabel("Key question", { exact: true })).toHaveAccessibleDescription(`${keyQuestionHint} Key question is required`);
+    await expect(add.getByLabel("Key question", { exact: true })).toBeFocused();
+    expect(posts()).toBe(0);
     const first = `What is the scope ${unique}?`;
     const second = `What must stay unchanged ${unique}?`;
     for (const question of [first, second]) {
-      await add.getByLabel("Key question", { exact: true }).fill(question);
-      await submitForm(owner, add, "Add key question", understandingCommit);
-      await expect(add.locator('[aria-invalid="true"]')).toHaveCount(0);
-      await expect(memberSurface.getByRole("article").getByText(question, { exact: true })).toBeVisible();
+      // A confirmed question closes the form; it is opened again for the next one.
+      const adding = await form(understanding(owner), "Add key question");
+      await adding.getByLabel("Key question", { exact: true }).fill(question);
+      await submitForm(owner, adding, "Add key question", understandingCommit);
+      await expect(adding.locator('[aria-invalid="true"]')).toHaveCount(0);
+      await expect(keyQuestions(memberSurface).getByText(question, { exact: true })).toBeVisible();
     }
-    const check = await form(understanding(owner), "Check understanding");
+    let check = await form(understanding(owner), "Check understanding");
+    const postsBeforeCheck = posts();
     await check.getByRole("button", { name: "Check understanding", exact: true }).click();
-    await expect(check.getByRole("status")).toHaveText("Enter a reason. Your inputs are retained.");
+    await expect(check.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
     await expect(check.getByLabel("Reason", { exact: true })).toHaveAttribute("aria-invalid", "true");
-    await expect(check.getByLabel("Reason", { exact: true })).toHaveAccessibleDescription("Enter a reason.");
+    await expect(check.getByLabel("Reason", { exact: true })).toHaveAccessibleDescription("Reason is required");
+    await expect(check.getByLabel("Reason", { exact: true })).toBeFocused();
+    expect(posts()).toBe(postsBeforeCheck);
     const privateAnswer = `Private answer ${unique}`;
     const heldReason = `Private held reason ${unique}`;
     const alignedReason = `Private aligned reason ${unique}`;
@@ -69,6 +97,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     const held = await submitForm(owner, check, "Check understanding", understandingCommit);
     await expect(ownerSurface.getByText(/^Alignment held at Topic v\d+: 1 key question/)).toBeVisible();
     await expect(ownerSurface.getByText(/^Aligned at Topic/)).toHaveCount(0);
+    check = await form(understanding(owner), "Check understanding");
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel(second, { exact: true }).fill(`Private second answer ${unique}`);
     await check.getByLabel(`Meaning still unclear: ${first}`, { exact: true }).check();
@@ -76,51 +105,68 @@ test("S-07 records versioned private understanding and independent explicitly di
     await submitForm(owner, check, "Check understanding", understandingCommit);
     // The newest check renders first; the earlier held check stays in the collapsed history.
     await expect(ownerSurface.getByText(/^Alignment held at Topic v\d+: 1 key question/).first()).toBeVisible();
+    check = await form(understanding(owner), "Check understanding");
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel(second, { exact: true }).fill(`Private second answer ${unique}`);
     await check.getByLabel("Reason", { exact: true }).fill(alignedReason);
     const aligned = await submitForm(owner, check, "Check understanding", understandingCommit);
     await expect(ownerSurface.getByText(/^Aligned at Topic v\d+\.$/)).toBeVisible();
-    const stance = await form(understanding(owner), "Record stance");
+    let stance = await form(understanding(owner), "Record stance");
     await expect(stance.getByLabel("Position")).toHaveValue("");
     await expectSharingSelection(stance, "Visibility", initialPolicy);
     // A default is editable; explicitly unset this draft to retain required-field coverage.
     await stance.getByLabel("Visibility").selectOption({ label: "Choose explicitly" });
     await expect(stance.getByLabel("Visibility")).toHaveValue("");
+    const postsBeforeStance = posts();
     await stance.getByRole("button", { name: "Record stance", exact: true }).click();
-    await expect(stance.getByRole("status")).toContainText("Choose Position and Visibility explicitly");
+    // Every problem at once, in field order, with the focus on the first.
+    await expect(stance.getByRole("alert")).toHaveText("Not submitted: 3 fields need attention.");
     for (const [role, name, description] of [
-      ["combobox", "Position", "Choose a position explicitly."],
-      ["combobox", "Visibility", "Choose visibility explicitly."],
-      ["textbox", "Reason", "Enter a reason."],
+      ["combobox", "Position", "Choose a position"],
+      ["textbox", "Reason", "Reason is required"],
+      ["combobox", "Visibility", "Choose who can see your stance"],
     ] as const) {
       await expect(stance.getByRole(role, { name, exact: true })).toHaveAttribute("aria-invalid", "true");
       await expect(stance.getByRole(role, { name, exact: true })).toHaveAccessibleDescription(description);
     }
+    await expect(stance.getByRole("combobox", { name: "Position", exact: true })).toBeFocused();
+    expect(await stance.locator('[aria-invalid="true"]').evaluateAll(fields => fields.map(field => field.id))).toEqual(["record-stance-position", "record-stance-reason", "record-stance-visibility"]);
+    expect(posts()).toBe(postsBeforeStance);
     const sharedReason = `Shared opposition ${unique}`;
     await stance.getByLabel("Position").selectOption("Oppose");
     await expect(stance.getByLabel("Position")).not.toHaveAttribute("aria-invalid");
     await expect(stance.getByLabel("Position")).not.toHaveAttribute("aria-describedby");
     await expect(stance.getByLabel("Visibility")).toHaveAttribute("aria-invalid", "true");
     await expect(stance.getByLabel("Reason", { exact: true })).toHaveAttribute("aria-invalid", "true");
+    await expect(stance.getByRole("alert")).toHaveText("Not submitted: 2 fields need attention.");
     await stance.getByLabel("Visibility").selectOption({ label: "Topic members" });
     await stance.getByLabel("Reason", { exact: true }).fill(sharedReason);
     await submitForm(owner, stance, "Record stance", understandingCommit);
+    // Opened again, the form is a new draft: no problem, no position or reason, and the visibility follows the default again.
+    stance = await form(understanding(owner), "Record stance");
     await expect(stance.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(stance.getByLabel("Reason", { exact: true })).not.toHaveAttribute("aria-describedby");
-    await expect(memberSurface.getByText("tracer_owner: Oppose", { exact: true })).toBeVisible();
-    await expect(memberSurface.getByText(sharedReason, { exact: true })).toBeVisible();
+    await expect(stance.getByLabel("Position")).toHaveValue("");
+    await expect(stance.getByLabel("Reason", { exact: true })).toHaveValue("");
+    await expectSharingSelection(stance, "Visibility", initialPolicy);
+    // The owner is no related member of a decision, so no row of the member's table is theirs: the shared stance is in the shared-stances disclosure.
+    const sharedWithMember = await openSharedStances(member);
+    await expect(sharedWithMember.getByText("tracer_owner: Oppose", { exact: true })).toBeVisible();
+    await expect(sharedWithMember.getByText(sharedReason, { exact: true })).toBeVisible();
     const privateReason = `Private undecided ${unique}`;
     await stance.getByLabel("Position").selectOption("Undecided");
     await stance.getByLabel("Visibility").selectOption({ label: "Only me" });
     await stance.getByLabel("Reason", { exact: true }).fill(privateReason);
     const privateStance = await submitForm(owner, stance, "Record stance", understandingCommit);
     await expect(ownerSurface.getByText("tracer_owner: Undecided", { exact: true })).toBeVisible();
+    // The owner's own row of the table (not related to a decision: `You`) shows the latest stance, private ones included.
+    await expect(stateCell(memberRow(ownerSurface, "You"), "Stance")).toHaveText("Undecided");
+    await expect(stateCell(memberRow(ownerSurface, "You"), "Stance")).toHaveAttribute("data-state", "undecided");
     await expect(ownerSurface.getByText(/^Aligned at Topic v\d+\.$/)).toBeVisible();
     await ownerSurface.getByText("Stance history", { exact: true }).click();
     await expect(ownerSurface.getByText("tracer_owner: Oppose", { exact: true })).toBeVisible();
     const reflected = member.waitForResponse(response => response.ok() && response.url().includes("read_topic_understanding"));
-    await memberSurface.getByRole("button", { name: "Reload understanding", exact: true }).click();
+    await readAgainButton(member).click();
     const dto = await (await reflected).text();
     const surfaces = [await member.content(), await member.locator("body").ariaSnapshot(), await member.title(), dto];
     for (const surface of surfaces) {
@@ -131,6 +177,7 @@ test("S-07 records versioned private understanding and independent explicitly di
     // another member's question, live invalidation, and an unsuccessful own read.
     const beforeLoss = await reloadUnderstanding(owner, ownerSurface);
     const uncertainReason = `Uncertain private understanding ${unique}`;
+    check = await form(understanding(owner), "Check understanding");
     await check.getByLabel(first, { exact: true }).fill(privateAnswer);
     await check.getByLabel(second, { exact: true }).fill(`Retained answer ${unique}`);
     const firstUnclear = check.getByLabel(`Meaning still unclear: ${first}`, { exact: true });
@@ -146,7 +193,7 @@ test("S-07 records versioned private understanding and independent explicitly di
       await route.abort("failed");
     }, { times: 1 });
     await check.getByRole("button", { name: "Check understanding", exact: true }).click();
-    await expect(check.getByRole("status")).toContainText("Outcome unknown:");
+    await expect(check.getByRole("alert")).toContainText("Outcome unknown:");
     expect(lostBody).not.toBeNull();
     expect(lostResponseBody).not.toBeNull();
     const lostResult = JSON.parse(lostResponseBody!) as { target_id: string };
@@ -164,33 +211,37 @@ test("S-07 records versioned private understanding and independent explicitly di
     const liveQuestion = `Member question after response loss ${unique}?`;
     await memberAdd.getByLabel("Key question", { exact: true }).fill(liveQuestion);
     await submitForm(member, memberAdd, "Add key question", understandingCommit);
-    await expect(ownerSurface.getByRole("article").getByText(liveQuestion, { exact: true })).toBeVisible();
+    await expect(keyQuestions(ownerSurface).getByText(liveQuestion, { exact: true })).toBeVisible();
     const afterLive = await reloadUnderstanding(owner, ownerSurface);
     expect(afterLive.topic_version).toBeGreaterThan(beforeLoss.topic_version);
     expect(afterLive.my_checks).toHaveLength(beforeLoss.my_checks.length + 1);
     expect(afterLive.my_checks.filter(record => record.alignment_id === lostResult.target_id)).toHaveLength(1);
-    const priorDisplay = await ownerSurface.getByText(/^Topic v\d+ · Read at /).innerText();
+    // The read the panel shows: its topic version and the cursor that names it exactly.
+    const priorVersion = await shownTopicVersion(ownerSurface);
+    const priorCursor = await appliedCursor(ownerSurface);
+    expect(priorCursor).toBeTruthy();
     const retainedDraft = async () => {
       await expect(check.getByLabel(first, { exact: true })).toHaveValue(privateAnswer);
       await expect(check.getByLabel(second, { exact: true })).toHaveValue(`Retained answer ${unique}`);
       await expect(check.getByLabel(liveQuestion, { exact: true })).toHaveValue("");
       await expect(firstUnclear).toBeChecked();
       await expect(check.getByLabel("Reason", { exact: true })).toHaveValue(uncertainReason);
-      await expect(check.getByRole("status")).toContainText("Outcome unknown:");
+      await expect(check.getByRole("alert")).toContainText("Outcome unknown:");
     };
     await retainedDraft();
     // Fail every own reflected read until the explicit retry, rather than relying
     // on which background/explicit request happens to reach a one-shot route first.
     await owner.route("**/*read_topic_understanding_reflected*", route => route.abort("failed"));
-    await ownerSurface.getByRole("button", { name: "Reload understanding", exact: true }).click();
-    await expect(ownerSurface.getByRole("alert")).toHaveText("Understanding updates could not be loaded. Your inputs are retained.");
-    await expect(ownerSurface.getByText(priorDisplay, { exact: true })).toBeVisible();
-    await expect(ownerSurface.getByRole("article").getByText(liveQuestion, { exact: true })).toBeVisible();
+    await readAgainButton(owner).click();
+    await expect(freshness(owner)).toHaveText(notCurrent);
+    await expectTopicVersion(ownerSurface, priorVersion);
+    expect(await appliedCursor(ownerSurface)).toBe(priorCursor);
+    await expect(keyQuestions(ownerSurface).getByText(liveQuestion, { exact: true })).toBeVisible();
     await expect(ownerSurface.getByText(uncertainReason, { exact: true })).toBeVisible();
     await retainedDraft();
     await owner.unroute("**/*read_topic_understanding_reflected*");
     const recoveredRead = await reloadUnderstanding(owner, ownerSurface);
-    await expect(ownerSurface.getByRole("alert")).toHaveCount(0);
+    await expect(freshness(owner)).toHaveText("Up to date");
     expect(recoveredRead.my_checks).toEqual(afterLive.my_checks);
     await retainedDraft();
     const retryRequest = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_understanding"));
@@ -205,33 +256,53 @@ test("S-07 records versioned private understanding and independent explicitly di
       expect.objectContaining({ reason: uncertainReason, topic_version: beforeLoss.topic_version }),
     ]);
     // A later question makes an old alignment historical, not current-version alignment.
+    stance = await form(understanding(owner), "Record stance");
     await stance.getByLabel("Position").selectOption("Support");
     await stance.getByLabel("Visibility").selectOption({ label: "Only me" });
     await stance.getByLabel("Reason", { exact: true }).fill("Preserve this stale draft");
-    await add.getByLabel("Key question", { exact: true }).fill(`New question ${unique}?`);
-    await submitForm(owner, add, "Add key question", understandingCommit);
+    const nextAdd = await form(understanding(owner), "Add key question");
+    await nextAdd.getByLabel("Key question", { exact: true }).fill(`New question ${unique}?`);
+    await submitForm(owner, nextAdd, "Add key question", understandingCommit);
     await expect(ownerSurface.getByText(/^Recorded for Topic v\d+; the topic is now at v\d+\.$/)).toBeVisible();
     await stance.getByRole("button", { name: "Record stance", exact: true }).click();
-    await expect(stance.getByRole("status")).toContainText("Context changed since you loaded it; reload to compare");
+    await expect(stance.getByRole("alert")).toContainText("Context changed since you loaded it; reload to compare");
     await expect(stance.getByLabel("Reason", { exact: true })).toHaveValue("Preserve this stale draft");
     await expect(stance.getByLabel("Position")).toHaveValue("Support");
     await expect(stance.getByLabel("Visibility")).toHaveValue("Holder");
+    // The next submission never reaches the server: its outcome is unknown and the inputs stay.
     let abortedStanceBody: string | null = null;
     await owner.route("**/*submit_understanding*", async route => {
       abortedStanceBody = route.request().postData();
       await route.abort("failed");
     }, { times: 1 });
     await stance.getByRole("button", { name: "Record stance", exact: true }).click();
-    await expect(stance.getByRole("status")).toContainText("Outcome unknown:");
+    await expect(stance.getByRole("alert")).toHaveText(formUnknown);
     expect(abortedStanceBody).not.toBeNull();
+    // A changed input is compared with the unconfirmed request before any field rule: nothing is sent and no field is marked.
+    const postsBeforeEdited = posts();
     await stance.getByLabel("Reason", { exact: true }).fill("");
     await stance.getByRole("button", { name: "Record stance", exact: true }).click();
-    await expect(stance.getByLabel("Reason", { exact: true })).toHaveAttribute("aria-invalid", "true");
+    await expect(stance.getByRole("alert")).toHaveText(formUnconfirmedEdited);
+    await expect(stance.locator('[aria-invalid="true"]')).toHaveCount(0);
+    expect(posts()).toBe(postsBeforeEdited);
+    // Reading again does not forget a request whose outcome is unknown: its line and the inputs stay.
+    await reloadUnderstanding(owner, ownerSurface);
+    await expect(stance.getByRole("alert")).toHaveText(formUnconfirmedEdited);
+    await expect(stance.getByLabel("Reason", { exact: true })).toHaveValue("");
+    await expect(stance.getByLabel("Position")).toHaveValue("Support");
+    await expect(stance.getByLabel("Visibility")).toHaveValue("Holder");
+    // Put back, the input confirms the unknown request: the same bytes and command id. It was drafted at the earlier version, so the server refuses it as a conflict.
+    await stance.getByLabel("Reason", { exact: true }).fill("Preserve this stale draft");
+    const confirming = owner.waitForRequest(request => request.method() === "POST" && request.url().includes("submit_understanding"));
+    await stance.getByRole("button", { name: "Record stance", exact: true }).click();
+    expect((await confirming).postData()).toBe(abortedStanceBody);
+    await expect(stance.getByRole("alert")).toContainText("Context changed since you loaded it; reload to compare");
+    // Reading again keeps the conflicted draft without its line or a problem; the next submission is pinned to the current version.
     const newContext = await reloadUnderstanding(owner, ownerSurface);
+    await expect(stance.getByRole("alert")).toHaveCount(0);
     await expect(stance.getByRole("status")).toHaveCount(0);
     await expect(stance.locator('[aria-invalid="true"]')).toHaveCount(0);
     await expect(stance.getByLabel("Reason", { exact: true })).not.toHaveAttribute("aria-describedby");
-    await stance.getByLabel("Reason", { exact: true }).fill("Preserve this stale draft");
     await expect(stance.getByLabel("Position")).toHaveValue("Support");
     await expect(stance.getByLabel("Visibility")).toHaveValue("Holder");
     await expect(stance.getByLabel("Reason", { exact: true })).toHaveValue("Preserve this stale draft");
@@ -273,4 +344,5 @@ type UnderstandingSnapshot = {
   my_checks: { alignment_id: string; topic_version: number; reason: string }[];
   my_stances: { stance_id: string; topic_version: number; position: string; audience: string; reason: string }[];
 };
-const reloadUnderstanding = (page: Page, surface: Locator) => reloadReflected<UnderstandingSnapshot>(page, surface, "Reload understanding", "read_topic_understanding_reflected");
+/** The S-07 read the panel applied after the header's `Read again`. */
+const reloadUnderstanding = (page: Page, surface: Locator) => readAgainReflected<UnderstandingSnapshot>(page, surface, "read_topic_understanding_reflected");

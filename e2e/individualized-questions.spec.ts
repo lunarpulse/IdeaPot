@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
-import { adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersionOf, form, goToArea, kinds, latestCheck, noLeaks, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readyUnderstanding as readyAll, reloadReflected, remaining, replay, reviewForm, run, runBreadthDepthCheck, signIn, submitUnderstanding, topicVersion, understand, understanding } from "./support";
+import {
+  adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, keyQuestions, kinds,
+  latestCheck, noLeaks, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, remaining, replay,
+  reviewForm, run, runBreadthDepthCheck, signIn, submitForm, submitUnderstanding, topicCommit, topicVersion, understand, understanding,
+} from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -167,7 +171,7 @@ test("each member adds their own reviewed private key questions; another member 
     await expect(block.getByRole("button", { name: "Review again", exact: true })).toBeVisible();
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
 
-    // The owner's S-07 shows the set without a reload, right after the agreement note.
+    // The owner's S-07 shows the set without a reload, first under the heading of the owner's own understanding.
     const mine = privateBlock(owner);
     await expect(mine.getByRole("heading", { name: "Your private key questions", exact: true })).toBeVisible();
     await expect(mine.getByText(onlyYou, { exact: true })).toBeVisible();
@@ -177,7 +181,7 @@ test("each member adds their own reviewed private key questions; another member 
     await expect(mine.locator("ol > li").nth(1).locator("p")).toHaveText([recordQuestion, generated, ...recordPoints.map(point => `${pointPrefix}${point}`)]);
     await expect(mine.getByText(alignRule, { exact: true })).toBeVisible();
     await expect(mine.getByText(notIncluded, { exact: true })).toHaveCount(0);
-    expect(await mine.evaluate(element => element.previousElementSibling?.textContent)).toBe("An understanding check is not agreement with any decision.");
+    expect(await mine.evaluate(element => [element.previousElementSibling?.id, element.previousElementSibling?.textContent])).toEqual(["your-understanding-heading", "Your understanding"]);
 
     // Fence: a later public material notification proves the adoption was already judged for the observer.
     const fenceTitle = `Fence material ${unique}`;
@@ -268,7 +272,7 @@ test("private questions hold alignment until every one is answered and every poi
     ]);
     const [first, second] = set.questions.map(question => question.question_id);
 
-    const check = await form(understanding(owner), "Check understanding");
+    let check = await form(understanding(owner), "Check understanding");
     const group = check.getByRole("group", { name: privateLegend, exact: true });
     await expect(group).toBeVisible();
     await expect(group.getByText(disagreeHint, { exact: true })).toBeVisible();
@@ -300,8 +304,9 @@ test("private questions hold alignment until every one is answered and every poi
     await expect(latestCheck(owner).getByText("Unanswered", { exact: true })).toHaveCount(1);
     await expect(latestCheck(owner).getByText("You marked: I understand", { exact: true })).toHaveCount(3);
 
-    // 2. Every question answered, one point left unmarked: still held.
+    // 2. Every question answered, one point left unmarked: still held. (A confirmed check closes the form; it is opened again.)
     const unmarkedReason = `Held for an unmarked point ${unique}`;
+    check = await form(understanding(owner), "Check understanding");
     await check.getByLabel(shared, { exact: true }).fill(sharedAnswer);
     await check.getByLabel(ownerQuestion, { exact: true }).fill(ownerAnswer);
     await check.getByLabel(recordQuestion, { exact: true }).fill(secondAnswer);
@@ -319,6 +324,7 @@ test("private questions hold alignment until every one is answered and every poi
 
     // 3. Every question answered and every point marked, one as disagreement: aligned.
     const alignedReason = `Aligned with a disagreement ${unique}`;
+    check = await form(understanding(owner), "Check understanding");
     await check.getByLabel(shared, { exact: true }).fill(sharedAnswer);
     await check.getByLabel(ownerQuestion, { exact: true }).fill(ownerAnswer);
     await check.getByLabel(recordQuestion, { exact: true }).fill(secondAnswer);
@@ -367,7 +373,7 @@ test("a new topic version supersedes the set, adding it again spends no question
     const [owner] = fixture.pages;
     const { unique, shared } = fixture;
     const { v, left, ownerQuestion } = await ownerAdopts(fixture);
-    const check = await form(understanding(owner), "Check understanding");
+    let check = await form(understanding(owner), "Check understanding");
     const ownerAnswer = `Owner answer ${unique}`;
 
     // A check that includes the set, so its record later shows what a revoked source leaves.
@@ -384,9 +390,11 @@ test("a new topic version supersedes the set, adding it again spends no question
     // Revising the evidence advances the topic; the check used only its title, so the proposals stay current.
     command(fixture.directory, fixture.topic, { ReviseMaterial: { material_id: fixture.evidence, version: 1, filename: "evidence.md", body: `# Pilot evidence v2 ${unique}`, reason: `Pilot evidence revised ${unique}` } });
     const w = v + 1;
-    await expect(understanding(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${w} ·`);
+    await expectTopicVersion(understanding(owner), w);
     await expect(privateBlock(owner).getByText(`Your private key questions were for Topic v${v}; the topic is now at v${w}. They are not required now. Review the proposals in your breadth and depth check 1 to use them at Topic v${w}.`, { exact: true })).toBeVisible();
     await expect(privateBlock(owner).locator("ol")).toHaveCount(0);
+    // The confirmed check closed the form; opened again, it asks the shared question only.
+    check = await form(understanding(owner), "Check understanding");
     await expect(check.getByLabel(shared, { exact: true })).toBeVisible();
     await expect(check.getByRole("group", { name: privateLegend, exact: true })).toHaveCount(0);
     const block = proposalsOf(owner, 1);
@@ -467,9 +475,8 @@ async function setup(browser: Browser): Promise<Fixture> {
     const shared = `Shared key question ${unique}`;
     const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill(shared);
-    await add.getByRole("button", { name: "Add key question", exact: true }).click();
-    await expect(add.getByRole("status")).toHaveText("Committed.");
-    for (const page of pages) await expect(understanding(page).getByRole("article").getByText(shared, { exact: true })).toBeVisible();
+    await submitForm(owner, add, "Add key question", topicCommit("understanding"));
+    for (const page of pages) await expect(keyQuestions(understanding(page)).getByText(shared, { exact: true })).toBeVisible();
     await expectTopicVersionOf(understanding(observer), understanding(owner));
     return {
       directory, unique, topic, evidence, shared, pages,
@@ -536,6 +543,6 @@ function observeAdoptions(page: Page) {
 
 const submitCheck = (page: Page, target: Locator) => submitUnderstanding<AlignmentAction>(page, target);
 
-/** Reloads S-07 and returns the reflected read the panel applied. */
-const reloadUnderstanding = (page: Page) => reloadReflected<Understanding>(page, understanding(page), "Reload understanding", "read_topic_understanding_reflected");
+/** Reads S-07 again (the header's `Read again`) and returns the reflected read the panel applied. */
+const reloadUnderstanding = (page: Page) => readAgainReflected<Understanding>(page, understanding(page), "read_topic_understanding_reflected");
 

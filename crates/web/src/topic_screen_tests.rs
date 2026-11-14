@@ -1415,6 +1415,9 @@ struct FrameProps {
     area: u8,
     official: bool,
     locale: UiLocale,
+    /// The frame's agreement read, once applied (the decision screen draws
+    /// the claims its wording relies on first).
+    agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
 }
 
 /// Mounts a screen of the topic frame with the contexts the frame provides.
@@ -1432,7 +1435,7 @@ fn FrameHarness(props: FrameProps) -> Element {
         read_again: Signal::new(0),
     });
     let _ = context;
-    provide_frame(&props.data);
+    crate::test_support::provide_frame_reads(&props.data, None, props.agreement.clone());
     let area = match props.area {
         0 => Area::Overview,
         1 => Area::Evidence,
@@ -1452,6 +1455,16 @@ fn FrameHarness(props: FrameProps) -> Element {
 }
 
 fn render_area(data: TopicWorkbenchWire, area: u8, official: bool, locale: UiLocale) -> String {
+    render_area_with(data, area, official, locale, None)
+}
+
+fn render_area_with(
+    data: TopicWorkbenchWire,
+    area: u8,
+    official: bool,
+    locale: UiLocale,
+    agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
+) -> String {
     render(
         FrameHarness,
         FrameProps {
@@ -1459,6 +1472,7 @@ fn render_area(data: TopicWorkbenchWire, area: u8, official: bool, locale: UiLoc
             area,
             official,
             locale,
+            agreement,
         },
     )
 }
@@ -1753,29 +1767,45 @@ fn a_confirmed_refusal_drops_the_retained_read_and_no_transient_failure_brings_i
 
     // Positive control: a transient failure keeps the last applied read.
     let mut kept = ReadState::default();
-    kept.apply(&ok);
-    kept.apply(&transient);
-    assert!(kept.view(Some(&transient)).is_some());
-    assert_eq!(kept.refusal_in_force(Some(&transient)), None);
+    kept.apply(&ok, crate::refusal::topic_read_refusal);
+    kept.apply(&transient, crate::refusal::topic_read_refusal);
+    assert!(kept
+        .view(Some(&transient), crate::refusal::topic_read_refusal)
+        .is_some());
+    assert_eq!(
+        kept.refusal_in_force(Some(&transient), crate::refusal::topic_read_refusal),
+        None
+    );
 
     // Success, then a coded refusal, then a transient failure: the protected
     // read stays gone and the refusal stays in force.
     let mut state = ReadState::default();
-    state.apply(&ok);
-    state.apply(&refused);
-    assert!(state.view(Some(&refused)).is_none());
-    state.apply(&transient);
-    assert!(state.view(Some(&transient)).is_none());
-    assert!(state.view(None).is_none());
+    state.apply(&ok, crate::refusal::topic_read_refusal);
+    state.apply(&refused, crate::refusal::topic_read_refusal);
+    assert!(state
+        .view(Some(&refused), crate::refusal::topic_read_refusal)
+        .is_none());
+    state.apply(&transient, crate::refusal::topic_read_refusal);
+    assert!(state
+        .view(Some(&transient), crate::refusal::topic_read_refusal)
+        .is_none());
+    assert!(state
+        .view(None, crate::refusal::topic_read_refusal)
+        .is_none());
     assert!(state.last.is_none());
     assert_eq!(
-        state.refusal_in_force(Some(&transient)),
+        state.refusal_in_force(Some(&transient), crate::refusal::topic_read_refusal),
         Some(Refusal::TopicUnavailable)
     );
     // Only a fresh successful read ends it.
-    state.apply(&ok);
-    assert!(state.view(Some(&ok)).is_some());
-    assert_eq!(state.refusal_in_force(Some(&ok)), None);
+    state.apply(&ok, crate::refusal::topic_read_refusal);
+    assert!(state
+        .view(Some(&ok), crate::refusal::topic_read_refusal)
+        .is_some());
+    assert_eq!(
+        state.refusal_in_force(Some(&ok), crate::refusal::topic_read_refusal),
+        None
+    );
 }
 
 #[test]
@@ -1920,10 +1950,9 @@ fn the_decision_screen_in_korean_is_catalog_text_outside_the_panel() {
     // (entry 7) are not part of this screen's catalog.
     let screen = &html[..at(&html, "id=\"decision\"")];
     assert!(screen.contains("현재 맥락"), "{screen}");
-    assert!(
-        screen.contains("이 판단이 기대는 근거와 주장 (4)"),
-        "{screen}"
-    );
+    // A decision screen with no decision to rely on says the evidence is the
+    // topic's, not what a judgment relies on.
+    assert!(screen.contains("이 사안의 근거(4)"), "{screen}");
     assert!(screen.contains("주장 보기: Claim 1"), "{screen}");
     for english in [
         "Current context",
@@ -2005,4 +2034,145 @@ fn a_read_in_flight_when_the_refusal_arrives_cannot_lift_it() {
     latch.topic_done(in_flight_topic, true);
     latch.workbench_done(in_flight_workbench, true);
     assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+}
+
+// ── The evidence a decision relies on ──────────────────────────────────────
+
+/// An agreement read whose decision links `premises` (claim numbers).
+fn agreement_with_premises(premises: &[u128]) -> ideapot_wire::agreement::TopicAgreementWire {
+    use ideapot_wire::agreement::{ConsensusWire, DecisionPremiseWire, DecisionWordingWire};
+    ideapot_wire::agreement::TopicAgreementWire {
+        schema_version: 1,
+        topic_id: topic(),
+        topic_version: 5,
+        read_at_micros: 0,
+        viewer_related: true,
+        decision: Some(DecisionWordingWire {
+            wording_version: 1,
+            topic_version: 5,
+            wording: "Pilot".into(),
+            conditions: None,
+            uncertainty: None,
+            recorded_by: "owner".into(),
+            recorded_at_micros: 0,
+            revision_reason: None,
+            earlier_versions: vec![],
+            premises: premises
+                .iter()
+                .map(|id| DecisionPremiseWire {
+                    claim_id: Uuid::from_u128(*id),
+                    claim: format!("Claim {id}"),
+                    state: "Uncertainty".into(),
+                    condition: None,
+                })
+                .collect(),
+            premise_review: None,
+            premise_chain_truncated: false,
+        }),
+        related_members: vec![],
+        consensus: ConsensusWire {
+            outcome: "NotConsensus".into(),
+            block_reason: Some("AgreementMissing".into()),
+            related: 0,
+            agree: 0,
+            dissent: 0,
+            hold: 0,
+            not_stated: 0,
+        },
+        history: vec![],
+        context_change: None,
+        official: None,
+        premise_candidates: vec![],
+        reconsideration: None,
+    }
+}
+
+#[test]
+fn relied_evidence_on_the_decision_lists_its_premises_first() {
+    // Two premises of the four claims.
+    let html = render_area_with(
+        e2_wire(),
+        3,
+        false,
+        UiLocale::En,
+        Some(agreement_with_premises(&[4, 2])),
+    );
+    let relied = &html[at(&html, "id=\"relied-evidence\"")..];
+    let summary = &relied[..at(relied, "</summary>")];
+    assert!(
+        summary.contains("Evidence this decision relies on (2 premises)"),
+        "{summary}"
+    );
+    // The premises come first, in recorded order, then the other claims in
+    // their own disclosure with their count.
+    let other = at(relied, "id=\"other-evidence\"");
+    let (before, after) = relied.split_at(other);
+    for premise in [
+        "id=\"claim-00000000-0000-0000-0000-000000000002\"",
+        "id=\"claim-00000000-0000-0000-0000-000000000004\"",
+    ] {
+        assert!(
+            before.contains(premise),
+            "{premise} before the other claims: {html}"
+        );
+        assert!(!after.contains(premise), "{premise} only once: {html}");
+    }
+    assert!(before.find("000000000002\"").unwrap() < before.find("000000000004\"").unwrap());
+    let other_summary = &after[..at(after, "</summary>")];
+    assert!(
+        other_summary.contains("Other claims of this topic (2)"),
+        "{other_summary}"
+    );
+    for claim in ["000000000001\"", "000000000003\""] {
+        assert!(after.contains(claim), "{claim} stays on the page: {html}");
+    }
+    // Every claim record stays on the page once: links keep working.
+    assert_eq!(
+        html.matches("id=\"claim-00000000-0000-0000-0000-00000000000")
+            .count(),
+        4,
+        "{html}"
+    );
+    // Positive control: no premises (or no decision) shows every claim under
+    // the one summary, with no second disclosure.
+    for agreement in [Some(agreement_with_premises(&[])), None] {
+        let html = render_area_with(e2_wire(), 3, false, UiLocale::En, agreement);
+        assert!(html.contains("Evidence on this topic (4)"), "{html}");
+        assert!(!html.contains("other-evidence"), "{html}");
+        assert!(!html.contains("Evidence this decision relies on"), "{html}");
+        assert_eq!(
+            html.matches("id=\"claim-00000000-0000-0000-0000-00000000000")
+                .count(),
+            4
+        );
+    }
+    // The understanding screen keeps its own summary and every claim.
+    let understanding = render_area_with(
+        e2_wire(),
+        2,
+        false,
+        UiLocale::En,
+        Some(agreement_with_premises(&[2])),
+    );
+    assert!(
+        understanding.contains("Evidence and claims this relies on (4)"),
+        "{understanding}"
+    );
+    assert!(!understanding.contains("other-evidence"), "{understanding}");
+}
+
+#[test]
+fn the_relied_split_ignores_premises_that_are_not_claims_of_the_read() {
+    let claims = vec![
+        claim(1, "Verified fact", "One"),
+        claim(2, "Uncertainty", "Two"),
+    ];
+    let (relied, others) =
+        crate::topic_areas::relied_split(&claims, &[Uuid::from_u128(2), Uuid::from_u128(9)]);
+    assert_eq!(relied.len(), 1);
+    assert_eq!(others.len(), 1);
+    // None of the premises is a claim read: nothing relied on, all below.
+    let (relied, others) = crate::topic_areas::relied_split(&claims, &[Uuid::from_u128(9)]);
+    assert!(relied.is_empty());
+    assert_eq!(others.len(), 2);
 }

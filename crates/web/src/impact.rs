@@ -698,7 +698,7 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                         ul { for (index, text) in decision.premise_changes.iter().enumerate() { li { key: "{index}", "{text}" } } }
                     }
                     if decision.determined && decision.chain.len() >= 2 {
-                        p { "{crate::agreement::chain_line(&decision.chain)}" }
+                        p { "{chain_line(&decision.chain)}" }
                     }
                     p { id: "{id}-past-agreement", "{past_agreement_text(&decision.before)}" }
                     if let Some(line) = agreed_by(&decision.before) { p { "{line}" } }
@@ -785,6 +785,16 @@ pub(crate) fn GeneratedDraftList(
             }
         }
     }
+}
+
+/// The chain of claims from a decision's premise to the change, as one line.
+fn chain_line(path: &[String]) -> String {
+    let claims = path
+        .iter()
+        .map(|claim| format!("“{claim}”"))
+        .collect::<Vec<_>>()
+        .join(" → ");
+    format!("Chain: {claims}")
 }
 
 #[cfg(test)]

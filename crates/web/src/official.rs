@@ -308,7 +308,7 @@ fn OfficialRecords(
                         p { class: "whitespace-pre-wrap", "{record.wording}" }
                         p { "Conditions: {record.conditions.as_deref().unwrap_or(\"None stated\")}" }
                         p { "Uncertainty: {record.uncertainty.as_deref().unwrap_or(\"None stated\")}" }
-                        if !record.premises.is_empty() { p { "{crate::agreement::premises_line(&record.premises)}" } }
+                        if !record.premises.is_empty() { p { "{premises_line(&record.premises)}" } }
                         p { "Agreed by: {record.agreed_by.join(\", \")}" }
                         p { "Officialized by {record.officialized_by} · {crate::workbench::utc(record.officialized_at_micros)}" }
                     }
@@ -412,6 +412,16 @@ fn reconsidered_line(replacer: &OfficialRecordWire) -> Option<String> {
             replacer.official_version, replacer.topic_version
         )
     })
+}
+
+/// One line of the premises a decision wording was officialized with.
+fn premises_line(premises: &[DecisionPremiseWire]) -> String {
+    let claims = premises
+        .iter()
+        .map(|premise| format!("“{}”", premise.claim))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("Premises: {claims}")
 }
 
 #[cfg(test)]

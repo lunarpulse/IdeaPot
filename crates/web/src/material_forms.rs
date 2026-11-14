@@ -28,8 +28,8 @@ use crate::controls::{
     RadioOption, SelectControl, Tone,
 };
 use crate::form::{
-    use_form, use_form_store, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus,
-    FormStore, Issue, Issues, PendingUpload,
+    action_offered, use_form, use_form_store, workbench_request, FormDisclosure, FormShell,
+    FormSpec, FormStatus, FormStore, Issue, Issues, PendingUpload,
 };
 use crate::i18n::{use_text, Msg};
 use crate::materials::OriginalKind;
@@ -1291,17 +1291,6 @@ impl MaterialForms {
     }
 }
 
-/// Whether an action's form is drawn: the read allows it, or a request of the
-/// form is in flight or its outcome unknown (a withdrawal whose answer was
-/// lost may already be recorded; the form that confirms it must not vanish
-/// with the permission).
-pub(crate) fn action_offered<S: FormSpec>(
-    allowed: bool,
-    model: &crate::form::FormModel<S>,
-) -> bool {
-    allowed || model.unsettled()
-}
-
 // ── The forms as drawn ────────────────────────────────────────────────────
 
 /// The sharing default and the member's choice of the registration's
@@ -1382,7 +1371,7 @@ fn AudiencePanel(
     }
 }
 
-fn audience_label(token: &str) -> Msg {
+pub(crate) fn audience_label(token: &str) -> Msg {
     match token {
         AUDIENCE_TOPIC_MEMBERS => Msg::AudienceTopicMembers,
         AUDIENCE_ONLY_ME => Msg::AudienceOnlyMe,
@@ -1390,7 +1379,7 @@ fn audience_label(token: &str) -> Msg {
     }
 }
 
-fn source_label(token: &str) -> Msg {
+pub(crate) fn source_label(token: &str) -> Msg {
     match token {
         SOURCE_TOPIC_DEFAULT => Msg::SourceTopicDefault,
         SOURCE_WORKSPACE_DEFAULT => Msg::SourceWorkspaceDefault,

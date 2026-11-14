@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  agreeOnWording, artifactDraft, artifactForm, artifactPanel, artifactsRead, ask, commandId, containsJsonString, decisionPanel, disclosure, events, form, freshCommand, kinds, live,
+  agreeOnWording, artifactDraft, artifactForm, artifactPanel, artifactsRead, ask, commandId, containsJsonString, decisionPanel, decisionPanelText, disclosure, events, form, freshCommand, kinds, live,
   generatePrd, loseNextResponse, noLeaks, notificationKeys, officializeFrom, openArtifacts, openDecision, openOfficialView, openSession, probe, reflected, reloadArtifacts, replay,
   routes, seedPremiseClaims, onlyIds, seedTopic, setupDecisionTopic, topicLine, workbench, workspaceNav,
 } from "./support";
@@ -83,7 +83,6 @@ async function officialized(browser: Browser, label: string): Promise<{ fixture:
 }
 
 const stripRead = (value: ArtifactsRead) => ({ ...value, read_at_micros: 0 });
-const withoutReadAt = (text: string) => text.replace(/Read at [^\n]*/g, "Read at");
 
 /** Follows the navigation's Artifacts link from the topic to S-10 and returns the read the screen applied. */
 async function openFromTopic(page: Page, topic: string): Promise<{ value: ArtifactsRead; text: string; cursor: string }> {
@@ -106,7 +105,7 @@ test("two current members read the same PRD draft and lineage of the official co
     await openDecision(owner, topic);
     await reflected(decisionPanel(owner));
     await expect(decisionPanel(owner)).not.toContainText("Loading decision");
-    const decisionBefore = withoutReadAt(await decisionPanel(owner).innerText());
+    const decisionBefore = await decisionPanelText(owner);
     const versionBefore = await topicLine(owner).innerText();
     const officialBefore = (await openOfficialView<OfficialContentRead>(owner)).value.current;
     expect(officialBefore).not.toBeNull();
@@ -202,7 +201,7 @@ test("two current members read the same PRD draft and lineage of the official co
     await openDecision(owner, topic);
     await reflected(decisionPanel(owner));
     await expect(decisionPanel(owner)).not.toContainText("Loading decision");
-    expect(withoutReadAt(await decisionPanel(owner).innerText())).toBe(decisionBefore);
+    expect(await decisionPanelText(owner)).toBe(decisionBefore);
     await expect(topicLine(owner)).toHaveText(versionBefore);
     expect((await openOfficialView<OfficialContentRead>(owner)).value.current).toEqual(officialBefore);
     await expect(owner.getByRole("link", { name: "Artifacts", exact: true })).toHaveCount(1);

@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
   agreeOnWording, areaRoot, areaStatus, attention, attentionItems, commit, contextHeader, contextSummary, decisionPanel, evidenceLegacyParts, expectExperienceFloor,
-  expectPrimaryAction, form, freshness, goToArea, isOpen, itemByKey, nextStep, noLeaks, officialContent, openDecision, openEvidence, openOfficialView, openTopic, openTopicAttention,
+  expectPrimaryAction, form, formOpener, freshness, goToArea, isOpen, itemByKey, nextStep, noLeaks, officialContent, openDecision, openEvidence, openOfficialView, openTopic, openTopicAttention,
   openUnderstanding, overviewTail, readAgainButton, ready, reliedEvidence, reloadWorkbench, reportDefaultViewBudget, routes, seedPremiseClaims, seedTopic, setupDecisionTopic,
   questionInput, sharingPreview, signIn, summaryOf, topicFrameParts, topicLine, understanding, workbench, workbenchRoot, workspaceNav,
 } from "./support";
@@ -167,9 +167,10 @@ test("summaries keep disagreements, conditions, uncertainty and access limits wi
         await expect(summary.getByRole("link", { name: `View claim: ${text[claim]}`, exact: true }).first()).toHaveAttribute("href", href(ids[claim]));
       }
       if (name === "Understanding and stance" || name === "Decision") {
-        // The relied-on evidence starts closed, and its summary line keeps the access limit.
+        // The relied-on evidence starts closed, and its summary line keeps the access limit. With no decision wording, the decision area
+        // offers every claim of the topic as the evidence on this topic.
         expect(await isOpen(reliedEvidence(member))).toBe(false);
-        await expect(summaryOf(reliedEvidence(member))).toContainText("Evidence and claims this relies on (4)");
+        await expect(summaryOf(reliedEvidence(member))).toContainText(name === "Decision" ? "Evidence on this topic (4)" : "Evidence and claims this relies on (4)");
         await expect(summaryOf(reliedEvidence(member))).toContainText(limit);
       }
       await noLeaks(member, [secretTitle]);
@@ -356,7 +357,7 @@ test("understanding and decision show the evidence they rely on without leaving"
     expect(await isOpen(reliedEvidence(owner))).toBe(false);
     await expect(summaryOf(reliedEvidence(owner))).toContainText("Evidence and claims this relies on (3)");
     await expectExperienceFloor(areaRoot(owner, "understanding"), { exclude: [understanding(owner)], present: [summaryOf(reliedEvidence(owner))] });
-    await reportDefaultViewBudget(owner, testInfo, "topic-understanding", understanding(owner).getByRole("button", { name: "Reload understanding", exact: true }));
+    await reportDefaultViewBudget(owner, testInfo, "topic-understanding", formOpener(understanding(owner), "Check understanding"));
     // Opening and closing the evidence leaves the panel's draft and the address alone.
     const draft = `Which teams join first ${unique}?`;
     const add = await form(understanding(owner), "Add key question");
@@ -374,8 +375,10 @@ test("understanding and decision show the evidence they rely on without leaving"
     await expect(owner.getByRole("main", { name: "Decision", exact: true })).toBeVisible();
     expectTopToBottom(await tops([contextSummary(owner), reliedEvidence(owner), decisionPanel(owner)]));
     expect(await isOpen(reliedEvidence(owner))).toBe(false);
+    // The decision's own premise comes first in the evidence it relies on.
+    await expect(summaryOf(reliedEvidence(owner))).toContainText("Evidence this decision relies on (1 premises)");
     await expectExperienceFloor(areaRoot(owner, "decision"), { exclude: [decisionPanel(owner)], present: [summaryOf(reliedEvidence(owner))] });
-    await reportDefaultViewBudget(owner, testInfo, "topic-decision", decisionPanel(owner).getByRole("button", { name: "Reload decision", exact: true }));
+    await reportDefaultViewBudget(owner, testInfo, "topic-decision", formOpener(decisionPanel(owner), "Your statement"));
     await decisionPanel(owner).getByRole("link", { name: "Open premise", exact: true }).click();
     await expect.poll(() => isOpen(reliedEvidence(owner))).toBe(true);
     const premise = reliedEvidence(owner).locator(`#claim-${claims!.p}`);

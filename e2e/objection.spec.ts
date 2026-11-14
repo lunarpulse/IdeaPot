@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { commit, decisionPanel as panel, form, goToArea, openDecision, proposalClickCommit, readAgainButton, signIn, submitForm, understanding, versionShown } from "./support";
+import { commit, decisionPanel as panel, expectTopicVersion, form, goToArea, openDecision, readAgainButton, shownTopicVersion, signIn, submitForm, topicCommit, understanding, versionShown } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -90,7 +90,7 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     for (const page of [owner, member]) await goToArea(page, "understanding");
     const add = await form(understanding(owner), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill("What does the evidence establish?");
-    await submitForm(add.page(), add, "Add key question", proposalClickCommit);
+    await submitForm(add.page(), add, "Add key question", topicCommit("understanding"));
     for (const page of [owner, member]) await expect(understanding(page)).toContainText("What does the evidence establish?");
     // The decision area shows the topic version the understanding commit produced.
     const understood = await topicVersion(owner, understanding(owner));
@@ -98,8 +98,8 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await expect.poll(() => topicVersion(owner)).toBe(understood);
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed after checking public evidence");
-    await submitForm(propose.page(), propose, "Propose decision wording", proposalClickCommit);
-    // A proposal replaces its form without a status; the next commit must not race it.
+    await submitForm(propose.page(), propose, "Propose decision wording", topicCommit("agreement"));
+    // The confirmed proposal's wording is drawn before the next commit starts.
     await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     for (const page of [owner, member]) {
       await align(page);
@@ -130,7 +130,7 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await resolve.getByRole("button", { name: "Resolve objection", exact: true }).click();
     const correction = "A claim was corrected after an objection: “Claim corrected through review” Uncertainty → Verified fact";
     // The member's decision area, still showing the preview, takes the change live.
-    await expect(panel(member).getByText(new RegExp(`^Topic v${before + 1} ·`))).toBeVisible();
+    await expectTopicVersion(panel(member), before + 1);
     await expect(panel(member).getByText(correction, { exact: true })).toBeVisible();
     await expect(panel(member).getByRole("alert")).toContainText("This preview is no longer valid: the topic context changed");
     for (const page of [owner, member]) {
@@ -148,7 +148,7 @@ test("accepted public-evidence objection corrects history, refreshes another mem
       await expect(understanding(page).getByText(correction, { exact: true })).toBeVisible();
     }
     await goToArea(owner, "decision");
-    await expect(panel(owner).getByText(new RegExp(`^Topic v${before + 1} ·`))).toBeVisible();
+    await expectTopicVersion(panel(owner), before + 1);
     await expect(panel(owner).getByText(correction, { exact: true })).toBeVisible();
     // Area moves are router moves: the member is still on the document the token marked.
     expect(await member.evaluate(() => document.documentElement.dataset.objectionLiveToken)).toBe(documentToken);
@@ -262,7 +262,7 @@ async function open(page: Page, topic: string) {
 }
 /** The topic version `surface` (by default the decision panel) shows. */
 async function topicVersion(page: Page, surface: Locator = panel(page)) {
-  return Number((await surface.locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+  return shownTopicVersion(surface);
 }
 async function raise(record: Locator, reason: string, material: string) {
   const target = await form(record, "Raise objection");
@@ -280,7 +280,7 @@ async function align(page: Page) {
   const target = await form(understanding(page), "Check understanding");
   await target.getByLabel("What does the evidence establish?", { exact: true }).fill("The claim is still uncertain until reviewed");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed the current topic context");
-  await submitForm(target.page(), target, "Check understanding", proposalClickCommit);
+  await submitForm(target.page(), target, "Check understanding", topicCommit("understanding"));
 }
 async function agree(page: Page) {
   await goToArea(page, "decision");
@@ -288,7 +288,7 @@ async function agree(page: Page) {
   await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
   await target.getByLabel("Reason", { exact: true }).fill("Agree on this version");
-  await submitForm(target.page(), target, "Submit statement", proposalClickCommit);
+  await submitForm(target.page(), target, "Submit statement", topicCommit("agreement"));
 }
 async function ask(page: Page, question: string) {
   const start = page.getByRole("button", { name: "Open private session", exact: true });

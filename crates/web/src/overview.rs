@@ -6,12 +6,17 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
+use ideapot_wire::agreement::{DecisionUnderstandingWire, TopicAgreementWire};
+use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
 
 use crate::attention::{use_attention, AttentionFirstItem, AttentionSection, AttentionState};
 use crate::context_header::{ContentView, TopicContext};
 use crate::context_summary::ContextSummary;
-use crate::i18n::{use_text, Msg};
+use crate::i18n::{use_text, Msg, Text};
+use crate::member_states::{
+    is_consensus, member_rows, own_stance, own_understanding, StanceState, StatementState,
+};
 use crate::routes::Route;
 use crate::topic_frame::{use_hydrated, AreaPending, TopicFrameState};
 use crate::workspace_nav::Area;
@@ -37,6 +42,8 @@ pub(crate) fn Overview(id: String) -> Element {
             hydrated: hydrated(),
             attention,
             detail_request: state.detail_request,
+            understanding: state.understanding.snapshot().map(|read| read.data.clone()),
+            agreement: state.agreement.snapshot().map(|read| read.data.clone()),
         }
     }
 }
@@ -51,6 +58,11 @@ pub(crate) fn OverviewView(
     hydrated: bool,
     attention: AttentionState,
     detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
+    /// The frame's understanding and agreement reads, once they are applied:
+    /// the state lines of the two areas say the viewer's own states.
+    #[props(default)]
+    understanding: Option<Rc<TopicUnderstandingWire>>,
+    #[props(default)] agreement: Option<Rc<TopicAgreementWire>>,
 ) -> Element {
     let id = topic_id;
     rsx! {
@@ -84,7 +96,7 @@ pub(crate) fn OverviewView(
                     skip_first: true,
                 }
             }
-            AreaStatus { data }
+            AreaStatus { data, understanding, agreement }
             crate::client_relay::ClientRelaySummary { key: "client-relay-summary-{id}", topic_id: id.clone() }
             crate::expert_request::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
             // Executions were part of the exploration content: hidden (not
@@ -134,11 +146,74 @@ fn NextStep(topic_id: String, attention: AttentionState) -> Element {
     }
 }
 
+/// What the viewer's own states say, for the overview's two state lines: the
+/// understanding and stance line from the understanding read, the statement
+/// and consensus line from the agreement read. Nothing of any other member
+/// (not a handle, not a state): only the viewer's own and the counts. A line
+/// whose read is not there yet is `None`.
+fn own_state_lines(
+    understanding: Option<&TopicUnderstandingWire>,
+    agreement: Option<&TopicAgreementWire>,
+    t: Text,
+) -> (Option<String>, Option<String>) {
+    let understanding_line = understanding.map(|data| {
+        let current = data.topic_version;
+        let checked = own_understanding(
+            data.my_checks.first(),
+            &DecisionUnderstandingWire::NoneYet,
+            current,
+        );
+        let stance = match own_stance(Some(data), current) {
+            StanceState::None => t.get(Msg::AreaStatusNoStance).into_owned(),
+            recorded => recorded.name(t),
+        };
+        t.get(Msg::AreaStatusUnderstanding {
+            understanding: checked.name(t),
+            stance,
+        })
+        .into_owned()
+    });
+    let decision_line = agreement.map(|data| {
+        let statement = member_rows(data, understanding)
+            .into_iter()
+            .find(|row| row.is_viewer)
+            .map(|row| row.statement);
+        match statement {
+            Some(StatementState::NoDecision) | None => t.get(Msg::StatementNoDecision).into_owned(),
+            Some(StatementState::NotRelated) => t.get(Msg::AreaStatusNotRelated).into_owned(),
+            Some(statement) => t
+                .get(Msg::AreaStatusDecision {
+                    statement: statement.name(t),
+                    consensus: t
+                        .get(if is_consensus(data) {
+                            Msg::StatusConsensus
+                        } else {
+                            Msg::StatusNotConsensus
+                        })
+                        .into_owned(),
+                    agree: data.consensus.agree,
+                    related: data.consensus.related,
+                })
+                .into_owned(),
+        }
+    });
+    (understanding_line, decision_line)
+}
+
 /// The state of each area, and the way into it.
 #[component]
-fn AreaStatus(data: Rc<TopicWorkbenchWire>) -> Element {
+fn AreaStatus(
+    data: Rc<TopicWorkbenchWire>,
+    understanding: Option<Rc<TopicUnderstandingWire>>,
+    agreement: Option<Rc<TopicAgreementWire>>,
+) -> Element {
     let t = use_text();
     let topic = data.topic_id.to_string();
+    let (understanding_line, decision_line) =
+        own_state_lines(understanding.as_deref(), agreement.as_deref(), t);
+    let understanding_text =
+        understanding_line.unwrap_or_else(|| t.get(Area::Understanding.label()).into_owned());
+    let decision_text = decision_line.unwrap_or_else(|| t.get(Area::Decision.label()).into_owned());
     rsx! {
         section {
             class: "context-summary section stack",
@@ -153,11 +228,11 @@ fn AreaStatus(data: Rc<TopicWorkbenchWire>) -> Element {
                     AreaOpenLink { topic_id: topic.clone(), area: Area::Evidence }
                 }
                 li {
-                    span { "{t.get(Area::Understanding.label())}" }
+                    span { "{understanding_text}" }
                     AreaOpenLink { topic_id: topic.clone(), area: Area::Understanding }
                 }
                 li {
-                    span { "{t.get(Area::Decision.label())}" }
+                    span { "{decision_text}" }
                     AreaOpenLink { topic_id: topic, area: Area::Decision }
                 }
             }
@@ -190,5 +265,169 @@ fn AreaOpenLink(topic_id: String, area: Area) -> Element {
             },
             "{t.get(Msg::AreaOpen(t.get(area.label()).into_owned()))}"
         }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::form::tests::fixtures;
+    use crate::member_states::tests::{agreement, check, decision, member, stance, understanding};
+    use crate::member_states::{member_rows, MemberStateTable};
+    use ideapot_wire::agreement::DecisionStatementWire;
+    use ideapot_wire::UiLocale;
+
+    #[derive(Clone, PartialEq)]
+    struct StatusProps {
+        understanding: Option<TopicUnderstandingWire>,
+        agreement: Option<TopicAgreementWire>,
+        locale: UiLocale,
+    }
+
+    #[component]
+    fn StatusHarness(props: StatusProps) -> Element {
+        use_context_provider(|| props.locale);
+        let data = fixtures::topic_data(vec![]);
+        rsx! {
+            AreaStatus {
+                data: Rc::new(data),
+                understanding: props.understanding.map(Rc::new),
+                agreement: props.agreement.map(Rc::new),
+            }
+        }
+    }
+
+    fn render_status(
+        understanding: Option<TopicUnderstandingWire>,
+        agreement: Option<TopicAgreementWire>,
+        locale: UiLocale,
+    ) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            StatusHarness,
+            StatusProps {
+                understanding,
+                agreement,
+                locale,
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    /// The viewer is the owner; the other member's handle is `observer`.
+    fn reads() -> (TopicUnderstandingWire, TopicAgreementWire) {
+        let mut mine = understanding();
+        mine.topic_version = 7;
+        mine.my_checks = vec![check("Aligned", 7)];
+        // The viewer's private stance and a stance the observer shared.
+        mine.my_stances = vec![stance("owner", "Undecided", "Holder", 3, 7)];
+        mine.shared_stances = vec![stance("observer", "Oppose", "TopicMembers", 4, 7)];
+        let mut members = vec![member("owner", true), member("observer", false)];
+        members[0].statement = Some(DecisionStatementWire {
+            position: "Agree".into(),
+            wording_version: 1,
+            topic_version: 7,
+            reason: Some("Because".into()),
+            recorded_at_micros: 0,
+        });
+        let mut together = agreement(members);
+        together.topic_version = 7;
+        together.decision = Some(decision());
+        together.consensus.agree = 1;
+        together.consensus.not_stated = 1;
+        (mine, together)
+    }
+
+    #[test]
+    fn area_status_says_only_my_state_and_counts() {
+        let (mine, together) = reads();
+        let html = render_status(Some(mine.clone()), Some(together.clone()), UiLocale::En);
+        for line in [
+            "Your understanding: Aligned at Topic v7 · Your stance: Undecided",
+            "Your statement: Agree (v1) · Not consensus — 1 of 2 related members agree",
+        ] {
+            assert!(html.contains(line), "{line}: {html}");
+        }
+        // Nothing of the other member: not the handle, not their stance, not
+        // the reason of anyone's statement.
+        for other in ["observer", "Oppose", "Because"] {
+            assert!(!html.contains(other), "{other}: {html}");
+        }
+        // Positive control: the member table of the same reads does name them.
+        let table = {
+            #[component]
+            fn Table(rows: Vec<crate::member_states::MemberRow>) -> Element {
+                rsx! { MemberStateTable { rows, decision_area: true } }
+            }
+            let mut vdom = VirtualDom::new_with_props(
+                Table,
+                TableProps {
+                    rows: member_rows(&together, Some(&mine)),
+                },
+            );
+            vdom.rebuild_in_place();
+            dioxus_ssr::render(&vdom)
+        };
+        assert!(table.contains("observer"), "{table}");
+        assert!(table.contains("Oppose"), "{table}");
+    }
+
+    #[test]
+    fn area_status_before_the_reads_says_only_the_area_names() {
+        let html = render_status(None, None, UiLocale::En);
+        assert!(html.contains("Understanding and stance"), "{html}");
+        assert!(!html.contains("Your understanding"), "{html}");
+        assert!(!html.contains("Your statement"), "{html}");
+        // One read at a time: each line follows its own read.
+        let (mine, together) = reads();
+        let only_understanding = render_status(Some(mine), None, UiLocale::En);
+        assert!(only_understanding.contains("Your understanding"));
+        assert!(!only_understanding.contains("Your statement"));
+        let only_agreement = render_status(None, Some(together), UiLocale::En);
+        assert!(only_agreement.contains("Your statement"));
+        assert!(!only_agreement.contains("Your understanding"));
+    }
+
+    #[test]
+    fn area_status_names_no_decision_a_viewer_outside_it_and_no_check() {
+        let (mut mine, mut together) = reads();
+        // A decision that does not exist yet.
+        together.decision = None;
+        let html = render_status(Some(mine.clone()), Some(together.clone()), UiLocale::En);
+        assert!(html.contains("No decision wording yet"), "{html}");
+        assert!(!html.contains("Not consensus"), "{html}");
+        // A viewer who is not related to the decision.
+        together.decision = Some(decision());
+        together.viewer_related = false;
+        together.related_members[0].is_viewer = false;
+        let html = render_status(Some(mine.clone()), Some(together), UiLocale::En);
+        assert!(
+            html.contains("You are not related to this decision"),
+            "{html}"
+        );
+        // Nothing checked and nothing recorded.
+        mine.my_checks.clear();
+        mine.my_stances.clear();
+        let (_, together) = reads();
+        let html = render_status(Some(mine), Some(together), UiLocale::En);
+        assert!(
+            html.contains(
+                "Your understanding: No understanding check yet · Your stance: none recorded"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn area_status_lines_are_korean_in_the_korean_locale() {
+        let (mine, together) = reads();
+        let html = render_status(Some(mine), Some(together), UiLocale::Ko);
+        for line in [
+            "내 이해: 맥락 v7에서 정렬 확인됨 · 내 입장: 미정",
+            "내 표명: 동의 (v1) · 합의 아님 — 관련 구성원 2명 중 1명 동의",
+        ] {
+            assert!(html.contains(line), "{line}: {html}");
+        }
+        assert!(!html.contains("Your understanding"), "{html}");
     }
 }

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, endpointCommit, form, goToArea, openUnderstanding, readyUnderstandingVersion, signIn, submitForm, understanding } from "./support";
+import { commit, endpointCommit, expectTopicVersion, form, goToArea, openUnderstanding, readyUnderstandingVersion, shownTopicVersion, signIn, submitForm, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const owner = "tracer_owner";
@@ -140,7 +140,7 @@ async function align(page: Page): Promise<number> {
   await check.getByLabel(question, { exact: true }).fill("Review the claim against the current public evidence and invariants");
   await check.getByLabel("Reason", { exact: true }).fill("Reviewed the present topic context");
   await submitForm(page, check, "Check understanding", endpointCommit("submit_understanding"));
-  const version = Number((await understanding(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+  const version = await shownTopicVersion(understanding(page));
   await expect(understanding(page).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
   await expect(understanding(page)).not.toContainText(genericReason);
   await expect(understanding(page)).not.toContainText("Invalidated at Topic");
@@ -152,7 +152,7 @@ async function assertReloadedReason(page: Page, before: number, reason: string) 
   await page.reload();
   await readyUnderstandingVersion(page);
   const record = understanding(page);
-  await expect(record.locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${before + 1} ·`);
+  await expectTopicVersion(record, before + 1);
   await expect(record.getByText(`Aligned at Topic v${before}.`, { exact: true })).toBeVisible();
   await expect(record.getByText(`Recorded for Topic v${before}; the topic is now at v${before + 1}.`, { exact: true })).toBeVisible();
   await expect(record.getByText(reason, { exact: true })).toHaveCount(1);

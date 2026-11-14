@@ -10,7 +10,7 @@ import {
   notified, officialContent, officializedWithPremise, officializeFrom, officialReview, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openDraft, openHandoff,
   openEvidence, openHeading, openImpactReview, openOfficialView, openResultPreview, openSession, openTopicAttention, openWorkbench, partsOf, pendingAction, pendingImpact, pendingReason,
   prepareButton, previewedHandoff, probe, qaArticle, reconsiderationPanel, recordClientReview, recordLink, recordRelation, recordResultRelay, register, relationsNote, relationsPanel,
-  reloadArtifacts, reloadConcepts, replay, reviewLine, reviewStatus, run, seedPremiseClaims, seedTopicAccounts, selectBox, setupDecisionTopic, stateDecision, stateDelivery,
+  reloadArtifacts, reloadConcepts, replay, reviewLine, reviewStatus, run, seedPremiseClaims, seedTopicAccounts, selectBox, setupDecisionTopic, shownTopicVersion, stateDecision, stateDelivery,
   targetCandidate, topicLine, topicVersion, understanding, updateDraft, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
 } from "./support";
 import type { AttentionLink, PremiseClaims, ProbeEvent } from "./support";
@@ -289,7 +289,7 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       await goToArea(consultant, "decision");
       for (const [index, page] of [owner, observer].entries()) {
         await expect(reconsiderationPanel(page).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1), live);
-        const decided = Number((await decisionPanel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+        const decided = await shownTopicVersion(decisionPanel(page));
         await goToArea(page, "understanding");
         await expect.poll(() => topicVersion(page)).toBe(decided);
         const who = index === 0 ? "Owner" : "Observer";

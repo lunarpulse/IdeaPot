@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, commit, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, goToArea, hydrated, openEvidence, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readyUnderstanding, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding } from "./support";
+import { answerMarker, askButton, commit, decisionPanel, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -161,11 +161,12 @@ test("shared candidates show attribution and visible-change reasons without beco
     await expect(remaining(member)).toHaveText(`Remaining questions: ${questionLimit}`);
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
     await hydrated(understanding(member));
-    await expect(member.getByRole("button", { name: "Reload understanding", exact: true })).toBeVisible();
+    await expect(readAgainButton(member)).toBeVisible();
     await expect(understanding(member).getByRole("article")).toHaveCount(0);
+    await expect(keyQuestions(understanding(member))).toHaveCount(0);
     await expect(member.getByText("Current stance", { exact: true })).toHaveCount(0);
     await goToArea(member, "decision");
-    await expect(member.getByText("No decision wording yet.", { exact: true })).toBeVisible();
+    await expect(decisionPanel(member).getByRole("heading", { name: "No decision wording yet", exact: true })).toBeVisible();
     expect(writes.requests).toEqual([]);
     writes.stop();
 

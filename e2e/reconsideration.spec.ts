@@ -3,8 +3,8 @@ import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
   agreeOnWording, attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, confirmNoChange, decisionPanel, disclosure, escape,
-  expectTopicVersionOf, fillNoChange, form, goToArea, impactChange, impactReview, kinds, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
-  openPreview, openTopicAttention, probe, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay, routes, setupDecisionTopic, stateDecision, statusLine, submitTo,
+  expectTopicVersion, expectTopicVersionOf, fillNoChange, form, goToArea, impactChange, impactReview, kinds, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
+  openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay, routes, setupDecisionTopic, stateDecision, statusLine, submitTo,
   understanding, uuids, workbench,
 } from "./support";
 import type { AgreedWording, DecisionFixture } from "./support";
@@ -110,7 +110,7 @@ test("a recorded material revision opens reconsideration in its own commit for e
     // officializing closes it.
     for (const page of [owner, observer]) {
       await goToArea(page, "understanding");
-      await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${a + 2} ·`);
+      await expectTopicVersion(understanding(page), a + 2);
     }
     await checkUnderstanding(owner, flow.question, `Owner understands the corrected log ${unique}`, `Owner rechecked the corrected log ${unique}`);
     await checkUnderstanding(observer, flow.question, `Observer understands the corrected log ${unique}`, `Observer rechecked the corrected log ${unique}`);
@@ -149,7 +149,7 @@ test("a recorded material revision opens reconsideration in its own commit for e
     const read = await reloadReflected<OfficialContentRead>(consultant, officialContent(consultant), "Reload official content", "read_official_content_reflected");
     expect(read.current).toMatchObject({ official_version: 2, closed_reconsideration: 1 });
     expect(read.reconsiderations).toEqual([expect.objectContaining({ reconsideration: 1, official_version: 1, agreed_topic_version: a, opened_topic_version: a + 1, status: "reofficialized", closed_topic_version: a + 2, reofficialized_as: 2 })]);
-    const agreement = await reloadReflected<AgreementRead>(consultant, decisionPanel(consultant), "Reload decision", "read_topic_agreement_reflected");
+    const agreement = await readAgainReflected<AgreementRead>(consultant, decisionPanel(consultant), "read_topic_agreement_reflected");
     expect(agreement.reconsideration).toMatchObject({ reconsideration: 1, status: "reofficialized" });
     // The official read carries no identifier; the decision read only the topic's and its visible material's.
     onlyIds(JSON.stringify(read), unique, []);
@@ -239,7 +239,7 @@ test("a change without a recorded cause only marks the official version not curr
     expect(JSON.parse(lost!.text)).toMatchObject({ reconsideration: 1, closed: true });
     for (const page of fixture.pages) await expect(officialContent(page).locator("#official-current-heading")).toHaveText("Official version 1 (current)", cliLive);
     await expect(reconsiderationPanel(observer)).toHaveCount(0);
-    await reloadReflected<AgreementRead>(observer, decisionPanel(observer), "Reload decision", "read_topic_agreement_reflected");
+    await readAgainReflected<AgreementRead>(observer, decisionPanel(observer), "read_topic_agreement_reflected");
     const recovery = decisionPanel(observer).getByRole("button", { name: "Confirm no change needed again to confirm", exact: true });
     await expect(recovery).toHaveAttribute("id", "no-change-recovery");
     await expect(unknown).toHaveText(recoveryReason);
@@ -306,7 +306,7 @@ test("a recorded change in one topic leaves another topic's official content as 
         await expect(official.locator("#official-not-current")).toHaveCount(0);
         await expect(reconsiderationPanel(page)).toHaveCount(0);
         await expect(page.locator("#decision-official-status")).toHaveText(statusLine(1, topic.a));
-        await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${topic.a} ·`);
+        await expectTopicVersion(decisionPanel(page), topic.a);
       }
       const read = await reloadReflected<OfficialContentRead>(topic.pages[2], officialContent(topic.pages[2]), "Reload official content", "read_official_content_reflected");
       expect(Object.keys(read)).not.toContain("agreement");
@@ -399,7 +399,7 @@ function revise(fixture: Official, version: number, reason: string) {
 /** Waits until every page's S-08 shows `version` after a CLI change. */
 async function topicAt(fixture: Official, version: number) {
   const [owner, ...others] = fixture.pages;
-  await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, cliLive);
+  await expectTopicVersion(decisionPanel(owner), version, cliLive);
   for (const page of others) await expectTopicVersionOf(decisionPanel(page), decisionPanel(owner));
 }
 

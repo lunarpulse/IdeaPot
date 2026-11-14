@@ -1,6 +1,12 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Stored-byte comparisons and the shared human/AI wording adoption editor.
-use crate::workbench::{Fields, TextField};
+//! The editor's state is the topic frame's (an unsent refinement outlives the
+//! decision screen); its fields and rules are the shared form behaviour's:
+//! every problem at once in field order, the first one taking the focus.
+use crate::command::{failure, Failure, UNAVAILABLE};
+use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
+use crate::form::{Issue, Issues};
+use crate::i18n::{use_text, Msg, Text};
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::*;
@@ -27,6 +33,7 @@ pub(crate) enum ChangedField {
     Uncertainty,
 }
 impl ChangedField {
+    /// The machine name (`data-field`).
     fn name(self) -> &'static str {
         match self {
             Self::Wording => "wording",
@@ -34,18 +41,27 @@ impl ChangedField {
             Self::Uncertainty => "uncertainty",
         }
     }
-    fn title(self) -> &'static str {
+    /// The field's word in a sentence ("Changed from …: wording, conditions").
+    fn word(self) -> Msg {
         match self {
-            Self::Wording => "Wording",
-            Self::Conditions => "Conditions",
-            Self::Uncertainty => "Uncertainty",
+            Self::Wording => Msg::FieldWordWording,
+            Self::Conditions => Msg::FieldWordConditions,
+            Self::Uncertainty => Msg::FieldWordUncertainty,
         }
     }
-    fn value(self, snapshot: &WordingSnapshot) -> &str {
+    fn changed(self) -> Msg {
         match self {
-            Self::Wording => &snapshot.wording,
-            Self::Conditions => snapshot.conditions.as_deref().unwrap_or("None stated"),
-            Self::Uncertainty => snapshot.uncertainty.as_deref().unwrap_or("None stated"),
+            Self::Wording => Msg::WordingChanged,
+            Self::Conditions => Msg::ConditionsChanged,
+            Self::Uncertainty => Msg::UncertaintyChanged,
+        }
+    }
+    fn value(self, snapshot: &WordingSnapshot, t: Text) -> String {
+        let none = || t.get(Msg::NoneStated).into_owned();
+        match self {
+            Self::Wording => snapshot.wording.clone(),
+            Self::Conditions => snapshot.conditions.clone().unwrap_or_else(none),
+            Self::Uncertainty => snapshot.uncertainty.clone().unwrap_or_else(none),
         }
     }
 }
@@ -108,6 +124,48 @@ impl RefinementBase {
         }
     }
 }
+
+/// The fields of the editor; the declaration order is the screen order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RefineField {
+    Wording,
+    Conditions,
+    Uncertainty,
+    Reason,
+}
+
+impl RefineField {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Wording => "wording",
+            Self::Conditions => "conditions",
+            Self::Uncertainty => "uncertainty",
+            Self::Reason => "reason",
+        }
+    }
+
+    /// The id of the field's control.
+    pub(crate) fn control_id(self) -> String {
+        format!("wording-refinement-{}", self.slug())
+    }
+}
+
+/// An edit of one field of the editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RefineEdit {
+    Wording(String),
+    Conditions(String),
+    Uncertainty(String),
+    Reason(String),
+}
+
+/// What the line above the editor's form says: a sentence and how loud.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefinementNote {
+    pub message: Msg,
+    pub warning: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refinement {
     pub base: RefinementBase,
@@ -115,7 +173,9 @@ pub(crate) struct Refinement {
     pub reason: String,
     pub retry: Option<AgreementCommandWire>,
     pub pending: bool,
-    pub error: Option<String>,
+    pub error: Option<RefinementNote>,
+    /// The problems of the last submission, in field order.
+    pub issues: Issues<RefineField>,
     pub conflicted: bool,
     pub unknown: bool,
     /// The number of the requester's own AI wording suggestion that filled the
@@ -139,6 +199,7 @@ impl Refinement {
             retry: None,
             pending: false,
             error: None,
+            issues: Issues::none(),
             conflicted: false,
             unknown: false,
             adopted_from: None,
@@ -167,32 +228,141 @@ impl Refinement {
                 action,
             })
     }
-}
-pub(crate) const UNKNOWN: &str = "Outcome unknown: the new wording version may or may not have been recorded. Your refinement is kept; submit again to confirm (the same request is reused).";
-pub(crate) fn refinement_failure(error: &ServerFnError) -> (String, bool) {
-    let ServerFnError::ServerError { message, .. } = error else {
-        return (UNKNOWN.into(), false);
-    };
-    match message.as_str() {
-        "Context changed since you loaded it; reload to compare" => ("Not submitted: the topic or the decision wording changed after your preview. Your refinement is kept. Reload the decision to compare it with the current wording, then submit again.".into(), true),
-        "not found" => ("Topic unavailable".into(), false),
-        "Topic workbench unavailable" => (UNKNOWN.into(), false),
-        _ => (format!("Not submitted: {message}. Your refinement is kept."), false),
+
+    /// Every problem the input alone decides, in field order.
+    pub(crate) fn validate(&self) -> Issues<RefineField> {
+        refinement_issues(self)
+    }
+
+    /// Applies an edit: the edited field's problem goes, and a count that was
+    /// shown follows (as every form's edit does).
+    pub(crate) fn edit(&mut self, edit: RefineEdit) {
+        let field = match edit {
+            RefineEdit::Wording(text) => {
+                self.fields.wording = text;
+                RefineField::Wording
+            }
+            RefineEdit::Conditions(text) => {
+                self.fields.conditions = text;
+                RefineField::Conditions
+            }
+            RefineEdit::Uncertainty(text) => {
+                self.fields.uncertainty = text;
+                RefineField::Uncertainty
+            }
+            RefineEdit::Reason(text) => {
+                self.reason = text;
+                RefineField::Reason
+            }
+        };
+        self.issues.clear(field);
+        if matches!(&self.error, Some(note) if matches!(note.message, Msg::FormInvalid(_))) {
+            self.error = (!self.issues.is_empty()).then(|| RefinementNote {
+                message: Msg::FormInvalid(self.issues.len()),
+                warning: false,
+            });
+        }
+    }
+
+    /// What a submit asks the editor to do: nothing yet (a request is in
+    /// flight or its outcome unknown: only the recovery button sends), the
+    /// field to focus (nothing changed, or problems found, which are kept),
+    /// or to send.
+    pub(crate) fn submit(&mut self) -> RefinementSubmit {
+        if self.pending || self.unknown {
+            return RefinementSubmit::Busy;
+        }
+        if !self.changed() {
+            self.issues = Issues::none();
+            self.error = Some(RefinementNote {
+                message: Msg::RefinementNothing {
+                    version: self.base.wording_version,
+                },
+                warning: true,
+            });
+            return RefinementSubmit::Invalid(RefineField::Wording);
+        }
+        let found = self.validate();
+        if let Some(first) = found.first() {
+            let field = first.field;
+            self.error = Some(RefinementNote {
+                message: Msg::FormInvalid(found.len()),
+                warning: false,
+            });
+            self.issues = found;
+            return RefinementSubmit::Invalid(field);
+        }
+        self.issues = Issues::none();
+        self.error = None;
+        RefinementSubmit::Send
     }
 }
+
+/// What a submit of the editor comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RefinementSubmit {
+    Busy,
+    Invalid(RefineField),
+    Send,
+}
+
+/// The wording and the reason are required, as the service says it.
+pub(crate) fn refinement_issues(state: &Refinement) -> Issues<RefineField> {
+    let mut issues = Vec::new();
+    if state.fields.wording.trim().is_empty() {
+        issues.push(Issue {
+            field: RefineField::Wording,
+            message: Msg::WordingRequired,
+        });
+    }
+    if state.reason.trim().is_empty() {
+        issues.push(Issue {
+            field: RefineField::Reason,
+            message: Msg::RevisionReasonRequired,
+        });
+    }
+    Issues::new(issues)
+}
+
+/// How a failed submission of the editor is told, and whether it was a
+/// conflict (the next explicit read again compares it with the new wording).
+pub(crate) fn refinement_failure(error: &ServerFnError) -> (Msg, bool) {
+    match failure(error) {
+        Failure::Unknown => (Msg::RefinementUnknown, false),
+        Failure::Conflict => (Msg::RefinementConflict, true),
+        Failure::Rejected(message) if message == UNAVAILABLE => (Msg::TopicUnavailableLine, false),
+        Failure::Rejected(message) => (Msg::RefinementRejected { message }, false),
+    }
+}
+
 #[component]
 fn FieldChanges(
     base: WordingSnapshot,
     snapshot: WordingSnapshot,
     changes: Vec<ChangedField>,
-    before: String,
-    after: String,
+    before: Msg,
+    after: Msg,
 ) -> Element {
-    rsx! { for field in changes { li { "data-field": field.name(), p { "{field.title()} changed" } p { "data-side": "before", class: "whitespace-pre-wrap", "Before ({before}): {field.value(&base)}" } p { "data-side": "after", class: "whitespace-pre-wrap", "After ({after}): {field.value(&snapshot)}" } } } }
+    let t = use_text();
+    let before = t.get(before).into_owned();
+    let after = t.get(after).into_owned();
+    rsx! {
+        for field in changes {
+            li { "data-field": field.name(),
+                p { "{t.get(field.changed())}" }
+                p { "data-side": "before", class: "alignment-record__text",
+                    {t.get(Msg::BeforeLine { label: before.clone(), value: field.value(&base, t) }).into_owned()}
+                }
+                p { "data-side": "after", class: "alignment-record__text",
+                    {t.get(Msg::AfterLine { label: after.clone(), value: field.value(&snapshot, t) }).into_owned()}
+                }
+            }
+        }
+    }
 }
-fn premise_text(premises: &[DecisionPremiseWire]) -> String {
+fn premise_text(premises: &[DecisionPremiseWire], t: Text) -> String {
     if premises.is_empty() {
-        "None linked".into()
+        t.get(Msg::NoneLinked).into_owned()
     } else {
         premises
             .iter()
@@ -203,6 +373,7 @@ fn premise_text(premises: &[DecisionPremiseWire]) -> String {
 }
 #[component]
 pub(crate) fn WordingChangeSection(data: TopicAgreementWire) -> Element {
+    let t = use_text();
     let Some(current) = &data.decision else {
         return rsx! {};
     };
@@ -236,99 +407,244 @@ pub(crate) fn WordingChangeSection(data: TopicAgreementWire) -> Element {
     let pending = pending_statements(&data);
     let premise_change = premises_changed(&previous.premises, &current.premises);
     let no_changes = changes.is_empty() && !premise_change;
-    rsx! { section { id: "wording-change", "aria-labelledby": "wording-change-heading",
-        h4 { id: "wording-change-heading", "Changes from decision wording v{p}" }
-        p { id: "wording-review-status", if pending.is_empty() { "Every related member has stated on decision wording v{n}." } else { "Review needed: decision wording v{n} replaces v{p}. Statements on earlier wording do not count; every related member must state on v{n}." } }
-        if !pending.is_empty() { p { "Not yet stated on v{n}:" } ul { id: "wording-review-pending", for handle in pending { li { "{handle}" } } } }
-        if no_changes { p { id: "wording-change-none", "The wording, conditions, uncertainty and premises are the same as in v{p}." } }
-        else { ul { id: "wording-changes", FieldChanges { base, snapshot, changes, before: format!("v{p}"), after: format!("v{n}") }
-            if premise_change { li { "data-field": "premises", p { "Premises changed" } p { "data-side": "before", "Before (v{p}): {premise_text(&previous.premises)}" } p { "data-side": "after", "After (v{n}): {premise_text(&current.premises)}" } } }
-        } }
-    } }
+    let status = if pending.is_empty() {
+        t.get(Msg::ReviewDone { version: n }).into_owned()
+    } else {
+        t.get(Msg::ReviewNeeded {
+            version: n,
+            previous: p,
+        })
+        .into_owned()
+    };
+    let not_yet = t.get(Msg::NotYetStated { version: n }).into_owned();
+    let none_same = t.get(Msg::ChangeNone { previous: p }).into_owned();
+    let before_premises = t
+        .get(Msg::BeforeLine {
+            label: t.get(Msg::VersionShort { version: p }).into_owned(),
+            value: premise_text(&previous.premises, t),
+        })
+        .into_owned();
+    let after_premises = t
+        .get(Msg::AfterLine {
+            label: t.get(Msg::VersionShort { version: n }).into_owned(),
+            value: premise_text(&current.premises, t),
+        })
+        .into_owned();
+    rsx! {
+        section { id: "wording-change", "aria-labelledby": "wording-change-heading",
+            h4 { id: "wording-change-heading", {t.get(Msg::ChangesFrom { previous: p }).into_owned()} }
+            p { id: "wording-review-status", "{status}" }
+            if !pending.is_empty() {
+                p { "{not_yet}" }
+                ul { id: "wording-review-pending",
+                    for handle in pending {
+                        li { "{handle}" }
+                    }
+                }
+            }
+            if no_changes {
+                p { id: "wording-change-none", "{none_same}" }
+            } else {
+                ul { id: "wording-changes",
+                    FieldChanges {
+                        base,
+                        snapshot,
+                        changes,
+                        before: Msg::VersionShort { version: p },
+                        after: Msg::VersionShort { version: n },
+                    }
+                    if premise_change {
+                        li { "data-field": "premises",
+                            p { "{t.get(Msg::PremisesChanged)}" }
+                            p { "data-side": "before", "{before_premises}" }
+                            p { "data-side": "after", "{after_premises}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
-const WORDING: &str = "Refined wording";
-const CONDITIONS: &str = "Refined conditions (optional)";
-const UNCERTAINTY: &str = "Refined uncertainty (optional)";
-const REASON: &str = "Reason for the new wording version";
+
+/// The editor of a wording refinement. It draws the frame's state and changes
+/// it; what it sends is the panel's (`onsubmit` and the recovery button),
+/// and the problems of a submission are shown at once with the first one
+/// taking the focus.
 #[component]
 pub(crate) fn RefinementEditor(
     mut refinement: Signal<Option<Refinement>>,
     onsubmit: EventHandler<()>,
     ondiscard: EventHandler<()>,
 ) -> Element {
-    let fields = use_signal(|| {
-        let initial = refinement
-            .peek()
-            .as_ref()
-            .cloned()
-            .expect("mounted refinement");
-        Fields::from([
-            (WORDING.into(), initial.fields.wording),
-            (CONDITIONS.into(), initial.fields.conditions),
-            (UNCERTAINTY.into(), initial.fields.uncertainty),
-            (REASON.into(), initial.reason),
-        ])
-    });
-    let mut errors = use_signal(Fields::new);
+    let t = use_text();
     let Some(state) = refinement() else {
         return rsx! {};
     };
-    let sync = move |name: &'static str| {
-        let values = fields.read();
-        if let Some(state) = refinement.write().as_mut() {
-            let target = match name {
-                WORDING => &mut state.fields.wording,
-                CONDITIONS => &mut state.fields.conditions,
-                UNCERTAINTY => &mut state.fields.uncertainty,
-                REASON => &mut state.reason,
-                _ => return,
-            };
-            target.clone_from(&values[name]);
-        }
-    };
     let w = state.base.wording_version;
-    let t = state.base.topic_version;
+    let topic = state.base.topic_version;
     let changes = field_changes(&state.base.snapshot, &state.fields);
     let changed_names = changes
         .iter()
-        .map(|f| f.name())
+        .map(|field| t.get(field.word()).into_owned())
         .collect::<Vec<_>>()
         .join(", ");
-    rsx! { section { id: "wording-refinement", "data-component": "wording-refinement", "aria-labelledby": "wording-refinement-heading", tabindex: "-1",
-        onmounted: move |event| { spawn(async move { let _ = event.set_focus(true).await; }); },
-        h3 { id: "wording-refinement-heading", "Refine official wording" }
-        if let Some(number) = state.adopted_from {
-            p { id: "wording-refinement-ai-source", "Filled from AI suggestion {number} — AI generated (not agreement). Edit it and enter your own reason; you will be the author of the new wording version." }
-        }
-        p { id: "wording-refinement-base", "Refining decision wording v{w} at Topic v{t}. Any difference from it, even a typo fix, is a change of meaning or conditions: it is submitted as a new wording version, every related member must state on it again, and it cannot be officialized directly." }
-        p { id: "wording-refinement-state", if changes.is_empty() { "No changes from decision wording v{w}. The preview can be officialized as it is." } else { "Changed from decision wording v{w}: {changed_names}. This cannot be officialized directly." } }
-        if !changes.is_empty() { ul { id: "wording-refinement-changes", FieldChanges { base: state.base.snapshot.clone(), snapshot: state.fields.snapshot(), changes, before: format!("v{w}"), after: "refined" } } }
-        if let Some(error) = state.error { p { id: "wording-refinement-error", role: "alert", "{error}" } }
-        form { "aria-label": "New wording version", onsubmit: move |event| {
-            event.prevent_default();
-            errors.write().clear();
-            let Some(mut current) = refinement() else { return; };
-            if current.pending || current.unknown { return; }
-            if !current.changed() { current.error = Some(format!("Nothing to submit: the refinement matches decision wording v{}. Officialize the preview as it is, or change the wording, conditions or uncertainty.", current.base.wording_version)); refinement.set(Some(current)); return; }
-            let validation = if current.fields.wording.trim().is_empty() { Some((WORDING, "Enter decision wording.")) } else if current.reason.trim().is_empty() { Some((REASON, "Enter a reason for the new wording version.")) } else { None };
-            if let Some((name, message)) = validation { errors.write().insert(name.into(), message.into()); current.error = Some(format!("{message} Your refinement is kept.")); refinement.set(Some(current)); return; }
-            onsubmit.call(());
-        },
-            fieldset { disabled: state.pending || state.unknown,
-                for name in [WORDING, CONDITIONS, UNCERTAINTY, REASON] { TextField { name, fields, errors, scope: "wording-refinement", multiline: true, onedit: sync } }
-                button { r#type: "submit", if state.pending { "Submitting…" } else { "Submit as new wording version" } }
-                button { r#type: "button", onclick: move |_| ondiscard.call(()), "Discard refinement" }
+    let error = |field: RefineField| {
+        state
+            .issues
+            .message_of(field)
+            .map(|message| t.get(message.clone()).into_owned())
+    };
+    let locked = state.pending || state.unknown;
+    let note = state.error.clone();
+    let source = state.adopted_from;
+    let refined = Msg::RefinedLabel;
+    rsx! {
+        section {
+            id: "wording-refinement",
+            "data-component": "wording-refinement",
+            "aria-labelledby": "wording-refinement-heading",
+            tabindex: "-1",
+            class: "stack",
+            onmounted: move |event| {
+                spawn(async move {
+                    let _ = event.set_focus(true).await;
+                });
+            },
+            h3 { id: "wording-refinement-heading", class: "type-label", "{t.get(Msg::RefineHeading)}" }
+            if let Some(number) = source {
+                p { id: "wording-refinement-ai-source", {t.get(Msg::RefineAiSource { number }).into_owned()} }
+            }
+            p { id: "wording-refinement-base", {t.get(Msg::RefineBase { wording_version: w, topic_version: topic }).into_owned()} }
+            p { id: "wording-refinement-state",
+                if changes.is_empty() {
+                    {t.get(Msg::RefineNoChanges { version: w }).into_owned()}
+                } else {
+                    {t.get(Msg::RefineChanged { version: w, names: changed_names.clone() }).into_owned()}
+                }
+            }
+            if !changes.is_empty() {
+                ul { id: "wording-refinement-changes",
+                    FieldChanges {
+                        base: state.base.snapshot.clone(),
+                        snapshot: state.fields.snapshot(),
+                        changes,
+                        before: Msg::VersionShort { version: w },
+                        after: refined,
+                    }
+                }
+            }
+            if let Some(note) = note {
+                FeedbackMessage {
+                    id: "wording-refinement-error",
+                    tone: if note.warning { Tone::Warning } else { Tone::Error },
+                    text: t.get(note.message.clone()).into_owned(),
+                }
+            }
+            form {
+                "aria-label": "{t.get(Msg::RefineFormName)}",
+                novalidate: true,
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    let mut sent = false;
+                    let mut focus = None;
+                    if let Some(current) = refinement.write().as_mut() {
+                        match current.submit() {
+                            RefinementSubmit::Busy => {}
+                            RefinementSubmit::Invalid(field) => focus = Some(field),
+                            RefinementSubmit::Send => sent = true,
+                        }
+                    }
+                    if let Some(field) = focus {
+                        crate::section_scroll::focus_field_when_drawn(&field.control_id());
+                    }
+                    if sent {
+                        onsubmit.call(());
+                    }
+                },
+                fieldset { class: "form-fields", disabled: locked,
+                    InputControl {
+                        id: RefineField::Wording.control_id(),
+                        label: t.get(Msg::RefineWordingLabel).into_owned(),
+                        multiline: true,
+                        value: Some(state.fields.wording.clone()),
+                        error: error(RefineField::Wording),
+                        oninput: move |event: FormEvent| {
+                            if let Some(current) = refinement.write().as_mut() {
+                                current.edit(RefineEdit::Wording(event.value()));
+                            }
+                        },
+                    }
+                    InputControl {
+                        id: RefineField::Conditions.control_id(),
+                        label: t.get(Msg::RefineConditionsLabel).into_owned(),
+                        multiline: true,
+                        value: Some(state.fields.conditions.clone()),
+                        error: error(RefineField::Conditions),
+                        oninput: move |event: FormEvent| {
+                            if let Some(current) = refinement.write().as_mut() {
+                                current.edit(RefineEdit::Conditions(event.value()));
+                            }
+                        },
+                    }
+                    InputControl {
+                        id: RefineField::Uncertainty.control_id(),
+                        label: t.get(Msg::RefineUncertaintyLabel).into_owned(),
+                        multiline: true,
+                        value: Some(state.fields.uncertainty.clone()),
+                        error: error(RefineField::Uncertainty),
+                        oninput: move |event: FormEvent| {
+                            if let Some(current) = refinement.write().as_mut() {
+                                current.edit(RefineEdit::Uncertainty(event.value()));
+                            }
+                        },
+                    }
+                    InputControl {
+                        id: RefineField::Reason.control_id(),
+                        label: t.get(Msg::RefineReasonLabel).into_owned(),
+                        multiline: true,
+                        value: Some(state.reason.clone()),
+                        error: error(RefineField::Reason),
+                        oninput: move |event: FormEvent| {
+                            if let Some(current) = refinement.write().as_mut() {
+                                current.edit(RefineEdit::Reason(event.value()));
+                            }
+                        },
+                    }
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "wording-refinement-submit",
+                            label: t.get(Msg::RefineSubmit).into_owned(),
+                            kind: ActionKind::Primary,
+                            submit: true,
+                            busy: state.pending,
+                            busy_label: t.get(Msg::FormSubmitting).into_owned(),
+                        }
+                        ActionControl {
+                            id: "wording-refinement-discard",
+                            label: t.get(Msg::RefineDiscard).into_owned(),
+                            kind: ActionKind::Secondary,
+                            onclick: move |_| ondiscard.call(()),
+                        }
+                    }
+                }
+            }
+            if state.unknown {
+                ActionControl {
+                    id: "wording-refinement-recovery",
+                    label: t.get(Msg::RefineRecover).into_owned(),
+                    kind: ActionKind::Secondary,
+                    busy: state.pending,
+                    onclick: move |_| onsubmit.call(()),
+                }
             }
         }
-        if state.unknown {
-            button { id: "wording-refinement-recovery", r#type: "button", disabled: state.pending, onclick: move |_| onsubmit.call(()), "Recover wording refinement" }
-        }
-    } }
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+    use ideapot_wire::UiLocale;
 
     fn base() -> WordingSnapshot {
         WordingSnapshot {
@@ -487,33 +803,122 @@ mod tests {
         data.related_members.remove(0);
         assert_eq!(pending_statements(&data), ["third"]);
     }
+    fn english(msg: Msg) -> String {
+        Text::new(UiLocale::En).get(msg).into_owned()
+    }
+
     #[test]
     fn failure_classification_preserves_unknown_and_conflict() {
         let (text, conflict) = refinement_failure(&ServerFnError::new(
             "Context changed since you loaded it; reload to compare",
         ));
         assert!(conflict);
-        assert!(text.contains("Your refinement is kept. Reload"));
+        assert!(english(text).contains("Your refinement is kept. Reload"));
+        let (text, conflict) = refinement_failure(&ServerFnError::new("not found"));
         assert_eq!(
-            refinement_failure(&ServerFnError::new("not found")),
+            (english(text), conflict),
             ("Topic unavailable".into(), false)
         );
+        let (text, conflict) = refinement_failure(&ServerFnError::new("Only related members"));
         assert_eq!(
-            refinement_failure(&ServerFnError::new("Only related members")),
+            (english(text), conflict),
             (
                 "Not submitted: Only related members. Your refinement is kept.".into(),
                 false
             )
         );
-        assert_eq!(
-            refinement_failure(&ServerFnError::new("Topic workbench unavailable")),
-            (UNKNOWN.into(), false)
-        );
-        assert_eq!(
-            refinement_failure(&ServerFnError::StreamError("lost response".into())),
-            (UNKNOWN.into(), false)
-        );
+        let (text, conflict) =
+            refinement_failure(&ServerFnError::new("Topic workbench unavailable"));
+        assert_eq!((text, conflict), (Msg::RefinementUnknown, false));
+        let (text, conflict) =
+            refinement_failure(&ServerFnError::StreamError("lost response".into()));
+        assert_eq!((text, conflict), (Msg::RefinementUnknown, false));
     }
+
+    fn started() -> Refinement {
+        let value = data();
+        Refinement::start(RefinementBase::from_decision(
+            value.topic_version,
+            value.decision.as_ref().unwrap(),
+        ))
+    }
+
+    #[test]
+    fn refinement_validation_reports_wording_and_reason_together() {
+        let mut state = started();
+        state.fields.wording = "  ".into();
+        // No reason either: both, in screen order, whatever order they ran in.
+        let issues = state.validate();
+        assert_eq!(issues.len(), 2);
+        assert_eq!(
+            issues.first().map(|issue| issue.field),
+            Some(RefineField::Wording)
+        );
+        assert_eq!(
+            issues.message_of(RefineField::Wording),
+            Some(&Msg::WordingRequired)
+        );
+        assert_eq!(
+            issues.message_of(RefineField::Reason),
+            Some(&Msg::RevisionReasonRequired)
+        );
+        // The submit shows both at once, counts them and names the first.
+        assert_eq!(
+            state.submit(),
+            RefinementSubmit::Invalid(RefineField::Wording)
+        );
+        assert_eq!(state.issues.len(), 2);
+        assert_eq!(
+            state.error,
+            Some(RefinementNote {
+                message: Msg::FormInvalid(2),
+                warning: false
+            })
+        );
+        // Positive control: a corrected wording leaves only the reason.
+        state.edit(RefineEdit::Wording("Pilot, revised".into()));
+        assert_eq!(state.issues.len(), 1);
+        assert_eq!(
+            state.issues.first().map(|issue| issue.field),
+            Some(RefineField::Reason)
+        );
+        assert_eq!(
+            state.error.as_ref().map(|note| &note.message),
+            Some(&Msg::FormInvalid(1)),
+            "the count that was shown follows"
+        );
+        state.edit(RefineEdit::Reason("Because".into()));
+        assert!(state.issues.is_empty());
+        assert_eq!(state.error, None);
+        assert_eq!(state.submit(), RefinementSubmit::Send);
+    }
+
+    #[test]
+    fn nothing_to_submit_is_a_warning_on_the_wording_and_a_busy_editor_sends_nothing() {
+        let mut state = started();
+        state.edit(RefineEdit::Reason("Because".into()));
+        assert_eq!(
+            state.submit(),
+            RefinementSubmit::Invalid(RefineField::Wording)
+        );
+        let note = state.error.clone().unwrap();
+        assert!(note.warning);
+        assert_eq!(
+            english(note.message),
+            "Nothing to submit: the refinement matches decision wording v2. Officialize the preview as it is, or change the wording, conditions or uncertainty."
+        );
+        assert!(state.issues.is_empty());
+        // In flight or unknown: only the recovery sends.
+        for (pending, unknown) in [(true, false), (false, true)] {
+            let mut busy = started();
+            busy.fields.wording = "Changed".into();
+            busy.reason = "Because".into();
+            busy.pending = pending;
+            busy.unknown = unknown;
+            assert_eq!(busy.submit(), RefinementSubmit::Busy);
+        }
+    }
+
     #[test]
     fn change_section_is_absent_until_a_revision_and_then_shows_exact_blocks() {
         let mut value = data();
@@ -600,10 +1005,18 @@ mod tests {
         assert!(html.contains("Refining decision wording v2 at Topic v7."));
         assert_eq!(html.matches("<textarea").count(), 4);
         assert_eq!(html.matches("<button").count(), 2);
-        for label in [WORDING, CONDITIONS, UNCERTAINTY, REASON] {
+        for label in [
+            "Refined wording",
+            "Refined conditions (optional)",
+            "Refined uncertainty (optional)",
+            "Reason for the new wording version",
+        ] {
             assert!(html.contains(label));
         }
-        state.error = Some(UNKNOWN.into());
+        state.error = Some(RefinementNote {
+            message: Msg::RefinementUnknown,
+            warning: false,
+        });
         state.unknown = true;
         state.pending = true;
         let html = render_editor(state);
@@ -655,7 +1068,7 @@ mod tests {
             state.pending = pending;
             state.unknown = unknown;
             let html = render_editor(state);
-            assert_eq!(html.contains("<fieldset disabled"), pending || unknown);
+            assert_eq!(html.contains("form-fields\" disabled"), pending || unknown);
             assert_eq!(html.contains("wording-refinement-recovery"), unknown);
             if unknown {
                 assert!(

@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
   agreeOnWording, claimBox, clientAnswerFormName, clientContextBox, clientQuestion, clientRelayAt, clientRelayRead, clientRelayUnknown, clientStatement,
-  cliLive, commandId, conflict, contextCause, contextResult, contextRowCause, decisionPanel, disclosure, duplicate, escape, events, executionItem,
+  cliLive, commandId, conflict, contextCause, contextResult, contextRowCause, decisionPanel, expectTopicVersion, disclosure, duplicate, escape, events, executionItem,
   executionRequest, executionsRead, fillClientAnswer, form, freshCommand, haltedOpen, haltedState, impactAt, impactChange, impactReview, live, noLeaks,
   noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview, openOfficialView, openPreview,
   goToArea, openTopicAttention, poseClientQuestion, probe, readyUnderstanding, reconsiderationPanel, reconsiderationRecord, recordClientAnswer, registerExecution,
@@ -69,7 +69,7 @@ const decisionBox = (wording: string) => `Decision wording v1: “${wording}”`
 const statementsOf = (view: ClientRelayView) => view.questions.flatMap(question => question.answers.map(answer => answer.statement));
 /** The topic version line of the understanding record (understanding area). */
 async function workbenchAt(page: Page, version: number, options?: { timeout: number }) {
-  await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
+  await expectTopicVersion(understanding(page), version, options);
 }
 /** Officializes the agreed wording from the observer's preview and waits until every member sees official version 1. */
 async function officializeFirst(fixture: DecisionFixture, a: number) {

@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { aiStaleNotice, decisionPanel, form, goToArea, importArtifact, moduleCommit, openDecision, openDisclosure, partialPerspectiveNotice, readAgainButton, settledTopicText, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot } from "./support";
+import {
+  aiStaleNotice, decisionPanel, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision, openDisclosure, partialPerspectiveNotice,
+  readAgainButton, settledTopicText, shownTopicVersion, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
+} from "./support";
 import type { TopicArea } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -85,7 +88,7 @@ test("invariant revision preserves history, invalidates current understanding an
     await revise(card, versions[2]);
     for (const page of [owner, member]) {
       await goToArea(page, "decision");
-      await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${before + 1} ·`);
+      await expectTopicVersion(decisionPanel(page), before + 1);
       await expect(decisionPanel(page).getByRole("heading", { name: `Not current — the topic context changed to Topic v${before + 1}`, exact: true })).toBeVisible();
       await expect(decisionPanel(page).getByRole("status").filter({ hasText: /^Not consensus —/ })).toBeVisible();
       await expect(decisionPanel(page).getByRole("button", { name: "Preview official content", exact: true })).toHaveAttribute("aria-disabled", "true");
@@ -126,7 +129,7 @@ test("invariant revision preserves history, invalidates current understanding an
     expect(facts[0].event_id).not.toBe(facts[0].cause.event_id);
     for (const page of [owner, member]) {
       await goToArea(page, "understanding");
-      const current = await reloadRead(understanding(page).getByRole("button", { name: "Reload understanding", exact: true }), "read_topic_understanding_reflected");
+      const current = await reloadRead(readAgainButton(page), "read_topic_understanding_reflected");
       expect(current.my_checks[0]).toMatchObject({ topic_version: before, context_changed: true, invalidation: null });
       const currentWorkbench = await reloadRead(readAgainButton(page), "read_topic_workbench_reflected");
       const surfaces = [JSON.stringify(currentWorkbench)];
@@ -221,10 +224,10 @@ async function establishConsensus(owner: Page, member: Page) {
   const add = await form(understanding(owner), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(question);
   await submitForm(owner, add, "Add key question", moduleCommit("understanding"));
-  for (const page of [owner, member]) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
+  for (const page of [owner, member]) await expect(keyQuestions(understanding(page)).getByText(question, { exact: true })).toBeVisible();
   const aligned = await understandingVersion(owner);
   await goToArea(owner, "decision");
-  await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${aligned} ·`);
+  await expectTopicVersion(decisionPanel(owner), aligned);
   const propose = await form(decisionPanel(owner), "Propose decision wording");
   await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed within the recorded provenance boundary");
   await submitForm(owner, propose, "Propose decision wording", moduleCommit("agreement"));
@@ -246,7 +249,7 @@ async function establishConsensus(owner: Page, member: Page) {
   for (const page of [owner, member]) await expect(decisionPanel(page).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
 }
 async function topicVersion(page: Page) {
-  return Number((await decisionPanel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+  return shownTopicVersion(decisionPanel(page));
 }
 async function ask(page: Page, text: string) {
   const start = page.getByRole("button", { name: "Open private session", exact: true });
@@ -273,15 +276,15 @@ async function reloadRead(control: Locator, endpoint: string) {
   expect(result.status).toBe("ready");
   return result.value;
 }
-/** Reads the workbench (header `Read again`) and the understanding panel on the understanding area, then the decision panel on the decision area. */
+/** Reads the workbench and the understanding panel on the understanding area, then the decision panel on the decision area (each through the header's `Read again`, which reads all of the frame's reads). */
 async function topicReads(page: Page) {
   await goToArea(page, "understanding");
   const values = [
     await reloadRead(readAgainButton(page), "read_topic_workbench_reflected"),
-    await reloadRead(understanding(page).getByRole("button", { name: "Reload understanding", exact: true }), "read_topic_understanding_reflected"),
+    await reloadRead(readAgainButton(page), "read_topic_understanding_reflected"),
   ];
   await goToArea(page, "decision");
-  values.push(await reloadRead(decisionPanel(page).getByRole("button", { name: "Reload decision", exact: true }), "read_topic_agreement_reflected"));
+  values.push(await reloadRead(readAgainButton(page), "read_topic_agreement_reflected"));
   return JSON.stringify(values, (key, value) => key === "read_at_micros" ? undefined : value);
 }
 /** The settled text of the topic's four screens, in order; ends on the decision area. */

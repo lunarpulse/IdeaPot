@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { attributeStatusCommit, decisionPanel as panel, form, goToArea, materialState, openDecision, ready, readyDecisionHydrated, sharingPreview, signIn, submitForm, topicVersion as understandingVersion, understanding, workbenchRoot } from "./support";
+import {
+  decisionPanel as panel, expectTopicVersion, form, goToArea, latestCheck, materialState, openDecision, ready, readyDecisionHydrated, sharingPreview, shownTopicVersion,
+  signIn, submitForm, topicCommit, topicVersion as understandingVersion, understanding, workbenchRoot,
+} from "./support";
 import type { TopicArea } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -52,7 +55,9 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await goToArea(member, "understanding");
     await addQuestion(member, "Unrelated topic question");
     await align(member, "Unrelated topic question");
-    const otherCheck = await understanding(member).getByText(/^Aligned at Topic/).innerText();
+    // The check record's outcome line (the member's row in the table of members names the same state without the record's full stop).
+    const otherCheck = await latestCheck(member).locator("p").first().innerText();
+    expect(otherCheck).toMatch(/^Aligned at Topic v\d+\.$/);
     // The decision panel refreshes after the commit; read the baseline from a settled page.
     await openDecision(member, other, readyDecisionHydrated);
     const otherVersion = await topicVersion(member);
@@ -96,11 +101,11 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     for (const page of pages) await expect(understanding(page)).toContainText("What remains independently reviewable?");
     const aligned = await understandingVersion(owner);
     await goToArea(owner, "decision");
-    await expect(panel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${aligned} ·`);
+    await expectTopicVersion(panel(owner), aligned);
     const propose = await form(panel(owner), "Propose decision wording");
     await propose.getByLabel("Decision wording", { exact: true }).fill("Proceed only with reviewable evidence");
-    await submitForm(owner, propose, "Propose decision wording", attributeStatusCommit);
-    // A proposal replaces its form without a status; navigating away before it commits would abandon it.
+    await submitForm(owner, propose, "Propose decision wording", topicCommit("agreement"));
+    // The confirmed proposal's wording is drawn before the pages move on.
     await expect(panel(owner).getByRole("heading", { name: /^Decision wording v1/ })).toBeVisible();
     // The proposed wording appears in each page's decision panel only after that page reads it; load every page fresh before stating.
     for (const page of pages) {
@@ -151,11 +156,11 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await goToArea(member, "decision");
     await expect(panel(member)).toContainText(`“${lostTitle}” has an unavailable original location`);
     await expect(panel(member)).not.toContainText(`${lostTitle} v0 → v1`);
-    await expect(panel(member).getByText(new RegExp(`^Topic v${before + 2} ·`))).toBeVisible();
+    await expectTopicVersion(panel(member), before + 2);
 
     const privateBefore = before + 2;
     await goToArea(owner, "decision");
-    await expect(panel(owner).getByText(new RegExp(`^Topic v${privateBefore} ·`))).toBeVisible();
+    await expectTopicVersion(panel(owner), privateBefore);
     workbench(directory, topic, { WithdrawMaterial: { material_id: privateMaterial, reason: "Private source withdrawn" } });
     await goToArea(owner, "evidence");
     await expect(owner.locator(`#material-${privateMaterial}`)).toContainText("Private source withdrawn");
@@ -229,7 +234,7 @@ async function refuseWorkbench(page: Page, directory: string, topic: string, act
   expect(await claims.allTextContents()).toEqual(before);
 }
 async function topicVersion(page: Page): Promise<number> {
-  return Number((await panel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+  return shownTopicVersion(panel(page));
 }
 /** Runs `check` on each of the topic's four screens in turn; ends on the decision area. */
 async function onEveryArea(page: Page, check: () => Promise<void>) {
@@ -241,18 +246,18 @@ async function onEveryArea(page: Page, check: () => Promise<void>) {
 async function addQuestion(page: Page, question: string) {
   const target = await form(understanding(page), "Add key question");
   await target.getByLabel("Key question", { exact: true }).fill(question);
-  await submitForm(page, target, "Add key question", attributeStatusCommit);
+  await submitForm(page, target, "Add key question", topicCommit("understanding"));
 }
 async function align(page: Page, question: string) {
   const target = await form(understanding(page), "Check understanding");
   await target.getByLabel(question, { exact: true }).fill("Only evidence that remains available can be independently reviewed");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed the present topic context");
-  await submitForm(page, target, "Check understanding", attributeStatusCommit);
+  await submitForm(page, target, "Check understanding", topicCommit("understanding"));
 }
 async function agree(page: Page) {
   const target = await form(panel(page), "Your statement");
   await target.getByRole("combobox", { name: "Statement on this decision", exact: true }).selectOption("Agree");
   await target.getByRole("combobox", { name: "Reason visibility", exact: true }).selectOption("Holder");
   await target.getByLabel("Reason", { exact: true }).fill("Reviewed this context");
-  await submitForm(page, target, "Submit statement", attributeStatusCommit);
+  await submitForm(page, target, "Submit statement", topicCommit("agreement"));
 }

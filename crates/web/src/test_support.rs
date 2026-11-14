@@ -95,18 +95,32 @@ pub(crate) fn render_routed_with_topics(
 
 /// The state the topic frame provides to what it mounts (the authoring forms
 /// keep their drafts there); the workbench read is already applied (the server
-/// never applies one).
+/// never applies one). The understanding and agreement reads are not.
 #[cfg(feature = "server")]
 pub(crate) fn provide_frame(
     data: &ideapot_wire::workbench::TopicWorkbenchWire,
 ) -> crate::topic_frame::TopicFrameState {
+    provide_frame_reads(data, None, None)
+}
+
+/// [`provide_frame`] with the understanding and the agreement read already
+/// applied, as the browser's frame has them once its reads answered.
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame_reads(
+    data: &ideapot_wire::workbench::TopicWorkbenchWire,
+    understanding: Option<ideapot_wire::understanding::TopicUnderstandingWire>,
+    agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
+) -> crate::topic_frame::TopicFrameState {
     use crate::topic_frame::{
-        use_workbench_forms, DetailRequest, FrameLatch, ReadState, TopicFrameState, WorkbenchRead,
-        WorkbenchResult, WorkbenchSnapshot,
+        panel_read_refused, use_workbench_forms, AgreementSnapshot, DetailRequest, FrameLatch,
+        PanelRead, PanelSnapshot, ReadResult, ReadState, TopicFrameState, UnderstandingSnapshot,
+        WorkbenchRead, WorkbenchResult, WorkbenchSnapshot,
     };
     let detail_request = use_signal(|| None::<DetailRequest>);
     let latch = use_signal(FrameLatch::default);
     let workbench_revision = use_signal(|| 0_u64);
+    let understanding_revision = use_signal(|| 0_u64);
+    let agreement_revision = use_signal(|| 0_u64);
     let selected_objection = use_signal(|| None::<ideapot_kernel::Uuid>);
     let session = use_signal(|| None::<ideapot_wire::AiSessionWire>);
     let resource: Resource<WorkbenchResult> =
@@ -121,11 +135,38 @@ pub(crate) fn provide_frame(
         last: Some(snapshot),
         refusal: None,
     });
+    let understanding_resource: Resource<ReadResult<UnderstandingSnapshot>> =
+        use_resource(|| async { Err(ServerFnError::new("pending")) });
+    let understanding_state = use_signal(move || ReadState {
+        last: understanding.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c1".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let agreement_resource: Resource<ReadResult<AgreementSnapshot>> =
+        use_resource(|| async { Err(ServerFnError::new("pending")) });
+    let agreement_state = use_signal(move || ReadState {
+        last: agreement.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c1".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
     crate::online_material::use_online_material(data.topic_id, 0, workbench_revision);
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     let workbench_forms = use_workbench_forms(workbench_revision);
     let material_forms = crate::material_forms::use_material_forms(workbench_revision);
+    let understanding_forms =
+        crate::understanding_forms::use_understanding_forms(understanding_revision);
+    let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
     use_context_provider(|| TopicFrameState {
         detail_request,
         workbench_revision,
@@ -138,7 +179,23 @@ pub(crate) fn provide_frame(
             resource,
             state,
             latch,
+            refused: crate::refusal::topic_read_refusal,
         },
+        understanding: PanelRead {
+            resource: understanding_resource,
+            state: understanding_state,
+            latch,
+            refused: panel_read_refused,
+        },
+        agreement: PanelRead {
+            resource: agreement_resource,
+            state: agreement_state,
+            latch,
+            refused: panel_read_refused,
+        },
+        understanding_forms,
+        agreement_forms,
+        agreement_revision,
         share_material,
     })
 }

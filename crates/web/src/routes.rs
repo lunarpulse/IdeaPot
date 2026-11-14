@@ -21,7 +21,7 @@ use crate::artifacts::{Artifacts, Handoff};
 use crate::client_relay::ClientRelay;
 use crate::components::shell::SheetPanel;
 use crate::concept::Concepts;
-use crate::context_header::{ContentView, Freshness, HeaderFacts, PurposeChange, TopicContext};
+use crate::context_header::{ContentView, HeaderFacts, PurposeChange, TopicContext};
 use crate::home::Home;
 use crate::i18n::{use_text, Msg};
 use crate::impact::ImpactReview;
@@ -1707,7 +1707,23 @@ fn TopicFrame() -> Element {
         return rsx! {};
     };
     rsx! {
-        FrameTopic { key: "{id}", id }
+        TopicScope { id: id.clone(),
+            FrameTopic { id }
+        }
+    }
+}
+
+/// Renders `children` for one topic and again, from nothing, for another: a `key`
+/// remounts only inside a list (Dioxus never compares the keys of a single
+/// node), so the one topic is the one item of a keyed loop. Everything the
+/// frame owns (its reads, latch, drafts, requests and previews) lives below
+/// this and so never outlives the topic it was made for.
+#[component]
+fn TopicScope(id: String, children: Element) -> Element {
+    rsx! {
+        for id in [id] {
+            Fragment { key: "{id}", {children.clone()} }
+        }
     }
 }
 
@@ -1792,6 +1808,40 @@ fn FrameTopic(id: String) -> Element {
         selected_objection,
         latch,
     );
+    // The understanding and the agreement are read here too, once for all four
+    // screens (the overview's state line, the member table of both panels, the
+    // header's one line of how current it all is).
+    let understanding_revision = use_signal(|| 0_u64);
+    let agreement_revision = use_signal(|| 0_u64);
+    let understanding = crate::understanding::use_understanding_read(
+        id.clone(),
+        understanding_revision,
+        read_again,
+        latch,
+    );
+    let agreement =
+        crate::agreement::use_agreement_read(id.clone(), agreement_revision, read_again, latch);
+    let understanding_forms =
+        crate::understanding_forms::use_understanding_forms(understanding_revision);
+    let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
+    // And the decision screen's, with the agreement read they are compared
+    // with: a conflicted proposal becomes the revision there.
+    let agreement_reload = agreement
+        .snapshot()
+        .map(|snapshot| (snapshot.reload, snapshot.data.clone()));
+    use_effect(use_reactive!(|agreement_reload| {
+        if let Some((generation, data)) = agreement_reload {
+            agreement_forms.observe_reload(generation, &data);
+        }
+    }));
+    // The same for the understanding screen's forms, by the generation of the
+    // understanding read.
+    let understanding_reload = understanding.snapshot().map(|snapshot| snapshot.reload);
+    use_effect(use_reactive!(|understanding_reload| {
+        if let Some(generation) = understanding_reload {
+            understanding_forms.observe_reload(generation);
+        }
+    }));
     // An explicit read again is seen here, not by whichever screen shows a
     // form: a conflicted draft is discarded even while its screen is away.
     let applied_reload = workbench.snapshot().map(|snapshot| snapshot.reload);
@@ -1824,6 +1874,11 @@ fn FrameTopic(id: String) -> Element {
         selected_objection,
         session,
         workbench,
+        understanding,
+        agreement,
+        understanding_forms,
+        agreement_forms,
+        agreement_revision,
         share_material,
     });
     use_context_provider(|| AnchorScope {
@@ -1869,20 +1924,25 @@ fn FrameTopic(id: String) -> Element {
             },
         )
     };
-    // A coded refusal of either read removes the protected state.
-    let fresh_refusal = topic_refusal.or(workbench.latest_refusal());
-    let refusal = fresh_refusal.or(workbench.refusal());
-    // The frame has one refusal: either read's coded refusal latches it and
-    // drops what the workbench read retained (see `FrameLatch`).
-    use_effect(use_reactive!(|fresh_refusal| {
-        if let Some(refusal) = fresh_refusal {
-            if latch.peek().in_force().is_none() {
-                latch.write().refuse(refusal);
-                let mut retained = workbench.state;
-                retained.write().purge(refusal);
-            }
-        }
-    }));
+    // A coded refusal of any read removes the protected state: the frame has
+    // one refusal, and every read's retained data and the S-07 and S-08 forms
+    // go with it (see `use_frame_refusal`).
+    let purge_workbench = use_callback(move |refusal: crate::refusal::Refusal| {
+        let mut retained = workbench.state;
+        retained.write().purge(refusal);
+    });
+    let refusal = crate::topic_frame::use_frame_refusal(
+        topic_refusal.or(workbench.latest_refusal()),
+        workbench.refusal(),
+        crate::topic_frame::PanelFrame {
+            understanding,
+            agreement,
+            understanding_forms,
+            agreement_forms,
+        },
+        latch,
+        purge_workbench,
+    );
     // Tests stand in for the browser's refused read.
     #[cfg(test)]
     let refusal = refusal.or(try_use_context::<SeededRefusal>().map(|seeded| seeded.0));
@@ -1959,13 +2019,15 @@ fn FrameTopic(id: String) -> Element {
         )
     );
     // How current the screens are, as the header says it in one line.
-    let freshness = if refresh_failed || workbench.failed() {
-        Freshness::NotCurrent
-    } else if workbench.updating() || !resource.finished() {
-        Freshness::Updating
-    } else {
-        Freshness::Current
-    };
+    let freshness = crate::topic_frame::frame_freshness([
+        crate::topic_frame::ReadStatus {
+            failed: refresh_failed,
+            updating: !resource.finished(),
+        },
+        workbench.status(),
+        understanding.status(),
+        agreement.status(),
+    ]);
     // The header's purpose and versions: the applied workbench read of this
     // topic, only while the frame shows an accessible topic.
     let facts = cursor
@@ -2498,5 +2560,117 @@ mod private_question_state_tests {
         assert!(private_question_input_disabled(Some(&session), false));
         session.resumed = true;
         assert!(!private_question_input_disabled(Some(&session), false));
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod topic_scope_tests {
+    use dioxus::prelude::*;
+    use ideapot_kernel::Uuid;
+
+    use super::TopicScope;
+
+    /// The topic the harness shows, and the topic a draft was typed on.
+    #[derive(Clone, Copy)]
+    struct Shown {
+        topic: Signal<String>,
+        typed_on: Signal<Option<String>>,
+    }
+
+    /// What the frame makes for a topic: the S-07 and S-08 form stores (the
+    /// `Uuid::nil()` slot is the one every form of a topic uses).
+    #[component]
+    fn Frame(id: String) -> Element {
+        let shown = use_context::<Shown>();
+        let understanding_revision = use_signal(|| 0_u64);
+        let agreement_revision = use_signal(|| 0_u64);
+        let understanding_forms =
+            crate::understanding_forms::use_understanding_forms(understanding_revision);
+        let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
+        let mine = id.clone();
+        use_effect(move || {
+            if shown.typed_on.read().as_deref() == Some(mine.as_str()) {
+                let mut key_question = understanding_forms.key_question.slot(Uuid::nil()).on_demand;
+                key_question.write().open = true;
+                let mut statement = agreement_forms.statement.slot(Uuid::nil()).on_demand;
+                statement.write().open = true;
+            }
+        });
+        let key_question_open = understanding_forms
+            .key_question
+            .slot(Uuid::nil())
+            .on_demand
+            .read()
+            .open;
+        let statement_open = agreement_forms
+            .statement
+            .slot(Uuid::nil())
+            .on_demand
+            .read()
+            .open;
+        rsx! {
+            p { "topic={id} key_question_open={key_question_open} statement_open={statement_open}" }
+        }
+    }
+
+    #[component]
+    fn Harness() -> Element {
+        let shown = use_context::<Shown>();
+        rsx! {
+            TopicScope { id: shown.topic.read().clone(),
+                Frame { id: shown.topic.read().clone() }
+            }
+        }
+    }
+
+    fn render(dom: &mut VirtualDom) -> String {
+        for _ in 0..4 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dioxus_ssr::render(dom)
+    }
+
+    #[test]
+    fn a_draft_typed_on_one_topic_is_gone_on_the_next() {
+        let mut dom = VirtualDom::new(Harness);
+        let shown = dom.in_scope(ScopeId::ROOT, || Shown {
+            topic: Signal::new("a".into()),
+            typed_on: Signal::new(None),
+        });
+        dom.provide_root_context(shown);
+        dom.rebuild_in_place();
+        assert!(render(&mut dom).contains("topic=a key_question_open=false statement_open=false"));
+        // A draft is typed on A (and kept through other screens of A).
+        dom.in_runtime(|| {
+            let mut typed_on = shown.typed_on;
+            typed_on.set(Some("a".into()));
+        });
+        assert!(
+            render(&mut dom).contains("topic=a key_question_open=true statement_open=true"),
+            "positive control: the draft is there on A"
+        );
+        // The topic switches to B: nothing of A's survives, so it can never
+        // be submitted to B.
+        dom.in_runtime(|| {
+            let mut topic = shown.topic;
+            topic.set("b".into());
+        });
+        let html = render(&mut dom);
+        assert!(
+            html.contains("topic=b key_question_open=false statement_open=false"),
+            "{html}"
+        );
+        // And back: A starts empty again too.
+        dom.in_runtime(|| {
+            let mut topic = shown.topic;
+            topic.set("a".into());
+            let mut typed_on = shown.typed_on;
+            typed_on.set(None);
+        });
+        let html = render(&mut dom);
+        assert!(
+            html.contains("topic=a key_question_open=false statement_open=false"),
+            "{html}"
+        );
     }
 }

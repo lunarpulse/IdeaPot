@@ -1285,6 +1285,220 @@
     }
   }
 
+  /* alignment-record and consensus-panel (DESIGN): the table of members, one
+   * named state with a symbol per cell. The symbol is drawn here (an empty
+   * alternative text keeps it out of the accessible name); every state has the
+   * same colour, so colour carries nothing. */
+  .alignment-record {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .consensus-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+    box-sizing: border-box;
+    padding: var(--ds-space-5);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-md);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .alignment-record h2,
+  .alignment-record h3,
+  .alignment-record h4,
+  .alignment-record p,
+  .consensus-panel h2,
+  .consensus-panel h3,
+  .consensus-panel h4,
+  .consensus-panel p {
+    margin: 0;
+  }
+  .alignment-record__entry {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+    overflow-wrap: anywhere;
+  }
+  .alignment-record__entry p,
+  .alignment-record__entry h4 {
+    margin: 0;
+  }
+  .alignment-record__list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    margin: 0;
+    padding-left: var(--ds-space-5);
+  }
+  .alignment-record__text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .member-states__scroll {
+    box-sizing: border-box;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .member-states {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .member-states__caption {
+    padding-bottom: var(--ds-space-2);
+    text-align: left;
+  }
+  .member-states th,
+  .member-states td {
+    padding: var(--ds-space-2);
+    border: 1px solid var(--ds-color-border);
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .member-states thead th {
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .member-states td p,
+  .member-states th p {
+    margin: 0;
+  }
+  .state-mark {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--ds-space-1);
+    color: var(--ds-color-ink-primary);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .state-mark::before,
+  .consensus-panel__tally::before {
+    font-weight: 700;
+  }
+  .state-mark[data-state="aligned"]::before {
+    content: "✓" / "";
+  }
+  .state-mark[data-state="held"]::before {
+    content: "◐" / "";
+  }
+  .state-mark[data-state="not-current"]::before {
+    content: "↻" / "";
+  }
+  .state-mark[data-state="none"]::before {
+    content: "–" / "";
+  }
+  .state-mark[data-state="limit"]::before {
+    content: "⊘" / "";
+  }
+  .state-mark[data-state="support"]::before {
+    content: "▲" / "";
+  }
+  .state-mark[data-state="oppose"]::before {
+    content: "▼" / "";
+  }
+  .state-mark[data-state="undecided"]::before {
+    content: "◇" / "";
+  }
+  .state-mark[data-state="none-shared"]::before {
+    content: "–" / "";
+  }
+  .state-mark[data-state="agree"]::before {
+    content: "✓" / "";
+  }
+  .state-mark[data-state="dissent"]::before {
+    content: "≠" / "";
+  }
+  .state-mark[data-state="hold"]::before {
+    content: "◐" / "";
+  }
+  .state-mark[data-state="not-stated"]::before {
+    content: "–" / "";
+  }
+  .state-mark[data-state="earlier"]::before {
+    content: "↻" / "";
+  }
+  .state-mark[data-state="not-related"]::before {
+    content: "·" / "";
+  }
+  .state-mark[data-state="no-decision"]::before {
+    content: "–" / "";
+  }
+  .consensus-panel__tally {
+    display: flex;
+    align-items: baseline;
+    gap: var(--ds-space-2);
+    margin: 0;
+    color: var(--ds-color-ink-primary);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .consensus-panel__tally[data-state="consensus"]::before {
+    content: "✓" / "";
+  }
+  .consensus-panel__tally[data-state="not-consensus"]::before {
+    content: "✕" / "";
+  }
+  .consensus-panel__change {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .consensus-panel__change h3,
+  .consensus-panel__change p,
+  .consensus-panel__change ul {
+    margin: 0;
+  }
+  .limit-line {
+    margin: 0;
+    color: var(--ds-color-ink-primary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+
+  .member-states__row:focus,
+  .member-states__scroll:focus-visible,
+  .alignment-record__entry:focus,
+  .consensus-panel__wording:focus {
+    outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
+    outline-offset: var(--ds-space-1);
+  }
+
   .claim-record:focus,
   .source-record:focus,
   .focus-target:focus,

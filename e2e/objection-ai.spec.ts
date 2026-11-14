@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { commit, decisionPanel, form, openDecision, openEvidence, signIn } from "./support";
+import { commit, decisionPanel, form, openDecision, openEvidence, shownTopicVersion, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -156,10 +156,7 @@ function cite(directory: string, topic: string, material_id: string) {
   return command(directory, topic, { RecordClaim: { body: "A claim requiring review", form: "Claim", state: "Uncertainty", evidence: [{ material_id, version: 1 }], condition: null, scope: null, review_result: null } });
 }
 async function topicVersion(page: Page) {
-  const panel = decisionPanel(page);
-  const version = panel.locator("[data-reflected-cursor] > p").first();
-  await expect(version).toContainText("Topic v");
-  return Number((await version.innerText()).match(/Topic v(\d+)/)![1]);
+  return shownTopicVersion(decisionPanel(page));
 }
 async function raise(record: Locator, reason: string, material: string) {
   const target = await form(record, "Raise objection");

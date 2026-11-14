@@ -7,7 +7,7 @@ import type { Browser, Page, Request } from "@playwright/test";
 import {
   acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionReasons, attentionRead, attentionText, checkUnderstanding, clientQuestion,
   clientRelay, clientRelayRead, clientReview, clientStatement, clientUnconfirmed, cliLive, commitWorkbench, containsJsonString, contextCause, contextRowCause,
-  contextSummary, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, decisionPanel, disclosure, escape, events, executionItem,
+  contextSummary, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, decisionPanel, expectTopicVersion, disclosure, escape, events, executionItem,
   executionRequest, executions, executionsRead, form, goToArea, haltedClosed, haltedOpen, haltedState, impactAt, impactChange, interpretations, itemByKey, laterResult, live,
   noInterpretation, noLeaks, noRelayRecords, noResponseKind, notificationKeys, officialContent, officializeFrom, officialReview, onlyIds, openClientRelay,
   openDecision, openHeading, openImpactReview, openOfficialView, openResultPreview, openTopic, openTopicAttention, openWorkbench, opened, outcomeLabel, pastReview,
@@ -575,7 +575,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(corrections(ctab, 1)).toHaveCount(1);
       for (const page of [owner, observer]) {
         await goToArea(page, "understanding");
-        await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${tc} ·`, cliLive);
+        await expectTopicVersion(understanding(page), tc, cliLive);
       }
       await checkUnderstanding(owner, flow.question, text.second.ownerAnswer, text.second.ownerCheck);
       await checkUnderstanding(observer, flow.question, text.second.observerAnswer, text.second.observerCheck);
@@ -764,7 +764,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const summaries = pages.map(page => relaySummaryRead<Summary>(page, value => value.official?.official_version === 3));
       for (const page of [owner, observer]) {
         await goToArea(page, "understanding");
-        await expect(understanding(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t3} ·`, cliLive);
+        await expectTopicVersion(understanding(page), t3, cliLive);
       }
       await checkUnderstanding(owner, flow.question, text.third.ownerAnswer, text.third.ownerCheck);
       await checkUnderstanding(observer, flow.question, text.third.observerAnswer, text.third.observerCheck);

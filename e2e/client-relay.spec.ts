@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  clientQuestion, clientRelay, clientRelayRead, clientRelayUnknown, cliLive, commandId, decisionPanel, disclosure, escape, events, fillClientAnswer, form,
+  clientQuestion, clientRelay, clientRelayRead, clientRelayUnknown, cliLive, commandId, decisionPanel, decisionPanelText, disclosure, escape, events, fillClientAnswer, form,
   freshCommand as fresh, live, noLeaks, notificationKeys, openClientRelay, openDecision, openTopic, poseClientQuestion, probe, recordClientAnswer, reflected, reloadClientRelay, replay,
-  routes, run, seedTopicAccounts, settledTopicText, signIn, topicLine, utcDay, utcMidnight as midnight, uuid,
+  routes, run, seedTopicAccounts, signIn, topicLine, utcDay, utcMidnight as midnight, uuid,
 } from "./support";
 import type { ClientRelayResult } from "./support";
 
@@ -46,7 +46,6 @@ const resultKeys = ["cursor", "question", "statement"];
 const readKeys = ["questions", "read_at_micros", "schema_version", "topic_version"];
 const questionKeys = ["answers", "author", "posed_at_micros", "question", "status", "text", "topic_version"];
 const answerKeys = ["channel", "quote", "recorded_at_micros", "recorder", "source_time_micros", "speaker", "statement", "topic_version"];
-const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
 
 const writtenBy = (handle: string, topic: number) => new RegExp(`^${escape(`Written by ${handle} at Topic v${topic} · `)}.+ UTC$`);
 
@@ -75,7 +74,7 @@ test("a member who is not related keeps client questions and the owner records a
     await reflected(decisionPanel(owner));
     const versionLine = await topicLine(owner).innerText();
     const a = Number(versionLine.match(/Topic v(\d+)$/)![1]);
-    const decisionBefore = (await settledTopicText(owner, decisionPanel(owner))).replace(readAt, "Read at [read timestamp]");
+    const decisionBefore = await decisionPanelText(owner);
 
     // The consultant opens S-11 from the overview's client relay summary link: no questions yet, at the current topic version.
     await openTopic(consultant, topic);
@@ -195,7 +194,7 @@ test("a member who is not related keeps client questions and the owner records a
     await openDecision(owner, topic);
     await reflected(decisionPanel(owner));
     await expect(topicLine(owner)).toHaveText(versionLine);
-    expect((await settledTopicText(owner, decisionPanel(owner))).replace(readAt, "Read at [read timestamp]")).toBe(decisionBefore);
+    expect(await decisionPanelText(owner)).toBe(decisionBefore);
   } finally { await fixture.close(); }
 });
 

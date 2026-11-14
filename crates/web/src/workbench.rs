@@ -337,7 +337,7 @@ pub(crate) fn use_workbench_read(
             }
         }
         let mut next = state.peek().clone();
-        next.apply(result);
+        next.apply(result, crate::refusal::topic_read_refusal);
         if *state.peek() != next {
             state.set(next);
         }
@@ -346,6 +346,7 @@ pub(crate) fn use_workbench_read(
         resource,
         state,
         latch,
+        refused: crate::refusal::topic_read_refusal,
     }
 }
 
@@ -377,6 +378,47 @@ pub(crate) const KNOWN_REASON: &str = "Known reason";
 pub(crate) const RESOLUTION: &str = "Resolution";
 pub(crate) const TARGET_CITED_EVIDENCE: &str = "Target cited evidence";
 pub(crate) const RELATION_KIND: &str = "Relation kind";
+/// The field names of the S-07 and S-08 forms (`SERVER_FIELD_ERRORS` ties the
+/// services' sentences to them) and the tokens their choices send.
+pub(crate) const KEY_QUESTION: &str = "Key question";
+/// The key the reason of an understanding check, a stance and a statement is
+/// tied to (one sentence, three forms; the control's label is the catalog's).
+pub(crate) const ALIGNMENT_REASON: &str = "Alignment reason";
+pub(crate) const STANCE_POSITION: &str = "Position";
+pub(crate) const VISIBILITY: &str = "Visibility";
+pub(crate) const STATEMENT_POSITION: &str = "Statement on this decision";
+pub(crate) const REASON_VISIBILITY: &str = "Reason visibility";
+pub(crate) const DECISION_WORDING: &str = "Decision wording";
+pub(crate) const REVISION_REASON: &str = "Reason for revision";
+pub(crate) const PREMISES: &str = "Premises";
+pub(crate) const STANCE_SUPPORT: &str = "Support";
+pub(crate) const STANCE_OPPOSE: &str = "Oppose";
+pub(crate) const STANCE_UNDECIDED: &str = "Undecided";
+pub(crate) const STANCE_ONLY_ME: &str = "Holder";
+pub(crate) const STANCE_TOPIC_MEMBERS: &str = "TopicMembers";
+pub(crate) const STATEMENT_AGREE: &str = "Agree";
+pub(crate) const STATEMENT_DISSENT: &str = "Dissent";
+pub(crate) const STATEMENT_HOLD: &str = "Hold";
+pub(crate) const REASON_ONLY_ME: &str = "Holder";
+pub(crate) const REASON_RELATED_MEMBERS: &str = "RelatedMembers";
+/// The server's outcome of an understanding check, and of the consensus.
+pub(crate) const OUTCOME_ALIGNED: &str = "Aligned";
+pub(crate) const OUTCOME_CONSENSUS: &str = "Consensus";
+/// The kinds of cause a change of the context names.
+pub(crate) const CAUSE_MATERIAL_WITHDRAWN: &str = "MaterialWithdrawn";
+pub(crate) const CAUSE_MATERIAL_ACCESS_LOST: &str = "MaterialAccessLost";
+/// Why the consensus does not allow a preview (`ConsensusWire::block_reason`).
+pub(crate) const BLOCK_NO_DECISION: &str = "NoDecision";
+pub(crate) const BLOCK_TOO_FEW: &str = "TooFewRelatedMembers";
+pub(crate) const BLOCK_NOT_CURRENT: &str = "StatementsNotCurrent";
+pub(crate) const BLOCK_AGREEMENT_MISSING: &str = "AgreementMissing";
+/// The sentences the officialization refuses with that the screen tells as
+/// they are.
+pub(crate) const OFFICIALIZE_NEEDS_AGREEMENT: &str = "Officializing requires explicit agreement from every related member on the current wording at the current topic version.";
+pub(crate) const OFFICIALIZE_ALREADY: &str =
+    "This wording is already official at the current topic version.";
+pub(crate) const OFFICIALIZE_ONLY_RELATED: &str =
+    "Only related members can officialize this decision.";
 pub(crate) const TO_CLAIM: &str = "To claim";
 pub(crate) const RELATION_DEPENDS_ON: &str = "Depends on";
 pub(crate) const RELATION_DISPUTES: &str = "Disputes";
@@ -985,26 +1027,6 @@ pub(crate) fn focus_was_lost() -> bool {
     }
 }
 
-pub(crate) fn submission_failure(error: ServerFnError) -> (String, bool) {
-    // The code, never the message text, says the topic is unreachable.
-    if crate::refusal::topic_read_refusal(&error).is_some() {
-        return ("Topic unavailable".into(), false);
-    }
-    match error {
-        ServerFnError::ServerError { message, .. }
-            if message != "Topic workbench unavailable" =>
-        {
-            let conflict = message == "Context changed since you loaded it; reload to compare";
-            let text = format!("Not committed: {message}. Your inputs are retained.");
-            (text, conflict)
-        }
-        _ => (
-            "Outcome unknown: the workbench could not confirm the result. Your inputs are retained; submit again to confirm (the same request is reused).".into(),
-            false,
-        ),
-    }
-}
-
 /// The field-error key of the cited client statements.
 pub(crate) const CLIENT_STATEMENTS: &str = "Client statements";
 /// The server's limit and wording.
@@ -1120,6 +1142,17 @@ pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         CLIENT_STATEMENTS,
     ),
     ("Choose a relation kind", "Relation kind"),
+    // S-07 and S-08: the sentences the services refuse with, tied to the
+    // field of the form that drew it.
+    ("Key question is required", KEY_QUESTION),
+    ("Reason is required", ALIGNMENT_REASON),
+    ("Choose a position", STANCE_POSITION),
+    ("Choose a position", STATEMENT_POSITION),
+    ("Choose who can see your stance", VISIBILITY),
+    ("Choose who can see your reason", REASON_VISIBILITY),
+    ("Decision wording is required", DECISION_WORDING),
+    ("Reason for revision is required", REVISION_REASON),
+    ("Only a person can link premises to a decision.", PREMISES),
     (
         "an if-premise cannot become a verified fact directly",
         VERIFICATION_STATE,
@@ -1232,7 +1265,9 @@ mod tests {
                 || crate::objection_forms::tests::server_message_is_linked(message)
                 || crate::topic_forms::tests::server_message_is_linked(message)
                 || crate::relation_form::tests::server_message_is_linked(message)
-                || crate::material_forms::tests::server_message_is_linked(message);
+                || crate::material_forms::tests::server_message_is_linked(message)
+                || crate::understanding_forms::tests::server_message_is_linked(message)
+                || crate::agreement_forms::tests::server_message_is_linked(message);
             assert!(rendered, "unreachable field mapping: {message}");
         }
         // The rows this table gained for the relation and review forms are
@@ -1476,41 +1511,6 @@ mod tests {
                 assert!(!html.contains("<p"));
             }
         }
-    }
-
-    #[test]
-    fn submission_failures_distinguish_rejection_from_unknown_outcomes() {
-        // The code, never the message text, says the topic is unreachable.
-        assert_eq!(
-            submission_failure(crate::routes::topic_refused("not found")),
-            ("Topic unavailable".into(), false)
-        );
-        let (message, reset) = submission_failure(ServerFnError::new("not found"));
-        assert!(!reset);
-        assert!(
-            message.starts_with("Not committed: not found."),
-            "{message}"
-        );
-        let (message, reset) = submission_failure(ServerFnError::new(
-            "Context changed since you loaded it; reload to compare",
-        ));
-        assert!(reset);
-        assert!(message.starts_with("Not committed:"));
-        assert!(message.contains("Your inputs are retained."));
-        let (message, reset) = submission_failure(ServerFnError::new("A condition is required"));
-        assert!(!reset);
-        assert!(message.starts_with("Not committed:"));
-        let (message, reset) =
-            submission_failure(ServerFnError::StreamError("not found conflict".into()));
-        assert!(!reset);
-        assert!(message.starts_with("Outcome unknown:"));
-        assert!(message.contains("same request is reused"));
-        let (message, reset) =
-            submission_failure(ServerFnError::new("Topic workbench unavailable"));
-        assert!(!reset);
-        assert!(message.starts_with("Outcome unknown:"));
-        assert!(message.contains("Your inputs are retained"));
-        assert!(message.contains("same request is reused"));
     }
 
     #[test]

@@ -5,7 +5,11 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
-import { contextSummary, decisionPanel as panel, form, goToArea, materialBody, noLeaks, partialPerspectiveNotice, readyOverview, reloadWorkbench, routes, sharingPreview, signIn, submitForm, topicCommit, understanding, workbenchRoot } from "./support";
+import {
+  contextSummary, decisionPanel as panel, expectActionAllowed, expectTopicVersion, form, goToArea, keyQuestions, materialBody, memberRow, noLeaks,
+  partialPerspectiveNotice, readyOverview, reloadWorkbench, routes, sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding,
+  workbenchRoot,
+} from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["jimin", "junho", "minseo"];
@@ -161,15 +165,15 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const add = await form(understanding(jimin), "Add key question");
     await add.getByLabel("Key question", { exact: true }).fill(keyQuestion);
     await submitForm(jimin, add, "Add key question", topicCommit("understanding"));
-    await expect(understanding(jimin).getByRole("article").getByText(keyQuestion, { exact: true })).toBeVisible();
+    await expect(keyQuestions(understanding(jimin)).getByText(keyQuestion, { exact: true })).toBeVisible();
     const version = await topicVersion(jimin);
     const answers = handles.map(handle => `No self-service approval; confirm availability or re-check scope. ${handle} ${unique}`);
     const reasons = handles.map(handle => `I understand the guided-only boundary. ${handle} ${unique}`);
     for (const [index, page] of pages.entries()) {
       await goToArea(page, "decision");
-      await expect(panel(page).getByText(new RegExp(`^Topic v${version} ·`))).toBeVisible();
+      await expectTopicVersion(panel(page), version);
       await goToArea(page, "understanding");
-      await expect(understanding(page).getByRole("article").getByText(keyQuestion, { exact: true })).toBeVisible();
+      await expect(keyQuestions(understanding(page)).getByText(keyQuestion, { exact: true })).toBeVisible();
       const check = await form(understanding(page), "Check understanding");
       await check.getByLabel(keyQuestion, { exact: true }).fill(answers[index]);
       await expect(check.getByRole("checkbox", { name: `Meaning still unclear: ${keyQuestion}`, exact: true })).not.toBeChecked();
@@ -182,9 +186,14 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await stance.getByRole("combobox", { name: "Position", exact: true }).selectOption("Oppose");
     await stance.getByRole("combobox", { name: "Visibility", exact: true }).selectOption({ label: "Topic members" });
     await stance.getByLabel("Reason", { exact: true }).fill("I understand the boundary but oppose proceeding without confirmed availability.");
+    const stanceReason = "I understand the boundary but oppose proceeding without confirmed availability.";
     await submitForm(junho, stance, "Record stance", topicCommit("understanding"));
     await expect(understanding(junho).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
-    await expect(understanding(jimin).getByText("junho: Oppose", { exact: true })).toBeVisible();
+    // The shared stance is in junho's row of jimin's table: its own column, with its reason.
+    const junhoRow = memberRow(understanding(jimin), "junho");
+    await expect(stateCell(junhoRow, "Stance")).toHaveText("Oppose");
+    await expect(stateCell(junhoRow, "Stance")).toHaveAttribute("data-state", "oppose");
+    await expect(junhoRow).toContainText(stanceReason);
     for (const [index, page] of pages.entries()) {
       await noLeaks(page, answers.filter((_, other) => other !== index).concat(reasons.filter((_, other) => other !== index)));
     }
@@ -227,7 +236,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await goToArea(junho, "understanding");
     await expect(understanding(junho).getByText("junho: Oppose", { exact: true })).toBeVisible();
     await expect(understanding(junho).getByText(`Aligned at Topic v${version}.`, { exact: true })).toBeVisible();
-    await expect(previewButton).toHaveAttribute("aria-disabled", "false");
+    await expectActionAllowed(previewButton);
     await previewButton.click();
     const official = panel(jimin).getByRole("region", { name: "Official content preview", exact: true });
     await expect(official).toBeVisible();
@@ -296,9 +305,4 @@ async function registerMaterial(page: Page, title: string, filename: string): Pr
   await expect(registration.getByText(readFileSync(materialPath(filename), "utf8"), { exact: true })).toBeVisible();
   await registration.getByRole("combobox", { name: "Audience", exact: true }).selectOption({ label: "Topic members" });
   return (await submitForm(page, registration, "Register material", topicCommit("workbench"))).target_id;
-}
-async function topicVersion(page: Page): Promise<number> {
-  const header = understanding(page).locator("[data-reflected-cursor] > p").first();
-  await expect(header).toContainText(/Topic v\d+/);
-  return Number((await header.innerText()).match(/Topic v(\d+)/)![1]);
 }

@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
   agreeOnWording, ask, decisionPanel, expectTopicVersionOf, goToArea, kinds, live, noLeaks, openSession,
-  privatePanel, probe, refinementRegion, register, reloadReflected, remaining, replay,
+  privatePanel, probe, readAgainReflected, refinementRegion, register, remaining, replay, shownTopicVersion,
   setupDecisionTopic, submitRefinement, suggestWording, uuids as uuid, wordingChange, wordingClarification, workbench,
 } from "./support";
 import type { WordingClarificationPayload } from "./support";
@@ -16,7 +16,8 @@ const onlyRelated = "Only related members can request an AI wording suggestion."
 const secrets = ["Synthetic clarified wording", "Synthetic point"];
 const item = (page: Page, n: number) => wordingClarification(page).locator(`#wording-clarification-${n}`);
 const questions = async (page: Page) => Number((await remaining(page).innerText()).match(/\d+$/)![0]);
-const readAgreement = (page: Page) => reloadReflected<Record<string, unknown>>(page, decisionPanel(page), "Reload decision", "read_topic_agreement_reflected");
+/** The S-08 read the panel applied after the header's `Read again`. */
+const readAgreement = (page: Page) => readAgainReflected<Record<string, unknown>>(page, decisionPanel(page), "read_topic_agreement_reflected");
 function withoutReadAt(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutReadAt);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "read_at_micros").map(([key, entry]) => [key, withoutReadAt(entry)]));
@@ -164,9 +165,9 @@ test("changed cited evidence stales a suggestion, rejects an old input version f
     expect(first.response.ok(), await first.response.text()).toBe(true);
     const afterFirst = await questions(owner);
     workbench(fixture.directory, fixture.topic, "tracer_owner", { ReviseMaterial: { material_id: fixture.material, version: 1, filename: "pilot-log.md", body: `# Pilot log revised ${fixture.unique}`, reason: `Correct pilot log ${fixture.unique}` } });
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).not.toContainText(`Topic v${fixture.flow.topicVersion} ·`, live);
+    await expect.poll(() => shownTopicVersion(decisionPanel(owner)), live).not.toBe(fixture.flow.topicVersion);
     for (const page of fixture.pages.slice(1)) await expectTopicVersionOf(decisionPanel(page), decisionPanel(owner));
-    const now = Number((await decisionPanel(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+    const now = await shownTopicVersion(decisionPanel(owner));
     await expect(item(owner, 1)).toHaveAttribute("data-clarification-status", "stale");
     await expect(item(owner, 1).getByText(`Stale: the topic context is now Topic v${now}. This suggestion was made at Topic v${fixture.flow.topicVersion}.`, { exact: true })).toBeVisible();
     await expect(item(owner, 1).getByText("Stale: Evidence changed — regenerate before use", { exact: true })).toBeVisible(live);

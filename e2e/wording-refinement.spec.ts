@@ -3,9 +3,9 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import type { OfficializePayload } from "./support";
 import {
-  agreeOnWording, commandId, conflict, decisionPanel, expectTopicVersionOf, live, officialContent, officialize, openDisclosure, openOfficialView, openPreview,
-  openRefinement, previewOpener, previewRegion, refinementRegion, register, reloadReflected, replay, setupDecisionTopic, stateDecision, submitRefinement, wordingChange,
-  workbench,
+  agreeOnWording, commandId, conflict, decisionPanel, expectTopicVersion, expectTopicVersionOf, live, officialContent, officialize, openDisclosure, openOfficialView, openPreview,
+  openRefinement, previewOpener, previewRegion, readAgainReflected, refinementRegion, register, reloadReflected, replay, setupDecisionTopic, stateDecision, submitRefinement, wordingChange,
+  expectExperienceFloor, workbench,
 } from "./support";
 
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -27,7 +27,7 @@ const base = (wording: number, topic: number) => `Refining decision wording v${w
 const unchanged = (wording: number) => `No changes from decision wording v${wording}. The preview can be officialized as it is.`;
 const changed = (wording: number, fields: string) => `Changed from decision wording v${wording}: ${fields}. This cannot be officialized directly.`;
 const nothingToSubmit = (wording: number) => `Nothing to submit: the refinement matches decision wording v${wording}. Officialize the preview as it is, or change the wording, conditions or uncertainty.`;
-const reasonMissing = "Enter a reason for the new wording version.";
+const reasonMissing = "Reason for revision is required";
 const conflictShown = "Not submitted: the topic or the decision wording changed after your preview. Your refinement is kept. Reload the decision to compare it with the current wording, then submit again.";
 const unknownShown = "Outcome unknown: the new wording version may or may not have been recorded. Your refinement is kept; submit again to confirm (the same request is reused).";
 const submitted = (wording: number) => `Submitted as decision wording v${wording}. It is not official: every related member must state on it again before it can be officialized.`;
@@ -41,7 +41,8 @@ const reviseKeys = ["conditions", "reason", "topic_version", "uncertainty", "wor
 const officializeKeys = ["command_id", "topic_id", "topic_version", "wording_version"];
 
 const label = (region: Locator, name: string) => region.getByLabel(name, { exact: true });
-const readAgreement = (page: Page) => reloadReflected<AgreementRead>(page, decisionPanel(page), "Reload decision", "read_topic_agreement_reflected");
+/** The S-08 read the panel applied after the header's `Read again`. */
+const readAgreement = (page: Page) => readAgainReflected<AgreementRead>(page, decisionPanel(page), "read_topic_agreement_reflected");
 const readOfficial = (page: Page) => reloadReflected<OfficialContentRead>(page, officialContent(page), "Reload official content", "read_official_content_reflected");
 
 /** Every `submit_agreement` request `page` sends from now on. */
@@ -75,6 +76,8 @@ test("a one-letter refinement in the preview becomes a new wording version that 
     const preview = await openPreview(observer);
     await expect(preview.locator("#refine-wording-help")).toHaveText(refineHelp);
     await expect(preview.getByRole("button", { name: "Refine wording", exact: true })).toHaveAccessibleDescription(refineHelp);
+    // The opener of the editor, beside the preview it belongs to, meets the floor before it opens.
+    await expectExperienceFloor(preview, { present: [preview.getByRole("button", { name: "Refine wording", exact: true })] });
     const editor = await openRefinement(observer);
     await expect(editor.getByRole("heading", { name: "Refine official wording", exact: true })).toBeVisible();
     await expect(label(editor, "Refined wording")).toHaveValue(flow.wording);
@@ -95,15 +98,21 @@ test("a one-letter refinement in the preview becomes a new wording version that 
     await expect(preview.locator("#officialize-blocked")).toHaveText(blocked);
     await expect(observer.getByRole("button", { name: "Officialize decision", exact: true })).toHaveCount(0);
 
-    // A missing reason is refused in the browser without a request.
+    // A missing reason is refused in the browser without a request: the count of problems, the field's problem and the focus on it.
     await editor.getByRole("button", { name: "Submit as new wording version", exact: true }).click();
     const reason = label(editor, "Reason for the new wording version");
     await expect(reason).toHaveAttribute("aria-invalid", "true");
     await expect(reason).toHaveAccessibleDescription(reasonMissing);
+    await expect(reason).toBeFocused();
+    await expect(label(editor, "Refined wording")).not.toHaveAttribute("aria-invalid");
     const error = editor.locator("#wording-refinement-error");
-    await expect(error).toHaveText(`${reasonMissing} Your refinement is kept.`);
+    await expect(error).toHaveText("Not submitted: 1 field needs attention.");
     await expect(error).toHaveAttribute("role", "alert");
     expect(sent).toHaveLength(0);
+    // The open editor in its error state (inputs, actions and the problem line) meets the experience floor.
+    await expectExperienceFloor(editor, {
+      present: [label(editor, "Refined wording"), label(editor, "Refined conditions (optional)"), label(editor, "Refined uncertainty (optional)"), reason, error, editor.getByRole("button", { name: "Submit as new wording version", exact: true })],
+    });
 
     // Submitting records a revision of v1 with the refined wording and the unchanged context.
     const why = `Fix the spelling ${unique}`;
@@ -118,7 +127,9 @@ test("a one-letter refinement in the preview becomes a new wording version that 
     const status = observer.locator("#wording-refinement-status");
     await expect(status).toHaveText(submitted(2));
     await expect(status).toHaveAttribute("role", "status");
-    await expect(status).toBeFocused();
+    // Once the read holds the new wording version, the focus lands on it.
+    await expect(decisionPanel(observer).locator("#decision-wording")).toHaveText(`Decision wording v2 · Topic v${t}`);
+    await expect(decisionPanel(observer).locator("#decision-wording")).toBeFocused();
     await expect(refinementRegion(observer)).toHaveCount(0);
     await expect(previewRegion(observer)).toHaveCount(0);
     await expect(decisionPanel(observer).getByRole("alert")).toHaveCount(0);
@@ -331,6 +342,7 @@ test("a refinement keeps its draft through discard rules, a topic change, a conf
     const error = editor.locator("#wording-refinement-error");
     await expect(error).toHaveText(nothingToSubmit(1));
     await expect(error).toHaveAttribute("role", "alert");
+    await expect(label(editor, "Refined wording")).toBeFocused();
     expect(sent).toHaveLength(0);
 
     // The topic changes while the owner edits: the preview is invalidated, the draft is kept.
@@ -340,7 +352,7 @@ test("a refinement keeps its draft through discard rules, a topic change, a conf
     await label(editor, "Reason for the new wording version").fill(why);
     workbench(directory, topic, "tracer_owner", { ReviseMaterial: { material_id: fence, version: 1, filename: "fence.md", body: `# Fence revised ${unique}`, reason: `The fence changed the topic ${unique}` } });
     const now = t + 1;
-    await expect(decisionPanel(owner).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${now} ·`, live);
+    await expectTopicVersion(decisionPanel(owner), now, live);
     for (const page of [observer, consultant]) await expectTopicVersionOf(decisionPanel(page), decisionPanel(owner));
     const invalidation = decisionPanel(owner).getByRole("alert").filter({ hasText: "This preview is no longer valid:" });
     await expect(invalidation).toHaveText(new RegExp(`^This preview is no longer valid: the topic context changed to Topic v${now}\\.`));
@@ -414,7 +426,8 @@ test("a refinement keeps its draft through discard rules, a topic change, a conf
     expect(await receipt.json()).toEqual(JSON.parse(lost!.text));
     const status = owner.locator("#wording-refinement-status");
     await expect(status).toHaveText(submitted(2));
-    await expect(status).toBeFocused();
+    await expect(decisionPanel(owner).locator("#decision-wording")).toHaveText(`Decision wording v2 · Topic v${now}`);
+    await expect(decisionPanel(owner).locator("#decision-wording")).toBeFocused();
     await expect(refinementRegion(owner)).toHaveCount(0);
     await expect(recovery).toHaveCount(0);
 

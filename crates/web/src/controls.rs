@@ -288,6 +288,10 @@ pub fn CheckOption(
     id: String,
     label: String,
     checked: bool,
+    /// The control's own accessible name, where the visible label alone does
+    /// not say which of several alike it belongs to.
+    #[props(default)]
+    aria_label: Option<String>,
     #[props(default)] onchange: Option<EventHandler<FormEvent>>,
 ) -> Element {
     rsx! {
@@ -296,6 +300,7 @@ pub fn CheckOption(
                 id: "{id}",
                 class: "choice-group__check",
                 r#type: "checkbox",
+                "aria-label": aria_label,
                 checked,
                 onchange: move |event| {
                     if let Some(handler) = onchange {
@@ -318,6 +323,10 @@ pub fn RadioOption(
     value: String,
     label: String,
     checked: bool,
+    /// The control's own accessible name, where the visible label alone does
+    /// not say which of several alike it belongs to.
+    #[props(default)]
+    aria_label: Option<String>,
     #[props(default)] onchange: Option<EventHandler<FormEvent>>,
 ) -> Element {
     rsx! {
@@ -328,6 +337,7 @@ pub fn RadioOption(
                 r#type: "radio",
                 name: "{name}",
                 value: "{value}",
+                "aria-label": aria_label,
                 checked,
                 onchange: move |event| {
                     if let Some(handler) = onchange {

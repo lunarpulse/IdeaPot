@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { decisionPanel as panel, form, goToArea, materialBody, openDecision, ready, readyDecisionHydrated, settledTopicText, sharingPreview, signIn, workbenchRoot } from "./support";
+import { decisionPanel as panel, form, goToArea, materialBody, openDecision, ready, readyDecisionHydrated, settledTopicText, sharingPreview, shownTopicVersion, signIn, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -144,7 +144,7 @@ function workbench(directory: string, topic: string, action: unknown): { target_
   return JSON.parse(execFileSync(cli!, ["admin", "workbench", "--as", handles[0], "--command", commandFile(directory, topic, action)], { encoding: "utf8", env: process.env }));
 }
 async function topicVersion(page: Page) {
-  return Number((await panel(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+  return shownTopicVersion(panel(page));
 }
 async function workbenchText(page: Page) {
   const workbench = workbenchRoot(page);

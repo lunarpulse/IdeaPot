@@ -16,10 +16,28 @@ declare global {
   }
 }
 
+/** The S-07 and S-08 panels carry the topic version of the read they show as `data-topic-version` on their root; every other reflected surface says it in its `Topic v… · Read at …` line. */
+const versionPanels = '[data-component="alignment-record"], [data-component="consensus-panel"]';
+const isVersionPanel = (surface: Locator) => surface.evaluate((element, selector) => element.matches(selector), versionPanels);
+
+/** The topic version `surface` shows once a read is applied: an S-07 or S-08 panel's `data-topic-version`, otherwise its `Topic v` line. */
+export async function shownTopicVersion(surface: Locator): Promise<number> {
+  if (await isVersionPanel(surface)) {
+    await expect(surface).toHaveAttribute("data-topic-version", /^\d+$/);
+    return Number(await surface.getAttribute("data-topic-version"));
+  }
+  return Number((await surface.locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
+}
+
+/** `surface` shows topic version `version` (as `shownTopicVersion` reads it). */
+export async function expectTopicVersion(surface: Locator, version: number, options?: { timeout: number }): Promise<void> {
+  if (await isVersionPanel(surface)) await expect(surface).toHaveAttribute("data-topic-version", String(version), options);
+  else await expect(surface.locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
+}
+
 /** A draft pins the topic version its panel shows when typing starts, and each panel refreshes from its own notification. After committing through `source`, wait for `target` to show the same topic version. */
 export async function expectTopicVersionOf(target: Locator, source: Locator): Promise<void> {
-  const version = (await source.locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1];
-  await expect(target.locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`);
+  await expectTopicVersion(target, await shownTopicVersion(source));
 }
 
 // ---- Screen structure ---------------------------------------------------------------------------------------------------------
@@ -108,9 +126,10 @@ export async function reflected(surface: Locator, at: "inside" | "root" = "insid
   await expect(at === "inside" ? surface.locator("[data-reflected-cursor]") : surface).toHaveAttribute("data-reflected-cursor", /.+/);
 }
 
-/** The reflected read inside `surface` shows its `Topic v` line. */
+/** The reflected read inside `surface` shows its topic version (an S-07 or S-08 panel's `data-topic-version`, otherwise its `Topic v` line). */
 export async function versionShown(surface: Locator): Promise<void> {
-  await expect(surface.locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
+  if (await isVersionPanel(surface)) await expect(surface).toHaveAttribute("data-topic-version", /^\d+$/);
+  else await expect(surface.locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
 }
 
 export async function homeReady(page: Page): Promise<void> {
@@ -593,15 +612,20 @@ export async function openDisclosure(scope: Scope, name: string): Promise<Locato
 
 /** One sent workbench action, keyed by its variant (`{ ReviewClaim: { claim_id, … } }`). */
 type SentAction = Record<string, Record<string, unknown>>;
-/** An on-demand authoring form on the shared form conventions (S-02, S-05): its opener's name, its first field (a label, or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on. */
+/** An on-demand authoring form on the shared form conventions (S-02, S-05, S-07, S-08): its opener's name, its first field (a label, or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on. */
 type OnDemandForm = {
   opener: string;
+  /** The submit button's name when it differs from the form's name. */
+  submit?: string;
   first: string | ((region: Locator) => Locator);
   outcome: string;
   landing: (action: SentAction, result: { target_id: string }) => string;
   /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution). */
   removesOpener?: (action: SentAction) => boolean;
 };
+/** The element id the S-07 screen gives a record: its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier. */
+export const recordAnchor = (kind: "key-question" | "check" | "stance", id: string) => `${kind}-${id.replace(/-/g, "").slice(-12)}`;
+
 /** The on-demand authoring forms by name. Each opens in place from its opener, closes on the server's confirmation and moves the focus to the new or changed item. */
 const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
   "Record claim": { opener: "Record a claim", first: "Claim body", outcome: "Claim recorded.", landing: (_, result) => `claim-${result.target_id}` },
@@ -634,7 +658,27 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     opener: "Report the original location unavailable", first: "Reason", outcome: "Original location reported unavailable.",
     landing: action => `material-${action.ReportMaterialAccessLost.material_id}`, removesOpener: () => true,
   },
+  "Add key question": { opener: "Add a key question", first: "Key question", outcome: "Key question added.", landing: (_, result) => recordAnchor("key-question", result.target_id) },
+  "Check understanding": {
+    opener: "Check your understanding", first: region => region.getByRole("textbox").first(), outcome: "Understanding check recorded.", landing: (_, result) => recordAnchor("check", result.target_id),
+  },
+  "Record stance": { opener: "Record your stance", first: "Position", outcome: "Stance recorded.", landing: (_, result) => recordAnchor("stance", result.target_id) },
+  "Propose decision wording": {
+    opener: "Propose a decision wording", first: "Decision wording", outcome: "Decision wording proposed.", landing: () => "decision-wording", removesOpener: () => true,
+  },
+  "Revise wording": { opener: "Revise the wording", first: "Decision wording", outcome: "New wording version recorded.", landing: () => "decision-wording" },
+  "Your statement": { opener: "Record your statement", submit: "Submit statement", first: "Statement on this decision", outcome: "Statement recorded.", landing: () => "alignment-member-you" },
 };
+
+/** The on-demand form whose name or submit button is `name`. */
+const onDemandForm = (name: string): OnDemandForm | undefined => WORKBENCH_FORMS[name] ?? Object.values(WORKBENCH_FORMS).find(entry => entry.submit === name);
+
+/** The opener of the on-demand form named `name` in `scope` (for asserting a blocked or open opener without opening it). */
+export function formOpener(scope: Scope, name: string): Locator {
+  const onDemand = WORKBENCH_FORMS[name];
+  if (!onDemand) throw new Error(`formOpener: ${name} is not an on-demand form`);
+  return scope.getByRole("button", { name: onDemand.opener, exact: true });
+}
 
 /**
  * The form named `name`, shown. An on-demand authoring form (`WORKBENCH_FORMS`) opens in place: when closed, its opener in `scope` opens it,
@@ -644,7 +688,7 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
 export async function form(scope: Scope, name: string): Promise<Locator> {
   const onDemand = WORKBENCH_FORMS[name];
   if (!onDemand) return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
-  const toggle = scope.getByRole("button", { name: onDemand.opener, exact: true });
+  const toggle = formOpener(scope, name);
   const region = pageOf(scope).locator(`[id="${await toggle.getAttribute("aria-controls")}"]`);
   if ((await toggle.getAttribute("aria-expanded")) === "false") {
     await toggle.click();
@@ -658,103 +702,81 @@ export async function form(scope: Scope, name: string): Promise<Locator> {
 
 // Submitting a form. The wait differs per screen; `submitForm` performs one wait and each preset below is one old variant.
 export type SubmitWait = {
-  /** The POST whose response is awaited (registered before the click); omit to click only. */
-  post?: string;
+  /** The POST whose response is awaited (registered before the click): the landing comes from the command and its result. */
+  post: string;
   /** A read that must finish after the commit; `afterPost`: only a read first issued after the POST response counts. */
   refresh?: { read: string; afterPost?: boolean };
-  /** How the form's `Committed.` status is found and matched. */
-  status: "role" | "role-contains" | "attribute";
-  /** Form names whose success replaces the form, so no status is shown. */
-  replacesForm?: readonly string[];
   settle?: (page: Page) => Promise<unknown>;
+  /** The record the commit confirmed is no longer in the read that follows (a statement on a wording that was replaced meanwhile), so the focus has no record to land on. */
+  noLanding?: true;
 };
 
+/**
+ * Submits the on-demand form `target` through its submit button (`name` is the form's name or, where they differ, its submit button's) and
+ * waits for the server's confirmation: the form closes, its success sentence is beside its opener and the focus lands on the new or changed
+ * item once the read that holds it is applied.
+ */
 export async function submitForm<R = { target_id: string }>(page: Page, target: Locator, name: string, wait: SubmitWait): Promise<R> {
-  const onDemand = WORKBENCH_FORMS[name];
+  const onDemand = onDemandForm(name);
+  if (!onDemand) throw new Error(`submitForm: ${name} is not an on-demand form`);
   // An on-demand form's id base: its region `{base}-form` holds the form (read before the commit, which may stop drawing the region).
-  const base = onDemand ? (await target.evaluate(element => element.parentElement?.closest('div[id$="-form"]')?.id ?? "")).replace(/-form$/, "") : "";
-  if (onDemand) {
-    expect(wait.post, `${name} needs its POST: the landing comes from the command and its result`).toBeTruthy();
-    expect(base, `${name}: the form is not inside its on-demand region`).toBeTruthy();
-  }
+  const base = (await target.evaluate(element => element.parentElement?.closest('div[id$="-form"]')?.id ?? "")).replace(/-form$/, "");
+  expect(base, `${name}: the form is not inside its on-demand region`).toBeTruthy();
   let reflectedAfter = Infinity;
   // Register the listeners before clicking: the refresh read starts as soon as the commit completes.
   const refresh = wait.refresh
     ? page.waitForResponse(response => response.ok() && response.url().includes(wait.refresh!.read) && (!wait.refresh!.afterPost || response.request().timing().startTime > reflectedAfter))
     : undefined;
-  const click = () => target.getByRole("button", { name, exact: true }).click();
-  let result: unknown;
-  let action: SentAction = {};
-  if (wait.post) {
-    const [response] = await Promise.all([
-      page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post!)),
-      click(),
-    ]);
-    expect(response.ok(), await response.text()).toBe(true);
-    if (wait.refresh?.afterPost) {
-      const submitted = response.request().timing();
-      reflectedAfter = submitted.startTime + Math.max(submitted.responseEnd, 0) - 1;
-    }
-    result = await response.json();
-    if (onDemand) {
-      const sent: WorkbenchPayload<SentAction> = response.request().postDataJSON();
-      action = sent.request.action;
-    }
-  } else {
-    await click();
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post)),
+    target.getByRole("button", { name: onDemand.submit ?? name, exact: true }).click(),
+  ]);
+  expect(response.ok(), await response.text()).toBe(true);
+  if (wait.refresh?.afterPost) {
+    const submitted = response.request().timing();
+    reflectedAfter = submitted.startTime + Math.max(submitted.responseEnd, 0) - 1;
   }
-  if (onDemand) {
-    // The form closes on the server's confirmation, says so beside its opener, then moves the focus to the new or changed item once the read that holds it is applied.
-    const toggle = page.locator(`#${base}-toggle`);
-    if (onDemand.removesOpener?.(action)) await expect(toggle).toHaveCount(0);
-    else await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect(target).toBeHidden();
-    await expect(formOutcome(page, base)).toHaveText(onDemand.outcome);
-    if (refresh) await (await refresh).finished();
-    if (wait.settle) await wait.settle(page);
-    const landing = page.locator(`[id="${onDemand.landing(action, result as { target_id: string })}"]`);
-    await expect(landing).toBeFocused();
-    await expect(landing).toBeInViewport();
-    return result as R;
-  }
-  if (!wait.replacesForm?.includes(name)) {
-    if (wait.status === "role") await expect(target.getByRole("status")).toHaveText("Committed.");
-    else if (wait.status === "role-contains") await expect(target.getByRole("status")).toContainText("Committed.");
-    else await expect(target.locator('[role="status"]')).toHaveText("Committed.");
-  }
+  const result = await response.json();
+  const sent: WorkbenchPayload<SentAction> = response.request().postDataJSON();
+  const action = sent.request.action;
+  // The form closes on the server's confirmation, says so beside its opener, then moves the focus to the new or changed item once the read that holds it is applied.
+  const toggle = page.locator(`#${base}-toggle`);
+  if (onDemand.removesOpener?.(action)) await expect(toggle).toHaveCount(0);
+  else await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(target).toBeHidden();
+  await expect(formOutcome(page, base)).toHaveText(onDemand.outcome);
   if (refresh) await (await refresh).finished();
   if (wait.settle) await wait.settle(page);
+  if (wait.noLanding) return result as R;
+  const landing = page.locator(`[id="${onDemand.landing(action, result as { target_id: string })}"]`);
+  await expect(landing).toBeFocused();
+  await expect(landing).toBeInViewport();
   return result as R;
 }
 
-const PROPOSE_WORDING = "Propose decision wording";
 /** A workbench form: the authorized workbench read finishes and the workbench is ready. */
-export const workbenchCommit: SubmitWait = { post: "submit_workbench", refresh: { read: "read_topic_workbench" }, status: "role", settle: ready };
+export const workbenchCommit: SubmitWait = { post: "submit_workbench", refresh: { read: "read_topic_workbench" }, settle: ready };
 /** An S-07 form: the understanding read finishes and the understanding panel is ready. */
-export const understandingCommit: SubmitWait = { post: "submit_understanding", refresh: { read: "read_topic_understanding" }, status: "role", settle: page => readySurface(understanding(page)) };
+export const understandingCommit: SubmitWait = { post: "submit_understanding", refresh: { read: "read_topic_understanding" }, settle: page => readySurface(understanding(page)) };
 /** An S-07 or S-08 form: the reflected read finishes and the form's panel (understanding or decision, each on its own area) is ready. */
 export const decisionCommit = (kind: "understanding" | "agreement"): SubmitWait => ({
-  post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` }, status: "role", replacesForm: [PROPOSE_WORDING],
+  post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` },
   settle: page => readySurface(kind === "understanding" ? understanding(page) : decisionPanel(page)),
 });
 /** A form of any module whose refresh read must start after the POST response, then the form's area is ready (`ready`, `readyUnderstanding` or `readyDecision`). */
 export const topicCommit = (kind: "workbench" | "understanding" | "agreement"): SubmitWait => ({
-  post: `submit_${kind}`, refresh: { read: kind === "workbench" ? "read_topic_workbench" : `read_topic_${kind}_reflected`, afterPost: true }, status: "role", replacesForm: [PROPOSE_WORDING],
+  post: `submit_${kind}`, refresh: { read: kind === "workbench" ? "read_topic_workbench" : `read_topic_${kind}_reflected`, afterPost: true },
   settle: kind === "workbench" ? ready : kind === "understanding" ? readyUnderstanding : readyDecision,
 });
 /** An S-07 or S-08 form: the reflected read finishes and the panel has applied it (`submitTo`). */
 export const panelCommit = (kind: "understanding" | "agreement"): SubmitWait => ({
-  post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` }, status: "role", replacesForm: [PROPOSE_WORDING],
+  post: `submit_${kind}`, refresh: { read: `read_topic_${kind}_reflected` },
   settle: page => reflected(kind === "understanding" ? understanding(page) : decisionPanel(page)),
 });
-/** Click only; the status contains `Committed.`, except where the proposal form is replaced. */
-export const proposalClickCommit: SubmitWait = { status: "role-contains", replacesForm: [PROPOSE_WORDING] };
-/** Click only; the `[role="status"]` element reads `Committed.`, except where the proposal form is replaced. */
-export const attributeStatusCommit: SubmitWait = { status: "attribute", replacesForm: [PROPOSE_WORDING] };
-/** A POST to `endpoint` and its `Committed.` status. */
-export const endpointCommit = (endpoint: string): SubmitWait => ({ post: endpoint, status: "role" });
-/** A POST to `submit_{module}` and the status, except where the proposal form is replaced. */
-export const moduleCommit = (module: string): SubmitWait => ({ post: `submit_${module}`, status: "role", replacesForm: [PROPOSE_WORDING] });
+/** A POST to `endpoint` only. */
+export const endpointCommit = (endpoint: string): SubmitWait => ({ post: endpoint });
+/** A POST to `submit_{module}` only. */
+export const moduleCommit = (module: string): SubmitWait => ({ post: `submit_${module}` });
 
 export function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
   return submitForm(page, target, name, workbenchCommit);
@@ -830,10 +852,11 @@ export async function noUnderstanding(page: Page) {
   const record = understanding(page);
   await expect(record).toHaveAttribute("data-hydrated", "true");
   await expect(record.getByRole("article")).toHaveCount(0);
+  await expect(keyQuestions(record)).toHaveCount(0);
   await noneShown();
   await goToArea(page, "decision");
   await noneShown();
-  await expect(page.getByText("No decision wording yet.", { exact: true })).toBeVisible();
+  await expect(decisionPanel(page).getByRole("heading", { name: "No decision wording yet", exact: true })).toBeVisible();
   await goToArea(page, start);
 }
 
@@ -887,6 +910,18 @@ export async function incomingRead<T>(page: Page, topic: string, accept: (items:
 
 /** Load a reflected read through its reload button and return the snapshot the surface applied: every ready read is remembered by cursor, and the surface's `data-reflected-cursor` picks which one was applied. */
 export async function reloadReflected<T>(page: Page, surface: Locator, button: string, endpoint: string): Promise<T> {
+  return appliedAfter<T>(page, surface, endpoint, () => surface.getByRole("button", { name: button, exact: true }).click());
+}
+
+/**
+ * The S-07 and S-08 panels have no reload of their own: the topic frame reads them, and the context header's `Read again` reads all four of
+ * the frame's reads again. Presses it and returns the `endpoint` snapshot the panel `surface` applied, as `reloadReflected` picks it.
+ */
+export async function readAgainReflected<T>(page: Page, surface: Locator, endpoint: string): Promise<T> {
+  return appliedAfter<T>(page, surface, endpoint, () => readAgainButton(page).click());
+}
+
+async function appliedAfter<T>(page: Page, surface: Locator, endpoint: string, reload: () => Promise<void>): Promise<T> {
   const snapshots = new Map<string, T>();
   const remember = async (response: Response) => {
     if (!response.ok() || !response.url().includes(endpoint)) return;
@@ -896,7 +931,7 @@ export async function reloadReflected<T>(page: Page, surface: Locator, button: s
   };
   page.on("response", remember);
   try {
-    await surface.getByRole("button", { name: button, exact: true }).click();
+    await reload();
     let applied: T | undefined;
     await expect.poll(async () => {
       const cursor = await surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
@@ -1129,8 +1164,20 @@ export async function attentionRead<L>(page: Page, scope: string | null, accept:
 // Breadth and depth check, private key questions and the S-07 understanding check (4.8, 4.9).
 export const understanding = (page: Page) => page.locator('[data-component="alignment-record"]');
 export const privateBlock = (page: Page) => understanding(page).locator("#private-key-questions");
-// The newest check is the only record outside the collapsed history.
-export const latestCheck = (page: Page) => understanding(page).locator("[data-reflected-cursor] > article").filter({ hasText: /^(Aligned at Topic v\d+\.|Alignment held at Topic v\d+:)/ });
+/** The newest understanding check record (the one the S-07 panel marks as latest; older ones are in the collapsed history). */
+export const latestCheck = (page: Page) => understanding(page).locator('article[data-latest="true"]');
+/** The S-07 panel's key questions (list items, in posed order). */
+export const keyQuestions = (scope: Scope) => scope.locator('ol > li[id^="key-question-"]');
+/** The S-07 disclosure of the stances other members shared with the viewer (`Stances shared by other members ({n})`, closed by default), opened. */
+export async function openSharedStances(page: Page): Promise<Locator> {
+  const details = understanding(page).locator("details#shared-stances");
+  if (!(await isOpen(details))) await summaryOf(details).click();
+  return details;
+}
+/** The cursor of the read `surface` applied: it names the exact read the surface shows. */
+export async function appliedCursor(surface: Locator): Promise<string | null> {
+  return surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
+}
 export const checkOpener = (page: Page) => privatePanel(page).getByRole("button", { name: "Check breadth and depth", exact: true });
 export const checkForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Breadth and depth check", exact: true });
 export const checkResult = (page: Page, number: number) => breadthDepthChecks(page).filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
@@ -1139,8 +1186,9 @@ export const reviewForm = (block: Locator) => block.getByRole("form", { name: "R
 export const understand = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I understand: ${point}`, exact: true });
 export const disagree = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I disagree or have an objection: ${point}`, exact: true });
 
+/** The topic version of the understanding read the S-07 panel shows. */
 export async function topicVersion(page: Page): Promise<number> {
-  return Number((await understanding(page).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+  return shownTopicVersion(understanding(page));
 }
 
 /** Submits the open check form and returns the browser's request body and the server response. */
@@ -1171,16 +1219,12 @@ export async function adoptKeyQuestions<P, S>(page: Page, review: Locator): Prom
   return { payload: response.request().postDataJSON() as P, response: await response.json() as S, request: response.request() };
 }
 
-/** Submits the S-07 check form and returns the RecordAlignment action the browser sent. */
+/** Submits the open S-07 check form (`submitForm`: it closes, says `Understanding check recorded.` and lands on the new check) and returns the RecordAlignment action the browser sent. */
 export async function submitUnderstanding<A>(page: Page, target: Locator): Promise<A> {
   await goToArea(page, "understanding");
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("submit_understanding")),
-    target.getByRole("button", { name: "Check understanding", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  await expect(target.getByRole("status")).toHaveText("Committed.");
-  const action = response.request().postDataJSON() as { request: { action: { RecordAlignment: A } } };
+  const sent = page.waitForRequest(candidate => candidate.method() === "POST" && candidate.url().includes("submit_understanding"));
+  await submitForm(page, target, "Check understanding", topicCommit("understanding"));
+  const action = (await sent).postDataJSON() as { request: { action: { RecordAlignment: A } } };
   return action.request.action.RecordAlignment;
 }
 
@@ -1193,6 +1237,21 @@ export const qaArticle = (page: Page, question: string) => privatePanel(page).ge
 // Decision officialization (5.1).
 export const decisionPanel = (page: Page) => page.locator('[data-component="consensus-panel"]');
 export const officialContent = (page: Page) => page.locator('[data-component="official-content"]');
+
+// The alignment-record's table of members on the S-07 and S-08 panels: a row per related member of the decision (and the viewer's own when
+// they are not one), a cell per record (understanding, stance, statement), each a named state with its symbol.
+/** The table of members inside `scope` (an S-07 or S-08 panel). */
+export const memberTable = (scope: Scope) => scope.locator("table.member-states");
+/** The row whose row header starts with `name`: a handle (any row of that member), or `{handle} (you)` for the viewer's own row; the header goes on with the participation reason. */
+export const memberRow = (scope: Scope, name: string) =>
+  memberTable(scope).getByRole("row").filter({ has: pageOf(scope).getByRole("rowheader", { name: new RegExp(`^${escape(name)}(?: |$)`) }) });
+const memberColumns = { Understanding: 0, Stance: 1, "Statement on this decision": 2 } as const;
+/** The named state in `row`'s `column`: `data-state` is its token, the text its name. */
+export const stateCell = (row: Locator, column: keyof typeof memberColumns) => row.getByRole("cell").nth(memberColumns[column]).locator(".state-mark");
+/** The one line under the table of members: how many members' understanding the viewer's access cannot confirm. */
+export const limitLine = (scope: Scope) => scope.locator(".limit-line");
+/** The S-08 consensus line under the table (`data-state` is `consensus` or `not-consensus`). */
+export const consensusLine = (page: Page) => decisionPanel(page).locator("p.consensus-panel__tally");
 
 type SeedTopic = { owner: string; title: string; purpose: string; members: string[]; related: { handle: string; reason: string }[]; approved?: boolean };
 
@@ -1406,7 +1465,7 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
   const add = await form(understanding(owner), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(question);
   await submitTo(owner, add, "Add key question", "understanding");
-  for (const page of pages) await expect(understanding(page).getByRole("article").getByText(question, { exact: true })).toBeVisible();
+  for (const page of pages) await expect(keyQuestions(understanding(page)).getByText(question, { exact: true })).toBeVisible();
   for (const page of pages.slice(1)) await expectTopicVersionOf(understanding(page), understanding(owner));
   await checkUnderstanding(owner, question, owned.answer, owned.check);
   await checkUnderstanding(observer, question, observed.answer, observed.check);
@@ -1417,14 +1476,14 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
   await propose.getByLabel("Conditions (optional)", { exact: true }).fill(`Only reversible operations ${unique}`);
   await propose.getByLabel("Known uncertainty (optional)", { exact: true }).fill(`Pilot duration under review ${unique}`);
   await submitTo(owner, propose, "Propose decision wording", "agreement");
-  const topicVersion = Number((await decisionPanel(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+  const topicVersion = await shownTopicVersion(decisionPanel(owner));
   for (const page of pages) await expect(decisionPanel(page).getByRole("heading", { name: `Decision wording v1 · Topic v${topicVersion}`, exact: true })).toBeVisible();
   await stateDecision(owner, "Agree", "RelatedMembers", owned.reason);
   await stateDecision(observer, "Agree", "Holder", observed.reason);
   for (const page of pages) await expect(decisionPanel(page).getByText("Consensus — all 2 related members agree to wording v1.", { exact: true })).toBeVisible();
 
   const opener = decisionPanel(observer).getByRole("button", { name: "Preview official content", exact: true });
-  await expect(opener).toHaveAttribute("aria-disabled", "false");
+  await expectActionAllowed(opener);
   await opener.click();
   const preview = decisionPanel(observer).getByRole("region", { name: "Official content preview", exact: true });
   await expect(preview).toBeFocused();
@@ -1467,7 +1526,7 @@ async function decisionsAt(pages: Page[], source: Page): Promise<void> {
   const version = await topicVersion(source);
   for (const page of pages) {
     await goToArea(page, "decision");
-    await expect(decisionPanel(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`);
+    await expectTopicVersion(decisionPanel(page), version);
   }
 }
 
@@ -1533,7 +1592,7 @@ export async function agreeOnWording(fixture: DecisionFixture, observerPosition:
   const add = await form(understanding(owner), "Add key question");
   await add.getByLabel("Key question", { exact: true }).fill(flow.question);
   await submitTo(owner, add, "Add key question", "understanding");
-  for (const page of fixture.pages) await expect(understanding(page).getByRole("article").getByText(flow.question, { exact: true })).toBeVisible();
+  for (const page of fixture.pages) await expect(keyQuestions(understanding(page)).getByText(flow.question, { exact: true })).toBeVisible();
   for (const page of fixture.pages.slice(1)) await expectTopicVersionOf(understanding(page), understanding(owner));
   await checkUnderstanding(owner, flow.question, flow.ownerAnswer, flow.ownerCheckReason);
   await checkUnderstanding(observer, flow.question, flow.observerAnswer, flow.observerCheckReason);
@@ -1544,7 +1603,7 @@ export async function agreeOnWording(fixture: DecisionFixture, observerPosition:
   await propose.getByLabel("Known uncertainty (optional)", { exact: true }).fill(flow.uncertainty);
   if (options.premise) await premiseBox(propose, options.premise.state, options.premise.claim).check();
   await submitTo(owner, propose, "Propose decision wording", "agreement");
-  const topicVersion = Number((await decisionPanel(owner).locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+) ·/)![1]);
+  const topicVersion = await shownTopicVersion(decisionPanel(owner));
   for (const page of fixture.pages) await expect(decisionPanel(page).getByRole("heading", { name: `Decision wording v1 · Topic v${topicVersion}`, exact: true })).toBeVisible();
   await stateDecision(owner, "Agree", "RelatedMembers", flow.ownerReason);
   if (observerPosition === "Agree") {
@@ -1559,9 +1618,19 @@ export async function agreeOnWording(fixture: DecisionFixture, observerPosition:
 export const previewOpener = (page: Page) => decisionPanel(page).getByRole("button", { name: "Preview official content", exact: true });
 export const previewRegion = (page: Page) => decisionPanel(page).getByRole("region", { name: "Official content preview", exact: true });
 
+/**
+ * An action-control that may be used now: drawn, enabled (waits, as a blocked control counts as disabled) and not blocked. A blocked
+ * control carries `aria-disabled="true"` and its reason; an allowed one carries no `aria-disabled` at all.
+ */
+export async function expectActionAllowed(action: Locator): Promise<void> {
+  await expect(action).toBeVisible();
+  await expect(action).toBeEnabled();
+  await expect(action).not.toHaveAttribute("aria-disabled", "true");
+}
+
 export async function openPreview(page: Page): Promise<Locator> {
   const opener = previewOpener(page);
-  await expect(opener).toHaveAttribute("aria-disabled", "false");
+  await expectActionAllowed(opener);
   await opener.click();
   const region = previewRegion(page);
   await expect(region).toBeFocused();
@@ -1609,7 +1678,7 @@ export async function loseAgreementAcknowledgement(page: Page, target: Locator, 
     await route.abort("failed");
   }, { times: 1 });
   await target.getByRole("button", { name, exact: true }).click();
-  await expect(target.getByRole("status")).toContainText("Outcome unknown:");
+  await expect(target.getByRole("alert")).toContainText("Outcome unknown:");
   expect(body).not.toBeNull();
   expect(result).toBeDefined();
   expect(JSON.parse(body!).request.command_id).toMatch(/^[0-9a-f-]{36}$/);
@@ -2551,11 +2620,20 @@ export function partsOf(body: string): { preamble: string; parts: string[] } {
   return { preamble: body.slice(0, starts[0]), parts: starts.map((start, index) => body.slice(start, starts[index + 1] ?? body.length)) };
 }
 
-/** The S-08 panel text of `topic` with its read time normalized, after every section settled. */
+/**
+ * The S-08 panel's text after every section settled, headed by the topic version of the read it shows (the panel carries that version as
+ * `data-topic-version`, not in its text), to compare what the panel shows at two moments.
+ */
+export async function decisionPanelText(page: Page): Promise<string> {
+  const text = await settledTopicText(page, decisionPanel(page));
+  return `Topic v${await shownTopicVersion(decisionPanel(page))}\n${text}`;
+}
+
+/** The S-08 panel text of `topic` (`decisionPanelText`), after every section settled. */
 export async function decisionText(page: Page, topic: string) {
   await openWorkbench(page, topic);
   await expect(decisionPanel(page)).not.toContainText("Loading decision");
-  return (await settledTopicText(page, decisionPanel(page))).replace(/Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]");
+  return decisionPanelText(page);
 }
 
 /** The accessible name of the S-10 generation form and its disclosure. */

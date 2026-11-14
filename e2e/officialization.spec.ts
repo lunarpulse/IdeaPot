@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersionOf, form, goToArea, kinds, noLeaks, notificationKeys, officialContent,
+  agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, kinds, noLeaks, notificationKeys, officialContent,
   officialize, openOfficialView, openPreview, openUnderstanding, previewOpener, previewRegion, probe, register, reloadReflected, replay, routes, setupDecisionTopic as setup,
   stateDecision as state, submitTo, understanding, uuid, workbench,
 } from "./support";
@@ -207,7 +207,7 @@ test("officialization is refused without explicit agreement at the current topic
     const now = t + 1;
     const invalidation = decisionPanel(observer).getByRole("alert").filter({ hasText: "This preview is no longer valid:" });
     await expect(invalidation).toHaveText(new RegExp(`^This preview is no longer valid: the topic context changed to Topic v${now}\\.`));
-    await expect(decisionPanel(observer).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${now} ·`);
+    await expectTopicVersion(decisionPanel(observer), now);
     for (const page of [owner, consultant]) await expectTopicVersionOf(decisionPanel(page), decisionPanel(observer));
     await expect(decisionPanel(observer).getByText("Not consensus — of 2 related members: 2 not stated", { exact: true })).toBeVisible();
     for (const page of fixture.pages) await expect(page.locator("#decision-official-status")).toHaveCount(0);

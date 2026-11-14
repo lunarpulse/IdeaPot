@@ -53,13 +53,21 @@ pub(crate) fn focus_field_when_drawn(id: &str) {
     ));
 }
 
-/// Focuses the element `id` after two animation frames when it is shown (no
-/// `hidden` ancestor) and says whether the focus landed; a hidden or missing
-/// element is left for a later try.
+/// The script that focuses the element `id` after two animation frames: it
+/// opens every `details` that holds the element first (a record a collapsed
+/// history holds is a record the focus must still reach), and says whether
+/// the focus landed. An element that is missing or has a `hidden` ancestor
+/// is left for a later try.
+fn focus_when_shown_script(id: &str) -> String {
+    format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} for (let d = element.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; element.focus(); dioxus.send(document.activeElement === element); }}));"
+    )
+}
+
+/// Focuses the element `id` when it is shown (see [`focus_when_shown_script`])
+/// and says whether the focus landed.
 pub(crate) async fn focus_element_when_shown(id: &str) -> bool {
-    let mut eval = document::eval(&format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} element.focus(); dioxus.send(document.activeElement === element); }}));"
-    ));
+    let mut eval = document::eval(&focus_when_shown_script(id));
     eval.recv::<bool>().await.unwrap_or(false)
 }
 
@@ -71,12 +79,13 @@ pub(crate) fn focus_element_when_settled(id: &str) {
 }
 
 /// Makes the address fragment open the evidence disclosure (`relied-evidence`)
-/// when it names a claim or an objection inside it, now and on every later
+/// and every disclosure inside it that holds the record (the other claims of
+/// the decision screen), when it names a claim or an objection inside it, now and on every later
 /// `hashchange`, then scrolls to the record once it exists. The handler is
 /// bound once per document; each call re-points it at the current screen.
 pub(crate) fn reveal_fragment_in_relied_evidence() {
     let _ = document::eval(
-        "window.__ipReveal = (explicit) => { const id = explicit || decodeURIComponent(location.hash.slice(1)); if (!(id.startsWith('claim-') || id.startsWith('objection-'))) return; const details = document.getElementById('relied-evidence'); if (!details) return; if (details.closest('[hidden]')) { document.getElementById('view-exploration')?.click(); } details.open = true; let tries = 0; const timer = setInterval(() => { const target = document.getElementById(id); if (target && target.getClientRects().length > 0) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }; if (!window.__ipRevealBound) { window.__ipRevealBound = true; window.addEventListener('hashchange', () => window.__ipReveal && window.__ipReveal()); } window.__ipReveal();",
+        "window.__ipReveal = (explicit) => { const id = explicit || decodeURIComponent(location.hash.slice(1)); if (!(id.startsWith('claim-') || id.startsWith('objection-'))) return; const details = document.getElementById('relied-evidence'); if (!details) return; if (details.closest('[hidden]')) { document.getElementById('view-exploration')?.click(); } details.open = true; let tries = 0; const timer = setInterval(() => { const target = document.getElementById(id); if (target) { for (let d = target.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; } if (target && target.getClientRects().length > 0) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }; if (!window.__ipRevealBound) { window.__ipRevealBound = true; window.addEventListener('hashchange', () => window.__ipReveal && window.__ipReveal()); } window.__ipReveal();",
     );
 }
 
@@ -93,4 +102,23 @@ pub(crate) fn focus_main_when_settled() {
     let _ = document::eval(
         "requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('main-content')?.focus({ preventScroll: true })));",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_focus_script_opens_the_disclosures_that_hold_the_element() {
+        let script = focus_when_shown_script("check-7");
+        let element = script.find("getElementById('check-7')").unwrap();
+        let opens = script
+            .find("d.open = true")
+            .expect("the script must open every ancestor details");
+        let focus = script.find("element.focus()").unwrap();
+        // It looks the element up, opens the disclosures, then focuses.
+        assert!(element < opens && opens < focus, "{script}");
+        assert!(script.contains("closest('details')"), "{script}");
+        assert!(script.contains("closest('[hidden]')"), "{script}");
+    }
 }

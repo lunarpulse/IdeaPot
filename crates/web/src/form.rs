@@ -13,6 +13,8 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
+use ideapot_wire::agreement::{AgreementActionWire, TopicAgreementWire};
+use ideapot_wire::understanding::{TopicUnderstandingWire, UnderstandingActionWire};
 use ideapot_wire::workbench::{
     MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
@@ -77,6 +79,12 @@ impl<F: Copy + Ord> Issues<F> {
 
     pub(crate) fn len(&self) -> usize {
         self.0.len()
+    }
+
+    /// The problems as a list, for the tests that draw them.
+    #[cfg(test)]
+    pub(crate) fn into_vec(self) -> Vec<Issue<F>> {
+        self.0
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -153,22 +161,130 @@ pub(crate) fn FormStatusLine(id: String, status: Option<FormStatus>) -> Element 
     }
 }
 
+/// The reads a confirmed record can be found in: the topic workbench for the
+/// S-02 and S-05 records, the understanding and agreement reads for the S-07
+/// and S-08 ones. A read that is not there holds nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LandingReads {
+    pub(crate) workbench: Option<Rc<TopicWorkbenchWire>>,
+    pub(crate) understanding: Option<Rc<TopicUnderstandingWire>>,
+    pub(crate) agreement: Option<Rc<TopicAgreementWire>>,
+}
+
+impl LandingReads {
+    /// The workbench read alone (every S-02 and S-05 form).
+    pub(crate) fn workbench(data: Rc<TopicWorkbenchWire>) -> Self {
+        Self {
+            workbench: Some(data),
+            understanding: None,
+            agreement: None,
+        }
+    }
+}
+
+impl From<Rc<TopicWorkbenchWire>> for LandingReads {
+    fn from(data: Rc<TopicWorkbenchWire>) -> Self {
+        Self::workbench(data)
+    }
+}
+
 /// What a confirmed record asks the focus to go to once the read that holds
 /// it is on the screen. `past` is the version the record was at when the
 /// form was drafted: the read holds the commit only when the record is newer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Landing {
-    Claim { id: Uuid, past: Option<u64> },
-    Objection { id: Uuid, past: Option<u64> },
-    Invariant { id: Uuid, past: Option<u64> },
-    Purpose { past: u64 },
-    Relation { from: Uuid, to: Uuid, kind: String },
-    Material { id: Uuid, past: Option<u64> },
-    MaterialWithdrawn { id: Uuid },
-    MaterialReported { id: Uuid },
+    Claim {
+        id: Uuid,
+        past: Option<u64>,
+    },
+    Objection {
+        id: Uuid,
+        past: Option<u64>,
+    },
+    Invariant {
+        id: Uuid,
+        past: Option<u64>,
+    },
+    Purpose {
+        past: u64,
+    },
+    Relation {
+        from: Uuid,
+        to: Uuid,
+        kind: String,
+    },
+    Material {
+        id: Uuid,
+        past: Option<u64>,
+    },
+    MaterialWithdrawn {
+        id: Uuid,
+    },
+    MaterialReported {
+        id: Uuid,
+    },
+    /// A key question, an understanding check or a stance: the id the server
+    /// answered with.
+    KeyQuestion {
+        id: Uuid,
+    },
+    Check {
+        id: Uuid,
+    },
+    Stance {
+        id: Uuid,
+    },
+    /// The decision wording: a first proposal (`past` is `None`) or a new
+    /// version of the one at `past`.
+    Wording {
+        past: Option<u64>,
+    },
+    /// The member's own statement on the decision, as it was recorded: the
+    /// reason tells it from an earlier statement of the same position.
+    Statement {
+        position: String,
+        wording_version: u64,
+        topic_version: u64,
+        reason: String,
+    },
+}
+
+/// The element id of an S-07 record: the kind and the random tail of its id.
+/// The record's own identifier is never in the page: the screens carry no
+/// identifier of a record, only this pseudonym, which the landing computes the
+/// same way from the id the server answered with.
+pub(crate) fn record_anchor(kind: &str, id: &Uuid) -> String {
+    format!("{kind}-{:012x}", id.as_u128() & 0xffff_ffff_ffff)
 }
 
 impl Landing {
+    /// Whether the Official content view hides what the focus is to go to:
+    /// the workbench records and the materials (their sections are not drawn
+    /// there), not the S-07 and S-08 panels, which the view never hides.
+    pub(crate) fn hidden_by_official_view(&self) -> bool {
+        match self {
+            Landing::Claim { .. }
+            | Landing::Objection { .. }
+            | Landing::Invariant { .. }
+            | Landing::Purpose { .. }
+            | Landing::Relation { .. }
+            | Landing::Material { .. }
+            | Landing::MaterialWithdrawn { .. }
+            | Landing::MaterialReported { .. } => true,
+            Landing::KeyQuestion { .. }
+            | Landing::Check { .. }
+            | Landing::Stance { .. }
+            | Landing::Wording { .. }
+            | Landing::Statement { .. } => false,
+        }
+    }
+
+    /// Whether the focus waits for the Exploration view: only when the
+    /// Official view is on and hides the landing.
+    pub(crate) fn waits_for_exploration(&self, official: bool) -> bool {
+        official && self.hidden_by_official_view()
+    }
+
     /// The id of the element that takes the focus.
     pub(crate) fn element_id(&self) -> String {
         match self {
@@ -180,6 +296,11 @@ impl Landing {
             Landing::Material { id, .. }
             | Landing::MaterialWithdrawn { id }
             | Landing::MaterialReported { id } => format!("material-{id}"),
+            Landing::KeyQuestion { id } => record_anchor("key-question", id),
+            Landing::Check { id } => record_anchor("check", id),
+            Landing::Stance { id } => record_anchor("stance", id),
+            Landing::Wording { .. } => "decision-wording".to_owned(),
+            Landing::Statement { .. } => "alignment-member-you".to_owned(),
         }
     }
 
@@ -198,9 +319,53 @@ impl Landing {
         }
     }
 
-    /// Whether `data` holds the commit: the record exists and, when it was
-    /// drafted at a version, is newer than that.
-    pub(crate) fn drawn(&self, data: &TopicWorkbenchWire) -> bool {
+    /// Whether `reads` hold the commit: the record exists and, when it was
+    /// drafted at a version, is newer than that. A read that is not there
+    /// holds nothing.
+    pub(crate) fn drawn(&self, reads: &LandingReads) -> bool {
+        let understanding = reads.understanding.as_deref();
+        let agreement = reads.agreement.as_deref();
+        match self {
+            Landing::KeyQuestion { id } => understanding.is_some_and(|data| {
+                data.key_questions
+                    .iter()
+                    .any(|question| question.question_id == *id)
+            }),
+            Landing::Check { id } => understanding
+                .is_some_and(|data| data.my_checks.iter().any(|check| check.alignment_id == *id)),
+            Landing::Stance { id } => understanding
+                .is_some_and(|data| data.my_stances.iter().any(|stance| stance.stance_id == *id)),
+            Landing::Wording { past } => agreement.is_some_and(|data| {
+                data.decision
+                    .as_ref()
+                    .is_some_and(|decision| past.is_none_or(|past| decision.wording_version > past))
+            }),
+            Landing::Statement {
+                position,
+                wording_version,
+                topic_version,
+                reason,
+            } => agreement.is_some_and(|data| {
+                data.related_members
+                    .iter()
+                    .filter(|member| member.is_viewer)
+                    .filter_map(|member| member.statement.as_ref())
+                    .any(|statement| {
+                        statement.position == *position
+                            && statement.wording_version == *wording_version
+                            && statement.topic_version == *topic_version
+                            && statement.reason.as_ref().is_none_or(|own| own == reason)
+                    })
+            }),
+            workbench_record => reads
+                .workbench
+                .as_deref()
+                .is_some_and(|data| workbench_record.drawn_in_workbench(data)),
+        }
+    }
+
+    /// Whether the workbench holds the commit of one of its own records.
+    fn drawn_in_workbench(&self, data: &TopicWorkbenchWire) -> bool {
         let newer = |version: u64, past: &Option<u64>| past.is_none_or(|past| version > past);
         match self {
             Landing::Claim { id, past } => data
@@ -242,6 +407,11 @@ impl Landing {
                 .is_some_and(|material| {
                     !material.can_report_access_lost && !material.access_losses.is_empty()
                 }),
+            Landing::KeyQuestion { .. }
+            | Landing::Check { .. }
+            | Landing::Stance { .. }
+            | Landing::Wording { .. }
+            | Landing::Statement { .. } => false,
         }
     }
 }
@@ -326,6 +496,44 @@ pub(crate) fn landing_of(action: &WorkbenchActionWire, recorded: Uuid) -> Option
     })
 }
 
+/// Where a confirmed S-07 request leaves the focus: the question, check or
+/// stance the server answered with.
+pub(crate) fn landing_of_understanding(
+    action: &UnderstandingActionWire,
+    recorded: Uuid,
+) -> Landing {
+    match action {
+        UnderstandingActionWire::PoseKeyQuestion { .. } => Landing::KeyQuestion { id: recorded },
+        UnderstandingActionWire::RecordAlignment { .. } => Landing::Check { id: recorded },
+        UnderstandingActionWire::RecordStance { .. } => Landing::Stance { id: recorded },
+    }
+}
+
+/// Where a confirmed S-08 request leaves the focus: the decision wording
+/// (new, or newer than the version it revised) or the member's own row.
+pub(crate) fn landing_of_agreement(action: &AgreementActionWire) -> Landing {
+    match action {
+        AgreementActionWire::ProposeDecision { .. } => Landing::Wording { past: None },
+        AgreementActionWire::ReviseDecision {
+            wording_version, ..
+        } => Landing::Wording {
+            past: Some(*wording_version),
+        },
+        AgreementActionWire::RecordDecisionStatement {
+            topic_version,
+            wording_version,
+            position,
+            reason,
+            ..
+        } => Landing::Statement {
+            position: position.clone(),
+            wording_version: *wording_version,
+            topic_version: *topic_version,
+            reason: reason.clone(),
+        },
+    }
+}
+
 /// The state of a form opened on demand beside what it adds to. It closes only
 /// when the server has confirmed the record and then asks for the focus to go
 /// to that record, once.
@@ -392,14 +600,15 @@ impl OnDemand {
 /// draft, the retained request and the success line are not touched.
 pub(crate) fn use_landing(
     on_demand: Signal<OnDemand>,
-    data: Rc<TopicWorkbenchWire>,
+    reads: impl Into<LandingReads>,
 ) -> Signal<Option<Landing>> {
+    let reads: LandingReads = reads.into();
     let mut on_demand = on_demand;
     let official = try_use_context::<TopicContext>()
         .is_some_and(|context| (context.view)() == ContentView::Official);
     let ready = on_demand()
         .focus_pending
-        .filter(|landing| landing.drawn(&data));
+        .filter(|landing| landing.drawn(&reads));
     let mut deferred = use_signal(|| None::<Landing>);
     use_effect(use_reactive!(|ready, official| {
         let Some(landing) = ready else {
@@ -408,7 +617,7 @@ pub(crate) fn use_landing(
             }
             return;
         };
-        if official {
+        if landing.waits_for_exploration(official) {
             if deferred.peek().as_ref() != Some(&landing) {
                 deferred.set(Some(landing));
             }
@@ -463,6 +672,7 @@ pub(crate) fn FormToggle(
     outcome: Msg,
     on_demand: Signal<OnDemand>,
     offered: bool,
+    #[props(default)] blocked_reason: Option<Msg>,
 ) -> Element {
     let t = use_text();
     let mut on_demand = on_demand;
@@ -476,6 +686,7 @@ pub(crate) fn FormToggle(
                 kind: ActionKind::Primary,
                 expanded: open,
                 controls: "{base}-form",
+                blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
                 onclick: {
                     let base = base.clone();
                     move |_| {
@@ -537,7 +748,11 @@ pub(crate) fn FormDisclosure(
     outcome: Msg,
     offered: bool,
     on_demand: Signal<OnDemand>,
-    data: Rc<TopicWorkbenchWire>,
+    /// What the opening button says while it cannot be used: the reason is
+    /// drawn beside it and the form does not open.
+    #[props(default)]
+    blocked_reason: Option<Msg>,
+    #[props(into)] data: LandingReads,
     children: Element,
 ) -> Element {
     let deferred = use_landing(on_demand, data);
@@ -552,6 +767,7 @@ pub(crate) fn FormDisclosure(
                     outcome,
                     on_demand,
                     offered,
+                    blocked_reason,
                 }
             }
             if offered {
@@ -1025,6 +1241,14 @@ impl<S: FormSpec> FormModel<S> {
             }
         })
     }
+}
+
+/// Whether an action's form is drawn: the read allows it, or a request of the
+/// form is in flight or its outcome unknown (a withdrawal whose answer was
+/// lost may already be recorded; the form that confirms it must not vanish
+/// with the permission).
+pub(crate) fn action_offered<S: FormSpec>(allowed: bool, model: &FormModel<S>) -> bool {
+    allowed || model.unsettled()
 }
 
 /// One form's frame state: its model and the on-demand state of the section
@@ -1791,7 +2015,8 @@ pub(crate) mod tests {
             kind: "Depends on".into(),
             status: "unresolved".into(),
         }];
-        let drawn = |landing: Landing| landing.drawn(&data);
+        let drawn =
+            |landing: Landing| landing.drawn(&LandingReads::workbench(Rc::new(data.clone())));
 
         // A new record only has to be there.
         assert!(drawn(Landing::Claim {
@@ -2003,6 +2228,493 @@ pub(crate) mod tests {
         assert!(html.contains("the form"), "{html}");
         // Nothing recorded, no sentence.
         assert!(!disclosed(true, false).contains("review-claim-1-outcome"));
+    }
+
+    // ── The S-07 and S-08 landings, and the opener that is blocked ──
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn understanding_read() -> TopicUnderstandingWire {
+        use ideapot_wire::understanding::{AlignmentCheckWire, KeyQuestionWire, StanceWire};
+        TopicUnderstandingWire {
+            schema_version: 1,
+            topic_id: id(100),
+            topic_version: 4,
+            read_at_micros: 0,
+            key_questions: vec![KeyQuestionWire {
+                question_id: id(1),
+                question: "Question".into(),
+                posed_by: "owner".into(),
+                posed_at_micros: 0,
+            }],
+            my_checks: vec![AlignmentCheckWire {
+                alignment_id: id(2),
+                topic_version: 4,
+                answers: vec![],
+                reason: "Reason".into(),
+                outcome: "Aligned".into(),
+                recorded_at_micros: 0,
+                invalidation: None,
+                context_changed: false,
+                invalidation_reasons: vec![],
+                personal_answers: vec![],
+            }],
+            my_stances: vec![StanceWire {
+                stance_id: id(3),
+                member: "owner".into(),
+                topic_version: 4,
+                position: "Support".into(),
+                reason: "Reason".into(),
+                audience: "Holder".into(),
+                recorded_at_micros: 0,
+            }],
+            shared_stances: vec![],
+            my_key_questions: None,
+        }
+    }
+
+    fn agreement_read(wording_version: Option<u64>) -> TopicAgreementWire {
+        use ideapot_wire::agreement::{
+            ConsensusWire, DecisionStatementWire, DecisionUnderstandingWire, DecisionWordingWire,
+            RelatedDecisionMemberWire,
+        };
+        let statement = |position: &str, topic_version: u64| DecisionStatementWire {
+            position: position.into(),
+            wording_version: 2,
+            topic_version,
+            reason: Some("Old reason".into()),
+            recorded_at_micros: 0,
+        };
+        let member = |handle: &str, is_viewer: bool, statement| RelatedDecisionMemberWire {
+            handle: handle.into(),
+            is_viewer,
+            participation_reason: "Related".into(),
+            understanding: DecisionUnderstandingWire::NoneYet,
+            statement,
+        };
+        TopicAgreementWire {
+            schema_version: 1,
+            topic_id: id(100),
+            topic_version: 7,
+            read_at_micros: 0,
+            viewer_related: true,
+            decision: wording_version.map(|wording_version| DecisionWordingWire {
+                wording_version,
+                topic_version: 7,
+                wording: "Pilot".into(),
+                conditions: None,
+                uncertainty: None,
+                recorded_by: "owner".into(),
+                recorded_at_micros: 0,
+                revision_reason: None,
+                earlier_versions: vec![],
+                premises: vec![],
+                premise_review: None,
+                premise_chain_truncated: false,
+            }),
+            // The viewer stated Agree at v7; another member stated Dissent
+            // (the same wording and topic version).
+            related_members: vec![
+                member("owner", true, Some(statement("Agree", 7))),
+                member("observer", false, Some(statement("Dissent", 7))),
+            ],
+            consensus: ConsensusWire {
+                outcome: "NotConsensus".into(),
+                block_reason: None,
+                related: 2,
+                agree: 1,
+                dissent: 1,
+                hold: 0,
+                not_stated: 0,
+            },
+            history: vec![],
+            context_change: None,
+            official: None,
+            premise_candidates: vec![],
+            reconsideration: None,
+        }
+    }
+
+    fn reads(
+        understanding: Option<TopicUnderstandingWire>,
+        agreement: Option<TopicAgreementWire>,
+    ) -> LandingReads {
+        LandingReads {
+            workbench: None,
+            understanding: understanding.map(Rc::new),
+            agreement: agreement.map(Rc::new),
+        }
+    }
+
+    /// Every kind of landing, with whether the Official view hides it.
+    fn every_landing() -> Vec<(Landing, bool)> {
+        vec![
+            (
+                Landing::Claim {
+                    id: id(1),
+                    past: None,
+                },
+                true,
+            ),
+            (
+                Landing::Objection {
+                    id: id(1),
+                    past: None,
+                },
+                true,
+            ),
+            (
+                Landing::Invariant {
+                    id: id(1),
+                    past: None,
+                },
+                true,
+            ),
+            (Landing::Purpose { past: 1 }, true),
+            (
+                Landing::Relation {
+                    from: id(1),
+                    to: id(2),
+                    kind: "DependsOn".into(),
+                },
+                true,
+            ),
+            (
+                Landing::Material {
+                    id: id(1),
+                    past: None,
+                },
+                true,
+            ),
+            (Landing::MaterialWithdrawn { id: id(1) }, true),
+            (Landing::MaterialReported { id: id(1) }, true),
+            (Landing::KeyQuestion { id: id(1) }, false),
+            (Landing::Check { id: id(2) }, false),
+            (Landing::Stance { id: id(3) }, false),
+            (Landing::Wording { past: None }, false),
+            (
+                Landing::Statement {
+                    position: "Agree".into(),
+                    wording_version: 2,
+                    topic_version: 7,
+                    reason: "R".into(),
+                },
+                false,
+            ),
+        ]
+    }
+
+    #[test]
+    fn only_landings_the_official_view_hides_wait_for_exploration() {
+        for (landing, hidden) in every_landing() {
+            assert_eq!(landing.hidden_by_official_view(), hidden, "{landing:?}");
+            // Official view on: only a hidden record waits. Off: nothing does.
+            assert_eq!(landing.waits_for_exploration(true), hidden, "{landing:?}");
+            assert!(!landing.waits_for_exploration(false), "{landing:?}");
+        }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct PendingLanding {
+        landing: Landing,
+    }
+
+    /// `use_landing` under the Official view with `landing` waiting and the
+    /// reads holding it.
+    #[component]
+    fn OfficialLanding(pending: PendingLanding) -> Element {
+        let facts = use_signal(|| None);
+        let view = use_signal(|| ContentView::Official);
+        let read_again = use_signal(|| 0_u64);
+        use_context_provider(move || TopicContext {
+            facts,
+            view,
+            read_again,
+        });
+        let landing = pending.landing.clone();
+        let on_demand = use_signal(move || OnDemand {
+            focus_pending: Some(landing.clone()),
+            ..OnDemand::default()
+        });
+        let mut workbench = fixtures::topic_data(vec![]);
+        workbench.purpose_version = 3;
+        let deferred = use_landing(
+            on_demand,
+            LandingReads {
+                workbench: Some(Rc::new(workbench)),
+                understanding: Some(Rc::new(understanding_read())),
+                agreement: None,
+            },
+        );
+        rsx! {
+            p { "deferred={deferred.read().is_some()}" }
+        }
+    }
+
+    #[test]
+    fn under_the_official_view_a_panel_landing_goes_straight_to_the_focus() {
+        for (landing, hidden) in [
+            (Landing::Check { id: id(2) }, false),
+            (Landing::KeyQuestion { id: id(1) }, false),
+            (Landing::Stance { id: id(3) }, false),
+            // Positive control: a workbench record the view hides waits.
+            (Landing::Purpose { past: 1 }, true),
+        ] {
+            let mut dom = VirtualDom::new_with_props(
+                OfficialLanding,
+                OfficialLandingProps {
+                    pending: PendingLanding {
+                        landing: landing.clone(),
+                    },
+                },
+            );
+            dom.rebuild_in_place();
+            for _ in 0..4 {
+                dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            }
+            let html = dioxus_ssr::render(&dom);
+            assert!(
+                html.contains(&format!("deferred={hidden}")),
+                "{landing:?}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn panel_landings_are_drawn_only_when_the_read_holds_the_record() {
+        let (question, check, stance) = (
+            Landing::KeyQuestion { id: id(1) },
+            Landing::Check { id: id(2) },
+            Landing::Stance { id: id(3) },
+        );
+        let held = reads(Some(understanding_read()), None);
+        for landing in [&question, &check, &stance] {
+            assert!(landing.drawn(&held), "{landing:?}");
+            // No understanding read, or one without the record: not drawn.
+            assert!(!landing.drawn(&reads(None, Some(agreement_read(Some(1))))));
+            let mut other = understanding_read();
+            other.key_questions.clear();
+            other.my_checks.clear();
+            other.my_stances.clear();
+            assert!(!landing.drawn(&reads(Some(other), None)), "{landing:?}");
+        }
+        // Another record's id is not this record.
+        assert!(!Landing::Check { id: id(1) }.drawn(&held));
+        assert!(!Landing::Stance { id: id(2) }.drawn(&held));
+
+        // The wording: a first proposal needs a decision, a revision a newer one.
+        let proposal = Landing::Wording { past: None };
+        let revision = Landing::Wording { past: Some(2) };
+        assert!(!proposal.drawn(&reads(None, Some(agreement_read(None)))));
+        assert!(proposal.drawn(&reads(None, Some(agreement_read(Some(1))))));
+        assert!(!proposal.drawn(&reads(Some(understanding_read()), None)));
+        assert!(!revision.drawn(&reads(None, Some(agreement_read(Some(2))))));
+        assert!(revision.drawn(&reads(None, Some(agreement_read(Some(3))))));
+
+        // The statement: the viewer's own row says exactly it, nobody else's.
+        let own = Landing::Statement {
+            position: "Agree".into(),
+            wording_version: 2,
+            topic_version: 7,
+            reason: "Old reason".into(),
+        };
+        // The same position again with a new reason is not the old record:
+        // the focus waits for the read that holds the new one.
+        let again = Landing::Statement {
+            position: "Agree".into(),
+            wording_version: 2,
+            topic_version: 7,
+            reason: "New reason".into(),
+        };
+        assert!(!again.drawn(&reads(None, Some(agreement_read(Some(2))))));
+        assert!(own.drawn(&reads(None, Some(agreement_read(Some(2))))));
+        let other_members = Landing::Statement {
+            position: "Dissent".into(),
+            wording_version: 2,
+            topic_version: 7,
+            reason: "Old reason".into(),
+        };
+        assert!(!other_members.drawn(&reads(None, Some(agreement_read(Some(2))))));
+        let older = Landing::Statement {
+            position: "Agree".into(),
+            wording_version: 2,
+            topic_version: 6,
+            reason: "Old reason".into(),
+        };
+        assert!(!older.drawn(&reads(None, Some(agreement_read(Some(2))))));
+        assert!(!own.drawn(&reads(Some(understanding_read()), None)));
+
+        // A workbench record is found in the workbench read only.
+        let mut workbench = fixtures::topic_data(vec![]);
+        workbench.purpose_version = 3;
+        let purpose = Landing::Purpose { past: 1 };
+        assert!(purpose.drawn(&LandingReads::workbench(Rc::new(workbench))));
+        assert!(!purpose.drawn(&held));
+    }
+
+    #[test]
+    fn understanding_and_agreement_requests_land_where_their_commit_is() {
+        use ideapot_wire::agreement::AgreementActionWire;
+        use ideapot_wire::understanding::UnderstandingActionWire;
+        let recorded = id(8);
+        for (action, landing, element) in [
+            (
+                UnderstandingActionWire::PoseKeyQuestion {
+                    question: "Q".into(),
+                },
+                Landing::KeyQuestion { id: recorded },
+                record_anchor("key-question", &recorded),
+            ),
+            (
+                UnderstandingActionWire::RecordAlignment {
+                    topic_version: 4,
+                    answers: vec![],
+                    reason: "R".into(),
+                    personal: None,
+                },
+                Landing::Check { id: recorded },
+                record_anchor("check", &recorded),
+            ),
+            (
+                UnderstandingActionWire::RecordStance {
+                    topic_version: 4,
+                    position: "Support".into(),
+                    reason: "R".into(),
+                    audience: "Holder".into(),
+                },
+                Landing::Stance { id: recorded },
+                record_anchor("stance", &recorded),
+            ),
+        ] {
+            let landed = landing_of_understanding(&action, recorded);
+            assert_eq!(landed, landing);
+            assert_eq!(landed.element_id(), element);
+            // The page names the record by its pseudonym, never by its id.
+            assert_eq!(landed.marker(), element);
+            assert!(!landed.marker().contains(&recorded.to_string()));
+        }
+        let propose = AgreementActionWire::ProposeDecision {
+            topic_version: 7,
+            wording: "W".into(),
+            conditions: String::new(),
+            uncertainty: String::new(),
+            premises: vec![],
+        };
+        let revise = AgreementActionWire::ReviseDecision {
+            topic_version: 7,
+            wording_version: 4,
+            wording: "W".into(),
+            conditions: String::new(),
+            uncertainty: String::new(),
+            reason: "R".into(),
+            premises: vec![],
+        };
+        let statement = AgreementActionWire::RecordDecisionStatement {
+            topic_version: 7,
+            wording_version: 2,
+            position: "Agree".into(),
+            reason: "R".into(),
+            audience: "Holder".into(),
+        };
+        assert_eq!(
+            landing_of_agreement(&propose),
+            Landing::Wording { past: None }
+        );
+        assert_eq!(
+            landing_of_agreement(&revise),
+            Landing::Wording { past: Some(4) }
+        );
+        let landed = landing_of_agreement(&statement);
+        assert_eq!(
+            landed,
+            Landing::Statement {
+                position: "Agree".into(),
+                wording_version: 2,
+                topic_version: 7,
+                reason: "R".into(),
+            }
+        );
+        assert_eq!(landed.element_id(), "alignment-member-you");
+        assert_eq!(
+            landing_of_agreement(&revise).element_id(),
+            "decision-wording"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_form_stays_offered_when_it_is_no_longer_allowed() {
+        let ctx = read("Text", 1);
+        let mut model = NoteModel::default();
+        // Not allowed and nothing in flight: not offered (positive control).
+        assert!(!action_offered(false, &model));
+        assert!(action_offered(true, &model));
+        touched(&mut model, &ctx, "Why");
+        let first = sent(&mut model);
+        assert!(action_offered(false, &model), "in flight");
+        let generation = model.generation;
+        let _ = model.settle(generation, Err(lost()));
+        assert!(model.retry.unknown);
+        assert!(action_offered(false, &model), "unknown outcome");
+        // The same input confirms it with the same request.
+        assert_eq!(sent(&mut model), first);
+        let generation = model.generation;
+        let _ = model.settle(generation, Ok(id(5)));
+        assert!(!action_offered(false, &model), "confirmed");
+        assert!(action_offered(true, &model));
+    }
+
+    #[component]
+    fn BlockedHarness(blocked: bool) -> Element {
+        let on_demand = use_signal(OnDemand::default);
+        rsx! {
+            FormDisclosure {
+                base: "check-understanding",
+                label: Msg::CheckUnderstandingOpen,
+                outcome: Msg::CheckRecorded,
+                offered: true,
+                blocked_reason: blocked.then_some(Msg::CheckBlocked),
+                on_demand,
+                data: std::rc::Rc::new(fixtures::topic_data(vec![])),
+                p { id: "inside", "the form" }
+            }
+        }
+    }
+
+    fn blocked_opener(blocked: bool) -> String {
+        let mut vdom = VirtualDom::new_with_props(BlockedHarness, BlockedHarnessProps { blocked });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn a_blocked_opener_is_aria_disabled_with_an_adjacent_reason() {
+        let html = blocked_opener(true);
+        let opener = &html[html
+            .find("id=\"check-understanding-toggle\"")
+            .expect("opener")..];
+        let opener = &opener[..opener.find("</button>").expect("end")];
+        assert!(opener.contains("aria-disabled=\"true\""), "{html}");
+        assert!(
+            opener.contains("aria-describedby=\"check-understanding-toggle-reason\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("id=\"check-understanding-toggle-reason\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("Add a key question before checking understanding."),
+            "{html}"
+        );
+        // Positive control: an opener that is not blocked has neither.
+        let free = blocked_opener(false);
+        assert!(!free.contains("aria-disabled"), "{free}");
+        assert!(
+            !free.contains("check-understanding-toggle-reason"),
+            "{free}"
+        );
     }
 
     // ── A kind with an original to upload, a pinned version and a final refusal ──
@@ -2496,7 +3208,8 @@ pub(crate) mod tests {
         elsewhere.can_report_access_lost = true;
         let mut data = fixtures::topic_data(vec![]);
         data.materials = vec![plain_material, withdrawn, reported, elsewhere];
-        let drawn = |landing: Landing| landing.drawn(&data);
+        let drawn =
+            |landing: Landing| landing.drawn(&LandingReads::workbench(Rc::new(data.clone())));
         let id = |n: u128| Uuid::from_u128(n);
 
         // A new material only has to be there.

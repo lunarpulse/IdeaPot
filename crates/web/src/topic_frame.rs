@@ -8,6 +8,8 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
+use ideapot_wire::agreement::TopicAgreementWire;
+use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
 use ideapot_wire::AiSessionWire;
 
@@ -53,76 +55,158 @@ pub(crate) struct WorkbenchSnapshot {
     pub(crate) reload: u64,
 }
 
-/// One refusal for the whole frame. A coded refusal of EITHER read (the
-/// topic or the workbench) latches it; while latched nothing protected is
-/// shown, whatever either resource still holds. It lifts only when both reads
-/// have produced a successful result from a run that started after the
-/// refusal, so a cached pre-refusal result can never bring the frame back.
+/// One applied read of an understanding or decision panel: the wire value and
+/// the reload generation the read was made under (forms discard or re-pin a
+/// rejected draft when it changes).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PanelSnapshot<W> {
+    /// Shared, so the panel's parts take it without copying the read.
+    pub(crate) data: Rc<W>,
+    pub(crate) cursor: String,
+    pub(crate) reload: u64,
+}
+
+pub(crate) type UnderstandingSnapshot = PanelSnapshot<TopicUnderstandingWire>;
+pub(crate) type AgreementSnapshot = PanelSnapshot<TopicAgreementWire>;
+
+/// The reads the frame makes, each with its own runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameRead {
+    Topic,
+    Workbench,
+    Understanding,
+    Agreement,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct Runs {
+    started: u64,
+    ok: u64,
+    /// The runs started when the refusal arrived: only a later success counts.
+    need: u64,
+}
+
+/// One refusal for the whole frame. A coded refusal of ANY read (the topic,
+/// the workbench, the understanding or the agreement read) latches it; while
+/// latched nothing protected is shown, whatever any resource still holds. It
+/// lifts only when every read has produced a successful result from a run
+/// that started after the refusal, so a cached pre-refusal result can never
+/// bring the frame back. A read that never ran holds nothing back.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(crate) struct FrameLatch {
-    topic_started: u64,
-    topic_ok: u64,
-    wb_started: u64,
-    wb_ok: u64,
+    runs: [Runs; 4],
     refusal: Option<Refusal>,
-    topic_need: u64,
-    wb_need: u64,
 }
 
 impl FrameLatch {
+    fn runs(&mut self, read: FrameRead) -> &mut Runs {
+        &mut self.runs[read as usize]
+    }
+
+    /// A run of `read` starts: its number.
+    pub(crate) fn start(&mut self, read: FrameRead) -> u64 {
+        let runs = self.runs(read);
+        runs.started += 1;
+        runs.started
+    }
+
+    /// A run of `read` finished.
+    pub(crate) fn done(&mut self, read: FrameRead, run: u64, ok: bool) {
+        if ok {
+            let runs = self.runs(read);
+            runs.ok = runs.ok.max(run);
+        }
+    }
+
     pub(crate) fn start_topic(&mut self) -> u64 {
-        self.topic_started += 1;
-        self.topic_started
+        self.start(FrameRead::Topic)
     }
     pub(crate) fn start_workbench(&mut self) -> u64 {
-        self.wb_started += 1;
-        self.wb_started
+        self.start(FrameRead::Workbench)
     }
     pub(crate) fn topic_done(&mut self, run: u64, ok: bool) {
-        if ok {
-            self.topic_ok = self.topic_ok.max(run);
-        }
+        self.done(FrameRead::Topic, run, ok);
     }
     pub(crate) fn workbench_done(&mut self, run: u64, ok: bool) {
-        if ok {
-            self.wb_ok = self.wb_ok.max(run);
-        }
+        self.done(FrameRead::Workbench, run, ok);
     }
     /// A coded refusal was seen: results of runs started so far cannot lift it.
     pub(crate) fn refuse(&mut self, refusal: Refusal) {
         self.refusal = Some(refusal);
-        self.topic_need = self.topic_started;
-        self.wb_need = self.wb_started;
+        for runs in &mut self.runs {
+            runs.need = runs.started;
+        }
     }
-    /// The refusal in force, if it has not been lifted by fresh reads of both.
+    /// The refusal in force, if it has not been lifted by fresh reads of all.
     pub(crate) fn in_force(&self) -> Option<Refusal> {
-        self.refusal
-            .filter(|_| !(self.topic_ok > self.topic_need && self.wb_ok > self.wb_need))
+        self.refusal.filter(|_| {
+            !self
+                .runs
+                .iter()
+                .all(|runs| runs.started == 0 || runs.ok > runs.need)
+        })
     }
 }
 
-pub(crate) type WorkbenchResult = Result<Rc<WorkbenchSnapshot>, ServerFnError>;
+pub(crate) type ReadResult<T> = Result<Rc<T>, ServerFnError>;
+/// What a workbench read answers (the tests stand in for the browser's).
+#[cfg(test)]
+pub(crate) type WorkbenchResult = ReadResult<WorkbenchSnapshot>;
 
-/// What the frame keeps of its workbench reads: the last applied read (it
-/// stays on screen through a transient failure) and the coded refusal, which
-/// is sticky. A confirmed refusal drops the retained read and no later
+/// Whether an error of a read is a refusal of the topic.
+pub(crate) type Refused = fn(&ServerFnError) -> Option<Refusal>;
+
+/// A refusal of an understanding or agreement read: the code first (the
+/// topic read's rule), then, because those two server functions refuse with
+/// the bare message `not found`, that message. This is the one comparison of
+/// a panel read's message text in the crate.
+pub(crate) fn panel_read_refused(error: &ServerFnError) -> Option<Refusal> {
+    topic_read_refusal(error).or_else(|| match error {
+        ServerFnError::ServerError { message, .. } if message == crate::command::NOT_FOUND => {
+            Some(Refusal::TopicUnavailable)
+        }
+        _ => None,
+    })
+}
+
+/// What the frame keeps of one of its reads: the last applied read (it stays
+/// on screen through a transient failure) and the coded refusal, which is
+/// sticky. A confirmed refusal drops the retained read and no later
 /// transient failure brings it back; only a fresh successful read ends it.
-#[derive(Default, Clone, PartialEq)]
-pub(crate) struct ReadState {
-    pub(crate) last: Option<Rc<WorkbenchSnapshot>>,
+#[derive(PartialEq)]
+pub(crate) struct ReadState<T> {
+    pub(crate) last: Option<Rc<T>>,
     pub(crate) refusal: Option<Refusal>,
 }
 
-impl ReadState {
+impl<T> Clone for ReadState<T> {
+    fn clone(&self) -> Self {
+        Self {
+            last: self.last.clone(),
+            refusal: self.refusal,
+        }
+    }
+}
+
+impl<T> Default for ReadState<T> {
+    fn default() -> Self {
+        Self {
+            last: None,
+            refusal: None,
+        }
+    }
+}
+
+impl<T> ReadState<T> {
     /// Takes in a finished read.
-    pub(crate) fn apply(&mut self, result: &WorkbenchResult) {
+    pub(crate) fn apply(&mut self, result: &ReadResult<T>, refused: Refused) {
         match result {
             Ok(snapshot) => {
                 self.last = Some(snapshot.clone());
                 self.refusal = None;
             }
             Err(error) => {
-                if let Some(refusal) = topic_read_refusal(error) {
+                if let Some(refusal) = refused(error) {
                     self.last = None;
                     self.refusal = Some(refusal);
                 }
@@ -131,10 +215,10 @@ impl ReadState {
     }
 
     /// The read to show given the latest result.
-    pub(crate) fn view(&self, latest: Option<&WorkbenchResult>) -> Option<Rc<WorkbenchSnapshot>> {
+    pub(crate) fn view(&self, latest: Option<&ReadResult<T>>, refused: Refused) -> Option<Rc<T>> {
         match latest {
             Some(Ok(snapshot)) => Some(snapshot.clone()),
-            Some(Err(error)) if topic_read_refusal(error).is_some() => None,
+            Some(Err(error)) if refused(error).is_some() => None,
             _ if self.refusal.is_some() => None,
             _ => self.last.clone(),
         }
@@ -142,10 +226,14 @@ impl ReadState {
 
     /// The refusal in force: the latest result's, else the sticky one (unless
     /// the latest result is a fresh success).
-    pub(crate) fn refusal_in_force(&self, latest: Option<&WorkbenchResult>) -> Option<Refusal> {
+    pub(crate) fn refusal_in_force(
+        &self,
+        latest: Option<&ReadResult<T>>,
+        refused: Refused,
+    ) -> Option<Refusal> {
         match latest {
             Some(Ok(_)) => None,
-            Some(Err(error)) => topic_read_refusal(error).or(self.refusal),
+            Some(Err(error)) => refused(error).or(self.refusal),
             None => self.refusal,
         }
     }
@@ -157,23 +245,34 @@ impl ReadState {
     }
 }
 
-/// The frame's workbench read: the latest result and what the frame keeps.
-#[derive(Clone, Copy)]
-pub(crate) struct WorkbenchRead {
-    pub(crate) resource: Resource<WorkbenchResult>,
-    pub(crate) state: Signal<ReadState>,
+/// One of the frame's reads: the latest result and what the frame keeps.
+pub(crate) struct PanelRead<T: 'static> {
+    pub(crate) resource: Resource<ReadResult<T>>,
+    pub(crate) state: Signal<ReadState<T>>,
     pub(crate) latch: Signal<FrameLatch>,
+    pub(crate) refused: Refused,
 }
 
-impl WorkbenchRead {
+impl<T: 'static> Clone for PanelRead<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: 'static> Copy for PanelRead<T> {}
+
+/// The frame's workbench read.
+pub(crate) type WorkbenchRead = PanelRead<WorkbenchSnapshot>;
+
+impl<T: 'static> PanelRead<T> {
     /// The newest applied read, never one that a refusal has dropped.
-    pub(crate) fn snapshot(&self) -> Option<Rc<WorkbenchSnapshot>> {
+    pub(crate) fn snapshot(&self) -> Option<Rc<T>> {
         if self.latch.read().in_force().is_some() {
             return None;
         }
         self.state
             .read()
-            .view(self.resource.read_unchecked().as_ref())
+            .view(self.resource.read_unchecked().as_ref(), self.refused)
     }
 
     /// The refusal in force, if any (this read's own or the frame's).
@@ -181,14 +280,14 @@ impl WorkbenchRead {
         self.latch.read().in_force().or_else(|| {
             self.state
                 .read()
-                .refusal_in_force(self.resource.read_unchecked().as_ref())
+                .refusal_in_force(self.resource.read_unchecked().as_ref(), self.refused)
         })
     }
 
     /// The refusal the latest result of this read carries, if any.
     pub(crate) fn latest_refusal(&self) -> Option<Refusal> {
         match &*self.resource.read_unchecked() {
-            Some(Err(error)) => topic_read_refusal(error),
+            Some(Err(error)) => (self.refused)(error),
             _ => None,
         }
     }
@@ -201,6 +300,153 @@ impl WorkbenchRead {
     /// Whether a read is under way.
     pub(crate) fn updating(&self) -> bool {
         !self.resource.finished()
+    }
+
+    /// Whether this read failed and whether one is under way.
+    pub(crate) fn status(&self) -> ReadStatus {
+        ReadStatus {
+            failed: self.failed(),
+            updating: self.updating(),
+        }
+    }
+}
+
+/// One of the panel reads of the frame (understanding or agreement), made in
+/// the frame: it starts again with a confirmed submission of its screen
+/// (`revision`), an explicit read again (`reload`) and the live changes of
+/// `kinds`; a failed refresh leaves the last applied read in place (see
+/// [`PanelRead`]). `fetch` is the screen's reflected server read.
+pub(crate) fn use_panel_read<W, F, Fut>(
+    read: FrameRead,
+    kinds: &'static [ideapot_wire::ChangeKind],
+    topic_id: String,
+    revision: Signal<u64>,
+    reload: Signal<u64>,
+    mut latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<PanelSnapshot<W>>
+where
+    W: PartialEq + 'static,
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: std::future::Future<Output = Result<ideapot_wire::ReflectedReadWire<W>, ServerFnError>>
+        + 'static,
+{
+    let mut live = use_context::<crate::live_updates::LiveState>();
+    let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), kinds);
+    let resource = use_resource(use_reactive!(|topic_id| {
+        let _revision = revision();
+        let reload = reload();
+        let minimum = minimum();
+        let run = latch.write().start(read);
+        async move {
+            let result =
+                crate::live_updates::read_reflected(|| fetch(topic_id.clone(), minimum.clone()))
+                    .await
+                    .map(|(data, cursor)| {
+                        if minimum.is_some() {
+                            live.applied.set(Some(cursor.clone()));
+                        }
+                        Rc::new(PanelSnapshot {
+                            data: Rc::new(data),
+                            cursor,
+                            reload,
+                        })
+                    });
+            latch.write().done(read, run, result.is_ok());
+            result
+        }
+    }));
+    let mut state = use_signal(ReadState::default);
+    use_effect(move || {
+        let response = resource.read();
+        let Some(result) = &*response else {
+            return;
+        };
+        let mut next = state.peek().clone();
+        next.apply(result, panel_read_refused);
+        if *state.peek() != next {
+            state.set(next);
+        }
+    });
+    PanelRead {
+        resource,
+        state,
+        latch,
+        refused: panel_read_refused,
+    }
+}
+
+/// The two panels' reads and forms the frame owns.
+#[derive(Clone, Copy)]
+pub(crate) struct PanelFrame {
+    pub(crate) understanding: PanelRead<UnderstandingSnapshot>,
+    pub(crate) agreement: PanelRead<AgreementSnapshot>,
+    pub(crate) understanding_forms: crate::understanding_forms::UnderstandingForms,
+    pub(crate) agreement_forms: crate::agreement_forms::AgreementForms,
+}
+
+/// The frame's one reaction to a coded refusal of any of its reads: the
+/// refusal latches the frame (see [`FrameLatch`]), every retained read is
+/// dropped and the S-07 and S-08 drafts and requests are cleared. `earlier` is
+/// the fresh refusal of the topic and workbench reads (`purge_workbench` drops
+/// the workbench's retained read), `held` the workbench's refusal in force.
+/// Returns the refusal in force, the one the refusal screen shows.
+pub(crate) fn use_frame_refusal(
+    earlier: Option<Refusal>,
+    held: Option<Refusal>,
+    panels: PanelFrame,
+    latch: Signal<FrameLatch>,
+    purge_workbench: Callback<Refusal>,
+) -> Option<Refusal> {
+    let PanelFrame {
+        understanding,
+        agreement,
+        understanding_forms,
+        agreement_forms,
+    } = panels;
+    let fresh = earlier
+        .or(understanding.latest_refusal())
+        .or(agreement.latest_refusal());
+    let in_force = fresh
+        .or(held)
+        .or(understanding.refusal())
+        .or(agreement.refusal());
+    let mut latch = latch;
+    use_effect(use_reactive!(|fresh| {
+        if let Some(refusal) = fresh {
+            if latch.peek().in_force().is_none() {
+                latch.write().refuse(refusal);
+                purge_workbench.call(refusal);
+                let mut retained = understanding.state;
+                retained.write().purge(refusal);
+                let mut retained = agreement.state;
+                retained.write().purge(refusal);
+                understanding_forms.reset();
+                agreement_forms.reset();
+            }
+        }
+    }));
+    in_force
+}
+
+/// What one of the frame's reads is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadStatus {
+    pub(crate) failed: bool,
+    pub(crate) updating: bool,
+}
+
+/// The header's one line of how current the screens are: a failed read of ANY
+/// of the frame's four reads makes it "not current" (the last read stays on
+/// screen), a read under way "updating".
+pub(crate) fn frame_freshness(reads: [ReadStatus; 4]) -> crate::context_header::Freshness {
+    use crate::context_header::Freshness;
+    if reads.iter().any(|read| read.failed) {
+        Freshness::NotCurrent
+    } else if reads.iter().any(|read| read.updating) {
+        Freshness::Updating
+    } else {
+        Freshness::Current
     }
 }
 
@@ -284,6 +530,21 @@ pub(crate) struct TopicFrameState {
     pub(crate) selected_objection: Signal<Option<Uuid>>,
     pub(crate) session: Signal<Option<AiSessionWire>>,
     pub(crate) workbench: WorkbenchRead,
+    /// The understanding and the agreement reads: one read each for the four
+    /// screens (the overview's state line, the member table of the
+    /// understanding and decision panels, the header's one line).
+    pub(crate) understanding: PanelRead<UnderstandingSnapshot>,
+    pub(crate) agreement: PanelRead<AgreementSnapshot>,
+    /// The S-07 forms' states (a key question, an understanding check and a
+    /// stance), kept beyond the understanding screen.
+    pub(crate) understanding_forms: crate::understanding_forms::UnderstandingForms,
+    /// The S-08 forms' states (a decision wording, its revision and a
+    /// statement), the wording editor, and the officialization request: kept
+    /// beyond the decision screen.
+    pub(crate) agreement_forms: crate::agreement_forms::AgreementForms,
+    /// Bumped by a confirmed S-08 request the panel sends itself (the
+    /// reconsideration's): the agreement read starts again.
+    pub(crate) agreement_revision: Signal<u64>,
     /// Opens the sharing preview for one material.
     pub(crate) share_material: Callback<Uuid>,
 }
@@ -326,6 +587,439 @@ pub(crate) fn AreaPending() -> Element {
     } else {
         rsx! {
             p { role: "status", class: "type-meta", "{t.get(Msg::TopicLoading)}" }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    const READS: [FrameRead; 4] = [
+        FrameRead::Topic,
+        FrameRead::Workbench,
+        FrameRead::Understanding,
+        FrameRead::Agreement,
+    ];
+
+    /// A frame whose four reads each finished well once.
+    fn every_read_ok() -> FrameLatch {
+        let mut latch = FrameLatch::default();
+        for read in READS {
+            let run = latch.start(read);
+            latch.done(read, run, true);
+        }
+        latch
+    }
+
+    #[test]
+    fn the_latch_lifts_only_after_every_frame_read_succeeds_again() {
+        // Whichever read recovers last, the others recovering is not enough.
+        for last in READS {
+            let mut latch = every_read_ok();
+            assert_eq!(latch.in_force(), None);
+            let refused = latch.start(FrameRead::Agreement);
+            latch.done(FrameRead::Agreement, refused, false);
+            latch.refuse(Refusal::TopicUnavailable);
+            assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+            for read in READS.into_iter().filter(|read| *read != last) {
+                let run = latch.start(read);
+                latch.done(read, run, true);
+                assert_eq!(
+                    latch.in_force(),
+                    Some(Refusal::TopicUnavailable),
+                    "{read:?} alone does not lift it (last: {last:?})"
+                );
+            }
+            let run = latch.start(last);
+            latch.done(last, run, true);
+            assert_eq!(latch.in_force(), None, "{last:?} was the last to recover");
+        }
+    }
+
+    #[test]
+    fn a_read_in_flight_when_a_panel_read_is_refused_cannot_lift_the_refusal() {
+        let mut latch = every_read_ok();
+        let in_flight: Vec<(FrameRead, u64)> = READS
+            .into_iter()
+            .map(|read| (read, latch.start(read)))
+            .collect();
+        latch.refuse(Refusal::TopicUnavailable);
+        for (read, run) in in_flight {
+            latch.done(read, run, true);
+        }
+        assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+        // Fresh runs lift it.
+        for read in READS {
+            let run = latch.start(read);
+            latch.done(read, run, true);
+        }
+        assert_eq!(latch.in_force(), None);
+    }
+
+    #[test]
+    fn a_read_that_never_ran_holds_nothing_back() {
+        let mut latch = FrameLatch::default();
+        for read in [FrameRead::Topic, FrameRead::Workbench] {
+            let run = latch.start(read);
+            latch.done(read, run, true);
+        }
+        latch.refuse(Refusal::TopicUnavailable);
+        for read in [FrameRead::Topic, FrameRead::Workbench] {
+            let run = latch.start(read);
+            latch.done(read, run, true);
+        }
+        assert_eq!(latch.in_force(), None);
+    }
+
+    fn coded() -> ServerFnError {
+        ServerFnError::ServerError {
+            message: "anything".into(),
+            code: 500,
+            details: Some(ideapot_wire::refusal_details(
+                ideapot_wire::MessageCodeWire::TopicUnavailable,
+            )),
+        }
+    }
+
+    #[test]
+    fn a_coded_refusal_of_a_panel_read_clears_the_frame() {
+        // The code decides, whatever the message says.
+        assert_eq!(
+            panel_read_refused(&coded()),
+            Some(Refusal::TopicUnavailable)
+        );
+        // The understanding and agreement services refuse with the bare
+        // message: that is the one message the frame reads as a refusal.
+        assert_eq!(
+            panel_read_refused(&ServerFnError::new(crate::command::NOT_FOUND)),
+            Some(Refusal::TopicUnavailable)
+        );
+        assert_eq!(
+            panel_read_refused(&ServerFnError::ServerError {
+                message: "unauthenticated".into(),
+                code: 401,
+                details: None,
+            }),
+            Some(Refusal::TopicUnavailable)
+        );
+        // Everything else is a transient failure; the workbench read still
+        // does not take the bare message for one.
+        for message in ["unavailable", "Topic workbench unavailable", "down", ""] {
+            assert_eq!(
+                panel_read_refused(&ServerFnError::new(message)),
+                None,
+                "{message}"
+            );
+        }
+        assert_eq!(
+            topic_read_refusal(&ServerFnError::new(crate::command::NOT_FOUND)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_refused_panel_read_is_dropped_for_good_and_a_transient_failure_keeps_it() {
+        let snapshot = Rc::new(PanelSnapshot {
+            data: Rc::new(7_u8),
+            cursor: "c1".into(),
+            reload: 0,
+        });
+        let ok: ReadResult<PanelSnapshot<u8>> = Ok(snapshot);
+        let transient: ReadResult<PanelSnapshot<u8>> = Err(ServerFnError::new("down"));
+        let refused: ReadResult<PanelSnapshot<u8>> =
+            Err(ServerFnError::new(crate::command::NOT_FOUND));
+        let mut state = ReadState::default();
+        state.apply(&ok, panel_read_refused);
+        state.apply(&transient, panel_read_refused);
+        assert!(state.view(Some(&transient), panel_read_refused).is_some());
+        // The bare message the services refuse with drops the read for good.
+        state.apply(&refused, panel_read_refused);
+        assert!(state.view(Some(&refused), panel_read_refused).is_none());
+        state.apply(&transient, panel_read_refused);
+        assert!(state.view(Some(&transient), panel_read_refused).is_none());
+        assert_eq!(
+            state.refusal_in_force(Some(&transient), panel_read_refused),
+            Some(Refusal::TopicUnavailable)
+        );
+        // Only a fresh success ends it.
+        state.apply(&ok, panel_read_refused);
+        assert!(state.view(Some(&ok), panel_read_refused).is_some());
+    }
+
+    fn status(failed: bool, updating: bool) -> ReadStatus {
+        ReadStatus { failed, updating }
+    }
+
+    #[test]
+    fn a_failed_panel_read_makes_the_header_not_current() {
+        use crate::context_header::Freshness;
+        let fine = status(false, false);
+        // Positive control: nothing failing or under way is current.
+        assert_eq!(frame_freshness([fine; 4]), Freshness::Current);
+        // A failure of any one of the four reads, the workbench read being
+        // fine, is not current.
+        for failing in 0..4 {
+            let mut reads = [fine; 4];
+            reads[failing] = status(true, false);
+            assert_eq!(
+                frame_freshness(reads),
+                Freshness::NotCurrent,
+                "read {failing} failed"
+            );
+        }
+        // A read under way is updating, and a failure wins over it.
+        for updating in 0..4 {
+            let mut reads = [fine; 4];
+            reads[updating] = status(false, true);
+            assert_eq!(
+                frame_freshness(reads),
+                Freshness::Updating,
+                "read {updating}"
+            );
+            reads[(updating + 1) % 4] = status(true, false);
+            assert_eq!(frame_freshness(reads), Freshness::NotCurrent);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Probe {
+        reload: Signal<u64>,
+        understanding_revision: Signal<u64>,
+        agreement_revision: Signal<u64>,
+        latch: Signal<FrameLatch>,
+    }
+
+    async fn offline(
+        _topic: String,
+        _minimum: Option<String>,
+    ) -> Result<ideapot_wire::ReflectedReadWire<u8>, ServerFnError> {
+        Err(ServerFnError::new("down"))
+    }
+
+    const KINDS: &[ideapot_wire::ChangeKind] = &[ideapot_wire::ChangeKind::Topic];
+
+    /// The two panel reads the way the frame makes them (the same shared hook
+    /// the understanding and agreement hooks call, with a fetch that fails at
+    /// once).
+    #[component]
+    fn ReadsHarness() -> Element {
+        let probe = use_context::<Probe>();
+        let _understanding = use_panel_read(
+            FrameRead::Understanding,
+            KINDS,
+            "topic".into(),
+            probe.understanding_revision,
+            probe.reload,
+            probe.latch,
+            offline,
+        );
+        let _agreement = use_panel_read(
+            FrameRead::Agreement,
+            KINDS,
+            "topic".into(),
+            probe.agreement_revision,
+            probe.reload,
+            probe.latch,
+            offline,
+        );
+        rsx! {}
+    }
+
+    fn started(dom: &mut VirtualDom, probe: Probe) -> (u64, u64) {
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dom.in_runtime(|| {
+            let latch = probe.latch.peek();
+            (
+                latch.runs[FrameRead::Understanding as usize].started,
+                latch.runs[FrameRead::Agreement as usize].started,
+            )
+        })
+    }
+
+    #[test]
+    fn read_again_restarts_every_frame_read() {
+        let mut dom = VirtualDom::new(ReadsHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || Probe {
+            reload: Signal::new(0),
+            understanding_revision: Signal::new(0),
+            agreement_revision: Signal::new(0),
+            latch: Signal::new(FrameLatch::default()),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        assert_eq!(started(&mut dom, probe), (1, 1));
+        // The header's Read again: both reads again.
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        assert_eq!(started(&mut dom, probe), (2, 2));
+        // A confirmed S-07 submission reads the understanding again only; an
+        // S-08 one the agreement only.
+        dom.in_runtime(|| {
+            let mut revision = probe.understanding_revision;
+            revision += 1;
+        });
+        assert_eq!(started(&mut dom, probe), (3, 2));
+        dom.in_runtime(|| {
+            let mut revision = probe.agreement_revision;
+            revision += 1;
+        });
+        assert_eq!(started(&mut dom, probe), (3, 3));
+    }
+
+    #[derive(Clone, Copy)]
+    struct Refuse {
+        reload: Signal<u64>,
+        latch: Signal<FrameLatch>,
+        /// 0: no read is refused, 1: the understanding read, 2: the agreement
+        /// read.
+        refusing: Signal<u8>,
+    }
+
+    /// The frame's panel reads, forms and refusal reaction, with a draft in
+    /// each store, drawn as the facts the tests read.
+    #[component]
+    fn RefusalHarness() -> Element {
+        let probe = use_context::<Refuse>();
+        let understanding_revision = use_signal(|| 0_u64);
+        let agreement_revision = use_signal(|| 0_u64);
+        let refusing = probe.refusing;
+        let understanding = use_panel_read(
+            FrameRead::Understanding,
+            KINDS,
+            "topic".into(),
+            understanding_revision,
+            probe.reload,
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| async move {
+                if *refusing.peek() == 1 {
+                    Err(coded())
+                } else {
+                    Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: crate::member_states::tests::understanding(),
+                        cursor: "c1".into(),
+                    })
+                }
+            },
+        );
+        let agreement = use_panel_read(
+            FrameRead::Agreement,
+            KINDS,
+            "topic".into(),
+            agreement_revision,
+            probe.reload,
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| async move {
+                if *refusing.peek() == 2 {
+                    Err(coded())
+                } else {
+                    Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: crate::member_states::tests::agreement(vec![]),
+                        cursor: "c1".into(),
+                    })
+                }
+            },
+        );
+        let understanding_forms =
+            crate::understanding_forms::use_understanding_forms(understanding_revision);
+        let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
+        let key = Uuid::from_u128(9);
+        // A draft in every store the refusal must clear.
+        use_hook(|| {
+            let mut open = understanding_forms.stance.slot(key).on_demand;
+            open.write().open = true;
+            let mut open = agreement_forms.statement.slot(key).on_demand;
+            open.write().open = true;
+            let mut official = agreement_forms.officialization;
+            official.write().pending = true;
+        });
+        let purge = use_callback(|_: Refusal| {});
+        let refusal = use_frame_refusal(
+            None,
+            None,
+            PanelFrame {
+                understanding,
+                agreement,
+                understanding_forms,
+                agreement_forms,
+            },
+            probe.latch,
+            purge,
+        );
+        let stance_open = understanding_forms.stance.slot(key).on_demand.read().open;
+        let statement_open = agreement_forms.statement.slot(key).on_demand.read().open;
+        let pending = agreement_forms.officialization.read().pending;
+        rsx! {
+            p {
+                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending}"
+            }
+        }
+    }
+
+    async fn settled(dom: &mut VirtualDom) -> String {
+        // Drives the reads' tasks; `wait_for_work` alone never returns once
+        // nothing is left to do.
+        for _ in 0..12 {
+            tokio::select! {
+                biased;
+                () = dom.wait_for_work() => {}
+                () = tokio::task::yield_now() => {}
+            }
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dioxus_ssr::render(dom)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_coded_refusal_of_either_panel_read_clears_the_frame_and_its_forms() {
+        for refusing in [1_u8, 2_u8] {
+            let mut dom = VirtualDom::new(RefusalHarness);
+            let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
+                reload: Signal::new(0),
+                latch: Signal::new(FrameLatch::default()),
+                refusing: Signal::new(0),
+            });
+            dom.provide_root_context(probe);
+            let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+                notification: Signal::new(None),
+                #[cfg(feature = "web")]
+                epoch: Signal::new(0),
+                applied: Signal::new(None),
+            });
+            dom.provide_root_context(live);
+            dom.rebuild_in_place();
+            // Positive control: both reads applied, the drafts are there, no
+            // refusal.
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true"),
+                "{before}"
+            );
+            // The panel read is refused: the refusal screen's refusal is in
+            // force, BOTH reads are dropped (the frame has one refusal) and
+            // both forms' states are cleared.
+            dom.in_runtime(|| {
+                let (mut refusing_signal, mut reload) = (probe.refusing, probe.reload);
+                refusing_signal.set(refusing);
+                reload += 1;
+            });
+            let after = settled(&mut dom).await;
+            assert!(
+                after.contains("refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false"),
+                "refusing {refusing}: {after}"
+            );
+            assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());
         }
     }
 }
