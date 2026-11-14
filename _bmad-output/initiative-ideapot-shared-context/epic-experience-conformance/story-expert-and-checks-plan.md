@@ -3,7 +3,7 @@ title: '전문가 요청·폭과 깊이 점검·AI 문구 제안을 보조 패�
 type: 'feature'
 ticket: '22'
 created: '2026-11-13'
-status: 'built'
+status: done
 baseline_revision: '78b0e35f0c4802fe03f8f21a9b8a293406ae0d56'
 route: 'full'
 route_source: 'auto'
