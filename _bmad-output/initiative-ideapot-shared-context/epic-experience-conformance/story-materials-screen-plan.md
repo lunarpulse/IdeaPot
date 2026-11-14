@@ -3,7 +3,7 @@ title: '자료·근거 화면(S-05): source-record, permission-panel과 입력�
 type: 'feature'
 ticket: '15'
 created: '2026-11-13'
-status: built
+status: done
 baseline_revision: 'b59c18fb08e44dfb01515a8e4b317dc3e7174f7a'
 route: 'full'
 route_source: 'auto'
