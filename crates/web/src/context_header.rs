@@ -58,6 +58,9 @@ pub(crate) struct TopicContext {
     pub(crate) view: Signal<ContentView>,
     /// Raised by the header's read-again control; the frame reads again.
     pub(crate) read_again: Signal<u64>,
+    /// Whether the private AI panel is open (the frame owns what is in it;
+    /// the header's button and the panel's own close control flip this).
+    pub(crate) assistant: Signal<bool>,
 }
 
 impl TopicContext {
@@ -66,6 +69,7 @@ impl TopicContext {
             facts: use_signal(|| None),
             view: use_signal(|| ContentView::Exploration),
             read_again: use_signal(|| 0),
+            assistant: use_signal(|| false),
         };
         use_context_provider(|| context)
     }
@@ -138,6 +142,9 @@ pub(crate) fn ContextHeader(
                     }
                     if shows_content_views(area_kind) {
                         ContextViews { context }
+                    }
+                    div { class: "action-row",
+                        crate::private_facilitator::PanelToggle { context }
                     }
                 }
             }
@@ -261,5 +268,95 @@ mod tests {
         let under_header = render(Some(true));
         assert!(under_header.contains("<h2"), "{under_header}");
         assert!(!under_header.contains("<h1"), "{under_header}");
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct HeaderProps {
+        /// The topic the frame's facts were read for, if it read any.
+        facts_for: Option<&'static str>,
+        area: Area,
+        open: bool,
+    }
+
+    #[component]
+    fn HeaderHarness(props: HeaderProps) -> Element {
+        let facts = props.facts_for.map(|topic| HeaderFacts {
+            topic_id: topic.to_owned(),
+            purpose: "Ship".into(),
+            purpose_version: 1,
+            topic_version: 1,
+            purpose_change: None,
+            freshness: Freshness::Current,
+        });
+        use_context_provider(|| TopicContext {
+            facts: Signal::new(facts),
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: Signal::new(props.open),
+        });
+        rsx! {
+            ContextHeader {
+                area: props.area.label(),
+                title: "Pilot".to_owned(),
+                topic_id: "t1".to_owned(),
+                area_kind: props.area,
+            }
+        }
+    }
+
+    fn render_header(facts_for: Option<&'static str>, area: Area, open: bool) -> String {
+        let mut vdom = VirtualDom::new_with_props(
+            HeaderHarness,
+            HeaderProps {
+                facts_for,
+                area,
+                open,
+            },
+        );
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    #[test]
+    fn the_header_offers_the_private_panel_only_on_an_accessible_topic_screen() {
+        // The four screens of the topic the frame read: one button, closed,
+        // naming the panel it controls.
+        for area in [
+            Area::Overview,
+            Area::Evidence,
+            Area::Understanding,
+            Area::Decision,
+        ] {
+            let html = render_header(Some("t1"), area, false);
+            assert_eq!(
+                html.matches(">Private questions</button>").count(),
+                1,
+                "{area:?}: {html}"
+            );
+            assert!(
+                html.contains("aria-expanded=\"false\"")
+                    && html.contains("aria-controls=\"private-facilitator\""),
+                "{area:?}: {html}"
+            );
+        }
+        let open = render_header(Some("t1"), Area::Evidence, true);
+        assert!(open.contains("aria-expanded=\"true\""), "{open}");
+        // The frame read no facts (the topic is not accessible, or nothing is
+        // read yet): no button.
+        assert!(!render_header(None, Area::Evidence, false).contains("Private questions"));
+        // The facts of another topic are not this topic's.
+        assert!(!render_header(Some("t2"), Area::Evidence, false).contains("Private questions"));
+        // A screen that is not one of the four has no panel, whatever facts
+        // are still there.
+        for area in [
+            Area::Impact,
+            Area::Artifacts,
+            Area::Concepts,
+            Area::ClientRelay,
+            Area::SharingSettings,
+        ] {
+            let html = render_header(Some("t1"), area, false);
+            assert!(!html.contains("Private questions"), "{area:?}: {html}");
+        }
     }
 }

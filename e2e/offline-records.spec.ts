@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
-import { commit, form, openEvidence, permissionPanel, readAgainButton, reloadWorkbench, sharingPreview, signIn } from "./support";
+import { commit, form, openEvidence, openSession, permissionPanel, readAgainButton, reloadWorkbench, sharingPreview, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -187,11 +187,12 @@ test("S-05 offline records: recorder, known time and participation context, quot
     for (const id of [missing.target_id, explained.target_id, recorded.target_id]) {
       await expect(owner.locator(`#material-${id}`)).toBeVisible();
     }
-    await owner.getByRole("button", { name: "Open private session", exact: true }).click();
+    await openSession(owner, "always");
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${recordTitle}`, exact: true })).toBeVisible();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${explanationTitle}`, exact: true })).toHaveCount(0);
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${missingTitle}`, exact: true })).toHaveCount(0);
+    const composer = await form(owner, "Generate summary");
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${recordTitle}`, exact: true })).toBeVisible();
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${explanationTitle}`, exact: true })).toHaveCount(0);
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${missingTitle}`, exact: true })).toHaveCount(0);
 
     // An "Only me" missing record shared directly keeps its status and shows
     // its reason without the block marker.
@@ -208,7 +209,7 @@ test("S-05 offline records: recorder, known time and participation context, quot
     const preview = sharingPreview(member);
     await expect(permissionPanel(preview)).toBeVisible();
     await preview.getByRole("checkbox", { name: "tracer_owner", exact: true }).check();
-    await expect(preview.getByRole("button", { name: "Share", exact: true })).toHaveAttribute("aria-disabled", "false");
+    await expect(preview.getByRole("button", { name: "Share", exact: true })).not.toHaveAttribute("aria-disabled");
     await preview.getByRole("button", { name: "Share", exact: true }).click();
     await expect(member.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
     await readAgainButton(owner).click();

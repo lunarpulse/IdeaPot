@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { commit, decisionPanel as panel, expectTopicVersion, form, goToArea, openDecision, readAgainButton, shownTopicVersion, signIn, submitForm, topicCommit, understanding, versionShown } from "./support";
+import { commit, decisionPanel as panel, expectTopicVersion, form, goToArea, openDecision, openPrivatePanel, privatePanel, readAgainButton, shownTopicVersion, signIn, submitForm, topicCommit, understanding, versionShown } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -14,8 +14,10 @@ if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI an
 const expect = baseExpect.configure({ timeout: 15_000 });
 const corrected = "Claim corrected after an objection";
 const limit = "1 cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal";
-const answer = (page: Page, question: string) => page.getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
-const summary = (page: Page, index: number) => page.getByRole("article").filter({ has: page.getByRole("heading", { name: `AI summary ${index}`, exact: true }) });
+const answer = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
+const summary = (page: Page, index: number) => privatePanel(page).getByRole("listitem").filter({ has: page.getByRole("heading", { name: `AI summary ${index}`, exact: true }) });
+/** The panel's summary form, opened (its boxes are only reachable while it is open). */
+const summaryForm = (page: Page) => form(page, "Generate summary");
 
 test("raise, explicit maintained position and rejection record facts without changing claim or topic", async ({ browser }) => {
   const directory = mkdtempSync(join(tmpdir(), "ideapot-objection-reject-"));
@@ -109,7 +111,7 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await panel(member).getByRole("button", { name: "Preview official content", exact: true }).click();
     await expect(member.getByRole("region", { name: "Official content preview", exact: true })).toBeVisible();
     await ask(owner, "Before accepted correction");
-    await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+    await (await summaryForm(owner)).getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     await compose(owner, 1);
     const before = await topicVersion(owner);
     // The member keeps the official content preview open on the decision area, where its claim records stand in the closed relied-on
@@ -155,11 +157,11 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     await expect.poll(() => member.evaluate(() => JSON.parse(document.documentElement.dataset.objectionEvents ?? "[]").map((event: { kind: string }) => event.kind))).toEqual(expect.arrayContaining(["claim", "topic"]));
     await expect(answer(owner, "Before accepted correction")).toContainText(corrected);
     await expect(summary(owner, 1)).toContainText(corrected);
-    await expect(owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeDisabled();
+    await expect((await summaryForm(owner)).getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeDisabled();
     await expect(owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeDisabled();
     await ask(owner, "Regenerate after accepted correction");
     await expect(answer(owner, "Regenerate after accepted correction")).not.toContainText(corrected);
-    await owner.getByRole("checkbox", { name: "Include Q&A 2", exact: true }).check();
+    await (await summaryForm(owner)).getByRole("checkbox", { name: "Include Q&A 2", exact: true }).check();
     await compose(owner, 2);
     await expect(summary(owner, 2)).not.toContainText(corrected);
     await expect(owner.getByRole("checkbox", { name: "Select summary 2 for sharing", exact: true })).toBeEnabled();
@@ -167,8 +169,9 @@ test("accepted public-evidence objection corrects history, refreshes another mem
     expect(await topicVersion(owner)).toBe(otherVersion);
     await goToArea(owner, "evidence");
     expect(await owner.locator(`#claim-${otherClaim}`).textContent()).toBe(otherClaimBefore);
+    await openPrivatePanel(owner);
     await expect(answer(owner, "Unrelated question")).not.toContainText(corrected);
-    await expect(owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
+    await expect((await summaryForm(owner)).getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     rmSync(directory, { recursive: true, force: true });
@@ -291,7 +294,8 @@ async function agree(page: Page) {
   await submitForm(target.page(), target, "Submit statement", topicCommit("agreement"));
 }
 async function ask(page: Page, question: string) {
-  const start = page.getByRole("button", { name: "Open private session", exact: true });
+  await openPrivatePanel(page);
+  const start = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
   if (await start.count()) await start.click();
   await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
@@ -300,7 +304,7 @@ async function ask(page: Page, question: string) {
   await expect(answer(page, question)).toBeVisible();
 }
 async function compose(page: Page, index: number) {
-  await page.getByRole("button", { name: "Generate summary", exact: true }).click();
+  await (await summaryForm(page)).getByRole("button", { name: "Generate summary", exact: true }).click();
   await expect(summary(page, index)).toBeVisible();
 }
 async function probe(page: Page) {

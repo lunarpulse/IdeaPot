@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { openDecision, openEvidence, openTopic, openUnderstanding, routes, signIn } from "./support";
+import { openDecision, openEvidence, openPrivatePanel, openSession, openTopic, openUnderstanding, readyOverview, routes, signIn } from "./support";
 
 const ownerHandle = "tracer_owner";
 const memberHandle = "tracer_observer";
@@ -64,11 +64,12 @@ test("topic membership grants topic access but never another person's private se
       const owner = await ownerContext.newPage();
       await signIn(owner, ownerHandle, ownerPassword, { defaultTimeout: null });
       await owner.getByRole("link", { name: memberTopicTitle, exact: true }).click();
+      await readyOverview(owner);
       const [openSessionResponse] = await Promise.all([
         owner.waitForResponse(response =>
           response.request().method() === "POST" &&
           response.url().includes("open_topic_ai_session")),
-        owner.getByRole("button", { name: "Open private session" }).click(),
+        openSession(owner, "always"),
       ]);
       const ownerSessionId = (await openSessionResponse.json()).session_id as string;
       expect(ownerSessionId).toBeTruthy();
@@ -85,7 +86,8 @@ test("topic membership grants topic access but never another person's private se
       await expect(member.getByRole("link", { name: privateTopicTitle, exact: true })).toHaveCount(0);
       await member.goto(routes.topic(memberTopicId));
       await expect(member.getByRole("heading", { name: memberTopicTitle, exact: true })).toBeVisible();
-      await member.getByRole("button", { name: "Open private session" }).click();
+      await readyOverview(member);
+      await openSession(member, "always");
       await expect(member.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
       const memberAnswerMarker = await askPrivately(member, memberQuestion);
       expect(memberAnswerMarker).not.toBe(ownerAnswerMarker);
@@ -114,6 +116,8 @@ test("topic membership grants topic access but never another person's private se
       ], { env: removalEnv, stdio: "pipe" });
       await member.goto(routes.topic(memberTopicId));
       await expect(member.getByRole("heading", { name: memberTopicTitle, exact: true })).toBeVisible();
+      await readyOverview(member);
+      await openPrivatePanel(member);
       await expect(member.getByText(memberQuestion, { exact: true })).toBeVisible();
       await expect(member.getByText(privateQuestion, { exact: true })).toHaveCount(0);
       await expect(member.getByText(memberAnswerMarker, { exact: true })).toBeVisible();

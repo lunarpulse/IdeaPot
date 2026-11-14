@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { commit, form, openEvidence, reloadWorkbench, signIn } from "./support";
+import { commit, form, openEvidence, openSession, reloadWorkbench, signIn } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -210,10 +210,11 @@ test("S-05 PDF originals: provenance, download, limits, access and AI-context ex
     expect((await visible.body()).equals(original)).toBe(true);
 
     // The shared-summary composer lists the Markdown material but not the unconfirmed PDF.
-    await owner.getByRole("button", { name: "Open private session", exact: true }).click();
+    await openSession(owner, "always");
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${markdownTitle}`, exact: true })).toBeVisible();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${pdfTitle}`, exact: true })).toHaveCount(0);
+    const composer = await form(owner, "Generate summary");
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${markdownTitle}`, exact: true })).toBeVisible();
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${pdfTitle}`, exact: true })).toHaveCount(0);
   } finally {
     await ownerContext.close(); await memberContext.close();
     rmSync(directory, { recursive: true, force: true });
@@ -286,10 +287,11 @@ test("S-05 extraction: text PDF and DOCX beside their originals, cited as eviden
 
     // Extracted materials are offered as AI material.
     await reloadWorkbench(owner);
-    await owner.getByRole("button", { name: "Open private session", exact: true }).click();
+    await openSession(owner, "always");
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
+    const composer = await form(owner, "Generate summary");
     for (const title of [pdfTitle, docxTitle]) {
-      await expect(owner.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toBeVisible();
+      await expect(composer.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toBeVisible();
     }
 
     // A new PDF version keeps the channel, is re-extracted, and version 1 still opens.
@@ -511,10 +513,11 @@ test("S-05 image originals: contributor interpretation beside the original, neve
     await expect(claim.getByLabel(`${imageTitle} v1`, { exact: true })).toHaveCount(0);
     await reloadWorkbench(owner);
     await expect(owner.locator(`#material-${registered.target_id}`)).toBeVisible();
-    await owner.getByRole("button", { name: "Open private session", exact: true }).click();
+    await openSession(owner, "always");
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${markdownTitle}`, exact: true })).toBeVisible();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${imageTitle}`, exact: true })).toHaveCount(0);
+    const composer = await form(owner, "Generate summary");
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${markdownTitle}`, exact: true })).toBeVisible();
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${imageTitle}`, exact: true })).toHaveCount(0);
 
     // A new version keeps the image channel: a PDF is refused before anything commits.
     const revision = await form(record, "Register new version");

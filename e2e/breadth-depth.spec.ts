@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, breadthDepthChecks, checkForm, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openSession, privatePanel, probe, questionInput, ready, readyOverview, remaining, replay, routes, run, signIn } from "./support";
+import { askButton, breadthDepthChecks, checkForm, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openSession, privatePanel, probe, questionInput, ready, readyOverview, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -144,10 +144,12 @@ test("a private breadth and depth check shows requested and missing areas and mi
 
     // Nothing else changed: no leaked private record, same Q&A list and sharing choices, no understanding or stance.
     expect(await owner.content()).not.toContain(hiddenTitle);
+    await openPrivatePanel(owner);
     await expect(privatePanel(owner).getByRole("article")).toHaveCount(articles);
     await expect(privatePanel(owner).getByRole("checkbox", { name: /^Select Q&A \d+ for sharing$/ })).toHaveCount(selections);
     await noUnderstanding(owner);
     await owner.reload(); await readyOverview(owner);
+    await openPrivatePanel(owner);
     await expect(result(owner, 1)).toHaveCount(1);
     await expect(result(owner, 1).getByText(records, { exact: true })).toBeVisible();
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
@@ -174,6 +176,7 @@ test("a private breadth and depth check shows requested and missing areas and mi
     expect(foreign).toEqual(unknown);
     for (const secret of [...secrets, first.session_id]) expect(foreign.text).not.toContain(secret);
     await owner.reload(); await readyOverview(owner);
+    await openPrivatePanel(owner);
     await expect(breadthDepthChecks(owner)).toHaveCount(1);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
     await expect(consultant.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible();
@@ -241,9 +244,10 @@ test("a check spends one question, the last one pauses the session and the resul
     await expect(remaining(owner)).toHaveText("Remaining questions: 0");
     await expect(result(owner, 1)).toHaveCount(1);
     await expect(opener(owner)).toBeDisabled();
-    await expect(privatePanel(owner).getByText("Question budget exhausted. Unresolved questions remain.", { exact: true })).toBeVisible();
+    await expect(sessionStatus(owner, "Question budget exhausted. Unresolved questions remain.")).toBeVisible();
     await expect(askButton(owner)).toBeDisabled();
     await owner.reload(); await ready(owner);
+    await openPrivatePanel(owner);
     await expect(result(owner, 1)).toHaveCount(1);
     await expect(opener(owner)).toBeDisabled();
   } finally { await fixture.close(); }

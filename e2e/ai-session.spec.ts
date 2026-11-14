@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { routes, signIn } from "./support";
+import { openPrivatePanel, openSession, privatePanel, readyOverview, routes, sessionStatus, signIn } from "./support";
 
 const ownerAccount = {
   handle: "tracer_owner",
@@ -58,13 +58,16 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
       await signIn(owner, ownerAccount.handle, ownerAccount.password!, { defaultTimeout: null });
       await owner.getByRole("link", { name: topicTitle, exact: true }).click();
       await expect(owner.getByRole("heading", { name: topicTitle, exact: true })).toBeVisible();
-      await owner.getByRole("button", { name: "Open private session" }).click();
+      await readyOverview(owner);
+      await openSession(owner, "always");
       await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
 
       let preanswered = 0;
       if (questionLimit >= 2) {
         const writer = await ownerContext.newPage();
         await writer.goto(routes.topic(topicId));
+        await readyOverview(writer);
+        await openPrivatePanel(writer);
         await expect(writer.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
         let releaseResponse!: () => void;
         let responseCaptured!: () => void;
@@ -103,7 +106,8 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
           await owner.getByRole("button", { name: "Ask privately" }).click();
         }
         await expect(owner.getByText(question, { exact: true })).toBeVisible();
-        const response = owner.getByRole("article").nth(index);
+        // The panel's only articles are its Q&A turns, in asked order.
+        const response = privatePanel(owner).getByRole("article").nth(index);
         await expect(response.getByText(question, { exact: true })).toBeVisible();
         await expect(response.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
         await expect(response.getByRole("heading", { name: "Evidence", exact: true })).toBeVisible();
@@ -117,7 +121,7 @@ test("private AI answers exhaust the configured budget and stay hidden from anot
         await expect(response.getByText("남은 불확실성을 구체화하기 위해서입니다.", { exact: true })).toBeVisible();
       }
 
-      await expect(owner.getByRole("region", { name: "Private AI facilitation", exact: true }).getByRole("status")).toContainText("Question budget exhausted. Unresolved questions remain.");
+      await expect(sessionStatus(owner, "Question budget exhausted. Unresolved questions remain.")).toBeVisible();
       await expect(owner.getByRole("textbox", { name: "Question" })).toBeDisabled();
       await expect(owner.getByRole("button", { name: "Ask privately" })).toBeDisabled();
 

@@ -7,7 +7,7 @@ use crate::claim_record::{
 };
 use crate::claim_record::{claim_title, ClaimsSection};
 use crate::context_header::{ContentView, TopicContext};
-use crate::controls::{DetailDisclosure, EmptyState};
+use crate::controls::{ActionControl, ActionKind, DetailDisclosure, EmptyState};
 use crate::i18n::{use_text, Msg};
 use crate::materials::MaterialsSection;
 use crate::relation_form::RelateClaimsForm;
@@ -430,23 +430,27 @@ pub(crate) const CLAIM_ONLY: &str = "claim-only";
 pub(crate) const OBJECTION_REVIEWING: &str = "Reviewing";
 pub(crate) const OBJECTION_UNRESOLVED: &str = "Unresolved";
 
-/// Hands an objection to the person's private AI question (the question
-/// field takes the focus). The button's wording belongs to the objection form
-/// conventions.
+/// Hands an objection to the person's private AI question: the panel opens
+/// beside the screen and the question field takes the focus. The button's id
+/// is the objection's anchor, never the objection's own identifier.
 #[component]
 fn AskAiAboutObjection(
     objection_id: Uuid,
     mut selected_objection: Signal<Option<Uuid>>,
 ) -> Element {
+    let t = use_text();
+    let context = use_context::<TopicContext>();
     rsx! {
-        button {
-            r#type: "button",
-            class: "action-control action-control--secondary",
+        ActionControl {
+            id: crate::form::record_anchor("ask-ai-objection", &objection_id),
+            label: t.get(Msg::AskAiAboutObjection).into_owned(),
+            kind: ActionKind::Secondary,
             onclick: move |_| {
                 selected_objection.set(Some(objection_id));
-                restore_focus("private-ai-question");
+                let mut open = context.assistant;
+                open.set(true);
+                crate::section_scroll::focus_element_when_settled("private-ai-question");
             },
-            "Ask AI about this objection"
         }
     }
 }
@@ -574,7 +578,7 @@ pub(crate) fn EvidenceBody(
             InvariantsSection { data: data.clone(), reload }
         }
         MaterialsSection { data: data.clone(), reload, onshare, show_list: !nothing_recorded }
-        crate::sharing::ReceivedShares {
+        crate::sharing_preview::ReceivedShares {
             topic_id: data.topic_id,
             workbench_revision,
             onfollow: move |target| detail_request.set(Some(crate::topic_frame::DetailRequest::new(target))),
@@ -1630,7 +1634,7 @@ mod objection_tests {
     #[test]
     fn correction_stale_notice_uses_the_same_safe_label_for_sharing() {
         let mut vdom = VirtualDom::new(
-            || rsx! { crate::sharing::StaleNotice { reasons: vec![ideapot_wire::AiStaleReasonWire::ClaimCorrected] } },
+            || rsx! { crate::ai_output::StaleNotice { reasons: vec![ideapot_wire::AiStaleReasonWire::ClaimCorrected] } },
         );
         vdom.rebuild_in_place();
         assert!(dioxus_ssr::render(&vdom).contains("Claim corrected after an objection"));
@@ -1703,7 +1707,7 @@ mod invariant_history_tests {
     fn invariant_stale_notice_uses_safe_generic_label() {
         let mut vdom = VirtualDom::new(|| {
             rsx! {
-                crate::sharing::StaleNotice {
+                crate::ai_output::StaleNotice {
                     reasons: vec![ideapot_wire::AiStaleReasonWire::InvariantRevised],
                 }
             }

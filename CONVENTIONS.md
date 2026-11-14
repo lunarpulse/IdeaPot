@@ -170,7 +170,9 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `objection_forms`, `online_material`, `overview`, `page_title`,
   `permission_panel`, `refusal`, `relation_form`, `review_form`, `topic_areas`,
   `topic_forms`, `understanding`, `understanding_forms`, `agreement`,
-  `agreement_forms`, `member_states`, `wording_refinement`,
+  `agreement_forms`, `member_states`, `wording_refinement`, `ai_output`,
+  `answer_reuse`, `private_facilitator`, `assistant_forms`, `sharing_preview`,
+  the items `TopicFrame`, `TopicScope` and `FrameTopic` of `routes`,
   `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
   items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
   `EvidenceBody`, the relations and invariants sections,
@@ -240,6 +242,15 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   editor and the officialization request belong to the frame too, and so do
   both panels' reads. Each screen is one
   `main.screen[aria-label]` with one area root `section[data-area]`.
+- The private AI panel and the sharing preview are the frame's: the panel opens
+  from the context header (`TopicContext::assistant`) beside the area and is
+  hidden, never unmounted, when closed (so a draft, a selection and a request
+  in flight survive closing it and moving between screens); the preview opens
+  at the head of the main column, above the area, and Cancel, Back to edit and
+  Escape close only it and return the focus to the control that opened it.
+  Their records (a turn, an insight, a summary, one of your shares) carry
+  `record_anchor` ids, never a record's UUID; a direct share never changes the
+  selection.
 - The overview leads with the next step (the first attention item, shown once;
   the list skips it), then the context-summary, the rest of what needs
   attention and the state of each area. Its core (up to the area states) has no
@@ -293,6 +304,11 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   (`UnderstandingForms`, `AgreementForms`); `AgreementForms` also owns the
   officialization request and the wording editor's refinement, which the frame
   sends (`spawn` from its own scope), each carrying the generation it started in.
+  The private AI panel's forms (`assistant_forms.rs`: the question, which never
+  closes, a private insight and a summary) are on them too; `AssistantForms`
+  keeps their states in the frame beside the session actions `AssistantState`
+  sends itself, and `SharingState` keeps the selection, the open preview and the
+  share and stop-sharing requests.
 - Submitting checks every rule the client can know, with the server's sentences,
   in screen order (`Issues`, ordered by the field enum's declaration order), sends
   nothing while there is a problem, shows one `alert` with the count

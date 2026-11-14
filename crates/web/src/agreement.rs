@@ -253,6 +253,7 @@ fn AgreementBody(
         workbench: None,
         understanding: understanding.as_ref().map(|read| read.data.clone()),
         agreement: Some(data.clone()),
+        session: None,
     };
     let mut preview = use_signal(|| None::<Preview>);
     let mut refinement_restore_focus = use_signal(|| false);

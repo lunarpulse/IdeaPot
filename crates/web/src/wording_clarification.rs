@@ -208,7 +208,7 @@ pub(crate) fn stale_lines(
     for reason in &clarification.stale {
         lines.push(format!(
             "Stale: {}",
-            crate::sharing::stale_reason_label(*reason)
+            crate::i18n::Text::english().get(crate::ai_output::stale_reason_label(*reason))
         ));
     }
     lines
@@ -308,11 +308,11 @@ pub(crate) fn WordingClarifications(
             } else if let Some(current) = &current {
                 p { "Questions left in your private session: {current.remaining}" }
                 button { id: "wording-clarification-request", r#type: "button", "aria-describedby": HELP_ID,
-                    disabled: crate::routes::private_question_input_disabled(Some(current), state.pending) || state.unknown,
+                    disabled: crate::private_facilitator::private_question_input_disabled(Some(current), state.pending) || state.unknown,
                     onclick: move |_| onrequest.call(()),
                     if state.pending { "Requesting an AI suggestion…" } else { "Suggest clearer wording for decision wording v{w}" }
                 }
-                if crate::routes::private_question_input_disabled(Some(current), false) {
+                if crate::private_facilitator::private_question_input_disabled(Some(current), false) {
                     p { "Your private session has no questions left, so a suggestion cannot be requested." }
                 }
             } else {
@@ -933,7 +933,7 @@ mod tests {
             return rsx! {};
         }
         rsx! {
-            div { "data-component": "ai-stale", role: "status", class: "mt-2 rounded border border-rule p-3",
+            div { "data-component": "ai-stale", role: "status", class: "ai-stale",
                 for reason in reasons {
                     p {
                         match reason {
@@ -953,7 +953,7 @@ mod tests {
 
     #[component]
     fn Shared(reasons: Vec<AiStaleReasonWire>) -> Element {
-        rsx! { crate::sharing::StaleNotice { reasons } }
+        rsx! { crate::ai_output::StaleNotice { reasons } }
     }
 
     fn tag<'a>(html: &'a str, id: &str) -> &'a str {

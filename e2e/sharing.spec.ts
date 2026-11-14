@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { commit, form, noLeaks, openEvidence, partialPerspectiveNotice, permissionPanel, ready, reloadWorkbench, sharedMaterialMetadata, sharingPreview, signIn } from "./support";
+import { commit, endpointCommit, form, formOutcome, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, reloadWorkbench, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -74,8 +74,10 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await reloadWorkbench(owner);
     await expect(sharedMaterialMetadata(owner.getByRole("region", { name: "Shared with you", exact: true }))).toContainText(memoLocation);
     await expect(owner.getByRole("region", { name: "Materials", exact: true })).toContainText("Shared with you by tracer_consultant");
-    await owner.getByRole("button", { name: "Open private session", exact: true }).click();
+    await openSession(owner, "always");
     await expect(owner.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
+    // The summary form's material picker is open (and mounted) while materials are registered.
+    const picker = await form(owner, "Generate summary");
 
     // Successful workbench commits refresh the mounted summary-material picker.
     const freshPrivateTitle = `New private attachment ${unique}`;
@@ -85,8 +87,8 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await ownerRegistration.getByLabel("Material file").setInputFiles({ name: "new-private.md", mimeType: "text/markdown", buffer: Buffer.from(freshPrivateBody) });
     await ownerRegistration.getByLabel("Audience").selectOption({ label: "Only me" });
     await commit(owner, ownerRegistration, "Register material");
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshPrivateTitle}`, exact: true })).toBeVisible();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshPrivateTitle}`, exact: true })).not.toBeChecked();
+    await expect(picker.getByRole("checkbox", { name: `Attach material: ${freshPrivateTitle}`, exact: true })).toBeVisible();
+    await expect(picker.getByRole("checkbox", { name: `Attach material: ${freshPrivateTitle}`, exact: true })).not.toBeChecked();
 
     // Notifications refresh materials registered by another member without a reload.
     const freshTopicTitle = `New topic attachment ${unique}`;
@@ -96,8 +98,8 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await registration.getByLabel("Material file").setInputFiles({ name: "new-topic.md", mimeType: "text/markdown", buffer: Buffer.from("New topic material") });
     await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
     await commit(consultant, registration, "Register material");
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshTopicTitle}`, exact: true })).toBeVisible();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${freshTopicTitle}`, exact: true })).not.toBeChecked();
+    await expect(picker.getByRole("checkbox", { name: `Attach material: ${freshTopicTitle}`, exact: true })).toBeVisible();
+    await expect(picker.getByRole("checkbox", { name: `Attach material: ${freshTopicTitle}`, exact: true })).not.toBeChecked();
     let sessionId = "";
     for (const question of questions) {
       await owner.getByRole("textbox", { name: "Question", exact: true }).fill(question);
@@ -106,23 +108,32 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
         owner.getByRole("button", { name: "Ask privately", exact: true }).click(),
       ]);
       expect(response.ok()).toBe(true);
-      sessionId = (await response.json()).session_id;
+      const asked = await response.json();
+      sessionId = asked.session_id;
       await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");
+      // A confirmed question lands on its Q&A turn; the next form opens only after that, or the late landing would take its focus.
+      await expect(owner.locator(`#${recordAnchor("qa", asked.turns.at(-1).turn_id)}`)).toBeFocused();
     }
     for (const body of [chosenInsight, omittedInsight]) {
-      await owner.getByRole("textbox", { name: "Insight", exact: true }).fill(body);
+      // The insight form opens on demand; a confirmed save closes it, so each insight opens it (again).
+      const insight = await form(owner, "Save insight");
+      const field = insight.getByRole("textbox", { name: "Insight", exact: true });
+      await field.fill(body);
       let releaseSave!: () => void;
       const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
       const saving = owner.waitForRequest(request => request.url().includes("save_private_insight"));
       await owner.route("**/*save_private_insight*", async route => { await saveGate; await route.continue(); });
       try {
-        await owner.getByRole("button", { name: "Save insight", exact: true }).click();
+        await insight.getByRole("button", { name: "Save insight", exact: true }).click();
         await saving;
-        await expect(owner.getByRole("textbox", { name: "Insight", exact: true })).toBeDisabled();
-        await expect(owner.getByRole("textbox", { name: "Insight", exact: true })).toHaveValue(body);
+        await expect(field).toBeDisabled();
+        await expect(field).toHaveValue(body);
       } finally { releaseSave(); }
-      await expect(owner.getByRole("textbox", { name: "Insight", exact: true })).toBeEnabled();
-      await expect(owner.getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
+      await expect(formOutcome(owner, "private-insight")).toHaveText("Insight saved.");
+      await expect(insight).toBeHidden();
+      const reopened = await form(owner, "Save insight");
+      await expect(reopened.getByRole("textbox", { name: "Insight", exact: true })).toBeEnabled();
+      await expect(reopened.getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
       await owner.unroute("**/*save_private_insight*");
     }
     const uncertainty = await form(owner, "Record claim");
@@ -130,11 +141,12 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await uncertainty.getByLabel("Contribution form").selectOption({ label: "Opinion" });
     await uncertainty.getByLabel("Verification state").selectOption({ label: "Uncertainty" });
     await commit(owner, uncertainty, "Record claim");
-    await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
-    await owner.getByRole("checkbox", { name: `Attach material: ${memoTitle}`, exact: true }).check();
-    await owner.getByRole("button", { name: "Generate summary", exact: true }).click();
+    const summary = await form(owner, "Generate summary");
+    await summary.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+    await summary.getByRole("checkbox", { name: `Attach material: ${memoTitle}`, exact: true }).check();
+    await submitForm(owner, summary, "Generate summary", endpointCommit("generate_sharing_summary"));
     await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toBeVisible();
-    await expect(partialPerspectiveNotice(owner.getByRole("article").filter({ has: owner.getByRole("heading", { name: "AI summary 1", exact: true }) }))).toContainText("Some perspectives are missing.");
+    await expect(partialPerspectiveNotice(privatePanel(owner).getByRole("listitem").filter({ has: owner.getByRole("heading", { name: "AI summary 1", exact: true }) }))).toContainText("Some perspectives are missing.");
     await owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true }).check();
     await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
     const preview = sharingPreview(owner);
@@ -145,7 +157,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(preview).toContainText("1 insight");
     await expect(preview).toContainText("1 summary");
     await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(0);
-    await expect(preview).toContainText("This topic"); await expect(preview).toContainText("Read");
+    await expect(permissionRow(preview, "Scope")).toHaveText("This topic"); await expect(permissionRow(preview, "Permission")).toHaveText("Read");
     await preview.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(owner.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true })).toBeChecked();
     await expect(owner.getByRole("button", { name: "Review sharing", exact: true })).toBeFocused();
@@ -210,7 +222,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(1);
     await expect(preview.getByRole("checkbox", { name: "tracer_consultant", exact: true })).toBeChecked();
     await expect(preview).toContainText("All recipients can access every input of the selected content.");
-    await expect(share).toHaveAttribute("aria-disabled", "false");
+    await expect(share).not.toHaveAttribute("aria-disabled");
     owner.off("request", listener);
     expect(attemptedCommits).toBe(0);
     await preview.getByRole("button", { name: "Back to edit", exact: true }).click();
@@ -226,6 +238,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await consultant.locator(`#share-material-${material.target_id}`).click();
     await chooseRecipients(consultant, ["tracer_observer"]); await confirmShare(consultant);
     await owner.reload(); await ready(owner);
+    await openPrivatePanel(owner);
     await owner.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true }).check();
     await owner.getByRole("button", { name: "Review sharing", exact: true }).click();
     await chooseRecipients(owner, ["tracer_observer"]);
@@ -239,8 +252,9 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await expect(sharedMaterialMetadata(received)).toContainText("2026-10-01");
 
     // Membership notifications invalidate both outgoing recipients and incoming shares.
-    const consultantShares = consultant.getByRole("region", { name: "Your shares", exact: true });
-    const observerGrant = consultantShares.getByRole("article").filter({ hasText: memoBody }).filter({ hasText: "tracer_observer" });
+    await openPrivatePanel(consultant);
+    const consultantShares = privatePanel(consultant).getByRole("region", { name: "Your shares", exact: true });
+    const observerGrant = consultantShares.getByRole("listitem").filter({ hasText: memoBody }).filter({ hasText: "tracer_observer" });
     await expect(observerGrant).toHaveCount(1);
     membership("remove", "tracer_observer");
     await expect(observerGrant).toHaveCount(0);
@@ -277,14 +291,17 @@ async function chooseRecipients(page: Page, handles: string[]) {
 }
 async function confirmShare(page: Page) {
   const preview = sharingPreview(page);
-  await expect(preview.getByRole("button", { name: "Share", exact: true })).toHaveAttribute("aria-disabled", "false");
+  await expect(preview.getByRole("button", { name: "Share", exact: true })).not.toHaveAttribute("aria-disabled");
   await preview.getByRole("button", { name: "Share", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
+  await expect(sharingOutcome(page).and(page.getByRole("status"))).toHaveText("Shared.");
   await expect(preview).toHaveCount(0);
 }
 async function stopShare(page: Page, body: string, recipient: string) {
-  const own = page.getByRole("region", { name: "Your shares", exact: true });
-  const record = own.getByRole("article").filter({ hasText: body }).filter({ hasText: recipient });
+  // A live access recheck (a membership change) mounts the topic's frame again, and the private panel starts closed on every mount:
+  // the member's own shares are in it, so it is opened (again) before they are used.
+  await openPrivatePanel(page);
+  const own = privatePanel(page).getByRole("region", { name: "Your shares", exact: true });
+  const record = own.getByRole("listitem").filter({ hasText: body }).filter({ hasText: recipient });
   await record.getByRole("button", { name: "Stop sharing", exact: true }).click();
   await expect(own).toContainText("Content already read is not recalled.");
   await own.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();

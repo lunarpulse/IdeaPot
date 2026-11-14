@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
-  aiStaleNotice, decisionPanel, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision, openDisclosure, partialPerspectiveNotice,
-  readAgainButton, settledTopicText, shownTopicVersion, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
+  aiStaleNotice, decisionPanel, expectTopicVersion, form, goToArea, importArtifact, keyQuestions, moduleCommit, openDecision, openDisclosure, openPrivatePanel, partialPerspectiveNotice,
+  privatePanel, readAgainButton, settledTopicText, shownTopicVersion, signIn, submitForm, topicVersion as understandingVersion, understanding, versionShown, workbenchRoot,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -18,8 +18,10 @@ if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI an
 const expect = baseExpect.configure({ timeout: 15_000 });
 const question = "What boundary does this decision preserve?";
 const staleReason = "Invariant revised";
-const answer = (page: Page, text: string) => page.getByRole("article").filter({ has: page.getByText(text, { exact: true }) });
-const summary = (page: Page, index: number) => page.getByRole("article").filter({ has: page.getByRole("heading", { name: `AI summary ${index}`, exact: true }) });
+const answer = (page: Page, text: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(text, { exact: true }) });
+const summary = (page: Page, index: number) => privatePanel(page).getByRole("listitem").filter({ has: page.getByRole("heading", { name: `AI summary ${index}`, exact: true }) });
+/** The panel's summary form, opened (its boxes are only reachable while it is open). */
+const summaryForm = (page: Page) => form(page, "Generate summary");
 const versions = [
   { statement: "Preserve source provenance", source: "Initial charter", applicability: "Every claim", reason: null },
   { statement: "Preserve exact source versions", source: "Versioned charter", applicability: "Every evidence-backed claim", reason: "Make the original version explicit" },
@@ -63,7 +65,7 @@ test("invariant revision preserves history, invalidates current understanding an
     const untouched = await contexts[0].newPage();
     await open(untouched, other);
     await ask(untouched, "Unrelated topic question");
-    await untouched.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+    await (await summaryForm(untouched)).getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     await compose(untouched, 1);
     await open(untouched, other);
     await expect(answer(untouched, "Unrelated topic question")).toBeVisible();
@@ -76,7 +78,7 @@ test("invariant revision preserves history, invalidates current understanding an
     // A short invariant is the only perspective: no omission notice means it was included.
     await expect(partialPerspectiveNotice(oldAnswer)).toHaveCount(0);
     await expect(aiStaleNotice(oldAnswer)).toHaveCount(0);
-    await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+    await (await summaryForm(owner)).getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     await compose(owner, 1);
     await expect(aiStaleNotice(summary(owner, 1))).toHaveCount(0);
     await expect(decisionPanel(member).getByRole("status").filter({ hasText: /^Consensus —/ })).toBeVisible();
@@ -145,18 +147,28 @@ test("invariant revision preserves history, invalidates current understanding an
 
     await expect(aiStaleNotice(oldAnswer).getByText(staleReason, { exact: true })).toBeVisible();
     await expect(aiStaleNotice(summary(owner, 1)).getByText(staleReason, { exact: true })).toBeVisible();
+    const historical = await summaryForm(owner);
     for (const name of ["Include Q&A 1", "Select Q&A 1 for sharing", "Select summary 1 for sharing"]) {
       await expect(owner.getByRole("checkbox", { name, exact: true })).toBeDisabled();
       await expect(owner.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
     }
-    await expect(owner.getByRole("button", { name: "Generate summary", exact: true })).toBeDisabled();
+    // Nothing current to summarize: generating sends nothing and says why on the Q&A group.
+    let summaryPosts = 0;
+    const countSummaryPosts = (request: { method(): string; url(): string }) => { if (request.method() === "POST" && request.url().includes("generate_sharing_summary")) summaryPosts += 1; };
+    owner.on("request", countSummaryPosts);
+    await historical.getByRole("button", { name: "Generate summary", exact: true }).click();
+    await expect(historical.getByRole("alert").filter({ hasText: /^Not submitted: 1 field needs attention\.$/ })).toBeVisible();
+    await expect(historical.getByRole("group", { name: "Q&A to summarize", exact: true })).toContainText("Choose at least one Q&A to summarize");
+    owner.off("request", countSummaryPosts);
+    expect(summaryPosts).toBe(0);
     await ask(owner, "Regenerate using the revised invariant");
     const fresh = answer(owner, "Regenerate using the revised invariant");
     await expect(fresh.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
     await expect(partialPerspectiveNotice(fresh)).toHaveCount(0);
     await expect(aiStaleNotice(fresh)).toHaveCount(0);
-    await expect(owner.getByRole("checkbox", { name: "Include Q&A 2", exact: true })).toBeEnabled();
-    await owner.getByRole("checkbox", { name: "Include Q&A 2", exact: true }).check();
+    const current = await summaryForm(owner);
+    await expect(current.getByRole("checkbox", { name: "Include Q&A 2", exact: true })).toBeEnabled();
+    await current.getByRole("checkbox", { name: "Include Q&A 2", exact: true }).check();
     await compose(owner, 2);
     await expect(aiStaleNotice(summary(owner, 2))).toHaveCount(0);
     await expect(owner.getByRole("checkbox", { name: "Select summary 2 for sharing", exact: true })).toBeEnabled();
@@ -172,7 +184,7 @@ test("invariant revision preserves history, invalidates current understanding an
     await goToArea(untouched, "understanding");
     await expect(understanding(untouched)).not.toContainText("Topic context changed");
     await expect(aiStaleNotice(answer(untouched, "Unrelated topic question"))).toHaveCount(0);
-    await expect(untouched.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
+    await expect((await summaryForm(untouched)).getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeEnabled();
     await expect(untouched.getByRole("checkbox", { name: "Select summary 1 for sharing", exact: true })).toBeEnabled();
   } finally {
     await Promise.all(contexts.map(context => context.close()));
@@ -204,7 +216,9 @@ async function open(page: Page, topic: string) {
   await versionShown(understanding(page));
   await goToArea(page, "evidence");
   await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText("Nothing has been shared with you in this topic.");
-  await expect(page.getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
+  // The member's own shares are in the private panel (a page load starts it closed).
+  await openPrivatePanel(page);
+  await expect(privatePanel(page).getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
 }
 async function fillInvariant(target: Locator, version: typeof versions[number]) {
   await target.getByLabel("Statement", { exact: true }).fill(version.statement);
@@ -264,7 +278,7 @@ async function ask(page: Page, text: string) {
 }
 async function compose(page: Page, index: number) {
   const response = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("generate_sharing_summary"));
-  await page.getByRole("button", { name: "Generate summary", exact: true }).click();
+  await (await summaryForm(page)).getByRole("button", { name: "Generate summary", exact: true }).click();
   expect((await response).ok()).toBe(true);
   await expect(summary(page, index)).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: /^Summary generated\.$/ })).toBeVisible();
@@ -298,7 +312,7 @@ async function stableText(page: Page) {
       await expect(page.getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
     }
     if (area === "evidence") await expect(page.getByRole("region", { name: "Shared with you", exact: true })).toContainText("Nothing has been shared with you in this topic.");
-    await expect(page.getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
+    await expect(privatePanel(page).getByRole("region", { name: "Your shares", exact: true })).toContainText("You have no active shares in this topic.");
     texts.push(await settledTopicText(page));
   }
   return texts.join("\n").replace(/Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g, "Read at [read timestamp]");

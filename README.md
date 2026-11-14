@@ -1074,7 +1074,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 71 spec files and 207 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 72 spec files and 211 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
@@ -1083,6 +1083,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `workbench-forms.spec.ts` (the other S-02 authoring forms on the same conventions, four tests: **Revise purpose**, **Propose invariant** and **Revise invariant** showing every problem at once with the focus on the first and nothing sent, then closing on the server's confirmation with the focus on the header's purpose line or the new or revised invariant and reopening from the current value; **Review claim** with its confirmation condition only for a conditional assumption, two problems whose count follows a change of state, and the focus on the reviewed claim after the commit; **Relate claims** with three problems, a claim related to itself refused on **To claim** without a request, and the focus on the new relation row; **Raise objection**, **Maintain objection** and **Resolve objection** with the acceptance fields only for **Accepted**, three acceptance problems, and a finished resolution that keeps **Resolution recorded.** but no longer offers its button; and a lost response on **Revise invariant**, **Relate claims**, **Raise objection**, **Maintain objection**, an unresolved **Resolve objection** and a final (**Accepted**) **Resolve objection** that keeps the open form, its inputs and its message and is confirmed by the very same request, recorded once (the final one even after the next read already shows the objection finished); a move to the overview and back is exercised on **Revise invariant** only (the form is still open, with its inputs and message, before anything reopens it), and a changed input refused with no problem shown on **Relate claims** only; a relation that already exists is refused by the server on **To claim** in `topic-workbench.spec.ts`; the open error state of **Revise purpose**, **Propose invariant**, **Revise invariant**, **Review claim**, **Relate claims**, **Raise objection**, **Resolve objection** and the open **Maintain objection** form meet the experience floor together with their opening buttons),
 `materials-screen.spec.ts` (the S-05 materials screen, four tests with `tracer_owner` and `tracer_observer`: the source-records keep the original apart from its extraction or interpretation and name withdrawal and a lost original location as different states, each with its own line, a withdrawn material is not offered as evidence or AI context and a registrant-only material is never named to a member who cannot open it (only the count of cited items out of reach), with the claims citing a material listed as short claim-records and the permission-panel saying who can open it; the file and image registration showing every problem at once (title, file and audience; then an image's interpretation and position, drawn only for an image) with the focus on the first and nothing uploaded or sent, then uploading once and landing on the new material, and reopening empty with the file input still chosen; the offline record and the online preview on the same conventions; and a lost response on a registration, a new version, a withdrawal and a PDF registration that keeps each form's inputs across a move to another area, is confirmed by the very same request (a PDF without a second upload) and is recorded once, a withdrawal staying offered until it is confirmed although the next read already shows it; the closed materials section and every open error state meet the experience floor),
 `alignment-consensus.spec.ts` (the member table of S-07 and S-08 with `tracer_owner` and `tracer_observer`, four tests: an understanding check, no stance and no statement as separate named states with symbols and equal colours, another member's alignment shown only as a limit of confirmation with a count line and nowhere in the page, the accessibility tree or the reads, a stance shared with the observer shown in its own cell while a private one never is; the five forms' batch validation with a summary, first-error focus and the focus landing on the new record (key question, understanding check, stance, decision wording, revision and statement), the blocked **Check your understanding** with its reason, the server's refusal of **Agree** without alignment, and the overview's own-state lines with no other handle; and a lost stance and a lost statement kept, with their inputs, across a move to another screen and a read again, then confirmed once by the same request),
+`assistance-panel.spec.ts` (the private AI panel S-03 and the sharing preview S-04 with `tracer_owner` and `tracer_observer`, four tests: the panel opened from the header's **Private questions** beside the topic without covering it, answering there with the focus landing on the new turn, the official view's answer landing at once, and a direct **Share Q&A 1** opening the preview at the head of the main column and Cancel leaving the panel, the draft and the selection as they were; another member seeing nothing of the panel and receiving only what the preview shared, with the scope and permission rows and the recipient chosen by the owner; the panel stacking behind the area at 390px with the same actions; and the insight and summary forms' batch validation, success sentences and focus landing, a direct share of an insight and a lost question confirmed once with the same command),
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
@@ -1140,7 +1141,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 70 baseline specifications first;
+The `existing` Playwright project runs the 71 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1320,31 +1321,39 @@ and processing-approval identifiers. Topics without materials return an empty
 ### Selective sharing
 
 Private Q&A, private insights, and AI summaries remain private until explicitly
-selected. Save insights in **Private insights**; **Summaries for sharing** uses
-only the checked Q&A and attached readable materials, consumes one question,
-and retains missing-perspective qualifications. Select items and choose **Review
-sharing**, or use **Share** beside one of your **Only me** materials.
+shared. Open the private panel with **Private questions** in the topic header; it
+opens beside the screen (below it when the window is too narrow), on any of the
+four topic screens, and stays open through moves between them. Write a private
+insight with **Write a private insight**, or create a summary with **Generate a
+summary**: the summary uses only the checked Q&A and attached readable materials,
+consumes one question, and retains missing-perspective qualifications. Share one
+item with **Share Q&A n**, **Share insight n** or **Share summary n** (the choice
+boxes stay as they were), share several with the boxes and **Review sharing**, or use
+**Share** beside one of your **Only me** materials. The preview opens at the head
+of the main column, above the screen's own content.
 
-The review displays the exact selected content, excluded private-item counts,
+The preview displays the exact selected content, excluded private-item counts,
 current topic recipients (none preselected), **This topic**, and **Read**.
 Material previews also show the original location, source revision, and authored
 timestamp that recipients will be able to read.
 Every recipient must be able to access every input of a derived summary.
 Restricted inputs block sharing; remove that recipient or return to edit.
-Cancel and Escape preserve selections. Changing the selected items, recipients,
-permissions, or inputs requires a matching fresh preview; Share stays disabled
-while that preview is pending. Client requests cannot reuse an earlier preview
-for different disclosure choices or override the server's decision.
+Cancel, **Back to edit** and Escape close only the preview and return the focus to
+the control that opened it; selections and drafts stay. Changing the selected items,
+recipients, permissions, or inputs requires a matching fresh preview; Share stays
+disabled while that preview is pending. Client requests cannot reuse an earlier
+preview for different disclosure choices or override the server's decision.
 
-Recipients see authorized items in **Shared with you**. **Your shares** lists
-your active shares even without a private session; **Stop sharing** requires
-confirmation. New reads apply current permissions, including input-share
-withdrawal and membership removal. Already-read content cannot be recalled.
-Successful sharing and withdrawal refresh material audience labels.
-**Reload workbench** also refreshes **Shared with you** and **Your shares**.
-Insight drafts cannot be edited while saving. An exhausted session remains paused
-after its allowance is raised; explicitly **Resume session** before generating
-another summary.
+Recipients see authorized items in **Shared with you** on the evidence and claims
+screen. **Your shares**, in the panel's sharing group, lists your active shares even
+without a private session; **Stop sharing** requires confirmation. New reads apply
+current permissions, including input-share withdrawal and membership removal.
+Already-read content cannot be recalled. Successful sharing and withdrawal refresh
+material audience labels. **Reload workbench** also refreshes **Shared with you** and
+**Your shares**. A question, insight or summary that is still being saved cannot be
+edited. An exhausted session remains paused after its allowance is raised;
+explicitly **Resume session** before asking or generating another summary (it stays
+blocked, with its reason, until a new limit is set).
 
 The sharing browser specification seeds a third demo-only account,
 `tracer_consultant`, using `TRACER_CONSULTANT_PASSWORD`. Set all three tracer
@@ -1360,8 +1369,8 @@ materials, claims, review history, and directed dependency/dispute relations.
 The header's read timestamp is UTC. The core summary is deterministic and
 permission-filtered, not AI-generated; it preserves conditional premises,
 unresolved disputes, uncertainty, and inaccessible cited-evidence counts.
-The existing private AI panel remains below the workbench and uses the current
-purpose after a revision.
+The private AI panel opens from **Private questions** in the topic header, beside
+the screen, and uses the current purpose after a revision.
 The purpose and each revised invariant show the latest change reason, author,
 and UTC timestamp; newly proposed invariants have no revision reason yet.
 The topic header links to **Sharing settings**, **Impact review (S-09)**,

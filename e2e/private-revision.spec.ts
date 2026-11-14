@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
-import { decisionPanel as panel, form, goToArea, materialBody, openDecision, ready, readyDecisionHydrated, settledTopicText, sharingPreview, shownTopicVersion, signIn, workbenchRoot } from "./support";
+import { decisionPanel as panel, form, goToArea, materialBody, openDecision, openPrivatePanel, privatePanel, ready, readyDecisionHydrated, settledTopicText, sharingPreview, shownTopicVersion, signIn, workbenchRoot } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -109,9 +109,11 @@ test("Only-me revision stays private; active sharing blocks it until sharing sto
     await member.reload(); await ready(member);
     await expect(member.locator(`#material-${material}`)).toContainText("Version 2");
     await expect(member.locator(`#material-${material}`)).not.toContainText("Version 3");
-    const ownShares = owner.getByRole("region", { name: "Your shares", exact: true });
-    // Own-share articles show a current-body excerpt and recipients, not title.
-    const sharedRecord = ownShares.getByRole("article").filter({ hasText: "# Private version two" }).filter({ hasText: handles[1] });
+    // The member's own shares are in the private panel (the reload above started it closed).
+    await openPrivatePanel(owner);
+    const ownShares = privatePanel(owner).getByRole("region", { name: "Your shares", exact: true });
+    // Own-share items show a current-body excerpt and recipients, not title.
+    const sharedRecord = ownShares.getByRole("listitem").filter({ hasText: "# Private version two" }).filter({ hasText: handles[1] });
     await expect(sharedRecord).toHaveCount(1);
     await sharedRecord.getByRole("button", { name: "Stop sharing", exact: true }).click();
     await expect(ownShares).toContainText("Content already read is not recalled.");

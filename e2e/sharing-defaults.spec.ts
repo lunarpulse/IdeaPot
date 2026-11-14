@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy as readPolicy } from "./sharing-policy";
 import type { Policy } from "./sharing-policy";
-import { endpointCommit, form, goToArea, openEvidence, openUnderstanding, readyWithUnderstanding, replay, routes, run, signIn, submitForm } from "./support";
+import { endpointCommit, form, goToArea, openEvidence, openSession, openUnderstanding, readyWithUnderstanding, replay, routes, run, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -296,7 +296,7 @@ async function savePolicy(page: Page, scope: "Workspace" | "Topic", audience: st
   return response.request();
 }
 async function privateAi(page: Page, question: string, insight: string) {
-  await page.getByRole("button", { name: "Open private session", exact: true }).click();
+  await openSession(page, "always");
   await expect(page.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
   const [answer] = await Promise.all([
@@ -305,11 +305,13 @@ async function privateAi(page: Page, question: string, insight: string) {
   ]);
   expect(answer.ok()).toBe(true);
   await expect(page.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");
-  await page.getByRole("textbox", { name: "Insight", exact: true }).fill(insight);
-  await page.getByRole("button", { name: "Save insight", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
-  await page.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
-  await page.getByRole("button", { name: "Generate summary", exact: true }).click();
+  const insightForm = await form(page, "Save insight");
+  await insightForm.getByRole("textbox", { name: "Insight", exact: true }).fill(insight);
+  await submitForm(page, insightForm, "Save insight", endpointCommit("save_private_insight"));
+  await expect((await form(page, "Save insight")).getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
+  const summary = await form(page, "Generate summary");
+  await summary.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+  await submitForm(page, summary, "Generate summary", endpointCommit("generate_sharing_summary"));
   await expect(page.getByRole("heading", { name: "AI summary 1", exact: true })).toBeVisible();
 }
 async function snapshots(page: Page, topic: string, navigate = true) {

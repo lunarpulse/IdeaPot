@@ -987,6 +987,7 @@ fn HeaderHarness(props: HeaderProps) -> Element {
         })),
         view: Signal::new(props.view),
         read_again: Signal::new(0),
+        assistant: Signal::new(false),
     });
     let area_name = match props.area {
         Area::Evidence => Msg::AreaEvidence,
@@ -1433,6 +1434,7 @@ fn FrameHarness(props: FrameProps) -> Element {
             ContentView::Exploration
         }),
         read_again: Signal::new(0),
+        assistant: Signal::new(false),
     });
     let _ = context;
     crate::test_support::provide_frame_reads(&props.data, None, props.agreement.clone());

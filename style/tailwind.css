@@ -1519,9 +1519,254 @@
   .context-summary a:focus-visible,
   .claim-record a:focus-visible,
   .area-status a:focus-visible,
+  .partial-perspective a:focus-visible,
   .next-step a:focus-visible {
     outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
     outline-offset: var(--ds-space-1);
+  }
+
+  /* The topic frame's two columns (DESIGN Layout): the area and, when it is
+   * open, the private AI panel beside it in the same flow. The area keeps
+   * breakpoint-compact; when it cannot, the panel wraps behind it. */
+  .topic-workspace {
+    display: flex;
+    flex-wrap: wrap;
+    container-type: inline-size;
+    align-items: flex-start;
+    gap: var(--ds-space-5);
+  }
+  .topic-workspace > .screen-column {
+    flex: 1 1 0;
+    min-width: min(100%, var(--ds-space-breakpoint-compact));
+  }
+
+  /* private-facilitator (DESIGN): the private start stays near the head and
+   * every group; the private conversation is a group apart from sharing. */
+  .private-facilitator {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+    flex: 0 0 var(--ds-space-assistant-width);
+    box-sizing: border-box;
+    max-width: 100%;
+    position: sticky;
+    top: 0;
+    max-height: 100vh;
+    overflow: auto;
+    padding: var(--ds-space-4);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-md);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  /* Stacked: the panel is the only item of its line and is as wide as the
+   * area above it, which `.screen-column` keeps to the reading width and
+   * centers: the panel takes the same cap and horizontal margins. The area
+   * wraps it below 720px + gap + 360px = 1104px of the frame's own width
+   * (a container query cannot read the tokens, so the number is written out;
+   * a test keeps it equal to them). */
+  @container (width < 1104px) {
+    .private-facilitator {
+      flex: 1 1 100%;
+      max-width: var(--ds-space-reading-max);
+      margin-inline: auto;
+    }
+  }
+  .private-facilitator h2,
+  .private-facilitator h3,
+  .private-facilitator h4,
+  .private-facilitator p {
+    margin: 0;
+  }
+  .private-facilitator__head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+  }
+  .private-facilitator__scope::before {
+    content: "■" / "";
+    margin-inline-end: var(--ds-space-2);
+  }
+  .private-facilitator__private-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-3);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    border: 1px solid var(--ds-color-border);
+    border-inline-start: var(--ds-space-1) solid var(--ds-color-control-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .private-facilitator__sharing-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-3);
+    box-sizing: border-box;
+    padding-top: var(--ds-space-3);
+    border-top: 1px solid var(--ds-color-border);
+  }
+  .private-mark {
+    display: inline-block;
+    align-self: flex-start;
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .private-mark::before {
+    content: "■" / "";
+    margin-inline-end: var(--ds-space-1);
+  }
+  .qa-turn {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .qa-turn h3,
+  .qa-turn p {
+    margin: 0;
+  }
+  .qa-turn h3 {
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .qa-turn:focus,
+  .private-facilitator h2:focus,
+  .sharing-preview h2:focus,
+  .sharing-preview:focus {
+    outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
+    outline-offset: var(--ds-space-1);
+  }
+
+  /* sharing-preview (DESIGN): what would be shared, the recipients and the
+   * scope, before anything is. */
+  .sharing-preview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+    box-sizing: border-box;
+    padding: var(--ds-space-5);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-md);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .sharing-preview h2,
+  .sharing-preview h3,
+  .sharing-preview p {
+    margin: 0;
+  }
+  .sharing-preview__from {
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+  .shared-content {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .shared-content h3,
+  .shared-content h4,
+  .shared-content p,
+  .shared-content dl,
+  .shared-content dd {
+    margin: 0;
+  }
+  .shared-content dt {
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+
+  /* The AI's output wherever it is drawn: what it did not reflect first, the
+   * mark that it is generated, then its sections; history says why. */
+  .partial-perspective {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border: 1px dashed var(--ds-color-control-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .partial-perspective p {
+    margin: 0;
+  }
+  .partial-perspective__symbol {
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .partial-perspective__symbol::before {
+    content: "◐" / "";
+    margin-inline-end: var(--ds-space-2);
+  }
+  .ai-stale {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-control-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .ai-stale p {
+    margin: 0;
+  }
+  .ai-generated-notice {
+    margin: 0;
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+  .answer-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+  }
+  .answer-section h4 {
+    margin: 0;
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .answer-section p {
+    margin: 0;
   }
   /* @design-components end */
 }

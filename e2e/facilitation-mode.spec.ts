@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { aiGeneratedNotice, commit, form, goToArea, openEvidence, openSession, permissionPanel, privatePanel, ready, sharingPreview, signIn } from "./support";
+import { aiGeneratedNotice, askButton, askForm, commit, facilitationMode as mode, form, formUnconfirmedEdited, formUnknown, goToArea, openEvidence, openPrivatePanel, openSession, permissionPanel, privatePanel, questionInput, ready, remaining, sessionStatus, sharingPreview, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
@@ -17,11 +17,7 @@ if (!Number.isSafeInteger(questionLimit) || questionLimit < 1) throw new Error("
 const modeLabel = "Facilitation mode: Clarification";
 const modelMarker = "Facilitation mode: clarification";
 const generatedNotice = "생성된 내용(검증 아님)";
-const mode = (page: Page) => page.getByRole("combobox", { name: "Facilitation mode", exact: true });
-const questionInput = (page: Page) => page.getByRole("textbox", { name: "Question", exact: true });
-const askButton = (page: Page) => page.getByRole("button", { name: "Ask privately", exact: true });
 const answer = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
-const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
 
 test("unselected questions retain the ordinary answer without a facilitation mode", async ({ browser }) => {
   const directory = mkdtempSync(join(tmpdir(), "ideapot-mode-unselected-"));
@@ -52,6 +48,7 @@ test("unselected questions retain the ordinary answer without a facilitation mod
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await page.reload();
     await ready(page);
+    await openPrivatePanel(page);
     await expect(aiGeneratedNotice(result)).toHaveText(generatedNotice);
     await expect(result.getByText(modeLabel, { exact: true })).toHaveCount(0);
     await expect(mode(page)).toHaveValue("");
@@ -89,6 +86,7 @@ for (const [value, label] of [
       await expect(mode(page)).toHaveValue("");
       await page.reload();
       await ready(page);
+      await openPrivatePanel(page);
       await expect(result.getByText(`Facilitation mode: ${label}`, { exact: true })).toBeVisible();
       await expect(claims).toHaveCount(before);
       if (value === "insight_generation") {
@@ -154,6 +152,7 @@ test("explicit clarification reaches the model, persists on reopen and resets on
 
     await page.reload();
     await ready(page);
+    await openPrivatePanel(page);
     await expect(result.getByText(modeLabel, { exact: true })).toBeVisible();
     await expect(result.getByText(modelMarker, { exact: true })).toBeVisible();
     await expect(aiGeneratedNotice(result)).toHaveText(generatedNotice);
@@ -172,17 +171,21 @@ test("failed question retries retain command identity until the explicit mode ch
     const page = await context.newPage();
     await signIn(page, handles[0], passwords[0]!);
     await openTopicSession(page, approved);
+    expect(questionLimit, "the confirmed retry and the changed question each use the budget").toBeGreaterThanOrEqual(2);
     const question = `Retry the same private question ${randomUUID()}`;
     await questionInput(page).fill(question);
     type AskRequest = { command_id: string; question: string; facilitation_mode?: string };
     const rejected: AskRequest[] = [];
+    let posts = 0;
+    page.on("request", request => { if (request.method() === "POST" && request.url().includes("ask_topic_ai")) posts += 1; });
+    // A lost response is an unknown outcome: the inputs stay and the same request is reused to confirm it.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await page.route("**/*ask_topic_ai*", async route => {
         rejected.push(route.request().postDataJSON().request as AskRequest);
         await route.abort("failed");
       }, { times: 1 });
       await askButton(page).click();
-      await expect(privatePanel(page).getByRole("alert")).toHaveText("The response could not be generated. Your question is still available to retry.");
+      await expect(askForm(page).getByRole("alert")).toHaveText(formUnknown);
       await expect(askButton(page)).toBeEnabled();
       await expect(questionInput(page)).toHaveValue(question);
       await expect(mode(page)).toHaveValue("");
@@ -191,18 +194,43 @@ test("failed question retries retain command identity until the explicit mode ch
     expect(rejected[1].command_id).toBe(rejected[0].command_id);
     expect(rejected[1].question).toBe(question);
     expect(rejected[1].facilitation_mode ?? null).toBeNull();
+    expect(posts).toBe(2);
+    // While the outcome is unknown a changed mode is not sent: the earlier request must be confirmed unchanged first.
     await mode(page).selectOption("clarification");
+    await askButton(page).click();
+    await expect(askForm(page).getByRole("alert")).toHaveText(formUnconfirmedEdited);
+    await expect(questionInput(page)).toHaveValue(question);
+    await expect(privatePanel(page).getByRole("article")).toHaveCount(0);
+    expect(posts).toBe(2);
+    // Back to the unchanged inputs: the same command confirms the question once.
+    await mode(page).selectOption("");
+    const confirmed = page.waitForRequest(request => request.method() === "POST" && request.url().includes("ask_topic_ai"));
+    const confirmation = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
+    await askButton(page).click();
+    const resent = (await confirmed).postDataJSON().request as AskRequest;
+    expect(resent.command_id).toBe(rejected[0].command_id);
+    expect(resent.question).toBe(question);
+    expect(resent.facilitation_mode ?? null).toBeNull();
+    expect((await confirmation).ok()).toBe(true);
+    await expect(answer(page, question)).toBeVisible();
+    await expect(answer(page, question).getByText(modeLabel, { exact: true })).toHaveCount(0);
+    await expect(privatePanel(page).getByRole("article")).toHaveCount(1);
+    await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
+    // Once confirmed, an explicit mode is new input: a new command.
+    const followUp = `Clarify the retried question ${randomUUID()}`;
+    await mode(page).selectOption("clarification");
+    await questionInput(page).fill(followUp);
     const submitted = page.waitForRequest(request => request.method() === "POST" && request.url().includes("ask_topic_ai"));
     const response = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
     await askButton(page).click();
     const changed = (await submitted).postDataJSON().request as AskRequest;
     expect(changed.command_id).not.toBe(rejected[0].command_id);
-    expect(changed.question).toBe(question);
+    expect(changed.question).toBe(followUp);
     expect(changed.facilitation_mode).toBe("clarification");
     expect((await response).ok()).toBe(true);
-    await expect(answer(page, question).getByText(modeLabel, { exact: true })).toBeVisible();
-    await expect(privatePanel(page).getByRole("article")).toHaveCount(1);
-    await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
+    await expect(answer(page, followUp).getByText(modeLabel, { exact: true })).toBeVisible();
+    await expect(privatePanel(page).getByRole("article")).toHaveCount(2);
+    await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 2}`);
   } finally {
     await context.close();
     rmSync(directory, { recursive: true, force: true });
@@ -223,6 +251,7 @@ test("another member cannot read a private turn and a shared recipient sees no p
     const payload = await ask(owner, question);
     await expect(answer(owner, question).getByText(modeLabel, { exact: true })).toBeVisible();
     await openEvidence(member, approved);
+    await openPrivatePanel(member);
     await expect(member.getByRole("button", { name: "Open private session", exact: true })).toBeEnabled();
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
     // The understanding and decision panels stand on their own areas now; none of the member's areas shows the private turn.
@@ -242,7 +271,7 @@ test("another member cannot read a private turn and a shared recipient sees no p
     await expect(aiGeneratedNotice(preview)).toHaveText(generatedNotice);
     const share = preview.getByRole("button", { name: "Share", exact: true });
     await expect(share).toBeEnabled();
-    await expect(share).toHaveAttribute("aria-disabled", "false");
+    await expect(share).not.toHaveAttribute("aria-disabled");
     await share.click();
     await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
     await expect(preview).toHaveCount(0);
@@ -257,6 +286,7 @@ test("another member cannot read a private turn and a shared recipient sees no p
     await expect(aiGeneratedNotice(received)).toHaveText(generatedNotice);
     await expect(received.getByRole("heading", { name: "Evidence", exact: true })).toBeVisible();
     await expect(received.getByText(modeLabel, { exact: true })).toHaveCount(0);
+    await openPrivatePanel(member);
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
     await expect(member.getByText(modeLabel, { exact: true })).toHaveCount(0);
   } finally {
@@ -284,12 +314,13 @@ test("clarification consumes the existing question budget and the exhausted form
       await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - index - 1}`);
       await expect(mode(page)).toHaveValue("");
     }
-    await expect(privatePanel(page).getByRole("status")).toContainText("Question budget exhausted. Unresolved questions remain.");
+    await expect(sessionStatus(page, "Question budget exhausted. Unresolved questions remain.")).toBeVisible();
     await expect(mode(page)).toBeDisabled();
     await expect(questionInput(page)).toBeDisabled();
     await expect(askButton(page)).toBeDisabled();
     await page.reload();
     await ready(page);
+    await openPrivatePanel(page);
     await expect(mode(page)).toBeDisabled();
     await expect(remaining(page)).toHaveText("Remaining questions: 0");
   } finally {
@@ -322,6 +353,7 @@ test("choosing clarification cannot bypass processing approval and preserves the
     await expect(aiGeneratedNotice(privatePanel(page))).toHaveCount(0);
     await page.reload();
     await ready(page);
+    await openPrivatePanel(page);
     await expect(askButton(page)).toBeEnabled();
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(0);

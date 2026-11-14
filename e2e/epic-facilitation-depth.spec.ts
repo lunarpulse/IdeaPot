@@ -9,7 +9,7 @@ import {
   composeExpertRequest, composer, decisionPanel, disagree, earlierAnswer, events, expectTopicVersion, expertOpener, expertReuse, facilitationMode, findExpertAnswers, findReuseCandidates, form,
   formOpener, goToArea, incoming, incomingRead,
   kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, probe, proposalsOf,
-  qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentItem, sentList, shareQaWith,
+  qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentItem, sentList, sessionStatus, shareQaWith,
   signIn, submitUnderstanding, topicVersion, understand, understanding, workbench, register,
 } from "./support";
 
@@ -424,7 +424,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
     await checkOpener(owner).click();
     const { response: checked } = await runBreadthDepthCheck<CheckPayload, Session>(owner);
     expect(checked.remaining).toBe(0);
-    await expect(privatePanel(owner).getByText("Question budget exhausted. Unresolved questions remain.", { exact: true })).toBeVisible();
+    await expect(sessionStatus(owner, "Question budget exhausted. Unresolved questions remain.")).toBeVisible();
     await expect(askButton(owner)).toBeDisabled();
     await expect(checkOpener(owner)).toBeDisabled();
     await expect(facilitationMode(owner)).toBeDisabled();
@@ -480,7 +480,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
     // Raising the limit pauses the session; resuming makes the held request sendable and lists it as unsent.
     run(["admin", "session-limit", "--session", session.session_id, "--limit", String(questionLimit + 2), "--actor-id", fixture.ownerId]);
     await expect(held.locator("p").last()).toHaveText("Unresolved — not sent because the session is paused. Resume the session, then send it.", { timeout: 30_000 });
-    await expect(privatePanel(owner).getByText("The session is paused. Resume to continue asking questions.", { exact: true })).toBeVisible();
+    await expect(sessionStatus(owner, "The session is paused. Resume to continue asking questions.")).toBeVisible();
     await expect(remaining(owner)).toHaveText("Remaining questions: 2");
     await expect(askButton(owner)).toBeDisabled();
     const unsent = attentionRead<AttentionList>(owner, topic, list => list.items.some(item => item.reason === reasons.unsent));

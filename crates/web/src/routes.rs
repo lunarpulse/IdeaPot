@@ -190,83 +190,6 @@ pub(crate) async fn owned_ai_session(
     Ok((state, view))
 }
 
-#[component]
-pub(crate) fn PartialPerspectiveNotice(
-    perspective: ideapot_wire::PartialPerspectiveWire,
-    onfollow: EventHandler<String>,
-) -> Element {
-    use ideapot_wire::{PerspectiveKindWire, PerspectiveTargetWire};
-    if perspective.missing.is_empty() {
-        return rsx! {};
-    }
-    let scope = try_use_context::<crate::topic_links::AnchorScope>();
-    let mut counts = [0usize; 4];
-    let mut links = Vec::with_capacity(perspective.missing.len());
-    for missing in &perspective.missing {
-        let (index, singular) = match missing.kind {
-            PerspectiveKindWire::UnresolvedDissent => (0, "unresolved dissent"),
-            PerspectiveKindWire::Condition => (1, "condition"),
-            PerspectiveKindWire::Uncertainty => (2, "uncertainty"),
-            PerspectiveKindWire::Objection => (3, "objection"),
-        };
-        counts[index] += 1;
-        let anchor = match &missing.target {
-            PerspectiveTargetWire::Claim { id } => format!("claim-{id}"),
-            PerspectiveTargetWire::Invariant { id } => format!("invariant-{id}"),
-            PerspectiveTargetWire::Objection { id } => format!("objection-{id}"),
-            PerspectiveTargetWire::Disputes { from, to } => {
-                crate::workbench::relation_anchor("Disputes", from, to)
-            }
-        };
-        let href = match &scope {
-            Some(scope) => scope.href(&anchor),
-            None => format!("#{anchor}"),
-        };
-        links.push((href, format!("View {singular} {}", counts[index]), anchor));
-    }
-    let summary = counts
-        .into_iter()
-        .zip([
-            ("unresolved dissent", "unresolved dissents"),
-            ("condition", "conditions"),
-            ("uncertainty", "uncertainties"),
-            ("objection", "objections"),
-        ])
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, (singular, plural))| {
-            format!("{count} {}", if count == 1 { singular } else { plural })
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    rsx! {
-        div { "data-component": "partial-perspective", class: "mt-2 rounded border border-rule p-3",
-            p { span { "aria-hidden": "true", "◐" } " Some perspectives are missing." }
-            p { "Records not reflected in this answer: {summary}." }
-            for (index, (href, label, anchor)) in links.iter().enumerate() {
-                a {
-                    key: "{index}", class: "mr-3 inline-block underline", href: "{href}",
-                    onclick: {
-                        let target = anchor.clone();
-                        let moves_screen = !href.starts_with('#');
-                        move |event: MouseEvent| {
-                            // A modified click keeps the browser's own behavior.
-                            if !event.modifiers().is_empty() {
-                                return;
-                            }
-                            // A link to another screen moves through the frame, not the document.
-                            if moves_screen {
-                                event.prevent_default();
-                            }
-                            onfollow.call(target.clone())
-                        }
-                    },
-                    "{label}"
-                }
-            }
-        }
-    }
-}
-
 /// The wire form of a stored answer; `stale` is whatever the caller set.
 #[cfg(feature = "server")]
 fn ai_answer_wire(answer: ideapot_application::ModelAnswer) -> AiAnswerWire {
@@ -1686,20 +1609,12 @@ impl ChromeModal {
     }
 }
 
-pub(crate) fn private_question_input_disabled(
-    current: Option<&AiSessionWire>,
-    pending: bool,
-) -> bool {
-    pending
-        || current.is_some_and(|current| {
-            current.remaining == 0 || (current.exhausted && !current.resumed)
-        })
-}
-
 /// The layout of the topic's four screens (overview, evidence and claims,
 /// understanding and stance, decision). It keeps one frame per topic id, so the
-/// reads, the private AI conversation, the sharing selection and every draft
-/// outlive a move between those screens.
+/// reads, the private AI panel with its forms, the sharing selection and
+/// preview, and every draft outlive a move between those screens. The panel
+/// is a column beside the area, opened from the context header; the sharing
+/// preview opens at the head of the area's column.
 #[component]
 fn TopicFrame() -> Element {
     let route = use_route::<Route>();
@@ -1759,8 +1674,13 @@ fn FrameTopic(id: String) -> Element {
         ],
     );
     let mut latch = use_signal(crate::topic_frame::FrameLatch::default);
+    let workbench_revision = use_signal(|| 0_u64);
+    let assistant = crate::private_facilitator::use_assistant_state();
+    let sharing = crate::sharing_preview::use_sharing_state(assistant.session, workbench_revision);
+    let mut session = assistant.session;
     let mut resource = use_resource(use_reactive!(|id| {
         let _ = (context.read_again)();
+        let _ = (assistant.session_revision)();
         let minimum = minimum_cursor();
         let run = latch.write().start_topic();
         async move {
@@ -1778,25 +1698,12 @@ fn FrameTopic(id: String) -> Element {
         }
     }));
     let mut loaded_cursor = use_signal(|| None::<String>);
-    let mut session = use_signal(|| None::<AiSessionWire>);
     let mut loaded_topic_id = use_signal(|| None::<String>);
-    let mut question = use_signal(String::new);
-    let mut facilitation_mode = use_signal(String::new);
-    let mut pending = use_signal(|| false);
-    let mut message = use_signal(|| None::<String>);
-    let mut ask_retry = use_signal(|| None::<(String, Option<Uuid>, Option<String>, String)>);
     let mut selected_objection = use_signal(|| None::<Uuid>);
-    let mut resume_retry = use_signal(|| None::<String>);
     let mut perspective_target = use_signal(|| None::<crate::topic_frame::DetailRequest>);
-    let mut sharing_selection = use_signal(Vec::<ideapot_wire::ShareSelectionWire>::new);
-    let mut sharing_open = use_signal(|| false);
-    let mut sharing_focus_return = use_signal(|| "review-sharing".to_owned());
-    let workbench_revision = use_signal(|| 0_u64);
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     let workbench_forms = crate::topic_frame::use_workbench_forms(workbench_revision);
     let material_forms = crate::material_forms::use_material_forms(workbench_revision);
-    let mut expert_draft = use_signal(|| None::<crate::expert_request::ExpertDraft>);
-    let mut expert_notice = use_signal(|| None::<String>);
     // The frame reads the workbench once for all four screens; a screen that
     // moves keeps the read, the drafts and the content view.
     let read_again = context.read_again;
@@ -1859,11 +1766,24 @@ fn FrameTopic(id: String) -> Element {
         workbench_revision,
     );
     let share_material = use_callback(move |material_id: Uuid| {
-        sharing_selection.set(vec![ideapot_wire::ShareSelectionWire::Material {
-            material_id,
-        }]);
-        sharing_focus_return.set(format!("share-material-{material_id}"));
-        sharing_open.set(true);
+        let title = workbench
+            .snapshot()
+            .and_then(|snapshot| {
+                snapshot
+                    .data
+                    .materials
+                    .iter()
+                    .find(|material| material.material_id == material_id)
+                    .map(|material| material.title.clone())
+            })
+            .unwrap_or_default();
+        sharing.open_item(
+            ideapot_wire::ShareSelectionWire::Material { material_id },
+            crate::sharing_preview::ShareOrigin {
+                focus_return: format!("share-material-{material_id}"),
+                from: Msg::PreviewFromMaterial { title },
+            },
+        );
     });
     use_context_provider(|| TopicFrameState {
         detail_request: perspective_target,
@@ -1872,7 +1792,8 @@ fn FrameTopic(id: String) -> Element {
         workbench_forms,
         material_forms,
         selected_objection,
-        session,
+        assistant,
+        sharing,
         workbench,
         understanding,
         agreement,
@@ -1889,6 +1810,10 @@ fn FrameTopic(id: String) -> Element {
     // A topic opens in the exploration view; the choice then lasts through
     // moves between the four screens.
     use_effect(move || view.set(ContentView::Exploration));
+    // The panel starts closed on every topic: the header's flag is the
+    // shell's, so it outlives the frame the way the content view does.
+    let mut assistant_open = context.assistant;
+    use_effect(move || assistant_open.set(false));
     {
         let topic = id.clone();
         // A link to a record the current screen does not show (an AI answer's
@@ -1939,6 +1864,9 @@ fn FrameTopic(id: String) -> Element {
             agreement,
             understanding_forms,
             agreement_forms,
+            assistant,
+            sharing,
+            open: context.assistant,
         },
         latch,
         purge_workbench,
@@ -1951,23 +1879,11 @@ fn FrameTopic(id: String) -> Element {
         if loaded_topic_id().is_some() {
             loaded_topic_id.set(None);
             loaded_cursor.set(None);
-            session.set(None);
-            question.set(String::new());
-            facilitation_mode.set(String::new());
             selected_objection.set(None);
-            ask_retry.set(None);
-            resume_retry.set(None);
             perspective_target.set(None);
-            sharing_selection.set(Vec::new());
-            sharing_open.set(false);
-            sharing_focus_return.set("review-sharing".into());
-            expert_draft.set(None);
-            expert_notice.set(None);
             claim_form.reset();
             workbench_forms.reset();
             material_forms.reset();
-            message.set(None);
-            pending.set(false);
         }
     } else if let Some(Ok(((loaded_id, _title, _purpose, loaded_session), cursor))) =
         &*resource.read_unchecked()
@@ -1976,19 +1892,6 @@ fn FrameTopic(id: String) -> Element {
             if loaded_topic_id() != Some(id.clone()) {
                 loaded_topic_id.set(Some(id.clone()));
                 session.set(loaded_session.clone());
-                question.set(String::new());
-                facilitation_mode.set(String::new());
-                selected_objection.set(None);
-                ask_retry.set(None);
-                resume_retry.set(None);
-                perspective_target.set(None);
-                sharing_selection.set(Vec::new());
-                sharing_open.set(false);
-                sharing_focus_return.set("review-sharing".into());
-                expert_draft.set(None);
-                expert_notice.set(None);
-                message.set(None);
-                pending.set(false);
             }
             if loaded_cursor() != Some(cursor.clone()) {
                 loaded_cursor.set(Some(cursor.clone()));
@@ -2004,20 +1907,6 @@ fn FrameTopic(id: String) -> Element {
     } else {
         None
     };
-    // Replacing this keyed scope cancels every outstanding reuse read, including
-    // A → B → A edits; a late response can never repopulate a different draft.
-    let reuse_key = format!(
-        "{:?}",
-        (
-            &id,
-            session
-                .read()
-                .as_ref()
-                .map(|current| current.session_id.as_str()),
-            question(),
-            facilitation_mode(),
-        )
-    );
     // How current the screens are, as the header says it in one line.
     let freshness = crate::topic_frame::frame_freshness([
         crate::topic_frame::ReadStatus {
@@ -2058,6 +1947,10 @@ fn FrameTopic(id: String) -> Element {
         let mut shown = context.facts;
         shown.set(None);
     });
+    let topic_title = match &*resource.read_unchecked() {
+        Some(Ok(((_, title, _, _), _))) => title.clone(),
+        _ => String::new(),
+    };
     match cursor {
         Some(cursor) => {
             rsx! {
@@ -2065,278 +1958,16 @@ fn FrameTopic(id: String) -> Element {
                     class: "screen",
                     "aria-label": "{t.get(area().label())}",
                     "data-reflected-cursor": "{cursor}",
-                    div { class: "screen-column",
-                        Outlet::<Route> {}
-                        section {
-                            class: "mt-8 rounded border border-rule bg-surface-card p-5",
-                            "aria-labelledby": "private-ai-heading",
-                            h2 { id: "private-ai-heading", class: "text-doc-h3 text-ink", "Private AI facilitation" }
-                            p { class: "mt-2 text-ui text-ink-soft", "This conversation is private to you. AI responses do not represent agreement or shared decisions." }
-                            if let Some(problem) = message() {
-                                p { role: "alert", class: "mt-3 text-doc-body text-danger", "{problem}" }
-                            }
-                            if let Some(current) = session() {
-                                if current.turns.is_empty() {
-                                    p { class: "mt-4 text-ui text-ink-soft", "Ask a question about this topic." }
-                                }
-                                for (index, turn) in current.turns.iter().enumerate() {
-                                    article { key: "{index}", class: "mt-4 rounded border border-rule p-4",
-                                        h3 { class: "text-ui-meta font-semibold text-ink-soft", "Your question" }
-                                        p { class: "mt-1 whitespace-pre-wrap text-doc-body text-ink", "{turn.question}" }
-                                        if let (Ok(session_id), Ok(turn_id)) = (Uuid::parse_str(&current.session_id), Uuid::parse_str(&turn.turn_id)) {
-                                            crate::sharing::Selection {
-                                                label: format!("Select Q&A {} for sharing", index + 1),
-                                                value: ideapot_wire::ShareSelectionWire::Turn { session_id, turn_id },
-                                                selection: sharing_selection,
-                                                disabled: !turn.answer.stale.is_empty(),
-                                            }
-                                        }
-                                        h3 { class: "mt-3 text-ui-meta font-semibold text-ink-soft", "Private AI response" }
-                                        if let Some(label) = turn.facilitation_mode.as_deref().and_then(crate::sharing::facilitation_mode_label) {
-                                            p { class: "mt-1 text-ui text-ink-soft", "Facilitation mode: {label}" }
-                                        }
-                                        crate::sharing::SharingAnswer {
-                                            answer: turn.answer.clone(),
-                                            onfollow: move |target| perspective_target.set(Some(crate::topic_frame::DetailRequest::new(target))),
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            id: "expert-request-opener-{index}",
-                                            disabled: pending(),
-                                            class: "mt-3 rounded border border-border-default px-4 py-3 text-ink",
-                                            onclick: {
-                                                let turn_id = turn.turn_id.clone();
-                                                let follow_up = turn.answer.follow_up.clone();
-                                                move |_| {
-                                                    expert_notice.set(None);
-                                                    expert_draft.set(Some(crate::expert_request::ExpertDraft {
-                                                        index,
-                                                        turn_id: turn_id.clone(),
-                                                        question: follow_up.as_ref().map(|f| f.question.clone()).unwrap_or_default(),
-                                                        reason: follow_up.as_ref().map(|f| f.reason.clone()).unwrap_or_default(),
-                                                        prefilled: follow_up.is_some(),
-                                                    }));
-                                                }
-                                            },
-                                            "Ask an expert about Q&A {index + 1}"
-                                        }
-                                    }
-                                }
-                                if let Some(draft) = expert_draft() {
-                                    crate::expert_request::ExpertRequestComposer {
-                                        key: "{draft.turn_id}",
-                                        session: current.clone(),
-                                        topic_title: match &*resource.read_unchecked() {
-                                            Some(Ok(((_, title, _, _), _))) => title.clone(),
-                                            _ => String::new(),
-                                        },
-                                        draft: draft.clone(),
-                                        onclose: {
-                                            let index = draft.index;
-                                            move |_| {
-                                                expert_draft.set(None);
-                                                crate::workbench::restore_focus(&format!("expert-request-opener-{index}"));
-                                            }
-                                        },
-                                        onsent: {
-                                            let index = draft.index;
-                                            move |sent: ideapot_wire::ExpertRequestWire| {
-                                                expert_notice.set(Some(crate::expert_request::send_notice(&sent)));
-                                                expert_draft.set(None);
-                                                resource.restart();
-                                                crate::workbench::restore_focus(&format!("expert-request-opener-{index}"));
-                                            }
-                                        },
-                                    }
-                                }
-                                crate::expert_request::SentExpertRequests {
-                                    session: current.clone(),
-                                    refresh: loaded_cursor().unwrap_or_default(),
-                                    notice: expert_notice,
-                                    onchanged: move |_| resource.restart(),
-                                }
-                                if current.exhausted && !current.resumed {
-                                    p { role: "status", class: "mt-4 text-doc-body text-ink-soft",
-                                        if current.remaining == 0 { "Question budget exhausted. Unresolved questions remain." }
-                                        else { "The session is paused. Resume to continue asking questions." }
-                                    }
-                                    if !current.resumed {
-                                        button {
-                                            r#type: "button",
-                                            disabled: pending(),
-                                            class: "mt-3 rounded border border-border-default px-4 py-3 text-ink",
-                                            onclick: move |_| {
-                                                let Some(session_id) = session().map(|current| current.session_id) else { return; };
-                                                let topic_id = loaded_topic_id().unwrap_or_default();
-                                                let command_id = resume_retry().unwrap_or_else(|| {
-                                                    let command_id = Uuid::now_v7().to_string();
-                                                    resume_retry.set(Some(command_id.clone()));
-                                                    command_id
-                                                });
-                                                pending.set(true);
-                                                message.set(None);
-                                                spawn(async move {
-                                                    let result = resume_topic_ai_session(session_id, command_id).await;
-                                                    if loaded_topic_id() != Some(topic_id) { return; }
-                                                    match result {
-                                                        Ok(_) => {
-                                                            resume_retry.set(None);
-                                                            resource.restart();
-                                                        }
-                                                        Err(_) => message.set(Some("The session could not be resumed.".to_owned())),
-                                                    }
-                                                    pending.set(false);
-                                                });
-                                            },
-                                            "Resume session"
-                                        }
-                                    }
-                                }
-                            } else {
-                                p { class: "mt-4 text-ui text-ink-soft", "A private AI session has not been opened for this topic." }
-                                button {
-                                    r#type: "button",
-                                    disabled: pending(),
-                                    class: "mt-3 rounded bg-accent-primary px-4 py-3 text-on-accent",
-                                    onclick: {
-                                        let id = id.clone();
-                                        move |_| {
-                                        pending.set(true);
-                                        message.set(None);
-                                        let topic_id = id.clone();
-                                        spawn(async move {
-                                            let result = open_topic_ai_session(topic_id.clone()).await;
-                                            if loaded_topic_id() != Some(topic_id) { return; }
-                                            match result {
-                                                Ok(_) => resource.restart(),
-                                                Err(_) => message.set(Some("A private session is unavailable. Please check the session settings.".to_owned())),
-                                            }
-                                            pending.set(false);
-                                        });
-                                        }
-                                    },
-                                    "Open private session"
-                                }
-                            }
-                                form {
-                                    class: "mt-5 flex flex-col gap-3",
-                                    onsubmit: move |event| {
-                                        event.prevent_default();
-                                        let Some(current) = session() else { return; };
-                                        if private_question_input_disabled(Some(&current), pending()) { return; }
-                                        let session_id = current.session_id;
-                                        let topic_id = loaded_topic_id().unwrap_or_default();
-                                        let value = question();
-                                        let objection_id = selected_objection();
-                                        let mode = facilitation_mode();
-                                        let mode = (!mode.is_empty()).then_some(mode);
-                                        if value.trim().is_empty() || pending() { return; }
-                                        let command_id = ask_retry()
-                                            .filter(|(previous_question, previous_objection, previous_mode, _)| previous_question == &value && previous_objection == &objection_id && previous_mode == &mode)
-                                            .map(|(_, _, _, command_id)| command_id)
-                                            .unwrap_or_else(|| {
-                                                let command_id = Uuid::now_v7().to_string();
-                                                ask_retry.set(Some((value.clone(), objection_id, mode.clone(), command_id.clone())));
-                                                command_id
-                                            });
-                                        pending.set(true);
-                                        message.set(None);
-                                        spawn(async move {
-                                            let result = ask_topic_ai(ideapot_wire::AskTopicAiRequestWire {
-                                                session_id, command_id, question: value,
-                                                objection_id: objection_id.map(|id| id.to_string()),
-                                                facilitation_mode: mode,
-                                            }).await;
-                                            if loaded_topic_id() != Some(topic_id) { return; }
-                                            match result {
-                                                Ok(_) => {
-                                                    ask_retry.set(None);
-                                                    resource.restart();
-                                                    question.set(String::new());
-                                                    facilitation_mode.set(String::new());
-                                                }
-                                                Err(_) => message.set(Some("The response could not be generated. Your question is still available to retry.".to_owned())),
-                                            }
-                                            pending.set(false);
-                                        });
-                                    },
-                                    if let Some(id) = selected_objection() {
-                                        p { role: "status", "Selected objection: {id}" }
-                                        button {
-                                            r#type: "button",
-                                            class: "w-fit underline",
-                                            onclick: move |_| selected_objection.set(None),
-                                            "Clear selected objection"
-                                        }
-                                    }
-                                    label { r#for: "private-ai-mode", class: "text-doc-body text-ink", "Facilitation mode" }
-                                    select {
-                                        id: "private-ai-mode",
-                                        value: "{facilitation_mode}",
-                                        disabled: private_question_input_disabled(session.read().as_ref(), pending()),
-                                        onchange: move |event| facilitation_mode.set(event.value()),
-                                        class: "rounded border border-border-default bg-surface-base p-3 text-ink",
-                                        option { value: "", "Choose explicitly" }
-                                        option { value: "clarification", "Clarification" }
-                                        option { value: "conflict_detection", "Conflict detection" }
-                                        option { value: "minority_views", "Minority views" }
-                                        option { value: "insight_generation", "Insight generation" }
-                                        option { value: "socratic", "Socratic questioning" }
-                                    }
-                                    label { r#for: "private-ai-question", class: "text-doc-body text-ink", "Question" }
-                                    textarea {
-                                        id: "private-ai-question",
-                                        value: "{question}",
-                                        disabled: private_question_input_disabled(session.read().as_ref(), pending()),
-                                        oninput: move |event| question.set(event.value()),
-                                        class: "min-h-24 rounded border border-border-default bg-surface-base p-3 text-ink",
-                                    }
-                                    if !question().trim().is_empty() {
-                                        crate::sharing::ReuseAnswers {
-                                            key: "{reuse_key}",
-                                            topic_id: id.clone(),
-                                            question: question(),
-                                            facilitation_mode: {
-                                                let mode = facilitation_mode();
-                                                (!mode.is_empty()).then_some(mode)
-                                            },
-                                            onfollow: move |target| perspective_target.set(Some(crate::topic_frame::DetailRequest::new(target))),
-                                        }
-                                    }
-                                    if !question().trim().is_empty() {
-                                        crate::expert_request::ExpertAnswerReuse {
-                                            key: "expert-{reuse_key}",
-                                            id_prefix: "private",
-                                            topic_id: id.clone(),
-                                            question: question(),
-                                            recipient_id: None,
-                                        }
-                                    }
-                                    button {
-                                        r#type: "submit",
-                                        disabled: session.read().is_none() || private_question_input_disabled(session.read().as_ref(), pending()),
-                                        class: "w-fit rounded bg-accent-primary px-4 py-3 text-on-accent",
-                                        if pending() { "Working…" } else { "Ask privately" }
-                                    }
-                                    if let Some(current) = session() {
-                                        p { class: "text-ui-meta text-ink-faint", "Remaining questions: {current.remaining}" }
-                                    }
-                                }
-                                crate::breadth_depth::BreadthDepthChecks {
-                                    key: "breadth-depth-{id}",
-                                    session,
-                                    pending,
-                                    onchanged: move |_| resource.restart(),
-                                    onfollow: move |target| perspective_target.set(Some(crate::topic_frame::DetailRequest::new(target))),
-                                }
+                    div { class: "topic-workspace",
+                        div { class: "screen-column",
+                            crate::sharing_preview::SharingPreview { topic_id: id.clone() }
+                            crate::sharing_preview::SharingOutcome {}
+                            Outlet::<Route> {}
                         }
-                        crate::sharing::SharingWorkspace {
-                            key: "sharing-{id}", topic_id: id.clone(), session,
-                            workbench_revision,
-                            on_session_changed: move |_| resource.restart(),
-                            selection: sharing_selection, preview_open: sharing_open,
-                            focus_return: sharing_focus_return,
-                            onfollow: move |target| perspective_target.set(Some(crate::topic_frame::DetailRequest::new(target))),
+                        crate::private_facilitator::PrivateFacilitator {
+                            topic_id: id.clone(),
+                            topic_title: topic_title.clone(),
+                            cursor: cursor.clone(),
                         }
                     }
                 }
@@ -2357,126 +1988,6 @@ fn FrameTopic(id: String) -> Element {
                 p { role: "status", class: "type-meta", "{t.get(Msg::TopicLoading)}" }
             }
         },
-    }
-}
-
-#[cfg(test)]
-mod partial_perspective_tests {
-    use dioxus::prelude::*;
-    use ideapot_wire::{
-        MissingPerspectiveWire, PartialPerspectiveWire, PerspectiveKindWire, PerspectiveTargetWire,
-    };
-    use uuid::Uuid;
-
-    use super::PartialPerspectiveNotice;
-
-    fn render_notice(missing: Vec<MissingPerspectiveWire>) -> String {
-        fn notice(missing: Vec<MissingPerspectiveWire>) -> Element {
-            rsx! {
-                PartialPerspectiveNotice {
-                    perspective: PartialPerspectiveWire {
-                        input_budget: Some(1_000),
-                        missing,
-                    },
-                    onfollow: |_| {},
-                }
-            }
-        }
-        let mut vdom = VirtualDom::new_with_props(notice, missing);
-        vdom.rebuild_in_place();
-        dioxus_ssr::render(&vdom)
-    }
-
-    #[test]
-    fn omitted_objection_links_to_record_without_calling_it_unresolved() {
-        let id = Uuid::from_u128(12);
-        let html = render_notice(vec![MissingPerspectiveWire {
-            kind: PerspectiveKindWire::Objection,
-            target: PerspectiveTargetWire::Objection { id: id.to_string() },
-        }]);
-        assert!(html.contains("Records not reflected in this answer: 1 objection."));
-        assert!(html.contains(&format!("href=\"#objection-{id}\">View objection 1</a>")));
-        assert!(!html.contains("unresolved"));
-    }
-
-    #[test]
-    fn partial_perspective_notice_pluralizes_omits_zero_kinds_and_numbers_links_per_kind() {
-        let c1 = Uuid::from_u128(1);
-        let u1 = Uuid::from_u128(2);
-        let i1 = Uuid::from_u128(3);
-        let html = render_notice(vec![
-            MissingPerspectiveWire {
-                kind: PerspectiveKindWire::Condition,
-                target: PerspectiveTargetWire::Claim { id: c1.to_string() },
-            },
-            MissingPerspectiveWire {
-                kind: PerspectiveKindWire::Uncertainty,
-                target: PerspectiveTargetWire::Claim { id: u1.to_string() },
-            },
-            MissingPerspectiveWire {
-                kind: PerspectiveKindWire::Condition,
-                target: PerspectiveTargetWire::Invariant { id: i1.to_string() },
-            },
-        ]);
-
-        assert!(html.contains("Some perspectives are missing."));
-        assert!(html.contains("<span aria-hidden=\"true\">◐</span>"));
-        assert!(html.contains("Records not reflected in this answer: 2 conditions, 1 uncertainty."));
-        assert!(!html.contains("dissent"));
-
-        let condition_1 = html
-            .find(&format!("href=\"#claim-{c1}\">View condition 1</a>"))
-            .expect("first condition must link to its claim");
-        let uncertainty_1 = html
-            .find(&format!("href=\"#claim-{u1}\">View uncertainty 1</a>"))
-            .expect("uncertainty numbering must start at one");
-        let condition_2 = html
-            .find(&format!("href=\"#invariant-{i1}\">View condition 2</a>"))
-            .expect("second condition must link to its invariant");
-        assert!(condition_1 < uncertainty_1 && uncertainty_1 < condition_2);
-    }
-
-    #[test]
-    fn partial_perspective_notice_omits_empty_ledger() {
-        let html = render_notice(Vec::new());
-
-        assert!(!html.contains("partial-perspective"));
-        assert!(!html.contains("Some perspectives are missing."));
-    }
-
-    #[test]
-    fn partial_perspective_notice_pluralizes_dissents_and_links_disputes() {
-        let from = Uuid::from_u128(4);
-        let to = Uuid::from_u128(5);
-        let html = render_notice(vec![
-            MissingPerspectiveWire {
-                kind: PerspectiveKindWire::UnresolvedDissent,
-                target: PerspectiveTargetWire::Disputes {
-                    from: from.to_string(),
-                    to: to.to_string(),
-                },
-            },
-            MissingPerspectiveWire {
-                kind: PerspectiveKindWire::UnresolvedDissent,
-                target: PerspectiveTargetWire::Disputes {
-                    from: to.to_string(),
-                    to: from.to_string(),
-                },
-            },
-        ]);
-
-        assert!(html.contains("Records not reflected in this answer: 2 unresolved dissents."));
-        let dissent_1 = html
-            .find(&format!(
-                "href=\"#relation-disputes-{from}-{to}\">View unresolved dissent 1</a>"
-            ))
-            .expect("first dissent must link to its dispute relation");
-        let dissent_2 = html
-            .find(&format!(
-                "href=\"#relation-disputes-{to}-{from}\">View unresolved dissent 2</a>"
-            ))
-            .expect("second dissent must retain same-kind numbering");
-        assert!(dissent_1 < dissent_2);
     }
 }
 
@@ -2524,45 +2035,6 @@ mod doorbell_tests {
     }
 }
 
-#[cfg(test)]
-mod private_question_state_tests {
-    use super::{private_question_input_disabled, AiSessionWire};
-
-    #[test]
-    fn drafts_allow_pre_session_selection_but_lock_on_exhaustion_and_pause_until_eligible() {
-        assert!(!private_question_input_disabled(None, false));
-        assert!(private_question_input_disabled(None, true));
-        let mut session = AiSessionWire {
-            session_id: "session".into(),
-            topic_id: "topic".into(),
-            question_limit: 10,
-            questions_used: 9,
-            remaining: 1,
-            exhausted: false,
-            resumed: false,
-            turns: vec![],
-            insights: vec![],
-            summaries: vec![],
-            breadth_depth_checks: vec![],
-            wording_clarifications: vec![],
-        };
-        assert!(!private_question_input_disabled(Some(&session), false));
-        assert!(private_question_input_disabled(Some(&session), true));
-        session.questions_used = 10;
-        session.remaining = 0;
-        session.exhausted = true;
-        assert!(private_question_input_disabled(Some(&session), false));
-        session.resumed = true;
-        assert!(private_question_input_disabled(Some(&session), false));
-        session.question_limit = 11;
-        session.remaining = 1;
-        session.resumed = false;
-        assert!(private_question_input_disabled(Some(&session), false));
-        session.resumed = true;
-        assert!(!private_question_input_disabled(Some(&session), false));
-    }
-}
-
 #[cfg(all(test, feature = "server"))]
 mod topic_scope_tests {
     use dioxus::prelude::*;
@@ -2587,6 +2059,9 @@ mod topic_scope_tests {
         let understanding_forms =
             crate::understanding_forms::use_understanding_forms(understanding_revision);
         let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
+        let assistant = crate::private_facilitator::use_assistant_state();
+        let sharing =
+            crate::sharing_preview::use_sharing_state(assistant.session, use_signal(|| 0_u64));
         let mine = id.clone();
         use_effect(move || {
             if shown.typed_on.read().as_deref() == Some(mine.as_str()) {
@@ -2594,6 +2069,12 @@ mod topic_scope_tests {
                 key_question.write().open = true;
                 let mut statement = agreement_forms.statement.slot(Uuid::nil()).on_demand;
                 statement.write().open = true;
+                let mut question = assistant.forms.ask.slot(Uuid::nil()).model;
+                question.write().draft.question = format!("Typed on {mine}");
+                let mut selection = sharing.selection;
+                selection.set(vec![ideapot_wire::ShareSelectionWire::Material {
+                    material_id: Uuid::from_u128(5),
+                }]);
             }
         });
         let key_question_open = understanding_forms
@@ -2608,8 +2089,18 @@ mod topic_scope_tests {
             .on_demand
             .read()
             .open;
+        let question = assistant
+            .forms
+            .ask
+            .slot(Uuid::nil())
+            .model
+            .read()
+            .draft
+            .question
+            .clone();
+        let selected = sharing.selection.read().len();
         rsx! {
-            p { "topic={id} key_question_open={key_question_open} statement_open={statement_open}" }
+            p { "topic={id} key_question_open={key_question_open} statement_open={statement_open} question={question} selection={selected}" }
         }
     }
 
@@ -2639,14 +2130,16 @@ mod topic_scope_tests {
         });
         dom.provide_root_context(shown);
         dom.rebuild_in_place();
-        assert!(render(&mut dom).contains("topic=a key_question_open=false statement_open=false"));
+        assert!(render(&mut dom).contains(
+            "topic=a key_question_open=false statement_open=false question= selection=0"
+        ));
         // A draft is typed on A (and kept through other screens of A).
         dom.in_runtime(|| {
             let mut typed_on = shown.typed_on;
             typed_on.set(Some("a".into()));
         });
         assert!(
-            render(&mut dom).contains("topic=a key_question_open=true statement_open=true"),
+            render(&mut dom).contains("topic=a key_question_open=true statement_open=true question=Typed on a selection=1"),
             "positive control: the draft is there on A"
         );
         // The topic switches to B: nothing of A's survives, so it can never
@@ -2657,7 +2150,9 @@ mod topic_scope_tests {
         });
         let html = render(&mut dom);
         assert!(
-            html.contains("topic=b key_question_open=false statement_open=false"),
+            html.contains(
+                "topic=b key_question_open=false statement_open=false question= selection=0"
+            ),
             "{html}"
         );
         // And back: A starts empty again too.
@@ -2669,7 +2164,9 @@ mod topic_scope_tests {
         });
         let html = render(&mut dom);
         assert!(
-            html.contains("topic=a key_question_open=false statement_open=false"),
+            html.contains(
+                "topic=a key_question_open=false statement_open=false question= selection=0"
+            ),
             "{html}"
         );
     }

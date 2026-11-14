@@ -236,7 +236,7 @@ pub(crate) fn DecisionArea(topic_id: String) -> Element {
             }
             crate::agreement::TopicAgreement {
                 key: "agreement-{topic_id}",
-                private_session: state.session,
+                private_session: state.assistant.session,
             }
         }
     }

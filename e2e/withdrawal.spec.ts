@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  decisionPanel as panel, expectTopicVersion, form, goToArea, latestCheck, materialState, openDecision, ready, readyDecisionHydrated, sharingPreview, shownTopicVersion,
-  signIn, submitForm, topicCommit, topicVersion as understandingVersion, understanding, workbenchRoot,
+  decisionPanel as panel, expectTopicVersion, form, goToArea, latestCheck, materialState, openDecision, openPrivatePanel, openSession, privatePanel, ready, readyDecisionHydrated, sharingPreview,
+  shownTopicVersion, signIn, submitForm, topicCommit, topicVersion as understandingVersion, understanding, workbenchRoot,
 } from "./support";
 import type { TopicArea } from "./support";
 
@@ -81,8 +81,9 @@ test("withdrawal and original-location loss flag only this topic; private withdr
     await preview.getByRole("button", { name: "Share", exact: true }).click();
     await expect(owner.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
     await expect(member.locator(`#material-${privateMaterial}`)).toBeVisible();
-    const ownShares = owner.getByRole("region", { name: "Your shares", exact: true });
-    await ownShares.getByRole("article").filter({ hasText: privateTitle }).getByRole("button", { name: "Stop sharing", exact: true }).click();
+    await openPrivatePanel(owner);
+    const ownShares = privatePanel(owner).getByRole("region", { name: "Your shares", exact: true });
+    await ownShares.getByRole("listitem").filter({ hasText: privateTitle }).getByRole("button", { name: "Stop sharing", exact: true }).click();
     await ownShares.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();
     await expect(owner.getByRole("status").filter({ hasText: /^Sharing stopped\.$/ })).toBeVisible();
     await expect(member.locator(`#material-${privateMaterial}`)).toHaveCount(0);
@@ -178,13 +179,14 @@ test("withdrawal and original-location loss flag only this topic; private withdr
       await refuseWorkbench(owner, directory, topic, { RecordClaim: { body: "Invalid new citation", form: "Claim", state: "Uncertainty", evidence: [{ material_id: id, version: 1 }], condition: null, scope: null, review_result: null } });
       await refuseWorkbench(owner, directory, topic, { ReviewClaim: { claim_id: dependent, version: 1, condition: null, state: "Uncertainty", evidence: [{ material_id: id, version: 1 }], result: "Invalid new review citation" } });
     }
-    await owner.getByRole("button", { name: "Open private session", exact: true }).click();
+    await openSession(owner, "always");
     await owner.getByRole("textbox", { name: "Question", exact: true }).fill("What can still be independently reviewed?");
     await owner.getByRole("button", { name: "Ask privately", exact: true }).click();
     await expect(owner.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("");
-    await owner.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
+    const composer = await form(owner, "Generate summary");
+    await composer.getByRole("checkbox", { name: "Include Q&A 1", exact: true }).check();
     for (const [id, title] of [[withdrawn, withdrawnTitle], [lost, lostTitle]]) {
-      await expect(owner.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toHaveCount(0);
+      await expect(composer.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toHaveCount(0);
       // A forged stale selection still reaches the server's exclusion judgment.
       await owner.route("**/*generate_sharing_summary*", async route => {
         const data = route.request().postDataJSON();
@@ -192,10 +194,12 @@ test("withdrawal and original-location loss flag only this topic; private withdr
       }, { times: 1 });
       const [response] = await Promise.all([
         owner.waitForResponse(response => response.url().includes("generate_sharing_summary") && response.request().method() === "POST"),
-        owner.getByRole("button", { name: "Generate summary", exact: true }).click(),
+        composer.getByRole("button", { name: "Generate summary", exact: true }).click(),
       ]);
       expect(await response.text()).toContain("request denied");
-      await expect(owner.getByText("Not shared: a recipient cannot access every input. Review the preview again.", { exact: true })).toBeVisible();
+      // The server's refusal stays on the form, with its inputs.
+      await expect(composer.getByRole("alert")).toHaveText("Not committed: request denied. Your inputs are retained.");
+      await expect(composer.getByRole("checkbox", { name: "Include Q&A 1", exact: true })).toBeChecked();
       await expect(owner.getByRole("heading", { name: "AI summary 1", exact: true })).toHaveCount(0);
     }
     await openDecision(member, other, readyDecisionHydrated);

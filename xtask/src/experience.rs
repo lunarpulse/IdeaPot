@@ -257,6 +257,36 @@ const SCOPE: &[ScopeEntry] = &[
         checks: Checks::Both,
     },
     ScopeEntry {
+        path: "crates/web/src/ai_output.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/answer_reuse.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/private_facilitator.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/assistant_forms.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/sharing_preview.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/routes.rs",
+        items: Some(&["TopicFrame", "TopicScope", "FrameTopic"]),
+        checks: Checks::Both,
+    },
+    ScopeEntry {
         path: "crates/web/src/i18n/en.rs",
         items: None,
         checks: Checks::SurfaceCodes,

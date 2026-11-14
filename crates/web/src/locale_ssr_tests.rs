@@ -25,6 +25,23 @@ enum Screen {
     /// The sentence beside the claim toggle after a confirmed record.
     Recorded,
     Status(crate::form::FormStatus),
+    /// The private AI panel, open, in one of its states.
+    Assistant(AssistantCase),
+    /// The sharing group of the panel (the review, the member's own shares).
+    SharingGroup,
+    /// The ready preview of a question: nothing in the way, or a recipient
+    /// who cannot reach an input.
+    Preview(bool),
+    /// The same preview of an insight, a summary, a material and a Q&A, by
+    /// the numbered titles the server gives them.
+    PreviewTitles,
+    /// What others shared with the member.
+    Received,
+    /// Loaded shares of every kind the server names, received and the
+    /// member's own.
+    Shares,
+    /// The context header of a topic screen.
+    Header,
 }
 
 #[component]
@@ -100,6 +117,309 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
         },
         Screen::Status(status) => {
             rsx! { crate::form::FormStatusLine { id: "status".to_string(), status: Some(status) } }
+        }
+        Screen::Assistant(case) => rsx! { AssistantScreen { case } },
+        Screen::SharingGroup => rsx! { SharingGroupScreen {} },
+        Screen::Preview(blocked) => rsx! { PreviewScreen { blocked } },
+        Screen::PreviewTitles => rsx! { PreviewScreen { blocked: false, titles: true } },
+        Screen::Received => rsx! { ReceivedScreen {} },
+        Screen::Shares => rsx! { SharesScreen {} },
+        Screen::Header => rsx! { HeaderScreen {} },
+    }
+}
+
+/// The states of the private panel the Korean render is checked in.
+#[derive(Clone, Copy, PartialEq)]
+enum AssistantCase {
+    /// No session opened yet.
+    NoSession,
+    /// A session with questions left, one turn, an insight and a summary.
+    Open,
+    /// The question budget spent and the session paused.
+    Exhausted,
+    /// Every form of the panel with its problems.
+    Problems,
+}
+
+fn provide_assistance_contexts() {
+    use_context_provider(|| crate::live_updates::LiveState {
+        notification: Signal::new(None),
+        #[cfg(feature = "web")]
+        epoch: Signal::new(0),
+        applied: Signal::new(None),
+    });
+    use_context_provider(|| crate::context_header::TopicContext {
+        facts: Signal::new(None),
+        view: Signal::new(crate::context_header::ContentView::Exploration),
+        read_again: Signal::new(0),
+        assistant: Signal::new(true),
+    });
+}
+
+#[component]
+fn AssistantScreen(case: AssistantCase) -> Element {
+    use crate::assistant_forms::{AskField, InsightField, SummaryField};
+    use crate::form::tests::{fixtures, session_read};
+    use crate::form::{FormStatus, Issue, Issues};
+    provide_assistance_contexts();
+    let frame = crate::test_support::provide_frame(&fixtures::topic_data_with_materials(vec![
+        fixtures::material(9, "Public evidence", 1),
+    ]));
+    use_hook(|| {
+        let mut session = frame.assistant.session;
+        let mut current = session_read();
+        match case {
+            AssistantCase::NoSession => {
+                session.set(None);
+            }
+            AssistantCase::Open | AssistantCase::Problems => session.set(Some(current)),
+            AssistantCase::Exhausted => {
+                current.remaining = 0;
+                current.exhausted = true;
+                session.set(Some(current));
+            }
+        }
+        if case == AssistantCase::Problems {
+            let mut ask = frame
+                .assistant
+                .forms
+                .ask
+                .slot(ideapot_kernel::Uuid::nil())
+                .model;
+            ask.write().issues = Issues::new(vec![Issue {
+                field: AskField::Question,
+                message: Msg::QuestionRequired,
+            }]);
+            ask.write().status = Some(FormStatus::Invalid(1));
+            let insight = frame
+                .assistant
+                .forms
+                .insight
+                .slot(ideapot_kernel::Uuid::nil());
+            let (mut model, mut on_demand) = (insight.model, insight.on_demand);
+            model.write().issues = Issues::new(vec![Issue {
+                field: InsightField::Insight,
+                message: Msg::InsightRequired,
+            }]);
+            model.write().status = Some(FormStatus::Invalid(1));
+            on_demand.write().open = true;
+            let summary = frame
+                .assistant
+                .forms
+                .summary
+                .slot(ideapot_kernel::Uuid::nil());
+            let (mut model, mut on_demand) = (summary.model, summary.on_demand);
+            model.write().issues = Issues::new(vec![Issue {
+                field: SummaryField::Turns,
+                message: Msg::SummaryTurnsRequired,
+            }]);
+            model.write().status = Some(FormStatus::Invalid(1));
+            on_demand.write().open = true;
+        }
+    });
+    rsx! {
+        crate::private_facilitator::PrivateFacilitator {
+            topic_id: ideapot_kernel::Uuid::from_u128(7).to_string(),
+            topic_title: "Pilot".to_owned(),
+            cursor: "c1".to_owned(),
+        }
+    }
+}
+
+#[component]
+fn SharingGroupScreen() -> Element {
+    use crate::form::tests::{fixtures, session_read};
+    provide_assistance_contexts();
+    let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+    use_hook(|| {
+        let mut session = frame.assistant.session;
+        session.set(Some(session_read()));
+    });
+    rsx! {
+        crate::sharing_preview::SharingSection { topic_id: ideapot_kernel::Uuid::from_u128(7).to_string() }
+    }
+}
+
+#[component]
+fn PreviewScreen(blocked: bool, #[props(default)] titles: bool) -> Element {
+    use crate::form::tests::fixtures;
+    use ideapot_wire::{
+        ShareSelectionWire, SharingBlockWire, SharingContentWire, SharingExcludedWire,
+        SharingPreviewRequestWire, SharingPreviewWire, SharingRecipientWire, SharingVersionWire,
+    };
+    provide_assistance_contexts();
+    let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+    let turn = ShareSelectionWire::Turn {
+        session_id: ideapot_kernel::Uuid::from_u128(7),
+        turn_id: ideapot_kernel::Uuid::from_u128(4),
+    };
+    let observer = ideapot_kernel::Uuid::from_u128(20);
+    use_hook(|| {
+        let mut selection = frame.sharing.selection;
+        selection.set(vec![turn.clone()]);
+        let mut recipients = frame.sharing.recipients;
+        recipients.set(vec![observer]);
+    });
+    let is_ready = use_callback(|_: ()| true);
+    let value = SharingPreviewWire {
+        content: if titles {
+            let content = |kind: &str, title: &str, body: &str| SharingContentWire {
+                kind: kind.into(),
+                title: title.into(),
+                author: "tracer_owner".into(),
+                body: body.into(),
+                question: None,
+                answer: None,
+                inputs: Vec::new(),
+                stale: Vec::new(),
+                material_metadata: None,
+            };
+            vec![
+                content("Insight", "Insight 1", "본문 하나"),
+                content("AI summary", "AI summary 2", "본문 둘"),
+                // A material whose own title reads like an insight's.
+                content("Material", "Insight 1", "본문 셋"),
+                content("Q&A", "Q&A 3", "본문 넷"),
+            ]
+        } else {
+            vec![SharingContentWire {
+                kind: crate::sharing::KIND_QA.into(),
+                title: "Q&A 1".into(),
+                author: "tracer_owner".into(),
+                body: String::new(),
+                question: Some("What matters?".into()),
+                answer: None,
+                inputs: Vec::new(),
+                stale: Vec::new(),
+                material_metadata: None,
+            }]
+        },
+        candidates: vec![SharingRecipientWire {
+            principal_id: observer,
+            handle: "tracer_observer".into(),
+        }],
+        recipients: Vec::new(),
+        excluded: SharingExcludedWire {
+            turns: 0,
+            insights: 1,
+            summaries: 0,
+        },
+        blocks: if blocked {
+            vec![SharingBlockWire {
+                recipient_id: observer,
+                recipient_handle: "tracer_observer".into(),
+                input_title: "Notes".into(),
+                item_title: "AI summary 1".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        expected_versions: vec![SharingVersionWire { token: "v1".into() }],
+    };
+    rsx! {
+        crate::sharing_preview::PreviewReady {
+            topic: ideapot_kernel::Uuid::from_u128(1),
+            source: crate::sharing_preview::PreviewSource::Selection,
+            request: SharingPreviewRequestWire {
+                topic_id: ideapot_kernel::Uuid::from_u128(1),
+                items: vec![turn],
+                recipients: vec![observer],
+            },
+            value,
+            loaded: true,
+            is_ready,
+            onfollow: |_: String| {},
+        }
+    }
+}
+
+#[component]
+fn ReceivedScreen() -> Element {
+    provide_assistance_contexts();
+    rsx! {
+        crate::sharing_preview::ReceivedShares {
+            topic_id: ideapot_kernel::Uuid::from_u128(7),
+            workbench_revision: Signal::new(0),
+            onfollow: |_: String| {},
+        }
+    }
+}
+
+#[component]
+fn SharesScreen() -> Element {
+    use ideapot_wire::{OwnShareWire, SharedItemWire, SharingContentWire, SharingRecipientWire};
+    let t = crate::i18n::use_text();
+    let content = |kind: &str, title: &str, body: &str| SharingContentWire {
+        kind: kind.into(),
+        title: title.into(),
+        author: "tracer_owner".into(),
+        body: body.into(),
+        question: None,
+        answer: None,
+        inputs: Vec::new(),
+        material_metadata: None,
+        stale: Vec::new(),
+    };
+    let received = [
+        content("Insight", "Insight", "The cost owner is open"),
+        content("AI summary", "AI summary", "A summary"),
+        // A material whose own title happens to be a kind's word.
+        content("Material", "Insight", "Meeting notes"),
+    ];
+    let own = [
+        content("Insight", "Insight", "비용 담당자가 비어 있음"),
+        content("AI summary", "AI summary", "요약 본문"),
+        content("Material", "회의 메모", ""),
+        content("Insight", "Insight", "The cost owner is open"),
+    ];
+    let own = own.map(|content| OwnShareWire {
+        share_id: ideapot_kernel::Uuid::from_u128(9),
+        content,
+        recipients: vec![SharingRecipientWire {
+            principal_id: ideapot_kernel::Uuid::from_u128(3),
+            handle: "observer".into(),
+        }],
+    });
+    rsx! {
+        for (index, content) in received.into_iter().enumerate() {
+            crate::sharing_preview::ReceivedShareItem {
+                key: "{index}",
+                share: SharedItemWire {
+                    share_id: ideapot_kernel::Uuid::from_u128(index as u128 + 1),
+                    sharer: "tracer_owner".into(),
+                    content,
+                },
+                onfollow: |_: String| {},
+            }
+        }
+        for (index, share) in own.iter().enumerate() {
+            p { key: "{index}", "{crate::sharing_preview::own_share_line(t, share)}" }
+        }
+    }
+}
+
+#[component]
+fn HeaderScreen() -> Element {
+    use crate::context_header::{ContentView, ContextHeader, Freshness, HeaderFacts, TopicContext};
+    use_context_provider(|| TopicContext {
+        facts: Signal::new(Some(HeaderFacts {
+            topic_id: "t1".into(),
+            purpose: "Ship".into(),
+            purpose_version: 1,
+            topic_version: 1,
+            purpose_change: None,
+            freshness: Freshness::Current,
+        })),
+        view: Signal::new(ContentView::Exploration),
+        read_again: Signal::new(0),
+        assistant: Signal::new(false),
+    });
+    rsx! {
+        ContextHeader {
+            area: Msg::AreaEvidence,
+            title: "Pilot".to_owned(),
+            topic_id: "t1".to_owned(),
+            area_kind: crate::workspace_nav::Area::Evidence,
         }
     }
 }
@@ -1314,4 +1634,274 @@ fn the_materials_section_renders_korean_and_the_english_render_is_the_control() 
         "{korean}"
     );
     assert!(korean.contains("Extraction unconfirmed"), "{korean}");
+}
+
+/// The sentences of the private panel and the sharing preview, in Korean:
+/// every sentence the entry owns is Korean, and none of its English catalog
+/// values is left (the 22 slots of the panel keep their older markup).
+#[test]
+fn the_private_panel_renders_korean_in_every_state() {
+    // No session yet.
+    let none = render(UiLocale::Ko, Screen::Assistant(AssistantCase::NoSession));
+    for text in [
+        "개인 질문 · AI 퍼실리테이터",
+        "개인 질문 닫기",
+        "비공개 — 공유를 고르기 전까지 나와 AI만 봅니다.",
+        "이 대화는 나만 봅니다. AI 응답은 동의나 공유된 결정이 아닙니다.",
+        "이 사안의 비공개 AI 세션이 아직 열리지 않았습니다.",
+        "비공개 세션 열기",
+        "AI에게 비공개로 묻기",
+        "퍼실리테이션 목적",
+        "명료화",
+        "상충 확인",
+        "관점 수집",
+        "통찰 생성",
+        "소크라테스 질문",
+        "공유를 고르기 전까지 질문과 답은 나와 AI만 봅니다.",
+        "질문하려면 비공개 세션을 여세요.",
+        "비공개로 질문하기",
+        "내 공유",
+        "공유",
+    ] {
+        assert!(none.contains(text), "{text}: {none}");
+    }
+    // A session with its turn, insight and summary.
+    let open = render(UiLocale::Ko, Screen::Assistant(AssistantCase::Open));
+    for text in [
+        "남은 질문: 4",
+        "이 세션의 질문·제안·점검은 모두 이 한도를 씁니다. 한도는 관리자가 정하며 자동으로 늘지 않습니다.",
+        "내 질문",
+        "비공개 AI 응답",
+        "공유할 Q&#38;A 1 선택",
+        "Q&#38;A 1 공유",
+        "Q&#38;A 1에 대해 전문가에게 묻기",
+        "통찰과 요약",
+        "비공개 통찰 쓰기",
+        "요약 만들기",
+        "통찰 1",
+        "공유할 통찰 1 선택",
+        "통찰 1 공유",
+        "AI 요약 1",
+        "사용한 입력",
+        "공유할 요약 1 선택",
+        "요약 1 공유",
+        "공유 검토",
+        "공유할 항목을 하나 이상 고르세요.",
+        "생성된 내용(검증 아님)",
+    ] {
+        assert!(open.contains(text), "{text}: {open}");
+    }
+    // The budget spent and the session paused.
+    let exhausted = render(UiLocale::Ko, Screen::Assistant(AssistantCase::Exhausted));
+    for text in [
+        "질문 예산을 모두 썼습니다. 미해결 질문이 남아 있습니다.",
+        "세션 재개",
+        "새 질문 한도가 아직 설정되지 않았습니다. 관리자에게 한도 상향을 요청하세요.",
+    ] {
+        assert!(exhausted.contains(text), "{text}: {exhausted}");
+    }
+    // Every form with its problems.
+    let problems = render(UiLocale::Ko, Screen::Assistant(AssistantCase::Problems));
+    for text in [
+        "제출하지 않았습니다: 고칠 항목이 1개 있습니다.",
+        "질문을 입력하세요",
+        "통찰을 입력하세요",
+        "요약할 Q&#38;A를 하나 이상 고르세요",
+        "요약할 Q&#38;A",
+        "첨부할 자료(선택)",
+        "자료 첨부: Public evidence",
+        "통찰 저장",
+    ] {
+        assert!(problems.contains(text), "{text}: {problems}");
+    }
+    // No English catalog value of this entry is left in any state (the
+    // older markup of the expert-request and breadth-and-depth slots is
+    // another entry's, and says nothing the catalog owns).
+    for (state, html) in [
+        ("none", &none),
+        ("open", &open),
+        ("exhausted", &exhausted),
+        ("problems", &problems),
+    ] {
+        assert_eq!(
+            english_values_missing_from(html),
+            Vec::<String>::new(),
+            "{state}: {html}"
+        );
+    }
+    // Positive control: the same panel in English does carry them.
+    let english = render(UiLocale::En, Screen::Assistant(AssistantCase::Open));
+    assert!(english.contains("Private AI facilitation"), "{english}");
+    assert!(english.contains("Remaining questions: 4"), "{english}");
+    assert!(
+        !english_values_missing_from(&english).is_empty(),
+        "{english}"
+    );
+}
+
+#[test]
+fn the_sharing_group_and_the_preview_render_korean() {
+    let group = render(UiLocale::Ko, Screen::SharingGroup);
+    for text in [
+        "공유 검토",
+        "공유할 항목을 하나 이상 고르세요.",
+        "aria-label=\"내 공유\"",
+        "내 공유를 읽는 중…",
+    ] {
+        assert!(group.contains(text), "{text}: {group}");
+    }
+    assert_eq!(
+        english_values_missing_from(&group),
+        Vec::<String>::new(),
+        "{group}"
+    );
+    for blocked in [false, true] {
+        let preview = render(UiLocale::Ko, Screen::Preview(blocked));
+        for text in [
+            "선택한 공유 내용",
+            "Q&#38;A · 원본 · 작성: tracer_owner",
+            "수신자·범위·권한",
+            "<dt>범위</dt><dd>이 사안</dd><dt>권한</dt><dd>읽기</dd>",
+            "나중에 공유를 중단하면 이후 읽기는 현재 권한을 따릅니다. 이미 읽은 내용은 회수되지 않습니다.",
+            "공유되지 않음: 고르지 않은 통찰 1개",
+            ">수정으로 돌아가기</button>",
+            ">취소</button>",
+        ] {
+            assert!(preview.contains(text), "blocked={blocked}: {text}: {preview}");
+        }
+        if blocked {
+            for text in [
+                "공유할 수 없음 — 수신자가 입력 하나에 접근할 수 없습니다",
+                "수신자에서 tracer_observer 빼기",
+                "tracer_observer은(는) AI 요약 1의 입력인 “Notes”에 접근할 수 없습니다.",
+            ] {
+                assert!(preview.contains(text), "{text}: {preview}");
+            }
+        } else {
+            assert!(
+                preview.contains("모든 수신자가 선택한 내용의 모든 입력에 접근할 수 있습니다."),
+                "{preview}"
+            );
+            assert!(preview.contains(">공유</button>"), "{preview}");
+        }
+        assert_eq!(
+            english_values_missing_from(&preview),
+            Vec::<String>::new(),
+            "blocked={blocked}: {preview}"
+        );
+    }
+    // Positive control: the English preview carries the English sentences.
+    let english = render(UiLocale::En, Screen::Preview(false));
+    assert!(
+        english.contains("Recipients, scope and permission"),
+        "{english}"
+    );
+    assert!(
+        !english_values_missing_from(&english).is_empty(),
+        "{english}"
+    );
+}
+
+#[test]
+fn loaded_shares_name_their_kind_and_generated_title_in_korean() {
+    let ko = render(UiLocale::Ko, Screen::Shares);
+    // Received: the kind in the heading and the line under the title, and
+    // the title the server generates for a kind, by the catalog's word.
+    for text in [
+        "<h4>tracer_owner가 공유한 통찰</h4>",
+        "<h4>tracer_owner가 공유한 AI 요약</h4>",
+        "<h4>tracer_owner가 공유한 자료</h4>",
+        "<h4>통찰</h4>",
+        "<h4>AI 요약</h4>",
+        "<p>통찰 · 작성: tracer_owner</p>",
+        "<p>자료 · 작성: tracer_owner</p>",
+        // Own shares: the kind in the line, the content as written.
+        "통찰: 비용 담당자가 비어 있음 — observer와 공유함",
+        "AI 요약: 요약 본문 — observer와 공유함",
+        "자료: 회의 메모 — observer와 공유함",
+        // A real material title is the member's own and stays as written.
+        "<h4>Insight</h4>",
+    ] {
+        assert!(ko.contains(text), "{text}: {ko}");
+    }
+    // No server token stands for a kind: the one `<h4>Insight</h4>` is the
+    // material titled so, and no heading names a summary in English.
+    assert_eq!(ko.matches("<h4>Insight</h4>").count(), 1, "{ko}");
+    for english in [
+        "AI summary",
+        "Insight ·",
+        "Material ·",
+        "Insight:",
+        "Material:",
+        "shared by",
+    ] {
+        assert!(!ko.contains(english), "{english}: {ko}");
+    }
+    // Positive control: English keeps the server's words.
+    let en = render(UiLocale::En, Screen::Shares);
+    for text in [
+        "<h4>Insight shared by tracer_owner</h4>",
+        "<h4>AI summary shared by tracer_owner</h4>",
+        "<p>Insight · by tracer_owner</p>",
+        "Insight: The cost owner is open — shared with observer",
+    ] {
+        assert!(en.contains(text), "{text}: {en}");
+    }
+}
+
+#[test]
+fn the_previews_numbered_titles_are_the_catalogs_in_korean_by_item_kind() {
+    let ko = render(UiLocale::Ko, Screen::PreviewTitles);
+    for text in [
+        "<h4>통찰 1</h4>",
+        "<h4>AI 요약 2</h4>",
+        // A Q&A's number reads the same in both languages.
+        "<h4>Q&#38;A 3</h4>",
+        // The material is titled as its owner wrote it, though it reads like an insight's.
+        "<h4>Insight 1</h4>",
+        "<p>통찰 · 작성: tracer_owner</p>",
+        "<p>자료 · 작성: tracer_owner</p>",
+    ] {
+        assert!(ko.contains(text), "{text}: {ko}");
+    }
+    assert_eq!(ko.matches("<h4>Insight 1</h4>").count(), 1, "{ko}");
+    assert!(!ko.contains("AI summary"), "{ko}");
+    // Positive control: English shows the server's words for all of them.
+    let en = render(UiLocale::En, Screen::PreviewTitles);
+    assert_eq!(en.matches("<h4>Insight 1</h4>").count(), 2, "{en}");
+    for text in ["<h4>AI summary 2</h4>", "<h4>Q&#38;A 3</h4>"] {
+        assert!(en.contains(text), "{text}: {en}");
+    }
+}
+
+#[test]
+fn the_received_shares_and_the_header_button_render_korean() {
+    let received = render(UiLocale::Ko, Screen::Received);
+    assert!(
+        received.contains("aria-label=\"나에게 공유됨\""),
+        "{received}"
+    );
+    assert!(received.contains(">나에게 공유됨</h3>"), "{received}");
+    assert!(received.contains("공유된 내용을 읽는 중…"), "{received}");
+    assert_eq!(
+        english_values_missing_from(&received),
+        Vec::<String>::new(),
+        "{received}"
+    );
+    let header = render(UiLocale::Ko, Screen::Header);
+    assert!(header.contains(">개인 질문</button>"), "{header}");
+    assert!(
+        header.contains("aria-controls=\"private-facilitator\""),
+        "{header}"
+    );
+    assert_eq!(
+        english_values_missing_from(&header),
+        Vec::<String>::new(),
+        "{header}"
+    );
+    // Positive control: English.
+    let english = render(UiLocale::En, Screen::Received);
+    assert!(english.contains("Reading shared content…"), "{english}");
+    let english = render(UiLocale::En, Screen::Header);
+    assert!(english.contains(">Private questions</button>"), "{english}");
 }

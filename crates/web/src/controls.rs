@@ -29,7 +29,9 @@ fn join_ids<const N: usize>(ids: [Option<String>; N]) -> Option<String> {
 
 /// A button. `busy` disables it (no double run) and shows `busy_label`;
 /// `blocked_reason` keeps it focusable (`aria-disabled`, click ignored) and
-/// states the reason in adjacent text linked by `aria-describedby`.
+/// states the reason in adjacent text linked by `aria-describedby`. `blocked`
+/// is the same state when the reason is already said by an element the
+/// control is `described_by` (no second sentence is drawn).
 /// `pressed` makes it a toggle button (`aria-pressed`).
 #[component]
 pub fn ActionControl(
@@ -39,6 +41,7 @@ pub fn ActionControl(
     #[props(default)] submit: bool,
     #[props(default)] busy_label: Option<String>,
     #[props(default)] busy: bool,
+    #[props(default)] blocked: bool,
     #[props(default)] blocked_reason: Option<String>,
     #[props(default)] described_by: Option<String>,
     #[props(default)] expanded: Option<bool>,
@@ -48,7 +51,7 @@ pub fn ActionControl(
     #[props(default)] onclick: Option<EventHandler<MouseEvent>>,
     #[props(default)] onmounted: Option<EventHandler<MountedEvent>>,
 ) -> Element {
-    let blocked = blocked_reason.is_some();
+    let blocked = blocked || blocked_reason.is_some();
     let text = match (busy, busy_label) {
         (true, Some(busy_label)) => busy_label,
         _ => label,
@@ -193,6 +196,7 @@ pub fn SelectControl(
     options: Vec<(String, String)>,
     value: String,
     placeholder: String,
+    #[props(default)] disabled: bool,
     #[props(default)] hint: Option<String>,
     #[props(default)] error: Option<String>,
     #[props(default)] onchange: Option<EventHandler<FormEvent>>,
@@ -209,6 +213,7 @@ pub fn SelectControl(
             select {
                 id: "{id}",
                 class: "input-control__field",
+                disabled,
                 value: "{value}",
                 "aria-describedby": describedby,
                 "aria-invalid": if invalid { "true" },
@@ -292,6 +297,7 @@ pub fn CheckOption(
     /// not say which of several alike it belongs to.
     #[props(default)]
     aria_label: Option<String>,
+    #[props(default)] disabled: bool,
     #[props(default)] onchange: Option<EventHandler<FormEvent>>,
 ) -> Element {
     rsx! {
@@ -301,6 +307,7 @@ pub fn CheckOption(
                 class: "choice-group__check",
                 r#type: "checkbox",
                 "aria-label": aria_label,
+                disabled,
                 checked,
                 onchange: move |event| {
                     if let Some(handler) = onchange {
@@ -1140,6 +1147,62 @@ mod tests {
         ] {
             assert!(button.contains(token), "{button}");
         }
+    }
+
+    /// The private panel keeps its token width beside the area and fills the
+    /// column when it wraps below it: the container query that says "wrapped"
+    /// is the width at which the flex line breaks (the area's compact width,
+    /// the gap and the panel's width), and it overrides the side-by-side rule.
+    #[test]
+    fn a_stacked_panel_fills_the_column_and_a_side_by_side_one_keeps_its_width() {
+        let css = include_str!("../../../style/tailwind.css");
+        let token = |name: &str| -> u32 {
+            let start = css.find(&format!("--{name}: ")).expect(name) + name.len() + 4;
+            let value = &css[start..start + css[start..].find("px;").expect("px")];
+            value.parse().expect(name)
+        };
+        let wraps_below = token("ds-space-breakpoint-compact")
+            + token("ds-space-5")
+            + token("ds-space-assistant-width");
+        let query = css
+            .find("@container (width < ")
+            .expect("the stacked panel's container query");
+        let rest = &css[query + "@container (width < ".len()..];
+        let written: u32 = rest[..rest.find("px)").expect("px")]
+            .parse()
+            .expect("a width");
+        assert_eq!(written, wraps_below, "the query is where the line breaks");
+        // The query's rule fills the line; it comes after (and so overrides)
+        // the side-by-side rule that keeps the token width.
+        let block = &rest[..rest.find("\n  }\n").expect("the query ends")];
+        assert!(block.contains("flex: 1 1 100%;"), "{block}");
+        // It keeps the area's reading width and centering: the same cap and
+        // margins `.screen-column` has, or the two would differ whenever the
+        // frame is wider than the cap (1280px: 992px of frame, 960px area).
+        let column = css.find("  .screen-column {").expect("the area's rule");
+        let column = &css[column..column + css[column..].find("\n  }\n").expect("end")];
+        for line in [
+            "max-width: var(--ds-space-reading-max);",
+            "margin-inline: auto;",
+        ] {
+            assert!(column.contains(line), "the area: {line}");
+            assert!(block.contains(line), "the stacked panel: {line}");
+        }
+        let base = css
+            .find("  .private-facilitator {")
+            .expect("the panel's rule");
+        assert!(
+            css[base..query].contains("flex: 0 0 var(--ds-space-assistant-width);"),
+            "the side by side width stays the token"
+        );
+        assert!(base < query, "the stacked rule overrides the base rule");
+        // The frame is the container the query reads.
+        let frame = css.find("  .topic-workspace {").expect("the frame's rule");
+        assert!(
+            css[frame..frame + 200].contains("container-type: inline-size;"),
+            "{}",
+            &css[frame..frame + 200]
+        );
     }
 
     /// The file control's label names its input (`for` and `id`), in the default

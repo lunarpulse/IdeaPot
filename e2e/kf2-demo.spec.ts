@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
 import {
-  contextSummary, decisionPanel as panel, expectActionAllowed, expectTopicVersion, form, goToArea, keyQuestions, materialBody, memberRow, noLeaks,
-  partialPerspectiveNotice, readyOverview, reloadWorkbench, routes, sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding,
+  contextSummary, decisionPanel as panel, endpointCommit, expectActionAllowed, expectTopicVersion, form, goToArea, keyQuestions, materialBody, memberRow, noLeaks,
+  openSession, partialPerspectiveNotice, permissionRow, readyOverview, reloadWorkbench, routes, sharingPreview, signIn, stateCell, submitForm, topicCommit, topicVersion, understanding,
   workbenchRoot,
 } from "./support";
 
@@ -105,7 +105,7 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     const privateQuestion = `What uncertainty must we resolve before treating the guided pilot as feasible? ${unique}`;
     // The private AI section is part of the topic frame; asked from the overview, its record links lead to the evidence area.
     await goToArea(minseo, "overview");
-    await minseo.getByRole("button", { name: "Open private session", exact: true }).click();
+    await openSession(minseo, "always");
     await expect(minseo.getByRole("button", { name: "Ask privately", exact: true })).toBeEnabled();
     await minseo.getByRole("textbox", { name: "Question", exact: true }).fill(privateQuestion);
     const [answerResponse] = await Promise.all([
@@ -128,9 +128,10 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(missing.getByRole("link", { name: "View uncertainty 1", exact: true })).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${uncertainty}`);
 
     const insight = `Guided-session availability is a condition, not automatic approval of self-service. ${unique}`;
-    await minseo.getByRole("textbox", { name: "Insight", exact: true }).fill(insight);
-    await minseo.getByRole("button", { name: "Save insight", exact: true }).click();
-    await expect(minseo.getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
+    const insightForm = await form(minseo, "Save insight");
+    await insightForm.getByRole("textbox", { name: "Insight", exact: true }).fill(insight);
+    await submitForm(minseo, insightForm, "Save insight", endpointCommit("save_private_insight"));
+    await expect((await form(minseo, "Save insight")).getByRole("textbox", { name: "Insight", exact: true })).toHaveValue("");
     await expect(minseo.getByRole("checkbox", { name: "Select insight 1 for sharing", exact: true })).toBeVisible();
     for (const page of [jimin, junho]) {
       await reloadWorkbench(page);
@@ -144,13 +145,13 @@ test("KF-2: three people review, privately explore, explicitly agree, then re-ch
     await expect(sharing).toContainText("Not shared: 1 private Q&A turn");
     await expect(sharing).not.toContainText(privateQuestion);
     await expect(sharing).not.toContainText(answerMarker);
-    await expect(sharing).toContainText("Scope: This topic");
-    await expect(sharing).toContainText("Permission: Read");
+    await expect(permissionRow(sharing, "Scope")).toHaveText("This topic");
+    await expect(permissionRow(sharing, "Permission")).toHaveText("Read");
     await expect(sharing.getByRole("checkbox", { checked: true })).toHaveCount(0);
     for (const handle of ["jimin", "junho"]) await sharing.getByRole("checkbox", { name: handle, exact: true }).check();
     await expect(sharing.getByRole("checkbox", { checked: true })).toHaveCount(2);
     await expect(sharing.getByRole("checkbox", { name: "minseo", exact: true })).toHaveCount(0);
-    await expect(sharing.getByRole("button", { name: "Share", exact: true })).toHaveAttribute("aria-disabled", "false");
+    await expect(sharing.getByRole("button", { name: "Share", exact: true })).not.toHaveAttribute("aria-disabled");
     await sharing.getByRole("button", { name: "Share", exact: true }).click();
     await expect(minseo.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
     await expect(sharing).toHaveCount(0);

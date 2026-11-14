@@ -468,12 +468,12 @@
 해소: 위 `epic-team-demo/story-untitled-11-plan.md` 항목(S-02 초안·outcome-unknown 재시도 상태를 일시 읽기 실패에서 유지)과 "Retain S-02 drafts…" 후보는 12.6으로 해소됐다 — 작업 공간 읽기가 `TopicFrame`의 `use_workbench_read` 하나가 되어 일시 실패는 마지막 읽기를 그대로 두고 header가 `Not current…`를 말하며, 확정된 거절(코드)만 보호 상태를 지운다. 12.3 항목의 `workbench.rs:477` 문자열 비교는 해소됐다(`workbench_read_failure`가 `WorkbenchError::NotFound`를 `topic_refused`로 보낸다). 12.5 항목의 조각 링크 셋과 `SectionLink`는 사라졌고(주 흐름 네 링크는 모두 경로 `AreaLink`) context-header의 목적·버전·최신 여부·콘텐츠 뷰는 12.6이 더했다(작업 모드는 엔트리 10).
 
 - S-01 홈의 context-summary(사안마다 목적·내 상태·남은 것, 시안 s01 :132–137)는 12.6에서 하지 않았다. 사안 목록 읽기(`application/src/ports/topic.rs:20–25` `TopicListItem`, `TopicListItemWire`)에 목적과 구성원 상태가 없어 application·adapters(PG·Turso)·wire 변경이 필요하고 epic Boundaries 밖이다(사용자 결정 2026-11-13, 경계 예외 승인 뒤 다시 계획).
-- 개요에 임시로 남은 것(고객 중계 요약 → 엔트리 18, 받은 전문가 요청 → 엔트리 9, 실행 → 엔트리 16)과 네 영역 모두의 비공개 AI 절·공유 작업 공간(엔트리 9). 이 임시 배치 때문에 `[budget] topic-overview`·`topic-evidence`·`topic-understanding`·`topic-decision`은 길이·입력·탭 정지 예산을 넘을 수 있다(보고만, 판정 없음).
+- 개요에 임시로 남은 것(고객 중계 요약 → 엔트리 18, 받은 전문가 요청 → 엔트리 9, 실행 → 엔트리 16)과 네 영역 모두의 비공개 AI 절·공유 작업 공간(엔트리 9). 이 임시 배치 때문에 `[budget] topic-overview`·`topic-evidence`·`topic-understanding`·`topic-decision`은 길이·입력·탭 정지 예산을 넘을 수 있다(보고만, 판정 없음). — 해소(12.9): 비공개 AI는 header의 `Private questions`로 여는 보조 패널(닫힌 채 시작, 닫힘 = `hidden` = 예산에 안 셈)이고 공유 미리보기는 열 때만 본문 열 맨 위에 열린다; 받은 전문가 요청은 STOP S1 (b)로 엔트리 22.
 - 이해와 입장·결정 패널 내부(구조·문구·클래스·구성원별 상태 표)와 개요 영역별 상태 줄의 "내 상태", 판단별로 그 판단이 기대는 근거만 고르는 요약(지금 제자리 근거 공개는 보이는 주장 전부)은 엔트리 7이다. 패널 자체의 다시 읽기(`Reload understanding`·`Reload decision`)와 오류 표시를 header의 최신 상태 하나로 합치는 것도 엔트리 7이다. — 해소(12.7): 두 패널은 구성원별 상태 표(alignment-record·consensus-panel)로 다시 짰고, 이해·합의 읽기는 프레임이 한 번 읽어 header의 `Read again`·최신 상태 하나로 합쳤다. 판단별 근거 요약은 현재 문구의 전제까지만 옮겼다(12.7 절 (e)).
 - 남은 `"not found"` 비교 중 `workbench.rs`의 `submission_failure`(폼 실패, 엔트리 8 또는 epic-locale-completion). — 해소(12.21): 코드 판정(`refusal::topic_read_refusal`)으로 바뀌었다. 자료 폼에 남은 다른 문장은 엔트리 15(아래 12.21 절 (a)).
 - `REVIEW_IMPACT` 상수의 표면 코드(`Review the impact (S-09)`)는 다른 표면(agreement·official·understanding)이 계속 쓴다(엔트리 16). — 12.7이 S-07·S-08에서 `Msg::ReviewImpact`로 바꿨다; 상수는 impact·official에 남는다(엔트리 16). S-02에는 코드 없는 새 카탈로그 키 `ReviewImpact`를 쓴다. `SCOPE_LINK` 상수는 S-02가 더는 쓰지 않아 지웠다(`ScopeObjectionLink` 키가 대신한다).
 - 자료 원문 detail-disclosure의 열 때 재확인은 엔트리 15가 같은 `DetailDisclosure`에 더한다. 자료 기록(`MaterialRecord`)·자료 폼은 이전 세대 그대로다. — 해소(12.15): 자료 본문은 열 때마다 다시 읽는 `Open material` 토글(USER-DECISION 10)이고 `Version history`만 `DetailDisclosure`다. 자료 기록은 source-record, 자료 폼은 폼 규약 위로 옮겨졌다.
-- `TopicFrame`(`routes.rs`)의 `experience-check` 범위 편입은 엔트리 9가 비공개 AI 절을 뺀 뒤. 근거와 주장 요약의 영역 맞춤(절 구분 코드가 생긴 뒤)은 epic-locale-completion.
+- `TopicFrame`(`routes.rs`)의 `experience-check` 범위 편입은 엔트리 9가 비공개 AI 절을 뺀 뒤. 근거와 주장 요약의 영역 맞춤(절 구분 코드가 생긴 뒤)은 epic-locale-completion. — 편입 해소(12.9): `TopicFrame`·`TopicScope`·`FrameTopic`이 `SCOPE`에 `Both`로 들어갔다.
 - 이해와 입장·결정의 "제자리 근거 공개"를 여는 JS(`section_scroll::reveal_fragment_in_relied_evidence`)는 문서 하나에 `hashchange` 처리기 하나를 한 번 묶는다. 영역 화면이 늘어 같은 일을 하게 되면 Rust 쪽 신호로 옮길 만하다.
 
 ## Deferred from: epic-experience-conformance 12.8 form conventions (2026-11-13)
@@ -515,3 +515,15 @@
 - (e) 결정 화면의 근거 공개는 현재 문구의 전제까지만 "판단이 기대는 근거"로 가른다(전제 먼저, 나머지는 `other-evidence` 하위 공개). 주장 하나가 기대는 근거별 요약은 epic-locale-completion 이후 요약 구조가 생기면. 전제가 없거나 결정이 없는 결정 화면의 요약은 `Evidence on this topic ({n})`이고 이해 화면은 `Evidence and claims this relies on ({n})` 그대로다.
 - (f) `REVIEW_IMPACT` 상수(표면 코드 `Review the impact (S-09)`)는 impact·official에 남는다(엔트리 16); S-07·S-08은 `Msg::ReviewImpact`("Review the impact")를 쓴다.
 - (g) S-08 표명 폼의 `Reason visibility`는 permission-panel 없이 선택만 있다(티켓은 S-07만; USER-DECISION 8). 문구의 `Conditions`·`Uncertainty`는 계획의 `dl` 대신 이전 세대 그대로 `h4`+`p`로 남겼다(e2e 구조 선택자 보존).
+
+## Deferred from: epic-experience-conformance 12.9 assistance panel and sharing preview (2026-11-14)
+
+- (a) 12.6 절의 "네 영역 모두의 비공개 AI 절·공유 작업 공간"은 해소됐다(패널은 닫힌 채 시작, 미리보기는 열 때만). "받은 전문가 요청 → 엔트리 9"는 STOP S1 (b)로 엔트리 22.
+- (b) 12.6 절의 `TopicFrame` `experience-check` 범위 편입은 해소됐다(`routes.rs` items `TopicFrame`·`TopicScope`·`FrameTopic`).
+- (c) 패널 안의 전문가 요청(작성기·보낸 목록)·답 재사용(전문가), 폭과 깊이 점검·핵심 질문 제안, 개요의 받은 전문가 요청, 결정 화면의 AI 문구 제안(`WordingClarifications`, 12.7 남김 (c)의 요청 상태 프레임 소유 포함)은 엔트리 22 — 그때까지 이전 세대 마크업이고, 패널의 22 자리는 경험 바닥 예외다(새 스펙은 열린 패널의 바닥에서 `[data-component="expert-request-composer"]`·`[data-component="sent-expert-requests"]`·`[data-component="breadth-depth-check"]`·`#breadth-depth-opener` 영역을 `exclude`). 22 파일 중 `wording_clarification.rs`의 `stale_lines` 한 호출(`Text::english().get(ai_output::stale_reason_label(..))`)과 그 시험의 `Legacy` 클래스만 이 엔트리가 바꿨다.
+- (d) AI 작업 진행 단계 표시(EXPERIENCE :196)는 epic-facilitation-initiative(지금 `Working…`만).
+- (e) 한도 안내의 "설정 경로"는 문장뿐이다(`BudgetNote`) — S-12에 질문 예산 정책 화면이 생기면(엔트리 18) 링크.
+- (f) 패널 열림 상태는 페이지 로드마다 닫힌다 — 기억이 필요하면 작업 모드(엔트리 10)의 쿠키 방식과 함께 결정.
+- (g) 선택된 이의 줄의 UUID는 해소됐다(STOP S2 (b)): `Selected objection: objection {n} on “{claim excerpt}”`, 읽기에 그 이의가 없으면 `Selected objection`만.
+- (h) AD-8: 이 엔트리가 새로 그리는 S-03·S-04 기록 id는 모두 `record_anchor`(`qa-`·`insight-`·`summary-`·`own-share-` + 끝 12자리)이지만, 작업 공간 기록(주장·이의·불변식 `claim-{uuid}`·`objection-{uuid}`·`invariant-{uuid}`, 12.15 자료 `material-{uuid}`·`share-material-{uuid}`)과 그것을 가리키는 일부 관점이 빠짐 링크(`href="#claim-{uuid}"` 등 — 이 엔트리는 `ai_output`으로 옮기기만 함)는 전체 UUID를 DOM에 둔다(12.6·12.15 그대로, `onlyIds` 허용 목록이 그 사안 기록을 허용). 모든 기록을 앵커로 바꾸는 일은 엔트리 13(refactor sweep) 후보 — `Landing::marker`의 작업 공간 팔도 함께.
+- (i) `ReuseAnswers`·`ExpertAnswerReuse`는 키 달린 한 항목 목록(`for key in [..]`)에 그려 입력이 바뀌면 다시 마운트된다(12.7 N1과 같은 이유: 단일 노드의 `key`는 다시 마운트하지 않는다). 22의 `ExpertAnswerReuse`는 호출 자리만 바뀌었다.

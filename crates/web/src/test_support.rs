@@ -122,7 +122,8 @@ pub(crate) fn provide_frame_reads(
     let understanding_revision = use_signal(|| 0_u64);
     let agreement_revision = use_signal(|| 0_u64);
     let selected_objection = use_signal(|| None::<ideapot_kernel::Uuid>);
-    let session = use_signal(|| None::<ideapot_wire::AiSessionWire>);
+    let assistant = crate::private_facilitator::use_assistant_state();
+    let sharing = crate::sharing_preview::use_sharing_state(assistant.session, workbench_revision);
     let resource: Resource<WorkbenchResult> =
         use_resource(|| async { Err(ServerFnError::new("pending")) });
     let snapshot = Rc::new(WorkbenchSnapshot {
@@ -174,7 +175,8 @@ pub(crate) fn provide_frame_reads(
         workbench_forms,
         material_forms,
         selected_objection,
-        session,
+        assistant,
+        sharing,
         workbench: WorkbenchRead {
             resource,
             state,

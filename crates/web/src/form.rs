@@ -18,6 +18,7 @@ use ideapot_wire::understanding::{TopicUnderstandingWire, UnderstandingActionWir
 use ideapot_wire::workbench::{
     MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
+use ideapot_wire::AiSessionWire;
 
 use crate::command::{failure, Command, Edited, Failure, Retry, CONFLICT, UNAVAILABLE};
 use crate::context_header::{ContentView, TopicContext};
@@ -169,6 +170,8 @@ pub(crate) struct LandingReads {
     pub(crate) workbench: Option<Rc<TopicWorkbenchWire>>,
     pub(crate) understanding: Option<Rc<TopicUnderstandingWire>>,
     pub(crate) agreement: Option<Rc<TopicAgreementWire>>,
+    /// The private AI session read (a question, an insight or a summary).
+    pub(crate) session: Option<Rc<AiSessionWire>>,
 }
 
 impl LandingReads {
@@ -178,6 +181,7 @@ impl LandingReads {
             workbench: Some(data),
             understanding: None,
             agreement: None,
+            session: None,
         }
     }
 }
@@ -234,6 +238,17 @@ pub(crate) enum Landing {
     Stance {
         id: Uuid,
     },
+    /// A question and its answer, an insight or a summary of the member's
+    /// private AI session: the id the server answered with.
+    Turn {
+        id: Uuid,
+    },
+    Insight {
+        id: Uuid,
+    },
+    Summary {
+        id: Uuid,
+    },
     /// The decision wording: a first proposal (`past` is `None`) or a new
     /// version of the one at `past`.
     Wording {
@@ -257,6 +272,11 @@ pub(crate) fn record_anchor(kind: &str, id: &Uuid) -> String {
     format!("{kind}-{:012x}", id.as_u128() & 0xffff_ffff_ffff)
 }
 
+/// Whether the id a read carries as text is this record's.
+fn has_id(text: &str, id: &Uuid) -> bool {
+    Uuid::parse_str(text).is_ok_and(|parsed| parsed == *id)
+}
+
 impl Landing {
     /// Whether the Official content view hides what the focus is to go to:
     /// the workbench records and the materials (their sections are not drawn
@@ -275,7 +295,10 @@ impl Landing {
             | Landing::Check { .. }
             | Landing::Stance { .. }
             | Landing::Wording { .. }
-            | Landing::Statement { .. } => false,
+            | Landing::Statement { .. }
+            | Landing::Turn { .. }
+            | Landing::Insight { .. }
+            | Landing::Summary { .. } => false,
         }
     }
 
@@ -299,6 +322,9 @@ impl Landing {
             Landing::KeyQuestion { id } => record_anchor("key-question", id),
             Landing::Check { id } => record_anchor("check", id),
             Landing::Stance { id } => record_anchor("stance", id),
+            Landing::Turn { id } => record_anchor("qa", id),
+            Landing::Insight { id } => record_anchor("insight", id),
+            Landing::Summary { id } => record_anchor("summary", id),
             Landing::Wording { .. } => "decision-wording".to_owned(),
             Landing::Statement { .. } => "alignment-member-you".to_owned(),
         }
@@ -335,6 +361,22 @@ impl Landing {
                 .is_some_and(|data| data.my_checks.iter().any(|check| check.alignment_id == *id)),
             Landing::Stance { id } => understanding
                 .is_some_and(|data| data.my_stances.iter().any(|stance| stance.stance_id == *id)),
+            Landing::Turn { id } => reads
+                .session
+                .as_deref()
+                .is_some_and(|session| session.turns.iter().any(|turn| has_id(&turn.turn_id, id))),
+            Landing::Insight { id } => reads.session.as_deref().is_some_and(|session| {
+                session
+                    .insights
+                    .iter()
+                    .any(|insight| has_id(&insight.insight_id, id))
+            }),
+            Landing::Summary { id } => reads.session.as_deref().is_some_and(|session| {
+                session
+                    .summaries
+                    .iter()
+                    .any(|summary| has_id(&summary.summary_id, id))
+            }),
             Landing::Wording { past } => agreement.is_some_and(|data| {
                 data.decision
                     .as_ref()
@@ -411,7 +453,10 @@ impl Landing {
             | Landing::Check { .. }
             | Landing::Stance { .. }
             | Landing::Wording { .. }
-            | Landing::Statement { .. } => false,
+            | Landing::Statement { .. }
+            | Landing::Turn { .. }
+            | Landing::Insight { .. }
+            | Landing::Summary { .. } => false,
         }
     }
 }
@@ -797,6 +842,10 @@ pub(crate) fn FormShell(
     /// is elsewhere in the form has none.
     #[props(default = true)]
     submit_shown: bool,
+    /// Why the submit button cannot be used now: it stays focusable with the
+    /// reason beside it and sends nothing.
+    #[props(default)]
+    blocked_reason: Option<String>,
     children: Element,
 ) -> Element {
     rsx! {
@@ -819,6 +868,7 @@ pub(crate) fn FormShell(
                         submit: true,
                         busy,
                         busy_label: working,
+                        blocked_reason,
                     }
                 }
             }
@@ -2345,6 +2395,48 @@ pub(crate) mod tests {
             workbench: None,
             understanding: understanding.map(Rc::new),
             agreement: agreement.map(Rc::new),
+            session: None,
+        }
+    }
+
+    /// A private session holding a question, an insight and a summary.
+    pub(crate) fn session_read() -> AiSessionWire {
+        let answer = ideapot_wire::AiAnswerWire {
+            evidence: vec![],
+            hypotheses: vec![],
+            unknowns: vec![],
+            inaccessible_evidence_count: 0,
+            follow_up: None,
+            partial_perspective: Default::default(),
+            stale: vec![],
+        };
+        AiSessionWire {
+            session_id: id(7).to_string(),
+            topic_id: id(8).to_string(),
+            question_limit: 5,
+            questions_used: 1,
+            remaining: 4,
+            exhausted: false,
+            resumed: false,
+            turns: vec![ideapot_wire::AiSessionTurnWire {
+                turn_id: id(4).to_string(),
+                question: "Q".into(),
+                answer: answer.clone(),
+                facilitation_mode: None,
+            }],
+            insights: vec![ideapot_wire::AiInsightWire {
+                insight_id: id(5).to_string(),
+                body: "B".into(),
+            }],
+            summaries: vec![ideapot_wire::AiSummaryWire {
+                summary_id: id(6).to_string(),
+                answer: Some(answer),
+                inputs: vec![],
+                available: true,
+                stale: vec![],
+            }],
+            breadth_depth_checks: vec![],
+            wording_clarifications: vec![],
         }
     }
 
@@ -2403,6 +2495,9 @@ pub(crate) mod tests {
                 },
                 false,
             ),
+            (Landing::Turn { id: id(4) }, false),
+            (Landing::Insight { id: id(5) }, false),
+            (Landing::Summary { id: id(6) }, false),
         ]
     }
 
@@ -2432,6 +2527,7 @@ pub(crate) mod tests {
             facts,
             view,
             read_again,
+            assistant: Signal::new(false),
         });
         let landing = pending.landing.clone();
         let on_demand = use_signal(move || OnDemand {
@@ -2446,6 +2542,7 @@ pub(crate) mod tests {
                 workbench: Some(Rc::new(workbench)),
                 understanding: Some(Rc::new(understanding_read())),
                 agreement: None,
+                session: Some(Rc::new(session_read())),
             },
         );
         rsx! {
@@ -2461,6 +2558,11 @@ pub(crate) mod tests {
             (Landing::Stance { id: id(3) }, false),
             // Positive control: a workbench record the view hides waits.
             (Landing::Purpose { past: 1 }, true),
+            // The private session's records are in the panel, which the view
+            // never hides.
+            (Landing::Turn { id: id(4) }, false),
+            (Landing::Insight { id: id(5) }, false),
+            (Landing::Summary { id: id(6) }, false),
         ] {
             let mut dom = VirtualDom::new_with_props(
                 OfficialLanding,
@@ -2479,6 +2581,54 @@ pub(crate) mod tests {
                 html.contains(&format!("deferred={hidden}")),
                 "{landing:?}: {html}"
             );
+        }
+    }
+
+    #[test]
+    fn assistant_landings_are_drawn_only_when_the_session_holds_the_record() {
+        let landings = [
+            Landing::Turn { id: id(4) },
+            Landing::Insight { id: id(5) },
+            Landing::Summary { id: id(6) },
+        ];
+        let held = LandingReads {
+            session: Some(Rc::new(session_read())),
+            ..reads(None, None)
+        };
+        for landing in &landings {
+            assert!(landing.drawn(&held), "{landing:?}");
+            // No session read: nothing is drawn.
+            assert!(!landing.drawn(&reads(None, None)), "{landing:?}");
+            // A session read without the record: not drawn.
+            let mut emptied = session_read();
+            emptied.turns.clear();
+            emptied.insights.clear();
+            emptied.summaries.clear();
+            let without = LandingReads {
+                session: Some(Rc::new(emptied)),
+                ..reads(None, None)
+            };
+            assert!(!landing.drawn(&without), "{landing:?}");
+        }
+        // Another kind's id is not this record.
+        assert!(!Landing::Turn { id: id(5) }.drawn(&held));
+        assert!(!Landing::Insight { id: id(6) }.drawn(&held));
+        assert!(!Landing::Summary { id: id(4) }.drawn(&held));
+    }
+
+    #[test]
+    fn assistant_landings_use_record_anchors() {
+        let uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        for (landing, kind) in [
+            (Landing::Turn { id: uuid }, "qa"),
+            (Landing::Insight { id: uuid }, "insight"),
+            (Landing::Summary { id: uuid }, "summary"),
+        ] {
+            let anchor = landing.element_id();
+            assert_eq!(anchor, record_anchor(kind, &uuid), "{landing:?}");
+            assert!(!crate::test_support::has_uuid(&anchor), "{anchor}");
+            assert!(!anchor.contains(&uuid.to_string()), "{anchor}");
+            assert_eq!(landing.marker(), anchor, "{landing:?}");
         }
     }
 
@@ -3495,6 +3645,16 @@ pub(crate) mod tests {
                 summary: vec![],
                 inaccessible_evidence_count: 0,
                 client_statements: vec![],
+            }
+        }
+
+        /// A topic with no claims and these materials.
+        pub(crate) fn topic_data_with_materials(
+            materials: Vec<MaterialWire>,
+        ) -> TopicWorkbenchWire {
+            TopicWorkbenchWire {
+                materials,
+                ..topic_data(vec![])
             }
         }
     }

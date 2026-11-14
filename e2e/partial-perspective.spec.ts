@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { commit, contextHeader, form, openEvidence, openSession, partialPerspectiveNotice, ready, routes, signIn, workbenchRoot } from "./support";
+import { commit, contextHeader, form, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, partialPerspectiveSymbol, ready, routes, signIn, workbenchRoot } from "./support";
 
 const ownerPassword = process.env.TRACER_OWNER_PASSWORD;
 const memberPassword = process.env.TRACER_OBSERVER_PASSWORD;
@@ -147,6 +147,7 @@ test("S-03 identifies omitted perspectives, preserves their detail links, and ex
 
     await owner.reload();
     await ready(owner);
+    await openPrivatePanel(owner);
     const facilitation = owner.getByRole("region", { name: "Private AI facilitation", exact: true });
     const restoredComplete = facilitation.getByRole("article").filter({ has: owner.getByText(completeQuestion, { exact: true }) });
     await expect(restoredComplete.getByRole("heading", { name: "Private AI response", exact: true })).toBeVisible();
@@ -281,7 +282,10 @@ async function perspectiveNotice(answer: Locator, anchors: readonly (readonly [s
   await expect(notice).toBeVisible();
   await expect(notice).toContainText("Some perspectives are missing.");
   await expect(notice.getByText(`Records not reflected in this answer: ${missingCounts}.`, { exact: true })).toBeVisible();
-  await expect(notice.locator('[aria-hidden="true"]')).toHaveText("◐");
+  // The shape symbol is the stylesheet's, with empty alternative text: shown before the first line, never in the page's text.
+  expect(await partialPerspectiveSymbol(notice)).toMatch(/^"◐"/);
+  await expect(notice.getByText("Some perspectives are missing.", { exact: true })).toBeVisible();
+  await expect(notice).not.toContainText("◐");
   expect(await notice.evaluate(element => element.previousElementSibling?.textContent)).toBe("Private AI response");
   await expect(notice).not.toContainText(/evidence|inaccessible|not accessible/i);
   await expect(notice.getByRole("link")).toHaveCount(anchors.length);

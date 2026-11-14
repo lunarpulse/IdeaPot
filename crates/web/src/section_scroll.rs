@@ -36,31 +36,41 @@ pub(crate) fn is_shown(element: &web_sys::Element) -> bool {
 /// Focuses the first field (text field, input or choice) inside the element
 /// `container_id` once the renderer has shown it (a hidden element cannot take
 /// focus). Of a group of radios the chosen one is the field: it is the one
-/// tab stop of the group.
+/// tab stop of the group. A disabled control cannot take it (a summary form
+/// whose first question is history), so the first one that can is the field.
 pub(crate) fn focus_first_field_when_shown(container_id: &str) {
     let _ = document::eval(&format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#{container_id} textarea, #{container_id} input:not([type=radio]), #{container_id} input[type=radio]:checked, #{container_id} select')?.focus()));"
+        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#{container_id} textarea:not([disabled]), #{container_id} input:not([type=radio]):not([disabled]), #{container_id} input[type=radio]:checked:not([disabled]), #{container_id} select:not([disabled])')?.focus()));"
     ));
 }
 
+/// The script that focuses the form control `id` after two animation frames:
+/// the control itself, or for a group its first ENABLED input (a disabled
+/// input cannot take the focus, so a group whose first Q&A is history would
+/// leave it on the submit), or the group itself when it has none (a group
+/// marked invalid takes the focus programmatically).
+fn focus_field_script(id: &str) -> String {
+    format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const field = document.getElementById('{id}'); const target = field && (field.matches('input, select, textarea') ? field : (field.querySelector('input:not([disabled])') ?? field)); target?.focus(); }}));"
+    )
+}
+
 /// Focuses the form control `id` once the renderer has drawn its error state
-/// (two animation frames later): the control itself, or for a group its first
-/// input, or the group itself when it has none (an empty group takes the
-/// focus programmatically).
+/// (two animation frames later; see [`focus_field_script`]).
 pub(crate) fn focus_field_when_drawn(id: &str) {
-    let _ = document::eval(&format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const field = document.getElementById('{id}'); const target = field && (field.matches('input, select, textarea') ? field : (field.querySelector('input') ?? field)); target?.focus(); }}));"
-    ));
+    let _ = document::eval(&focus_field_script(id));
 }
 
 /// The script that focuses the element `id` after two animation frames: it
 /// opens every `details` that holds the element first (a record a collapsed
 /// history holds is a record the focus must still reach), and says whether
 /// the focus landed. An element that is missing or has a `hidden` ancestor
-/// is left for a later try.
+/// is left for a later try. A person who has since moved into a text field
+/// (the next form they opened while the read that holds the record was on
+/// its way) keeps the focus: the wait ends there, nothing is stolen.
 fn focus_when_shown_script(id: &str) -> String {
     format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} for (let d = element.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; element.focus(); dioxus.send(document.activeElement === element); }}));"
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} const editing = document.activeElement; if (editing && editing !== element && editing.matches('textarea, select, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]):not([type=file])') && !editing.closest('[hidden]')) {{ dioxus.send(true); return; }} for (let d = element.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; element.focus(); dioxus.send(document.activeElement === element); }}));"
     )
 }
 
@@ -76,6 +86,27 @@ pub(crate) fn focus_element_when_settled(id: &str) {
     let _ = document::eval(&format!(
         "requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('{id}')?.focus()));"
     ));
+}
+
+/// The script that focuses the first of the elements `ids` that is there,
+/// shown (no `hidden` ancestor: a closed panel's controls are not) and able
+/// to take the focus, after two animation frames; the ones after it are left.
+fn focus_first_present_script(ids: &[&str]) -> String {
+    let list = ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ for (const id of [{list}]) {{ const element = document.getElementById(id); if (element && !element.closest('[hidden]')) {{ element.focus(); if (document.activeElement === element) return; }} }} }}));"
+    )
+}
+
+/// Focuses the first of the elements `ids` that is there and shown, once the
+/// renderer has settled (the control that opened a preview, or, when it is
+/// gone or hidden, the panel's heading, or the header's button for the panel).
+pub(crate) fn focus_first_present_when_settled(ids: &[&str]) {
+    let _ = document::eval(&focus_first_present_script(ids));
 }
 
 /// Makes the address fragment open the evidence disclosure (`relied-evidence`)
@@ -120,5 +151,88 @@ mod tests {
         assert!(element < opens && opens < focus, "{script}");
         assert!(script.contains("closest('details')"), "{script}");
         assert!(script.contains("closest('[hidden]')"), "{script}");
+    }
+
+    #[test]
+    fn a_landing_never_steals_the_focus_from_a_field_being_edited() {
+        let script = focus_when_shown_script("qa-1");
+        let guard = script
+            .find("const editing = document.activeElement;")
+            .expect("guard");
+        let ends = script
+            .find("dioxus.send(true); return;")
+            .expect("the wait ends");
+        let focus = script.find("element.focus()").expect("focus");
+        // The check comes before the focus, and ends the wait (true) rather
+        // than leaving it for a later try.
+        assert!(guard < ends && ends < focus, "{script}");
+        // Text-entry controls only: a button, a checkbox or a radio does not hold it.
+        for kind in [
+            "textarea",
+            "select",
+            ":not([type=button])",
+            ":not([type=submit])",
+            ":not([type=checkbox])",
+            ":not([type=radio])",
+        ] {
+            assert!(script[guard..ends].contains(kind), "{kind}: {script}");
+        }
+    }
+
+    #[test]
+    fn the_first_present_focus_tries_ids_in_order_skipping_hidden_and_stopping_at_a_landing() {
+        let script = focus_first_present_script(&["share-qa-1", "private-ai-heading", "toggle"]);
+        // In the order given.
+        assert!(
+            script.contains("['share-qa-1', 'private-ai-heading', 'toggle']"),
+            "{script}"
+        );
+        // A hidden element (a closed panel's control) is not tried; one that
+        // took the focus ends the search, one that did not lets it go on.
+        let hidden = script.find("!element.closest('[hidden]')").expect("hidden");
+        let focus = script.find("element.focus()").expect("focus");
+        let landed = script
+            .find("if (document.activeElement === element) return;")
+            .expect("landed");
+        assert!(hidden < focus && focus < landed, "{script}");
+    }
+
+    #[test]
+    fn the_last_candidate_is_reached_when_every_earlier_one_is_absent() {
+        let script =
+            focus_first_present_script(&["gone", "private-facilitator-toggle", "main-content"]);
+        // Each missing or hidden element is passed over (the loop goes on),
+        // so the last one is tried once the others fail to take the focus.
+        assert!(
+            script.contains("if (element && !element.closest('[hidden]'))"),
+            "{script}"
+        );
+        assert!(
+            script.contains("'gone', 'private-facilitator-toggle', 'main-content']"),
+            "{script}"
+        );
+        // Nothing returns before the loop has tried them all but a landing.
+        assert_eq!(script.matches("return;").count(), 1, "{script}");
+    }
+
+    #[test]
+    fn a_group_focus_skips_disabled_inputs_and_falls_back_to_the_group() {
+        let script = focus_field_script("sharing-summary-turns");
+        assert!(
+            script.contains("getElementById('sharing-summary-turns')"),
+            "{script}"
+        );
+        // The first input that can take the focus, never a disabled one.
+        assert!(
+            script.contains("field.querySelector('input:not([disabled])')"),
+            "{script}"
+        );
+        // With none, the group itself.
+        assert!(script.contains("?? field)"), "{script}");
+        // A field that is itself the control takes it.
+        assert!(
+            script.contains("field.matches('input, select, textarea') ? field"),
+            "{script}"
+        );
     }
 }

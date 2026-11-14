@@ -11,7 +11,6 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::TopicAgreementWire;
 use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
-use ideapot_wire::AiSessionWire;
 
 use crate::context_header::TopicContext;
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
@@ -383,6 +382,11 @@ pub(crate) struct PanelFrame {
     pub(crate) agreement: PanelRead<AgreementSnapshot>,
     pub(crate) understanding_forms: crate::understanding_forms::UnderstandingForms,
     pub(crate) agreement_forms: crate::agreement_forms::AgreementForms,
+    /// The private AI panel's state, the sharing state and whether the panel
+    /// is open: a refusal clears all three.
+    pub(crate) assistant: crate::private_facilitator::AssistantState,
+    pub(crate) sharing: crate::sharing_preview::SharingState,
+    pub(crate) open: Signal<bool>,
 }
 
 /// The frame's one reaction to a coded refusal of any of its reads: the
@@ -403,6 +407,9 @@ pub(crate) fn use_frame_refusal(
         agreement,
         understanding_forms,
         agreement_forms,
+        assistant,
+        sharing,
+        open,
     } = panels;
     let fresh = earlier
         .or(understanding.latest_refusal())
@@ -423,6 +430,10 @@ pub(crate) fn use_frame_refusal(
                 retained.write().purge(refusal);
                 understanding_forms.reset();
                 agreement_forms.reset();
+                assistant.reset();
+                sharing.reset();
+                let mut open = open;
+                open.set(false);
             }
         }
     }));
@@ -528,7 +539,11 @@ pub(crate) struct TopicFrameState {
     /// beyond the evidence screen.
     pub(crate) material_forms: crate::material_forms::MaterialForms,
     pub(crate) selected_objection: Signal<Option<Uuid>>,
-    pub(crate) session: Signal<Option<AiSessionWire>>,
+    /// The private AI panel's state (the session, its three forms, the
+    /// session actions and the expert request draft), kept beyond any screen.
+    pub(crate) assistant: crate::private_facilitator::AssistantState,
+    /// What the member chose to share, the open preview and its requests.
+    pub(crate) sharing: crate::sharing_preview::SharingState,
     pub(crate) workbench: WorkbenchRead,
     /// The understanding and the agreement reads: one read each for the four
     /// screens (the overview's state line, the member table of the
@@ -934,6 +949,10 @@ mod tests {
         let understanding_forms =
             crate::understanding_forms::use_understanding_forms(understanding_revision);
         let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
+        let assistant = crate::private_facilitator::use_assistant_state();
+        let sharing =
+            crate::sharing_preview::use_sharing_state(assistant.session, use_signal(|| 0_u64));
+        let open = use_signal(|| true);
         let key = Uuid::from_u128(9);
         // A draft in every store the refusal must clear.
         use_hook(|| {
@@ -943,6 +962,16 @@ mod tests {
             open.write().open = true;
             let mut official = agreement_forms.officialization;
             official.write().pending = true;
+            // The panel: a question draft, a session, a chosen item and the
+            // open flag.
+            let mut question = assistant.forms.ask.slot(Uuid::nil()).model;
+            question.write().draft.question = "What matters?".into();
+            let mut session = assistant.session;
+            session.set(Some(crate::form::tests::session_read()));
+            let mut selection = sharing.selection;
+            selection.set(vec![ideapot_wire::ShareSelectionWire::Material {
+                material_id: key,
+            }]);
         });
         let purge = use_callback(|_: Refusal| {});
         let refusal = use_frame_refusal(
@@ -953,6 +982,9 @@ mod tests {
                 agreement,
                 understanding_forms,
                 agreement_forms,
+                assistant,
+                sharing,
+                open,
             },
             probe.latch,
             purge,
@@ -960,9 +992,21 @@ mod tests {
         let stance_open = understanding_forms.stance.slot(key).on_demand.read().open;
         let statement_open = agreement_forms.statement.slot(key).on_demand.read().open;
         let pending = agreement_forms.officialization.read().pending;
+        let question = assistant
+            .forms
+            .ask
+            .slot(Uuid::nil())
+            .model
+            .read()
+            .draft
+            .question
+            .clone();
+        let session = assistant.session.read().is_some();
+        let selection = sharing.selection.read().len();
+        let open = open();
         rsx! {
             p {
-                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending}"
+                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open}"
             }
         }
     }
@@ -1003,7 +1047,7 @@ mod tests {
             // refusal.
             let before = settled(&mut dom).await;
             assert!(
-                before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true"),
+                before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true question=What matters? session=true selection=1 open=true"),
                 "{before}"
             );
             // The panel read is refused: the refusal screen's refusal is in
@@ -1016,7 +1060,7 @@ mod tests {
             });
             let after = settled(&mut dom).await;
             assert!(
-                after.contains("refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false"),
+                after.contains("refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false question= session=false selection=0 open=false"),
                 "refusing {refusing}: {after}"
             );
             assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { answerMarker, askButton, commit, decisionPanel, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding } from "./support";
+import { answerMarker, askButton, commit, decisionPanel, earlierAnswer, facilitationMode as mode, findReuseCandidates, form, goToArea, hydrated, keyQuestions, openEvidence, openPrivatePanel, openSession, openUnderstanding, perspectiveReason, privatePanel, questionInput, readAgainButton, readyUnderstanding, remaining, reuseCandidates as candidates, shareQaWith, signIn, understanding } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -78,6 +78,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     expect(writes.requests).toEqual([]);
     await page.reload(); await readyUnderstanding(page);
+    await openPrivatePanel(page);
     await expect(askButton(page)).toBeEnabled();
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 1}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(1);
@@ -100,6 +101,7 @@ test("own normalized answers are optional, Use preserves budget, and only an act
     expect(writes.requests).toHaveLength(1);
     writes.stop();
     await page.reload(); await readyUnderstanding(page);
+    await openPrivatePanel(page);
     await expect(remaining(page)).toHaveText(`Remaining questions: ${questionLimit - 2}`);
     await expect(privatePanel(page).getByRole("article")).toHaveCount(2);
 
@@ -157,6 +159,7 @@ test("shared candidates show attribution and visible-change reasons without beco
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
     expect(writes.requests).toEqual([]);
     await member.reload(); await readyUnderstanding(member);
+    await openPrivatePanel(member);
     await expect(askButton(member)).toBeEnabled();
     await expect(remaining(member)).toHaveText(`Remaining questions: ${questionLimit}`);
     await expect(privatePanel(member).getByRole("article")).toHaveCount(0);
@@ -201,8 +204,8 @@ test("revoking a share after listing forces a fresh Use read with only neutral u
     const use = candidates(member).getByRole("button", { name: "Use this answer", exact: true });
     await expect(use).toBeVisible();
 
-    const own = owner.getByRole("region", { name: "Your shares", exact: true });
-    const grant = own.getByRole("article").filter({ hasText: question }).filter({ hasText: handles[1] });
+    const own = privatePanel(owner).getByRole("region", { name: "Your shares", exact: true });
+    const grant = own.getByRole("listitem").filter({ hasText: question }).filter({ hasText: handles[1] });
     await grant.getByRole("button", { name: "Stop sharing", exact: true }).click();
     await expect(own).toContainText("Content already read is not recalled.");
     await own.getByRole("button", { name: "Confirm stop sharing", exact: true }).click();
@@ -227,6 +230,7 @@ test("revoking a share after listing forces a fresh Use read with only neutral u
     expect(writes.requests).toEqual([]);
     writes.stop();
     await member.reload(); await readyUnderstanding(member);
+    await openPrivatePanel(member);
     await expect(askButton(member)).toBeEnabled();
     await expect(remaining(member)).toHaveText(`Remaining questions: ${questionLimit}`);
     expect(await find(member, question)).toEqual([]);
@@ -262,6 +266,7 @@ test("a committed public evidence revision excludes stale own and shared answers
     expect(await find(owner, question)).toEqual([]);
     await expect(candidates(owner)).toHaveCount(0);
     await member.reload(); await readyUnderstanding(member);
+    await openPrivatePanel(member);
     await expect(askButton(member)).toBeEnabled();
     expect(await find(member, question)).toEqual([]);
     await expect(candidates(member)).toHaveCount(0);

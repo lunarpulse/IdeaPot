@@ -110,7 +110,8 @@ pub(crate) fn BreadthDepthChecks(
     let Some(current) = current else {
         return rsx! {};
     };
-    let disabled = crate::routes::private_question_input_disabled(Some(&current), pending());
+    let disabled =
+        crate::private_facilitator::private_question_input_disabled(Some(&current), pending());
     let busy = running();
     rsx! {
         for (index, check) in current.breadth_depth_checks.iter().enumerate() {
@@ -404,7 +405,7 @@ pub(crate) fn BreadthDepthResult(
                 "Breadth and depth check {number}"
             }
             p { class: "mt-1 text-ui text-ink-soft", "Private to you. Not shared, and not anyone's understanding check." }
-            crate::sharing::SharingAnswer { answer: check.answer.clone(), onfollow }
+            crate::ai_output::SharingAnswer { answer: check.answer.clone(), onfollow }
             h4 { class: "mt-3", "Areas" }
             ul {
                 for (index, area) in check.areas.iter().enumerate() {

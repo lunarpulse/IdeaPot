@@ -5,15 +5,16 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect as baseExpect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
-import { commit, decisionPanel, form, openDecision, openEvidence, shownTopicVersion, signIn } from "./support";
+import { commit, decisionPanel, form, openDecision, openEvidence, openPrivatePanel, openSession, privatePanel, remaining, shownTopicVersion, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer"];
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD];
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and both tracer passwords");
 const expect = baseExpect.configure({ timeout: 15_000 });
-const answer = (page: Page, question: string) => page.getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
-const remaining = (page: Page) => page.getByText(/^Remaining questions: \d+$/);
+const answer = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });
+/** The claim every objection here is raised on (`cite`): the selected objection's line names it by its start. */
+const claimBody = "A claim requiring review";
 
 for (const resolution of ["Rejected", "Accepted"] as const) {
   test(`${resolution} objection reaches the model only after explicit submission and follow-up stays passive`, async ({ browser }) => {
@@ -39,12 +40,16 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
         if (request.method() === "POST" && /ask_topic_ai|open_topic_ai_session/.test(request.url())) requests.push(request);
       });
       await objection.getByRole("button", { name: "Ask AI about this objection", exact: true }).click();
-      await expect(page.getByRole("status").filter({ hasText: /^Selected objection:/ })).toHaveText(`Selected objection: ${(await objection.getAttribute("id"))!.replace("objection-", "")}`);
+      // The line names the objection by its place among its claim's objections (the first) and the claim's start, never by its identifier.
+      await expect(page.getByRole("status").filter({ hasText: /^Selected objection/ })).toHaveText(`Selected objection: objection 1 on “${claimBody}”`);
+      const objectionId = (await objection.getAttribute("id"))!.replace("objection-", "");
+      expect(objectionId).toMatch(/^[0-9a-f-]{36}$/);
+      for (const surface of [await privatePanel(page).innerHTML(), await privatePanel(page).ariaSnapshot()]) expect(surface).not.toContain(objectionId);
       await expect(page.getByRole("textbox", { name: "Question", exact: true })).toBeFocused();
       await expect(page.getByRole("button", { name: "Open private session", exact: true })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Private AI response", exact: true })).toHaveCount(0);
       expect(requests).toHaveLength(0);
-      await page.getByRole("button", { name: "Open private session", exact: true }).click();
+      await openSession(page, "always");
       await expect(remaining(page)).toBeVisible();
       const budget = Number((await remaining(page).innerText()).match(/\d+/)![0]);
       await objection.getByRole("button", { name: "Ask AI about this objection", exact: true }).click();
@@ -91,7 +96,7 @@ for (const resolution of ["Rejected", "Accepted"] as const) {
       await openDecision(page, other);
       expect(await page.locator(`#claim-${otherClaim}`).textContent()).toBe(otherBefore);
       expect(await topicVersion(page)).toBe(otherVersion);
-      await page.getByRole("button", { name: "Open private session", exact: true }).click();
+      await openSession(page, "always");
       await ask(page, "Ordinary question in another topic");
       await expect(answer(page, "Ordinary question in another topic")).not.toContainText("[Objection]");
       await expect(answer(page, "Ordinary question in another topic")).not.toContainText("Recorded concern about the inference");
@@ -121,7 +126,7 @@ test("second viewer receives the objection reason but no hidden citation identit
     const visible = member.locator(`#${id}`);
     await expect(visible).toContainText("Topic-visible objection reason");
     await visible.getByRole("button", { name: "Ask AI about this objection", exact: true }).click();
-    await member.getByRole("button", { name: "Open private session", exact: true }).click();
+    await openSession(member, "always");
     const response = await ask(member, "Help identify the next evidence question");
     const result = answer(member, "Help identify the next evidence question");
     await expect(result).toContainText("Status: Reviewing");
@@ -166,6 +171,7 @@ async function raise(record: Locator, reason: string, material: string) {
   await expect(result).toContainText("Reviewing"); return result;
 }
 async function ask(page: Page, question: string) {
+  await openPrivatePanel(page);
   await page.getByRole("textbox", { name: "Question", exact: true }).fill(question);
   const response = page.waitForResponse(response => response.url().includes("ask_topic_ai") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Ask privately", exact: true }).click();

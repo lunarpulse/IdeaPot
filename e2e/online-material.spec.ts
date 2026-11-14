@@ -206,8 +206,9 @@ test("a member previews an allowed online document and registers it for themselv
     const claim = await form(owner, "Record claim");
     await expect(claim.getByLabel(`${title} v1`, { exact: true })).toBeVisible();
     await openSession(owner);
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${fenceTitle}`, exact: true })).toBeVisible();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toHaveCount(0);
+    const composer = await form(owner, "Generate summary");
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${fenceTitle}`, exact: true })).toBeVisible();
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${title}`, exact: true })).toHaveCount(0);
     expect(await fakeHits(path)).toBe(2);
   } finally { await close(online); }
 });
@@ -348,8 +349,9 @@ test("failed fetches show their reason and register only as unconfirmed, never a
     await expect(claim.getByLabel(`${fenceTitle} v1`, { exact: true })).toBeVisible();
     await expect(claim.getByLabel(`${deniedTitle} v1`, { exact: true })).toHaveCount(0);
     await openSession(owner);
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${fenceTitle}`, exact: true })).toBeVisible();
-    await expect(owner.getByRole("checkbox", { name: `Attach material: ${deniedTitle}`, exact: true })).toHaveCount(0);
+    const composer = await form(owner, "Generate summary");
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${fenceTitle}`, exact: true })).toBeVisible();
+    await expect(composer.getByRole("checkbox", { name: `Attach material: ${deniedTitle}`, exact: true })).toHaveCount(0);
 
     // A document that changed after the preview is refused: fetched again, nothing written.
     const changedPath = `/docs/changed-${unique}.md`;

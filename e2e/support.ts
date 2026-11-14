@@ -91,21 +91,35 @@ export const reliedEvidence = (page: Page) => page.locator('details#relied-evide
 export const freshness = (page: Page) => page.locator("#topic-freshness");
 /** The context header's read-again control (reads the topic and its workbench again). */
 export const readAgainButton = (page: Page) => contextHeader(page).getByRole("button", { name: "Read again", exact: true });
-/** The topic frame's parts beside the area screen, on all four areas: the private AI section and the sharing workspace. */
-export const topicFrameParts = (page: Page) => page.locator("main > .screen-column > :not([data-area])");
+/** The topic frame's parts beside the area screen, on all four areas: the private AI panel (closed: hidden, never unmounted) and the sharing preview. */
+export const topicFrameParts = (page: Page) => page.locator('main [data-component="private-facilitator"], main [data-component="sharing-preview"]');
 /** The sections that still stand under the overview's core: client relay summary, incoming expert requests, executions. */
 export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="incoming-expert-requests"], [data-component="executions"]');
-/** The parts of the evidence and claims area outside this screen's own markup (received shares). The S-02 authoring forms, the S-05 material records and the material forms are on the shared conventions and are measured. */
-export const evidenceLegacyParts = (page: Page): Locator[] => [workbenchRoot(page).locator('section[aria-label="Shared with you"]')];
+/** The topic frame's main column: the sharing preview and its outcome line at its head, then the area screen. The private AI panel stands beside it (or after it, when the column cannot keep its width). */
+export const mainColumn = (page: Page) => page.locator("main .topic-workspace > .screen-column");
+/** The private AI panel's parts still on their earlier markup (entry 22: the expert request composer and sent list, the breadth and depth checks and their opener); outside the panel's floor until they move to its conventions. */
+export const assistantLegacyParts = (page: Page): Locator[] => [
+  page.locator('[data-component="expert-request-composer"]'), page.locator('[data-component="sent-expert-requests"]'), page.locator('[data-component="breadth-depth-check"]'), page.locator("#breadth-depth-opener"),
+];
 /** A material record's state line (`State: Available`, `Withdrawn`, `Original location unavailable`, `Unconfirmed`). */
 export const materialState = (record: Locator) => record.locator(".source-record__state");
 /** The body of the version a source-record shows: the one `pre` of its content region (not the preview of a form drawn in the same record). */
 export const materialBody = (record: Locator) => record.locator('[id^="material-"][id$="-content"] > pre.source-record__body');
 export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
 export const permissionPanel = (scope: Scope) => scope.locator('[data-component="permission-panel"]');
+/** The value of a permission-panel row (`Scope` → `This topic`, `Permission` → `Read`): the `dd` after the `dt` named exactly `label`. */
+export const permissionRow = (scope: Scope, label: string) => scope.locator("dt").filter({ hasText: new RegExp(`^${label}$`) }).locator("+ dd");
+/** The line at the head of the main column after a share from the preview (`Shared.`, or that the item is gone and nothing was shared). */
+export const sharingOutcome = (page: Page) => page.locator("#sharing-outcome");
+/** The direct share of one item (`Share Q&A 1`, `Share insight 1`, `Share summary 1`, a material's `Share`): it opens the preview of that item alone. */
+export const shareItem = (scope: Scope, label: string) => scope.getByRole("button", { name: label, exact: true });
 export const aiGeneratedNotice = (scope: Scope) => scope.locator('[data-component="ai-generated-notice"]');
 export const aiStaleNotice = (scope: Scope) => scope.locator('[data-component="ai-stale"]');
 export const partialPerspectiveNotice = (scope: Scope) => scope.locator('[data-component="partial-perspective"]');
+/** The shape symbol a partial-perspective notice draws before its first line: the stylesheet's `::before` content (`"◐" / ""`, empty alternative text), never text in the page. */
+export async function partialPerspectiveSymbol(notice: Locator): Promise<string> {
+  return notice.locator(".partial-perspective__symbol").evaluate(element => getComputedStyle(element, "::before").content);
+}
 export const sharedMaterialMetadata = (scope: Scope) => scope.locator('[data-component="shared-material-metadata"]');
 export const feedbackMessage = (scope: Scope) => scope.locator('[data-component="feedback-message"]');
 /** The breadth and depth check results inside the private panel (4.8). */
@@ -300,7 +314,7 @@ export async function openDecision(page: Page, topic: string, settle: Settle = r
 }
 
 /**
- * Moves the open topic screen to `area` through the navigation's area link (a router move: the frame, its private AI section, the
+ * Moves the open topic screen to `area` through the navigation's area link (a router move: the frame, its private AI panel open or closed, the
  * sharing selection and the content view stay), opening the compact navigation first when it is collapsed, then waits for that
  * area's readiness. Already on `area`: no move, only the readiness wait.
  */
@@ -618,13 +632,19 @@ type OnDemandForm = {
   /** The submit button's name when it differs from the form's name. */
   submit?: string;
   first: string | ((region: Locator) => Locator);
+  /** The form can open with no usable field (every box disabled, none to attach): then the opener keeps the focus. */
+  mayOpenWithoutField?: true;
   outcome: string;
-  landing: (action: SentAction, result: { target_id: string }) => string;
+  landing: (action: SentAction, result: CommitResult, sent: SentBody) => string;
   /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution). */
   removesOpener?: (action: SentAction) => boolean;
 };
-/** The element id the S-07 screen gives a record: its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier. */
-export const recordAnchor = (kind: "key-question" | "check" | "stance", id: string) => `${kind}-${id.replace(/-/g, "").slice(-12)}`;
+/** What a form's commit answered: a workbench command's target, or (the private panel's insight and summary forms) the member's session. */
+type CommitResult = { target_id: string; insights?: { insight_id: string; body: string }[]; summaries?: { summary_id: string }[] };
+/** The request body the browser sent: a command (`request.action`), or the private panel forms' named arguments (`body` of an insight). */
+type SentBody = { request?: { action?: SentAction }; body?: string };
+/** The element id a screen gives a record it must not name (S-07 and the private AI panel): its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier. */
+export const recordAnchor = (kind: "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share", id: string) => `${kind}-${id.replace(/-/g, "").slice(-12)}`;
 
 /** The on-demand authoring forms by name. Each opens in place from its opener, closes on the server's confirmation and moves the focus to the new or changed item. */
 const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
@@ -668,6 +688,16 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
   },
   "Revise wording": { opener: "Revise the wording", first: "Decision wording", outcome: "New wording version recorded.", landing: () => "decision-wording" },
   "Your statement": { opener: "Record your statement", submit: "Submit statement", first: "Statement on this decision", outcome: "Statement recorded.", landing: () => "alignment-member-you" },
+  // The private AI panel's on-demand forms: the commit answers with the member's session, and the focus lands on the record it added.
+  "Save insight": {
+    opener: "Write a private insight", first: "Insight", outcome: "Insight saved.",
+    landing: (_, result, sent) => recordAnchor("insight", result.insights!.filter(item => item.body === sent.body).at(-1)!.insight_id),
+  },
+  "Generate summary": {
+    // The form focuses its first usable box: Q&A 1 of the group `Q&A to summarize` (a historical Q&A's box is disabled and skipped), or (no Q&A yet) the first material to attach.
+    opener: "Generate a summary", first: region => region.locator("input:not([disabled])").first(), mayOpenWithoutField: true, outcome: "Summary generated.",
+    landing: (_, result) => recordAnchor("summary", result.summaries!.at(-1)!.summary_id),
+  },
 };
 
 /** The on-demand form whose name or submit button is `name`. */
@@ -693,7 +723,9 @@ export async function form(scope: Scope, name: string): Promise<Locator> {
   if ((await toggle.getAttribute("aria-expanded")) === "false") {
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(typeof onDemand.first === "string" ? region.getByLabel(onDemand.first, { exact: true }) : onDemand.first(region)).toBeFocused();
+    const field = typeof onDemand.first === "string" ? region.getByLabel(onDemand.first, { exact: true }) : onDemand.first(region);
+    if (onDemand.mayOpenWithoutField && (await field.count()) === 0) await expect(toggle).toBeFocused();
+    else await expect(field).toBeFocused();
   }
   const found = region.getByRole("form", { name, exact: true });
   await expect(found).toBeVisible();
@@ -737,8 +769,9 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
     reflectedAfter = submitted.startTime + Math.max(submitted.responseEnd, 0) - 1;
   }
   const result = await response.json();
-  const sent: WorkbenchPayload<SentAction> = response.request().postDataJSON();
-  const action = sent.request.action;
+  const sent: SentBody = response.request().postDataJSON();
+  // A command's action; the private panel's forms send named arguments, not an action.
+  const action: SentAction = sent.request?.action ?? {};
   // The form closes on the server's confirmation, says so beside its opener, then moves the focus to the new or changed item once the read that holds it is applied.
   const toggle = page.locator(`#${base}-toggle`);
   if (onDemand.removesOpener?.(action)) await expect(toggle).toHaveCount(0);
@@ -748,7 +781,7 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
   if (refresh) await (await refresh).finished();
   if (wait.settle) await wait.settle(page);
   if (wait.noLanding) return result as R;
-  const landing = page.locator(`[id="${onDemand.landing(action, result as { target_id: string })}"]`);
+  const landing = page.locator(`[id="${onDemand.landing(action, result as CommitResult, sent)}"]`);
   await expect(landing).toBeFocused();
   await expect(landing).toBeInViewport();
   return result as R;
@@ -871,12 +904,28 @@ export function register(directory: string, topic: string, title: string) {
   return workbench(directory, topic, "tracer_owner", { RegisterMaterial: { filename: "fence.md", title, body: `# ${title}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
 }
 
+/** The private AI panel. Closed it is hidden (its contents stay mounted but are outside the accessibility tree), so every role query inside it needs `openPrivatePanel` first after a page load. */
 export const privatePanel = (page: Page) => page.getByRole("region", { name: "Private AI facilitation", exact: true });
 export const askButton = (page: Page) => privatePanel(page).getByRole("button", { name: "Ask privately", exact: true });
 export const questionInput = (page: Page) => privatePanel(page).getByRole("textbox", { name: "Question", exact: true });
 export const remaining = (page: Page) => privatePanel(page).getByText(/^Remaining questions: \d+$/);
+/** The session block's status line saying exactly `sentence` (`Question budget exhausted. …`, `The session is paused. …`): the same sentence also explains the blocked actions, and the panel's empty lists are statuses too. */
+export const sessionStatus = (page: Page, sentence: string) => privatePanel(page).getByRole("status").filter({ hasText: new RegExp(`^${escape(sentence)}$`) });
+/** The panel's question form (always drawn, never closed): its status line says a refused, lost or unconfirmed-edited question. */
+export const askForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Ask the AI privately", exact: true });
+/** The context header's button that opens and closes the private AI panel (on the topic's four screens). */
+export const privatePanelToggle = (page: Page) => contextHeader(page).getByRole("button", { name: "Private questions", exact: true });
+
+/** Opens the private AI panel from the context header when it is closed (a page load or another topic starts it closed; an area move keeps it open), then requires it open and shown. */
+export async function openPrivatePanel(page: Page): Promise<void> {
+  const toggle = privatePanelToggle(page);
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(privatePanel(page)).toBeVisible();
+}
 
 export async function openSession(page: Page, start: "if-shown" | "always" = "if-shown") {
+  await openPrivatePanel(page);
   const opener = privatePanel(page).getByRole("button", { name: "Open private session", exact: true });
   if (start === "always") await opener.click();
   else if (await opener.count()) await opener.click();
@@ -884,6 +933,7 @@ export async function openSession(page: Page, start: "if-shown" | "always" = "if
 }
 
 export async function ask<S extends { remaining: number }>(page: Page, question: string): Promise<{ session: S }> {
+  await openPrivatePanel(page);
   await expect(askButton(page)).toBeEnabled();
   await questionInput(page).fill(question);
   const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("ask_topic_ai"));
@@ -1006,6 +1056,7 @@ export function answerMarker(session: { turns: { answer: { evidence: string[] } 
 }
 
 export async function findReuseCandidates<C>(page: Page, question: string): Promise<C[]> {
+  await openPrivatePanel(page);
   const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("find_reuse_candidates"));
   await questionInput(page).fill(question);
   const response = await pending;
@@ -1016,21 +1067,22 @@ export async function findReuseCandidates<C>(page: Page, question: string): Prom
   return result;
 }
 
-/** Shares Q&A 1 with `recipient` only; every other of `members` is offered and unchecked. */
+/** Shares Q&A 1 with `recipient` only through the selection (`Select Q&A 1 for sharing`, then `Review sharing`); every other of `members` is offered and unchecked. */
 export async function shareQaWith(page: Page, members: readonly string[], recipient: string) {
-  await page.getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true }).check();
-  await page.getByRole("button", { name: "Review sharing", exact: true }).click();
-  const preview = page.locator('[data-component="sharing-preview"]');
-  await expect(preview.locator('[data-component="permission-panel"]')).toBeVisible();
+  await openPrivatePanel(page);
+  await privatePanel(page).getByRole("checkbox", { name: "Select Q&A 1 for sharing", exact: true }).check();
+  await privatePanel(page).getByRole("button", { name: "Review sharing", exact: true }).click();
+  const preview = sharingPreview(page);
+  await expect(permissionPanel(preview)).toBeVisible();
   for (const handle of members) await preview.getByRole("checkbox", { name: handle, exact: true }).setChecked(handle === recipient);
   await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(1);
   const share = preview.getByRole("button", { name: "Share", exact: true });
   await expect(share).toBeEnabled();
-  await expect(share).toHaveAttribute("aria-disabled", "false");
+  await expect(share).not.toHaveAttribute("aria-disabled");
   const pending = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("share_selected_items"));
   await share.click();
   expect((await pending).ok()).toBe(true);
-  await expect(page.getByRole("status").filter({ hasText: /^Shared\.$/ })).toBeVisible();
+  await expect(sharingOutcome(page).and(page.getByRole("status"))).toHaveText("Shared.");
   await expect(preview).toHaveCount(0);
 }
 
@@ -1045,6 +1097,7 @@ export const expertOpener = (page: Page, index: number) => privatePanel(page).ge
 
 /** Opens the composer for Q&A `index`, chooses `recipient`, and previews the given text. */
 export async function composeExpertRequest(page: Page, index: number, recipient: string, question: string, reason: string) {
+  await openPrivatePanel(page);
   const listed = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("list_expert_candidates"));
   await expertOpener(page, index).click();
   expect((await listed).ok()).toBe(true);
@@ -1126,6 +1179,7 @@ export async function lookupExpertAnswers<C extends object>(page: Page, accept: 
 
 /** Types `question` into the S-03 question box and waits for its expert-answer lookup and list. */
 export async function findExpertAnswers<C extends object>(page: Page, question: string): Promise<C[]> {
+  await openPrivatePanel(page);
   const found = await lookupExpertAnswers<C>(page, body => body.question === question && (body.recipient_id ?? null) === null, () => questionInput(page).fill(question));
   if (found.length) await expect(expertReuse(page).getByRole("listitem")).toHaveCount(found.length);
   else await expect(expertReuse(page)).toHaveCount(0);
@@ -1193,6 +1247,7 @@ export async function topicVersion(page: Page): Promise<number> {
 
 /** Submits the open check form and returns the browser's request body and the server response. */
 export async function runBreadthDepthCheck<P, S>(page: Page): Promise<{ payload: P; response: S }> {
+  await openPrivatePanel(page);
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("check_topic_breadth_depth")),
     checkForm(page).getByRole("button", { name: "Run check", exact: true }).click(),
@@ -1202,6 +1257,7 @@ export async function runBreadthDepthCheck<P, S>(page: Page): Promise<{ payload:
 }
 
 export async function openReview(block: Locator, name: "Review proposed questions" | "Review again"): Promise<Locator> {
+  await openPrivatePanel(block.page());
   await block.getByRole("button", { name, exact: true }).click();
   const review = reviewForm(block);
   await expect(review).toBeVisible();
@@ -1210,6 +1266,7 @@ export async function openReview(block: Locator, name: "Review proposed question
 
 /** Submits the review (on the understanding area) and returns the browser's request body, the server response and the request. */
 export async function adoptKeyQuestions<P, S>(page: Page, review: Locator): Promise<{ payload: P; response: S; request: Request }> {
+  await openPrivatePanel(page);
   await goToArea(page, "understanding");
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("adopt_key_questions")),

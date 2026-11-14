@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
   adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, keyQuestions, kinds,
-  latestCheck, noLeaks, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, remaining, replay,
+  latestCheck, noLeaks, openPrivatePanel, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, remaining, replay,
   reviewForm, run, runBreadthDepthCheck, signIn, submitForm, submitUnderstanding, topicCommit, topicVersion, understand, understanding,
 } from "./support";
 
@@ -213,6 +213,7 @@ test("each member adds their own reviewed private key questions; another member 
     await owner.reload(); await readyAll(owner);
     await expect(privateBlock(owner).locator("ol > li")).toHaveCount(2);
     await expect(privateBlock(owner).locator("ol > li").nth(0).locator("p").first()).toHaveText(ownerQuestion);
+    await openPrivatePanel(owner);
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
 
     // The observer's own check proposes from no requested area; the observer keeps one question unedited.

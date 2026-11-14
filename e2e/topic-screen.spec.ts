@@ -5,10 +5,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
-  agreeOnWording, areaRoot, areaStatus, attention, attentionItems, commit, contextHeader, contextSummary, decisionPanel, evidenceLegacyParts, expectExperienceFloor,
+  agreeOnWording, areaRoot, areaStatus, attention, attentionItems, commit, contextHeader, contextSummary, decisionPanel, expectExperienceFloor,
   expectPrimaryAction, form, formOpener, freshness, goToArea, isOpen, itemByKey, nextStep, noLeaks, officialContent, openDecision, openEvidence, openOfficialView, openTopic, openTopicAttention,
   openUnderstanding, overviewTail, readAgainButton, ready, reliedEvidence, reloadWorkbench, reportDefaultViewBudget, routes, seedPremiseClaims, seedTopic, setupDecisionTopic,
-  questionInput, sharingPreview, signIn, summaryOf, topicFrameParts, topicLine, understanding, workbench, workbenchRoot, workspaceNav,
+  openPrivatePanel, privatePanelToggle, questionInput, sharingPreview, signIn, summaryOf, topicFrameParts, topicLine, understanding, workbench, workbenchRoot, workspaceNav,
 } from "./support";
 import type { PremiseClaims } from "./support";
 
@@ -78,15 +78,16 @@ test("the overview leads with the next step and the current context", async ({ b
     for (const [name, path] of [["Open Evidence and claims", routes.evidence(topic)], ["Open Understanding and stance", routes.understanding(topic)], ["Open Decision", routes.decision(topic)]]) {
       await expect(areaStatus(page).getByRole("link", { name, exact: true })).toHaveAttribute("href", path);
     }
-    // No input or form in the core; positive control: the frame's private AI section beside it has one.
+    // No input or form in the core; positive control: the frame's private AI panel beside it (closed, so hidden and outside this floor) has one.
     for (const part of core) await expect(part.locator("input, textarea, select, form")).toHaveCount(0);
     await expect(topicFrameParts(page).locator("input, textarea, select")).not.toHaveCount(0);
+    await expect(privatePanelToggle(page)).toHaveAttribute("aria-expanded", "false");
 
     const nextLink = itemByKey(page, first).getByRole("link", { name: "Open the disputing claim", exact: true });
     const openEvidenceLink = areaStatus(page).getByRole("link", { name: "Open Evidence and claims", exact: true });
     await expectPrimaryAction(nextLink);
-    // The attention item itself, the tail sections and the frame's private AI and sharing parts are outside this screen's floor.
-    await expectExperienceFloor(page.locator("main"), { exclude: [attention(page), itemByKey(page, first), overviewTail(page), topicFrameParts(page)], present: [nextLink, openEvidenceLink] });
+    // The attention item itself and the tail sections are outside this screen's floor; the frame's closed panel is hidden, so nothing of it is measured.
+    await expectExperienceFloor(page.locator("main"), { exclude: [attention(page), itemByKey(page, first), overviewTail(page)], present: [nextLink, openEvidenceLink] });
     await reportDefaultViewBudget(page, testInfo, "topic-overview", nextLink);
 
     // An attention link followed from the Official overview lands on a claim the reader can see: the link chooses the exploration view, which stays until the reader picks Official again.
@@ -249,7 +250,7 @@ test("a claim is recorded from the form next to the claim list", async ({ browse
 
     // The commit already closed the form (`commit` checks that and the new claim's focus).
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expectExperienceFloor(workbenchRoot(page), { exclude: evidenceLegacyParts(page), present: [toggle] });
+    await expectExperienceFloor(workbenchRoot(page), { present: [toggle] });
     await reportDefaultViewBudget(page, testInfo, "topic-evidence", toggle);
   } finally {
     await context.close();
@@ -280,6 +281,7 @@ test("the header keeps the content view and freshness across areas", async ({ br
     const draft = `Private draft kept across areas ${unique}`;
     const preview = sharingPreview(page);
     const frameStateIntact = async () => {
+      await expect(privatePanelToggle(page)).toHaveAttribute("aria-expanded", "true");
       await expect(questionInput(page)).toHaveValue(draft);
       await expect(preview).toBeVisible();
       // The selection itself, not only the preview shell: the registered material is the selected content.
@@ -287,6 +289,7 @@ test("the header keeps the content view and freshness across areas", async ({ br
       await expect(preview).toContainText(materialTitle);
     };
     await goToArea(page, "evidence");
+    await openPrivatePanel(page);
     await questionInput(page).fill(draft);
     await expect(preview).toHaveCount(0);
     await page.locator(`#share-material-${material}`).click();
