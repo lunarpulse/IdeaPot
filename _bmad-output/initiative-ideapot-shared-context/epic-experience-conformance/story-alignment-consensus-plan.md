@@ -3,7 +3,7 @@ title: '상태의 구조 표현(S-07·S-08): 구성원별 이해·입장·결정
 type: 'feature'
 ticket: '7'
 created: '2026-11-13'
-status: 'built'
+status: done
 baseline_revision: '6db8b14b72f93eed530dd169105011f9dabe0dc4'
 route: 'full'
 route_source: 'auto'
