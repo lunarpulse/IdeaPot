@@ -18,7 +18,7 @@ use ideapot_wire::understanding::{TopicUnderstandingWire, UnderstandingActionWir
 use ideapot_wire::workbench::{
     MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
-use ideapot_wire::AiSessionWire;
+use ideapot_wire::{AiSessionWire, ExpertRequestWire, IncomingExpertRequestWire};
 
 use crate::command::{failure, Command, Edited, Failure, Retry, CONFLICT, UNAVAILABLE};
 use crate::context_header::{ContentView, TopicContext};
@@ -170,8 +170,13 @@ pub(crate) struct LandingReads {
     pub(crate) workbench: Option<Rc<TopicWorkbenchWire>>,
     pub(crate) understanding: Option<Rc<TopicUnderstandingWire>>,
     pub(crate) agreement: Option<Rc<TopicAgreementWire>>,
-    /// The private AI session read (a question, an insight or a summary).
+    /// The private AI session read (a question, an insight or a summary, a
+    /// breadth and depth check or the adoption of its key questions).
     pub(crate) session: Option<Rc<AiSessionWire>>,
+    /// The owner's sent expert requests (a request just sent).
+    pub(crate) sent: Option<Rc<Vec<ExpertRequestWire>>>,
+    /// The expert requests addressed to the viewer (a response just given).
+    pub(crate) incoming: Option<Rc<Vec<IncomingExpertRequestWire>>>,
 }
 
 impl LandingReads {
@@ -182,6 +187,8 @@ impl LandingReads {
             understanding: None,
             agreement: None,
             session: None,
+            sent: None,
+            incoming: None,
         }
     }
 }
@@ -249,6 +256,32 @@ pub(crate) enum Landing {
     Summary {
         id: Uuid,
     },
+    /// An expert request the member sent (it is in the sent list), and the
+    /// state line of a request addressed to the member once they responded.
+    SentRequest {
+        id: Uuid,
+    },
+    IncomingState {
+        id: Uuid,
+    },
+    /// The same two lines once a withdrawal shows in the read: the owner's
+    /// request withdrawn, the recipient's answer withdrawn.
+    SentWithdrawn {
+        id: Uuid,
+    },
+    IncomingWithdrawn {
+        id: Uuid,
+    },
+    /// A breadth and depth check the member ran, and the line that says its
+    /// key questions were added to the member's understanding check (`past`
+    /// is the topic version of an earlier adoption of the same check).
+    BreadthCheck {
+        id: Uuid,
+    },
+    KeyQuestionsAdopted {
+        check: Uuid,
+        past: Option<u64>,
+    },
     /// The decision wording: a first proposal (`past` is `None`) or a new
     /// version of the one at `past`.
     Wording {
@@ -298,7 +331,13 @@ impl Landing {
             | Landing::Statement { .. }
             | Landing::Turn { .. }
             | Landing::Insight { .. }
-            | Landing::Summary { .. } => false,
+            | Landing::Summary { .. }
+            | Landing::SentRequest { .. }
+            | Landing::IncomingState { .. }
+            | Landing::SentWithdrawn { .. }
+            | Landing::IncomingWithdrawn { .. }
+            | Landing::BreadthCheck { .. }
+            | Landing::KeyQuestionsAdopted { .. } => false,
         }
     }
 
@@ -325,6 +364,16 @@ impl Landing {
             Landing::Turn { id } => record_anchor("qa", id),
             Landing::Insight { id } => record_anchor("insight", id),
             Landing::Summary { id } => record_anchor("summary", id),
+            Landing::SentRequest { id } | Landing::SentWithdrawn { id } => {
+                record_anchor("sent-request", id)
+            }
+            Landing::IncomingState { id } | Landing::IncomingWithdrawn { id } => {
+                format!("{}-state", record_anchor("incoming-request", id))
+            }
+            Landing::BreadthCheck { id } => record_anchor("breadth-depth-check", id),
+            Landing::KeyQuestionsAdopted { check, .. } => {
+                record_anchor("key-question-adopted", check)
+            }
             Landing::Wording { .. } => "decision-wording".to_owned(),
             Landing::Statement { .. } => "alignment-member-you".to_owned(),
         }
@@ -377,6 +426,55 @@ impl Landing {
                     .iter()
                     .any(|summary| has_id(&summary.summary_id, id))
             }),
+            Landing::SentRequest { id } => reads.sent.as_deref().is_some_and(|requests| {
+                requests
+                    .iter()
+                    .any(|request| has_id(&request.request_id, id))
+            }),
+            Landing::IncomingState { id } => reads.incoming.as_deref().is_some_and(|requests| {
+                requests
+                    .iter()
+                    .any(|request| has_id(&request.request_id, id) && request.response.is_some())
+            }),
+            Landing::SentWithdrawn { id } => reads.sent.as_deref().is_some_and(|requests| {
+                requests.iter().any(|request| {
+                    has_id(&request.request_id, id)
+                        && request.response.as_ref().is_some_and(|response| {
+                            response.state
+                                == ideapot_wire::ExpertResponseStateWire::RequestWithdrawn
+                        })
+                })
+            }),
+            Landing::IncomingWithdrawn { id } => {
+                reads.incoming.as_deref().is_some_and(|requests| {
+                    requests.iter().any(|request| {
+                        has_id(&request.request_id, id)
+                            && request.response.as_ref().is_some_and(|response| {
+                                response.state
+                                    == ideapot_wire::ExpertResponseStateWire::AnswerWithdrawn
+                            })
+                    })
+                })
+            }
+            Landing::BreadthCheck { id } => reads.session.as_deref().is_some_and(|session| {
+                session
+                    .breadth_depth_checks
+                    .iter()
+                    .any(|check| has_id(&check.check_id, id))
+            }),
+            // The line of an earlier adoption is on the screen already, so a
+            // re-adoption of the same topic version lands on it at once.
+            Landing::KeyQuestionsAdopted { check, past } => {
+                reads.session.as_deref().is_some_and(|session| {
+                    session
+                        .breadth_depth_checks
+                        .iter()
+                        .filter(|candidate| has_id(&candidate.check_id, check))
+                        .filter_map(|candidate| candidate.proposals.as_ref())
+                        .filter_map(|proposals| proposals.adopted_for_topic_version)
+                        .any(|version| past.is_none_or(|past| version >= past))
+                })
+            }
             Landing::Wording { past } => agreement.is_some_and(|data| {
                 data.decision
                     .as_ref()
@@ -456,7 +554,13 @@ impl Landing {
             | Landing::Statement { .. }
             | Landing::Turn { .. }
             | Landing::Insight { .. }
-            | Landing::Summary { .. } => false,
+            | Landing::Summary { .. }
+            | Landing::SentRequest { .. }
+            | Landing::IncomingState { .. }
+            | Landing::SentWithdrawn { .. }
+            | Landing::IncomingWithdrawn { .. }
+            | Landing::BreadthCheck { .. }
+            | Landing::KeyQuestionsAdopted { .. } => false,
         }
     }
 }
@@ -655,6 +759,7 @@ pub(crate) fn use_landing(
         .focus_pending
         .filter(|landing| landing.drawn(&reads));
     let mut deferred = use_signal(|| None::<Landing>);
+    let focus_scope = crate::section_scroll::use_focus_scope();
     use_effect(use_reactive!(|ready, official| {
         let Some(landing) = ready else {
             if deferred.peek().is_some() {
@@ -668,8 +773,9 @@ pub(crate) fn use_landing(
             }
             return;
         }
+        let scope = focus_scope.clone();
         spawn(async move {
-            if crate::section_scroll::focus_element_when_shown(&landing.element_id()).await {
+            if scope.focus_when_shown(&landing.element_id()).await {
                 deferred.set(None);
                 if let Ok(mut state) = on_demand.try_write() {
                     state.focus_applied();
@@ -1155,6 +1261,30 @@ impl<S: FormSpec> FormModel<S> {
         }
     }
 
+    /// The preview step of a form that sends from a preview: every problem
+    /// of the visible fields at once, in field order, the first one returned
+    /// for the focus. It sends nothing and leaves the retained request as it
+    /// is (the send step compares with it). A draft without problems clears
+    /// the count a former review showed.
+    pub(crate) fn review(&mut self) -> Option<S::Field> {
+        let found = S::validate(&self.draft);
+        match found.first() {
+            Some(first) => {
+                let field = first.field;
+                self.status = Some(FormStatus::Invalid(found.len()));
+                self.issues = found;
+                Some(field)
+            }
+            None => {
+                self.issues = Issues::none();
+                if matches!(self.status, Some(FormStatus::Invalid(_))) {
+                    self.status = None;
+                }
+                None
+            }
+        }
+    }
+
     /// One submit. An unconfirmed earlier submission is checked first: only
     /// the same input confirms it, a changed one (valid or not) is not sent and
     /// moves no focus. Otherwise every problem is found before anything is
@@ -1373,6 +1503,7 @@ impl<S: FormSpec> PartialEq for FormStore<S> {
 async fn drive<S: FormSpec>(
     slots: Signal<BTreeMap<Uuid, FormSlot<S>>>,
     workbench_revision: Signal<u64>,
+    confirmed: Option<Callback<(Uuid, Uuid)>>,
     first: Outgoing<S>,
 ) {
     let mut workbench_revision = workbench_revision;
@@ -1445,6 +1576,9 @@ async fn drive<S: FormSpec>(
                         if let Some(landing) = request.landing(recorded) {
                             on_demand.write().settled(Ok(landing));
                         }
+                        if let Some(confirmed) = confirmed {
+                            confirmed.call((key, recorded));
+                        }
                         workbench_revision += 1;
                         crate::section_scroll::focus_element_when_settled(&format!(
                             "{base}-toggle"
@@ -1467,10 +1601,21 @@ async fn drive<S: FormSpec>(
 
 /// The store of one kind of form, created once per topic by the topic frame.
 pub(crate) fn use_form_store<S: FormSpec>(workbench_revision: Signal<u64>) -> FormStore<S> {
+    use_form_store_with(workbench_revision, None)
+}
+
+/// [`use_form_store`] for a form whose confirmation the frame also tells
+/// elsewhere: `confirmed` is called, in the frame, with the form's key and the
+/// id the server answered with, once a request is confirmed (never for an
+/// answer that belongs to a generation before a reset).
+pub(crate) fn use_form_store_with<S: FormSpec>(
+    workbench_revision: Signal<u64>,
+    confirmed: Option<Callback<(Uuid, Uuid)>>,
+) -> FormStore<S> {
     let slots = use_signal(BTreeMap::<Uuid, FormSlot<S>>::new);
     let owner = dioxus::core::current_scope_id();
     let send = use_callback(move |outgoing: Outgoing<S>| {
-        spawn(drive::<S>(slots, workbench_revision, outgoing));
+        spawn(drive::<S>(slots, workbench_revision, confirmed, outgoing));
     });
     FormStore { slots, owner, send }
 }
@@ -1504,6 +1649,13 @@ impl<S: FormSpec> FormStore<S> {
         let mut slots = self.slots;
         slots.write().insert(key, slot);
         slot
+    }
+
+    /// Whether a request of any of the store's forms is under way (read in
+    /// an effect, it follows every form that is made later too).
+    pub(crate) fn any_busy(self) -> bool {
+        let slots = self.slots.read();
+        slots.values().any(|slot| slot.model.read().busy())
     }
 
     /// What a coded refusal of the topic does: nothing protected stays.
@@ -1612,6 +1764,25 @@ impl<S: FormSpec> FormHandle<S> {
         let mut model = model.write();
         model.pin(ctx);
         model.edit(edit);
+    }
+
+    /// The preview step: every problem of the draft is shown at once and the
+    /// first takes the focus. `true` when the draft has none (the preview may
+    /// open); nothing is sent.
+    pub(crate) fn review(&self, ctx: &S::Ctx) -> bool {
+        let mut model = self.slot.model;
+        let first = {
+            let mut model = model.write();
+            model.pin(ctx);
+            model.review()
+        };
+        match first {
+            Some(field) => {
+                crate::section_scroll::focus_field_when_drawn(&S::field_id(field, &self.base));
+                false
+            }
+            None => true,
+        }
     }
 
     /// Submits; an invalid draft moves the focus to its first problem.
@@ -2396,6 +2567,8 @@ pub(crate) mod tests {
             understanding: understanding.map(Rc::new),
             agreement: agreement.map(Rc::new),
             session: None,
+            sent: None,
+            incoming: None,
         }
     }
 
@@ -2498,6 +2671,16 @@ pub(crate) mod tests {
             (Landing::Turn { id: id(4) }, false),
             (Landing::Insight { id: id(5) }, false),
             (Landing::Summary { id: id(6) }, false),
+            (Landing::SentRequest { id: id(30) }, false),
+            (Landing::IncomingState { id: id(31) }, false),
+            (Landing::BreadthCheck { id: id(20) }, false),
+            (
+                Landing::KeyQuestionsAdopted {
+                    check: id(20),
+                    past: None,
+                },
+                false,
+            ),
         ]
     }
 
@@ -2543,6 +2726,8 @@ pub(crate) mod tests {
                 understanding: Some(Rc::new(understanding_read())),
                 agreement: None,
                 session: Some(Rc::new(session_read())),
+                sent: None,
+                incoming: None,
             },
         );
         rsx! {
@@ -2626,6 +2811,284 @@ pub(crate) mod tests {
         ] {
             let anchor = landing.element_id();
             assert_eq!(anchor, record_anchor(kind, &uuid), "{landing:?}");
+            assert!(!crate::test_support::has_uuid(&anchor), "{anchor}");
+            assert!(!anchor.contains(&uuid.to_string()), "{anchor}");
+            assert_eq!(landing.marker(), anchor, "{landing:?}");
+        }
+    }
+
+    // ── Expert requests, breadth and depth checks, key question reviews ──
+
+    fn sent_request(n: u128) -> ExpertRequestWire {
+        ExpertRequestWire {
+            request_id: id(n).to_string(),
+            session_id: id(7).to_string(),
+            topic_id: id(8).to_string(),
+            recipient_id: id(9).to_string(),
+            question: "Q".into(),
+            reason: "R".into(),
+            scope: "topic".into(),
+            context_topic_version: 1,
+            source_turn_id: id(4).to_string(),
+            status: ideapot_wire::ExpertRequestStatusWire::Pending,
+            blocked_by: None,
+            remaining: 3,
+            recipient_handle: Some("tracer_observer".into()),
+            recipient_can_see: true,
+            sent_at_micros: Some(1),
+            response: None,
+        }
+    }
+
+    fn incoming_request(n: u128, answered: bool) -> IncomingExpertRequestWire {
+        IncomingExpertRequestWire {
+            request_id: id(n).to_string(),
+            requester: "tracer_owner".into(),
+            question: "Q".into(),
+            reason: "R".into(),
+            context_topic_version: 1,
+            sent_at_micros: 1,
+            response: answered.then(|| ideapot_wire::ExpertResponseWire {
+                state: ideapot_wire::ExpertResponseStateWire::Answered,
+                answer: Some("A".into()),
+                note: None,
+                responded_at_micros: Some(2),
+                context_topic_version: Some(1),
+                available: true,
+            }),
+        }
+    }
+
+    /// A session holding one breadth and depth check (`id(20)`) whose key
+    /// questions were added for `adopted`.
+    fn session_with_check(adopted: Option<u64>) -> AiSessionWire {
+        let mut session = session_read();
+        session.breadth_depth_checks = vec![ideapot_wire::BreadthDepthCheckWire {
+            check_id: id(20).to_string(),
+            areas: vec![],
+            answer: session.turns[0].answer.clone(),
+            missing_members: vec![],
+            members_changed: false,
+            records_used: ideapot_wire::RecordsUsedWire {
+                perspective_records: 0,
+                materials: 0,
+                related_reasons: 0,
+            },
+            proposals: Some(ideapot_wire::KeyQuestionProposalsWire {
+                status: ideapot_wire::ProposalStatusWire::Current,
+                questions: vec![],
+                adopted_for_topic_version: adopted,
+                replaces_current: false,
+            }),
+        }];
+        session
+    }
+
+    fn expert_landings() -> [Landing; 5] {
+        [
+            Landing::SentRequest { id: id(30) },
+            Landing::IncomingState { id: id(31) },
+            Landing::BreadthCheck { id: id(20) },
+            Landing::KeyQuestionsAdopted {
+                check: id(20),
+                past: None,
+            },
+            Landing::KeyQuestionsAdopted {
+                check: id(20),
+                past: Some(3),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_review_reports_every_problem_and_sends_nothing() {
+        let mut model = NoteModel::default();
+        model.pin(&read("", 1));
+        model.edit(NoteEdit::Reason("  ".into()));
+        // Both rules fail: both are reported, in field order, the first one
+        // for the focus; nothing is retained or sent.
+        assert_eq!(model.review(), Some(NoteField::Text));
+        assert_eq!(model.status, Some(FormStatus::Invalid(2)));
+        assert!(model.issues.message_of(NoteField::Text).is_some());
+        assert!(model.issues.message_of(NoteField::Reason).is_some());
+        assert!(model.retry.request.is_none());
+        assert!(!model.busy());
+        // A corrected field loses only its own problem.
+        model.edit(NoteEdit::Text("Scope".into()));
+        assert_eq!(model.review(), Some(NoteField::Reason));
+        assert_eq!(model.status, Some(FormStatus::Invalid(1)));
+        // Positive control: a valid draft has no problem, the count that was
+        // shown goes and the retained request stays as it was.
+        model.edit(NoteEdit::Reason("Because".into()));
+        assert_eq!(model.review(), None);
+        assert!(model.status.is_none());
+        assert!(model.issues.is_empty());
+        let first = sent(&mut model);
+        let generation = model.generation;
+        assert!(model.settle(generation, Err(lost())).unwrap().0.is_err());
+        assert!(model.retry.unknown);
+        assert_eq!(model.review(), None);
+        assert_eq!(model.status, Some(FormStatus::Unknown));
+        // The send step still compares with the retained request.
+        assert_eq!(sent(&mut model), first);
+    }
+
+    #[test]
+    fn expert_landings_wait_for_the_read_that_holds_the_record() {
+        let held = LandingReads {
+            session: Some(Rc::new(session_with_check(Some(4)))),
+            sent: Some(Rc::new(vec![sent_request(30)])),
+            incoming: Some(Rc::new(vec![incoming_request(31, true)])),
+            ..reads(None, None)
+        };
+        for landing in expert_landings() {
+            assert!(landing.drawn(&held), "{landing:?}");
+            // No read at all holds nothing.
+            assert!(!landing.drawn(&reads(None, None)), "{landing:?}");
+        }
+        // A read without the record does not hold it.
+        let without = LandingReads {
+            session: Some(Rc::new(session_read())),
+            sent: Some(Rc::new(vec![sent_request(32)])),
+            incoming: Some(Rc::new(vec![incoming_request(31, false)])),
+            ..reads(None, None)
+        };
+        for landing in expert_landings() {
+            assert!(!landing.drawn(&without), "{landing:?}");
+        }
+        // The breadth and depth check is there before its questions are added.
+        assert!(Landing::BreadthCheck { id: id(20) }.drawn(&LandingReads {
+            session: Some(Rc::new(session_with_check(None))),
+            ..reads(None, None)
+        }));
+        // Another request or check is not this record.
+        assert!(!Landing::SentRequest { id: id(31) }.drawn(&held));
+        assert!(!Landing::IncomingState { id: id(30) }.drawn(&held));
+        assert!(!Landing::BreadthCheck { id: id(21) }.drawn(&held));
+        assert!(!Landing::KeyQuestionsAdopted {
+            check: id(21),
+            past: None
+        }
+        .drawn(&held));
+        // A re-adoption of an older topic version waits for the newer one.
+        assert!(!Landing::KeyQuestionsAdopted {
+            check: id(20),
+            past: Some(5)
+        }
+        .drawn(&held));
+    }
+
+    fn withdrawal_landings() -> [Landing; 2] {
+        [
+            Landing::SentWithdrawn { id: id(30) },
+            Landing::IncomingWithdrawn { id: id(31) },
+        ]
+    }
+
+    #[test]
+    fn a_withdrawal_landing_waits_for_the_read_that_shows_the_withdrawal() {
+        use ideapot_wire::{ExpertResponseStateWire as State, ExpertResponseWire};
+        let response = |state: State| ExpertResponseWire {
+            state,
+            answer: None,
+            note: None,
+            responded_at_micros: Some(2),
+            context_topic_version: Some(1),
+            available: false,
+        };
+        // The request and the answer are on the screen with their old state
+        // (pending, answered): the focus would land before the change is drawn.
+        let old = LandingReads {
+            sent: Some(Rc::new(vec![sent_request(30)])),
+            incoming: Some(Rc::new(vec![incoming_request(31, true)])),
+            ..reads(None, None)
+        };
+        for landing in withdrawal_landings() {
+            assert!(!landing.drawn(&old), "{landing:?}");
+            assert!(!landing.drawn(&reads(None, None)), "{landing:?}");
+        }
+        // The read that shows the withdrawal holds it.
+        let mut withdrawn_request = sent_request(30);
+        withdrawn_request.response = Some(response(State::RequestWithdrawn));
+        let mut withdrawn_answer = incoming_request(31, true);
+        withdrawn_answer.response = Some(response(State::AnswerWithdrawn));
+        let shown = LandingReads {
+            sent: Some(Rc::new(vec![withdrawn_request.clone()])),
+            incoming: Some(Rc::new(vec![withdrawn_answer.clone()])),
+            ..reads(None, None)
+        };
+        for landing in withdrawal_landings() {
+            assert!(landing.drawn(&shown), "{landing:?}");
+            assert!(!landing.hidden_by_official_view(), "{landing:?}");
+        }
+        // Another request's withdrawal is not this one, and a declined
+        // request is not a withdrawn answer.
+        let mut declined = incoming_request(31, true);
+        declined.response = Some(response(State::Declined));
+        // A request the expert answered or declined is not a withdrawn request.
+        for state in [State::Answered, State::Declined] {
+            let mut other = sent_request(30);
+            other.response = Some(response(state));
+            assert!(!Landing::SentWithdrawn { id: id(30) }.drawn(&LandingReads {
+                sent: Some(Rc::new(vec![other])),
+                ..reads(None, None)
+            }));
+        }
+        assert!(!Landing::SentWithdrawn { id: id(32) }.drawn(&shown));
+        assert!(!Landing::IncomingWithdrawn { id: id(32) }.drawn(&shown));
+        assert!(
+            !Landing::IncomingWithdrawn { id: id(31) }.drawn(&LandingReads {
+                incoming: Some(Rc::new(vec![declined])),
+                ..reads(None, None)
+            })
+        );
+    }
+
+    #[test]
+    fn expert_and_check_landings_are_not_hidden_by_the_official_view() {
+        for landing in expert_landings() {
+            assert!(!landing.hidden_by_official_view(), "{landing:?}");
+            assert!(!landing.waits_for_exploration(true), "{landing:?}");
+            assert!(!landing.waits_for_exploration(false), "{landing:?}");
+        }
+        // Positive control: a workbench record the view hides does wait.
+        assert!(Landing::Purpose { past: 1 }.waits_for_exploration(true));
+    }
+
+    #[test]
+    fn expert_landings_carry_anchors_not_identifiers() {
+        let uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        for (landing, expected) in [
+            (
+                Landing::SentRequest { id: uuid },
+                record_anchor("sent-request", &uuid),
+            ),
+            (
+                Landing::IncomingState { id: uuid },
+                format!("{}-state", record_anchor("incoming-request", &uuid)),
+            ),
+            (
+                Landing::BreadthCheck { id: uuid },
+                record_anchor("breadth-depth-check", &uuid),
+            ),
+            (
+                Landing::KeyQuestionsAdopted {
+                    check: uuid,
+                    past: None,
+                },
+                record_anchor("key-question-adopted", &uuid),
+            ),
+            (
+                Landing::SentWithdrawn { id: uuid },
+                record_anchor("sent-request", &uuid),
+            ),
+            (
+                Landing::IncomingWithdrawn { id: uuid },
+                format!("{}-state", record_anchor("incoming-request", &uuid)),
+            ),
+        ] {
+            let anchor = landing.element_id();
+            assert_eq!(anchor, expected, "{landing:?}");
             assert!(!crate::test_support::has_uuid(&anchor), "{anchor}");
             assert!(!anchor.contains(&uuid.to_string()), "{anchor}");
             assert_eq!(landing.marker(), anchor, "{landing:?}");
@@ -3657,5 +4120,55 @@ pub(crate) mod tests {
                 ..topic_data(vec![])
             }
         }
+    }
+
+    #[derive(Clone, Copy)]
+    struct LandingProbe {
+        shown: Signal<bool>,
+    }
+
+    #[component]
+    fn LandingHolder() -> Element {
+        let on_demand = use_signal(OnDemand::default);
+        let _ = use_landing(on_demand, reads(None, None));
+        rsx! { p { "here" } }
+    }
+
+    #[component]
+    fn LandingHarness() -> Element {
+        let probe = use_context::<LandingProbe>();
+        rsx! {
+            if (probe.shown)() {
+                LandingHolder {}
+            } else {
+                p { "elsewhere" }
+            }
+        }
+    }
+
+    #[test]
+    fn a_landing_cancels_its_scheduled_focus_when_the_screen_is_left() {
+        // The record a confirmed form lands on must not take the focus after
+        // the screen was left and drawn again: the scheduled attempt ends with it.
+        crate::section_scroll::CANCELLED_FOCUS_SCOPES
+            .with(|cancelled| cancelled.borrow_mut().clear());
+        let mut dom = VirtualDom::new(LandingHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || LandingProbe {
+            shown: Signal::new(true),
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        assert!(crate::section_scroll::CANCELLED_FOCUS_SCOPES
+            .with(|cancelled| cancelled.borrow().is_empty()));
+        dom.in_runtime(|| {
+            let mut shown = probe.shown;
+            shown.set(false);
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        assert_eq!(
+            crate::section_scroll::CANCELLED_FOCUS_SCOPES
+                .with(|cancelled| cancelled.borrow().len()),
+            1
+        );
     }
 }

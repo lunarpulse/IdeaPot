@@ -172,6 +172,8 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `topic_forms`, `understanding`, `understanding_forms`, `agreement`,
   `agreement_forms`, `member_states`, `wording_refinement`, `ai_output`,
   `answer_reuse`, `private_facilitator`, `assistant_forms`, `sharing_preview`,
+  `expert_forms`, `expert_records`, `wording_suggestions`, `breadth_depth`,
+  `key_questions`,
   the items `TopicFrame`, `TopicScope` and `FrameTopic` of `routes`,
   `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
   items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
@@ -240,7 +242,9 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   panel's preview) is lost
   when its screen is left. The S-07 and S-08 drafts, requests, the wording
   editor and the officialization request belong to the frame too, and so do
-  both panels' reads. Each screen is one
+  both panels' reads, and the expert requests, the breadth and depth checks, the
+  key question reviews and the wording suggestion requests are the frame's.
+  Each screen is one
   `main.screen[aria-label]` with one area root `section[data-area]`.
 - The private AI panel and the sharing preview are the frame's: the panel opens
   from the context header (`TopicContext::assistant`) beside the area and is
@@ -308,7 +312,15 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   closes, a private insight and a summary) are on them too; `AssistantForms`
   keeps their states in the frame beside the session actions `AssistantState`
   sends itself, and `SharingState` keeps the selection, the open preview and the
-  share and stop-sharing requests.
+  share and stop-sharing requests. The expert requests (`expert_forms.rs`: the
+  request, the recipient's answer and "cannot answer"), the breadth and depth
+  check and the key question reviews (`breadth_depth.rs`, `key_questions.rs`) are
+  on them too, with their states in the frame (`ExpertState`, `CheckForms`).
+  A form with a preview reports every problem at the preview and compares at
+  the send (`FormModel::review`: nothing is sent and the retained request is not
+  touched; the send compares with an unconfirmed request first), and a form
+  that is one action with no input (the AI wording suggestion, `wording_suggestions.rs`)
+  keeps only its request state in the frame (`SuggestionState`).
 - Submitting checks every rule the client can know, with the server's sentences,
   in screen order (`Issues`, ordered by the field enum's declaration order), sends
   nothing while there is a problem, shows one `alert` with the count

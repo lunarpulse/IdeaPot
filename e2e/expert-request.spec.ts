@@ -69,7 +69,13 @@ test("a previewed expert request reaches only the chosen related member without 
     // An incomplete draft is rejected in the browser without any write.
     const writes = observeWrites(owner);
     await expertForm.getByRole("button", { name: "Preview request", exact: true }).click();
-    await expect(draft.getByRole("alert")).toHaveText("Choose a recipient and write both the question and the reason.");
+    await expect(draft.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+    const recipientGroup = expertForm.getByRole("group", { name: "Recipient", exact: true });
+    await expect(recipientGroup).toHaveAttribute("aria-invalid", "true");
+    await expect(recipientGroup).toHaveAccessibleDescription("Choose a recipient");
+    await expect(recipient).toBeFocused();
+    await expect(questionBox).not.toHaveAttribute("aria-invalid", "true");
+    await expect(reasonBox).not.toHaveAttribute("aria-invalid", "true");
     await expect(preview(owner)).toHaveCount(0);
     expect(writes.requests).toEqual([]);
 
@@ -127,7 +133,8 @@ test("a previewed expert request reaches only the chosen related member without 
     await expect(received.getByRole("heading", { name: "Expert requests for you", exact: true })).toBeVisible();
     await expect(received.getByText("Only you and the requester can see each request. Their private AI session is not shared with you.", { exact: true })).toBeVisible();
     await expect(received.getByRole("listitem")).toHaveCount(1);
-    await expect(received.getByRole("listitem").locator("p")).toHaveText([
+    // The record's own lines (its answer and "cannot answer" forms are mounted hidden inside it).
+    await expect(received.getByRole("listitem").locator(":scope > p")).toHaveText([
       `From: ${handles[0]}`,
       `Question: ${question}`,
       `Reason: ${reason}`,

@@ -334,6 +334,10 @@ pub fn RadioOption(
     /// not say which of several alike it belongs to.
     #[props(default)]
     aria_label: Option<String>,
+    /// The id of the element that describes the option (a reason beside it).
+    #[props(default)]
+    describedby: Option<String>,
+    #[props(default)] disabled: bool,
     #[props(default)] onchange: Option<EventHandler<FormEvent>>,
 ) -> Element {
     rsx! {
@@ -345,6 +349,8 @@ pub fn RadioOption(
                 name: "{name}",
                 value: "{value}",
                 "aria-label": aria_label,
+                "aria-describedby": describedby,
+                disabled,
                 checked,
                 onchange: move |event| {
                     if let Some(handler) = onchange {
@@ -999,6 +1005,40 @@ mod tests {
             html.contains("aria-describedby=\"material-input-error\""),
             "{html}"
         );
+    }
+
+    #[component]
+    fn DescribedRadios(described: bool) -> Element {
+        rsx! {
+            ChoiceGroup { id: "recipient", legend: "Recipient",
+                RadioOption {
+                    id: "recipient-1",
+                    name: "recipient",
+                    value: "1",
+                    label: "tracer_observer",
+                    checked: false,
+                    describedby: described.then(|| "recipient-1-reason".to_owned()),
+                    disabled: described,
+                }
+                p { id: "recipient-1-reason", "Related because: owner" }
+            }
+        }
+    }
+
+    #[test]
+    fn a_radio_option_can_be_described_and_disabled() {
+        let html = render(DescribedRadios, DescribedRadiosProps { described: true });
+        let input = between(&html[html.find("<input").expect("input")..], "<input", ">");
+        assert!(
+            input.contains("aria-describedby=\"recipient-1-reason\""),
+            "{html}"
+        );
+        assert!(input.contains("disabled"), "{html}");
+        // Positive control: without them the radio is as it was.
+        let html = render(DescribedRadios, DescribedRadiosProps { described: false });
+        let input = between(&html[html.find("<input").expect("input")..], "<input", ">");
+        assert!(!input.contains("aria-describedby"), "{html}");
+        assert!(!input.contains("disabled"), "{html}");
     }
 
     #[component]

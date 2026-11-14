@@ -743,6 +743,19 @@ unresolved — before **Send request**. **Expert requests you sent** shows each
 request's state: pending and visible to the recipient, pending but no longer
 visible, or unresolved with its reason and, once nothing blocks it, **Send now**.
 
+The request, the recipient's answer and **Cannot answer** are forms on the shared
+conventions. **Preview request** and **Preview answer** show every problem of the
+fields at once (**Not submitted: N fields need attention.**, with the focus on the
+first) and the explicit send compares with a request whose outcome was lost: only
+the same text confirms it, a changed one is not sent. What is written, the open
+form and an unconfirmed request are the topic frame's and stay through a move to
+another area or closing the panel; a confirmed request lands the focus on the
+new sent request, a confirmed answer or **Cannot answer** on the request's state
+line. **Cancel** drops a request that was not sent and is refused with a reason
+while an earlier request waits to be confirmed. Records are named by anchors, never
+by an identifier, and a link in the attention list opens the panel when it names
+a request you sent.
+
 The recipient sees pending requests addressed to them on that topic's page under
 **Expert requests for you**: requester handle, question, reason, visibility, the
 topic version recorded with the request and the send time. That read carries no
@@ -826,6 +839,17 @@ understanding check, stance or agreement. It is marked stale like other AI
 output when the claim evidence it used changes. Sharing a check with other
 members is not available yet (see deferred work). The server function is
 `check_topic_breadth_depth`.
+
+The areas form shows every problem of every area row at once (a name, a short
+name, a different name), puts the focus on the first row with a problem and sends
+nothing until the areas are valid. It keeps its areas, and a check whose outcome
+could not be confirmed, through a move to another area or closing the panel;
+only the same areas send the same command again to confirm it once, and a made
+check takes the focus on its heading with **Breadth and depth check {n} is ready.
+Only you can see it.** beside the button. Proposed questions are reviewed the
+same way: **Include at least one question, or cancel.** and each included
+question's problem at once, and the focus on **Added to your understanding check
+for Topic v{v}.** once they are added.
 
 Each check also proposes up to five key questions for you alone, each with up
 to three possible misunderstandings that the records you can access contradict
@@ -1074,7 +1098,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 72 spec files and 211 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 73 spec files and 215 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
@@ -1084,6 +1108,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `materials-screen.spec.ts` (the S-05 materials screen, four tests with `tracer_owner` and `tracer_observer`: the source-records keep the original apart from its extraction or interpretation and name withdrawal and a lost original location as different states, each with its own line, a withdrawn material is not offered as evidence or AI context and a registrant-only material is never named to a member who cannot open it (only the count of cited items out of reach), with the claims citing a material listed as short claim-records and the permission-panel saying who can open it; the file and image registration showing every problem at once (title, file and audience; then an image's interpretation and position, drawn only for an image) with the focus on the first and nothing uploaded or sent, then uploading once and landing on the new material, and reopening empty with the file input still chosen; the offline record and the online preview on the same conventions; and a lost response on a registration, a new version, a withdrawal and a PDF registration that keeps each form's inputs across a move to another area, is confirmed by the very same request (a PDF without a second upload) and is recorded once, a withdrawal staying offered until it is confirmed although the next read already shows it; the closed materials section and every open error state meet the experience floor),
 `alignment-consensus.spec.ts` (the member table of S-07 and S-08 with `tracer_owner` and `tracer_observer`, four tests: an understanding check, no stance and no statement as separate named states with symbols and equal colours, another member's alignment shown only as a limit of confirmation with a count line and nowhere in the page, the accessibility tree or the reads, a stance shared with the observer shown in its own cell while a private one never is; the five forms' batch validation with a summary, first-error focus and the focus landing on the new record (key question, understanding check, stance, decision wording, revision and statement), the blocked **Check your understanding** with its reason, the server's refusal of **Agree** without alignment, and the overview's own-state lines with no other handle; and a lost stance and a lost statement kept, with their inputs, across a move to another screen and a read again, then confirmed once by the same request),
 `assistance-panel.spec.ts` (the private AI panel S-03 and the sharing preview S-04 with `tracer_owner` and `tracer_observer`, four tests: the panel opened from the header's **Private questions** beside the topic without covering it, answering there with the focus landing on the new turn, the official view's answer landing at once, and a direct **Share Q&A 1** opening the preview at the head of the main column and Cancel leaving the panel, the draft and the selection as they were; another member seeing nothing of the panel and receiving only what the preview shared, with the scope and permission rows and the recipient chosen by the owner; the panel stacking behind the area at 390px with the same actions; and the insight and summary forms' batch validation, success sentences and focus landing, a direct share of an insight and a lost question confirmed once with the same command),
+`expert-and-checks.spec.ts` (the expert requests, the breadth and depth check, the key question review and the AI wording suggestions on the shared form conventions with `tracer_owner` and `tracer_observer`, four tests: a request, an answer, an areas form and a review with two or more problems each showing every problem at once with the focus on the first and nothing sent, a request or an answer previewed and sent only from its preview, and the focus landing on the new sent request, the recipient's state line, the new check or the line that says the questions were added; a lost response kept through a move to another area with its input and its line, a changed input refused with the earlier request unconfirmed and the put-back input confirming it once with the same command; the recipient's answer draft kept through a move between areas, one form open at a time and the overview's expert attention link opening the closed panel on the request; a wording suggestion's unknown outcome kept through a move and confirmed once; every open state meeting the experience floor and no record identifier in the panel, the recipient's section or the attention list),
 `attachments.spec.ts` (PDF/DOCX originals and extraction, image originals with interpretations),
 `offline-records.spec.ts` (direct records, recorder explanations and missing records),
 `online-material.spec.ts` (online documents from the allowed fake sources: preview and registration for the registrant only, policy refusals, unconfirmed fetch failures and lost-response recovery),
@@ -1141,7 +1166,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 71 baseline specifications first;
+The `existing` Playwright project runs the 72 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -2116,7 +2141,12 @@ use button. **Use suggestion … in the refinement editor** only fills the 5.5
 editor, with confirmation before replacing unsaved changes; it does not save an
 adoption record or create a version, statement or agreement. The person edits it,
 enters their own reason and submits a human-authored new wording version, preserving
-its premises and requiring every related member to state again.
+its premises and requiring every related member to state again. The request for a
+suggestion has no input, so there is no batch validation to show: what it leaves
+is the topic frame's, so a request whose outcome could not be confirmed
+(**The outcome of your suggestion request is unknown…**, with **Request again to
+confirm**, which sends the same request once) stays through a move to another
+screen, and the new suggestion takes the focus on its heading when it is drawn.
 
 Agree requires the author's latest understanding check to be **Aligned** at
 the current topic version. Consensus requires at least two related members

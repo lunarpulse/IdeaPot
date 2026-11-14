@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request, Response } from "@playwright/test";
-import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expertOpener as opener, expertReuse, findExpertAnswers, goToArea, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, probe, questionInput, readyOverview, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentList, signIn } from "./support";
+import { answerExpertRequest, answerForm, answerPreview, ask as askPrivately, askButton, commandId, composer, events, expectExperienceFloor, expertOpener as opener, expertReuse, findExpertAnswers, goToArea, incoming, incomingItem, incomingRead as readIncoming, incomingState, kinds, lookupExpertAnswers, noLeaks, notificationKeys, noUnderstanding, openSession, openTopic, privatePanel, privatePanelToggle, probe, questionInput, readyOverview, register, remaining, requestPreview, reusedExpert, run, sendExpertAnswer, sentAnswerLabel, sentList, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -71,12 +71,15 @@ test("an expert answer sent after its preview reaches only the requester, attrib
     await expect(form.getByText(`Only ${handles[0]} will see your answer. It stays your own contribution and does not record anyone's understanding, stance or agreement.`, { exact: true })).toBeVisible();
     // An empty answer is rejected in the browser without any write.
     const writes = observeWrites(observer);
+    const box = form.getByRole("textbox", { name: "Your answer", exact: true });
     await form.getByRole("button", { name: "Preview answer", exact: true }).click();
-    await expect(incoming(observer).getByRole("alert")).toHaveText("Write your answer before you preview it.");
+    await expect(incoming(observer).getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+    await expect(box).toHaveAttribute("aria-invalid", "true");
+    await expect(box).toHaveAccessibleDescription(`Only ${handles[0]} will see your answer. It stays your own contribution and does not record anyone's understanding, stance or agreement. Write your answer before you preview it.`);
+    await expect(box).toBeFocused();
     await expect(answerPreview(observer)).toHaveCount(0);
     expect(writes.requests).toEqual([]);
 
-    const box = form.getByRole("textbox", { name: "Your answer", exact: true });
     await box.fill(answer);
     await form.getByRole("button", { name: "Preview answer", exact: true }).click();
     await expect(incoming(observer).getByRole("alert")).toHaveCount(0);
@@ -126,7 +129,7 @@ test("an expert answer sent after its preview reaches only the requester, attrib
     expect(Object.keys(ownView.response!).sort()).toEqual(answeredKeys);
     expect(ownView.response).toEqual({ state: "answered", answer, available: true, context_topic_version: result.response!.context_topic_version, responded_at_micros: result.response!.responded_at_micros });
     await expect(ownerItem.getByText(`Answered by ${handles[1]}.`, { exact: true })).toBeVisible();
-    await expect(ownerItem.locator(`#sent-expert-answer-label-${sent.request_id}`)).toHaveText(`Expert answer by ${handles[1]} · not your understanding check`);
+    await expect(sentAnswerLabel(owner, sent)).toHaveText(`Expert answer by ${handles[1]} · not your understanding check`);
     await expect(ownerItem.getByText(`Answer: ${answer}`, { exact: true })).toBeVisible();
     await expect(ownerItem.getByText(answeredAt)).toBeVisible();
     await expect(ownerItem.getByText(/^Pending — /)).toHaveCount(0);
@@ -231,7 +234,7 @@ test("earlier expert answers are offered only between the two parties, with attr
     expect(toConsultant).toEqual([]);
     await expect(composer(owner).locator('[aria-labelledby="composer-expert-reuse-heading"]')).toHaveCount(0);
     await expect(composer(owner)).not.toContainText(answer);
-    await expertForm.getByRole("button", { name: "Cancel", exact: true }).click();
+    await composer(owner).getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(composer(owner)).toHaveCount(0);
     expect(writes.requests).toEqual([]);
 
@@ -250,6 +253,8 @@ test("earlier expert answers are offered only between the two parties, with attr
     register(fixture.directory, fixture.topic, title);
     await goToArea(owner, "evidence");
     await expect(owner.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    // An area move keeps the panel open.
+    await expect(privatePanelToggle(owner)).toHaveAttribute("aria-expanded", "true");
     const again = `Q-${fixture.unique}!`;
     const changed = await findExpert(owner, again);
     expect(changed).toEqual([{ ...found[0], changed_context: ["material"] }]);
@@ -287,6 +292,7 @@ test("declines, withdrawals and responder removal leave only states, never answe
     await expect(withdrawRequest).toHaveAccessibleDescription(`Question: ${texts[1].question}`);
     await withdrawRequest.click();
     await expect(r2.getByText(`Withdraw this request? ${handles[1]} will no longer see it. The question it used is not returned.`, { exact: true })).toBeVisible();
+    await expectExperienceFloor(privatePanel(owner), { present: [withdrawRequest, r2.getByRole("button", { name: "Confirm withdrawal", exact: true }), r2.getByRole("button", { name: "Keep request", exact: true })] });
     const [requestWithdrawal] = await Promise.all([
       owner.waitForResponse(response => response.request().method() === "POST" && response.url().includes("withdraw_expert_request")),
       r2.getByRole("button", { name: "Confirm withdrawal", exact: true }).click(),
@@ -337,6 +343,7 @@ test("declines, withdrawals and responder removal leave only states, never answe
     const r4 = incomingItem(observer, texts[3].question);
     await r4.getByRole("button", { name: "Withdraw answer", exact: true }).click();
     await expect(r4.getByText(`Withdraw your answer? ${handles[0]} will no longer see it, but may already have read it.`, { exact: true })).toBeVisible();
+    await expectExperienceFloor(incoming(observer), { present: [r4.getByRole("button", { name: "Withdraw answer", exact: true }), r4.getByRole("button", { name: "Confirm withdrawal", exact: true }), r4.getByRole("button", { name: "Keep answer", exact: true })] });
     const [answerWithdrawal] = await Promise.all([
       observer.waitForResponse(response => response.request().method() === "POST" && response.url().includes("withdraw_expert_answer")),
       r4.getByRole("button", { name: "Confirm withdrawal", exact: true }).click(),
@@ -374,7 +381,7 @@ test("declines, withdrawals and responder removal leave only states, never answe
     await expect(observer.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
     await expect(o1.getByText("Answered — this answer is no longer available.", { exact: true })).toBeVisible();
     await expect(o1).not.toContainText(texts[0].answer);
-    await expect(o1.locator(`#sent-expert-answer-label-${sent[0].request_id}`)).toHaveCount(0);
+    await expect(sentAnswerLabel(owner, sent[0])).toHaveCount(0);
     await expect(o3).not.toContainText(note);
     expect(await findExpert(owner, `${texts[0].question}?`)).toEqual([]);
     await noLeaks(owner, [texts[0].answer, texts[3].answer, note]);

@@ -20,6 +20,8 @@ pub(crate) mod context_header;
 pub(crate) mod context_summary;
 pub mod controls;
 pub mod execution;
+pub(crate) mod expert_forms;
+pub(crate) mod expert_records;
 pub mod expert_request;
 pub(crate) mod form;
 pub mod home;
@@ -59,6 +61,7 @@ pub(crate) mod understanding_forms;
 pub(crate) mod upload;
 pub mod wording_clarification;
 pub(crate) mod wording_refinement;
+pub(crate) mod wording_suggestions;
 pub mod workbench;
 pub(crate) mod workspace_nav;
 

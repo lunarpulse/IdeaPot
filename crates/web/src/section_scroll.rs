@@ -67,18 +67,63 @@ pub(crate) fn focus_field_when_drawn(id: &str) {
 /// the focus landed. An element that is missing or has a `hidden` ancestor
 /// is left for a later try. A person who has since moved into a text field
 /// (the next form they opened while the read that holds the record was on
-/// its way) keeps the focus: the wait ends there, nothing is stolen.
-fn focus_when_shown_script(id: &str) -> String {
+/// its way) keeps the focus: the wait ends there, nothing is stolen. The
+/// attempt belongs to `scope`: once the scope is cancelled (its component
+/// is gone) the callback the browser still holds does nothing, so it never
+/// focuses what a later mount of the screen has drawn.
+fn focus_when_shown_script(id: &str, scope: &str) -> String {
     format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} const editing = document.activeElement; if (editing && editing !== element && editing.matches('textarea, select, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]):not([type=file])') && !editing.closest('[hidden]')) {{ dioxus.send(true); return; }} for (let d = element.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; element.focus(); dioxus.send(document.activeElement === element); }}));"
+        "const scopes = (window.__ideapotFocusScopes ??= {{}}); const epoch = (scopes['{scope}'] ??= 0); requestAnimationFrame(() => requestAnimationFrame(() => {{ if (scopes['{scope}'] !== epoch) {{ dioxus.send(false); return; }} const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} const editing = document.activeElement; if (editing && editing !== element && editing.matches('textarea, select, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]):not([type=file])') && !editing.closest('[hidden]')) {{ dioxus.send(true); return; }} for (let d = element.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; element.focus(); dioxus.send(document.activeElement === element); }}));"
     )
 }
 
-/// Focuses the element `id` when it is shown (see [`focus_when_shown_script`])
-/// and says whether the focus landed.
-pub(crate) async fn focus_element_when_shown(id: &str) -> bool {
-    let mut eval = document::eval(&focus_when_shown_script(id));
-    eval.recv::<bool>().await.unwrap_or(false)
+/// The script that ends every attempt of `scope` that has not run yet.
+fn cancel_focus_script(scope: &str) -> String {
+    format!("delete window.__ideapotFocusScopes?.['{scope}'];")
+}
+
+static NEXT_FOCUS_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(test)]
+thread_local! {
+    /// The scopes cancelled so far, for tests.
+    pub(crate) static CANCELLED_FOCUS_SCOPES: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The focus attempts one mounted component schedules: its own scope, cancelled
+/// when the component is dropped (see [`use_focus_scope`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FocusScope(String);
+
+/// A focus scope for the calling component; the attempts it has not yet run
+/// end when the component goes.
+pub(crate) fn use_focus_scope() -> FocusScope {
+    let scope = use_hook(|| {
+        FocusScope(format!(
+            "focus-scope-{}",
+            NEXT_FOCUS_SCOPE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    });
+    let leaving = scope.clone();
+    use_drop(move || leaving.cancel());
+    scope
+}
+
+impl FocusScope {
+    /// Focuses the element `id` when it is shown (see [`focus_when_shown_script`])
+    /// and says whether the focus landed; a cancelled scope says no.
+    pub(crate) async fn focus_when_shown(&self, id: &str) -> bool {
+        let mut eval = document::eval(&focus_when_shown_script(id, &self.0));
+        eval.recv::<bool>().await.unwrap_or(false)
+    }
+
+    /// Ends the attempts of this scope that have not run yet.
+    pub(crate) fn cancel(&self) {
+        #[cfg(test)]
+        CANCELLED_FOCUS_SCOPES.with(|cancelled| cancelled.borrow_mut().push(self.0.clone()));
+        let _ = document::eval(&cancel_focus_script(&self.0));
+    }
 }
 
 /// Focuses the element `id` once the renderer has settled.
@@ -141,7 +186,7 @@ mod tests {
 
     #[test]
     fn the_focus_script_opens_the_disclosures_that_hold_the_element() {
-        let script = focus_when_shown_script("check-7");
+        let script = focus_when_shown_script("check-7", "scope-1");
         let element = script.find("getElementById('check-7')").unwrap();
         let opens = script
             .find("d.open = true")
@@ -155,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_landing_never_steals_the_focus_from_a_field_being_edited() {
-        let script = focus_when_shown_script("qa-1");
+        let script = focus_when_shown_script("qa-1", "scope-1");
         let guard = script
             .find("const editing = document.activeElement;")
             .expect("guard");
@@ -233,6 +278,93 @@ mod tests {
         assert!(
             script.contains("field.matches('input, select, textarea') ? field"),
             "{script}"
+        );
+    }
+
+    #[test]
+    fn a_scheduled_focus_does_nothing_once_its_scope_was_cancelled() {
+        let script = focus_when_shown_script("heading-1", "scope-9");
+        let remembers = script
+            .find("const epoch = (scopes['scope-9'] ??= 0)")
+            .expect("the epoch is taken when scheduled");
+        let frames = script
+            .find("requestAnimationFrame")
+            .expect("the lookup is scheduled");
+        let checks = script
+            .find("if (scopes['scope-9'] !== epoch)")
+            .expect("the callback compares the epoch");
+        let looks = script
+            .find("getElementById('heading-1')")
+            .expect("the lookup");
+        let focuses = script.find("element.focus()").expect("the focus");
+        // The epoch is taken before the frames; the callback compares it
+        // before it looks anything up, so a cancelled scope never focuses.
+        assert!(
+            remembers < frames && frames < checks && checks < looks && looks < focuses,
+            "{script}"
+        );
+        // Another scope is not cancelled by this one.
+        assert!(!script.contains("scope-8"), "{script}");
+        // Cancelling removes the scope the callback compares with.
+        let cancel = cancel_focus_script("scope-9");
+        assert!(
+            cancel.contains("delete window.__ideapotFocusScopes?.['scope-9']"),
+            "{cancel}"
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    struct ScopeProbe {
+        shown: Signal<bool>,
+        held: Signal<Option<String>>,
+    }
+
+    #[component]
+    fn ScopeHolder() -> Element {
+        let scope = use_focus_scope();
+        let probe = use_context::<ScopeProbe>();
+        use_hook(|| {
+            let mut held = probe.held;
+            held.set(Some(scope.0.clone()));
+        });
+        rsx! { p { "here" } }
+    }
+
+    #[component]
+    fn ScopeHarness() -> Element {
+        let probe = use_context::<ScopeProbe>();
+        rsx! {
+            if (probe.shown)() {
+                ScopeHolder {}
+            } else {
+                p { "elsewhere" }
+            }
+        }
+    }
+
+    #[test]
+    fn a_component_cancels_its_focus_scope_when_it_goes() {
+        CANCELLED_FOCUS_SCOPES.with(|cancelled| cancelled.borrow_mut().clear());
+        let mut dom = VirtualDom::new(ScopeHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || ScopeProbe {
+            shown: Signal::new(true),
+            held: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        dom.rebuild_in_place();
+        let scope = dom
+            .in_runtime(|| (probe.held)())
+            .expect("the component made a scope");
+        // Positive control: while it is here nothing is cancelled.
+        assert!(CANCELLED_FOCUS_SCOPES.with(|cancelled| cancelled.borrow().is_empty()));
+        dom.in_runtime(|| {
+            let mut shown = probe.shown;
+            shown.set(false);
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        assert_eq!(
+            CANCELLED_FOCUS_SCOPES.with(|cancelled| cancelled.borrow().clone()),
+            vec![scope]
         );
     }
 }

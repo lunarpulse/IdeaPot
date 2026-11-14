@@ -8,8 +8,13 @@
 //! stays on the same page: those screens show the same records in place, in
 //! the opened evidence disclosure.
 
-use dioxus::prelude::*;
+use std::borrow::Cow;
 
+use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
+
+use crate::context_header::TopicContext;
+use crate::form::record_anchor;
 use crate::workspace_nav::Area;
 
 /// The area that shows the record an anchor names, seen from `current`.
@@ -124,6 +129,58 @@ pub(crate) fn follow_in_app(event: &MouseEvent, target: &str) {
     }
 }
 
+/// What the page calls the anchor of a request the member sent, in the
+/// private panel: a link to it opens the panel first.
+const SENT_RECORD: &str = "sent-request-";
+
+/// Whether following `target` goes to a record the private panel holds (the
+/// panel is closed until it is opened, so a link to it must open it).
+pub(crate) fn opens_panel(target: &str) -> bool {
+    fragment_of(target).is_some_and(|fragment| fragment.starts_with(SENT_RECORD))
+}
+
+/// A click on a link: a link to a record the private panel holds opens the
+/// panel and takes the focus to that record once it is shown; every other
+/// link is [`follow_in_app`].
+fn follow_link(event: &MouseEvent, target: &str, context: Option<TopicContext>) {
+    if !event.modifiers().is_empty() || !opens_panel(target) {
+        follow_in_app(event, target);
+        return;
+    }
+    let (Some(context), Some(fragment)) = (context, fragment_of(target)) else {
+        follow_in_app(event, target);
+        return;
+    };
+    let mut open = context.assistant;
+    open.set(true);
+    if stays_on_page(target) {
+        // The browser's own jump would land on a hidden record.
+        event.prevent_default();
+    } else {
+        follow_in_app(event, target);
+    }
+    crate::section_scroll::focus_element_when_settled(fragment);
+}
+
+/// The record anchor a link to an expert request carries: the server names
+/// the request by its identifier in the anchor it puts on an attention item,
+/// and the page names the record by a pseudonym ([`record_anchor`]) that never
+/// carries the identifier. Any other anchor, and a tail that is not an
+/// identifier, is the anchor as it is.
+pub(crate) fn record_link_anchor(anchor: &str) -> Cow<'_, str> {
+    for (prefix, kind) in [
+        ("sent-expert-question-", "sent-request"),
+        ("incoming-expert-question-", "incoming-request"),
+    ] {
+        if let Some(tail) = anchor.strip_prefix(prefix) {
+            if let Ok(id) = Uuid::parse_str(tail) {
+                return Cow::Owned(record_anchor(kind, &id));
+            }
+        }
+    }
+    Cow::Borrowed(anchor)
+}
+
 /// A link to an in-app address that moves through the router.
 #[component]
 pub(crate) fn InAppLink(
@@ -133,12 +190,13 @@ pub(crate) fn InAppLink(
     children: Element,
 ) -> Element {
     let target = href.clone();
+    let context = try_use_context::<TopicContext>();
     rsx! {
         a {
             id,
             class,
             href: "{href}",
-            onclick: move |event: MouseEvent| follow_in_app(&event, &target),
+            onclick: move |event: MouseEvent| follow_link(&event, &target, context),
             {children}
         }
     }
@@ -159,12 +217,13 @@ pub(crate) fn TopicLink(
 ) -> Element {
     let href = anchor_href(&topic_id, &anchor, current);
     let target = href.clone();
+    let context = try_use_context::<TopicContext>();
     rsx! {
         a {
             id,
             class: class.unwrap_or_else(|| "link-control".to_owned()),
             href: "{href}",
-            onclick: move |event: MouseEvent| follow_in_app(&event, &target),
+            onclick: move |event: MouseEvent| follow_link(&event, &target, context),
             {children}
         }
     }
@@ -179,7 +238,7 @@ mod tests {
     #[test]
     fn topic_links_route_each_anchor_to_its_area() {
         // (anchor, from Overview/Evidence, from Understanding, from Decision)
-        let cases: [(&str, Area); 12] = [
+        let cases: [(&str, Area); 13] = [
             ("claim-c1", Area::Evidence),
             ("objection-o1", Area::Evidence),
             ("material-m1", Area::Evidence),
@@ -190,7 +249,8 @@ mod tests {
             ("decision-wording", Area::Decision),
             ("related-member-x", Area::Overview),
             ("execution-e1", Area::Overview),
-            ("incoming-expert-question-q", Area::Overview),
+            ("incoming-request-0123456789ab", Area::Overview),
+            ("sent-request-0123456789ab", Area::Overview),
             ("official-content-heading", Area::Overview),
         ];
         for (anchor, area) in cases {
@@ -275,5 +335,45 @@ mod tests {
             Some("claim-c1")
         );
         assert_eq!(fragment_of("/topics/t1/decision"), None);
+    }
+
+    #[test]
+    fn an_anchor_into_the_panel_opens_it() {
+        // A bare fragment on the same page and an address on another screen.
+        assert!(opens_panel("#sent-request-0123456789ab"));
+        assert!(opens_panel("/topic/t1#sent-request-0123456789ab"));
+        // Positive control: the page's other records open nothing.
+        assert!(!opens_panel("#claim-c1"));
+        assert!(!opens_panel("#incoming-request-0123456789ab"));
+        assert!(!opens_panel("/topics/t1/decision"));
+        assert!(!opens_panel("/topic/t1"));
+    }
+
+    #[test]
+    fn record_link_anchor_rewrites_only_the_two_expert_anchors() {
+        let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        assert_eq!(
+            record_link_anchor(&format!("sent-expert-question-{id}")),
+            record_anchor("sent-request", &id)
+        );
+        assert_eq!(
+            record_link_anchor(&format!("incoming-expert-question-{id}")),
+            record_anchor("incoming-request", &id)
+        );
+        // The rewritten anchor carries no identifier.
+        assert!(
+            !record_link_anchor(&format!("sent-expert-question-{id}")).contains(&id.to_string())
+        );
+        // Every other anchor, and a tail that is not an identifier, is as it is.
+        for anchor in [
+            "claim-c1",
+            "understanding",
+            "sent-expert-question-r1",
+            "incoming-expert-question-r1",
+            "incoming-expert-question-",
+            "sent-request-0123456789ab",
+        ] {
+            assert_eq!(record_link_anchor(anchor), anchor, "{anchor}");
+        }
     }
 }

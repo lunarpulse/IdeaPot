@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
   adoptKeyQuestions, checkForm, checkOpener as opener, disagree, endsBreadthDepthCheck, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, keyQuestions, kinds,
-  latestCheck, noLeaks, openPrivatePanel, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, remaining, replay,
+  latestCheck, noLeaks, openPrivatePanel, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, recordAnchor, remaining, replay,
   reviewForm, run, runBreadthDepthCheck, signIn, submitForm, submitUnderstanding, topicCommit, topicVersion, understand, understanding,
 } from "./support";
 
@@ -145,11 +145,20 @@ test("each member adds their own reviewed private key questions; another member 
     const submitReview = () => review.getByRole("button", { name: "Add to my understanding check", exact: true }).click();
     for (const number of [1, 2]) await review.getByRole("checkbox", { name: `Include question ${number}`, exact: true }).uncheck();
     await submitReview();
-    await expect(review.getByRole("alert")).toHaveText("Include at least one question, or cancel.");
+    await expect(review.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+    const firstProposal = review.getByRole("group", { name: "Proposed question 1", exact: true });
+    await expect(firstProposal).toHaveAttribute("aria-invalid", "true");
+    await expect(firstProposal).toHaveAccessibleDescription("Include at least one question, or cancel.");
+    await expect(review.getByRole("checkbox", { name: "Include question 1", exact: true })).toBeFocused();
     for (const number of [1, 2]) await review.getByRole("checkbox", { name: `Include question ${number}`, exact: true }).check();
     await review.getByLabel("Question 1", { exact: true }).fill(" ");
     await submitReview();
-    await expect(review.getByRole("alert")).toHaveText("Write question 1 or leave it out.");
+    await expect(review.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+    const firstQuestion = review.getByLabel("Question 1", { exact: true });
+    await expect(firstQuestion).toHaveAttribute("aria-invalid", "true");
+    await expect(firstQuestion).toHaveAccessibleDescription("Write question 1 or leave it out.");
+    await expect(firstQuestion).toBeFocused();
+    await expect(firstProposal).not.toHaveAttribute("aria-invalid", "true");
     expect(writes.requests).toEqual([]);
     writes.stop();
 
@@ -165,7 +174,7 @@ test("each member adds their own reviewed private key questions; another member 
     expect(Object.keys(adopted).sort()).toEqual(proposalKeys);
     expect(adopted).toEqual({ status: "current", questions: ownerProposals, adopted_for_topic_version: v, replaces_current: false });
     await expect(block.getByRole("status")).toHaveText(`Added 2 question(s) to your understanding check for Topic v${v}.`);
-    await expect(owner.locator("#key-question-status-1")).toBeFocused();
+    await expect(owner.locator(`#${recordAnchor("key-question-adopted", check.check_id)}`)).toBeFocused();
     await expect(reviewForm(block)).toHaveCount(0);
     await expect(block.getByText(`Added to your understanding check for Topic v${v}.`, { exact: true })).toBeVisible();
     await expect(block.getByRole("button", { name: "Review again", exact: true })).toBeVisible();

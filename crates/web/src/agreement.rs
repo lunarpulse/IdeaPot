@@ -14,12 +14,11 @@ use crate::reconsideration::{
     ReconsiderationPanel,
 };
 use crate::topic_frame::{AgreementSnapshot, TopicFrameState, UnderstandingSnapshot};
-use crate::wording_clarification::{
-    adoptable, adopted_refinement, adoption_step, clarification_failure, failure_resets_request,
-    heading_id, next_request, AdoptionStep, ClarificationRequestState, WordingClarifications,
-};
 use crate::wording_refinement::{
     Refinement, RefinementBase, RefinementEditor, WordingChangeSection,
+};
+use crate::wording_suggestions::{
+    adoptable, adopted_refinement, adoption_step, next_request, AdoptionStep, WordingClarifications,
 };
 use crate::workbench::{
     utc, BLOCK_AGREEMENT_MISSING, BLOCK_NOT_CURRENT, BLOCK_NO_DECISION, BLOCK_TOO_FEW,
@@ -254,6 +253,8 @@ fn AgreementBody(
         understanding: understanding.as_ref().map(|read| read.data.clone()),
         agreement: Some(data.clone()),
         session: None,
+        sent: None,
+        incoming: None,
     };
     let mut preview = use_signal(|| None::<Preview>);
     let mut refinement_restore_focus = use_signal(|| false);
@@ -261,9 +262,8 @@ fn AgreementBody(
     // panel, which closes with the reconsideration; live updates and a read
     // again never drop a retained request.
     let no_change = use_no_change_controller(reload);
-    let mut clarify = use_signal(ClarificationRequestState::default);
-    let mut clarify_confirm = use_signal(|| None::<u32>);
-    let mut clarify_focus = use_signal(|| None::<String>);
+    let suggestions = frame.suggestions;
+    let mut clarify_confirm = suggestions.confirm;
     let mut official = forms.officialization;
     let refinement = forms.refinement;
     let mut editor_generation = forms.refinement_generation;
@@ -279,16 +279,6 @@ fn AgreementBody(
     use_drop(move || {
         if let Ok(mut state) = official.try_write() {
             state.left();
-        }
-    });
-    // Runs after the new suggestion renders; its heading does not exist before.
-    use_effect(move || {
-        if let Some(session) = private_session {
-            let _ = session.read();
-        }
-        if let Some(target) = clarify_focus() {
-            crate::workbench::restore_focus(&target);
-            clarify_focus.set(None);
         }
     });
     // An open preview that the read no longer supports says so.
@@ -323,60 +313,6 @@ fn AgreementBody(
             let sent = crate::reconsideration::confirm_no_change_needed(request).await;
             if no_change.settle(sent) {
                 agreement_revision += 1;
-            }
-        });
-    };
-    // The region's request and the outcome-unknown recovery share this path;
-    // recovery supplies the exact retained request.
-    let mut submit_clarification = move |request: ideapot_wire::WordingClarificationRequestWire| {
-        if clarify.peek().pending {
-            return;
-        }
-        clarify.with_mut(|state| {
-            state.retry = Some(request.clone());
-            state.pending = true;
-            state.error = None;
-            state.ready = None;
-        });
-        spawn(async move {
-            match crate::wording_clarification::suggest_wording_clarification(request).await {
-                Ok(updated) => {
-                    clarify.with_mut(|state| {
-                        state.retry = None;
-                        state.unknown = false;
-                        state.pending = false;
-                    });
-                    let Some(mut session) = private_session else {
-                        return;
-                    };
-                    // A late answer for another session is dropped.
-                    let same = session
-                        .peek()
-                        .as_ref()
-                        .map(|current| current.session_id.as_str())
-                        == Some(updated.session_id.as_str());
-                    if same {
-                        let number = updated
-                            .wording_clarifications
-                            .last()
-                            .map(|item| item.number);
-                        session.set(Some(updated));
-                        clarify.with_mut(|state| state.ready = number);
-                        clarify_focus.set(number.map(heading_id));
-                    }
-                }
-                Err(error) => {
-                    let message = clarification_failure(&error);
-                    let reset = failure_resets_request(&error);
-                    clarify.with_mut(|state| {
-                        state.pending = false;
-                        state.unknown = message == crate::wording_clarification::UNKNOWN;
-                        if reset {
-                            state.retry = None;
-                        }
-                        state.error = Some(message);
-                    });
-                }
             }
         });
     };
@@ -535,8 +471,10 @@ fn AgreementBody(
                         wording_version: decision.wording_version,
                         viewer_related: data.viewer_related,
                         session: private_session,
-                        request: clarify,
-                        confirm: clarify_confirm,
+                        request: suggestions.request,
+                        confirm: suggestions.confirm,
+                        focus: suggestions.focus,
+                        away: suggestions.away,
                         adopt_blocked: refinement().as_ref().is_some_and(|state| state.pending || state.unknown),
                         editor_changed: refinement().as_ref().is_some_and(Refinement::changed),
                         onrequest: {
@@ -549,20 +487,15 @@ fn AgreementBody(
                                     return;
                                 };
                                 let request = next_request(
-                                    clarify.peek().retry.as_ref(),
+                                    suggestions.request.peek().retry.as_ref(),
                                     &session_id,
                                     topic_version,
                                     wording_version,
                                 );
-                                submit_clarification(request);
+                                suggestions.request(request);
                             }
                         },
-                        onrecover: move |_| {
-                            let retained = clarify.peek().retry.clone();
-                            if let Some(request) = retained {
-                                submit_clarification(request);
-                            }
-                        },
+                        onrecover: move |_| suggestions.recover(),
                         onuse: {
                             let topic_version = data.topic_version;
                             let viewer_related = data.viewer_related;

@@ -1,41 +1,221 @@
-//! S-03 AI breadth and depth check: the opener, the optional-areas form and the
-//! owner's stored results. A result is a `section`, never an `article`, so it
-//! is not counted as a Q&A turn.
+//! The AI breadth and depth check of the private panel: the opener, the
+//! optional-areas form on the shared form behaviour (every problem of every
+//! area row at once, the first one taking the focus), and the owner's stored
+//! results. A result is a `section`, never an `article`, so it is not counted
+//! as a Q&A turn. The form's state and its request are the topic frame's
+//! ([`CheckForms`]): a draft, a retained request or a request in flight
+//! outlives a move between the screens and the panel's closing.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
 use ideapot_wire::{
     AiSessionWire, AreaImportanceWire, BreadthDepthCheckRequestWire, BreadthDepthCheckWire,
     CheckAreaRequestWire, CheckAreaWire, CoverageLevelWire,
 };
 
+use crate::assistant_forms::SessionCtx;
+use crate::command::Command;
+use crate::controls::{
+    ActionControl, ActionKind, ChoiceGroup, FeedbackMessage, InputControl, RadioOption, Tone,
+};
+use crate::form::{
+    record_anchor, use_form, use_form_store, FormDisclosure, FormRequest, FormShell, FormSpec,
+    FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
+};
+use crate::i18n::{use_text, Msg};
+use crate::key_questions::{KeyQuestionProposals, KeyQuestionReviewSpec};
+use crate::private_facilitator::budget_stop;
+use crate::topic_frame::TopicFrameState;
+
 const MAX_AREAS: usize = 5;
 const MAX_AREA_CHARS: usize = 80;
-const OPENER_ID: &str = "breadth-depth-opener";
+/// The id base of the check's form (its opener is `{base}-toggle`).
+const BASE: &str = "breadth-depth";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AreaDraft {
-    uid: u32,
-    label: String,
-    high: bool,
-}
+// ── The request ───────────────────────────────────────────────────────────
 
-/// The first problem a request would be refused for, using the server's rules
-/// so a mistake never costs a question. `None` means the draft can be sent.
-fn draft_problem(areas: &[AreaDraft]) -> Option<String> {
-    let mut seen = std::collections::BTreeSet::new();
-    for (index, area) in areas.iter().enumerate() {
-        let label = area.label.trim();
-        if label.is_empty() {
-            return Some(format!("Name area {} or remove it.", index + 1));
-        }
-        if label.chars().count() > MAX_AREA_CHARS {
-            return Some("Keep each area name to 80 characters or fewer.".to_owned());
-        }
-        if !seen.insert(ideapot_wire::normalize_reuse_question(label)) {
-            return Some("Area names must be different.".to_owned());
+impl Command for BreadthDepthCheckRequestWire {
+    fn command_id(&self) -> Uuid {
+        Uuid::parse_str(&self.command_id).unwrap_or_else(|_| Uuid::nil())
+    }
+
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self {
+            command_id: command_id.to_string(),
+            ..self
         }
     }
-    None
+}
+
+/// The check a confirmed request made: the last check of the response (a
+/// retained command is only ever sent again with the same areas, and the
+/// form refuses another input while its outcome is unknown, so it is the same
+/// command's check). The nil id when the response holds none.
+pub(crate) fn recorded_check(session: &AiSessionWire) -> Uuid {
+    session
+        .breadth_depth_checks
+        .last()
+        .and_then(|check| Uuid::parse_str(&check.check_id).ok())
+        .unwrap_or_else(Uuid::nil)
+}
+
+impl FormRequest for BreadthDepthCheckRequestWire {
+    async fn send(self) -> Result<Uuid, ServerFnError> {
+        let session = crate::routes::check_topic_breadth_depth(self).await?;
+        Ok(recorded_check(&session))
+    }
+
+    fn landing(&self, recorded: Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::BreadthCheck { id: recorded })
+    }
+}
+
+// ── The form ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AreaDraft {
+    pub(crate) uid: u32,
+    pub(crate) label: String,
+    pub(crate) high: bool,
+}
+
+/// The areas the member is naming. The session is pinned at every touch, so
+/// the same areas are the same command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BreadthDraft {
+    pub(crate) session_id: String,
+    pub(crate) areas: Vec<AreaDraft>,
+    pub(crate) next_uid: u32,
+}
+
+/// The fields of the form: the area rows, in the order the screen draws them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum BreadthField {
+    Area(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BreadthEdit {
+    Add,
+    Remove(u32),
+    Label(u32, String),
+    High(u32, bool),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BreadthCheckSpec;
+
+impl FormSpec for BreadthCheckSpec {
+    type Draft = BreadthDraft;
+    type Field = BreadthField;
+    type Edit = BreadthEdit;
+    type Ctx = SessionCtx;
+    type Request = BreadthDepthCheckRequestWire;
+    const FOLLOWS_READ: bool = false;
+
+    fn initial(ctx: &SessionCtx) -> BreadthDraft {
+        BreadthDraft {
+            session_id: ctx.session_id.clone(),
+            ..BreadthDraft::default()
+        }
+    }
+
+    fn apply(draft: &mut BreadthDraft, edit: BreadthEdit) -> BreadthField {
+        let position = |draft: &BreadthDraft, uid: u32| {
+            draft
+                .areas
+                .iter()
+                .position(|row| row.uid == uid)
+                .unwrap_or(draft.areas.len())
+        };
+        match edit {
+            BreadthEdit::Add => {
+                let uid = draft.next_uid;
+                draft.next_uid += 1;
+                draft.areas.push(AreaDraft {
+                    uid,
+                    label: String::new(),
+                    high: false,
+                });
+                BreadthField::Area(draft.areas.len() - 1)
+            }
+            BreadthEdit::Remove(uid) => {
+                let index = position(draft, uid);
+                draft.areas.retain(|row| row.uid != uid);
+                BreadthField::Area(index)
+            }
+            BreadthEdit::Label(uid, label) => {
+                let index = position(draft, uid);
+                if let Some(row) = draft.areas.get_mut(index) {
+                    row.label = label;
+                }
+                BreadthField::Area(index)
+            }
+            BreadthEdit::High(uid, high) => {
+                let index = position(draft, uid);
+                if let Some(row) = draft.areas.get_mut(index) {
+                    row.high = high;
+                }
+                BreadthField::Area(index)
+            }
+        }
+    }
+
+    /// The server's rules for an area, every row's problem at once so a
+    /// mistake never costs a question: a name, a short one, a different one.
+    fn validate(draft: &BreadthDraft) -> Issues<BreadthField> {
+        let mut seen = BTreeSet::new();
+        let mut issues = Vec::new();
+        for (index, area) in draft.areas.iter().enumerate() {
+            let label = area.label.trim();
+            let message = if label.is_empty() {
+                Some(Msg::AreaNameRequired { i: index + 1 })
+            } else if label.chars().count() > MAX_AREA_CHARS {
+                Some(Msg::AreaTooLong)
+            } else if !seen.insert(ideapot_wire::normalize_reuse_question(label)) {
+                Some(Msg::AreasDistinct)
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                issues.push(Issue {
+                    field: BreadthField::Area(index),
+                    message,
+                });
+            }
+        }
+        Issues::new(issues)
+    }
+
+    /// A removed row renumbers the ones after it, so what was a problem of
+    /// a row may no longer be one.
+    fn revalidates(_: BreadthField) -> bool {
+        true
+    }
+
+    fn request(_topic_id: Uuid, draft: &BreadthDraft) -> BreadthDepthCheckRequestWire {
+        BreadthDepthCheckRequestWire {
+            session_id: draft.session_id.clone(),
+            command_id: String::new(),
+            areas: draft_request(&draft.areas),
+        }
+    }
+
+    fn field_id(field: BreadthField, base: &str) -> String {
+        let BreadthField::Area(index) = field;
+        format!("{base}-area-{}", index + 1)
+    }
+
+    /// The server's refusals are general sentences; none belongs to a field.
+    fn server_field(_message: &str) -> Option<BreadthField> {
+        None
+    }
+
+    fn refresh_pin(draft: &mut BreadthDraft, ctx: &SessionCtx) {
+        draft.session_id = ctx.session_id.clone();
+    }
 }
 
 fn draft_request(areas: &[AreaDraft]) -> Vec<CheckAreaRequestWire> {
@@ -52,6 +232,48 @@ fn draft_request(areas: &[AreaDraft]) -> Vec<CheckAreaRequestWire> {
         .collect()
 }
 
+// ── The frame's stores ────────────────────────────────────────────────────
+
+/// The frame's states of the breadth and depth check form and of every key
+/// question review: drafts, problems, status lines, retained requests and the
+/// open or closed state outlive a move between screens and the panel's
+/// closing, and a coded refusal of the topic clears them all.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct CheckForms {
+    pub(crate) breadth: FormStore<BreadthCheckSpec>,
+    /// One form per check, by the check's id.
+    pub(crate) review: FormStore<KeyQuestionReviewSpec>,
+    /// How many questions each review submitted, for its success sentence.
+    pub(crate) adopting: Signal<BTreeMap<Uuid, usize>>,
+}
+
+/// The stores of the checks' forms, created once per topic by the topic
+/// frame; a confirmed submission reads the session again (`revision`).
+pub(crate) fn use_check_forms(revision: Signal<u64>) -> CheckForms {
+    CheckForms {
+        breadth: use_form_store(revision),
+        review: use_form_store(revision),
+        adopting: use_signal(BTreeMap::new),
+    }
+}
+
+impl CheckForms {
+    /// Whether any of the forms has a request under way.
+    pub(crate) fn busy(self) -> bool {
+        self.breadth.any_busy() || self.review.any_busy()
+    }
+
+    /// What a coded refusal of the topic does: nothing protected stays.
+    pub(crate) fn reset(self) {
+        self.breadth.reset();
+        self.review.reset();
+        let mut adopting = self.adopting;
+        adopting.set(BTreeMap::new());
+    }
+}
+
+// ── What the screen draws ─────────────────────────────────────────────────
+
 fn coverage_key(level: Option<CoverageLevelWire>) -> &'static str {
     match level {
         Some(CoverageLevelWire::Covered) => "covered",
@@ -61,317 +283,207 @@ fn coverage_key(level: Option<CoverageLevelWire>) -> &'static str {
     }
 }
 
-fn coverage_text(level: Option<CoverageLevelWire>) -> &'static str {
+fn coverage_text(level: Option<CoverageLevelWire>) -> Msg {
     match level {
-        Some(CoverageLevelWire::Covered) => "Coverage: Covered in depth",
-        Some(CoverageLevelWire::Shallow) => "Coverage: Covered only briefly",
-        Some(CoverageLevelWire::Missing) => "Coverage: Missing from the records you can access",
-        None => "Coverage: Not assessed by the AI",
+        Some(CoverageLevelWire::Covered) => Msg::CoverageCovered,
+        Some(CoverageLevelWire::Shallow) => Msg::CoverageShallow,
+        Some(CoverageLevelWire::Missing) => Msg::CoverageMissing,
+        None => Msg::CoverageUnassessed,
     }
 }
 
-fn importance_text(area: &CheckAreaWire) -> &'static str {
+fn importance_text(area: &CheckAreaWire) -> Msg {
     match (area.requested, area.importance) {
-        (false, _) => "Importance: Normal (default — the AI does not rate importance)",
-        (true, AreaImportanceWire::High) => "Importance: High",
-        (true, AreaImportanceWire::Normal) => "Importance: Normal",
+        (false, _) => Msg::ImportanceDefault,
+        (true, AreaImportanceWire::High) => Msg::ImportanceHigh,
+        (true, AreaImportanceWire::Normal) => Msg::ImportanceNormal,
+    }
+}
+
+/// The form as drawn: the explanation, the area rows with their own problems
+/// and the way to add one. A refused check says its own sentence; an unknown
+/// outcome and the rest say the shared ones.
+#[component]
+pub(crate) fn BreadthFormView(
+    base: String,
+    draft: BreadthDraft,
+    issues: Issues<BreadthField>,
+    status: Option<FormStatus>,
+    busy: bool,
+    blocked_reason: Option<Msg>,
+    #[props(default)] onedit: EventHandler<BreadthEdit>,
+    #[props(default)] onsubmit: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    let refused = matches!(status, Some(FormStatus::Rejected(_)));
+    rsx! {
+        FormShell {
+            base: base.clone(),
+            name: t.get(Msg::BreadthFormName).into_owned(),
+            submit: t.get(Msg::RunCheck).into_owned(),
+            working: t.get(Msg::CheckingBreadth).into_owned(),
+            busy,
+            status: if refused { None } else { status },
+            blocked_reason: blocked_reason.map(|reason| t.get(reason).into_owned()),
+            onsubmit,
+            p { class: "type-meta", "{t.get(Msg::BreadthHelp)}" }
+            ChoiceGroup { id: "{base}-areas", legend: t.get(Msg::AreasLegend).into_owned(),
+                for (index, area) in draft.areas.iter().enumerate() {
+                    {
+                        let n = index + 1;
+                        let uid = area.uid;
+                        rsx! {
+                            div { key: "{uid}", class: "area-row",
+                                InputControl {
+                                    id: BreadthCheckSpec::field_id(BreadthField::Area(index), &base),
+                                    label: t.get(Msg::AreaLabel { i: n }).into_owned(),
+                                    value: Some(area.label.clone()),
+                                    error: issues
+                                        .message_of(BreadthField::Area(index))
+                                        .map(|message| t.get(message.clone()).into_owned()),
+                                    oninput: move |event: FormEvent| onedit.call(BreadthEdit::Label(uid, event.value())),
+                                }
+                                ChoiceGroup {
+                                    id: "{base}-importance-{n}",
+                                    legend: t.get(Msg::ImportanceOf { i: n }).into_owned(),
+                                    RadioOption {
+                                        id: "{base}-importance-normal-{n}",
+                                        name: "{base}-importance-{uid}",
+                                        value: "normal",
+                                        label: t.get(Msg::AreaNormal).into_owned(),
+                                        checked: !area.high,
+                                        onchange: move |_| onedit.call(BreadthEdit::High(uid, false)),
+                                    }
+                                    RadioOption {
+                                        id: "{base}-importance-high-{n}",
+                                        name: "{base}-importance-{uid}",
+                                        value: "high",
+                                        label: t.get(Msg::AreaHigh).into_owned(),
+                                        checked: area.high,
+                                        onchange: move |_| onedit.call(BreadthEdit::High(uid, true)),
+                                    }
+                                }
+                                ActionControl {
+                                    id: "{base}-remove-{n}",
+                                    label: t.get(Msg::RemoveArea { i: n }).into_owned(),
+                                    kind: ActionKind::Secondary,
+                                    onclick: move |_| onedit.call(BreadthEdit::Remove(uid)),
+                                }
+                            }
+                        }
+                    }
+                }
+                if draft.areas.len() < MAX_AREAS {
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "{base}-add",
+                            label: t.get(Msg::AddArea).into_owned(),
+                            kind: ActionKind::Secondary,
+                            onclick: move |_| onedit.call(BreadthEdit::Add),
+                        }
+                    }
+                }
+            }
+            p { class: "type-meta", "{t.get(Msg::AreasNote)}" }
+            if refused {
+                FeedbackMessage {
+                    id: "{base}-status",
+                    tone: Tone::Error,
+                    text: t.get(Msg::CheckNotRun).into_owned(),
+                }
+            }
+        }
     }
 }
 
 /// The owner's panel for breadth and depth checks: the stored results, then
-/// the opener and form. The form is not in the DOM until the opener is used.
+/// the opener and form on the frame's state. The form is hidden, not
+/// unmounted, while closed, so what was typed stays.
 #[component]
-pub(crate) fn BreadthDepthChecks(
-    session: Signal<Option<AiSessionWire>>,
-    pending: Signal<bool>,
-    onchanged: EventHandler<()>,
-    onfollow: EventHandler<String>,
-) -> Element {
-    let mut session = session;
-    let mut pending = pending;
-    let mut open = use_signal(|| false);
-    let mut areas = use_signal(Vec::<AreaDraft>::new);
-    let mut next_uid = use_signal(|| 0_u32);
-    let mut problem = use_signal(|| None::<String>);
-    let mut running = use_signal(|| false);
-    // The same (areas, importance) list keeps one command id until it succeeds,
-    // so a retry after a lost response cannot spend a second question.
-    let mut retry = use_signal(|| None::<(Vec<(String, bool)>, String)>);
-    let mut focus_target = use_signal(|| None::<String>);
-    // Runs after the new result renders; the heading does not exist before.
-    use_effect(move || {
-        let _ = session();
-        if let Some(target) = focus_target() {
-            crate::workbench::restore_focus(&target);
-            focus_target.set(None);
-        }
-    });
-    let current = session();
-    let Some(current) = current else {
+pub(crate) fn BreadthDepthChecks(topic_id: String, onfollow: EventHandler<String>) -> Element {
+    let frame = use_context::<TopicFrameState>();
+    let assistant = frame.assistant;
+    let topic = Uuid::parse_str(&topic_id).unwrap_or_default();
+    let session = (assistant.session)();
+    let ctx = SessionCtx {
+        session_id: session
+            .as_ref()
+            .map(|current| current.session_id.clone())
+            .unwrap_or_default(),
+    };
+    let form = use_form(
+        assistant.checks.breadth,
+        Uuid::nil(),
+        topic,
+        BASE.to_owned(),
+        0,
+    );
+    let (draft, issues, status, busy) = form.shown(&ctx);
+    let on_demand = form.slot.on_demand;
+    let (editing, submitting) = (form.clone(), form.clone());
+    let (edit_ctx, submit_ctx) = (ctx.clone(), ctx);
+    let Some(current) = session else {
         return rsx! {};
     };
-    let disabled =
-        crate::private_facilitator::private_question_input_disabled(Some(&current), pending());
-    let busy = running();
+    let stop = budget_stop(&current);
+    let sendable = stop.is_none() && !(assistant.pending)();
+    let count = current.breadth_depth_checks.len();
     rsx! {
         for (index, check) in current.breadth_depth_checks.iter().enumerate() {
             BreadthDepthResult {
                 key: "{check.check_id}",
                 number: index + 1,
                 check: check.clone(),
-                session_id: current.session_id.clone(),
-                onadopted: move |updated: AiSessionWire| {
-                    // A late answer for another topic's session is dropped.
-                    if session.peek().as_ref().map(|s| s.session_id.as_str())
-                        != Some(updated.session_id.as_str())
-                    {
-                        return;
-                    }
-                    session.set(Some(updated));
-                    onchanged.call(());
-                },
                 onfollow,
             }
         }
-        button {
-            r#type: "button",
-            id: OPENER_ID,
-            disabled,
-            class: "mt-4 w-fit rounded border border-border-default px-4 py-3 text-ink",
-            onclick: move |_| {
-                problem.set(None);
-                open.set(true);
+        FormDisclosure {
+            base: BASE.to_owned(),
+            label: Msg::CheckBreadthDepth,
+            outcome: Msg::BreadthReady { n: count },
+            offered: true,
+            on_demand,
+            blocked_reason: stop.clone(),
+            data: LandingReads {
+                workbench: None,
+                understanding: None,
+                agreement: None,
+                session: Some(std::rc::Rc::new(current)),
+                sent: None,
+                incoming: None,
             },
-            "Check breadth and depth"
-        }
-        if open() {
-            form {
-                "aria-label": "Breadth and depth check",
-                class: "mt-3 flex flex-col gap-3 rounded border border-rule p-4",
-                onsubmit: {
-                    let session_id = current.session_id.clone();
-                    move |event| {
-                        event.prevent_default();
-                        if pending() || running() {
-                            return;
-                        }
-                        let drafts = areas();
-                        if let Some(message) = draft_problem(&drafts) {
-                            problem.set(Some(message));
-                            return;
-                        }
-                        let signature: Vec<(String, bool)> = drafts
-                            .iter()
-                            .map(|area| (area.label.trim().to_owned(), area.high))
-                            .collect();
-                        let command_id = retry()
-                            .filter(|(previous, _)| previous == &signature)
-                            .map(|(_, command_id)| command_id)
-                            .unwrap_or_else(|| {
-                                let command_id = ideapot_kernel::Uuid::now_v7().to_string();
-                                retry.set(Some((signature.clone(), command_id.clone())));
-                                command_id
-                            });
-                        pending.set(true);
-                        running.set(true);
-                        problem.set(None);
-                        let session_id = session_id.clone();
-                        spawn(async move {
-                            let result = crate::routes::check_topic_breadth_depth(
-                                BreadthDepthCheckRequestWire {
-                                    session_id: session_id.clone(),
-                                    command_id,
-                                    areas: draft_request(&drafts),
-                                },
-                            )
-                            .await;
-                            pending.set(false);
-                            running.set(false);
-                            // A late answer for another topic's session is dropped.
-                            if session.peek().as_ref().map(|s| s.session_id.as_str())
-                                != Some(session_id.as_str())
-                            {
-                                return;
-                            }
-                            match result {
-                                Ok(updated) => {
-                                    retry.set(None);
-                                    let number = updated.breadth_depth_checks.len();
-                                    session.set(Some(updated));
-                                    areas.set(Vec::new());
-                                    open.set(false);
-                                    focus_target
-                                        .set(Some(format!("breadth-depth-heading-{number}")));
-                                    onchanged.call(());
-                                }
-                                Err(_) => problem.set(Some(
-                                    "The check could not be run. Your areas are kept; try again."
-                                        .to_owned(),
-                                )),
-                            }
-                        });
+            BreadthFormView {
+                base: BASE.to_owned(),
+                draft,
+                issues,
+                status,
+                busy,
+                blocked_reason: stop,
+                onedit: move |edit| editing.edit(&edit_ctx, edit),
+                onsubmit: move |_| {
+                    if sendable {
+                        submitting.submit(&submit_ctx);
                     }
                 },
-                p { class: "text-ui text-ink-soft",
-                    "The AI checks which areas the records you can access cover, how deeply, and what is missing. Only you see the result, and it uses one question from this session."
-                }
-                fieldset { class: "flex flex-col gap-3",
-                    legend { class: "text-doc-body text-ink", "Areas to weigh (optional)" }
-                    AreaFields {
-                        areas: areas(),
-                        disabled: busy,
-                        onlabel: move |(uid, label): (u32, String)| {
-                            areas.with_mut(|rows| {
-                                if let Some(row) = rows.iter_mut().find(|row| row.uid == uid) {
-                                    row.label = label;
-                                }
-                            });
-                            problem.set(None);
-                        },
-                        onhigh: move |(uid, high): (u32, bool)| {
-                            areas.with_mut(|rows| {
-                                if let Some(row) = rows.iter_mut().find(|row| row.uid == uid) {
-                                    row.high = high;
-                                }
-                            });
-                        },
-                        onremove: move |uid: u32| {
-                            areas.with_mut(|rows| rows.retain(|row| row.uid != uid));
-                            problem.set(None);
-                        },
-                    }
-                    if areas().len() < MAX_AREAS {
-                        button {
-                            r#type: "button",
-                            disabled: busy,
-                            class: "w-fit rounded border border-border-default px-4 py-3 text-ink",
-                            onclick: move |_| {
-                                let uid = next_uid();
-                                next_uid.set(uid + 1);
-                                areas.with_mut(|rows| {
-                                    rows.push(AreaDraft { uid, label: String::new(), high: false })
-                                });
-                                problem.set(None);
-                            },
-                            "Add area"
-                        }
-                    }
-                }
-                p { class: "text-ui-meta text-ink-faint",
-                    "Areas you do not mark count as Normal. The AI does not rate importance."
-                }
-                if busy {
-                    p { role: "status", class: "text-doc-body text-ink-soft", "Checking breadth and depth…" }
-                }
-                if let Some(message) = problem() {
-                    p { role: "alert", class: "text-doc-body text-danger", "{message}" }
-                }
-                div { class: "flex gap-3",
-                    button {
-                        r#type: "submit",
-                        disabled: busy || disabled,
-                        class: "rounded bg-accent-primary px-4 py-3 text-on-accent",
-                        "Run check"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: busy,
-                        class: "rounded border border-border-default px-4 py-3 text-ink",
-                        onclick: move |_| {
-                            open.set(false);
-                            areas.set(Vec::new());
-                            problem.set(None);
-                            retry.set(None);
-                            crate::workbench::restore_focus(OPENER_ID);
-                        },
-                        "Cancel"
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The editable rows: one name input and one importance choice per area.
-#[component]
-fn AreaFields(
-    areas: Vec<AreaDraft>,
-    disabled: bool,
-    onlabel: EventHandler<(u32, String)>,
-    onhigh: EventHandler<(u32, bool)>,
-    onremove: EventHandler<u32>,
-) -> Element {
-    rsx! {
-        for (index, area) in areas.iter().enumerate() {
-            div { key: "{area.uid}", class: "flex flex-col gap-2 rounded border border-rule p-3",
-                label { r#for: "breadth-depth-area-{area.uid}", class: "text-doc-body text-ink", "Area {index + 1}" }
-                input {
-                    r#type: "text",
-                    id: "breadth-depth-area-{area.uid}",
-                    value: "{area.label}",
-                    disabled,
-                    class: "rounded border border-border-default bg-surface-base p-3 text-ink",
-                    oninput: {
-                        let uid = area.uid;
-                        move |event| onlabel.call((uid, event.value()))
-                    },
-                }
-                fieldset { class: "flex gap-4",
-                    legend { class: "text-ui text-ink-soft", "Importance of area {index + 1}" }
-                    div {
-                        input {
-                            r#type: "radio",
-                            id: "breadth-depth-importance-normal-{area.uid}",
-                            name: "breadth-depth-importance-{area.uid}",
-                            checked: !area.high,
-                            disabled,
-                            onchange: {
-                                let uid = area.uid;
-                                move |_| onhigh.call((uid, false))
-                            },
-                        }
-                        label { r#for: "breadth-depth-importance-normal-{area.uid}", class: "ml-2 text-doc-body text-ink", "Normal" }
-                    }
-                    div {
-                        input {
-                            r#type: "radio",
-                            id: "breadth-depth-importance-high-{area.uid}",
-                            name: "breadth-depth-importance-{area.uid}",
-                            checked: area.high,
-                            disabled,
-                            onchange: {
-                                let uid = area.uid;
-                                move |_| onhigh.call((uid, true))
-                            },
-                        }
-                        label { r#for: "breadth-depth-importance-high-{area.uid}", class: "ml-2 text-doc-body text-ink", "High" }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    disabled,
-                    class: "w-fit rounded border border-border-default px-4 py-3 text-ink",
-                    onclick: {
-                        let uid = area.uid;
-                        move |_| onremove.call(uid)
-                    },
-                    "Remove area {index + 1}"
-                }
             }
         }
     }
 }
 
 /// One stored check. Nothing here is shared, and nothing is anyone's
-/// understanding check.
+/// understanding check. The heading is where the focus lands after the check
+/// is made; its id is the check's anchor, never the check's own identifier.
 #[component]
 pub(crate) fn BreadthDepthResult(
     number: usize,
     check: BreadthDepthCheckWire,
-    session_id: String,
-    onadopted: EventHandler<AiSessionWire>,
     onfollow: EventHandler<String>,
 ) -> Element {
+    let t = use_text();
+    let anchor = Uuid::parse_str(&check.check_id).map_or_else(
+        |_| format!("breadth-depth-check-position-{number}"),
+        |id| record_anchor("breadth-depth-check", &id),
+    );
     let missing_areas = check
         .areas
         .iter()
@@ -395,40 +507,43 @@ pub(crate) fn BreadthDepthResult(
     };
     rsx! {
         section {
-            "aria-labelledby": "breadth-depth-heading-{number}",
+            "aria-labelledby": "{anchor}",
             "data-component": "breadth-depth-check",
-            class: "mt-4 rounded border border-rule p-4",
-            h3 {
-                id: "breadth-depth-heading-{number}",
-                tabindex: "-1",
-                class: "text-ui-meta font-semibold text-ink-soft",
-                "Breadth and depth check {number}"
+            class: "breadth-depth-check",
+            h3 { id: "{anchor}", tabindex: "-1", class: "focus-target",
+                {t.get(Msg::BreadthCheckHeading { n: number }).into_owned()}
             }
-            p { class: "mt-1 text-ui text-ink-soft", "Private to you. Not shared, and not anyone's understanding check." }
+            p { class: "type-meta", "{t.get(Msg::BreadthPrivate)}" }
             crate::ai_output::SharingAnswer { answer: check.answer.clone(), onfollow }
-            h4 { class: "mt-3", "Areas" }
-            ul {
+            h4 { "{t.get(Msg::AreasHeading)}" }
+            ul { class: "coverage-list",
                 for (index, area) in check.areas.iter().enumerate() {
-                    li { key: "{index}", "data-coverage": coverage_key(area.level), class: "mt-2",
-                        p { class: "whitespace-pre-wrap", "{area.label}" }
-                        p { "{coverage_text(area.level)}" }
-                        p { "{importance_text(area)}" }
-                        p { if area.requested { "Source: Your area" } else { "Source: Designated by the AI" } }
+                    li { key: "{index}", "data-coverage": coverage_key(area.level), class: "stack-tight",
+                        p { class: "pre-wrap", "{area.label}" }
+                        p { "{t.get(coverage_text(area.level))}" }
+                        p { "{t.get(importance_text(area))}" }
+                        p {
+                            if area.requested {
+                                "{t.get(Msg::AreaSourceYours)}"
+                            } else {
+                                "{t.get(Msg::AreaSourceAi)}"
+                            }
+                        }
                         if let Some(note) = &area.note {
-                            p { class: "whitespace-pre-wrap", "AI note: {note}" }
+                            p { class: "pre-wrap", {t.get(Msg::AiNote { note: note.clone() }).into_owned()} }
                         }
                     }
                 }
             }
-            p { class: "mt-2", "Missing areas: {missing_areas} ({high_missing} marked High by you)." }
-            div { "data-component": "missing-member-perspectives", class: "mt-3 rounded border border-rule p-3",
+            p { {t.get(Msg::MissingAreas { missing: missing_areas, high: high_missing }).into_owned()} }
+            div { "data-component": "missing-member-perspectives", class: "missing-perspectives",
                 if missing_members > 0 {
-                    p { span { "aria-hidden": "true", "◐" } " Some related members' perspectives are missing." }
-                    p { "Related members whose perspective is not in the records you can access: {missing_members}." }
+                    p { class: "missing-perspectives__symbol", "{t.get(Msg::MissingPerspectives)}" }
+                    p { {t.get(Msg::MissingMembersCount { n: missing_members }).into_owned()} }
                     for member in check.missing_members.iter() {
                         a {
                             key: "{member.handle}",
-                            class: "mr-3 inline-block underline",
+                            class: "link-control",
                             href: "{related_member_href(&ideapot_wire::workbench::related_member_anchor(&member.handle, &[]))}",
                             onclick: {
                                 let target = ideapot_wire::workbench::related_member_anchor(&member.handle, &[]);
@@ -444,36 +559,41 @@ pub(crate) fn BreadthDepthResult(
                                     onfollow.call(target.clone())
                                 }
                             },
-                            "View {member.handle}'s participation reason"
+                            {t.get(Msg::ViewParticipation { handle: member.handle.clone() }).into_owned()}
                         }
                     }
                 } else if check.records_used.related_reasons > 0 {
-                    p { "Every related member's perspective appears in the records you can access." }
+                    p { "{t.get(Msg::AllPerspectives)}" }
                 } else {
-                    p { "No related members are recorded for this topic." }
+                    p { "{t.get(Msg::NoRelatedMembers)}" }
                 }
-                p { "This check uses only records you can access. It is not a complete analysis." }
+                p { "{t.get(Msg::BreadthLimits)}" }
                 if check.members_changed {
-                    p { "Related members changed since this check. Run a new check for a current view." }
+                    p { "{t.get(Msg::MembersChanged)}" }
                 }
             }
-            p { class: "mt-2 text-ui text-ink-soft",
-                "Records used — perspective records: {check.records_used.perspective_records}, materials: {check.records_used.materials}, related-member reasons: {check.records_used.related_reasons}."
+            p { class: "type-meta",
+                {t.get(Msg::RecordsUsed {
+                    perspective: check.records_used.perspective_records,
+                    materials: check.records_used.materials,
+                    reasons: check.records_used.related_reasons,
+                }).into_owned()}
             }
-            crate::key_questions::KeyQuestionProposals {
+            KeyQuestionProposals {
                 number,
-                session_id,
                 check_id: check.check_id.clone(),
                 proposals: check.proposals.clone(),
-                onadopted,
             }
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+    use crate::context_header::{ContentView, TopicContext};
+    use crate::form::tests::{fixtures, session_read};
+    use crate::form::{FormModel, Submission};
     use ideapot_wire::{
         AiAnswerWire, MissingMemberPerspectiveWire, PartialPerspectiveWire, RecordsUsedWire,
     };
@@ -482,6 +602,10 @@ mod tests {
         let mut vdom = VirtualDom::new_with_props(root, props);
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
+    }
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
     }
 
     fn area(
@@ -509,7 +633,7 @@ mod tests {
         reasons: u32,
     ) -> BreadthDepthCheckWire {
         BreadthDepthCheckWire {
-            check_id: "check".into(),
+            check_id: id(20).to_string(),
             areas: vec![
                 area(
                     "Pilot evidence",
@@ -554,6 +678,29 @@ mod tests {
         }
     }
 
+    /// The frame's context the checks draw in: the frame state, the live
+    /// updates and the topic's header.
+    fn provide_context(session: Option<AiSessionWire>) -> crate::topic_frame::TopicFrameState {
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        use_context_provider(|| TopicContext {
+            facts: Signal::new(None),
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: Signal::new(true),
+        });
+        let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+        use_hook(|| {
+            let mut slot = frame.assistant.session;
+            slot.set(session.clone());
+        });
+        frame
+    }
+
     #[derive(Clone, PartialEq, Props)]
     struct ResultHarnessProps {
         check: BreadthDepthCheckWire,
@@ -561,7 +708,8 @@ mod tests {
 
     #[component]
     fn ResultHarness(props: ResultHarnessProps) -> Element {
-        rsx! { BreadthDepthResult { number: 1, check: props.check, session_id: "session", onadopted: move |_| {}, onfollow: move |_| {} } }
+        let _frame = provide_context(None);
+        rsx! { BreadthDepthResult { number: 1, check: props.check, onfollow: move |_| {} } }
     }
 
     fn render_result(check: BreadthDepthCheckWire) -> String {
@@ -577,10 +725,14 @@ mod tests {
             false,
             2,
         ));
+        let anchor = record_anchor("breadth-depth-check", &id(20));
         assert!(!html.contains("<article"), "{html}");
         assert!(html.contains("data-component=\"breadth-depth-check\""));
-        assert!(html.contains("aria-labelledby=\"breadth-depth-heading-1\""));
-        assert!(html.contains("id=\"breadth-depth-heading-1\" tabindex=\"-1\""));
+        assert!(html.contains(&format!("aria-labelledby=\"{anchor}\"")));
+        assert!(
+            html.contains(&format!("id=\"{anchor}\" tabindex=\"-1\"")),
+            "{html}"
+        );
         let positions: Vec<usize> = [
             "Breadth and depth check 1",
             "Private to you. Not shared, and not anyone&#39;s understanding check.",
@@ -606,6 +758,9 @@ mod tests {
             "no live region without a user action"
         );
         assert!(!html.contains("Related members changed"));
+        // The symbol of the missing perspectives is drawn by the stylesheet.
+        assert!(!html.contains("◐"), "{html}");
+        assert!(html.contains("missing-perspectives__symbol"), "{html}");
     }
 
     #[test]
@@ -656,42 +811,67 @@ mod tests {
     }
 
     #[derive(Clone, PartialEq, Props)]
-    struct FieldsHarnessProps {
-        areas: Vec<AreaDraft>,
+    struct ViewProps {
+        draft: BreadthDraft,
+        issues: Issues<BreadthField>,
+        status: Option<FormStatus>,
+        blocked: Option<Msg>,
     }
 
     #[component]
-    fn FieldsHarness(props: FieldsHarnessProps) -> Element {
+    fn ViewHarness(props: ViewProps) -> Element {
         rsx! {
-            AreaFields {
-                areas: props.areas,
-                disabled: false,
-                onlabel: move |_| {},
-                onhigh: move |_| {},
-                onremove: move |_| {},
+            BreadthFormView {
+                base: BASE.to_owned(),
+                draft: props.draft,
+                issues: props.issues,
+                status: props.status,
+                busy: false,
+                blocked_reason: props.blocked,
             }
         }
     }
 
+    fn drafts(labels: &[&str]) -> BreadthDraft {
+        BreadthDraft {
+            session_id: id(7).to_string(),
+            areas: labels
+                .iter()
+                .enumerate()
+                .map(|(uid, label)| AreaDraft {
+                    uid: uid as u32,
+                    label: (*label).into(),
+                    high: false,
+                })
+                .collect(),
+            next_uid: labels.len() as u32,
+        }
+    }
+
+    fn render_view(
+        draft: BreadthDraft,
+        issues: Issues<BreadthField>,
+        status: Option<FormStatus>,
+        blocked: Option<Msg>,
+    ) -> String {
+        render(
+            ViewHarness,
+            ViewProps {
+                draft,
+                issues,
+                status,
+                blocked,
+            },
+        )
+    }
+
     #[test]
     fn area_rows_default_to_normal_and_are_numbered() {
-        let html = render(
-            FieldsHarness,
-            FieldsHarnessProps {
-                areas: vec![
-                    AreaDraft {
-                        uid: 4,
-                        label: "Cost".into(),
-                        high: false,
-                    },
-                    AreaDraft {
-                        uid: 9,
-                        label: "Risk".into(),
-                        high: true,
-                    },
-                ],
-            },
-        );
+        let mut draft = drafts(&["Cost", "Risk"]);
+        draft.areas[0].uid = 4;
+        draft.areas[1].uid = 9;
+        draft.areas[1].high = true;
+        let html = render_view(draft, Issues::none(), None, None);
         for text in [
             "Area 1",
             "Area 2",
@@ -705,9 +885,206 @@ mod tests {
         assert_eq!(html.matches("type=\"radio\"").count(), 4);
         // Exactly one radio per row is checked: Normal for row 1, High for row 2.
         assert_eq!(html.matches("checked").count(), 2, "{html}");
+        assert!(
+            html.contains("name=\"breadth-depth-importance-4\""),
+            "{html}"
+        );
         let first = html.split("Importance of area 2").next().unwrap();
-        assert!(first.contains("id=\"breadth-depth-importance-normal-4\""));
-        assert!(!html.contains("role="));
+        assert!(first.contains("id=\"breadth-depth-importance-normal-1\""));
+        assert!(!html.contains("role="), "{html}");
+    }
+
+    fn typed(labels: &[&str]) -> FormModel<BreadthCheckSpec> {
+        let mut model = FormModel::<BreadthCheckSpec>::default();
+        model.pin(&SessionCtx {
+            session_id: id(7).to_string(),
+        });
+        for _ in labels {
+            model.edit(BreadthEdit::Add);
+        }
+        for (uid, label) in labels.iter().enumerate() {
+            model.edit(BreadthEdit::Label(uid as u32, (*label).into()));
+        }
+        model
+    }
+
+    fn messages(model: &FormModel<BreadthCheckSpec>) -> Vec<(BreadthField, Msg)> {
+        model
+            .issues
+            .clone()
+            .into_vec()
+            .into_iter()
+            .map(|issue| (issue.field, issue.message))
+            .collect()
+    }
+
+    #[test]
+    fn every_area_problem_is_reported_on_its_own_row() {
+        let mut model = typed(&["", "  "]);
+        assert_eq!(
+            model.submit(id(7)),
+            Submission::Invalid(BreadthField::Area(0))
+        );
+        assert_eq!(model.status, Some(FormStatus::Invalid(2)));
+        assert_eq!(
+            messages(&model),
+            vec![
+                (BreadthField::Area(0), Msg::AreaNameRequired { i: 1 }),
+                (BreadthField::Area(1), Msg::AreaNameRequired { i: 2 }),
+            ]
+        );
+        // Nothing was retained or sent.
+        assert!(model.retry.request.is_none());
+        // Positive control: named areas are sent, and none is also valid.
+        let mut model = typed(&["Cost", "Risk"]);
+        assert!(matches!(model.submit(id(7)), Submission::Send(_)));
+        let mut model = typed(&[]);
+        assert!(matches!(model.submit(id(7)), Submission::Send(_)));
+    }
+
+    #[test]
+    fn a_duplicate_name_is_reported_on_the_later_area() {
+        let mut model = typed(&["Cost", " cost. "]);
+        assert_eq!(
+            model.submit(id(7)),
+            Submission::Invalid(BreadthField::Area(1))
+        );
+        assert_eq!(
+            messages(&model),
+            vec![(BreadthField::Area(1), Msg::AreasDistinct)]
+        );
+        // The length rule is its own row's, and exactly 80 is allowed.
+        let long = "x".repeat(81);
+        let mut model = typed(&["Cost", &long]);
+        model.submit(id(7));
+        assert_eq!(
+            messages(&model),
+            vec![(BreadthField::Area(1), Msg::AreaTooLong)]
+        );
+        let mut model = typed(&[&"x".repeat(80)]);
+        assert!(matches!(model.submit(id(7)), Submission::Send(_)));
+    }
+
+    #[test]
+    fn removing_an_area_drops_its_problem_and_renumbers() {
+        let mut model = typed(&["", "Cost", ""]);
+        model.submit(id(7));
+        assert_eq!(model.status, Some(FormStatus::Invalid(2)));
+        // The row with a problem goes: its problem goes with it, and a
+        // problem that is not any row's now (the third row is the second)
+        // goes too; the count that was shown follows.
+        model.edit(BreadthEdit::Remove(0));
+        assert_eq!(model.draft.areas.len(), 2);
+        assert!(model.issues.is_empty());
+        assert!(model.status.is_none());
+        // The next submit numbers the rows by where they are now.
+        model.submit(id(7));
+        assert_eq!(
+            messages(&model),
+            vec![(BreadthField::Area(1), Msg::AreaNameRequired { i: 2 })]
+        );
+        // And a corrected row loses only its own problem.
+        model.edit(BreadthEdit::Label(2, "Risk".into()));
+        assert!(model.issues.is_empty());
+    }
+
+    #[test]
+    fn the_last_check_of_the_answer_is_the_recorded_one() {
+        let mut session = session_read();
+        assert_eq!(recorded_check(&session), Uuid::nil());
+        let mut first = check(vec![], false, 1);
+        first.check_id = id(21).to_string();
+        let mut second = check(vec![], false, 1);
+        second.check_id = id(22).to_string();
+        session.breadth_depth_checks = vec![first, second];
+        assert_eq!(recorded_check(&session), id(22));
+        // A request that recorded nothing there is nothing to land on.
+        let request = BreadthDepthCheckRequestWire {
+            session_id: "s".into(),
+            command_id: String::new(),
+            areas: vec![],
+        };
+        assert_eq!(request.landing(Uuid::nil()), None);
+        assert_eq!(
+            request.landing(id(22)),
+            Some(Landing::BreadthCheck { id: id(22) })
+        );
+    }
+
+    #[test]
+    fn request_trims_names_and_maps_importance() {
+        let mut draft = drafts(&[" Cost ", "Risk"]);
+        draft.areas[1].high = true;
+        assert_eq!(
+            draft_request(&draft.areas),
+            vec![
+                CheckAreaRequestWire {
+                    label: "Cost".into(),
+                    importance: AreaImportanceWire::Normal
+                },
+                CheckAreaRequestWire {
+                    label: "Risk".into(),
+                    importance: AreaImportanceWire::High
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_check_is_confirmed_only_by_the_same_areas() {
+        let lost = ServerFnError::ServerError {
+            message: "unavailable".into(),
+            code: 500,
+            details: None,
+        };
+        let mut model = typed(&["Cost"]);
+        let Submission::Send(first) = model.submit(id(7)) else {
+            panic!("sent");
+        };
+        let generation = model.generation;
+        assert!(model.settle(generation, Err(lost)).unwrap().0.is_err());
+        assert!(model.retry.unknown);
+        // A changed name is not sent; the earlier request comes first.
+        model.edit(BreadthEdit::Label(0, "Risk".into()));
+        assert_eq!(model.submit(id(7)), Submission::Edited);
+        assert_eq!(model.status, Some(FormStatus::UnconfirmedEdited));
+        // Put back, the same command confirms it.
+        model.edit(BreadthEdit::Label(0, "Cost".into()));
+        let Submission::Send(again) = model.submit(id(7)) else {
+            panic!("sent");
+        };
+        assert_eq!(again.command_id, first.command_id);
+    }
+
+    #[test]
+    fn a_breadth_rejection_says_its_sentence() {
+        let refused = render_view(
+            drafts(&["Cost"]),
+            Issues::none(),
+            Some(FormStatus::Rejected("request denied".into())),
+            None,
+        );
+        assert!(
+            refused.contains("The check could not be run. Your areas are kept; try again."),
+            "{refused}"
+        );
+        assert!(!refused.contains("request denied"), "{refused}");
+        assert!(refused.contains("role=\"alert\""), "{refused}");
+        // The unknown outcome and the rest keep the shared sentences.
+        let unknown = render_view(
+            drafts(&["Cost"]),
+            Issues::none(),
+            Some(FormStatus::Unknown),
+            None,
+        );
+        assert!(
+            unknown.contains("Outcome unknown: the result could not be confirmed."),
+            "{unknown}"
+        );
+        assert!(!unknown.contains("could not be run"), "{unknown}");
+        // Positive control: no status, no line.
+        let none = render_view(drafts(&["Cost"]), Issues::none(), None, None);
+        assert!(!none.contains("role=\"alert\""), "{none}");
     }
 
     #[derive(Clone, PartialEq, Props)]
@@ -717,22 +1094,14 @@ mod tests {
 
     #[component]
     fn PanelHarness(props: PanelProps) -> Element {
-        let session = use_signal(|| Some(props.session.clone()));
-        let pending = use_signal(|| false);
-        rsx! {
-            BreadthDepthChecks {
-                session,
-                pending,
-                onchanged: move |_| {},
-                onfollow: move |_| {},
-            }
-        }
+        let _frame = provide_context(Some(props.session.clone()));
+        rsx! { BreadthDepthChecks { topic_id: id(8).to_string(), onfollow: move |_| {} } }
     }
 
     fn session(checks: Vec<BreadthDepthCheckWire>, remaining: u32) -> AiSessionWire {
         AiSessionWire {
-            session_id: "session".into(),
-            topic_id: "topic".into(),
+            session_id: id(7).to_string(),
+            topic_id: id(8).to_string(),
             question_limit: 3,
             questions_used: 3 - remaining,
             remaining,
@@ -746,6 +1115,16 @@ mod tests {
         }
     }
 
+    /// The opening tag of the element with `id`.
+    fn tag<'a>(html: &'a str, id: &str) -> &'a str {
+        let at = html
+            .find(&format!("id=\"{id}\""))
+            .unwrap_or_else(|| panic!("{id}\n{html}"));
+        let start = html[..at].rfind('<').unwrap();
+        let end = at + html[at..].find('>').unwrap();
+        &html[start..end]
+    }
+
     #[test]
     fn panel_has_only_the_opener_until_it_is_used() {
         let html = render(
@@ -754,77 +1133,72 @@ mod tests {
                 session: session(vec![], 2),
             },
         );
-        assert!(html.contains("id=\"breadth-depth-opener\""));
+        let opener = tag(&html, "breadth-depth-toggle");
+        assert!(opener.contains("aria-expanded=\"false\""), "{html}");
+        assert!(
+            opener.contains("aria-controls=\"breadth-depth-form\""),
+            "{html}"
+        );
         assert!(html.contains("Check breadth and depth"));
-        assert!(!html.contains("<form"), "{html}");
-        assert!(!html.contains("role="));
+        // The form is mounted but hidden until the opener is used.
+        assert!(
+            tag(&html, "breadth-depth-form").contains("hidden=true"),
+            "{html}"
+        );
+        assert!(!html.contains("role="), "{html}");
         assert!(!html.contains("<article"));
-        assert!(!html.contains("disabled"));
+        assert!(!opener.contains("aria-disabled"), "{html}");
     }
 
     #[test]
-    fn panel_lists_results_in_ledger_order_and_disables_the_opener_when_spent() {
+    fn panel_lists_results_in_ledger_order() {
+        let mut second = check(vec![], false, 1);
+        second.check_id = id(21).to_string();
         let html = render(
             PanelHarness,
             PanelProps {
-                session: session(vec![check(vec![], false, 1), check(vec![], false, 1)], 0),
+                session: session(vec![check(vec![], false, 1), second], 2),
             },
         );
         let first = html.find("Breadth and depth check 1").unwrap();
-        let second = html.find("Breadth and depth check 2").unwrap();
-        assert!(first < second);
-        assert!(html.contains("id=\"breadth-depth-opener\""));
-        assert!(html.contains("disabled"));
+        let later = html.find("Breadth and depth check 2").unwrap();
+        assert!(first < later);
         assert!(!html.contains("<article"));
-    }
-
-    fn drafts(labels: &[&str]) -> Vec<AreaDraft> {
-        labels
-            .iter()
-            .enumerate()
-            .map(|(uid, label)| AreaDraft {
-                uid: uid as u32,
-                label: (*label).into(),
-                high: false,
-            })
-            .collect()
+        // No identifier of a check is in the page.
+        assert!(!crate::test_support::has_uuid(&html), "{html}");
     }
 
     #[test]
-    fn client_validation_matches_the_server_rules_and_names_the_first_problem() {
-        assert_eq!(draft_problem(&[]), None);
-        assert_eq!(
-            draft_problem(&drafts(&["Cost", "  "])),
-            Some("Name area 2 or remove it.".into())
+    fn the_opener_and_run_are_blocked_with_the_budget_reason_when_spent() {
+        let html = render(
+            PanelHarness,
+            PanelProps {
+                session: session(vec![check(vec![], false, 1)], 0),
+            },
         );
-        assert_eq!(
-            draft_problem(&drafts(&["Cost", " cost. "])),
-            Some("Area names must be different.".into())
+        let reason = "Question budget exhausted. Unresolved questions remain.";
+        for control in ["breadth-depth-toggle", "breadth-depth-submit"] {
+            let open = tag(&html, control);
+            assert!(open.contains("aria-disabled=\"true\""), "{control}: {html}");
+            assert!(
+                open.contains(&format!("aria-describedby=\"{control}-reason\"")),
+                "{control}: {html}"
+            );
+            assert!(
+                html.contains(&format!(
+                    "<p id=\"{control}-reason\" class=\"action-reason\">{reason}</p>"
+                )),
+                "{control}: {html}"
+            );
+        }
+        // Positive control: with questions left neither is blocked.
+        let html = render(
+            PanelHarness,
+            PanelProps {
+                session: session(vec![], 2),
+            },
         );
-        let long = "x".repeat(81);
-        assert_eq!(
-            draft_problem(&drafts(&[&long])),
-            Some("Keep each area name to 80 characters or fewer.".into())
-        );
-        assert_eq!(draft_problem(&drafts(&[&"x".repeat(80)])), None);
-    }
-
-    #[test]
-    fn request_trims_names_and_maps_importance() {
-        let mut rows = drafts(&[" Cost ", "Risk"]);
-        rows[1].high = true;
-        assert_eq!(
-            draft_request(&rows),
-            vec![
-                CheckAreaRequestWire {
-                    label: "Cost".into(),
-                    importance: AreaImportanceWire::Normal
-                },
-                CheckAreaRequestWire {
-                    label: "Risk".into(),
-                    importance: AreaImportanceWire::High
-                },
-            ]
-        );
+        assert!(!html.contains("aria-disabled"), "{html}");
+        assert!(!html.contains("action-reason"), "{html}");
     }
 }

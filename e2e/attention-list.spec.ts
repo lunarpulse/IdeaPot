@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, attentionText, commandId, composer, expectSelection, goToArea, hydrated, incoming, itemByKey, nextStep, noLeaks, notificationsRegion, openDecision, openHome, openSession, openSettings, openTopic, openUnderstanding, privatePanel, remaining, replay, requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, useSettings, versionShown } from "./support";
+import { answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, attentionText, commandId, composer, expectSelection, goToArea, hydrated, incoming, incomingState, itemByKey, nextStep, noLeaks, notificationsRegion, openDecision, openHome, openSession, openSettings, openTopic, openUnderstanding, privatePanel, recordAnchor, remaining, replay, requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, useSettings, versionShown } from "./support";
 import type { Delivery, Settings } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -84,7 +84,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     const requestLines = ["Normal · Expert requests", `Reason: ${reasons.incoming}`, `Impact: ${handles[0]} is waiting for your answer.`, `Needed action: Answer it or tell ${handles[0]} you cannot answer.`, since, "Unread"];
     const onTopic = itemByKey(observer, request.item_key);
     await expect(onTopic.locator("p")).toHaveText(requestLines);
-    await expect(onTopic.getByRole("link", { name: "Open the request", exact: true })).toHaveAttribute("href", `#incoming-expert-question-${sent.request_id}`);
+    await expect(onTopic.getByRole("link", { name: "Open the request", exact: true })).toHaveAttribute("href", `#${recordAnchor("incoming-request", sent.request_id)}`);
     await expect(onTopic.getByRole("button", { name: "Mark as read", exact: true })).toHaveAccessibleDescription(`Reason: ${reasons.incoming}`);
     // Listed live without a reload, but batched: this document never announced anything.
     await expect(announcement(observer)).toHaveText("");
@@ -94,7 +94,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     expect(home.list.settings).toEqual(EXPERT_DAILY);
     const onHome = itemByKey(observer, request.item_key);
     await expect(onHome.locator("p")).toHaveText([requestLines[0], `Topic: ${fixture.title}`, ...requestLines.slice(1)]);
-    await expect(onHome.getByRole("link", { name: "Open the request", exact: true })).toHaveAttribute("href", `/topic/${fixture.topic}#incoming-expert-question-${sent.request_id}`);
+    await expect(onHome.getByRole("link", { name: "Open the request", exact: true })).toHaveAttribute("href", `/topic/${fixture.topic}#${recordAnchor("incoming-request", sent.request_id)}`);
     await expect(attention(observer).getByText("Change them under Sharing settings in any of your topics.", { exact: true })).toBeVisible();
     for (const secret of secrets) expect(home.text).not.toContain(secret);
     await noLeaks(observer, secrets);
@@ -226,7 +226,7 @@ test("a changed conditional premise reaches every member until the conclusion is
     expect(answerItem).toMatchObject({ category: "expert_requests", importance: "normal", links: [{ label: "Open your request", anchor: `sent-expert-question-${sent.request_id}` }], read: false, announce: true });
     const ownerAnswer = itemByKey(owner, answerItem.item_key);
     await expect(ownerAnswer.locator("p")).toHaveText(["Normal · Expert requests", `Reason: ${reasons.answered}`, "Impact: An expert answer is available to you. It is not your understanding check.", "Needed action: Read the answer.", since, "Unread"]);
-    await expect(ownerAnswer.getByRole("link", { name: "Open your request", exact: true })).toHaveAttribute("href", `#sent-expert-question-${sent.request_id}`);
+    await expect(ownerAnswer.getByRole("link", { name: "Open your request", exact: true })).toHaveAttribute("href", `#${recordAnchor("sent-request", sent.request_id)}`);
     await expect.poll(() => attentionText(owner)).not.toContain(answer);
     await expect.poll(() => announced(owner)).toContain(announcementOf("Expert requests", reasons.answered));
     await markRead(owner, fixture.topic, answerItem.item_key);
@@ -504,6 +504,6 @@ async function answerRequest(page: Page, sent: ExpertRequest, answer: string) {
   ]);
   expect(response.ok()).toBe(true);
   expect((await response.json()).response).toMatchObject({ state: "answered", answer, available: true });
-  await expect(incoming(page).locator(`#incoming-expert-state-${sent.request_id}`)).toHaveText(`Answered — ${handles[0]} can see your answer.`);
+  await expect(incomingState(page, sent)).toHaveText(`Answered — ${handles[0]} can see your answer.`);
 }
 

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import {
-  ask, askButton, askForm, assistantLegacyParts, contextHeader, contextSummary, endpointCommit, expectExperienceFloor, facilitationMode, form, formOpener, formOutcome,
+  ask, askButton, askForm, contextHeader, contextSummary, endpointCommit, expectExperienceFloor, facilitationMode, form, formOpener, formOutcome,
   formUnconfirmedEdited, formUnknown, goToArea, loseNextResponse, mainColumn, onlyIds, openEvidence, openOfficialView, openPrivatePanel, openSession, partialPerspectiveNotice,
   permissionPanel, permissionRow, privatePanel, privatePanelToggle, questionInput, recordAnchor, reloadWorkbench, remaining, seedTopic, shareItem, sharingOutcome, sharingPreview,
   signIn, submitForm, workbench, workbenchRoot,
@@ -130,12 +130,12 @@ test("the private panel opens beside the topic, answers there and leads to the s
     await expect(askButton(page)).toHaveAttribute("aria-disabled", "true");
     await expect(askButton(page)).toHaveAccessibleDescription("Open your private session to ask.");
     const close = privatePanel(page).getByRole("button", { name: "Close private questions", exact: true });
-    await expectExperienceFloor(privatePanel(page), { exclude: assistantLegacyParts(page), present: [openButton, askButton(page), close] });
+    await expectExperienceFloor(privatePanel(page), { present: [openButton, askButton(page), close] });
 
     await openSession(page, "always");
     const budget = await remainingCount(page);
     expect(budget).toBeGreaterThanOrEqual(3);
-    await expectExperienceFloor(privatePanel(page), { exclude: assistantLegacyParts(page), present: [askButton(page), questionInput(page), close] });
+    await expectExperienceFloor(privatePanel(page), { present: [askButton(page), questionInput(page), close] });
 
     // An empty question is refused in the browser: one problem, on the field, which takes the focus; nothing is sent.
     const asks = countPosts(page, "ask_topic_ai");
@@ -145,7 +145,7 @@ test("the private panel opens beside the topic, answers there and leads to the s
     await expect(questionInput(page)).toHaveAttribute("aria-invalid", "true");
     await expect(page.locator("#private-ai-question-error")).toHaveText("Question is required");
     expect(asks()).toBe(0);
-    await expectExperienceFloor(privatePanel(page), { exclude: assistantLegacyParts(page), present: [askButton(page), questionInput(page)] });
+    await expectExperienceFloor(privatePanel(page), { present: [askButton(page), questionInput(page)] });
 
     // A confirmed question lands on its Q&A turn, named by its anchor (never by its identifier).
     const first = `Which evidence is still missing ${fixture.unique}?`;
@@ -320,7 +320,7 @@ test("at 390px the panel stacks after the area and every action stays reachable"
     const question = `Is the narrow layout complete ${fixture.unique}?`;
     const { session } = await ask<Session>(page, question);
     await expect(page.locator(`#${recordAnchor("qa", turnOf(session, question).turn_id)}`)).toBeFocused();
-    await expectExperienceFloor(privatePanel(page), { exclude: assistantLegacyParts(page), present: [askButton(page), questionInput(page)] });
+    await expectExperienceFloor(privatePanel(page), { present: [askButton(page), questionInput(page)] });
 
     // The preview opens at the head of the main column; Back to edit returns to the Q&A's share with the panel as it was.
     const shareFirst = shareItem(privatePanel(page), "Share Q&A 1");

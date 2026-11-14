@@ -5,7 +5,10 @@
 //! understanding check.
 
 use dioxus::prelude::*;
-use ideapot_wire::{AiAnswerWire, ReuseCandidateWire, ReuseContextChangeWire, ReuseSourceWire};
+use ideapot_wire::{
+    normalize_reuse_question, AiAnswerWire, ExpertAnswerCandidateWire, ExpertAnswerSourceWire,
+    ReuseCandidateWire, ReuseContextChangeWire, ReuseSourceWire,
+};
 
 use crate::ai_output::{self, SharingAnswer};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
@@ -206,6 +209,233 @@ pub(crate) fn ReuseAnswers(
     }
 }
 
+/// The first 120 characters of an expert's answer, cut where a list wants it.
+fn expert_answer_summary(answer: &str) -> String {
+    let mut chars = answer.chars();
+    let mut summary: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() {
+        summary.push('…');
+    }
+    summary
+}
+
+/// The heading of the earlier expert answers, a nested section inside the
+/// request composer and a section of its own beside the question.
+#[component]
+fn ReuseHeadingLevel(id: String, nested: bool, text: String) -> Element {
+    rsx! {
+        if nested {
+            h4 { id: "{id}", class: "type-label", "{text}" }
+        } else {
+            h3 { id: "{id}", class: "type-label", "{text}" }
+        }
+    }
+}
+
+#[component]
+fn ExpertAnswerCandidateList(
+    id_prefix: String,
+    heading: String,
+    candidates: Vec<ExpertAnswerCandidateWire>,
+    onuse: EventHandler<String>,
+    onagain: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    if candidates.is_empty() {
+        return rsx! {};
+    }
+    let nested = id_prefix == "composer";
+    rsx! {
+        section { "aria-labelledby": "{id_prefix}-expert-reuse-heading", class: "section stack",
+            ReuseHeadingLevel { id: "{id_prefix}-expert-reuse-heading", nested, text: heading }
+            ul { class: "item-list",
+                for (index, candidate) in candidates.into_iter().enumerate() {
+                    li { key: "{candidate.request_id}", class: "item stack-tight",
+                        p { id: "{id_prefix}-expert-reuse-author-{index}", class: "type-label",
+                            {t.get(Msg::ExpertReuseAnsweredBy { author: candidate.author.clone() }).into_owned()}
+                        }
+                        p { class: "type-meta",
+                            {t.get(Msg::ExpertReuseAskedBy { requester: candidate.requester.clone() }).into_owned()}
+                        }
+                        p { class: "type-meta",
+                            match candidate.source {
+                                ExpertAnswerSourceWire::AnswerToYou => rsx! { "{t.get(Msg::ExpertSourceToYou)}" },
+                                ExpertAnswerSourceWire::YourAnswer => rsx! {
+                                    {t.get(Msg::ExpertSourceYours { requester: candidate.requester.clone() }).into_owned()}
+                                },
+                            }
+                        }
+                        p { class: "pre-wrap",
+                            {t.get(Msg::ExpertQuestionLine { text: candidate.question.clone() }).into_owned()}
+                        }
+                        p {
+                            {t.get(Msg::ExpertAnswerLine { text: expert_answer_summary(&candidate.answer) }).into_owned()}
+                        }
+                        p { class: "type-meta",
+                            {t.get(Msg::ExpertReuseAtVersion { version: candidate.context_topic_version }).into_owned()}
+                        }
+                        if candidate.source == ExpertAnswerSourceWire::AnswerToYou {
+                            p { class: "type-meta", "{t.get(Msg::ExpertNotUnderstanding)}" }
+                        }
+                        if !candidate.changed_context.is_empty() {
+                            p { class: "type-meta",
+                                {t.get(Msg::ReuseContextChanged { changes: change_kinds(&candidate.changed_context) }).into_owned()}
+                            }
+                        }
+                        div { class: "action-row",
+                            ActionControl {
+                                id: "{id_prefix}-expert-reuse-use-{index}",
+                                label: t.get(Msg::ReuseUse).into_owned(),
+                                kind: ActionKind::Secondary,
+                                described_by: Some(format!("{id_prefix}-expert-reuse-author-{index}")),
+                                onclick: {
+                                    let request_id = candidate.request_id.clone();
+                                    move |_| onuse.call(request_id.clone())
+                                },
+                            }
+                            ActionControl {
+                                id: "{id_prefix}-expert-reuse-again-{index}",
+                                label: t.get(Msg::ReuseAskAgain).into_owned(),
+                                kind: ActionKind::Secondary,
+                                described_by: Some(format!("{id_prefix}-expert-reuse-author-{index}")),
+                                onclick: move |_| onagain.call(()),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The full text of a chosen earlier expert answer: human text attributed to
+/// its author, never a generated answer and never an understanding check.
+#[component]
+fn ReusedExpertAnswer(id_prefix: String, candidate: ExpertAnswerCandidateWire) -> Element {
+    let t = use_text();
+    let heading = match candidate.source {
+        ExpertAnswerSourceWire::AnswerToYou => t
+            .get(Msg::ExpertAnswerLabel {
+                expert: candidate.author.clone(),
+            })
+            .into_owned(),
+        ExpertAnswerSourceWire::YourAnswer => t.get(Msg::YourEarlierExpertAnswer).into_owned(),
+    };
+    let nested = id_prefix == "composer";
+    rsx! {
+        section { "aria-labelledby": "{id_prefix}-reused-expert-answer-heading", class: "section stack",
+            ReuseHeadingLevel { id: "{id_prefix}-reused-expert-answer-heading", nested, text: heading }
+            p { class: "pre-wrap",
+                {t.get(Msg::ExpertQuestionLine { text: candidate.question.clone() }).into_owned()}
+            }
+            p { class: "pre-wrap",
+                {t.get(Msg::ExpertAnswerLine { text: candidate.answer.clone() }).into_owned()}
+            }
+        }
+    }
+}
+
+/// Earlier expert answers for the question being written. The question box
+/// passes no recipient (viewer = the asker); the request composer passes the
+/// chosen recipient (viewers = the asker and that recipient). Keyed by the
+/// complete input at the callsite: changing it unmounts this scope, cancelling
+/// the idle timer and in-flight reads. Never submits or fills anything.
+#[component]
+pub(crate) fn ExpertAnswerReuse(
+    id_prefix: String,
+    topic_id: String,
+    question: String,
+    recipient_id: Option<String>,
+    #[props(default)] recipient_handle: Option<String>,
+) -> Element {
+    let t = use_text();
+    let mut dismissed = use_signal(|| false);
+    let mut selection_generation = use_signal(|| 0_u64);
+    let mut selected = use_signal(|| None::<ExpertAnswerCandidateWire>);
+    let mut notice = use_signal(|| None::<Msg>);
+    let lookup_topic_id = topic_id.clone();
+    let lookup_recipient = recipient_id.clone();
+    let mut candidates = use_resource(move || {
+        let topic_id = lookup_topic_id.clone();
+        let question = question.clone();
+        let recipient_id = lookup_recipient.clone();
+        async move {
+            if normalize_reuse_question(&question).chars().count() < 3 {
+                return Ok(Vec::new());
+            }
+            #[cfg(feature = "web")]
+            {
+                gloo_timers::future::TimeoutFuture::new(600).await;
+                crate::expert_request::find_expert_answer_candidates(
+                    topic_id,
+                    question,
+                    recipient_id,
+                )
+                .await
+            }
+            #[cfg(not(feature = "web"))]
+            {
+                let _ = (topic_id, recipient_id);
+                Ok::<_, ServerFnError>(Vec::<ExpertAnswerCandidateWire>::new())
+            }
+        }
+    });
+    let heading = match &recipient_handle {
+        Some(handle) => t
+            .get(Msg::ExpertReuseWith {
+                handle: handle.clone(),
+            })
+            .into_owned(),
+        None => t.get(Msg::ExpertReuseAlone).into_owned(),
+    };
+    rsx! {
+        if !dismissed() {
+            if let Some(Ok(found)) = &*candidates.read_unchecked() {
+                ExpertAnswerCandidateList {
+                    id_prefix: id_prefix.clone(),
+                    heading,
+                    candidates: found.clone(),
+                    onuse: move |request_id: String| {
+                        // Never render the list's cached answer as the selected answer.
+                        dismissed.set(true);
+                        selected.set(None);
+                        notice.set(None);
+                        let generation = selection_generation().wrapping_add(1);
+                        selection_generation.set(generation);
+                        let topic_id = topic_id.clone();
+                        let recipient_id = recipient_id.clone();
+                        spawn(async move {
+                            let result = crate::expert_request::read_expert_answer_candidate(topic_id, request_id, recipient_id).await;
+                            if selection_generation() != generation { return; }
+                            match result {
+                                Ok(Some(candidate)) => selected.set(Some(candidate)),
+                                Ok(None) => notice.set(Some(Msg::ReuseGone)),
+                                Err(_) => {
+                                    dismissed.set(false);
+                                    notice.set(Some(Msg::ReuseLoadFailed));
+                                }
+                            }
+                        });
+                    },
+                    onagain: move |_| {
+                        dismissed.set(true);
+                        candidates.cancel();
+                        selection_generation.with_mut(|generation| *generation = generation.wrapping_add(1));
+                        selected.set(None);
+                        notice.set(None);
+                    },
+                }
+            }
+        }
+        if let Some(candidate) = selected() {
+            ReusedExpertAnswer { id_prefix: id_prefix.clone(), candidate }
+        }
+        if let Some(text) = notice() {
+            FeedbackMessage { id: "{id_prefix}-expert-reuse-notice", tone: Tone::Info, text: t.get(text).into_owned() }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +560,206 @@ mod tests {
         assert!(html.contains("Recorded input"), "{html}");
         assert!(!html.contains("<article"), "{html}");
         assert!(!html.contains("checkbox"), "{html}");
+    }
+
+    fn render<P: Clone + 'static>(root: fn(P) -> Element, props: P) -> String {
+        let mut vdom = VirtualDom::new_with_props(root, props);
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn assert_quiet(html: &str) {
+        for absent in [
+            "<article",
+            "<details",
+            "role=\"status\"",
+            "role=\"alert\"",
+            "ai-generated-notice",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    fn candidate(
+        id: &str,
+        source: ExpertAnswerSourceWire,
+        answer: &str,
+    ) -> ExpertAnswerCandidateWire {
+        ExpertAnswerCandidateWire {
+            request_id: id.into(),
+            source,
+            author: match source {
+                ExpertAnswerSourceWire::AnswerToYou => "jimin".into(),
+                ExpertAnswerSourceWire::YourAnswer => "You".into(),
+            },
+            requester: match source {
+                ExpertAnswerSourceWire::AnswerToYou => "You".into(),
+                ExpertAnswerSourceWire::YourAnswer => "junho".into(),
+            },
+            question: "Which cohort?".into(),
+            answer: answer.into(),
+            context_topic_version: 7,
+            changed_context: vec![
+                ReuseContextChangeWire::Claim,
+                ReuseContextChangeWire::Material,
+            ],
+        }
+    }
+
+    #[component]
+    fn CandidateHarness(
+        id_prefix: String,
+        heading: String,
+        candidates: Vec<ExpertAnswerCandidateWire>,
+    ) -> Element {
+        rsx! {
+            ExpertAnswerCandidateList {
+                id_prefix,
+                heading,
+                candidates,
+                onuse: move |_: String| {},
+                onagain: move |_: ()| {},
+            }
+        }
+    }
+
+    fn render_candidates(
+        id_prefix: &str,
+        heading: &str,
+        candidates: Vec<ExpertAnswerCandidateWire>,
+    ) -> String {
+        render(
+            CandidateHarness,
+            CandidateHarnessProps {
+                id_prefix: id_prefix.into(),
+                heading: heading.into(),
+                candidates,
+            },
+        )
+    }
+
+    #[test]
+    fn expert_answer_candidates_carry_attribution_source_and_reasons() {
+        let long = "x".repeat(130);
+        let html = render_candidates(
+            "private",
+            "Earlier expert answers you can see",
+            vec![
+                candidate("r1", ExpertAnswerSourceWire::AnswerToYou, &long),
+                candidate("r2", ExpertAnswerSourceWire::YourAnswer, "Short answer"),
+            ],
+        );
+        for text in [
+            "aria-labelledby=\"private-expert-reuse-heading\"",
+            "<h3 id=\"private-expert-reuse-heading\"",
+            "Earlier expert answers you can see",
+            "<ul",
+            "Answered by: jimin",
+            "Asked by: You",
+            "Source: An expert answer to your request",
+            "Answered by: You",
+            "Asked by: junho",
+            "Source: Your answer to junho&#39;s request",
+            "Question: Which cohort?",
+            "Answer: Short answer",
+            "Answered at topic version 7",
+            "Context changed since this answer: claim, material",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(
+            html.contains(&format!("Answer: {}…", "x".repeat(120))),
+            "{html}"
+        );
+        assert!(!html.contains(&"x".repeat(121)), "{html}");
+        assert_eq!(
+            html.matches(
+                "An expert&#39;s answer is their own contribution — it is not your understanding check"
+            )
+            .count(),
+            1,
+            "only another member's answer carries the contribution line: {html}"
+        );
+        for id in [
+            "private-expert-reuse-author-0",
+            "private-expert-reuse-author-1",
+        ] {
+            assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1, "{html}");
+            assert_eq!(
+                html.matches(&format!("aria-describedby=\"{id}\"")).count(),
+                2,
+                "{html}"
+            );
+        }
+        assert_eq!(html.matches(">Use this answer</button>").count(), 2);
+        assert_eq!(html.matches(">Ask again</button>").count(), 2);
+        assert!(!html.contains("type=\"submit\""), "{html}");
+        assert_quiet(&html);
+    }
+
+    #[test]
+    fn the_composer_list_is_a_nested_section_naming_the_recipient_and_absent_when_empty() {
+        let html = render_candidates(
+            "composer",
+            "Earlier expert answers you and jimin can see",
+            vec![candidate("r1", ExpertAnswerSourceWire::AnswerToYou, "A-1")],
+        );
+        assert!(
+            html.contains("<h4 id=\"composer-expert-reuse-heading\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("Earlier expert answers you and jimin can see"),
+            "{html}"
+        );
+        assert!(
+            html.contains("id=\"composer-expert-reuse-author-0\""),
+            "{html}"
+        );
+        let empty = render_candidates("composer", "Earlier expert answers", Vec::new());
+        assert!(!empty.contains("<section"), "{empty}");
+        assert!(!empty.contains("Earlier expert answers"), "{empty}");
+    }
+
+    #[component]
+    fn ReusedExpertHarness(id_prefix: String, candidate: ExpertAnswerCandidateWire) -> Element {
+        rsx! { ReusedExpertAnswer { id_prefix, candidate } }
+    }
+
+    #[test]
+    fn a_used_expert_answer_is_full_human_text_and_not_an_understanding_check() {
+        let long = "y".repeat(130);
+        let html = render(
+            ReusedExpertHarness,
+            ReusedExpertHarnessProps {
+                id_prefix: "private".into(),
+                candidate: candidate("r1", ExpertAnswerSourceWire::AnswerToYou, &long),
+            },
+        );
+        for text in [
+            "aria-labelledby=\"private-reused-expert-answer-heading\"",
+            "<h3 id=\"private-reused-expert-answer-heading\"",
+            "Expert answer by jimin · not your understanding check",
+            "Question: Which cohort?",
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(html.contains(&format!("Answer: {long}")), "{html}");
+        assert_quiet(&html);
+        let own = render(
+            ReusedExpertHarness,
+            ReusedExpertHarnessProps {
+                id_prefix: "composer".into(),
+                candidate: candidate("r1", ExpertAnswerSourceWire::YourAnswer, "A-1"),
+            },
+        );
+        assert!(
+            own.contains("<h4 id=\"composer-reused-expert-answer-heading\""),
+            "{own}"
+        );
+        assert!(
+            own.contains("Your earlier expert answer · not an understanding check"),
+            "{own}"
+        );
     }
 }

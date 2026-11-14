@@ -89,21 +89,6 @@ pub(crate) struct SessionAction {
     pub(crate) problem: Option<Msg>,
 }
 
-/// The next value of the panel's `pending` flag and whether the effect holds
-/// it, from whether the forms and session actions are busy, the flag as it
-/// stands and whether the effect held it. A flag raised by something else
-/// (the breadth and depth check) stays raised when the forms settle, and a
-/// form still busy when that check ends raises it again.
-fn settle_pending(busy: bool, pending: bool, held: bool) -> (bool, bool) {
-    if busy {
-        (true, held || !pending)
-    } else if held {
-        (false, false)
-    } else {
-        (pending, false)
-    }
-}
-
 /// The topic frame's state of the private AI panel. The frame sends what the
 /// panel asks (the session actions here, the three forms' requests through
 /// their stores), so a request outlives a screen and a late answer is
@@ -117,15 +102,12 @@ pub(crate) struct AssistantState {
     pub(crate) forms: AssistantForms,
     pub(crate) opening: Signal<SessionAction>,
     pub(crate) resuming: Signal<SessionAction>,
-    /// Whether any request of the panel is under way. The forms and the
-    /// session actions raise it and lower it through one effect; the breadth
-    /// and depth check (entry 22) raises and lowers it itself, and what it
-    /// holds is never lowered by a form that settles meanwhile.
+    /// Whether any request of the panel is under way: the forms', the breadth
+    /// and depth check's and key question reviews' and the session actions',
+    /// raised and lowered by one effect.
     pub(crate) pending: Signal<bool>,
-    /// Whether the effect (not the breadth and depth check) raised `pending`.
-    held: Signal<bool>,
-    pub(crate) expert_draft: Signal<Option<crate::expert_request::ExpertDraft>>,
-    pub(crate) expert_notice: Signal<Option<String>>,
+    /// The breadth and depth check form and the key question reviews.
+    pub(crate) checks: crate::breadth_depth::CheckForms,
     generation: Signal<u64>,
     open_session: Callback<String>,
     resume_session: Callback<()>,
@@ -136,23 +118,16 @@ pub(crate) fn use_assistant_state() -> AssistantState {
     let session = use_signal(|| None::<AiSessionWire>);
     let session_revision = use_signal(|| 0_u64);
     let forms = use_assistant_forms(session_revision);
+    let checks = crate::breadth_depth::use_check_forms(session_revision);
     let opening = use_signal(SessionAction::default);
     let resuming = use_signal(SessionAction::default);
     let pending = use_signal(|| false);
-    let expert_draft = use_signal(|| None);
-    let expert_notice = use_signal(|| None);
     let generation = use_signal(|| 0_u64);
-    let held = use_signal(|| false);
     use_effect(move || {
-        let busy = forms.busy() || opening().busy || resuming().busy;
-        let (now, owned) = settle_pending(busy, pending(), held());
+        let busy = forms.busy() || checks.busy() || opening().busy || resuming().busy;
         let mut pending = pending;
-        if *pending.peek() != now {
-            pending.set(now);
-        }
-        let mut held = held;
-        if *held.peek() != owned {
-            held.set(owned);
+        if *pending.peek() != busy {
+            pending.set(busy);
         }
     });
     let open_session = use_callback(move |topic_id: String| {
@@ -228,9 +203,7 @@ pub(crate) fn use_assistant_state() -> AssistantState {
         opening,
         resuming,
         pending,
-        held,
-        expert_draft,
-        expert_notice,
+        checks,
         generation,
         open_session,
         resume_session,
@@ -238,12 +211,6 @@ pub(crate) fn use_assistant_state() -> AssistantState {
 }
 
 impl AssistantState {
-    /// Something changed the session: the frame reads it again.
-    pub(crate) fn refresh(self) {
-        let mut revision = self.session_revision;
-        revision += 1;
-    }
-
     /// Opens the member's session for the topic; the frame sends it.
     pub(crate) fn open_session(self, topic_id: String) {
         self.open_session.call(topic_id);
@@ -266,14 +233,9 @@ impl AssistantState {
         opening.set(SessionAction::default());
         let mut resuming = self.resuming;
         resuming.set(SessionAction::default());
+        self.checks.reset();
         let mut pending = self.pending;
         pending.set(false);
-        let mut held = self.held;
-        held.set(false);
-        let mut draft = self.expert_draft;
-        draft.set(None);
-        let mut notice = self.expert_notice;
-        notice.set(None);
     }
 }
 
@@ -306,9 +268,10 @@ pub(crate) fn PanelToggle(context: TopicContext) -> Element {
 /// The panel: the private head, the session, the private conversation and
 /// its forms, and the sharing group. Hidden while closed, never unmounted.
 #[component]
-pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String, cursor: String) -> Element {
+pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String) -> Element {
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
+    let expert = frame.expert;
     let context = use_context::<TopicContext>();
     let assistant = frame.assistant;
     let open = (context.assistant)();
@@ -365,39 +328,21 @@ pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String, cursor: 
                     for (index, turn) in current.turns.iter().enumerate() {
                         QaTurn { key: "{index}", index, turn: turn.clone() }
                     }
-                    if let Some(draft) = (assistant.expert_draft)() {
-                        crate::expert_request::ExpertRequestComposer {
-                            key: "{draft.turn_id}",
-                            session: current.clone(),
-                            topic_title: topic_title.clone(),
-                            draft: draft.clone(),
-                            onclose: {
-                                let index = draft.index;
-                                move |_| {
-                                    let mut draft = assistant.expert_draft;
-                                    draft.set(None);
-                                    crate::workbench::restore_focus(&format!("expert-request-opener-{index}"));
+                    // The composer of the turn that is open, a keyed one-item
+                    // list: another turn's composer is another one.
+                    if let Some(draft) = (expert.composing)() {
+                        if expert.forms.request.slot(Uuid::parse_str(&draft.turn_id).unwrap_or_default()).on_demand.read().open {
+                            for draft in [draft] {
+                                crate::expert_forms::ExpertRequestComposer {
+                                    key: "{draft.turn_id}",
+                                    session: current.clone(),
+                                    topic_title: topic_title.clone(),
+                                    draft,
                                 }
-                            },
-                            onsent: {
-                                let index = draft.index;
-                                move |sent: ideapot_wire::ExpertRequestWire| {
-                                    let mut notice = assistant.expert_notice;
-                                    notice.set(Some(crate::expert_request::send_notice(&sent)));
-                                    let mut draft = assistant.expert_draft;
-                                    draft.set(None);
-                                    assistant.refresh();
-                                    crate::workbench::restore_focus(&format!("expert-request-opener-{index}"));
-                                }
-                            },
+                            }
                         }
                     }
-                    crate::expert_request::SentExpertRequests {
-                        session: current.clone(),
-                        refresh: cursor.clone(),
-                        notice: assistant.expert_notice,
-                        onchanged: move |_| assistant.refresh(),
-                    }
+                    crate::expert_records::SentExpertRequests { session: current.clone() }
                 }
                 if let Some(objection) = objection {
                     FeedbackMessage {
@@ -419,9 +364,7 @@ pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String, cursor: 
                 }
                 AskForm { topic_id: topic_id.clone() }
                 crate::breadth_depth::BreadthDepthChecks {
-                    session: assistant.session,
-                    pending: assistant.pending,
-                    onchanged: move |_| assistant.refresh(),
+                    topic_id: topic_id.clone(),
                     onfollow: move |target| follow.call(target),
                 }
                 if let Some(current) = current {
@@ -616,28 +559,7 @@ fn QaTurn(index: usize, turn: AiSessionTurnWire) -> Element {
                         blocked_reason: historical.then(|| t.get(Msg::ShareHistoricalBlocked).into_owned()),
                     }
                 }
-                ActionControl {
-                    id: "expert-request-opener-{index}",
-                    label: t.get(Msg::AskExpertAbout { n }).into_owned(),
-                    kind: ActionKind::Secondary,
-                    busy: (assistant.pending)(),
-                    onclick: {
-                        let turn_id = turn.turn_id.clone();
-                        let follow_up = turn.answer.follow_up.clone();
-                        move |_| {
-                            let mut notice = assistant.expert_notice;
-                            notice.set(None);
-                            let mut draft = assistant.expert_draft;
-                            draft.set(Some(crate::expert_request::ExpertDraft {
-                                index,
-                                turn_id: turn_id.clone(),
-                                question: follow_up.as_ref().map(|f| f.question.clone()).unwrap_or_default(),
-                                reason: follow_up.as_ref().map(|f| f.reason.clone()).unwrap_or_default(),
-                                prefilled: follow_up.is_some(),
-                            }));
-                        }
-                    },
-                }
+                crate::expert_forms::ExpertOpener { index, turn: turn.clone() }
             }
         }
     }
@@ -761,21 +683,72 @@ mod tests {
         Uuid::from_u128(n)
     }
 
-    #[test]
-    fn a_form_settling_never_lowers_what_the_breadth_depth_check_holds() {
-        // Idle: nothing changes.
-        assert_eq!(settle_pending(false, false, false), (false, false));
-        // The forms start and settle: the effect raises the flag and lowers it.
-        assert_eq!(settle_pending(true, false, false), (true, true));
-        assert_eq!(settle_pending(false, true, true), (false, false));
-        // The check holds the flag (it set it), then an insight starts and settles meanwhile:
-        // the flag stays up, because the effect never held it.
-        assert_eq!(settle_pending(true, true, false), (true, false));
-        assert_eq!(settle_pending(false, true, false), (true, false));
-        // The check ends while the insight is still under way: the flag goes up again for it.
-        assert_eq!(settle_pending(true, false, false), (true, true));
-        // A reset that cleared the flag also clears the hold.
-        assert_eq!(settle_pending(false, false, true), (false, false));
+    #[derive(Clone, Copy)]
+    struct PendingProbe {
+        busy: Signal<bool>,
+    }
+
+    #[component]
+    fn PendingHarness() -> Element {
+        let probe = use_context::<PendingProbe>();
+        let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+        let mut model = frame.assistant.checks.breadth.slot(Uuid::nil()).model;
+        use_effect(move || {
+            let busy = (probe.busy)();
+            model.write().retry.pending = busy;
+        });
+        let pending = (frame.assistant.pending)();
+        rsx! { p { "pending={pending}" } }
+    }
+
+    async fn settled(dom: &mut VirtualDom) -> String {
+        for _ in 0..8 {
+            tokio::select! {
+                biased;
+                () = dom.wait_for_work() => {}
+                () = tokio::task::yield_now() => {}
+            }
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dioxus_ssr::render(dom)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_panel_is_pending_while_a_check_runs() {
+        let mut dom = VirtualDom::new(PendingHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || PendingProbe {
+            busy: Signal::new(false),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        dom.provide_root_context(live);
+        let context = dom.in_scope(ScopeId::ROOT, || TopicContext {
+            facts: Signal::new(None),
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: Signal::new(true),
+        });
+        dom.provide_root_context(context);
+        dom.rebuild_in_place();
+        // Positive control: with no check running the panel is not pending.
+        assert!(settled(&mut dom).await.contains("pending=false"));
+        // The check form is under way: the panel is pending, by the one effect.
+        dom.in_runtime(|| {
+            let mut busy = probe.busy;
+            busy.set(true);
+        });
+        assert!(settled(&mut dom).await.contains("pending=true"));
+        // It settles: the flag goes down.
+        dom.in_runtime(|| {
+            let mut busy = probe.busy;
+            busy.set(false);
+        });
+        assert!(settled(&mut dom).await.contains("pending=false"));
     }
 
     #[test]
@@ -859,7 +832,6 @@ mod tests {
             PrivateFacilitator {
                 topic_id: id(7).to_string(),
                 topic_title: "Pilot".to_owned(),
-                cursor: "c1".to_owned(),
             }
         }
     }

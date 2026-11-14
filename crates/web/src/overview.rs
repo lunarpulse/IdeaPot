@@ -1,7 +1,8 @@
 //! The topic overview (`/topic/:id`): the next step first, then the current
 //! context, the rest of what needs the person's attention, and the state of
-//! each area. It has no forms. Client relay, incoming expert requests and the
-//! executions still stand under it until their screens take them over.
+//! each area. Its one place for forms is the requests an expert is asked, which
+//! the recipient answers where they are listed; client relay and the executions
+//! still stand under it until their screens take them over.
 
 use std::rc::Rc;
 
@@ -98,7 +99,7 @@ pub(crate) fn OverviewView(
             }
             AreaStatus { data, understanding, agreement }
             crate::client_relay::ClientRelaySummary { key: "client-relay-summary-{id}", topic_id: id.clone() }
-            crate::expert_request::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
+            crate::expert_records::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
             // Executions were part of the exploration content: hidden (not
             // unmounted) in the official view.
             div { hidden: official,

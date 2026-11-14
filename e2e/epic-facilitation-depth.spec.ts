@@ -8,8 +8,8 @@ import {
   adoptKeyQuestions, aiGeneratedNotice, answerExpertRequest, answerMarker, ask as askPrivately, askButton, attentionItems, attentionReasons, attentionRead, attentionText, checkForm, checkOpener, commandId,
   composeExpertRequest, composer, decisionPanel, disagree, earlierAnswer, events, expectTopicVersion, expertOpener, expertReuse, facilitationMode, findExpertAnswers, findReuseCandidates, form,
   formOpener, goToArea, incoming, incomingRead,
-  kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, probe, proposalsOf,
-  qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentItem, sentList, sessionStatus, shareQaWith,
+  kinds, latestCheck, lookupExpertAnswers, nextStep, noLeaks, noUnderstanding, notShared, openReview, openSession, openTopic, perspectiveReason, privateBlock, privatePanel, privatePanelToggle, probe, proposalsOf,
+  qaArticle, questionInput, remaining, requestPreview, reusedExpert, reuseCandidates, run, runBreadthDepthCheck, sendExpertRequest, sentAnswerLabel, sentItem, sentList, sessionStatus, shareQaWith,
   signIn, submitUnderstanding, topicVersion, understand, understanding, workbench, register,
 } from "./support";
 
@@ -145,7 +145,7 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
     const choice = composer(owner).getByRole("form", { name: "Expert request", exact: true });
     await expect(choice.getByRole("radio")).toHaveCount(2);
     for (const handle of [handles[1], handles[2]]) await expect(choice.getByRole("radio", { name: handle, exact: true })).not.toBeChecked();
-    await choice.getByRole("button", { name: "Cancel", exact: true }).click();
+    await composer(owner).getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(composer(owner)).toHaveCount(0);
 
     const expertQuestion = `Which pilot evidence needs an expert ${unique}?`;
@@ -187,7 +187,7 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
     await answerExpertRequest(expert, sent, answer, handles[0]);
     const item = sentItem(owner, expertQuestion);
     await expect(item.getByText(`Answered by ${handles[1]}.`, { exact: true })).toBeVisible();
-    await expect(item.locator(`#sent-expert-answer-label-${sent.request_id}`)).toHaveText(`Expert answer by ${handles[1]} · not your understanding check`);
+    await expect(sentAnswerLabel(owner, sent)).toHaveText(`Expert answer by ${handles[1]} · not your understanding check`);
     await expect(item.getByText(`Answer: ${answer}`, { exact: true })).toBeVisible();
     const ownerRead = await answered;
     expect(ownerRead.list.items.find(entry => entry.reason === reasons.answered)).toMatchObject({
@@ -221,7 +221,7 @@ test("a chosen facilitation mode, existing answers, an expert exchange and each 
     });
     expect(toBystander).toEqual([]);
     await expect(composer(owner).locator('[aria-labelledby="composer-expert-reuse-heading"]')).toHaveCount(0);
-    await composer(owner).getByRole("form", { name: "Expert request", exact: true }).getByRole("button", { name: "Cancel", exact: true }).click();
+    await composer(owner).getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(composer(owner)).toHaveCount(0);
 
     // Fence: a later public material proves the expert exchange was already judged for the bystander.
@@ -269,7 +269,8 @@ test("a breadth and depth check's private questions hold only their owner's alig
     await goToArea(owner, "understanding");
     const v = await topicVersion(owner);
 
-    // A check with one requested area proposes two private questions and spends one question.
+    // A check with one requested area proposes two private questions and spends one question. (The area move kept the panel open.)
+    await expect(privatePanelToggle(owner)).toHaveAttribute("aria-expanded", "true");
     await checkOpener(owner).click();
     await checkForm(owner).getByRole("button", { name: "Add area", exact: true }).click();
     await checkForm(owner).getByLabel("Area 1", { exact: true }).fill(`Pilot scope ${unique}`);
@@ -351,6 +352,7 @@ test("a breadth and depth check's private questions hold only their owner's alig
     const ownerList = (await ownerChanged).list;
     const outdated = attentionReasons(ownerList).find(reason => reason.startsWith(`The topic changed after your understanding check at Topic v${v} (`))!;
     expect(attentionReasons(ownerList)).toEqual([reasons.claimChanged, outdated, dissent].sort());
+    await expect(privatePanelToggle(owner)).toHaveAttribute("aria-expanded", "true");
     await facilitationMode(owner).selectOption("clarification");
     expect(await findReuseCandidates<Candidate>(owner, question)).toEqual([]);
     expect(attentionReasons((await expertRead).list)).toEqual([dissent]);
@@ -432,6 +434,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
     // Adopting the proposals is not asking: it still works and spends nothing.
     await goToArea(owner, "understanding");
     const v = await topicVersion(owner);
+    await expect(privatePanelToggle(owner)).toHaveAttribute("aria-expanded", "true");
     const review = await openReview(proposalsOf(owner, 1), "Review proposed questions");
     const adoption = await adoptKeyQuestions<AdoptPayload, Session>(owner, review);
     expect(adoption.response.remaining).toBe(0);
@@ -439,6 +442,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
     await expect(privateBlock(owner).getByText(costQuestion, { exact: true })).toBeVisible();
     await noUnderstanding(owner);
     await goToArea(owner, "overview");
+    await expect(privatePanelToggle(owner)).toHaveAttribute("aria-expanded", "true");
 
     // A request that cannot be sent is saved as unresolved and never reaches the expert.
     const second = { question: `Second expert question ${unique}`, reason: `Second expert reason ${unique}` };
@@ -517,7 +521,7 @@ test("an exhausted session still adopts questions and receives an expert answer,
     await removed;
     await expect(firstItem.getByText("Answered — this answer is no longer available.", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(firstItem).not.toContainText(first.answer);
-    await expect(firstItem.locator(`#sent-expert-answer-label-${firstSent.request_id}`)).toHaveCount(0);
+    await expect(sentAnswerLabel(owner, firstSent)).toHaveCount(0);
     await expect(held.locator("p").first()).toHaveText("To: a former topic member");
     await expect(held.locator("p").last()).toHaveText(pendingHidden);
     await expect(remaining(owner)).toHaveText("Remaining questions: 1");

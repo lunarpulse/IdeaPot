@@ -386,6 +386,9 @@ pub(crate) struct PanelFrame {
     /// is open: a refusal clears all three.
     pub(crate) assistant: crate::private_facilitator::AssistantState,
     pub(crate) sharing: crate::sharing_preview::SharingState,
+    /// The expert requests the member sent and was sent, and the composer.
+    pub(crate) expert: crate::expert_records::ExpertState,
+    pub(crate) suggestions: crate::wording_suggestions::SuggestionState,
     pub(crate) open: Signal<bool>,
 }
 
@@ -409,6 +412,8 @@ pub(crate) fn use_frame_refusal(
         agreement_forms,
         assistant,
         sharing,
+        expert,
+        suggestions,
         open,
     } = panels;
     let fresh = earlier
@@ -432,6 +437,8 @@ pub(crate) fn use_frame_refusal(
                 agreement_forms.reset();
                 assistant.reset();
                 sharing.reset();
+                expert.reset();
+                suggestions.reset();
                 let mut open = open;
                 open.set(false);
             }
@@ -544,6 +551,12 @@ pub(crate) struct TopicFrameState {
     pub(crate) assistant: crate::private_facilitator::AssistantState,
     /// What the member chose to share, the open preview and its requests.
     pub(crate) sharing: crate::sharing_preview::SharingState,
+    /// The expert requests the member sent and was sent, the composer and the
+    /// forms that answer them, kept beyond any screen.
+    pub(crate) expert: crate::expert_records::ExpertState,
+    /// The AI wording suggestion request of the decision screen: its retained
+    /// request and what it left, kept beyond that screen.
+    pub(crate) suggestions: crate::wording_suggestions::SuggestionState,
     pub(crate) workbench: WorkbenchRead,
     /// The understanding and the agreement reads: one read each for the four
     /// screens (the overview's state line, the member table of the
@@ -952,6 +965,8 @@ mod tests {
         let assistant = crate::private_facilitator::use_assistant_state();
         let sharing =
             crate::sharing_preview::use_sharing_state(assistant.session, use_signal(|| 0_u64));
+        let expert = crate::expert_records::use_expert_state(assistant.session_revision);
+        let suggestions = crate::wording_suggestions::use_suggestion_state(assistant.session);
         let open = use_signal(|| true);
         let key = Uuid::from_u128(9);
         // A draft in every store the refusal must clear.
@@ -972,6 +987,39 @@ mod tests {
             selection.set(vec![ideapot_wire::ShareSelectionWire::Material {
                 material_id: key,
             }]);
+            // The expert requests and the checks: an open composer, the
+            // sentences of both lists, a check being written and a review's
+            // count.
+            let mut composing = expert.composing;
+            composing.set(Some(crate::expert_forms::ExpertDraft {
+                index: 0,
+                turn_id: key.to_string(),
+                question: String::new(),
+                reason: String::new(),
+                prefilled: false,
+            }));
+            let mut notice = expert.notice;
+            notice.set(Some(crate::expert_records::SentNotice::Withdrawn));
+            let mut outcome = expert.incoming_outcome;
+            outcome.set(Some(crate::expert_records::IncomingOutcome::Withdrawn(key)));
+            let mut check = assistant.checks.breadth.slot(Uuid::nil()).model;
+            check
+                .write()
+                .draft
+                .areas
+                .push(crate::breadth_depth::AreaDraft {
+                    uid: 0,
+                    label: "Cost".into(),
+                    high: false,
+                });
+            let mut adopting = assistant.checks.adopting;
+            adopting.write().insert(key, 2);
+            // A suggestion request whose outcome is unknown, and a replacement
+            // waiting to be confirmed.
+            let mut request = suggestions.request;
+            request.write().unknown = true;
+            let mut confirm = suggestions.confirm;
+            confirm.set(Some(2));
         });
         let purge = use_callback(|_: Refusal| {});
         let refusal = use_frame_refusal(
@@ -984,6 +1032,8 @@ mod tests {
                 agreement_forms,
                 assistant,
                 sharing,
+                expert,
+                suggestions,
                 open,
             },
             probe.latch,
@@ -1004,9 +1054,24 @@ mod tests {
         let session = assistant.session.read().is_some();
         let selection = sharing.selection.read().len();
         let open = open();
+        let composing = expert.composing.read().is_some();
+        let notice = expert.notice.read().is_some();
+        let outcome = expert.incoming_outcome.read().is_some();
+        let check_draft = assistant
+            .checks
+            .breadth
+            .slot(Uuid::nil())
+            .model
+            .read()
+            .draft
+            .areas
+            .len();
+        let adopting = assistant.checks.adopting.read().len();
+        let suggestion = suggestions.request.read().unknown;
+        let confirm = suggestions.confirm.read().is_some();
         rsx! {
             p {
-                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open}"
+                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm}"
             }
         }
     }
@@ -1047,7 +1112,7 @@ mod tests {
             // refusal.
             let before = settled(&mut dom).await;
             assert!(
-                before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true question=What matters? session=true selection=1 open=true"),
+                before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true question=What matters? session=true selection=1 open=true composing=true notice=true outcome=true check_draft=1 adopting=1 suggestion=true confirm=true"),
                 "{before}"
             );
             // The panel read is refused: the refusal screen's refusal is in
@@ -1060,7 +1125,7 @@ mod tests {
             });
             let after = settled(&mut dom).await;
             assert!(
-                after.contains("refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false question= session=false selection=0 open=false"),
+                after.contains("refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false question= session=false selection=0 open=false composing=false notice=false outcome=false check_draft=0 adopting=0 suggestion=false confirm=false"),
                 "refusing {refusing}: {after}"
             );
             assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());

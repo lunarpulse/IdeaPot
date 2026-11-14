@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
-import { askButton, breadthDepthChecks, checkForm, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openSession, privatePanel, probe, questionInput, ready, readyOverview, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
+import { askButton, breadthDepthChecks, checkForm, checkHeading, checkOpener as opener, events, kinds, missingMemberPerspectives, noLeaks, noUnderstanding, openEvidence, openPrivatePanel, openSession, privatePanel, probe, questionInput, ready, readyOverview, recordAnchor, remaining, replay, routes, run, sessionStatus, signIn } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
@@ -66,7 +66,11 @@ test("a private breadth and depth check shows requested and missing areas and mi
     await form.getByRole("button", { name: "Add area", exact: true }).click();
     const writes = observeChecks(owner);
     await form.getByRole("button", { name: "Run check", exact: true }).click();
-    await expect(form.getByRole("alert")).toHaveText("Name area 1 or remove it.");
+    await expect(form.getByRole("alert")).toHaveText("Not submitted: 1 field needs attention.");
+    const unnamed = form.getByLabel("Area 1", { exact: true });
+    await expect(unnamed).toHaveAttribute("aria-invalid", "true");
+    await expect(unnamed).toHaveAccessibleDescription("Name area 1 or remove it.");
+    await expect(unnamed).toBeFocused();
     expect(writes.requests).toEqual([]);
     writes.stop();
 
@@ -102,7 +106,8 @@ test("a private breadth and depth check shows requested and missing areas and mi
     // The result appears without a reload, in the contract's order, and focus moves to it.
     const section = result(owner, 1);
     await expect(section).toHaveCount(1);
-    await expect(owner.locator("#breadth-depth-heading-1")).toBeFocused();
+    await expect(checkHeading(owner, 1)).toBeFocused();
+    await expect(checkHeading(owner, 1)).toHaveAttribute("id", recordAnchor("breadth-depth-check", check.check_id));
     await expect(remaining(owner)).toHaveText(`Remaining questions: ${left - 1}`);
     await expect(form).toHaveCount(0);
     const rows = section.locator("li[data-coverage]");

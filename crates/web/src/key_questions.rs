@@ -1,24 +1,67 @@
-//! S-03 key-question proposals of one breadth and depth check: what the AI
+//! Key-question proposals of one breadth and depth check: what the AI
 //! proposed to the check's owner, and the owner's review that adds chosen
 //! questions to their own private understanding check. Nothing here is
-//! visible to anyone else, and nothing is anyone's understanding.
+//! visible to anyone else, and nothing is anyone's understanding. The review
+//! is a form on the shared form behaviour (every problem at once, the first
+//! one taking the focus) whose state and request are the topic frame's, and a
+//! confirmed review lands on the line that says the questions were added.
 
 use dioxus::prelude::*;
+use ideapot_kernel::Uuid;
 use ideapot_wire::{
-    AdoptKeyQuestionInputWire, AdoptKeyQuestionsWire, AiSessionWire, KeyQuestionProposalsWire,
-    ProposalStatusWire, ProposedKeyQuestionWire,
+    AdoptKeyQuestionInputWire, AdoptKeyQuestionsWire, KeyQuestionProposalsWire, ProposalStatusWire,
+    ProposedKeyQuestionWire,
 };
+
+use crate::command::Command;
+use crate::controls::{CheckOption, ChoiceGroup, FeedbackMessage, InputControl, Tone};
+use crate::form::{
+    record_anchor, use_form, FormDisclosure, FormRequest, FormShell, FormSpec, FormStatus, Issue,
+    Issues, Landing, LandingReads,
+};
+use crate::i18n::{use_text, Msg};
+use crate::topic_frame::TopicFrameState;
 
 const MAX_QUESTION_CHARS: usize = 300;
 
-/// The generated-content label, always shown with AI-written text.
-const GENERATED_LABEL: &str = "생성된 내용(검증 아님)";
+// ── The request ───────────────────────────────────────────────────────────
+
+impl Command for AdoptKeyQuestionsWire {
+    fn command_id(&self) -> Uuid {
+        Uuid::parse_str(&self.command_id).unwrap_or_else(|_| Uuid::nil())
+    }
+
+    fn with_command_id(self, command_id: Uuid) -> Self {
+        Self {
+            command_id: command_id.to_string(),
+            ..self
+        }
+    }
+}
+
+impl FormRequest for AdoptKeyQuestionsWire {
+    /// The record of the adoption is the check it adds the questions of.
+    async fn send(self) -> Result<Uuid, ServerFnError> {
+        let check = Uuid::parse_str(&self.check_id).unwrap_or_else(|_| Uuid::nil());
+        crate::routes::adopt_key_questions(self).await?;
+        Ok(check)
+    }
+
+    fn landing(&self, recorded: Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::KeyQuestionsAdopted {
+            check: recorded,
+            past: None,
+        })
+    }
+}
+
+// ── The form ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct QuestionDraft {
-    proposal: u32,
-    included: bool,
-    text: String,
+pub(crate) struct QuestionDraft {
+    pub(crate) proposal: u32,
+    pub(crate) included: bool,
+    pub(crate) text: String,
 }
 
 fn drafts_of(questions: &[ProposedKeyQuestionWire]) -> Vec<QuestionDraft> {
@@ -32,110 +75,339 @@ fn drafts_of(questions: &[ProposedKeyQuestionWire]) -> Vec<QuestionDraft> {
         .collect()
 }
 
-/// The first problem the server would refuse the selection for, with the
-/// message shown. `None` means the draft can be sent.
-fn draft_problem(drafts: &[QuestionDraft]) -> Option<String> {
-    if !drafts.iter().any(|draft| draft.included) {
-        return Some("Include at least one question, or cancel.".to_owned());
-    }
-    for draft in drafts.iter().filter(|draft| draft.included) {
-        let text = draft.text.trim();
-        if text.is_empty() {
-            return Some(format!(
-                "Write question {} or leave it out.",
-                draft.proposal
-            ));
-        }
-        if text.chars().any(char::is_control) {
-            return Some(format!("Keep question {} on one line.", draft.proposal));
-        }
-        if text.chars().count() > MAX_QUESTION_CHARS {
-            return Some("Keep each question to 300 characters or fewer.".to_owned());
-        }
-    }
-    None
+/// What the review reads from the frame at each touch: the session, the check
+/// and the questions it proposed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewCtx {
+    pub(crate) session_id: String,
+    pub(crate) check_id: String,
+    pub(crate) questions: Vec<ProposedKeyQuestionWire>,
 }
 
-fn selection(drafts: &[QuestionDraft]) -> Vec<(u32, String)> {
-    drafts
-        .iter()
-        .filter(|draft| draft.included)
-        .map(|draft| (draft.proposal, draft.text.trim().to_owned()))
-        .collect()
+/// The selection being reviewed: every proposed question starts included and
+/// as the AI wrote it, until the member touches the form.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ReviewDraft {
+    pub(crate) session_id: String,
+    pub(crate) check_id: String,
+    pub(crate) questions: Vec<QuestionDraft>,
 }
 
-fn failure_text(message: &str) -> &'static str {
-    if message.contains("These proposals are out of date") {
-        "These proposals are out of date. Run a new check to get current questions."
-    } else if message.contains("These proposals are no longer available") {
-        "These proposals are no longer available."
-    } else if message.contains("conflicts with current state") {
-        "The topic changed while you were reviewing. Your edits are kept; try again."
+impl ReviewDraft {
+    /// The chosen questions, trimmed, in proposal order.
+    fn selection(&self) -> Vec<(u32, String)> {
+        self.questions
+            .iter()
+            .filter(|draft| draft.included)
+            .map(|draft| (draft.proposal, draft.text.trim().to_owned()))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReviewEdit {
+    Include(u32, bool),
+    Text(u32, String),
+}
+
+/// The fields of the review; the declaration order is the screen order. The
+/// first group takes the problem of an empty selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ReviewField {
+    Included,
+    Question(u32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct KeyQuestionReviewSpec;
+
+impl FormSpec for KeyQuestionReviewSpec {
+    type Draft = ReviewDraft;
+    type Field = ReviewField;
+    type Edit = ReviewEdit;
+    type Ctx = ReviewCtx;
+    type Request = AdoptKeyQuestionsWire;
+    const FOLLOWS_READ: bool = true;
+
+    fn initial(ctx: &ReviewCtx) -> ReviewDraft {
+        ReviewDraft {
+            session_id: ctx.session_id.clone(),
+            check_id: ctx.check_id.clone(),
+            questions: drafts_of(&ctx.questions),
+        }
+    }
+
+    fn apply(draft: &mut ReviewDraft, edit: ReviewEdit) -> ReviewField {
+        match edit {
+            ReviewEdit::Include(proposal, included) => {
+                if let Some(row) = draft
+                    .questions
+                    .iter_mut()
+                    .find(|row| row.proposal == proposal)
+                {
+                    row.included = included;
+                }
+                ReviewField::Included
+            }
+            ReviewEdit::Text(proposal, text) => {
+                if let Some(row) = draft
+                    .questions
+                    .iter_mut()
+                    .find(|row| row.proposal == proposal)
+                {
+                    row.text = text;
+                }
+                ReviewField::Question(proposal)
+            }
+        }
+    }
+
+    /// The server's rules for a selection, every problem at once: one
+    /// question at least, and each chosen question written, on one line and
+    /// short. A question left out is never checked.
+    fn validate(draft: &ReviewDraft) -> Issues<ReviewField> {
+        let mut issues = Vec::new();
+        if !draft.questions.iter().any(|row| row.included) {
+            issues.push(Issue {
+                field: ReviewField::Included,
+                message: Msg::IncludeAtLeastOne,
+            });
+        }
+        for row in draft.questions.iter().filter(|row| row.included) {
+            let text = row.text.trim();
+            let message = if text.is_empty() {
+                Some(Msg::WriteQuestionOrLeave { p: row.proposal })
+            } else if text.chars().any(char::is_control) {
+                Some(Msg::QuestionOneLine { p: row.proposal })
+            } else if text.chars().count() > MAX_QUESTION_CHARS {
+                Some(Msg::QuestionTooLong)
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                issues.push(Issue {
+                    field: ReviewField::Question(row.proposal),
+                    message,
+                });
+            }
+        }
+        Issues::new(issues)
+    }
+
+    /// Leaving a question out ends its own problem.
+    fn revalidates(field: ReviewField) -> bool {
+        field == ReviewField::Included
+    }
+
+    fn request(_topic_id: Uuid, draft: &ReviewDraft) -> AdoptKeyQuestionsWire {
+        AdoptKeyQuestionsWire {
+            session_id: draft.session_id.clone(),
+            command_id: String::new(),
+            check_id: draft.check_id.clone(),
+            questions: draft
+                .selection()
+                .into_iter()
+                .map(|(proposal, question)| AdoptKeyQuestionInputWire { proposal, question })
+                .collect(),
+        }
+    }
+
+    fn field_id(field: ReviewField, base: &str) -> String {
+        match field {
+            ReviewField::Included => format!("{base}-proposal-1"),
+            ReviewField::Question(proposal) => format!("{base}-question-{proposal}"),
+        }
+    }
+
+    /// The server's refusals are general sentences; none belongs to a field.
+    fn server_field(_message: &str) -> Option<ReviewField> {
+        None
+    }
+
+    fn refresh_pin(draft: &mut ReviewDraft, ctx: &ReviewCtx) {
+        draft.session_id = ctx.session_id.clone();
+        draft.check_id = ctx.check_id.clone();
+    }
+}
+
+/// What the web says of a refused review: the server's sentence decides which
+/// of four, the text itself is never shown.
+pub(crate) fn review_refusal(message: &str) -> Msg {
+    if message.contains(crate::routes::PROPOSALS_OUT_OF_DATE) {
+        Msg::ProposalsOutOfDate
+    } else if message.contains(crate::routes::PROPOSALS_GONE) {
+        Msg::ProposalsGone
+    } else if message.contains(crate::routes::STATE_CONFLICT) {
+        Msg::ReviewConflict
     } else {
-        "The questions could not be added. Your edits are kept; try again."
+        Msg::ReviewNotAdded
     }
 }
 
-/// The proposals block of one stored check. The review form is not in the DOM
-/// until its button is used.
+/// The review form as drawn: what to choose, then one block per proposed
+/// question (include, edit, the points the AI says to check). A refused review
+/// says its own sentence; an unknown outcome and the rest say the shared ones.
+#[component]
+pub(crate) fn ReviewFormView(
+    base: String,
+    proposals: KeyQuestionProposalsWire,
+    draft: ReviewDraft,
+    issues: Issues<ReviewField>,
+    status: Option<FormStatus>,
+    busy: bool,
+    #[props(default)] onedit: EventHandler<ReviewEdit>,
+    #[props(default)] onsubmit: EventHandler<()>,
+) -> Element {
+    let t = use_text();
+    let refusal = match &status {
+        Some(FormStatus::Rejected(text)) => Some(review_refusal(text)),
+        _ => None,
+    };
+    rsx! {
+        FormShell {
+            base: base.clone(),
+            name: t.get(Msg::ReviewFormName).into_owned(),
+            submit: t.get(Msg::AddToMyCheck).into_owned(),
+            working: t.get(Msg::AddingQuestions).into_owned(),
+            busy,
+            status: if refusal.is_some() { None } else { status },
+            onsubmit,
+            p { "{t.get(Msg::ReviewHelpChoose)}" }
+            p { "{t.get(Msg::ReviewHelpHolds)}" }
+            if proposals.replaces_current {
+                p { "{t.get(Msg::ReviewReplaces)}" }
+            }
+            for (index, question) in proposals.questions.iter().enumerate() {
+                {
+                    let proposal = question.proposal;
+                    let row = draft.questions.iter().find(|row| row.proposal == proposal);
+                    rsx! {
+                        ChoiceGroup {
+                            key: "{proposal}",
+                            id: "{base}-proposal-{proposal}",
+                            legend: t.get(Msg::ProposedQuestion { p: proposal }).into_owned(),
+                            error: if index == 0 {
+                                issues
+                                    .message_of(ReviewField::Included)
+                                    .map(|message| t.get(message.clone()).into_owned())
+                            } else {
+                                None
+                            },
+                            CheckOption {
+                                id: "{base}-include-{proposal}",
+                                label: t.get(Msg::IncludeQuestion { p: proposal }).into_owned(),
+                                checked: row.is_none_or(|row| row.included),
+                                onchange: move |event: FormEvent| onedit.call(ReviewEdit::Include(proposal, event.checked())),
+                            }
+                            InputControl {
+                                id: KeyQuestionReviewSpec::field_id(ReviewField::Question(proposal), &base),
+                                label: t.get(Msg::QuestionN { p: proposal }).into_owned(),
+                                multiline: true,
+                                value: Some(row.map(|row| row.text.clone()).unwrap_or_default()),
+                                error: issues
+                                    .message_of(ReviewField::Question(proposal))
+                                    .map(|message| t.get(message.clone()).into_owned()),
+                                oninput: move |event: FormEvent| onedit.call(ReviewEdit::Text(proposal, event.value())),
+                            }
+                            if !question.misunderstandings.is_empty() {
+                                p { "{t.get(Msg::ReviewMisunderstandings)}" }
+                                ul { class: "stack-tight",
+                                    for (position, text) in question.misunderstandings.iter().enumerate() {
+                                        li { key: "{position}", class: "pre-wrap", "{text}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(refusal) = refusal {
+                FeedbackMessage {
+                    id: "{base}-status",
+                    tone: Tone::Error,
+                    text: t.get(refusal).into_owned(),
+                }
+            }
+        }
+    }
+}
+
+/// The proposals block of one stored check. The review form is hidden, not
+/// unmounted, until its button is used.
 #[component]
 pub(crate) fn KeyQuestionProposals(
     number: usize,
-    session_id: String,
     check_id: String,
     proposals: Option<KeyQuestionProposalsWire>,
-    onadopted: EventHandler<AiSessionWire>,
 ) -> Element {
-    let mut open = use_signal(|| false);
-    let mut drafts = use_signal(Vec::<QuestionDraft>::new);
-    let mut problem = use_signal(|| None::<String>);
-    let mut running = use_signal(|| false);
-    let mut status = use_signal(|| None::<String>);
-    // The same (check, selection) keeps one command id until it succeeds, so
-    // a retry after a lost response records one set.
-    let mut retry = use_signal(|| None::<(Vec<(u32, String)>, String)>);
-    let mut focus_target = use_signal(|| None::<String>);
-    let status_id = format!("key-question-status-{number}");
-    let review_id = format!("key-question-review-{number}");
-    use_effect(move || {
-        let _ = status();
-        if let Some(target) = focus_target() {
-            crate::workbench::restore_focus(&target);
-            focus_target.set(None);
-        }
-    });
+    let t = use_text();
+    let frame = use_context::<TopicFrameState>();
+    let assistant = frame.assistant;
+    let key = Uuid::parse_str(&check_id).unwrap_or_default();
+    let session = (assistant.session)();
+    let base = format!("key-question-review-{number}");
+    let topic = session
+        .as_ref()
+        .and_then(|current| Uuid::parse_str(&current.topic_id).ok())
+        .unwrap_or_default();
+    let ctx = ReviewCtx {
+        session_id: session
+            .as_ref()
+            .map(|current| current.session_id.clone())
+            .unwrap_or_default(),
+        check_id: check_id.clone(),
+        questions: proposals
+            .as_ref()
+            .map(|proposals| proposals.questions.clone())
+            .unwrap_or_default(),
+    };
+    let form = use_form(assistant.checks.review, key, topic, base.clone(), 0);
+    let (draft, issues, status, busy) = form.shown(&ctx);
+    let on_demand = form.slot.on_demand;
+    let (editing, submitting) = (form.clone(), form.clone());
+    let (edit_ctx, submit_ctx) = (ctx.clone(), ctx);
     let Some(proposals) = proposals else {
         return rsx! {
-            div { "data-component": "key-question-proposals", class: "mt-3",
-                h4 { "Proposed key questions for you" }
-                p { "The AI proposed no key questions in this check." }
+            div { "data-component": "key-question-proposals", class: "key-question-proposals",
+                h4 { "{t.get(Msg::ProposedKeyQuestions)}" }
+                p { "{t.get(Msg::ProposalsNone)}" }
             }
         };
     };
     let shown = !proposals.questions.is_empty();
     let current = proposals.status == ProposalStatusWire::Current;
-    let busy = running();
+    let adopted = proposals.adopted_for_topic_version;
+    let adopting = assistant.checks.adopting;
+    // The sentence beside the opener after a confirmed review: how many
+    // questions the review added, and for which topic version.
+    let outcome = match ((adopting)().get(&key).copied(), adopted) {
+        (Some(count), Some(version)) => Msg::QuestionsAdded { count, version },
+        (Some(count), None) => Msg::QuestionsAddedNoVersion { count },
+        (None, Some(version)) => Msg::AddedFor { version },
+        (None, None) => Msg::QuestionsAddedNoVersion { count: 0 },
+    };
+    let adopted_anchor = record_anchor("key-question-adopted", &key);
     rsx! {
-        div { "data-component": "key-question-proposals", class: "mt-3",
-            h4 { "Proposed key questions for you" }
+        div { "data-component": "key-question-proposals", class: "key-question-proposals",
+            h4 { "{t.get(Msg::ProposedKeyQuestions)}" }
             if proposals.status == ProposalStatusWire::Current {
-                p { "Generated by the AI from this check, for you only. They are not part of your understanding check until you add them." }
+                p { "{t.get(Msg::ProposalsCurrent)}" }
             } else if proposals.status == ProposalStatusWire::Stale {
-                p { "These proposals are out of date because evidence they used changed. Run a new check to get current questions." }
+                p { "{t.get(Msg::ProposalsStale)}" }
             } else {
-                p { "These proposals are no longer available because access to a source they used changed." }
+                p { "{t.get(Msg::ProposalsRevoked)}" }
             }
             if shown {
-                p { "{GENERATED_LABEL}" }
-                ol { class: "mt-2 list-decimal pl-6",
+                p { "{t.get(Msg::AiGeneratedMarker)}" }
+                ol { class: "stack-tight",
                     for question in proposals.questions.iter() {
-                        li { key: "{question.proposal}", class: "mt-2",
-                            p { class: "whitespace-pre-wrap", "{question.question}" }
+                        li { key: "{question.proposal}", class: "stack-tight",
+                            p { class: "pre-wrap", "{question.question}" }
                             if !question.misunderstandings.is_empty() {
-                                p { "Possible misunderstandings to check:" }
-                                ul { class: "list-disc pl-6",
+                                p { "{t.get(Msg::PossibleMisunderstandings)}" }
+                                ul { class: "stack-tight",
                                     for (index, text) in question.misunderstandings.iter().enumerate() {
-                                        li { key: "{index}", class: "whitespace-pre-wrap", "{text}" }
+                                        li { key: "{index}", class: "pre-wrap", "{text}" }
                                     }
                                 }
                             }
@@ -144,189 +416,62 @@ pub(crate) fn KeyQuestionProposals(
                 }
             }
             if current {
-                if let Some(version) = proposals.adopted_for_topic_version {
-                    p { "Added to your understanding check for Topic v{version}." }
-                }
-                button {
-                    r#type: "button",
-                    id: "{review_id}",
-                    class: "mt-2 w-fit rounded border border-border-default px-4 py-3 text-ink",
-                    onclick: {
-                        let questions = proposals.questions.clone();
-                        move |_| {
-                            drafts.set(drafts_of(&questions));
-                            problem.set(None);
-                            status.set(None);
-                            open.set(true);
-                        }
-                    },
-                    if proposals.adopted_for_topic_version.is_some() { "Review again" } else { "Review proposed questions" }
+                if let Some(version) = adopted {
+                    p {
+                        id: "{adopted_anchor}",
+                        tabindex: "-1",
+                        class: "focus-target",
+                        {t.get(Msg::AddedFor { version }).into_owned()}
+                    }
                 }
             }
-            if let Some(text) = status() {
-                p { id: "{status_id}", role: "status", tabindex: "-1", "{text}" }
-            }
-            if current && open() {
-                form {
-                    "aria-label": "Review proposed key questions",
-                    class: "mt-3 flex flex-col gap-3 rounded border border-rule p-4",
-                    onsubmit: {
-                        let session_id = session_id.clone();
-                        let check_id = check_id.clone();
-                        let status_id = status_id.clone();
-                        move |event| {
-                            event.prevent_default();
-                            if running() {
-                                return;
-                            }
-                            let current_drafts = drafts();
-                            if let Some(message) = draft_problem(&current_drafts) {
-                                problem.set(Some(message));
-                                return;
-                            }
-                            let chosen = selection(&current_drafts);
-                            let command_id = retry()
-                                .filter(|(previous, _)| previous == &chosen)
-                                .map(|(_, command_id)| command_id)
-                                .unwrap_or_else(|| {
-                                    let command_id = ideapot_kernel::Uuid::now_v7().to_string();
-                                    retry.set(Some((chosen.clone(), command_id.clone())));
-                                    command_id
-                                });
-                            running.set(true);
-                            problem.set(None);
-                            status.set(Some("Adding questions…".to_owned()));
-                            let request = AdoptKeyQuestionsWire {
-                                session_id: session_id.clone(),
-                                command_id,
-                                check_id: check_id.clone(),
-                                questions: chosen
-                                    .iter()
-                                    .map(|(proposal, question)| AdoptKeyQuestionInputWire {
-                                        proposal: *proposal,
-                                        question: question.clone(),
-                                    })
-                                    .collect(),
-                            };
-                            let added = chosen.len();
-                            let check_id = check_id.clone();
-                            let status_id = status_id.clone();
-                            spawn(async move {
-                                let result = crate::routes::adopt_key_questions(request).await;
-                                running.set(false);
-                                match result {
-                                    Ok(updated) => {
-                                        retry.set(None);
-                                        let version = updated
-                                            .breadth_depth_checks
-                                            .iter()
-                                            .find(|check| check.check_id == check_id)
-                                            .and_then(|check| check.proposals.as_ref())
-                                            .and_then(|proposals| proposals.adopted_for_topic_version);
-                                        status.set(Some(match version {
-                                            Some(version) => format!(
-                                                "Added {added} question(s) to your understanding check for Topic v{version}."
-                                            ),
-                                            None => format!(
-                                                "Added {added} question(s) to your understanding check."
-                                            ),
-                                        }));
-                                        open.set(false);
-                                        focus_target.set(Some(status_id));
-                                        onadopted.call(updated);
-                                    }
-                                    Err(error) => {
-                                        status.set(None);
-                                        problem.set(Some(failure_text(&error.to_string()).to_owned()));
-                                    }
-                                }
-                            });
-                        }
+            FormDisclosure {
+                base: base.clone(),
+                label: if adopted.is_some() { Msg::ReviewAgain } else { Msg::ReviewProposed },
+                outcome,
+                offered: current,
+                on_demand,
+                data: LandingReads {
+                    workbench: None,
+                    understanding: None,
+                    agreement: None,
+                    session: session.map(std::rc::Rc::new),
+                    sent: None,
+                    incoming: None,
+                },
+                ReviewFormView {
+                    base,
+                    proposals: proposals.clone(),
+                    draft,
+                    issues,
+                    status,
+                    busy,
+                    onedit: move |edit| editing.edit(&edit_ctx, edit),
+                    onsubmit: move |_| {
+                        // The sentence that follows a confirmed review says how
+                        // many questions this submission asked to add.
+                        let mut counts = adopting;
+                        let asked = submitting.slot.model.peek().shown(&submit_ctx).selection().len();
+                        counts.write().insert(key, asked);
+                        submitting.submit(&submit_ctx);
                     },
-                    p { "Choose the questions you will answer in your own understanding check. Only you will see them. You can edit or leave out any question." }
-                    p { "Unanswered questions and unmarked possible misunderstandings hold your alignment. Disagreeing with a point never does." }
-                    if proposals.replaces_current {
-                        p { "Adding these replaces your current private key questions." }
-                    }
-                    for (index, question) in proposals.questions.iter().enumerate() {
-                        fieldset { key: "{question.proposal}", class: "flex flex-col gap-2 rounded border border-rule p-3",
-                            legend { "Proposed question {question.proposal}" }
-                            label {
-                                input {
-                                    r#type: "checkbox",
-                                    checked: drafts().get(index).is_none_or(|draft| draft.included),
-                                    disabled: busy,
-                                    onchange: move |event| {
-                                        drafts.with_mut(|rows| {
-                                            if let Some(row) = rows.get_mut(index) {
-                                                row.included = event.checked();
-                                            }
-                                        });
-                                        problem.set(None);
-                                    },
-                                }
-                                " Include question {question.proposal}"
-                            }
-                            label { r#for: "key-question-text-{number}-{question.proposal}", "Question {question.proposal}" }
-                            textarea {
-                                id: "key-question-text-{number}-{question.proposal}",
-                                value: "{drafts().get(index).map(|draft| draft.text.clone()).unwrap_or_default()}",
-                                disabled: busy,
-                                class: "rounded border border-border-default bg-surface-base p-3 text-ink",
-                                oninput: move |event| {
-                                    drafts.with_mut(|rows| {
-                                        if let Some(row) = rows.get_mut(index) {
-                                            row.text = event.value();
-                                        }
-                                    });
-                                    problem.set(None);
-                                },
-                            }
-                            if !question.misunderstandings.is_empty() {
-                                p { "Possible misunderstandings (from the AI; you mark them when you check your understanding):" }
-                                ul { class: "list-disc pl-6",
-                                    for (position, text) in question.misunderstandings.iter().enumerate() {
-                                        li { key: "{position}", class: "whitespace-pre-wrap", "{text}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(message) = problem() {
-                        p { role: "alert", class: "text-doc-body text-danger", "{message}" }
-                    }
-                    div { class: "flex gap-3",
-                        button {
-                            r#type: "submit",
-                            disabled: busy,
-                            class: "rounded bg-accent-primary px-4 py-3 text-on-accent",
-                            "Add to my understanding check"
-                        }
-                        button {
-                            r#type: "button",
-                            disabled: busy,
-                            class: "rounded border border-border-default px-4 py-3 text-ink",
-                            onclick: {
-                                let review_id = review_id.clone();
-                                move |_| {
-                                    open.set(false);
-                                    problem.set(None);
-                                    retry.set(None);
-                                    crate::workbench::restore_focus(&review_id);
-                                }
-                            },
-                            "Cancel"
-                        }
-                    }
                 }
             }
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+    use crate::context_header::{ContentView, TopicContext};
+    use crate::form::tests::{fixtures, session_read};
+    use crate::form::{FormModel, Submission};
+    use ideapot_wire::AiSessionWire;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
 
     fn draft(proposal: u32, included: bool, text: &str) -> QuestionDraft {
         QuestionDraft {
@@ -336,44 +481,325 @@ mod tests {
         }
     }
 
-    #[test]
-    fn draft_problems_use_the_server_rules() {
-        assert_eq!(
-            draft_problem(&[draft(1, false, "A")]),
-            Some("Include at least one question, or cancel.".into())
-        );
-        assert_eq!(
-            draft_problem(&[draft(1, true, "A"), draft(2, true, "  ")]),
-            Some("Write question 2 or leave it out.".into())
-        );
-        assert_eq!(
-            draft_problem(&[draft(1, true, &"a".repeat(301))]),
-            Some("Keep each question to 300 characters or fewer.".into())
-        );
-        assert_eq!(
-            draft_problem(&[draft(1, true, "two\nlines")]),
-            Some("Keep question 1 on one line.".into())
-        );
-        // An excluded draft is never checked.
-        assert_eq!(
-            draft_problem(&[draft(1, true, "A"), draft(2, false, "")]),
-            None
-        );
-        assert_eq!(
-            selection(&[draft(1, true, " A "), draft(2, false, "B")]),
-            vec![(1, "A".to_owned())]
-        );
+    fn review_of(rows: Vec<QuestionDraft>) -> ReviewDraft {
+        ReviewDraft {
+            session_id: id(7).to_string(),
+            check_id: id(20).to_string(),
+            questions: rows,
+        }
+    }
+
+    fn issue_messages(draft: &ReviewDraft) -> Vec<(ReviewField, Msg)> {
+        KeyQuestionReviewSpec::validate(draft)
+            .into_vec()
+            .into_iter()
+            .map(|issue| (issue.field, issue.message))
+            .collect()
+    }
+
+    fn two_questions() -> Vec<ProposedKeyQuestionWire> {
+        vec![
+            ProposedKeyQuestionWire {
+                proposal: 1,
+                question: QUESTION_ONE.into(),
+                misunderstandings: vec![POINT_ONE.into()],
+            },
+            ProposedKeyQuestionWire {
+                proposal: 2,
+                question: QUESTION_TWO.into(),
+                misunderstandings: Vec::new(),
+            },
+        ]
+    }
+
+    fn ctx() -> ReviewCtx {
+        ReviewCtx {
+            session_id: id(7).to_string(),
+            check_id: id(20).to_string(),
+            questions: two_questions(),
+        }
     }
 
     #[test]
-    fn failures_map_to_calm_messages() {
-        assert!(failure_text("These proposals are out of date").contains("Run a new check"));
+    fn a_review_with_nothing_included_is_refused_on_the_group() {
         assert_eq!(
-            failure_text("These proposals are no longer available"),
-            "These proposals are no longer available."
+            issue_messages(&review_of(vec![draft(1, false, "A"), draft(2, false, "")])),
+            vec![(ReviewField::Included, Msg::IncludeAtLeastOne)]
         );
-        assert!(failure_text("request conflicts with current state").contains("topic changed"));
-        assert!(failure_text("anything else").contains("could not be added"));
+        // The group is the first proposal's: its first box takes the focus.
+        assert_eq!(
+            KeyQuestionReviewSpec::field_id(ReviewField::Included, "key-question-review-2"),
+            "key-question-review-2-proposal-1"
+        );
+        // Positive control: one included question is enough.
+        assert!(
+            issue_messages(&review_of(vec![draft(1, true, "A"), draft(2, false, "")])).is_empty()
+        );
+        // Through the model: nothing is sent, nothing retained.
+        let mut model = FormModel::<KeyQuestionReviewSpec>::default();
+        model.pin(&ctx());
+        model.edit(ReviewEdit::Include(1, false));
+        model.edit(ReviewEdit::Include(2, false));
+        assert_eq!(
+            model.submit(id(7)),
+            Submission::Invalid(ReviewField::Included)
+        );
+        assert_eq!(model.status, Some(FormStatus::Invalid(1)));
+        assert!(model.retry.request.is_none());
+    }
+
+    #[test]
+    fn every_included_question_problem_is_reported() {
+        assert_eq!(
+            issue_messages(&review_of(vec![draft(1, true, " "), draft(2, true, "  ")])),
+            vec![
+                (ReviewField::Question(1), Msg::WriteQuestionOrLeave { p: 1 }),
+                (ReviewField::Question(2), Msg::WriteQuestionOrLeave { p: 2 }),
+            ]
+        );
+        assert_eq!(
+            issue_messages(&review_of(vec![draft(1, true, &"a".repeat(301))])),
+            vec![(ReviewField::Question(1), Msg::QuestionTooLong)]
+        );
+        assert_eq!(
+            issue_messages(&review_of(vec![draft(1, true, "two\nlines")])),
+            vec![(ReviewField::Question(1), Msg::QuestionOneLine { p: 1 })]
+        );
+        // An excluded draft is never checked, and 300 characters are allowed.
+        assert!(issue_messages(&review_of(vec![
+            draft(1, true, &"a".repeat(300)),
+            draft(2, false, "")
+        ]))
+        .is_empty());
+        // Leaving a question out ends its own problem.
+        let mut model = FormModel::<KeyQuestionReviewSpec>::default();
+        model.pin(&ctx());
+        model.edit(ReviewEdit::Text(1, String::new()));
+        model.edit(ReviewEdit::Text(2, String::new()));
+        model.submit(id(7));
+        assert_eq!(model.status, Some(FormStatus::Invalid(2)));
+        model.edit(ReviewEdit::Include(2, false));
+        assert_eq!(model.status, Some(FormStatus::Invalid(1)));
+        assert!(model.issues.message_of(ReviewField::Question(2)).is_none());
+        assert!(model.issues.message_of(ReviewField::Question(1)).is_some());
+    }
+
+    #[test]
+    fn the_request_carries_the_trimmed_selection() {
+        let mut model = FormModel::<KeyQuestionReviewSpec>::default();
+        model.pin(&ctx());
+        model.edit(ReviewEdit::Text(1, " Edited ".into()));
+        model.edit(ReviewEdit::Include(2, false));
+        let Submission::Send(request) = model.submit(id(7)) else {
+            panic!("sent");
+        };
+        assert_eq!(request.check_id, id(20).to_string());
+        assert_eq!(request.session_id, id(7).to_string());
+        assert_eq!(
+            request.questions,
+            vec![AdoptKeyQuestionInputWire {
+                proposal: 1,
+                question: "Edited".into()
+            }]
+        );
+        // An untouched review follows what the check proposes.
+        let untouched = FormModel::<KeyQuestionReviewSpec>::default();
+        let shown = untouched.shown(&ctx());
+        assert_eq!(shown.questions.len(), 2);
+        assert!(shown.questions.iter().all(|row| row.included));
+    }
+
+    /// The sentence a confirmed review tells: the count the review asked for
+    /// and the topic version, with the version-less sentence before the read
+    /// holds one.
+    #[component]
+    fn OutcomeHarness(count: usize, version: Option<u64>) -> Element {
+        let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+        use_hook(|| {
+            let mut counts = frame.assistant.checks.adopting;
+            counts.write().insert(id(20), count);
+            let mut session = frame.assistant.session;
+            let mut with_check = session_read();
+            with_check.breadth_depth_checks = vec![ideapot_wire::BreadthDepthCheckWire {
+                check_id: id(20).to_string(),
+                areas: vec![],
+                answer: with_check.turns[0].answer.clone(),
+                missing_members: vec![],
+                members_changed: false,
+                records_used: ideapot_wire::RecordsUsedWire {
+                    perspective_records: 0,
+                    materials: 0,
+                    related_reasons: 0,
+                },
+                proposals: Some(proposals(ProposalStatusWire::Current, version)),
+            }];
+            session.set(Some(with_check));
+            let mut on_demand = frame.assistant.checks.review.slot(id(20)).on_demand;
+            on_demand.write().recorded = true;
+        });
+        let session = (frame.assistant.session)().expect("a session");
+        rsx! {
+            KeyQuestionProposals {
+                number: 2,
+                check_id: id(20).to_string(),
+                proposals: session.breadth_depth_checks[0].proposals.clone(),
+            }
+        }
+    }
+
+    fn render_outcome(count: usize, version: Option<u64>) -> String {
+        let mut vdom =
+            VirtualDom::new_with_props(OutcomeHarness, OutcomeHarnessProps { count, version });
+        provide_roots(&mut vdom);
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn provide_roots(vdom: &mut VirtualDom) {
+        let live = vdom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        vdom.provide_root_context(live);
+        let context = vdom.in_scope(ScopeId::ROOT, || TopicContext {
+            facts: Signal::new(None),
+            view: Signal::new(ContentView::Exploration),
+            read_again: Signal::new(0),
+            assistant: Signal::new(true),
+        });
+        vdom.provide_root_context(context);
+    }
+
+    #[test]
+    fn the_adoption_outcome_names_the_count_and_version() {
+        let html = render_outcome(2, Some(7));
+        assert!(
+            html.contains("Added 2 question(s) to your understanding check for Topic v7."),
+            "{html}"
+        );
+        // Another count is another sentence.
+        let html = render_outcome(1, Some(7));
+        assert!(
+            html.contains("Added 1 question(s) to your understanding check for Topic v7."),
+            "{html}"
+        );
+        // Before the read holds a version the sentence has none.
+        let html = render_outcome(2, None);
+        assert!(
+            html.contains("Added 2 question(s) to your understanding check."),
+            "{html}"
+        );
+        assert!(!html.contains("for Topic v"), "{html}");
+    }
+
+    #[test]
+    fn review_rejections_keep_their_sentences() {
+        // The four refusals of the review, each by the server's own wording.
+        for (server, expected) in [
+            (
+                "These proposals are out of date",
+                "These proposals are out of date. Run a new check to get current questions.",
+            ),
+            (
+                "These proposals are no longer available",
+                "These proposals are no longer available.",
+            ),
+            (
+                "request conflicts with current state",
+                "The topic changed while you were reviewing. Your edits are kept; try again.",
+            ),
+            (
+                "anything else",
+                "The questions could not be added. Your edits are kept; try again.",
+            ),
+        ] {
+            let html = render_review(Some(FormStatus::Rejected(server.into())));
+            assert!(html.contains(expected), "{server}: {html}");
+            assert!(html.contains("role=\"alert\""), "{server}: {html}");
+            assert!(!html.contains(&format!(">{server}<")), "{server}: {html}");
+        }
+        // The unknown outcome keeps the shared sentence; none, no line.
+        let unknown = render_review(Some(FormStatus::Unknown));
+        assert!(
+            unknown.contains("Outcome unknown: the result could not be confirmed."),
+            "{unknown}"
+        );
+        assert!(!unknown.contains("could not be added"), "{unknown}");
+        let none = render_review(None);
+        assert!(!none.contains("role=\"alert\""), "{none}");
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ReviewViewProps {
+        status: Option<FormStatus>,
+        issues: Issues<ReviewField>,
+    }
+
+    #[component]
+    fn ReviewView(props: ReviewViewProps) -> Element {
+        rsx! {
+            ReviewFormView {
+                base: "key-question-review-2".to_owned(),
+                proposals: proposals(ProposalStatusWire::Current, Some(7)),
+                draft: review_of(drafts_of(&two_questions())),
+                issues: props.issues,
+                status: props.status,
+                busy: false,
+            }
+        }
+    }
+
+    fn render_with(status: Option<FormStatus>, issues: Issues<ReviewField>) -> String {
+        let mut vdom = VirtualDom::new_with_props(ReviewView, ReviewViewProps { status, issues });
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
+    fn render_review(status: Option<FormStatus>) -> String {
+        render_with(status, Issues::none())
+    }
+
+    #[test]
+    fn the_review_names_its_problems_on_the_group_and_the_questions() {
+        let issues = Issues::new(vec![
+            Issue {
+                field: ReviewField::Included,
+                message: Msg::IncludeAtLeastOne,
+            },
+            Issue {
+                field: ReviewField::Question(2),
+                message: Msg::WriteQuestionOrLeave { p: 2 },
+            },
+        ]);
+        let html = render_with(Some(FormStatus::Invalid(2)), issues);
+        assert!(
+            html.contains("Not submitted: 2 fields need attention."),
+            "{html}"
+        );
+        let group = &html[html
+            .find("id=\"key-question-review-2-proposal-1\"")
+            .unwrap()..];
+        let group = &group[..group.find('>').unwrap()];
+        assert!(group.contains("aria-invalid=\"true\""), "{html}");
+        assert!(
+            group.contains("aria-describedby=\"key-question-review-2-proposal-1-error\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("Include at least one question, or cancel."),
+            "{html}"
+        );
+        assert!(html.contains("Write question 2 or leave it out."), "{html}");
+        // The second group has no problem of its own group.
+        assert!(
+            !html.contains("key-question-review-2-proposal-2-error"),
+            "{html}"
+        );
+        // Positive control: no problems, no errors.
+        let quiet = render_review(None);
+        assert!(!quiet.contains("aria-invalid"), "{quiet}");
     }
 
     #[derive(Clone, PartialEq, Props)]
@@ -383,13 +809,18 @@ mod tests {
 
     #[component]
     fn ProposalsHarness(props: ProposalsHarnessProps) -> Element {
+        let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+        use_hook(|| {
+            let mut session = frame.assistant.session;
+            let mut with_check: AiSessionWire = session_read();
+            with_check.breadth_depth_checks = vec![];
+            session.set(Some(with_check));
+        });
         rsx! {
             KeyQuestionProposals {
                 number: 2,
-                session_id: "session".to_owned(),
-                check_id: "check".to_owned(),
+                check_id: id(20).to_string(),
                 proposals: props.proposals,
-                onadopted: move |_| {},
             }
         }
     }
@@ -397,6 +828,7 @@ mod tests {
     fn render(proposals: Option<KeyQuestionProposalsWire>) -> String {
         let mut vdom =
             VirtualDom::new_with_props(ProposalsHarness, ProposalsHarnessProps { proposals });
+        provide_roots(&mut vdom);
         vdom.rebuild_in_place();
         dioxus_ssr::render(&vdom)
     }
@@ -404,6 +836,7 @@ mod tests {
     const QUESTION_ONE: &str = "How would you explain the pilot scope?";
     const POINT_ONE: &str = "The records describe the pilot as limited to two teams.";
     const QUESTION_TWO: &str = "Which record would most change your understanding?";
+    const GENERATED_LABEL: &str = "생성된 내용(검증 아님)";
 
     fn proposals(
         status: ProposalStatusWire,
@@ -414,28 +847,16 @@ mod tests {
             questions: if status == ProposalStatusWire::Revoked {
                 Vec::new()
             } else {
-                vec![
-                    ProposedKeyQuestionWire {
-                        proposal: 1,
-                        question: QUESTION_ONE.into(),
-                        misunderstandings: vec![POINT_ONE.into()],
-                    },
-                    ProposedKeyQuestionWire {
-                        proposal: 2,
-                        question: QUESTION_TWO.into(),
-                        misunderstandings: Vec::new(),
-                    },
-                ]
+                two_questions()
             },
             adopted_for_topic_version,
             replaces_current: adopted_for_topic_version.is_some(),
         }
     }
 
-    /// Nothing renders a form, an `article`, or a live region before the owner
-    /// acts.
+    /// Nothing renders an `article` or a live region before the owner acts;
+    /// the review form is there but hidden.
     fn assert_quiet(html: &str) {
-        assert!(!html.contains("<form"), "{html}");
         assert!(!html.contains("<article"), "{html}");
         assert!(!html.contains("role=\"status\""), "{html}");
         assert!(!html.contains("role=\"alert\""), "{html}");
@@ -463,6 +884,7 @@ mod tests {
         assert_quiet(&html);
         assert!(html.contains("The AI proposed no key questions in this check."));
         assert!(!html.contains("<button"), "{html}");
+        assert!(!html.contains("<form"), "{html}");
         assert!(!html.contains(GENERATED_LABEL));
     }
 
@@ -482,19 +904,33 @@ mod tests {
                 "<ul",
                 POINT_ONE,
                 QUESTION_TWO,
-                "id=\"key-question-review-2\"",
+                "id=\"key-question-review-2-toggle\"",
                 "Review proposed questions",
             ],
         );
-        // Only the question with points lists them.
+        // Only the question with points lists them (the form's own lines
+        // are another sentence).
         assert_eq!(
             html.matches("Possible misunderstandings to check:").count(),
             1
         );
-        assert_eq!(html.matches("<button").count(), 1);
+        let toggle = &html[html.find("id=\"key-question-review-2-toggle\"").unwrap()..];
+        let toggle = &toggle[..toggle.find('>').unwrap()];
+        assert!(toggle.contains("aria-expanded=\"false\""), "{html}");
+        assert!(
+            toggle.contains("aria-controls=\"key-question-review-2-form\""),
+            "{html}"
+        );
+        // The form is mounted and hidden until the opener is used.
+        let region = &html[html.find("id=\"key-question-review-2-form\"").unwrap()..];
+        assert!(
+            region[..region.find('>').unwrap()].contains("hidden=true"),
+            "{html}"
+        );
         assert!(!html.contains("Review again"));
         assert!(!html.contains("Added to your understanding check"));
         assert!(!html.contains("Adding these replaces"));
+        assert!(!crate::test_support::has_uuid(&html), "{html}");
     }
 
     #[test]
@@ -507,11 +943,31 @@ mod tests {
                 GENERATED_LABEL,
                 QUESTION_TWO,
                 "Added to your understanding check for Topic v7.",
-                "id=\"key-question-review-2\"",
+                "id=\"key-question-review-2-toggle\"",
                 "Review again",
             ],
         );
         assert!(!html.contains("Review proposed questions"));
+    }
+
+    #[test]
+    fn an_adopted_check_lands_on_its_adoption_line() {
+        let html = render(Some(proposals(ProposalStatusWire::Current, Some(7))));
+        let anchor = record_anchor("key-question-adopted", &id(20));
+        let line = &html[html.find(&format!("id=\"{anchor}\"")).expect("the line")..];
+        let line = &line[..line.find('>').unwrap()];
+        assert!(line.contains("tabindex=\"-1\""), "{html}");
+        assert!(line.contains("focus-target"), "{html}");
+        assert!(
+            html[html.find(&anchor).unwrap()..]
+                .contains("Added to your understanding check for Topic v7."),
+            "{html}"
+        );
+        // No adoption, no line.
+        let html = render(Some(proposals(ProposalStatusWire::Current, None)));
+        assert!(!html.contains("key-question-adopted"), "{html}");
+        // And the check's own identifier is nowhere in the page.
+        assert!(!crate::test_support::has_uuid(&html), "{html}");
     }
 
     #[test]
@@ -529,7 +985,7 @@ mod tests {
             ],
         );
         assert!(!html.contains("<button"), "{html}");
-        assert!(!html.contains("key-question-review-"));
+        assert!(!html.contains("key-question-review-2-toggle"));
         assert!(!html.contains("Added to your understanding check"));
         assert!(!html.contains("Generated by the AI from this check"));
     }
@@ -550,7 +1006,7 @@ mod tests {
             QUESTION_TWO,
             POINT_ONE,
             "Possible misunderstandings",
-            "key-question-review-",
+            "key-question-review-2-toggle",
         ] {
             assert!(!html.contains(absent), "{absent}\n{html}");
         }

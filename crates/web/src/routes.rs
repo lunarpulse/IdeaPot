@@ -824,6 +824,14 @@ pub async fn check_topic_breadth_depth(
     session_payload(view).await
 }
 
+/// What the server says of a review of key-question proposals it refuses:
+/// the proposals are out of date or gone, or the state they were reviewed
+/// against has moved (the screens say their own sentence for each, and
+/// compare only with these).
+pub(crate) const PROPOSALS_OUT_OF_DATE: &str = "These proposals are out of date";
+pub(crate) const PROPOSALS_GONE: &str = "These proposals are no longer available";
+pub(crate) const STATE_CONFLICT: &str = "conflicts with current state";
+
 /// Adopts the owner's reviewed selection of one check's proposals as their
 /// private key questions. A non-owner, an unknown session and another
 /// session's check id all get the same "not found".
@@ -1677,6 +1685,8 @@ fn FrameTopic(id: String) -> Element {
     let workbench_revision = use_signal(|| 0_u64);
     let assistant = crate::private_facilitator::use_assistant_state();
     let sharing = crate::sharing_preview::use_sharing_state(assistant.session, workbench_revision);
+    let expert = crate::expert_records::use_expert_state(assistant.session_revision);
+    let suggestions = crate::wording_suggestions::use_suggestion_state(assistant.session);
     let mut session = assistant.session;
     let mut resource = use_resource(use_reactive!(|id| {
         let _ = (context.read_again)();
@@ -1794,6 +1804,8 @@ fn FrameTopic(id: String) -> Element {
         selected_objection,
         assistant,
         sharing,
+        expert,
+        suggestions,
         workbench,
         understanding,
         agreement,
@@ -1866,6 +1878,8 @@ fn FrameTopic(id: String) -> Element {
             agreement_forms,
             assistant,
             sharing,
+            expert,
+            suggestions,
             open: context.assistant,
         },
         latch,
@@ -1893,8 +1907,7 @@ fn FrameTopic(id: String) -> Element {
                 loaded_topic_id.set(Some(id.clone()));
                 session.set(loaded_session.clone());
             }
-            if loaded_cursor() != Some(cursor.clone()) {
-                loaded_cursor.set(Some(cursor.clone()));
+            if expert.frame_cursor(loaded_cursor, cursor) {
                 session.set(loaded_session.clone());
             }
         }
@@ -1967,7 +1980,6 @@ fn FrameTopic(id: String) -> Element {
                         crate::private_facilitator::PrivateFacilitator {
                             topic_id: id.clone(),
                             topic_title: topic_title.clone(),
-                            cursor: cursor.clone(),
                         }
                     }
                 }

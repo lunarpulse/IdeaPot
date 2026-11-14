@@ -93,6 +93,26 @@ pub(crate) fn render_routed_with_topics(
     dioxus_ssr::render(&vdom)
 }
 
+/// The contexts a topic frame's components are drawn in, provided at the root
+/// of a virtual DOM: the live updates and the header's state (the panel open).
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame_roots(vdom: &mut VirtualDom) {
+    let live = vdom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+        notification: Signal::new(None),
+        #[cfg(feature = "web")]
+        epoch: Signal::new(0),
+        applied: Signal::new(None),
+    });
+    vdom.provide_root_context(live);
+    let context = vdom.in_scope(ScopeId::ROOT, || crate::context_header::TopicContext {
+        facts: Signal::new(None),
+        view: Signal::new(crate::context_header::ContentView::Exploration),
+        read_again: Signal::new(0),
+        assistant: Signal::new(true),
+    });
+    vdom.provide_root_context(context);
+}
+
 /// The state the topic frame provides to what it mounts (the authoring forms
 /// keep their drafts there); the workbench read is already applied (the server
 /// never applies one). The understanding and agreement reads are not.
@@ -124,6 +144,8 @@ pub(crate) fn provide_frame_reads(
     let selected_objection = use_signal(|| None::<ideapot_kernel::Uuid>);
     let assistant = crate::private_facilitator::use_assistant_state();
     let sharing = crate::sharing_preview::use_sharing_state(assistant.session, workbench_revision);
+    let expert = crate::expert_records::use_expert_state(assistant.session_revision);
+    let suggestions = crate::wording_suggestions::use_suggestion_state(assistant.session);
     let resource: Resource<WorkbenchResult> =
         use_resource(|| async { Err(ServerFnError::new("pending")) });
     let snapshot = Rc::new(WorkbenchSnapshot {
@@ -177,6 +199,8 @@ pub(crate) fn provide_frame_reads(
         selected_objection,
         assistant,
         sharing,
+        expert,
+        suggestions,
         workbench: WorkbenchRead {
             resource,
             state,

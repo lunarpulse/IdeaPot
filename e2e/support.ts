@@ -93,14 +93,10 @@ export const freshness = (page: Page) => page.locator("#topic-freshness");
 export const readAgainButton = (page: Page) => contextHeader(page).getByRole("button", { name: "Read again", exact: true });
 /** The topic frame's parts beside the area screen, on all four areas: the private AI panel (closed: hidden, never unmounted) and the sharing preview. */
 export const topicFrameParts = (page: Page) => page.locator('main [data-component="private-facilitator"], main [data-component="sharing-preview"]');
-/** The sections that still stand under the overview's core: client relay summary, incoming expert requests, executions. */
-export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="incoming-expert-requests"], [data-component="executions"]');
+/** The sections that still stand under the overview's core: client relay summary, executions. */
+export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="executions"]');
 /** The topic frame's main column: the sharing preview and its outcome line at its head, then the area screen. The private AI panel stands beside it (or after it, when the column cannot keep its width). */
 export const mainColumn = (page: Page) => page.locator("main .topic-workspace > .screen-column");
-/** The private AI panel's parts still on their earlier markup (entry 22: the expert request composer and sent list, the breadth and depth checks and their opener); outside the panel's floor until they move to its conventions. */
-export const assistantLegacyParts = (page: Page): Locator[] => [
-  page.locator('[data-component="expert-request-composer"]'), page.locator('[data-component="sent-expert-requests"]'), page.locator('[data-component="breadth-depth-check"]'), page.locator("#breadth-depth-opener"),
-];
 /** A material record's state line (`State: Available`, `Withdrawn`, `Original location unavailable`, `Unconfirmed`). */
 export const materialState = (record: Locator) => record.locator(".source-record__state");
 /** The body of the version a source-record shows: the one `pre` of its content region (not the preview of a form drawn in the same record). */
@@ -643,8 +639,11 @@ type OnDemandForm = {
 type CommitResult = { target_id: string; insights?: { insight_id: string; body: string }[]; summaries?: { summary_id: string }[] };
 /** The request body the browser sent: a command (`request.action`), or the private panel forms' named arguments (`body` of an insight). */
 type SentBody = { request?: { action?: SentAction }; body?: string };
-/** The element id a screen gives a record it must not name (S-07 and the private AI panel): its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier. */
-export const recordAnchor = (kind: "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share", id: string) => `${kind}-${id.replace(/-/g, "").slice(-12)}`;
+/** The element id a screen gives a record it must not name (S-07, the private AI panel and the expert requests): its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier. */
+export const recordAnchor = (
+  kind: "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted",
+  id: string,
+) => `${kind}-${id.replace(/-/g, "").slice(-12)}`;
 
 /** The on-demand authoring forms by name. Each opens in place from its opener, closes on the server's confirmation and moves the focus to the new or changed item. */
 const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
@@ -1094,27 +1093,68 @@ export const sentList = (page: Page) => page.locator('[data-component="sent-expe
 export const sentItem = (page: Page, question: string) => sentList(page).getByRole("listitem").filter({ hasText: question });
 export const incoming = (page: Page) => page.locator('[data-component="incoming-expert-requests"]');
 export const expertOpener = (page: Page, index: number) => privatePanel(page).getByRole("button", { name: `Ask an expert about Q&A ${index}`, exact: true });
+/** The composer's form (drawn in place of its preview). */
+export const expertRequestForm = (page: Page) => composer(page).getByRole("form", { name: "Expert request", exact: true });
+/** The line of an owner's sent request that names it (its question): the landing of a confirmed request and the target of a link to it. */
+export const sentRecord = (page: Page, request: { request_id: string }) => sentList(page).locator(`#${recordAnchor("sent-request", request.request_id)}`);
+/** The expert answer label of an owner's sent request. */
+export const sentAnswerLabel = (page: Page, request: { request_id: string }) => sentList(page).locator(`#${recordAnchor("sent-request", request.request_id)}-answer-label`);
+
+/**
+ * Opens the composer for Q&A `index` when it is closed (opening reads the candidates once): its opener then says it is open, and the first
+ * recipient takes the focus once the candidates are read (the first radio). An open composer is left as it is. Returns its form.
+ */
+export async function openExpertComposer(page: Page, index: number): Promise<Locator> {
+  await openPrivatePanel(page);
+  const opener = expertOpener(page, index);
+  await expect(opener).toHaveAttribute("aria-controls", "expert-request-composer");
+  if ((await opener.getAttribute("aria-expanded")) === "false") {
+    const listed = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("list_expert_candidates"));
+    await opener.click();
+    expect((await listed).ok()).toBe(true);
+    await expect(opener).toHaveAttribute("aria-expanded", "true");
+    await expect(expertRequestForm(page).getByRole("radio").first()).toBeFocused();
+  }
+  await expect(opener).toHaveAttribute("aria-expanded", "true");
+  await expect(composer(page)).toBeVisible();
+  return expertRequestForm(page);
+}
+
+/** Presses the composer form's `Preview request` (every problem is shown at once; nothing is sent). */
+export async function previewExpertRequest(page: Page): Promise<void> {
+  await expertRequestForm(page).getByRole("button", { name: "Preview request", exact: true }).click();
+}
+
+/** Goes back from the request preview to its form, with its input. */
+export async function editExpertRequest(page: Page): Promise<Locator> {
+  await requestPreview(page).getByRole("button", { name: "Edit request", exact: true }).click();
+  await expect(requestPreview(page)).toHaveCount(0);
+  await expect(expertRequestForm(page)).toBeVisible();
+  return expertRequestForm(page);
+}
+
+/** Presses the preview's `Send request` without waiting for an answer (a lost response, or an edited input that sends nothing). */
+export async function pressSendRequest(page: Page): Promise<void> {
+  await requestPreview(page).getByRole("button", { name: "Send request", exact: true }).click();
+}
 
 /** Opens the composer for Q&A `index`, chooses `recipient`, and previews the given text. */
 export async function composeExpertRequest(page: Page, index: number, recipient: string, question: string, reason: string) {
-  await openPrivatePanel(page);
-  const listed = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("list_expert_candidates"));
-  await expertOpener(page, index).click();
-  expect((await listed).ok()).toBe(true);
-  const expertForm = composer(page).getByRole("form", { name: "Expert request", exact: true });
+  const expertForm = await openExpertComposer(page, index);
   await expertForm.getByRole("radio", { name: recipient, exact: true }).check();
   await expertForm.getByRole("textbox", { name: "Question for the expert", exact: true }).fill(question);
   await expertForm.getByRole("textbox", { name: "Reason for asking", exact: true }).fill(reason);
-  await expertForm.getByRole("button", { name: "Preview request", exact: true }).click();
+  await previewExpertRequest(page);
   await expect(requestPreview(page).getByText(`Question: ${question}`, { exact: true })).toBeVisible();
   await expect(requestPreview(page).getByText(`Reason: ${reason}`, { exact: true })).toBeVisible();
   await expect(requestPreview(page).getByText(notShared, { exact: true })).toBeVisible();
 }
 
-export async function sendExpertRequest<P, R extends { question: string }>(page: Page): Promise<{ payload: P; sent: R }> {
+/** Sends the previewed request: the composer closes and the focus lands on the sent request's question line, in view. */
+export async function sendExpertRequest<P, R extends { question: string; request_id: string }>(page: Page): Promise<{ payload: P; sent: R }> {
   const [response] = await Promise.all([
     page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("request_expert_clarification")),
-    requestPreview(page).getByRole("button", { name: "Send request", exact: true }).click(),
+    pressSendRequest(page),
   ]);
   expect(response.ok()).toBe(true);
   // The server-function body is the browser's own JSON encoding of the create command.
@@ -1123,6 +1163,9 @@ export async function sendExpertRequest<P, R extends { question: string }>(page:
   const sent = await response.json() as R;
   await expect(composer(page)).toHaveCount(0);
   await expect(sentItem(page, sent.question)).toHaveCount(1);
+  const landing = sentRecord(page, sent);
+  await expect(landing).toBeFocused();
+  await expect(landing).toBeInViewport();
   return { payload, sent };
 }
 
@@ -1130,16 +1173,56 @@ export async function sendExpertRequest<P, R extends { question: string }>(page:
 type ExpertFindBody = { topic_id: string; question: string; recipient_id?: string | null };
 export const expertCandidateKeys = ["answer", "author", "changed_context", "context_topic_version", "question", "request_id", "requester", "source"];
 export const incomingItem = (page: Page, question: string) => incoming(page).getByRole("listitem").filter({ hasText: `Question: ${question}` });
-export const incomingState = (page: Page, request: { request_id: string }) => incoming(page).locator(`#incoming-expert-state-${request.request_id}`);
+export const incomingState = (page: Page, request: { request_id: string }) => incoming(page).locator(`#${recordAnchor("incoming-request", request.request_id)}-state`);
+/** The recipient's record of `request` (its question line carries the record's anchor). */
+export const incomingRecord = (page: Page, request: { request_id: string }) => incoming(page).getByRole("listitem").filter({ has: page.locator(`#${recordAnchor("incoming-request", request.request_id)}`) });
+/** The region the answer form of `request` opens into (hidden, never unmounted, while closed). */
+export const answerRegion = (page: Page, request: { request_id: string }) => incoming(page).locator(`#${recordAnchor("incoming-request", request.request_id)}-answer-form`);
+/** The region the "cannot answer" form of `request` opens into (hidden, never unmounted, while closed). */
+export const declineRegion = (page: Page, request: { request_id: string }) => incoming(page).locator(`#${recordAnchor("incoming-request", request.request_id)}-decline-form`);
+/** The open answer form (a closed one is hidden, so outside every role query). */
 export const answerForm = (page: Page) => incoming(page).getByRole("form", { name: "Expert answer", exact: true });
+/** The open "cannot answer" form. */
+export const expertDeclineForm = (page: Page) => incoming(page).getByRole("form", { name: "Cannot answer", exact: true });
 export const answerPreview = (page: Page) => page.locator('[data-component="expert-answer-preview"]');
 export const expertReuse = (page: Page) => privatePanel(page).getByRole("region", { name: "Earlier expert answers you can see", exact: true });
 export const reusedExpert = (page: Page, author: string) => privatePanel(page).getByRole("region", { name: `Expert answer by ${author} · not your understanding check`, exact: true });
 
-export async function sendExpertAnswer<P, I>(page: Page): Promise<{ payload: P; result: I }> {
+/** Opens one response form of `request` (`Answer` or `Cannot answer`) when it is closed; its first field takes the focus. Only one is open at a time. */
+async function openResponseForm(page: Page, request: { request_id: string }, name: "Answer" | "Cannot answer", form: Locator): Promise<Locator> {
+  const anchor = recordAnchor("incoming-request", request.request_id);
+  const toggle = incomingRecord(page, request).getByRole("button", { name, exact: true });
+  await expect(toggle).toHaveAttribute("aria-controls", `${anchor}-${name === "Answer" ? "answer" : "decline"}-form`);
+  if ((await toggle.getAttribute("aria-expanded")) === "false") {
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(form.getByRole("textbox")).toBeFocused();
+  }
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(form).toBeVisible();
+  return form;
+}
+
+/** Opens the answer form of `request` (see `openResponseForm`). */
+export const openExpertAnswer = (page: Page, request: { request_id: string }) => openResponseForm(page, request, "Answer", answerForm(page));
+/** Opens the "cannot answer" form of `request` (see `openResponseForm`). */
+export const openExpertDecline = (page: Page, request: { request_id: string }) => openResponseForm(page, request, "Cannot answer", expertDeclineForm(page));
+
+/** Presses the open answer form's `Preview answer` (its problem is shown; nothing is sent). */
+export async function previewExpertAnswer(page: Page): Promise<void> {
+  await answerForm(page).getByRole("button", { name: "Preview answer", exact: true }).click();
+}
+
+/** Presses the answer preview's `Send answer` without waiting for an answer (a lost response). */
+export async function pressSendAnswer(page: Page): Promise<void> {
+  await answerPreview(page).getByRole("button", { name: "Send answer", exact: true }).click();
+}
+
+/** Sends the previewed answer: the form closes and the focus lands on the request's state line. */
+export async function sendExpertAnswer<P extends { request_id: string }, I>(page: Page): Promise<{ payload: P; result: I }> {
   const [response] = await Promise.all([
     page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("answer_expert_request")),
-    answerPreview(page).getByRole("button", { name: "Send answer", exact: true }).click(),
+    pressSendAnswer(page),
   ]);
   expect(response.ok()).toBe(true);
   // The server-function body is the browser's own JSON encoding of the answer command.
@@ -1147,19 +1230,21 @@ export async function sendExpertAnswer<P, I>(page: Page): Promise<{ payload: P; 
   const payload = body.request;
   const result = await response.json() as I;
   await expect(answerPreview(page)).toHaveCount(0);
+  await expect(incomingState(page, payload)).toBeFocused();
   return { payload, result };
 }
 
 /** The recipient answers `request` through the form and its preview. */
 export async function answerExpertRequest(page: Page, request: { request_id: string; topic_id: string; question: string }, answer: string, requester: string) {
-  await incomingItem(page, request.question).getByRole("button", { name: "Answer", exact: true }).click();
-  await answerForm(page).getByRole("textbox", { name: "Your answer", exact: true }).fill(answer);
-  await answerForm(page).getByRole("button", { name: "Preview answer", exact: true }).click();
+  const form = await openExpertAnswer(page, request);
+  await form.getByRole("textbox", { name: "Your answer", exact: true }).fill(answer);
+  await previewExpertAnswer(page);
   await expect(answerPreview(page).getByText(`Answer: ${answer}`, { exact: true })).toBeVisible();
   const { payload, result } = await sendExpertAnswer<{ topic_id: string; request_id: string; command_id: string; answer: string }, { response?: unknown }>(page);
   expect(payload).toEqual({ topic_id: request.topic_id, request_id: request.request_id, command_id: commandId, answer });
   expect(result.response).toMatchObject({ state: "answered", answer, available: true });
   await expect(incomingState(page, request)).toHaveText(`Answered — ${requester} can see your answer.`);
+  await expect(incomingState(page, request)).toBeFocused();
 }
 
 /** Runs `action` and returns the expert-answer lookup whose request body `accept`s. */
@@ -1190,7 +1275,7 @@ export async function findExpertAnswers<C extends object>(page: Page, question: 
 export const attention = (page: Page) => page.locator('[data-component="attention-list"]');
 export const attentionItems = (page: Page) => attention(page).getByRole("list", { name: "Attention items", exact: true }).getByRole("listitem");
 /** The overview's next step and the attention list (or, on the home, the list alone): the next step shows the first item, the list the rest. */
-const attentionParts = (page: Page) => page.locator('section[data-component="next-step"], [data-component="attention-list"]');
+export const attentionParts = (page: Page) => page.locator('section[data-component="next-step"], [data-component="attention-list"]');
 /** The attention item `key`, in the next step or in the list. */
 export const itemByKey = (page: Page, key: string) => attentionParts(page).locator(`li[data-item-key="${key}"]`);
 /** The text of the next step and the attention list together; assert on it with `expect.poll(() => attentionText(page))`. */
@@ -1232,11 +1317,20 @@ export async function openSharedStances(page: Page): Promise<Locator> {
 export async function appliedCursor(surface: Locator): Promise<string | null> {
   return surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
 }
+/** The button that opens and closes the check form in place (`aria-expanded`; pressing it while open closes the form). */
 export const checkOpener = (page: Page) => privatePanel(page).getByRole("button", { name: "Check breadth and depth", exact: true });
+/** The region the check form opens into (hidden, never unmounted, while closed). */
+export const checkRegion = (page: Page) => privatePanel(page).locator("#breadth-depth-form");
+/** The open check form (a closed one is hidden, so outside every role query). */
 export const checkForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Breadth and depth check", exact: true });
 export const checkResult = (page: Page, number: number) => breadthDepthChecks(page).filter({ has: page.getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true }) });
+/** The heading of check `number`: where the focus lands once the check is made. */
+export const checkHeading = (page: Page, number: number) => checkResult(page, number).getByRole("heading", { name: `Breadth and depth check ${number}`, exact: true });
 export const proposalsOf = (page: Page, number: number) => checkResult(page, number).locator('[data-component="key-question-proposals"]');
+/** The open review form of a proposals block (a closed one is hidden, so outside every role query). */
 export const reviewForm = (block: Locator) => block.getByRole("form", { name: "Review proposed key questions", exact: true });
+/** The region a proposals block's review form opens into. */
+export const reviewRegion = (block: Locator) => block.locator('div[id^="key-question-review-"][id$="-form"]');
 export const understand = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I understand: ${point}`, exact: true });
 export const disagree = (scope: Locator, point: string) => scope.getByRole("radio", { name: `I disagree or have an objection: ${point}`, exact: true });
 
@@ -1245,35 +1339,80 @@ export async function topicVersion(page: Page): Promise<number> {
   return shownTopicVersion(understanding(page));
 }
 
-/** Submits the open check form and returns the browser's request body and the server response. */
-export async function runBreadthDepthCheck<P, S>(page: Page): Promise<{ payload: P; response: S }> {
+/** Opens the check form in the private panel when it is closed (the opener is a toggle: it is pressed only while it says it is closed). */
+export async function openCheckForm(page: Page): Promise<Locator> {
   await openPrivatePanel(page);
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("check_topic_breadth_depth")),
-    checkForm(page).getByRole("button", { name: "Run check", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  return { payload: response.request().postDataJSON() as P, response: await response.json() as S };
+  const opener = checkOpener(page);
+  await expect(opener).toHaveAttribute("aria-controls", "breadth-depth-form");
+  if ((await opener.getAttribute("aria-expanded")) === "false") await opener.click();
+  await expect(opener).toHaveAttribute("aria-expanded", "true");
+  await expect(checkForm(page)).toBeVisible();
+  return checkForm(page);
 }
 
+/** Presses the open check form's `Run check` without waiting for an answer (a refused input, a lost response or an edited input). */
+export async function pressRunCheck(page: Page): Promise<void> {
+  await checkForm(page).getByRole("button", { name: "Run check", exact: true }).click();
+}
+
+/**
+ * Submits the check form (opening it when closed) and returns the browser's request body and the server response: the form closes, its
+ * opener says so, and the focus lands on the new check's heading.
+ */
+export async function runBreadthDepthCheck<P, S extends { breadth_depth_checks?: unknown[] }>(page: Page): Promise<{ payload: P; response: S }> {
+  await openCheckForm(page);
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("check_topic_breadth_depth")),
+    pressRunCheck(page),
+  ]);
+  expect(response.ok()).toBe(true);
+  const session = await response.json() as S;
+  const checks = session.breadth_depth_checks ?? [];
+  expect(checks.length).toBeGreaterThan(0);
+  await expect(checkForm(page)).toHaveCount(0);
+  await expect(checkRegion(page)).toBeHidden();
+  await expect(checkOpener(page)).toHaveAttribute("aria-expanded", "false");
+  await expect(checkHeading(page, checks.length)).toBeFocused();
+  return { payload: response.request().postDataJSON() as P, response: session };
+}
+
+/** Opens the review form of a proposals block when it is closed; the first include box then takes the focus. */
 export async function openReview(block: Locator, name: "Review proposed questions" | "Review again"): Promise<Locator> {
   await openPrivatePanel(block.page());
-  await block.getByRole("button", { name, exact: true }).click();
+  const toggle = block.getByRole("button", { name, exact: true });
   const review = reviewForm(block);
+  if ((await toggle.getAttribute("aria-expanded")) === "false") {
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(review.getByRole("checkbox").first()).toBeFocused();
+  }
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(review).toBeVisible();
   return review;
 }
 
-/** Submits the review (on the understanding area) and returns the browser's request body, the server response and the request. */
-export async function adoptKeyQuestions<P, S>(page: Page, review: Locator): Promise<{ payload: P; response: S; request: Request }> {
+/** Presses the open review's `Add to my understanding check` without waiting for an answer (a refused selection sends nothing). */
+export async function pressAdoptKeyQuestions(review: Locator): Promise<void> {
+  await review.getByRole("button", { name: "Add to my understanding check", exact: true }).click();
+}
+
+/**
+ * Submits the review (on the understanding area) and returns the browser's request body, the server response and the request: the review
+ * closes and the focus lands on the check's line that says its questions were added.
+ */
+export async function adoptKeyQuestions<P extends { request: { check_id: string } }, S>(page: Page, review: Locator): Promise<{ payload: P; response: S; request: Request }> {
   await openPrivatePanel(page);
   await goToArea(page, "understanding");
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("adopt_key_questions")),
-    review.getByRole("button", { name: "Add to my understanding check", exact: true }).click(),
+    pressAdoptKeyQuestions(review),
   ]);
   expect(response.ok()).toBe(true);
-  return { payload: response.request().postDataJSON() as P, response: await response.json() as S, request: response.request() };
+  const payload = response.request().postDataJSON() as P;
+  const checkId = payload.request.check_id;
+  await expect(review).toHaveCount(0);
+  await expect(privatePanel(page).locator(`#${recordAnchor("key-question-adopted", checkId)}`)).toBeFocused();
+  return { payload, response: await response.json() as S, request: response.request() };
 }
 
 /** Submits the open S-07 check form (`submitForm`: it closes, says `Understanding check recorded.` and lands on the new check) and returns the RecordAlignment action the browser sent. */
@@ -1802,12 +1941,31 @@ export type WordingClarificationPayload = {
   request: { session_id: string; command_id: string; topic_version: number; wording_version: number };
 };
 export const wordingClarification = (page: Page) => page.locator('[data-component="wording-clarification"]');
+/** The region's request button (`aria-disabled` while the last request's outcome is unknown or the session is spent or paused). */
+export const wordingRequest = (page: Page) => wordingClarification(page).locator("#wording-clarification-request");
+/** The button that sends the retained request again to confirm an unknown outcome, and the region's error line. */
+export const wordingRecover = (page: Page) => wordingClarification(page).locator("#wording-clarification-recover");
+export const wordingError = (page: Page) => wordingClarification(page).locator("#wording-clarification-error");
+
+/** Presses the request button without waiting for an answer (a lost response). */
+export async function pressSuggestWording(page: Page): Promise<void> {
+  await wordingRequest(page).click();
+}
+
+/** Confirms an unknown outcome by sending the retained request again, and captures its actual transport. */
+export async function recoverWordingSuggestion(page: Page): Promise<{ payload: WordingClarificationPayload; response: Response; request: Request }> {
+  const [response] = await Promise.all([
+    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("suggest_wording_clarification")),
+    wordingRecover(page).click(),
+  ]);
+  return { payload: response.request().postDataJSON() as WordingClarificationPayload, response, request: response.request() };
+}
 
 /** Sends one explicit private suggestion request and captures its actual transport. */
 export async function suggestWording(page: Page): Promise<{ payload: WordingClarificationPayload; response: Response; request: Request }> {
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("suggest_wording_clarification")),
-    wordingClarification(page).locator("#wording-clarification-request").click(),
+    pressSuggestWording(page),
   ]);
   return { payload: response.request().postDataJSON() as WordingClarificationPayload, response, request: response.request() };
 }

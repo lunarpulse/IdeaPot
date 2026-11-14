@@ -314,6 +314,8 @@ pub(crate) fn AskForm(topic_id: String) -> Element {
             understanding: None,
             agreement: None,
             session: session.clone().map(Rc::new),
+            sent: None,
+            incoming: None,
         },
     );
     let pending = (assistant.pending)();
@@ -363,7 +365,7 @@ pub(crate) fn AskForm(topic_id: String) -> Element {
                     }
                 }
                 for key in [reuse] {
-                    crate::expert_request::ExpertAnswerReuse {
+                    crate::answer_reuse::ExpertAnswerReuse {
                         key: "expert-{key}",
                         id_prefix: "private",
                         topic_id: topic_id.clone(),
@@ -560,6 +562,8 @@ pub(crate) fn InsightForm(topic_id: String) -> Element {
                 understanding: None,
                 agreement: None,
                 session: session.map(Rc::new),
+                sent: None,
+                incoming: None,
             },
             InsightFormView {
                 base,
@@ -897,6 +901,8 @@ pub(crate) fn SummaryForm(topic_id: String) -> Element {
                 understanding: None,
                 agreement: None,
                 session: Some(Rc::new(session.clone())),
+                sent: None,
+                incoming: None,
             },
             SummaryFormView {
                 base,

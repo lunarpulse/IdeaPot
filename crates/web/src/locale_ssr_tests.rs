@@ -42,6 +42,9 @@ enum Screen {
     Shares,
     /// The context header of a topic screen.
     Header,
+    /// The expert requests, the breadth and depth check, the key question
+    /// review and the AI wording suggestions in their states.
+    ExpertSurfaces,
 }
 
 #[component]
@@ -125,6 +128,7 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
         Screen::Received => rsx! { ReceivedScreen {} },
         Screen::Shares => rsx! { SharesScreen {} },
         Screen::Header => rsx! { HeaderScreen {} },
+        Screen::ExpertSurfaces => rsx! { ExpertSurfacesScreen {} },
     }
 }
 
@@ -221,7 +225,6 @@ fn AssistantScreen(case: AssistantCase) -> Element {
         crate::private_facilitator::PrivateFacilitator {
             topic_id: ideapot_kernel::Uuid::from_u128(7).to_string(),
             topic_title: "Pilot".to_owned(),
-            cursor: "c1".to_owned(),
         }
     }
 }
@@ -1904,4 +1907,455 @@ fn the_received_shares_and_the_header_button_render_korean() {
     assert!(english.contains("Reading shared content…"), "{english}");
     let english = render(UiLocale::En, Screen::Header);
     assert!(english.contains(">Private questions</button>"), "{english}");
+}
+
+/// Every state of the expert requests, the check and the suggestions the
+/// Korean render is checked in. The data is neutral (no English of its own),
+/// so any English left in the render is the catalog's.
+#[component]
+fn ExpertSurfacesScreen() -> Element {
+    use crate::breadth_depth::{
+        AreaDraft, BreadthDepthResult, BreadthDraft, BreadthField, BreadthFormView,
+    };
+    use crate::expert_forms::{
+        AnswerDraft, AnswerField, Candidates, DeclineDraft, ExpertAnswerFormView,
+        ExpertAnswerPreviewView, ExpertDeclineFormView, ExpertField, ExpertPreviewView,
+        ExpertRequestDraft, ExpertRequestFormView,
+    };
+    use crate::expert_records::{
+        IncomingExpertRequestSection, IncomingForm, IncomingOutcome, SentNotice,
+        SentRequestsSection,
+    };
+    use crate::form::tests::{fixtures, session_read};
+    use crate::form::{FormStatus, Issue, Issues};
+    use crate::key_questions::{KeyQuestionProposals, ReviewDraft, ReviewField, ReviewFormView};
+    use crate::wording_suggestions::{ClarificationRequestState, WordingClarifications};
+    use ideapot_kernel::Uuid;
+    use ideapot_wire::{
+        ExpertRequestStatusWire, ExpertRequestWire, ExpertResponseStateWire, ExpertResponseWire,
+        IncomingExpertRequestWire, KeyQuestionProposalsWire, ProposalStatusWire,
+        ProposedKeyQuestionWire, WordingClarificationRequestWire, WordingClarificationWire,
+    };
+    provide_assistance_contexts();
+    let frame = crate::test_support::provide_frame(&fixtures::topic_data(vec![]));
+    let id = |n: u128| Uuid::from_u128(n);
+    let answered = |state, answer: Option<&str>| ExpertResponseWire {
+        state,
+        answer: answer.map(Into::into),
+        note: None,
+        responded_at_micros: Some(1_000_000),
+        context_topic_version: Some(7),
+        available: true,
+    };
+    let sent = |n: u128, status, response| ExpertRequestWire {
+        request_id: id(n).to_string(),
+        session_id: id(900).to_string(),
+        topic_id: id(901).to_string(),
+        recipient_id: id(902).to_string(),
+        question: "본문".into(),
+        reason: "본문".into(),
+        scope: "recipient".into(),
+        context_topic_version: 4,
+        source_turn_id: id(903).to_string(),
+        status,
+        blocked_by: None,
+        remaining: 2,
+        recipient_handle: Some("tracer_observer".into()),
+        recipient_can_see: true,
+        sent_at_micros: Some(2_000_000),
+        response,
+    };
+    let incoming = |n: u128, response| IncomingExpertRequestWire {
+        request_id: id(n).to_string(),
+        requester: "tracer_owner".into(),
+        question: "본문".into(),
+        reason: "본문".into(),
+        context_topic_version: 4,
+        sent_at_micros: 2_000_000,
+        response,
+    };
+    use_hook(|| {
+        let mut notice = frame.expert.notice;
+        notice.set(Some(SentNotice::Sent(id(1))));
+        frame.expert.show(id(12), IncomingForm::WithdrawAnswer);
+        let mut outcome = frame.expert.incoming_outcome;
+        outcome.set(Some(IncomingOutcome::Answered(id(12))));
+        let mut session = frame.assistant.session;
+        let mut with_check = session_read();
+        with_check.breadth_depth_checks = vec![ideapot_wire::BreadthDepthCheckWire {
+            check_id: id(20).to_string(),
+            areas: vec![ideapot_wire::CheckAreaWire {
+                label: "본문".into(),
+                importance: ideapot_wire::AreaImportanceWire::High,
+                requested: true,
+                level: Some(ideapot_wire::CoverageLevelWire::Missing),
+                note: Some("본문".into()),
+            }],
+            answer: with_check.turns[0].answer.clone(),
+            missing_members: vec![ideapot_wire::MissingMemberPerspectiveWire {
+                handle: "tracer_observer".into(),
+            }],
+            members_changed: true,
+            records_used: ideapot_wire::RecordsUsedWire {
+                perspective_records: 1,
+                materials: 1,
+                related_reasons: 1,
+            },
+            proposals: Some(KeyQuestionProposalsWire {
+                status: ProposalStatusWire::Current,
+                questions: vec![ProposedKeyQuestionWire {
+                    proposal: 1,
+                    question: "본문".into(),
+                    misunderstandings: vec!["본문".into()],
+                }],
+                adopted_for_topic_version: Some(7),
+                replaces_current: true,
+            }),
+        }];
+        session.set(Some(with_check));
+    });
+    let candidates = Candidates {
+        list: vec![ideapot_wire::ExpertCandidateWire {
+            member_id: id(11).to_string(),
+            handle: "tracer_observer".into(),
+            reason: "본문".into(),
+        }],
+        loaded: true,
+        failed: false,
+    };
+    let three = Issues::new(vec![
+        Issue {
+            field: ExpertField::Recipient,
+            message: Msg::ExpertRecipientRequired,
+        },
+        Issue {
+            field: ExpertField::Question,
+            message: Msg::ExpertQuestionRequired,
+        },
+        Issue {
+            field: ExpertField::Reason,
+            message: Msg::ExpertReasonRequired,
+        },
+    ]);
+    let areas = BreadthDraft {
+        session_id: id(7).to_string(),
+        areas: vec![
+            AreaDraft {
+                uid: 0,
+                label: String::new(),
+                high: false,
+            },
+            AreaDraft {
+                uid: 1,
+                label: String::new(),
+                high: true,
+            },
+        ],
+        next_uid: 2,
+    };
+    let area_issues = Issues::new(vec![
+        Issue {
+            field: BreadthField::Area(0),
+            message: Msg::AreaNameRequired { i: 1 },
+        },
+        Issue {
+            field: BreadthField::Area(1),
+            message: Msg::AreasDistinct,
+        },
+    ]);
+    let review = ReviewDraft {
+        session_id: id(7).to_string(),
+        check_id: id(20).to_string(),
+        questions: vec![crate::key_questions::QuestionDraft {
+            proposal: 1,
+            included: false,
+            text: String::new(),
+        }],
+    };
+    let proposals = KeyQuestionProposalsWire {
+        status: ProposalStatusWire::Current,
+        questions: vec![ProposedKeyQuestionWire {
+            proposal: 1,
+            question: "본문".into(),
+            misunderstandings: vec!["본문".into()],
+        }],
+        adopted_for_topic_version: None,
+        replaces_current: true,
+    };
+    let clarification = WordingClarificationWire {
+        number: 1,
+        topic_version: 7,
+        wording_version: 1,
+        unchanged: false,
+        wording: "본문".into(),
+        conditions: None,
+        uncertainty: None,
+        change_points: vec![ideapot_wire::MeaningChangePointWire {
+            field: ideapot_wire::ClarifiedFieldWire::Wording,
+            point: "본문".into(),
+        }],
+        premises_used: 1,
+        premises_omitted: 2,
+        stale: vec![ideapot_wire::AiStaleReasonWire::EvidenceRevised],
+    };
+    let suggestion_session = {
+        let mut session = session_read();
+        let mut current = clarification.clone();
+        current.number = 2;
+        current.stale = vec![];
+        session.wording_clarifications = vec![clarification, current];
+        session
+    };
+    let suggestions = use_signal(|| Some(suggestion_session));
+    let request = use_signal(|| ClarificationRequestState {
+        retry: Some(WordingClarificationRequestWire {
+            session_id: id(7).to_string(),
+            command_id: id(10).to_string(),
+            topic_version: 7,
+            wording_version: 1,
+        }),
+        pending: false,
+        unknown: true,
+        error: Some(Msg::WordingUnknown),
+        ready: Some(1),
+    });
+    let confirm = use_signal(|| Some(2));
+    let focus = use_signal(|| None::<String>);
+    let away = use_signal(|| false);
+    rsx! {
+        ExpertRequestFormView {
+            base: "expert-request".to_owned(),
+            draft: ExpertRequestDraft::default(),
+            issues: three,
+            status: Some(FormStatus::Invalid(3)),
+            busy: false,
+            candidates,
+            prefilled: true,
+            cancel_blocked: true,
+        }
+        ExpertPreviewView {
+            base: "expert-request".to_owned(),
+            topic_title: "본문".to_owned(),
+            handle: "tracer_observer".to_owned(),
+            related: "본문".to_owned(),
+            question: "본문".to_owned(),
+            reason: "본문".to_owned(),
+            limit: Msg::ExpertLimitSpent,
+            status: Some(FormStatus::Rejected("request denied".into())),
+            busy: false,
+        }
+        SentRequestsSection {
+            session_id: id(900).to_string(),
+            requests: vec![
+                sent(1, ExpertRequestStatusWire::Pending, None),
+                sent(2, ExpertRequestStatusWire::Unresolved, None),
+                sent(3, ExpertRequestStatusWire::Pending, Some(answered(ExpertResponseStateWire::Answered, Some("본문")))),
+            ],
+        }
+        IncomingExpertRequestSection {
+            topic_id: id(901).to_string(),
+            requests: vec![
+                incoming(11, None),
+                incoming(12, Some(answered(ExpertResponseStateWire::Answered, Some("본문")))),
+            ],
+            failed: true,
+            onretry: |_| {},
+        }
+        ExpertAnswerFormView {
+            base: "answer".to_owned(),
+            requester: "tracer_owner".to_owned(),
+            draft: AnswerDraft::default(),
+            issues: Issues::new(vec![Issue { field: AnswerField::Answer, message: Msg::AnswerRequired }]),
+            status: Some(FormStatus::Invalid(1)),
+            busy: false,
+        }
+        ExpertAnswerPreviewView {
+            base: "answer".to_owned(),
+            requester: "tracer_owner".to_owned(),
+            question: "본문".to_owned(),
+            answer: "본문".to_owned(),
+            status: Some(FormStatus::Unknown),
+            busy: false,
+        }
+        ExpertDeclineFormView {
+            base: "decline".to_owned(),
+            requester: "tracer_owner".to_owned(),
+            draft: DeclineDraft::default(),
+            status: Some(FormStatus::Rejected("request denied".into())),
+            busy: false,
+        }
+        BreadthFormView {
+            base: "breadth-depth".to_owned(),
+            draft: areas,
+            issues: area_issues,
+            status: Some(FormStatus::Invalid(2)),
+            busy: false,
+            blocked_reason: Some(Msg::BudgetExhausted),
+        }
+        BreadthDepthResult {
+            number: 1,
+            check: (frame.assistant.session)().expect("a session").breadth_depth_checks[0].clone(),
+            onfollow: |_| {},
+        }
+        ReviewFormView {
+            base: "key-question-review-1".to_owned(),
+            proposals,
+            draft: review,
+            issues: Issues::new(vec![Issue { field: ReviewField::Included, message: Msg::IncludeAtLeastOne }]),
+            status: Some(FormStatus::Rejected("These proposals are out of date".into())),
+            busy: false,
+        }
+        KeyQuestionProposals {
+            number: 1,
+            check_id: id(20).to_string(),
+            proposals: (frame.assistant.session)().expect("a session").breadth_depth_checks[0].proposals.clone(),
+        }
+        WordingClarifications {
+            topic_version: 7,
+            wording_version: 1,
+            viewer_related: true,
+            session: Some(suggestions),
+            request,
+            confirm,
+            focus,
+            away,
+            adopt_blocked: false,
+            editor_changed: true,
+            onrequest: |_| {},
+            onrecover: |_| {},
+            onuse: |_| {},
+            onreplace: |_| {},
+        }
+    }
+}
+
+/// The five components of the expert requests, the checks and the wording
+/// suggestions render Korean in every state, and none of their English
+/// catalog values is left.
+#[test]
+fn the_expert_and_check_surfaces_render_korean() {
+    let html = render(UiLocale::Ko, Screen::ExpertSurfaces);
+    for text in [
+        // The request form, its preview and the problems.
+        "제출하지 않았습니다: 고칠 항목이 3개 있습니다.",
+        "받는 사람을 고르세요",
+        "전문가에게 물을 질문을 입력하세요",
+        "묻는 이유를 입력하세요",
+        "AI 후속 제안으로 채웠습니다. 미리보기 전에 고치세요.",
+        "관련 이유: 본문",
+        "먼저 이전 요청을 바꾸지 않고 보내 확인하세요.",
+        ">요청 미리보기</h4>",
+        "사안: 본문",
+        "받는 사람: tracer_observer",
+        "볼 수 있는 사람: 나와 tracer_observer만",
+        "지금은 보내지 않습니다: 질문 한도를 모두 썼습니다.",
+        "요청을 보내지 못했습니다. 글은 그대로 있으니 확인하고 다시 시도하세요.",
+        ">요청 보내기</button>",
+        ">요청 고치기</button>",
+        // The owner's list.
+        ">보낸 전문가 요청</h3>",
+        "tracer_observer에게 요청을 보냈습니다.",
+        "대기 중 — tracer_observer님이 이 요청을 볼 수 있습니다. 아직 응답이 없습니다.",
+        "미해결 — 보낼 준비가 되었습니다.",
+        "tracer_observer의 전문가 답 · 내 이해 확인이 아님",
+        ">지금 보내기</button>",
+        ">요청 철회</button>",
+        // The recipient's list and its forms.
+        ">나에게 온 전문가 요청</h2>",
+        "각 요청은 나와 요청한 사람만 봅니다.",
+        "전문가 요청을 불러오지 못했습니다.",
+        "전문가 요청 다시 불러오기",
+        "보낸 사람: tracer_owner",
+        "대기 중 — 아직 기록된 응답이 없습니다.",
+        ">답하기</button>",
+        ">답할 수 없음</button>",
+        "tracer_owner에게 답을 보냈습니다.",
+        "답함 — tracer_owner님이 내 답을 볼 수 있습니다.",
+        "내 답을 철회할까요?",
+        ">철회 확인</button>",
+        ">답 유지</button>",
+        "미리보기 전에 답을 쓰세요.",
+        ">답 미리보기</h3>",
+        "tracer_owner에게 남길 메모(선택)",
+        ">답할 수 없음 확인</button>",
+        "답을 보내지 못했습니다. 글은 그대로 있으니 다시 시도하세요.",
+        // The breadth and depth check.
+        "영역 1의 이름을 쓰거나 빼세요.",
+        "영역 이름은 서로 달라야 합니다.",
+        ">영역 더하기</button>",
+        ">점검 실행</button>",
+        "질문 예산을 모두 썼습니다. 미해결 질문이 남아 있습니다.",
+        ">폭과 깊이 점검 1</h3>",
+        "다룸: 내가 볼 수 있는 기록에 없음",
+        "중요도: 높음",
+        "출처: 내가 정한 영역",
+        "빠진 영역: 1개(내가 높음으로 표시한 것 1개).",
+        "일부 관련 구성원의 관점이 빠져 있습니다.",
+        "tracer_observer의 참여 이유 보기",
+        "쓴 기록 — 관점 기록: 1, 자료: 1, 관련 구성원 이유: 1.",
+        // The key question review.
+        "질문을 하나 이상 넣거나 취소하세요.",
+        "이 제안은 오래되었습니다. 현재 질문을 보려면 새 점검을 실행하세요.",
+        ">나를 위한 핵심 질문 제안</h4>",
+        "맥락 v7의 내 이해 확인에 더했습니다.",
+        ">다시 검토</button>",
+        // The wording suggestions.
+        ">AI 문구 제안(비공개)</h3>",
+        "내 비공개 세션에 남은 질문: 4",
+        "제안 요청의 결과를 알 수 없습니다.",
+        ">확인하려고 다시 요청</button>",
+        "AI 제안 1 준비 완료. 나만 볼 수 있습니다.",
+        "맥락 v7의 결정 문구 v1에 대한 AI 제안 1",
+        "AI가 만듦(동의 아님)",
+        "오래됨: 근거가 바뀌었습니다 — 사용하기 전에 다시 만드세요",
+        "제안을 쓰려면 현재 문구에 대한 새 제안을 요청하세요.",
+        ">제안 2 다듬기 편집기에 쓰기</button>",
+        "제안 2 사용 시 저장하지 않은 내 다듬기가 바뀝니다.",
+        ">바꾸기: 제안 2</button>",
+        ">내 다듬기 유지</button>",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    // No English catalog value of this entry is left in the text of the render.
+    assert_eq!(
+        english_values_missing_from(&text_of(&html)),
+        Vec::<String>::new(),
+        "{html}"
+    );
+    // Positive control: the same surfaces in English do carry them.
+    let english = render(UiLocale::En, Screen::ExpertSurfaces);
+    for text in [
+        "Not submitted: 3 fields need attention.",
+        ">Request preview</h4>",
+        ">Expert requests you sent</h3>",
+        ">Expert requests for you</h2>",
+        "Name area 1 or remove it.",
+        "Include at least one question, or cancel.",
+        ">AI wording suggestions (private)</h3>",
+    ] {
+        assert!(english.contains(text), "{text}: {english}");
+    }
+    assert!(
+        !english_values_missing_from(&text_of(&english)).is_empty(),
+        "{english}"
+    );
+}
+
+/// The text of the render: what is between its tags, which is what a person
+/// reads (an identifier in an attribute is not text).
+fn text_of(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut inside = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => inside = true,
+            '>' => {
+                inside = false;
+                out.push(' ');
+            }
+            _ if !inside => out.push(ch),
+            _ => {}
+        }
+    }
+    out
 }

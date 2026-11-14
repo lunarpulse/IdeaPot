@@ -226,7 +226,7 @@ fn conditions_line(t: Text, conditions: &str) -> String {
 /// S-01 links open the item's topic screen; S-02 links stay on it. Impact,
 /// client relay, generated artifact and handoff links open that topic's S-09
 /// row, S-11 record, S-10 draft or handoff record from either list.
-fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
+pub(crate) fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
     match link.screen {
         AttentionScreenWire::Impact => {
             format!("{}#{}", crate::impact::impact_href(topic_id), link.anchor)
@@ -250,12 +250,12 @@ fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
         // own overview reaches the area that shows the record.
         AttentionScreenWire::Topic if home => crate::topic_links::anchor_path(
             &topic_id.to_string(),
-            &link.anchor,
+            &crate::topic_links::record_link_anchor(&link.anchor),
             crate::workspace_nav::Area::Overview,
         ),
         AttentionScreenWire::Topic => crate::topic_links::anchor_href(
             &topic_id.to_string(),
-            &link.anchor,
+            &crate::topic_links::record_link_anchor(&link.anchor),
             crate::workspace_nav::Area::Overview,
         ),
     }
