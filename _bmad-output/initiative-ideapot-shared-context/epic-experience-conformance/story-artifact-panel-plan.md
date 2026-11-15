@@ -3,7 +3,7 @@ title: '산출물·전달 화면(S-10): artifact-panel'
 type: 'feature'
 ticket: '17'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: 'b52016a67ef25ad4ce7168af808a502c86541d57'
 route: 'full'
 route_source: 'auto'
