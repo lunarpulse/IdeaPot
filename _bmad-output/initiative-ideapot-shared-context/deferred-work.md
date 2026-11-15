@@ -292,14 +292,14 @@
 - `services/concept.rs`의 `block`/`line` helper는 `client_relay.rs`와 줄 단위로 같고 `artifact_generated/commands.rs::checked_kind`에도 같은 "원문 제어문자 → trim" 순서가 인라인되어 있다. `services/topic_command.rs`의 `line_problem_error` 옆 공통 helper로 합쳐야 서비스별 드리프트가 없다(7.12 sweep).
 - `ConceptSource`의 canonical 인코딩은 `kind` 문자열 필드를 가진 하나의 map이라 `MaterialCitation`·`ClientStatementCitation`처럼 필드명이 변형을 나르는 기존 선례와 다르다. 새 golden이 고정하므로 바꾸려면 golden 재생성이 필요하다.
 - S-06 읽기는 모든 개념의 모든 의미의 모든 과거 버전 본문을 매번 반환한다(상한·페이지 없음). 정정이 수백 개 쌓이는 사안에서는 읽기 크기가 무한히 커진다. 상한 또는 접기 결정이 필요하다.
-- e2e에는 같은 의미를 두 구성원이 정정하는 앱 내 Conflict 흐름(form 제출 → 고정 문장 → Reload)과 add/correct form의 클라이언트 검증 문구가 없다(단위 테스트만). 오래된 선택 snapshot의 Conflict도 단위와 서버 재생 테스트가 다룬다.
+- e2e에는 같은 의미를 두 구성원이 정정하는 앱 내 Conflict 흐름(form 제출 → 고정 문장 → Reload)과 add/correct form의 클라이언트 검증 문구가 없다(단위 테스트만). 오래된 선택 snapshot의 Conflict도 단위와 서버 재생 테스트가 다룬다. — 해소(12.11): `relation-list.spec.ts`가 두 구성원의 정정 충돌(공용 충돌 문장, header `Read again`까지 초안 유지)과 개념·관계·연결 폼의 일괄 검증 문구를 단언한다.
 - 정리 후보(7.12): `e2e/support.ts`의 `replay`/`replayText` 중복, 서버 SSE 테스트의 `set_artifact_membership`가 개념 테스트에도 쓰이는 이름, web 테스트의 `has_uuid`가 `testkit::inspection::contains_uuid`와 중복, `Concepts`와 `artifacts.rs`의 실패 문구 마크업 중복, e2e 1·3번이 쓰지 않는 세 번째 계정·사안 시드.
 - 환경: `docker compose build`가 GitHub의 binaryen 에셋 504로 실패한다(`dx bundle`이 wasm-opt를 내려받음). 7.5 게이트는 `/tmp/e2e-gate-override.yml`(dx tools 사전 복사 이미지)로 실행했다. 영구 해결은 Dockerfile에서 dx tools 캐시를 고정하거나 wasm-opt를 건너뛰는 것이며 저장소 결정이 필요하다.
 
 ## Deferred from: epic-artifacts-and-handoff 7.6 review (2026-11-10)
 
-- S-06의 연결 이동은 객체 단위가 아니라 사안 화면·고객 relay 화면 단위(section-level)다. 두 화면에 객체별 anchor가 없어 선택한 claim·진술로 도착하지 않는다. 대상 화면에 anchor·snapshot 해석을 더하는 별도 작업이 필요하다.
-- 관계·연결의 정정/철회 controller는 행 단위라 접근 상실로 `data`가 사라지면 행과 함께 사라지고 생성 controller만 남는다(7.5와 같은 선택). 행 controller의 live 교체 중 unknown outcome 유지는 e2e만 확인하고 단위 회귀 테스트는 없다.
+- S-06의 연결 이동은 객체 단위가 아니라 사안 화면·고객 relay 화면 단위(section-level)다. 두 화면에 객체별 anchor가 없어 선택한 claim·진술로 도착하지 않는다. 대상 화면에 anchor·snapshot 해석을 더하는 별도 작업이 필요하다. — 12.11 뒤에도 열림: 연결의 `Open …`은 대상이 있는 영역(근거와 주장·결정·개요는 프레임 안 이동, 고객 중계는 문서 이동)으로 간다(12.11 절 (a)).
+- 관계·연결의 정정/철회 controller는 행 단위라 접근 상실로 `data`가 사라지면 행과 함께 사라지고 생성 controller만 남는다(7.5와 같은 선택). 행 controller의 live 교체 중 unknown outcome 유지는 e2e만 확인하고 단위 회귀 테스트는 없다. — 해소(12.11): 아홉 폼의 상태는 프레임 `ConceptForms`(폼·기록 번호별 저장소)가 가져 행이 사라지거나 화면을 떠나도 남고, 결과 불명 유지는 `concept_forms` 단위 시험이 지킨다.
 - 현재 연결 대상 4종(claim·결정 문구·공식 기록·진술)은 모두 사안 구성원 공유 내용이라 개별 대상의 접근 상실 시나리오는 없다. 비공개 대상이 생기면 `Targets`에 viewer 인자와 "숨김 시 개수 불변" 테스트가 필요하다.
 - 중복 정리 후보(7.12): web `ChoiceSelect`와 공유 `Choice` select, `RelationList`/`LinkList`의 행별 `data` 깊은 복제, web `SERVER_UNAVAILABLE`가 application 고정 문장을 문자열로 재선언(wire로 올리기), SSE fixture가 쓰는 `set_artifact_membership` 이름, `optional_block`의 제어문자 이중 검사.
 - 성능 후보: S-06 읽기가 같은 대상 본문을 후보와 연결 버전마다 다시 읽고(읽기당 메모화 없음), `Targets::of`가 결정 stream을 `Fold`와 별도로 다시 접으며, 철회가 판단에 쓰지 않는 전체 대상 fold를 만든다.
@@ -313,7 +313,7 @@
 - attention의 `linked_meaning_change`가 "가장 최근 정정"을 `ConceptImpact`와 별도로 재계산한다(`ClaimMeaningCorrectionWire`가 event id를 싣지 못해서). `ConceptImpact`를 재사용하면 한 구현만 남는다.
 - e2e `targetCandidate`(support.ts)와 `concept-relations.spec.ts`의 `candidateOf`/`keyOf`가 같은 일을 한다.
 - S-02의 workbench 읽기는 이 스토리와 무관하게 이미 전체 snapshot 두 번을 잡아 "읽기당 전체 snapshot 1 + 가벼운 recheck 1" 예산을 넘는다. 새 테스트는 정정이 snapshot을 더하지 않음만 확인한다.
-- S-06의 연결 claim에서 S-02로 가는 이동은 만들지 않았다: S-02 anchor가 `claim-{uuid}`라 UUID가 S-06 DTO로 나가면 안 된다. handle로 S-02 anchor를 해석하는 경로를 만들어야 한다.
+- S-06의 연결 claim에서 S-02로 가는 이동은 만들지 않았다: S-02 anchor가 `claim-{uuid}`라 UUID가 S-06 DTO로 나가면 안 된다. handle로 S-02 anchor를 해석하는 경로를 만들어야 한다. — 12.11 뒤에도 열림: 연결된 주장은 S-06 읽기 값으로 그린 claim-record 축약형(`LinkedClaim`)이고 이동은 근거와 주장 영역 단위다(12.11 절 (a)).
 
 ## Deferred from: epic-artifacts-and-handoff 7.8 review (2026-11-12)
 
@@ -445,18 +445,18 @@
 
 ## Deferred from: epic-experience-conformance 12.3 experience tracer (2026-11-12)
 
-- 12.3은 사안 읽기(`load_topic_ai_reflected`) 한 경로만 거절 코드로 옮겼다. 남은 `"not found"` 문자열 비교(각 표면 엔트리가 `MessageCodeWire`에 변형을 더해 `refused`로 바꾸거나 epic-locale-completion이 서버 문장 전체를 코드화한다): `artifacts.rs:880`, `client_relay.rs:1354`, `command.rs:46`, `concept.rs:979`, `execution.rs:768`, `impact.rs:457`, `official.rs:211`, `sharing_policy.rs:14,126,218`, `workbench.rs:478,1342`, 그리고 `attention.rs`의 `UNAUTHENTICATED_MESSAGE`·`NOT_FOUND_MESSAGE` 비교(AttentionList). 기준: `grep -n '"not found"' crates/web/src/*.rs`. — 12.7이 `agreement.rs`·`understanding.rs`·`wording_refinement.rs`의 비교를 없앴다(서버 함수는 `command::NOT_FOUND` 상수로, 폼 실패는 `command::failure`로). 이해·합의 읽기의 거절 판정 하나는 서버 함수가 `"not found"` 메시지로 거절하므로 `topic_frame::panel_read_refused`에 남는다(12.7 절 (a)). — 12.22가 `expert_request.rs`(받은 전문가 요청 읽기는 `panel_read_refused`로 판정)와 `wording_clarification.rs`(문구 제안 실패 매핑은 `command::NOT_FOUND` 상수로)의 비교를 없앴다; 남는 서버 문장 비교는 12.22 절 (b).
+- 12.3은 사안 읽기(`load_topic_ai_reflected`) 한 경로만 거절 코드로 옮겼다. 남은 `"not found"` 문자열 비교(각 표면 엔트리가 `MessageCodeWire`에 변형을 더해 `refused`로 바꾸거나 epic-locale-completion이 서버 문장 전체를 코드화한다): `artifacts.rs:880`, `client_relay.rs:1354`, `command.rs:46`, ~~`concept.rs:979`~~, `execution.rs:768`, `impact.rs:457`, `official.rs:211`, `sharing_policy.rs:14,126,218`, `workbench.rs:478,1342`, 그리고 `attention.rs`의 `UNAUTHENTICATED_MESSAGE`·`NOT_FOUND_MESSAGE` 비교(AttentionList). 기준: `grep -n '"not found"' crates/web/src/*.rs`. — 12.7이 `agreement.rs`·`understanding.rs`·`wording_refinement.rs`의 비교를 없앴다(서버 함수는 `command::NOT_FOUND` 상수로, 폼 실패는 `command::failure`로). 이해·합의 읽기의 거절 판정 하나는 서버 함수가 `"not found"` 메시지로 거절하므로 `topic_frame::panel_read_refused`에 남는다(12.7 절 (a)). — 12.22가 `expert_request.rs`(받은 전문가 요청 읽기는 `panel_read_refused`로 판정)와 `wording_clarification.rs`(문구 제안 실패 매핑은 `command::NOT_FOUND` 상수로)의 비교를 없앴다; 남는 서버 문장 비교는 12.22 절 (b). — 해소(12.11): `concept.rs:979`(개념 화면 읽기의 비교)는 없어졌다. 개념 읽기는 프레임 읽기라 그 거절은 이해·합의 읽기와 같은 `topic_frame::panel_read_refused`가 판정하고, 개념 폼 실패는 `form::classify`(코드 먼저, 그다음 `command::failure`)다(12.11 절 (e)).
 - `--ds-*` 토큰 이름은 엔트리 19가 이전 세대 `@theme`을 정리할 때 다시 본다. attention-list의 컨트롤·클래스는 이전 세대 그대로이고 경험 바닥에서 제외한다(엔트리 20).
 
 ## Deferred from: epic-experience-conformance 12.5 app shell (2026-11-12)
 
 - `crates/server/src/auth.rs`의 `is_protected_path`는 `/topics/…` 영역 경로(`/topics/{id}/impact` 등)를 보호하지 않는다. 세션 없는 방문자가 그 주소를 열면 로그인으로 보내지 않고 로그아웃 프레임으로 화면과 401 읽기를 본다(`/topic/…`만 보호된다). 12.5는 이를 고치지 않았다(계획의 `is_protected_path` 변경 금지). 접근 판정은 서버 읽기가 하므로 내용은 새지 않는다. 고칠 곳: `is_protected_path`에 `path.starts_with("/topics/")`를 더하고 `protected_pages_and_server_functions_require_a_session` 단위 테스트에 양성·음성 행을 둔다(세션 없는 `/topics/x/impact` → `/login`).
 - 주 흐름의 조각 링크 셋(`#evidence`·`#understanding`·`#decision`, `Evidence and claims`·`Understanding and stance`·`Decision`)은 개요 안 절로 가는 링크이고 현재 위치를 표시하지 않는다. 엔트리 6·7·15가 그 영역을 화면으로 만들 때 `workspace_nav`의 `SectionLink`를 라우트 `AreaLink`로 바꾼다.
-- 표면 안의 링크(`← Topic`, `Impact review (S-09)`, `Artifacts (S-10)` 등)는 각 표면 엔트리가 다시 짠다. 로드된 영역 화면의 `h1`은 `h2`로 낮췄다(`impact`·`artifacts`·`handoff`·`concept`·`client_relay`·`sharing_policy`). context-header가 없을 때(거절·없음·잘못된 id, 목록 로딩·실패) 셸이 영역 이름만 담은 `h1`(`AreaHeading`)을 대신 그린다. 각 표면 엔트리가 자기 `h1`을 되돌리면 `AreaHeading`의 조건을 함께 고친다.
+- 표면 안의 링크(`← Topic`, `Impact review (S-09)`, `Artifacts (S-10)` 등)는 각 표면 엔트리가 다시 짠다. 로드된 영역 화면의 `h1`은 `h2`로 낮췄다(`impact`·`artifacts`·`handoff`·`concept`·`client_relay`·`sharing_policy`). context-header가 없을 때(거절·없음·잘못된 id, 목록 로딩·실패) 셸이 영역 이름만 담은 `h1`(`AreaHeading`)을 대신 그린다. 각 표면 엔트리가 자기 `h1`을 되돌리면 `AreaHeading`의 조건을 함께 고친다. — 해소(12.11, 개념 화면만): 개념 화면의 `← Topic`은 없어졌다(프레임 다섯째 화면, nav `Concepts`; 12.11 절 (e)).
 - context-header의 목적·버전/최신 여부·콘텐츠 뷰는 엔트리 6, 작업 모드는 엔트리 10이 더한다.
 - 이전 세대 `.dark` 토큰 규칙·`ChromeModal`·`legacy_shell_tests`·`components/{app_header,command_palette,shell}.rs`·`load_artifact`는 보존했다(엔트리 19·13이 정리). 이전 세대 `*:focus-visible` 2px 규칙(`style/tailwind.css` base 레이어)도 엔트리 19가 지운다.
 - 12.3 항목의 "헤더 chrome(테마 전환·팔레트)은 경험 바닥 단언 밖이다(엔트리 5)"는 12.5로 해소됐다: 그 chrome은 제품에서 노출되지 않고 셸의 모든 행동·링크가 경험 바닥을 통과한다.
-- 거절된 영역 화면의 본문은 읽기 거절을 확인하기 전에 경로의 사안 id로 링크를 만든다(`impact.rs:499`, `artifacts.rs:925-926`, `artifacts/handoff.rs:937`, `concept.rs:996`, `client_relay.rs:1398`). 접근할 수 없는·없는·형식이 틀린 id의 전체 HTML이 셸 밖에서 다르다(존재 여부 판별 수단은 아님). 12.5 이전부터 있던 것이고 각 표면 엔트리(15, 16, 17, 11, 18)가 그 화면을 옮길 때 인가된 읽기 뒤에만 링크를 그리고 거절 경우의 전체 HTML을 비교한다(12.5 리뷰).
+- 거절된 영역 화면의 본문은 읽기 거절을 확인하기 전에 경로의 사안 id로 링크를 만든다(`impact.rs:499`, `artifacts.rs:925-926`, `artifacts/handoff.rs:937`, ~~`concept.rs:996`~~, `client_relay.rs:1398`). 접근할 수 없는·없는·형식이 틀린 id의 전체 HTML이 셸 밖에서 다르다(존재 여부 판별 수단은 아님). 12.5 이전부터 있던 것이고 각 표면 엔트리(15, 16, 17, 11, 18)가 그 화면을 옮길 때 인가된 읽기 뒤에만 링크를 그리고 거절 경우의 전체 HTML을 비교한다(12.5 리뷰). — 해소(12.11): `concept.rs:996`은 없어졌다. 개념 화면은 프레임의 다섯째 화면이라 거절은 프레임 하나의 거절 화면이고(다섯 주소 같은 화면) 본문 링크를 그리지 않는다(12.11 절 (e)).
 - 홈 기본 보기 예산 보고(12.3 `reportDefaultViewBudget`)는 주목 목록(`AttentionList`)이 도착했는지에 따라 값이 달라진다. 12.5 게이트에서 같은 순서(100번째 테스트)로 PG는 길이 900px·탭 정지 1, Turso는 앞선 spec이 쌓은 주목 항목 때문에 길이 15157px·탭 정지 147이었다(보고만, 판정 없음). 주목 목록이 주 행동 앞에 있어 항목 수만큼 탭 정지가 늘어난다. 측정이 목록 도착을 기다리게 하는 것과 홈의 주목 목록 배치는 홈 요약 엔트리(12.6 S1 보류분)와 엔트리 20이 다룬다(12.5 게이트).
 
 ## Deferred from: epic-pilot-readiness 13.12 review (2026-11-12)
@@ -541,3 +541,12 @@
 - (h) 확정된 답·"답할 수 없음"·지금 보내기·철회의 응답 항목은 목록에 바로 반영하지 않고(옛 `apply_update`) 읽기를 다시 시작해 반영한다(`ExpertState.revision`); 착지는 그 읽기가 응답을 담은 뒤에 간다. 같은 주제 버전에서 핵심 질문 검토를 다시 확정하면 `Landing::KeyQuestionsAdopted`는 화면에 이미 있는 줄에 곧바로 착지한다(`past`보다 새로운 버전을 기다리지 않음).
 - (i) 핵심 질문 검토의 "하나도 안 넣음" 오류는 첫 제안의 그룹(`ChoiceGroup`)에 붙는다(제안마다 그룹이라 전체를 묶는 그룹이 없다): 첫 포함 상자가 포커스를 받고 그 그룹의 설명이 오류 문장이다.
 - (j) 철회(보낸 요청·받은 답)의 포커스는 `Landing::{SentWithdrawn, IncomingWithdrawn}`로 그 철회를 보여 주는 읽기를 기다린다(프레임 소유 `ExpertState.sent_landing`·`incoming_landing`, 화면을 떠나면 끝남). 결과 불명인 "지금 보내기"는 요청이 읽기로 보류가 된 뒤에도 같은 command로 확인할 수 있고, 다른 행동은 보내지 않고 `FormUnconfirmedEdited`로 알린다. 보낸 뒤 결과 불명인 요청의 받는 사람은 후보에서 빠져도(`ExpertState.known`) 같은 요청 그대로 확인할 수 있다 — 후보 목록 자체는 지금 보낼 수 있는 사람만 내놓는 서버 읽기 그대로다.
+
+## Deferred from: epic-experience-conformance 12.11 S-06 concepts and relations (2026-11-14)
+
+- (a) STOP S1 결과: S-06 읽기(`LinkedTargetWire`·`CorrectionClaimWire`·`ConceptSourceWire`)에는 주장 id·자료 id가 없어 연결된 주장은 S-06 읽기 값으로 그린 claim-record 축약형(`LinkedClaim`)이고 연결된 주장·자료로의 이동·착지는 영역 단위(근거와 주장)다 — 사용자 결정 2026-11-14 (b), 객체 단위 이동이 필요해지면 경계 예외 승인 뒤 다시 계획. 위 7.6 리뷰 절의 연결 이동 줄과 7.7 리뷰 절의 S-02 이동 줄은 그대로 열려 있다.
+- (b) 관계의 정정·철회는 S-09 행을 만들지 않는다(도메인) — 관계에서 "변경 영향"으로는 끝 의미의 정정 영향으로만 간다.
+- (c) `[budget] topic-concepts`: 기록마다 여는 버튼이 하나에서 셋(정정·철회, 의미의 더하기·정정)으로 늘어 행동 수·탭 정지가 늘 수 있다(보고만). 엔트리 14 관찰 뒤 재검토한다.
+- (d) 7.5 리뷰 절의 S-06 읽기 무제한(모든 과거 버전 본문, 상한·페이지 없음)은 그대로다 — 프레임 읽기를 개념 화면 첫 방문 뒤에만 시작해 다른 네 화면의 비용을 막는다(USER-DECISION 2).
+- (e) 해소: 12.3 절의 `concept.rs:979`(`"not found"` 비교), 12.5 절의 `concept.rs:996`(거절 전 본문 링크)과 개념 화면 `← Topic`은 프레임 거절과 nav로 없어졌다(위 줄에 표시).
+- (f) 연결 번호는 한 읽기의 번호라 숨은 연결이 보이게 되면 행 저장소(`ConceptForms`, 번호 키)의 번호가 다른 연결을 가리킬 수 있다 — 고정된 `link_snapshot`이 서버 충돌로 막는다(지금 의미).

@@ -90,11 +90,11 @@ fn shows_content_views(area: Area) -> bool {
     matches!(area, Area::Overview | Area::Evidence | Area::Decision)
 }
 
-/// Whether an area is one of the topic frame's four screens.
+/// Whether an area is one of the topic frame's five screens.
 fn is_topic_screen(area: Area) -> bool {
     matches!(
         area,
-        Area::Overview | Area::Evidence | Area::Understanding | Area::Decision
+        Area::Overview | Area::Evidence | Area::Understanding | Area::Decision | Area::Concepts
     )
 }
 
@@ -225,6 +225,14 @@ pub(crate) fn AreaHeading(area: Msg) -> Element {
 #[derive(Clone, Copy)]
 pub(crate) struct HeaderShown(pub(crate) Signal<bool>);
 
+/// The topic whose frame is showing its refusal (its id), set by the topic
+/// frame while a coded refusal of any of its reads is in force and cleared
+/// when it lifts. The shell provides it and names that topic nowhere (the
+/// navigation, the context header, the page title) even while its own topic
+/// list, read again only after the refusal, still holds it.
+#[derive(Clone, Copy)]
+pub(crate) struct RefusedTopic(pub(crate) Signal<Option<String>>);
+
 /// The heading of a screen that stands in for a topic surface (refusal, load
 /// failure, render failure). It is the page's one `h1` unless the context header
 /// already is, in which case it is an `h2`.
@@ -319,13 +327,14 @@ mod tests {
 
     #[test]
     fn the_header_offers_the_private_panel_only_on_an_accessible_topic_screen() {
-        // The four screens of the topic the frame read: one button, closed,
+        // The five screens of the topic the frame read: one button, closed,
         // naming the panel it controls.
         for area in [
             Area::Overview,
             Area::Evidence,
             Area::Understanding,
             Area::Decision,
+            Area::Concepts,
         ] {
             let html = render_header(Some("t1"), area, false);
             assert_eq!(
@@ -346,17 +355,38 @@ mod tests {
         assert!(!render_header(None, Area::Evidence, false).contains("Private questions"));
         // The facts of another topic are not this topic's.
         assert!(!render_header(Some("t2"), Area::Evidence, false).contains("Private questions"));
-        // A screen that is not one of the four has no panel, whatever facts
+        // A screen that is not one of the five has no panel, whatever facts
         // are still there.
         for area in [
             Area::Impact,
             Area::Artifacts,
-            Area::Concepts,
             Area::ClientRelay,
             Area::SharingSettings,
         ] {
             let html = render_header(Some("t1"), area, false);
             assert!(!html.contains("Private questions"), "{area:?}: {html}");
         }
+    }
+
+    #[test]
+    fn the_concepts_screen_has_the_topics_facts_and_read_again_but_no_content_views() {
+        let html = render_header(Some("t1"), Area::Concepts, false);
+        for present in [
+            "id=\"context-purpose\"",
+            "data-component=\"freshness\"",
+            "id=\"topic-read-again\"",
+        ] {
+            assert!(html.contains(present), "{present}: {html}");
+        }
+        assert!(!html.contains("data-component=\"context-views\""), "{html}");
+        // Positive control: a screen with content views draws them.
+        let decision = render_header(Some("t1"), Area::Decision, false);
+        assert!(
+            decision.contains("data-component=\"context-views\""),
+            "{decision}"
+        );
+        // Outside the frame's screens the header has no topic facts.
+        let impact = render_header(Some("t1"), Area::Impact, false);
+        assert!(!impact.contains("topic-read-again"), "{impact}");
     }
 }

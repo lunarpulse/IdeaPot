@@ -183,6 +183,7 @@ fn UnderstandingBody(
         session: None,
         sent: None,
         incoming: None,
+        concepts: None,
     };
     let latest_check = data.my_checks.first().cloned();
     let latest_check_current = latest_check

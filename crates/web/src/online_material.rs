@@ -132,15 +132,17 @@ pub(crate) struct Previewed {
 }
 
 impl FormRequest for OnlineMaterialRegisterWire {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         register_online_material(self)
             .await
             .map(|receipt| receipt.material_id)
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
         Some(Landing::Material {
-            id: recorded,
+            id: *recorded,
             past: None,
         })
     }
@@ -1198,7 +1200,7 @@ mod tests {
         };
         let recorded = Uuid::from_u128(77);
         assert_eq!(
-            request.landing(recorded),
+            request.landing(&recorded),
             Some(Landing::Material {
                 id: recorded,
                 past: None

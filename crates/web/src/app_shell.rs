@@ -6,7 +6,8 @@
 //! * Everything the shell knows about a topic comes from the signed-in
 //!   person's own topic list (see `workspace_nav`) and lives in the
 //!   epoch-keyed `ShellFrame`, so a permission change that bumps the epoch
-//!   unmounts it in the same render as the protected screen.
+//!   unmounts it in the same render as the protected screen. A topic whose
+//!   frame shows its refusal is not named while the list still holds it.
 //! * The signed-in identity is the one the server's authentication layer put
 //!   into the request (`SignedInWire`); the client never supplies it.
 //! * A screen that fails to render is replaced by a catalog error screen inside
@@ -16,7 +17,7 @@ use dioxus::prelude::*;
 use ideapot_wire::SignedInWire;
 
 use crate::context_header::{
-    AreaHeading, ContextHeader, HeaderShown, StandInHeading, TopicContext,
+    AreaHeading, ContextHeader, HeaderShown, RefusedTopic, StandInHeading, TopicContext,
 };
 use crate::controls::{ActionControl, ActionKind};
 use crate::i18n::{use_text, Msg};
@@ -86,6 +87,10 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
     let topic_id = identity
         .as_ref()
         .and_then(|_| topic_id_of(&route).map(str::to_owned));
+    // The topic frame tells the shell which topic it refuses; the list then
+    // names it nowhere (see `use_topic_list`).
+    let refused = use_signal(|| None::<String>);
+    use_context_provider(|| RefusedTopic(refused));
     let topics = use_topic_list(&route, topic_id);
     let model = nav_model(&route, topics.as_deref());
     let title = model.topic_title();
@@ -99,7 +104,7 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
     });
     // An area screen has no heading of its own while the shell may not name the
     // topic (refused, missing, malformed, list loading or failed): its area name
-    // is the page's one h1, the same for every such address. The topic's four
+    // is the page's one h1, the same for every such address. The topic's five
     // screens (`TopicFrame`) bring their own refusal heading.
     let fallback_area = (header.is_none()
         && !matches!(
@@ -108,6 +113,7 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
                 | Route::Evidence { .. }
                 | Route::Understanding { .. }
                 | Route::Decision { .. }
+                | Route::Concepts { .. }
         ))
     .then(|| Area::of(&route).map(Area::label))
     .flatten();

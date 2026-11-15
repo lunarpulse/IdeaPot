@@ -307,6 +307,16 @@ const SCOPE: &[ScopeEntry] = &[
         checks: Checks::Both,
     },
     ScopeEntry {
+        path: "crates/web/src/relation_list.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/concept_forms.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
         path: "crates/web/src/routes.rs",
         items: Some(&["TopicFrame", "TopicScope", "FrameTopic"]),
         checks: Checks::Both,

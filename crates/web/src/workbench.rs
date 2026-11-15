@@ -347,6 +347,7 @@ pub(crate) fn use_workbench_read(
         state,
         latch,
         refused: crate::refusal::topic_read_refusal,
+        active: None,
     }
 }
 
@@ -1157,6 +1158,73 @@ pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
     ("Decision wording is required", DECISION_WORDING),
     ("Reason for revision is required", REVISION_REASON),
     ("Only a person can link premises to a decision.", PREMISES),
+    // S-06 concepts, relations and links: the concept service's sentences,
+    // tied to the field of the form that drew it (a concept's creation, an
+    // added meaning, a meaning's correction; a relation's or link's record,
+    // correction or retraction). A reason sentence names both reasons: each
+    // form takes only the one it draws.
+    ("Enter the term.", crate::concept::TERM),
+    (
+        "Remove control characters and line breaks from the term.",
+        crate::concept::TERM,
+    ),
+    (
+        "Keep the term to 120 characters or fewer.",
+        crate::concept::TERM,
+    ),
+    ("Enter the meaning.", crate::concept::MEANING),
+    (
+        "Remove control characters from the meaning.",
+        crate::concept::MEANING,
+    ),
+    (
+        "Keep the meaning to 4000 characters or fewer.",
+        crate::concept::MEANING,
+    ),
+    (
+        "Enter why the meaning is corrected.",
+        crate::concept::REASON,
+    ),
+    (
+        "Remove control characters from the reason.",
+        crate::concept::REASON,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::concept::REASON,
+    ),
+    ("Enter why this is changed.", crate::concept::CHANGE_REASON),
+    (
+        "Remove control characters from the reason.",
+        crate::concept::CHANGE_REASON,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::concept::CHANGE_REASON,
+    ),
+    ("Enter the condition.", crate::concept::CONDITION),
+    (
+        "Remove control characters from the condition.",
+        crate::concept::CONDITION,
+    ),
+    (
+        "Keep the condition to 4000 characters or fewer.",
+        crate::concept::CONDITION,
+    ),
+    ("Choose at most 10 sources.", crate::concept::SOURCES),
+    ("Choose each source only once.", crate::concept::SOURCES),
+    (
+        ideapot_wire::concept::CONCEPT_SOURCE_UNAVAILABLE,
+        crate::concept::SOURCES,
+    ),
+    (
+        ideapot_wire::concept::CONCEPT_TARGET_UNAVAILABLE,
+        crate::concept::LINKED_TARGET,
+    ),
+    (
+        "A meaning cannot be related to itself.",
+        crate::concept::TO,
+    ),
     (
         "an if-premise cannot become a verified fact directly",
         VERIFICATION_STATE,
@@ -1271,7 +1339,8 @@ mod tests {
                 || crate::relation_form::tests::server_message_is_linked(message)
                 || crate::material_forms::tests::server_message_is_linked(message)
                 || crate::understanding_forms::tests::server_message_is_linked(message)
-                || crate::agreement_forms::tests::server_message_is_linked(message);
+                || crate::agreement_forms::tests::server_message_is_linked(message)
+                || crate::concept_forms::tests::server_message_is_linked(message);
             assert!(rendered, "unreachable field mapping: {message}");
         }
         // The rows this table gained for the relation and review forms are
@@ -1287,6 +1356,41 @@ mod tests {
             assert!(
                 SERVER_FIELD_ERRORS.contains(&(message, field)),
                 "no row for {message}"
+            );
+        }
+        // The rows the S-06 relation and link forms brought are there, each
+        // tied to its field and shown on the form that draws it; the screen's
+        // one "unavailable" sentence of before and the S-02 change reason are
+        // shown on no S-06 form.
+        for (message, field) in [
+            ("Enter why this is changed.", crate::concept::CHANGE_REASON),
+            (
+                "Remove control characters from the reason.",
+                crate::concept::CHANGE_REASON,
+            ),
+            ("Enter the condition.", crate::concept::CONDITION),
+            (
+                ideapot_wire::concept::CONCEPT_TARGET_UNAVAILABLE,
+                crate::concept::LINKED_TARGET,
+            ),
+            ("A meaning cannot be related to itself.", crate::concept::TO),
+        ] {
+            assert!(
+                SERVER_FIELD_ERRORS.contains(&(message, field)),
+                "no row for {message}"
+            );
+            assert!(
+                crate::concept_forms::tests::server_message_is_linked(message),
+                "{message}"
+            );
+        }
+        for message in [
+            "The selected target or source is unavailable.",
+            "A change reason is required",
+        ] {
+            assert!(
+                !crate::concept_forms::tests::server_message_is_linked(message),
+                "{message}"
             );
         }
         // The file sentences the material forms name replaced the older,
@@ -1896,7 +2000,7 @@ mod interpretation_tests {
 
     #[component]
     fn MeaningReviewHarness(claim: ClaimWire) -> Element {
-        meaning_correction_review(en(), Uuid::from_u128(TOPIC), &claim)
+        meaning_correction_review(en(), Uuid::from_u128(TOPIC), &claim, Area::Evidence)
     }
 
     #[test]

@@ -97,14 +97,16 @@ impl Command for AskTopicAiRequestWire {
 }
 
 impl FormRequest for AskTopicAiRequestWire {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         let question = self.question.clone();
         let session = crate::routes::ask_topic_ai(self).await?;
         Ok(recorded_turn(&session, &question))
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        (!recorded.is_nil()).then_some(Landing::Turn { id: recorded })
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::Turn { id: *recorded })
     }
 }
 
@@ -316,6 +318,7 @@ pub(crate) fn AskForm(topic_id: String) -> Element {
             session: session.clone().map(Rc::new),
             sent: None,
             incoming: None,
+            concepts: None,
         },
     );
     let pending = (assistant.pending)();
@@ -399,6 +402,8 @@ impl Command for InsightRequest {
 }
 
 impl FormRequest for InsightRequest {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         let session = crate::sharing::save_private_insight(
             self.session_id,
@@ -409,8 +414,8 @@ impl FormRequest for InsightRequest {
         Ok(recorded_insight(&session, &self.body))
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        (!recorded.is_nil()).then_some(Landing::Insight { id: recorded })
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::Insight { id: *recorded })
     }
 }
 
@@ -564,6 +569,7 @@ pub(crate) fn InsightForm(topic_id: String) -> Element {
                 session: session.map(Rc::new),
                 sent: None,
                 incoming: None,
+                concepts: None,
             },
             InsightFormView {
                 base,
@@ -600,6 +606,8 @@ impl Command for SummaryRequest {
 }
 
 impl FormRequest for SummaryRequest {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         let session = crate::sharing::generate_sharing_summary(
             self.session_id,
@@ -611,8 +619,8 @@ impl FormRequest for SummaryRequest {
         Ok(recorded_summary(&session))
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        (!recorded.is_nil()).then_some(Landing::Summary { id: recorded })
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::Summary { id: *recorded })
     }
 }
 
@@ -903,6 +911,7 @@ pub(crate) fn SummaryForm(topic_id: String) -> Element {
                 session: Some(Rc::new(session.clone())),
                 sent: None,
                 incoming: None,
+                concepts: None,
             },
             SummaryFormView {
                 base,

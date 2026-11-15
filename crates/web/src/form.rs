@@ -14,6 +14,9 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::{AgreementActionWire, TopicAgreementWire};
+use ideapot_wire::concept::{
+    ConceptsWire, LinkTargetChoiceWire, LinkTargetKindWire, MeaningEndWire,
+};
 use ideapot_wire::understanding::{TopicUnderstandingWire, UnderstandingActionWire};
 use ideapot_wire::workbench::{
     MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
@@ -164,7 +167,8 @@ pub(crate) fn FormStatusLine(id: String, status: Option<FormStatus>) -> Element 
 
 /// The reads a confirmed record can be found in: the topic workbench for the
 /// S-02 and S-05 records, the understanding and agreement reads for the S-07
-/// and S-08 ones. A read that is not there holds nothing.
+/// and S-08 ones, the concepts read for the S-06 ones. A read that is not
+/// there holds nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LandingReads {
     pub(crate) workbench: Option<Rc<TopicWorkbenchWire>>,
@@ -177,6 +181,8 @@ pub(crate) struct LandingReads {
     pub(crate) sent: Option<Rc<Vec<ExpertRequestWire>>>,
     /// The expert requests addressed to the viewer (a response just given).
     pub(crate) incoming: Option<Rc<Vec<IncomingExpertRequestWire>>>,
+    /// The concepts read (a concept, a meaning, a relation or a link).
+    pub(crate) concepts: Option<Rc<ConceptsWire>>,
 }
 
 impl LandingReads {
@@ -189,6 +195,7 @@ impl LandingReads {
             session: None,
             sent: None,
             incoming: None,
+            concepts: None,
         }
     }
 }
@@ -295,6 +302,48 @@ pub(crate) enum Landing {
         topic_version: u64,
         reason: String,
     },
+    /// An S-06 concept, by its public number.
+    Concept {
+        concept: u64,
+    },
+    /// An S-06 meaning added or corrected: the read holds the commit once the
+    /// meaning's current version is at least the confirmed one.
+    Meaning {
+        meaning: u64,
+        version: u64,
+    },
+    /// An S-06 relation recorded or corrected, at least at the confirmed
+    /// version; and one retracted.
+    ConceptRelation {
+        relation: u64,
+        version: u64,
+    },
+    RelationRetracted {
+        relation: u64,
+    },
+    /// An S-06 link just recorded: the receipt carries no link number (and
+    /// nothing that orders a read against the commit: a link moves neither
+    /// the topic version nor a number the read shows), so the read is
+    /// searched for the link whose first version is the request's meaning
+    /// end and target. `known` are the link numbers of the read the request
+    /// was drafted against (none of them is the new link); a claim's handle
+    /// is a number of the `target_snapshot` it came from (another snapshot
+    /// may number the claims anew, so there it names nothing).
+    LinkRecorded {
+        meaning: MeaningEndWire,
+        target: LinkTargetChoiceWire,
+        target_snapshot: u64,
+        known: Rc<[u64]>,
+    },
+    /// An S-06 link corrected (at least at the confirmed version) or
+    /// retracted, by its number in the read.
+    LinkChanged {
+        link: u64,
+        version: u64,
+    },
+    LinkRetracted {
+        link: u64,
+    },
 }
 
 /// The element id of an S-07 record: the kind and the random tail of its id.
@@ -313,7 +362,8 @@ fn has_id(text: &str, id: &Uuid) -> bool {
 impl Landing {
     /// Whether the Official content view hides what the focus is to go to:
     /// the workbench records and the materials (their sections are not drawn
-    /// there), not the S-07 and S-08 panels, which the view never hides.
+    /// there), not the S-07 and S-08 panels, which the view never hides, nor
+    /// the S-06 records (the concepts screen has no content views).
     pub(crate) fn hidden_by_official_view(&self) -> bool {
         match self {
             Landing::Claim { .. }
@@ -337,7 +387,14 @@ impl Landing {
             | Landing::SentWithdrawn { .. }
             | Landing::IncomingWithdrawn { .. }
             | Landing::BreadthCheck { .. }
-            | Landing::KeyQuestionsAdopted { .. } => false,
+            | Landing::KeyQuestionsAdopted { .. }
+            | Landing::Concept { .. }
+            | Landing::Meaning { .. }
+            | Landing::ConceptRelation { .. }
+            | Landing::RelationRetracted { .. }
+            | Landing::LinkRecorded { .. }
+            | Landing::LinkChanged { .. }
+            | Landing::LinkRetracted { .. } => false,
         }
     }
 
@@ -347,7 +404,8 @@ impl Landing {
         official && self.hidden_by_official_view()
     }
 
-    /// The id of the element that takes the focus.
+    /// The id of the element that takes the focus (for a recorded link, whose
+    /// row the read decides, the list's; see [`Landing::resolve`]).
     pub(crate) fn element_id(&self) -> String {
         match self {
             Landing::Claim { id, .. } => format!("claim-{id}"),
@@ -376,6 +434,15 @@ impl Landing {
             }
             Landing::Wording { .. } => "decision-wording".to_owned(),
             Landing::Statement { .. } => "alignment-member-you".to_owned(),
+            Landing::Concept { concept } => format!("concept-{concept}"),
+            Landing::Meaning { meaning, .. } => format!("meaning-{meaning}"),
+            Landing::ConceptRelation { relation, .. } | Landing::RelationRetracted { relation } => {
+                format!("relation-{relation}")
+            }
+            Landing::LinkRecorded { .. } => "link-list".to_owned(),
+            Landing::LinkChanged { link, .. } | Landing::LinkRetracted { link } => {
+                format!("link-{link}")
+            }
         }
     }
 
@@ -391,6 +458,58 @@ impl Landing {
             | Landing::MaterialWithdrawn { id }
             | Landing::MaterialReported { id } => id.to_string(),
             _ => self.element_id(),
+        }
+    }
+
+    /// The id of the element the focus goes to once `reads` hold the
+    /// commit, `None` before. A recorded link's is its row when the read
+    /// surely holds it in force, else the list of links (see the rule
+    /// inside); every other landing's is its element id.
+    pub(crate) fn resolve(&self, reads: &LandingReads) -> Option<String> {
+        match self {
+            Landing::LinkRecorded {
+                meaning,
+                target,
+                target_snapshot,
+                known,
+            } => {
+                let data = reads.concepts.as_deref()?;
+                // A claim's number holds only in the snapshot it came from;
+                // the other targets keep theirs.
+                let numbered_alike = target.kind != LinkTargetKindWire::Claim
+                    || data.target_snapshot == *target_snapshot;
+                // Every link the drafted-against read did not hold whose
+                // first version is what the request recorded, whatever
+                // happened to it since: another member may have corrected
+                // or retracted the new link before this read.
+                let mut new = data.links.iter().filter(|link| {
+                    let first = link.previous.last().unwrap_or(&link.current);
+                    !known.contains(&link.link)
+                        && first.meaning == *meaning
+                        && first.target.kind == target.kind
+                        && first.target.recorded_version == target.version
+                        && (!numbered_alike || first.target.handle == target.handle)
+                });
+                match (new.next(), new.next()) {
+                    // Surely the new link, still in force: its row.
+                    (Some(link), None) if link.retracted.is_none() => {
+                        Some(format!("link-{}", link.link))
+                    }
+                    // Not there although the numbers compare: a read from
+                    // before the commit (a corrected or retracted link stays
+                    // in the read with its first version).
+                    (None, _) if numbered_alike => None,
+                    // A read from after the commit that holds no row surely
+                    // the new link's in force: it was retracted since, the
+                    // claims are numbered anew and nothing or more than one
+                    // new link fits (another member linked the same meaning
+                    // version to a claim of the same version meanwhile). The
+                    // focus goes to the list of links, never to a row that
+                    // may be another link, and the landing waits no longer.
+                    _ => Some(self.element_id()),
+                }
+            }
+            _ => self.drawn(reads).then(|| self.element_id()),
         }
     }
 
@@ -497,10 +616,58 @@ impl Landing {
                             && statement.reason.as_ref().is_none_or(|own| own == reason)
                     })
             }),
+            Landing::LinkRecorded { .. } => self.resolve(reads).is_some(),
+            Landing::Concept { .. }
+            | Landing::Meaning { .. }
+            | Landing::ConceptRelation { .. }
+            | Landing::RelationRetracted { .. }
+            | Landing::LinkChanged { .. }
+            | Landing::LinkRetracted { .. } => reads
+                .concepts
+                .as_deref()
+                .is_some_and(|data| self.drawn_in_concepts(data)),
             workbench_record => reads
                 .workbench
                 .as_deref()
                 .is_some_and(|data| workbench_record.drawn_in_workbench(data)),
+        }
+    }
+
+    /// Whether the concepts read holds the commit of an S-06 record: it is
+    /// there, at least at the confirmed version, or retracted.
+    fn drawn_in_concepts(&self, data: &ConceptsWire) -> bool {
+        let relation = |number: u64| {
+            data.relations
+                .iter()
+                .find(move |relation| relation.relation == number)
+        };
+        let link = |number: u64| data.links.iter().find(move |link| link.link == number);
+        match self {
+            Landing::Concept { concept } => data
+                .concepts
+                .iter()
+                .any(|candidate| candidate.concept == *concept),
+            Landing::Meaning { meaning, version } => data
+                .concepts
+                .iter()
+                .flat_map(|concept| concept.meanings.iter())
+                .find(|candidate| candidate.meaning == *meaning)
+                .is_some_and(|candidate| candidate.current.version >= *version),
+            Landing::ConceptRelation {
+                relation: number,
+                version,
+            } => relation(*number).is_some_and(|relation| relation.current.version >= *version),
+            Landing::RelationRetracted { relation: number } => {
+                relation(*number).is_some_and(|relation| relation.retracted.is_some())
+            }
+            Landing::LinkChanged {
+                link: number,
+                version,
+            } => link(*number).is_some_and(|link| link.current.version >= *version),
+            Landing::LinkRetracted { link: number } => {
+                link(*number).is_some_and(|link| link.retracted.is_some())
+            }
+            _ => false,
         }
     }
 
@@ -560,7 +727,14 @@ impl Landing {
             | Landing::SentWithdrawn { .. }
             | Landing::IncomingWithdrawn { .. }
             | Landing::BreadthCheck { .. }
-            | Landing::KeyQuestionsAdopted { .. } => false,
+            | Landing::KeyQuestionsAdopted { .. }
+            | Landing::Concept { .. }
+            | Landing::Meaning { .. }
+            | Landing::ConceptRelation { .. }
+            | Landing::RelationRetracted { .. }
+            | Landing::LinkRecorded { .. }
+            | Landing::LinkChanged { .. }
+            | Landing::LinkRetracted { .. } => false,
         }
     }
 }
@@ -755,13 +929,15 @@ pub(crate) fn use_landing(
     let mut on_demand = on_demand;
     let official = try_use_context::<TopicContext>()
         .is_some_and(|context| (context.view)() == ContentView::Official);
-    let ready = on_demand()
-        .focus_pending
-        .filter(|landing| landing.drawn(&reads));
+    let ready = on_demand().focus_pending.and_then(|landing| {
+        landing
+            .resolve(&reads)
+            .map(|element_id| (landing, element_id))
+    });
     let mut deferred = use_signal(|| None::<Landing>);
     let focus_scope = crate::section_scroll::use_focus_scope();
     use_effect(use_reactive!(|ready, official| {
-        let Some(landing) = ready else {
+        let Some((landing, element_id)) = ready else {
             if deferred.peek().is_some() {
                 deferred.set(None);
             }
@@ -775,7 +951,7 @@ pub(crate) fn use_landing(
         }
         let scope = focus_scope.clone();
         spawn(async move {
-            if scope.focus_when_shown(&landing.element_id()).await {
+            if scope.focus_when_shown(&element_id).await {
                 deferred.set(None);
                 if let Ok(mut state) = on_demand.try_write() {
                     state.focus_applied();
@@ -930,8 +1106,10 @@ pub(crate) fn FormDisclosure(
 
 /// The shape every authoring form has: `form#{base}-form-element`
 /// (named, `novalidate`, described by its status line), its fields in a
-/// fieldset that is disabled while a request is in flight, the submit button
-/// and the status line `{base}-status`. The fields are the children.
+/// fieldset that is disabled while a request is in flight, the note that
+/// says who will see what is submitted (`{base}-note`, describing the submit
+/// button), the submit button and the status line `{base}-status`. The
+/// fields are the children.
 #[component]
 pub(crate) fn FormShell(
     base: String,
@@ -952,6 +1130,10 @@ pub(crate) fn FormShell(
     /// reason beside it and sends nothing.
     #[props(default)]
     blocked_reason: Option<String>,
+    /// What submitting makes visible and to whom, drawn just before the
+    /// submit button and describing it.
+    #[props(default)]
+    submit_note: Option<String>,
     children: Element,
 ) -> Element {
     rsx! {
@@ -965,6 +1147,9 @@ pub(crate) fn FormShell(
                 onsubmit.call(());
             },
             fieldset { class: "form-fields", disabled: busy, {children} }
+            if let Some(note) = &submit_note {
+                p { id: "{base}-note", class: "form-note", "{note}" }
+            }
             div { class: "action-row",
                 if submit_shown {
                     ActionControl {
@@ -975,6 +1160,7 @@ pub(crate) fn FormShell(
                         busy,
                         busy_label: working,
                         blocked_reason,
+                        described_by: submit_note.as_ref().map(|_| format!("{base}-note")),
                     }
                 }
             }
@@ -986,22 +1172,30 @@ pub(crate) fn FormShell(
 /// The request a form sends: how it is retained (its command id), sent and
 /// where its confirmation lands.
 pub(crate) trait FormRequest: Command + Debug + 'static {
-    /// Sends it; the id of the record the server confirmed.
-    fn send(self) -> impl Future<Output = Result<Uuid, ServerFnError>>;
+    /// What the server answers a confirmed request with: the id of the
+    /// record, or the public numbers of an S-06 record.
+    type Receipt: Clone + Debug + 'static;
+    /// Sends it; the receipt of the record the server confirmed.
+    fn send(self) -> impl Future<Output = Result<Self::Receipt, ServerFnError>>;
     /// Where the focus goes once the read holds what the confirmed request
-    /// made or changed; `recorded` is the id the server answered with.
-    fn landing(&self, recorded: Uuid) -> Option<Landing>;
+    /// made or changed; `receipt` is what the server answered with.
+    fn landing(&self, receipt: &Self::Receipt) -> Option<Landing>;
 }
 
+/// The receipt of a form kind's request.
+pub(crate) type Receipt<S> = <<S as FormSpec>::Request as FormRequest>::Receipt;
+
 impl FormRequest for WorkbenchCommandWire {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         submit_workbench(self)
             .await
             .map(|recorded| recorded.target_id)
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        landing_of(&self.action, recorded)
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        landing_of(&self.action, *recorded)
     }
 }
 
@@ -1120,9 +1314,9 @@ pub(crate) enum Submission<F, R> {
     Send(Box<R>),
 }
 
-/// How an answer ended and the field to focus: the record the server confirmed,
-/// or the failure's status.
-pub(crate) type Settled<F> = (Result<Uuid, FormStatus>, Option<F>);
+/// How an answer ended and the field to focus: the receipt of the record the
+/// server confirmed, or the failure's status.
+pub(crate) type Settled<F, R> = (Result<R, FormStatus>, Option<F>);
 
 /// How an upload ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1287,14 +1481,22 @@ impl<S: FormSpec> FormModel<S> {
 
     /// One submit. An unconfirmed earlier submission is checked first: only
     /// the same input confirms it, a changed one (valid or not) is not sent and
-    /// moves no focus. Otherwise every problem is found before anything is
-    /// sent, and an original that is not uploaded yet is uploaded before the
-    /// request.
+    /// moves no focus. A draft that fails the rules is never the input that
+    /// was sent (that one passed them), whatever its request would encode: a
+    /// missing choice has no value of its own, and trimming can hide a
+    /// refused character, so no request is made of it to compare. Otherwise
+    /// every problem is found before anything is sent, and an original that
+    /// is not uploaded yet is uploaded before the request.
     pub(crate) fn submit(&mut self, topic_id: Uuid) -> Submission<S::Field, S::Request> {
         if self.retry.pending || self.uploading {
             return Submission::Busy;
         }
-        if !self.retry.unknown {
+        if self.retry.unknown {
+            if !S::validate(&self.draft).is_empty() {
+                self.status = Some(FormStatus::UnconfirmedEdited);
+                return Submission::Edited;
+            }
+        } else {
             let found = S::validate(&self.draft);
             if let Some(first) = found.first() {
                 let field = first.field;
@@ -1373,8 +1575,8 @@ impl<S: FormSpec> FormModel<S> {
     pub(crate) fn settle(
         &mut self,
         generation: u64,
-        result: Result<Uuid, ServerFnError>,
-    ) -> Option<Settled<S::Field>> {
+        result: Result<Receipt<S>, ServerFnError>,
+    ) -> Option<Settled<S::Field, Receipt<S>>> {
         if generation != self.generation {
             return None;
         }
@@ -1478,7 +1680,7 @@ pub(crate) enum Outgoing<S: FormSpec> {
 /// The frame sends the requests, so an answer that arrives while the screen is
 /// away still settles the state.
 pub(crate) struct FormStore<S: FormSpec> {
-    slots: Signal<BTreeMap<Uuid, FormSlot<S>>>,
+    answers: Answers<S>,
     owner: ScopeId,
     send: Callback<Outgoing<S>>,
 }
@@ -1493,20 +1695,78 @@ impl<S: FormSpec> Copy for FormStore<S> {}
 
 impl<S: FormSpec> PartialEq for FormStore<S> {
     fn eq(&self, other: &Self) -> bool {
-        self.slots == other.slots && self.owner == other.owner && self.send == other.send
+        self.answers.slots == other.answers.slots
+            && self.owner == other.owner
+            && self.send == other.send
+    }
+}
+
+/// Where the server's answers to one kind of form's requests settle: the
+/// forms' states, the read a confirmation starts again and whom else the
+/// frame tells of it.
+struct Answers<S: FormSpec> {
+    slots: Signal<BTreeMap<Uuid, FormSlot<S>>>,
+    revision: Signal<u64>,
+    confirmed: Option<Callback<(Uuid, Receipt<S>)>>,
+}
+
+impl<S: FormSpec> Clone for Answers<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: FormSpec> Copy for Answers<S> {}
+
+impl<S: FormSpec> Answers<S> {
+    /// The server's answer to `request`, sent for the form of `key` at
+    /// `generation` (`base` is the form's id base): the form's state settles;
+    /// a confirmed record closes the form, asks for the focus to go to what
+    /// the receipt names, is told with its receipt to whom the store tells
+    /// it, starts the read again and returns the focus to the opening button;
+    /// a failure focuses the field its sentence is tied to. An answer to a
+    /// request sent before a reset settles nothing.
+    fn answered(
+        self,
+        key: Uuid,
+        generation: u64,
+        base: &str,
+        request: &S::Request,
+        result: Result<Receipt<S>, ServerFnError>,
+    ) {
+        let Some(slot) = self.slots.peek().get(&key).copied() else {
+            return;
+        };
+        let (mut model, mut on_demand) = (slot.model, slot.on_demand);
+        let Some((settled, focus)) = model.write().settle(generation, result) else {
+            return;
+        };
+        match settled {
+            Ok(receipt) => {
+                if let Some(landing) = request.landing(&receipt) {
+                    on_demand.write().settled(Ok(landing));
+                }
+                if let Some(confirmed) = self.confirmed {
+                    confirmed.call((key, receipt));
+                }
+                let mut revision = self.revision;
+                revision += 1;
+                crate::section_scroll::focus_element_when_settled(&format!("{base}-toggle"));
+            }
+            Err(status) => {
+                on_demand.write().settled(Err(&status));
+                if let Some(field) = focus {
+                    crate::section_scroll::focus_field_when_drawn(&S::field_id(field, base));
+                }
+            }
+        }
     }
 }
 
 /// Sends what the frame was asked to send and settles the form's state with
 /// the answer: an upload is followed by the request that carries its
-/// reference, a confirmed request closes the form and asks for the focus.
-async fn drive<S: FormSpec>(
-    slots: Signal<BTreeMap<Uuid, FormSlot<S>>>,
-    workbench_revision: Signal<u64>,
-    confirmed: Option<Callback<(Uuid, Uuid)>>,
-    first: Outgoing<S>,
-) {
-    let mut workbench_revision = workbench_revision;
+/// reference, and the request's answer is [`Answers::answered`].
+async fn drive<S: FormSpec>(answers: Answers<S>, first: Outgoing<S>) {
     let mut outgoing = first;
     loop {
         match outgoing {
@@ -1518,7 +1778,7 @@ async fn drive<S: FormSpec>(
                 upload,
             } => {
                 let result = upload_original(topic_id, &upload.filename, &upload.bytes).await;
-                let Some(slot) = slots.peek().get(&key).copied() else {
+                let Some(slot) = answers.slots.peek().get(&key).copied() else {
                     return;
                 };
                 let mut model = slot.model;
@@ -1564,35 +1824,7 @@ async fn drive<S: FormSpec>(
                 request,
             } => {
                 let result = request.clone().send().await;
-                let Some(slot) = slots.peek().get(&key).copied() else {
-                    return;
-                };
-                let (mut model, mut on_demand) = (slot.model, slot.on_demand);
-                let Some((settled, focus)) = model.write().settle(generation, result) else {
-                    return;
-                };
-                match settled {
-                    Ok(recorded) => {
-                        if let Some(landing) = request.landing(recorded) {
-                            on_demand.write().settled(Ok(landing));
-                        }
-                        if let Some(confirmed) = confirmed {
-                            confirmed.call((key, recorded));
-                        }
-                        workbench_revision += 1;
-                        crate::section_scroll::focus_element_when_settled(&format!(
-                            "{base}-toggle"
-                        ));
-                    }
-                    Err(status) => {
-                        on_demand.write().settled(Err(&status));
-                        if let Some(field) = focus {
-                            crate::section_scroll::focus_field_when_drawn(&S::field_id(
-                                field, &base,
-                            ));
-                        }
-                    }
-                }
+                answers.answered(key, generation, &base, &request, result);
                 return;
             }
         }
@@ -1606,31 +1838,39 @@ pub(crate) fn use_form_store<S: FormSpec>(workbench_revision: Signal<u64>) -> Fo
 
 /// [`use_form_store`] for a form whose confirmation the frame also tells
 /// elsewhere: `confirmed` is called, in the frame, with the form's key and the
-/// id the server answered with, once a request is confirmed (never for an
-/// answer that belongs to a generation before a reset).
+/// receipt the server answered with, once a request is confirmed (never for
+/// an answer that belongs to a generation before a reset).
 pub(crate) fn use_form_store_with<S: FormSpec>(
     workbench_revision: Signal<u64>,
-    confirmed: Option<Callback<(Uuid, Uuid)>>,
+    confirmed: Option<Callback<(Uuid, Receipt<S>)>>,
 ) -> FormStore<S> {
-    let slots = use_signal(BTreeMap::<Uuid, FormSlot<S>>::new);
+    let answers = Answers {
+        slots: use_signal(BTreeMap::<Uuid, FormSlot<S>>::new),
+        revision: workbench_revision,
+        confirmed,
+    };
     let owner = dioxus::core::current_scope_id();
     let send = use_callback(move |outgoing: Outgoing<S>| {
-        spawn(drive::<S>(slots, workbench_revision, confirmed, outgoing));
+        spawn(drive::<S>(answers, outgoing));
     });
-    FormStore { slots, owner, send }
+    FormStore {
+        answers,
+        owner,
+        send,
+    }
 }
 
 impl<S: FormSpec> FormStore<S> {
     /// The state of the form for `key`, made when first asked for.
     pub(crate) fn slot(self, key: Uuid) -> FormSlot<S> {
-        if let Some(slot) = self.slots.peek().get(&key).copied() {
+        if let Some(slot) = self.answers.slots.peek().get(&key).copied() {
             return slot;
         }
         let slot = FormSlot {
             model: Signal::new_in_scope(FormModel::default(), self.owner),
             on_demand: Signal::new_in_scope(OnDemand::default(), self.owner),
         };
-        let mut slots = self.slots;
+        let mut slots = self.answers.slots;
         slots.write().insert(key, slot);
         slot
     }
@@ -1639,14 +1879,14 @@ impl<S: FormSpec> FormStore<S> {
     /// of another kind that opens and closes with it (a branch of one form).
     /// Made once; the first call decides.
     pub(crate) fn slot_sharing(self, key: Uuid, on_demand: Signal<OnDemand>) -> FormSlot<S> {
-        if let Some(slot) = self.slots.peek().get(&key).copied() {
+        if let Some(slot) = self.answers.slots.peek().get(&key).copied() {
             return slot;
         }
         let slot = FormSlot {
             model: Signal::new_in_scope(FormModel::default(), self.owner),
             on_demand,
         };
-        let mut slots = self.slots;
+        let mut slots = self.answers.slots;
         slots.write().insert(key, slot);
         slot
     }
@@ -1654,13 +1894,13 @@ impl<S: FormSpec> FormStore<S> {
     /// Whether a request of any of the store's forms is under way (read in
     /// an effect, it follows every form that is made later too).
     pub(crate) fn any_busy(self) -> bool {
-        let slots = self.slots.read();
+        let slots = self.answers.slots.read();
         slots.values().any(|slot| slot.model.read().busy())
     }
 
     /// What a coded refusal of the topic does: nothing protected stays.
     pub(crate) fn reset(self) {
-        let slots: Vec<FormSlot<S>> = self.slots.peek().values().copied().collect();
+        let slots: Vec<FormSlot<S>> = self.answers.slots.peek().values().copied().collect();
         for slot in slots {
             let (mut model, mut on_demand) = (slot.model, slot.on_demand);
             model.write().reset();
@@ -1677,13 +1917,29 @@ impl<S: FormSpec> FormStore<S> {
     /// flight keeps its place, so an answer that conflicts later is not
     /// mistaken for one an earlier read again already covered.
     pub(crate) fn observe_reload(self, generation: u64) {
-        let slots: Vec<FormSlot<S>> = self.slots.peek().values().copied().collect();
+        let slots: Vec<FormSlot<S>> = self.answers.slots.peek().values().copied().collect();
         for slot in slots {
             let mut model = slot.model;
             if model.peek().reload_is_new(generation) {
                 model.write().observe_reload(generation);
             }
         }
+    }
+
+    /// The answer the frame settles a sent request with (what the store's
+    /// task does once the server answered), for the tests that cannot reach
+    /// a server: the configured confirmation and read again included.
+    #[cfg(test)]
+    pub(crate) fn answered(
+        self,
+        key: Uuid,
+        generation: u64,
+        base: &str,
+        request: &S::Request,
+        result: Result<Receipt<S>, ServerFnError>,
+    ) {
+        self.answers
+            .answered(key, generation, base, request, result);
     }
 }
 
@@ -2569,6 +2825,7 @@ pub(crate) mod tests {
             session: None,
             sent: None,
             incoming: None,
+            concepts: None,
         }
     }
 
@@ -2681,7 +2938,531 @@ pub(crate) mod tests {
                 },
                 false,
             ),
+            (Landing::Concept { concept: 1 }, false),
+            (
+                Landing::Meaning {
+                    meaning: 1,
+                    version: 2,
+                },
+                false,
+            ),
+            (
+                Landing::ConceptRelation {
+                    relation: 1,
+                    version: 2,
+                },
+                false,
+            ),
+            (Landing::RelationRetracted { relation: 2 }, false),
+            (recorded_link(end(1, 1, 1), claim_target(3, 1), &[1]), false),
+            (
+                Landing::LinkChanged {
+                    link: 3,
+                    version: 2,
+                },
+                false,
+            ),
+            (Landing::LinkRetracted { link: 1 }, false),
         ]
+    }
+
+    // ── The S-06 landings, on a concepts read of their own ──
+
+    fn end(concept: u64, meaning: u64, version: u64) -> MeaningEndWire {
+        MeaningEndWire {
+            concept,
+            meaning,
+            version,
+        }
+    }
+
+    fn claim_target(handle: u64, version: u64) -> LinkTargetChoiceWire {
+        LinkTargetChoiceWire {
+            kind: ideapot_wire::concept::LinkTargetKindWire::Claim,
+            handle,
+            version,
+        }
+    }
+
+    /// A link recorded from `meaning` to `target` under target snapshot 1
+    /// (the snapshot of [`concepts_read`]), drafted against a read that held
+    /// the links `known`.
+    fn recorded_link(
+        meaning: MeaningEndWire,
+        target: LinkTargetChoiceWire,
+        known: &[u64],
+    ) -> Landing {
+        Landing::LinkRecorded {
+            meaning,
+            target,
+            target_snapshot: 1,
+            known: known.into(),
+        }
+    }
+
+    fn meaning_version(version: u64) -> ideapot_wire::concept::MeaningVersionWire {
+        ideapot_wire::concept::MeaningVersionWire {
+            version,
+            text: format!("Meaning text v{version}"),
+            recorded_by: "tracer_owner".into(),
+            reason: (version > 1).then(|| "Clearer".to_owned()),
+            sources: vec![],
+            correction_impact: None,
+        }
+    }
+
+    fn meaning(number: u64, current: u64) -> ideapot_wire::concept::MeaningWire {
+        ideapot_wire::concept::MeaningWire {
+            meaning: number,
+            current: meaning_version(current),
+            previous: (1..current).rev().map(meaning_version).collect(),
+        }
+    }
+
+    fn retraction(version: u64) -> ideapot_wire::concept::RetractionWire {
+        ideapot_wire::concept::RetractionWire {
+            version,
+            recorded_by: "tracer_owner".into(),
+            reason: "No longer holds".into(),
+        }
+    }
+
+    fn relation(number: u64, version: u64, retracted: bool) -> ideapot_wire::concept::RelationWire {
+        ideapot_wire::concept::RelationWire {
+            relation: number,
+            recorded_by: "tracer_owner".into(),
+            current: ideapot_wire::concept::RelationVersionWire {
+                version,
+                from: end(1, 1, 2),
+                to: end(2, 3, 1),
+                relation_type: ideapot_wire::concept::RelationTypeWire::DependsOn,
+                condition: None,
+                recorded_by: "tracer_owner".into(),
+                reason: None,
+                sources: vec![],
+            },
+            previous: vec![],
+            retracted: retracted.then(|| retraction(version)),
+        }
+    }
+
+    fn link(
+        number: u64,
+        version: u64,
+        from: MeaningEndWire,
+        target: LinkTargetChoiceWire,
+        retracted: bool,
+    ) -> ideapot_wire::concept::MeaningLinkWire {
+        ideapot_wire::concept::MeaningLinkWire {
+            link: number,
+            recorded_by: "tracer_owner".into(),
+            current: ideapot_wire::concept::LinkVersionWire {
+                version,
+                meaning: from,
+                target: ideapot_wire::concept::LinkedTargetWire {
+                    kind: target.kind,
+                    handle: target.handle,
+                    recorded_version: target.version,
+                    current_version: target.version,
+                    changed: false,
+                    text: Some("Claim text".into()),
+                    epistemic_state: None,
+                    condition: None,
+                    uncertainty: None,
+                    standing: None,
+                    superseded: false,
+                },
+                condition: None,
+                recorded_by: "tracer_owner".into(),
+                reason: None,
+                sources: vec![],
+            },
+            previous: vec![],
+            retracted: retracted.then(|| retraction(version)),
+        }
+    }
+
+    /// Two concepts (meaning 1 corrected to version 2, meanings 2 and 3 at
+    /// version 1), relation 1 at version 2 and relation 2 retracted, link 1
+    /// (retracted) and link 2 (live) from meaning 1 version 1 to claim 3
+    /// version 1, and link 3 at version 2 to the decision wording.
+    pub(crate) fn concepts_read() -> ConceptsWire {
+        ConceptsWire {
+            schema_version: 1,
+            topic_version: 6,
+            read_at_micros: 0,
+            candidate_snapshot: 1,
+            concepts: vec![
+                ideapot_wire::concept::ConceptWire {
+                    concept: 1,
+                    term: "Account".into(),
+                    recorded_by: "tracer_owner".into(),
+                    meanings: vec![meaning(1, 2), meaning(2, 1)],
+                },
+                ideapot_wire::concept::ConceptWire {
+                    concept: 2,
+                    term: "Order".into(),
+                    recorded_by: "tracer_owner".into(),
+                    meanings: vec![meaning(3, 1)],
+                },
+            ],
+            material_candidates: vec![],
+            statement_candidates: vec![],
+            relations: vec![relation(1, 2, false), relation(2, 1, true)],
+            links: vec![
+                link(1, 1, end(1, 1, 1), claim_target(3, 1), true),
+                link(2, 1, end(1, 1, 1), claim_target(3, 1), false),
+                link(
+                    3,
+                    2,
+                    end(1, 2, 1),
+                    LinkTargetChoiceWire {
+                        kind: ideapot_wire::concept::LinkTargetKindWire::Decision,
+                        handle: 0,
+                        version: 4,
+                    },
+                    false,
+                ),
+            ],
+            link_snapshot: 1,
+            target_snapshot: 1,
+            target_candidates: vec![],
+        }
+    }
+
+    fn with_concepts(data: ConceptsWire) -> LandingReads {
+        LandingReads {
+            concepts: Some(Rc::new(data)),
+            ..reads(None, None)
+        }
+    }
+
+    #[test]
+    fn concept_landings_are_resolved_only_when_the_read_holds_the_change() {
+        let held = with_concepts(concepts_read());
+        let resolved = |landing: Landing| landing.resolve(&held);
+        // The read holds each commit: the record's element id.
+        for (landing, element) in [
+            (Landing::Concept { concept: 2 }, "concept-2"),
+            (
+                Landing::Meaning {
+                    meaning: 1,
+                    version: 2,
+                },
+                "meaning-1",
+            ),
+            (
+                Landing::ConceptRelation {
+                    relation: 1,
+                    version: 2,
+                },
+                "relation-1",
+            ),
+            (Landing::RelationRetracted { relation: 2 }, "relation-2"),
+            (
+                recorded_link(end(1, 1, 1), claim_target(3, 1), &[1]),
+                "link-2",
+            ),
+            (
+                Landing::LinkChanged {
+                    link: 3,
+                    version: 2,
+                },
+                "link-3",
+            ),
+            (Landing::LinkRetracted { link: 1 }, "link-1"),
+        ] {
+            assert_eq!(
+                resolved(landing.clone()).as_deref(),
+                Some(element),
+                "{landing:?}"
+            );
+            assert!(landing.drawn(&held), "{landing:?}");
+            // No concepts read: nothing is there yet.
+            assert_eq!(landing.resolve(&reads(None, None)), None, "{landing:?}");
+            assert!(!landing.drawn(&reads(None, None)), "{landing:?}");
+        }
+        // A read from before the commit: not there, an older version, not
+        // retracted yet.
+        for landing in [
+            Landing::Concept { concept: 3 },
+            Landing::Meaning {
+                meaning: 1,
+                version: 3,
+            },
+            Landing::Meaning {
+                meaning: 4,
+                version: 1,
+            },
+            Landing::ConceptRelation {
+                relation: 1,
+                version: 3,
+            },
+            Landing::RelationRetracted { relation: 1 },
+            Landing::LinkChanged {
+                link: 3,
+                version: 3,
+            },
+            Landing::LinkRetracted { link: 2 },
+            Landing::LinkRetracted { link: 9 },
+            // The read the link was drafted against held link 2 already.
+            recorded_link(end(1, 1, 1), claim_target(3, 1), &[1, 2, 3]),
+        ] {
+            assert_eq!(resolved(landing.clone()), None, "{landing:?}");
+            assert!(!landing.drawn(&held), "{landing:?}");
+        }
+    }
+
+    #[test]
+    fn a_recorded_link_lands_on_the_row_that_holds_it() {
+        // Drafted against a read that held link 1.
+        let landing = |meaning: MeaningEndWire, target: LinkTargetChoiceWire| {
+            recorded_link(meaning, target, &[1])
+        };
+        let held = with_concepts(concepts_read());
+        // Link 1 has the same meaning end and target but was there before:
+        // the new link is the live row, link 2.
+        assert_eq!(
+            landing(end(1, 1, 1), claim_target(3, 1)).resolve(&held),
+            Some("link-2".to_owned())
+        );
+        // Another version of the target or of the meaning is another link.
+        assert_eq!(
+            landing(end(1, 1, 1), claim_target(3, 2)).resolve(&held),
+            None
+        );
+        assert_eq!(
+            landing(end(1, 1, 2), claim_target(3, 1)).resolve(&held),
+            None
+        );
+        // Another kind with the same number is another target.
+        let decision = LinkTargetChoiceWire {
+            kind: ideapot_wire::concept::LinkTargetKindWire::Decision,
+            handle: 3,
+            version: 1,
+        };
+        assert_eq!(landing(end(1, 1, 1), decision).resolve(&held), None);
+        // A read where only the row that was there before holds it: not
+        // landed on, still waited for.
+        let mut retracted_only = concepts_read();
+        retracted_only.links.retain(|link| link.link != 2);
+        assert_eq!(
+            landing(end(1, 1, 1), claim_target(3, 1)).resolve(&with_concepts(retracted_only)),
+            None
+        );
+        // Drafted against a read without link 1: both rows are new and fit,
+        // so neither is surely this one.
+        assert_eq!(
+            recorded_link(end(1, 1, 1), claim_target(3, 1), &[]).resolve(&held),
+            Some("link-list".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_recorded_link_another_member_changed_before_the_read_is_neither_waited_for_nor_mistaken() {
+        // Drafted against a read of target snapshot 1 that held link 1, from
+        // meaning 1 v1 to claim 1 (v1): the new link goes from the same
+        // meaning version to claim 2 (v1).
+        let landing = Landing::LinkRecorded {
+            meaning: end(1, 1, 1),
+            target: claim_target(2, 1),
+            target_snapshot: 1,
+            known: Rc::from([1_u64]),
+        };
+        let read = |snapshot: u64, links: Vec<ideapot_wire::concept::MeaningLinkWire>| {
+            with_concepts(ConceptsWire {
+                target_snapshot: snapshot,
+                links,
+                ..concepts_read()
+            })
+        };
+        // `first` corrected to version 2 from `meaning` to `target`.
+        let corrected = |first: ideapot_wire::concept::MeaningLinkWire,
+                         meaning: MeaningEndWire,
+                         target: LinkTargetChoiceWire| {
+            let mut later = link(first.link, 2, meaning, target, false);
+            later.previous = vec![first.current];
+            later
+        };
+        let before = link(1, 1, end(1, 1, 1), claim_target(1, 1), false);
+        // A read of the same snapshot from before the commit: not there yet.
+        assert_eq!(landing.resolve(&read(1, vec![before.clone()])), None);
+        // The ordinary read after the commit: its row.
+        let ours = link(2, 1, end(1, 1, 1), claim_target(2, 1), false);
+        assert_eq!(
+            landing.resolve(&read(1, vec![before.clone(), ours.clone()])),
+            Some("link-2".to_owned())
+        );
+        // Another member retracted the new link before the read: the read
+        // holds it (so it is after the commit) but not in force. The list,
+        // and no waiting for a row that never comes.
+        let retracted = link(2, 1, end(1, 1, 1), claim_target(2, 1), true);
+        let gone = read(1, vec![before.clone(), retracted.clone()]);
+        assert_eq!(landing.resolve(&gone), Some("link-list".to_owned()));
+        assert!(landing.drawn(&gone));
+        // Another member corrected it to claim 4 before the read: still the
+        // new link by its first version, so its row.
+        let moved = corrected(ours.clone(), end(1, 1, 1), claim_target(4, 1));
+        assert_eq!(
+            landing.resolve(&read(1, vec![before.clone(), moved])),
+            Some("link-2".to_owned())
+        );
+        // Negative control: a link that only now points at claim 2 (first
+        // recorded to claim 5) is not the new link; the read is from before
+        // the commit.
+        let retargeted = corrected(
+            link(2, 1, end(1, 1, 1), claim_target(5, 1), false),
+            end(1, 1, 1),
+            claim_target(2, 1),
+        );
+        assert_eq!(landing.resolve(&read(1, vec![before, retargeted])), None);
+        // The claims numbered anew (claim 1 is now 2, claim 2 now 3), the
+        // new link retracted or corrected away since, and another member's
+        // new link from the same meaning version to a claim of the same
+        // version in force: the list, never that other link.
+        let shifted = link(1, 1, end(1, 1, 1), claim_target(2, 1), false);
+        let theirs = link(3, 1, end(1, 1, 1), claim_target(5, 1), false);
+        let renumbered_retracted = link(2, 1, end(1, 1, 1), claim_target(3, 1), true);
+        assert_eq!(
+            landing.resolve(&read(
+                2,
+                vec![shifted.clone(), renumbered_retracted, theirs.clone()]
+            )),
+            Some("link-list".to_owned())
+        );
+        let renumbered_moved = corrected(
+            link(2, 1, end(1, 1, 1), claim_target(3, 1), false),
+            end(1, 2, 1),
+            claim_target(3, 1),
+        );
+        assert_eq!(
+            landing.resolve(&read(2, vec![shifted, renumbered_moved, theirs])),
+            Some("link-list".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_recorded_link_never_lands_on_another_link_when_the_claims_are_numbered_anew() {
+        // Drafted against a read of target snapshot 1 that held link 1, from
+        // meaning 1 v1 to claim 1 (v1): the new link goes from the same
+        // meaning version to claim 2 (v1).
+        let landing = Landing::LinkRecorded {
+            meaning: end(1, 1, 1),
+            target: claim_target(2, 1),
+            target_snapshot: 1,
+            known: Rc::from([1_u64]),
+        };
+        let read = |snapshot: u64, links: Vec<ideapot_wire::concept::MeaningLinkWire>| {
+            with_concepts(ConceptsWire {
+                target_snapshot: snapshot,
+                links,
+                ..concepts_read()
+            })
+        };
+        let before = link(1, 1, end(1, 1, 1), claim_target(1, 1), false);
+        // A read of the same snapshot from before the commit: not there yet.
+        assert_eq!(landing.resolve(&read(1, vec![before.clone()])), None);
+        // The same snapshot after the commit: its row by the claim's number.
+        let ours = link(2, 1, end(1, 1, 1), claim_target(2, 1), false);
+        assert_eq!(
+            landing.resolve(&read(1, vec![before, ours])),
+            Some("link-2".to_owned())
+        );
+        // A claim was added before both claims between the commit and the
+        // read: claim 1 is now number 2 and the new link's claim number 3.
+        // Link 1 now carries the number the request named; the new link is
+        // the row the drafted-against read did not hold.
+        let shifted = link(1, 1, end(1, 1, 1), claim_target(2, 1), false);
+        let ours = link(2, 1, end(1, 1, 1), claim_target(3, 1), false);
+        let renumbered = read(2, vec![shifted.clone(), ours.clone()]);
+        assert_eq!(landing.resolve(&renumbered), Some("link-2".to_owned()));
+        assert!(landing.drawn(&renumbered));
+        // Another member linked the same meaning version to a claim of the
+        // same version meanwhile: no row is surely this one, so the list
+        // takes the focus, never link 1 or the other member's row.
+        let theirs = link(3, 1, end(1, 1, 1), claim_target(5, 1), false);
+        assert_eq!(
+            landing.resolve(&read(2, vec![shifted.clone(), ours, theirs])),
+            Some("link-list".to_owned())
+        );
+        // Numbered anew and nothing new left to tell (the new link was
+        // retracted since): the list, never link 1.
+        let gone = link(2, 2, end(1, 1, 1), claim_target(3, 1), true);
+        assert_eq!(
+            landing.resolve(&read(2, vec![shifted, gone])),
+            Some("link-list".to_owned())
+        );
+        // A target the snapshot does not number keeps its number: another
+        // snapshot's read still finds its row by it, and waits without one.
+        let decision = LinkTargetChoiceWire {
+            kind: LinkTargetKindWire::Decision,
+            handle: 0,
+            version: 4,
+        };
+        let wording = Landing::LinkRecorded {
+            meaning: end(1, 1, 1),
+            target: decision,
+            target_snapshot: 1,
+            known: Rc::from([1_u64]),
+        };
+        let other = link(1, 1, end(1, 1, 1), claim_target(1, 1), false);
+        assert_eq!(wording.resolve(&read(2, vec![other.clone()])), None);
+        let recorded = link(2, 1, end(1, 1, 1), decision, false);
+        assert_eq!(
+            wording.resolve(&read(2, vec![other, recorded])),
+            Some("link-2".to_owned())
+        );
+    }
+
+    #[test]
+    fn s06_landings_are_never_held_back_by_the_official_view() {
+        let s06: Vec<Landing> = every_landing()
+            .into_iter()
+            .map(|(landing, _)| landing)
+            .filter(|landing| {
+                matches!(
+                    landing,
+                    Landing::Concept { .. }
+                        | Landing::Meaning { .. }
+                        | Landing::ConceptRelation { .. }
+                        | Landing::RelationRetracted { .. }
+                        | Landing::LinkRecorded { .. }
+                        | Landing::LinkChanged { .. }
+                        | Landing::LinkRetracted { .. }
+                )
+            })
+            .collect();
+        assert_eq!(s06.len(), 7);
+        let held = with_concepts(concepts_read());
+        // Positive control: a landing the view hides waits in the same
+        // harness.
+        let mut cases = vec![(Landing::Purpose { past: 1 }, true)];
+        for landing in s06 {
+            assert!(!landing.hidden_by_official_view(), "{landing:?}");
+            assert!(!landing.waits_for_exploration(true), "{landing:?}");
+            // Held by the read the harness gives: it goes to the focus at once.
+            assert!(landing.resolve(&held).is_some(), "{landing:?}");
+            cases.push((landing, false));
+        }
+        for (landing, hidden) in cases {
+            let mut dom = VirtualDom::new_with_props(
+                OfficialLanding,
+                OfficialLandingProps {
+                    pending: PendingLanding {
+                        landing: landing.clone(),
+                    },
+                },
+            );
+            dom.rebuild_in_place();
+            for _ in 0..4 {
+                dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            }
+            let html = dioxus_ssr::render(&dom);
+            assert!(
+                html.contains(&format!("deferred={hidden}")),
+                "{landing:?}: {html}"
+            );
+        }
     }
 
     #[test]
@@ -2728,6 +3509,7 @@ pub(crate) mod tests {
                 session: Some(Rc::new(session_read())),
                 sent: None,
                 incoming: None,
+                concepts: Some(Rc::new(concepts_read())),
             },
         );
         rsx! {
@@ -3979,6 +4761,195 @@ pub(crate) mod tests {
         let html = shell(false, true, false);
         assert!(!html.contains("shell-submit"), "{html}");
         assert!(html.contains("<p>fields</p>"), "{html}");
+    }
+
+    #[component]
+    fn NoteShell(note: Option<String>) -> Element {
+        rsx! {
+            FormShell {
+                base: "shell",
+                name: "Shell form",
+                submit: "Send",
+                working: "Sending…",
+                busy: false,
+                status: None,
+                onsubmit: |_| {},
+                submit_note: note,
+                p { "fields" }
+            }
+        }
+    }
+
+    #[test]
+    fn a_form_note_describes_its_submit() {
+        let render = |note: Option<&str>| {
+            let mut vdom = VirtualDom::new_with_props(
+                NoteShell,
+                NoteShellProps {
+                    note: note.map(str::to_owned),
+                },
+            );
+            vdom.rebuild_in_place();
+            dioxus_ssr::render(&vdom)
+        };
+        let html = render(Some("Visible to all current topic members."));
+        let note = html
+            .find("<p id=\"shell-note\" class=\"form-note\">Visible to all current topic members.</p>")
+            .expect("the note is drawn");
+        let submit = html.find("id=\"shell-submit\"").expect("the submit");
+        // After the fields, just before the submit button, which it describes.
+        assert!(html.find("<p>fields</p>").expect("fields") < note, "{html}");
+        assert!(note < submit, "{html}");
+        assert!(html.contains("aria-describedby=\"shell-note\""), "{html}");
+        // Without a note: no note and nothing describes the submit.
+        let html = render(None);
+        assert!(!html.contains("shell-note"), "{html}");
+        assert!(!html.contains("aria-describedby"), "{html}");
+        assert_eq!(html, shell(false, false, true));
+    }
+
+    // ── A receipt that is not an id ──
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Numbered;
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct NumberedRequest {
+        command_id: Uuid,
+        meaning: u64,
+    }
+
+    impl Command for NumberedRequest {
+        fn command_id(&self) -> Uuid {
+            self.command_id
+        }
+
+        fn with_command_id(self, command_id: Uuid) -> Self {
+            Self { command_id, ..self }
+        }
+    }
+
+    /// The public numbers a confirmed S-06 command answers with.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Numbers {
+        meaning: u64,
+        version: u64,
+    }
+
+    impl FormRequest for NumberedRequest {
+        type Receipt = Numbers;
+
+        async fn send(self) -> Result<Numbers, ServerFnError> {
+            Ok(Numbers {
+                meaning: self.meaning,
+                version: 3,
+            })
+        }
+
+        fn landing(&self, receipt: &Numbers) -> Option<Landing> {
+            Some(Landing::Meaning {
+                meaning: receipt.meaning,
+                version: receipt.version,
+            })
+        }
+    }
+
+    impl FormSpec for Numbered {
+        type Draft = u64;
+        type Field = NoteField;
+        type Edit = u64;
+        type Ctx = ();
+        type Request = NumberedRequest;
+        const FOLLOWS_READ: bool = false;
+
+        fn initial(_: &()) -> u64 {
+            0
+        }
+
+        fn apply(draft: &mut u64, edit: u64) -> NoteField {
+            *draft = edit;
+            NoteField::Text
+        }
+
+        fn validate(_: &u64) -> Issues<NoteField> {
+            Issues::none()
+        }
+
+        fn revalidates(_: NoteField) -> bool {
+            false
+        }
+
+        fn request(_: Uuid, draft: &u64) -> NumberedRequest {
+            NumberedRequest {
+                command_id: Uuid::nil(),
+                meaning: *draft,
+            }
+        }
+
+        fn field_id(_: NoteField, base: &str) -> String {
+            base.to_owned()
+        }
+
+        fn server_field(_: &str) -> Option<NoteField> {
+            None
+        }
+    }
+
+    /// A store whose confirmation is told to the frame, and one submit of
+    /// meaning 7 for key 5.
+    #[component]
+    fn ReceiptHarness() -> Element {
+        let mut told = use_signal(Vec::<(Uuid, Numbers)>::new);
+        let confirmed = use_callback(move |(key, receipt): (Uuid, Numbers)| {
+            told.write().push((key, receipt));
+        });
+        let store = use_form_store_with::<Numbered>(use_signal(|| 0_u64), Some(confirmed));
+        let form = use_form(store, id(5), id(9), "numbered".into(), 0);
+        use_hook(|| {
+            form.edit(&(), 7);
+            form.submit(&());
+        });
+        let pending = form.slot.on_demand.read().focus_pending.clone();
+        rsx! {
+            p { "pending={pending:?} told={told:?}" }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_receipt_reaches_the_landing_and_the_confirmed_callback() {
+        // The model settles with the receipt the request's kind answers with.
+        let mut model = FormModel::<Numbered>::default();
+        model.edit(7);
+        assert!(matches!(model.submit(id(9)), Submission::Send(_)));
+        let generation = model.generation;
+        let numbers = Numbers {
+            meaning: 7,
+            version: 3,
+        };
+        assert_eq!(
+            model.settle(generation, Ok(numbers.clone())),
+            Some((Ok(numbers), None))
+        );
+        // Sent by the store: the landing is the receipt's record and the
+        // frame is told the form's key with the receipt.
+        let mut dom = VirtualDom::new(ReceiptHarness);
+        dom.rebuild_in_place();
+        for _ in 0..8 {
+            tokio::select! {
+                biased;
+                () = dom.wait_for_work() => {}
+                () = tokio::task::yield_now() => {}
+            }
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains(&format!(
+                "pending=Some(Meaning {{ meaning: 7, version: 3 }}) told=[({}, Numbers {{ meaning: 7, version: 3 }})]",
+                id(5)
+            )),
+            "{html}"
+        );
     }
 
     /// Wire values for the tests that need a read.

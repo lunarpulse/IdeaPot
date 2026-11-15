@@ -1,18 +1,22 @@
-//! What the four screens of one topic (overview, evidence and claims,
-//! understanding and stance, decision) share. The `TopicFrame` layout in
-//! `routes` reads the topic once and owns the workbench read, the private AI
-//! session and the sharing selection; moving between areas never reads them
-//! again and keeps the person's drafts, content view and selections.
+//! What the five screens of one topic (overview, evidence and claims,
+//! understanding and stance, decision, concepts) share. The `TopicFrame`
+//! layout in `routes` reads the topic once and owns the workbench read, the
+//! private AI session and the sharing selection; moving between areas never
+//! reads them again and keeps the person's drafts, content view and
+//! selections. The concepts read starts the first time the concepts screen
+//! opens and then lives with the frame.
 
+use std::future::Future;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::TopicAgreementWire;
+use ideapot_wire::concept::ConceptsWire;
 use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
 
-use crate::context_header::TopicContext;
+use crate::context_header::{RefusedTopic, TopicContext};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::form::{use_form_store, FormStore};
 use crate::i18n::{use_text, Msg};
@@ -67,6 +71,7 @@ pub(crate) struct PanelSnapshot<W> {
 
 pub(crate) type UnderstandingSnapshot = PanelSnapshot<TopicUnderstandingWire>;
 pub(crate) type AgreementSnapshot = PanelSnapshot<TopicAgreementWire>;
+pub(crate) type ConceptsSnapshot = PanelSnapshot<ConceptsWire>;
 
 /// The reads the frame makes, each with its own runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +80,7 @@ pub(crate) enum FrameRead {
     Workbench,
     Understanding,
     Agreement,
+    Concepts,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,14 +92,15 @@ struct Runs {
 }
 
 /// One refusal for the whole frame. A coded refusal of ANY read (the topic,
-/// the workbench, the understanding or the agreement read) latches it; while
-/// latched nothing protected is shown, whatever any resource still holds. It
-/// lifts only when every read has produced a successful result from a run
-/// that started after the refusal, so a cached pre-refusal result can never
-/// bring the frame back. A read that never ran holds nothing back.
+/// the workbench, the understanding, the agreement or the concepts read)
+/// latches it; while latched nothing protected is shown, whatever any
+/// resource still holds. It lifts only when every read has produced a
+/// successful result from a run that started after the refusal, so a cached
+/// pre-refusal result can never bring the frame back. A read that never ran
+/// (the concepts read before its screen first opened) holds nothing back.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(crate) struct FrameLatch {
-    runs: [Runs; 4],
+    runs: [Runs; 5],
     refusal: Option<Refusal>,
 }
 
@@ -250,6 +257,10 @@ pub(crate) struct PanelRead<T: 'static> {
     pub(crate) state: Signal<ReadState<T>>,
     pub(crate) latch: Signal<FrameLatch>,
     pub(crate) refused: Refused,
+    /// Whether the read has started: `None` for a read that always runs,
+    /// else the frame's flag that its screen has opened. Before that nothing
+    /// is requested and it neither fails nor updates.
+    pub(crate) active: Option<Signal<bool>>,
 }
 
 impl<T: 'static> Clone for PanelRead<T> {
@@ -296,9 +307,14 @@ impl<T: 'static> PanelRead<T> {
         matches!(&*self.resource.read_unchecked(), Some(Err(_)))
     }
 
-    /// Whether a read is under way.
+    /// Whether a read is under way (never before a read has started).
     pub(crate) fn updating(&self) -> bool {
-        !self.resource.finished()
+        self.active.is_none_or(|active| active()) && !self.resource.finished()
+    }
+
+    /// Whether the read has started (a read that always runs has).
+    pub(crate) fn started(&self) -> bool {
+        self.active.is_none_or(|active| *active.peek())
     }
 
     /// Whether this read failed and whether one is under way.
@@ -321,23 +337,68 @@ pub(crate) fn use_panel_read<W, F, Fut>(
     topic_id: String,
     revision: Signal<u64>,
     reload: Signal<u64>,
+    latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<PanelSnapshot<W>>
+where
+    W: PartialEq + 'static,
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<W>, ServerFnError>> + 'static,
+{
+    let triggers = ReadTriggers {
+        revision,
+        reload,
+        active: None,
+    };
+    use_panel_read_while(read, kinds, topic_id, triggers, latch, fetch)
+}
+
+/// What starts one of the frame's panel reads: a confirmed submission of its
+/// screen (`revision`), an explicit read again (`reload`) and, for a read
+/// that waits for its screen, the frame's flag that the screen has opened
+/// (`active`; `None` for a read that always runs).
+#[derive(Clone, Copy)]
+pub(crate) struct ReadTriggers {
+    pub(crate) revision: Signal<u64>,
+    pub(crate) reload: Signal<u64>,
+    pub(crate) active: Option<Signal<bool>>,
+}
+
+/// [`use_panel_read`] for a read that may start only once `active` is set
+/// (its screen opened) and then follows the same triggers. Before that no
+/// request is made and no run counts in the latch.
+pub(crate) fn use_panel_read_while<W, F, Fut>(
+    read: FrameRead,
+    kinds: &'static [ideapot_wire::ChangeKind],
+    topic_id: String,
+    triggers: ReadTriggers,
     mut latch: Signal<FrameLatch>,
     fetch: F,
 ) -> PanelRead<PanelSnapshot<W>>
 where
     W: PartialEq + 'static,
     F: Fn(String, Option<String>) -> Fut + Copy + 'static,
-    Fut: std::future::Future<Output = Result<ideapot_wire::ReflectedReadWire<W>, ServerFnError>>
-        + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<W>, ServerFnError>> + 'static,
 {
+    let ReadTriggers {
+        revision,
+        reload,
+        active,
+    } = triggers;
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), kinds);
     let resource = use_resource(use_reactive!(|topic_id| {
+        let started = active.is_none_or(|active| active());
         let _revision = revision();
         let reload = reload();
         let minimum = minimum();
-        let run = latch.write().start(read);
+        let run = started.then(|| latch.write().start(read));
         async move {
+            // Not started: no request, and no answer until the screen opens
+            // (the next run replaces this one).
+            let Some(run) = run else {
+                return std::future::pending().await;
+            };
             let result =
                 crate::live_updates::read_reflected(|| fetch(topic_id.clone(), minimum.clone()))
                     .await
@@ -372,16 +433,20 @@ where
         state,
         latch,
         refused: panel_read_refused,
+        active,
     }
 }
 
-/// The two panels' reads and forms the frame owns.
+/// The panels' and the concepts screen's reads and forms the frame owns.
 #[derive(Clone, Copy)]
 pub(crate) struct PanelFrame {
     pub(crate) understanding: PanelRead<UnderstandingSnapshot>,
     pub(crate) agreement: PanelRead<AgreementSnapshot>,
+    /// The concepts read (it may not have started yet).
+    pub(crate) concepts: PanelRead<ConceptsSnapshot>,
     pub(crate) understanding_forms: crate::understanding_forms::UnderstandingForms,
     pub(crate) agreement_forms: crate::agreement_forms::AgreementForms,
+    pub(crate) concept_forms: crate::concept_forms::ConceptForms,
     /// The private AI panel's state, the sharing state and whether the panel
     /// is open: a refusal clears all three.
     pub(crate) assistant: crate::private_facilitator::AssistantState,
@@ -393,10 +458,11 @@ pub(crate) struct PanelFrame {
 }
 
 /// The frame's one reaction to a coded refusal of any of its reads: the
-/// refusal latches the frame (see [`FrameLatch`]), every retained read is
-/// dropped and the S-07 and S-08 drafts and requests are cleared. `earlier` is
-/// the fresh refusal of the topic and workbench reads (`purge_workbench` drops
-/// the workbench's retained read), `held` the workbench's refusal in force.
+/// refusal latches the frame (see [`FrameLatch`]), every retained read (the
+/// concepts read's too) is dropped and the S-07, S-08 and S-06 drafts and
+/// requests are cleared. `earlier` is the fresh refusal of the topic and workbench
+/// reads (`purge_workbench` drops the workbench's retained read), `held` the
+/// workbench's refusal in force.
 /// Returns the refusal in force, the one the refusal screen shows.
 pub(crate) fn use_frame_refusal(
     earlier: Option<Refusal>,
@@ -408,8 +474,10 @@ pub(crate) fn use_frame_refusal(
     let PanelFrame {
         understanding,
         agreement,
+        concepts,
         understanding_forms,
         agreement_forms,
+        concept_forms,
         assistant,
         sharing,
         expert,
@@ -418,11 +486,13 @@ pub(crate) fn use_frame_refusal(
     } = panels;
     let fresh = earlier
         .or(understanding.latest_refusal())
-        .or(agreement.latest_refusal());
+        .or(agreement.latest_refusal())
+        .or(concepts.latest_refusal());
     let in_force = fresh
         .or(held)
         .or(understanding.refusal())
-        .or(agreement.refusal());
+        .or(agreement.refusal())
+        .or(concepts.refusal());
     let mut latch = latch;
     use_effect(use_reactive!(|fresh| {
         if let Some(refusal) = fresh {
@@ -433,8 +503,16 @@ pub(crate) fn use_frame_refusal(
                 retained.write().purge(refusal);
                 let mut retained = agreement.state;
                 retained.write().purge(refusal);
+                // A read that never started holds nothing to drop; a
+                // refusal marked on it would outlive the latch, because only
+                // its own fresh success clears it and it does not run.
+                if concepts.started() {
+                    let mut retained = concepts.state;
+                    retained.write().purge(refusal);
+                }
                 understanding_forms.reset();
                 agreement_forms.reset();
+                concept_forms.reset();
                 assistant.reset();
                 sharing.reset();
                 expert.reset();
@@ -447,6 +525,30 @@ pub(crate) fn use_frame_refusal(
     in_force
 }
 
+/// The frame tells the shell ([`RefusedTopic`]) that it shows its refusal of
+/// `topic_id`, in the render that shows it (an effect would leave one render
+/// with the refusal screen under the topic's title), and that it no longer
+/// does once the refusal lifts or the frame goes. The shell then names the
+/// topic nowhere, though its list, read again only after the refusal, may
+/// still hold it.
+pub(crate) fn use_refusal_told_to_shell(topic_id: &str, refused: bool) {
+    let shell = try_use_context::<RefusedTopic>();
+    if let Some(RefusedTopic(mut shown)) = shell {
+        let told = refused.then(|| topic_id.to_owned());
+        if *shown.peek() != told {
+            shown.set(told);
+        }
+    }
+    let topic_id = topic_id.to_owned();
+    use_drop(move || {
+        if let Some(RefusedTopic(mut shown)) = shell {
+            if shown.peek().as_deref() == Some(topic_id.as_str()) {
+                shown.set(None);
+            }
+        }
+    });
+}
+
 /// What one of the frame's reads is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadStatus {
@@ -455,9 +557,9 @@ pub(crate) struct ReadStatus {
 }
 
 /// The header's one line of how current the screens are: a failed read of ANY
-/// of the frame's four reads makes it "not current" (the last read stays on
+/// of the frame's five reads makes it "not current" (the last read stays on
 /// screen), a read under way "updating".
-pub(crate) fn frame_freshness(reads: [ReadStatus; 4]) -> crate::context_header::Freshness {
+pub(crate) fn frame_freshness(reads: [ReadStatus; 5]) -> crate::context_header::Freshness {
     use crate::context_header::Freshness;
     if reads.iter().any(|read| read.failed) {
         Freshness::NotCurrent
@@ -573,6 +675,15 @@ pub(crate) struct TopicFrameState {
     /// Bumped by a confirmed S-08 request the panel sends itself (the
     /// reconsideration's): the agreement read starts again.
     pub(crate) agreement_revision: Signal<u64>,
+    /// The concepts read, started the first time the concepts screen opens
+    /// (`concepts_active`, set by that screen and never cleared while the
+    /// frame lives): a later confirmation, read again or refusal is seen
+    /// after the screen is left.
+    pub(crate) concepts: PanelRead<ConceptsSnapshot>,
+    pub(crate) concepts_active: Signal<bool>,
+    /// The states of the nine S-06 forms, kept beyond the concepts screen; a
+    /// confirmed one starts the concepts read again.
+    pub(crate) concept_forms: crate::concept_forms::ConceptForms,
     /// Opens the sharing preview for one material.
     pub(crate) share_material: Callback<Uuid>,
 }
@@ -623,14 +734,15 @@ pub(crate) fn AreaPending() -> Element {
 mod tests {
     use super::*;
 
-    const READS: [FrameRead; 4] = [
+    const READS: [FrameRead; 5] = [
         FrameRead::Topic,
         FrameRead::Workbench,
         FrameRead::Understanding,
         FrameRead::Agreement,
+        FrameRead::Concepts,
     ];
 
-    /// A frame whose four reads each finished well once.
+    /// A frame whose five reads each finished well once.
     fn every_read_ok() -> FrameLatch {
         let mut latch = FrameLatch::default();
         for read in READS {
@@ -682,6 +794,62 @@ mod tests {
             let run = latch.start(read);
             latch.done(read, run, true);
         }
+        assert_eq!(latch.in_force(), None);
+    }
+
+    #[test]
+    fn the_latch_waits_only_for_started_reads() {
+        // The four reads that always run finished well; the concepts read has
+        // not started (its screen never opened).
+        let ok_but_concepts = || {
+            let mut latch = FrameLatch::default();
+            for read in READS
+                .into_iter()
+                .filter(|read| *read != FrameRead::Concepts)
+            {
+                let run = latch.start(read);
+                latch.done(read, run, true);
+            }
+            latch
+        };
+        let recover = |latch: &mut FrameLatch, reads: &[FrameRead]| {
+            for read in reads {
+                let run = latch.start(*read);
+                latch.done(*read, run, true);
+            }
+        };
+        let four = [
+            FrameRead::Topic,
+            FrameRead::Workbench,
+            FrameRead::Understanding,
+            FrameRead::Agreement,
+        ];
+        // A refusal lifts once the four that ran recover: the concepts read
+        // that never ran holds nothing back.
+        let mut latch = ok_but_concepts();
+        latch.refuse(Refusal::TopicUnavailable);
+        recover(&mut latch, &four[..3]);
+        assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+        recover(&mut latch, &four[3..]);
+        assert_eq!(latch.in_force(), None);
+        // Positive control: once the concepts read has started, the refusal
+        // waits for it too.
+        let mut latch = ok_but_concepts();
+        let run = latch.start(FrameRead::Concepts);
+        latch.done(FrameRead::Concepts, run, true);
+        latch.refuse(Refusal::TopicUnavailable);
+        recover(&mut latch, &four);
+        assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+        recover(&mut latch, &[FrameRead::Concepts]);
+        assert_eq!(latch.in_force(), None);
+        // A concepts read that starts after the refusal (its screen opened
+        // since) waits until it has read well.
+        let mut latch = ok_but_concepts();
+        latch.refuse(Refusal::TopicUnavailable);
+        recover(&mut latch, &four);
+        let run = latch.start(FrameRead::Concepts);
+        assert_eq!(latch.in_force(), Some(Refusal::TopicUnavailable));
+        latch.done(FrameRead::Concepts, run, true);
         assert_eq!(latch.in_force(), None);
     }
 
@@ -784,11 +952,11 @@ mod tests {
         use crate::context_header::Freshness;
         let fine = status(false, false);
         // Positive control: nothing failing or under way is current.
-        assert_eq!(frame_freshness([fine; 4]), Freshness::Current);
-        // A failure of any one of the four reads, the workbench read being
+        assert_eq!(frame_freshness([fine; 5]), Freshness::Current);
+        // A failure of any one of the five reads, the workbench read being
         // fine, is not current.
-        for failing in 0..4 {
-            let mut reads = [fine; 4];
+        for failing in 0..5 {
+            let mut reads = [fine; 5];
             reads[failing] = status(true, false);
             assert_eq!(
                 frame_freshness(reads),
@@ -797,15 +965,15 @@ mod tests {
             );
         }
         // A read under way is updating, and a failure wins over it.
-        for updating in 0..4 {
-            let mut reads = [fine; 4];
+        for updating in 0..5 {
+            let mut reads = [fine; 5];
             reads[updating] = status(false, true);
             assert_eq!(
                 frame_freshness(reads),
                 Freshness::Updating,
                 "read {updating}"
             );
-            reads[(updating + 1) % 4] = status(true, false);
+            reads[(updating + 1) % 5] = status(true, false);
             assert_eq!(frame_freshness(reads), Freshness::NotCurrent);
         }
     }
@@ -911,8 +1079,10 @@ mod tests {
         reload: Signal<u64>,
         latch: Signal<FrameLatch>,
         /// 0: no read is refused, 1: the understanding read, 2: the agreement
-        /// read.
+        /// read, 3: the concepts read.
         refusing: Signal<u8>,
+        /// Whether the concepts screen has opened (the concepts read runs).
+        concepts_active: Signal<bool>,
     }
 
     /// The frame's panel reads, forms and refusal reaction, with a draft in
@@ -959,9 +1129,27 @@ mod tests {
                 }
             },
         );
+        let concepts = crate::relation_list::use_concepts_read_from(
+            "topic".into(),
+            use_signal(|| 0_u64),
+            probe.reload,
+            probe.latch,
+            probe.concepts_active,
+            move |_topic: String, _minimum: Option<String>| async move {
+                if *refusing.peek() == 3 {
+                    Err(coded())
+                } else {
+                    Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: crate::form::tests::concepts_read(),
+                        cursor: "c1".into(),
+                    })
+                }
+            },
+        );
         let understanding_forms =
             crate::understanding_forms::use_understanding_forms(understanding_revision);
         let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
+        let concept_forms = crate::concept_forms::use_concept_forms(use_signal(|| 0_u64));
         let assistant = crate::private_facilitator::use_assistant_state();
         let sharing =
             crate::sharing_preview::use_sharing_state(assistant.session, use_signal(|| 0_u64));
@@ -1020,6 +1208,14 @@ mod tests {
             request.write().unknown = true;
             let mut confirm = suggestions.confirm;
             confirm.set(Some(2));
+            // A typed concept, an open meaning form and a confirmed
+            // correction's sentence.
+            let mut created = concept_forms.create.slot(Uuid::nil()).model;
+            created.write().draft.term = "Account".into();
+            let mut adding = concept_forms.add.slot(key).on_demand;
+            adding.write().open = true;
+            let mut corrected = concept_forms.corrected;
+            corrected.write().insert(1, 2);
         });
         let purge = use_callback(|_: Refusal| {});
         let refusal = use_frame_refusal(
@@ -1028,8 +1224,10 @@ mod tests {
             PanelFrame {
                 understanding,
                 agreement,
+                concepts,
                 understanding_forms,
                 agreement_forms,
+                concept_forms,
                 assistant,
                 sharing,
                 expert,
@@ -1039,6 +1237,8 @@ mod tests {
             probe.latch,
             purge,
         );
+        // As the frame does: the shell is told (when a test provides one).
+        use_refusal_told_to_shell(&concepts_topic().to_string(), refusal.is_some());
         let stance_open = understanding_forms.stance.slot(key).on_demand.read().open;
         let statement_open = agreement_forms.statement.slot(key).on_demand.read().open;
         let pending = agreement_forms.officialization.read().pending;
@@ -1069,9 +1269,19 @@ mod tests {
         let adopting = assistant.checks.adopting.read().len();
         let suggestion = suggestions.request.read().unknown;
         let confirm = suggestions.confirm.read().is_some();
+        let concept_term = concept_forms
+            .create
+            .slot(Uuid::nil())
+            .model
+            .read()
+            .draft
+            .term
+            .clone();
+        let concept_add_open = concept_forms.add.slot(key).on_demand.read().open;
+        let corrected = concept_forms.corrected.read().len();
         rsx! {
             p {
-                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm}"
+                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm} concepts={concepts.snapshot().is_some()} concept_term={concept_term} concept_add_open={concept_add_open} corrected={corrected}"
             }
         }
     }
@@ -1098,6 +1308,7 @@ mod tests {
                 reload: Signal::new(0),
                 latch: Signal::new(FrameLatch::default()),
                 refusing: Signal::new(0),
+                concepts_active: Signal::new(false),
             });
             dom.provide_root_context(probe);
             let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1129,6 +1340,393 @@ mod tests {
                 "refusing {refusing}: {after}"
             );
             assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_coded_refusal_of_the_concepts_read_clears_the_frame_and_its_forms() {
+        let mut dom = VirtualDom::new(RefusalHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
+            reload: Signal::new(0),
+            latch: Signal::new(FrameLatch::default()),
+            refusing: Signal::new(0),
+            concepts_active: Signal::new(true),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        // Positive control: every read applied (the concepts read too), the
+        // drafts are there, no refusal.
+        let before = settled(&mut dom).await;
+        assert!(
+            before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true question=What matters? session=true selection=1 open=true composing=true notice=true outcome=true check_draft=1 adopting=1 suggestion=true confirm=true concepts=true concept_term=Account concept_add_open=true corrected=1"),
+            "{before}"
+        );
+        // The concepts read alone is refused (the bare server refusal's code):
+        // the frame's one refusal is in force, every read is dropped and every
+        // store the frame keeps is cleared.
+        dom.in_runtime(|| {
+            let (mut refusing, mut reload) = (probe.refusing, probe.reload);
+            refusing.set(3);
+            reload += 1;
+        });
+        let after = settled(&mut dom).await;
+        assert!(
+            after.contains("refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false question= session=false selection=0 open=false composing=false notice=false outcome=false check_draft=0 adopting=0 suggestion=false confirm=false concepts=false concept_term= concept_add_open=false corrected=0"),
+            "{after}"
+        );
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());
+        // And a refusal of another read drops the concepts read with the rest.
+        for refusing in [1_u8, 2_u8] {
+            let mut dom = VirtualDom::new(RefusalHarness);
+            let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
+                reload: Signal::new(0),
+                latch: Signal::new(FrameLatch::default()),
+                refusing: Signal::new(0),
+                concepts_active: Signal::new(true),
+            });
+            dom.provide_root_context(probe);
+            dom.provide_root_context(live);
+            dom.rebuild_in_place();
+            assert!(settled(&mut dom).await.contains("concepts=true"));
+            dom.in_runtime(|| {
+                let (mut refusing_signal, mut reload) = (probe.refusing, probe.reload);
+                refusing_signal.set(refusing);
+                reload += 1;
+            });
+            let after = settled(&mut dom).await;
+            assert!(
+                after.contains("refusal=Some(TopicUnavailable)")
+                    && after.contains("concepts=false"),
+                "refusing {refusing}: {after}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_lifts_once_the_reads_that_ran_succeed_again_whether_or_not_the_concepts_screen_opened(
+    ) {
+        for concepts_active in [false, true] {
+            let mut dom = VirtualDom::new(RefusalHarness);
+            let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
+                reload: Signal::new(0),
+                latch: Signal::new(FrameLatch::default()),
+                refusing: Signal::new(0),
+                concepts_active: Signal::new(concepts_active),
+            });
+            dom.provide_root_context(probe);
+            let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+                notification: Signal::new(None),
+                #[cfg(feature = "web")]
+                epoch: Signal::new(0),
+                applied: Signal::new(None),
+            });
+            dom.provide_root_context(live);
+            dom.rebuild_in_place();
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true")
+                    && before.contains(&format!("concepts={concepts_active}")),
+                "concepts read started {concepts_active}: {before}"
+            );
+            // The member is removed: a read of the frame is refused, the
+            // frame shows its refusal.
+            dom.in_runtime(|| {
+                let (mut refusing, mut reload) = (probe.refusing, probe.reload);
+                refusing.set(1);
+                reload += 1;
+            });
+            let refused = settled(&mut dom).await;
+            assert!(
+                refused
+                    .contains("refusal=Some(TopicUnavailable) understanding=false agreement=false"),
+                "concepts read started {concepts_active}: {refused}"
+            );
+            // The member is admitted again: every read that runs answers
+            // again and the frame shows the topic, the concepts read too once
+            // its screen had opened; a concepts read that never started holds
+            // nothing back.
+            dom.in_runtime(|| {
+                let (mut refusing, mut reload) = (probe.refusing, probe.reload);
+                refusing.set(0);
+                reload += 1;
+            });
+            let recovered = settled(&mut dom).await;
+            assert!(
+                recovered.contains("refusal=None understanding=true agreement=true")
+                    && recovered.contains(&format!("concepts={concepts_active}")),
+                "concepts read started {concepts_active}: {recovered}"
+            );
+            assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_none());
+        }
+    }
+
+    /// The shell over the frame's reads: its topic list holds the topic (the
+    /// list read again after a removal has not answered), drawn as the title
+    /// the navigation, the context header and the page title would name.
+    #[component]
+    fn ShellHarness() -> Element {
+        let topic = concepts_topic();
+        use_context_provider(|| {
+            crate::workspace_nav::SeededTopicList(vec![ideapot_wire::TopicListItemWire {
+                topic_id: topic,
+                title: "Pilot evidence".into(),
+                version: 1,
+                cursor: "c1".into(),
+            }])
+        });
+        let refused = use_signal(|| None::<String>);
+        use_context_provider(|| RefusedTopic(refused));
+        let route = crate::routes::Route::Concepts {
+            topic_id: topic.to_string(),
+        };
+        let topics = crate::workspace_nav::use_topic_list(&route, Some(topic.to_string()));
+        let title = crate::workspace_nav::nav_model(&route, topics.as_deref())
+            .topic_title()
+            .unwrap_or_default();
+        rsx! {
+            p { "title={title}" }
+            RefusalHarness {}
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_coded_refusal_of_the_concepts_read_names_the_topic_nowhere_in_the_shell() {
+        let mut dom = VirtualDom::new(ShellHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
+            reload: Signal::new(0),
+            latch: Signal::new(FrameLatch::default()),
+            refusing: Signal::new(0),
+            concepts_active: Signal::new(true),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        // Positive control: the topic is accessible, the shell names it.
+        let before = settled(&mut dom).await;
+        assert!(
+            before.contains("title=Pilot evidence") && before.contains("refusal=None"),
+            "{before}"
+        );
+        // The concepts read is refused by code: the frame shows its refusal and
+        // the shell names the topic nowhere, though its list still holds it.
+        dom.in_runtime(|| {
+            let (mut refusing, mut reload) = (probe.refusing, probe.reload);
+            refusing.set(3);
+            reload += 1;
+        });
+        let refused = settled(&mut dom).await;
+        assert!(
+            refused.contains("<p>title=</p>")
+                && refused.contains("refusal=Some(TopicUnavailable)")
+                && !refused.contains("Pilot evidence")
+                && !refused.contains(&concepts_topic().to_string()),
+            "{refused}"
+        );
+        // Admitted again: the refusal lifts and the shell names the topic.
+        dom.in_runtime(|| {
+            let (mut refusing, mut reload) = (probe.refusing, probe.reload);
+            refusing.set(0);
+            reload += 1;
+        });
+        let recovered = settled(&mut dom).await;
+        assert!(
+            recovered.contains("title=Pilot evidence") && recovered.contains("refusal=None"),
+            "{recovered}"
+        );
+    }
+
+    /// The topic the concepts read tests read, as live updates name it.
+    fn concepts_topic() -> Uuid {
+        Uuid::from_u128(7)
+    }
+
+    #[derive(Clone, Copy)]
+    struct ConceptsProbe {
+        reload: Signal<u64>,
+        revision: Signal<u64>,
+        active: Signal<bool>,
+        latch: Signal<FrameLatch>,
+        live: crate::live_updates::LiveState,
+    }
+
+    async fn concepts_offline(
+        _topic: String,
+        _minimum: Option<String>,
+    ) -> Result<ideapot_wire::ReflectedReadWire<ConceptsWire>, ServerFnError> {
+        Err(ServerFnError::new("down"))
+    }
+
+    /// The frame's concepts read the way the frame makes it, with a fetch
+    /// that fails at once, and the header's line of how current the frame is
+    /// with the other four reads fine.
+    #[component]
+    fn ConceptsReadHarness() -> Element {
+        let probe = use_context::<ConceptsProbe>();
+        let concepts = crate::relation_list::use_concepts_read_from(
+            concepts_topic().to_string(),
+            probe.revision,
+            probe.reload,
+            probe.latch,
+            probe.active,
+            concepts_offline,
+        );
+        let fine = ReadStatus {
+            failed: false,
+            updating: false,
+        };
+        let freshness = frame_freshness([fine, fine, fine, fine, concepts.status()]);
+        rsx! {
+            p { "freshness={freshness:?}" }
+        }
+    }
+
+    fn concepts_dom() -> (VirtualDom, ConceptsProbe) {
+        let mut dom = VirtualDom::new(ConceptsReadHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || ConceptsProbe {
+            reload: Signal::new(0),
+            revision: Signal::new(0),
+            active: Signal::new(false),
+            latch: Signal::new(FrameLatch::default()),
+            live: crate::live_updates::LiveState {
+                notification: Signal::new(None),
+                #[cfg(feature = "web")]
+                epoch: Signal::new(0),
+                applied: Signal::new(None),
+            },
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(probe.live);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    fn concepts_started(dom: &mut VirtualDom, probe: ConceptsProbe) -> u64 {
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dom.in_runtime(|| probe.latch.peek().runs[FrameRead::Concepts as usize].started)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_concepts_read_starts_only_once_the_concepts_screen_opened() {
+        let (mut dom, probe) = concepts_dom();
+        // Before the concepts screen opened: no request, no run in the latch,
+        // and the header's line is current (the read is neither failing nor
+        // under way), whatever else happens.
+        assert_eq!(concepts_started(&mut dom, probe), 0);
+        dom.in_runtime(|| {
+            let (mut reload, mut revision) = (probe.reload, probe.revision);
+            reload += 1;
+            revision += 1;
+        });
+        assert_eq!(concepts_started(&mut dom, probe), 0);
+        assert!(
+            settled(&mut dom).await.contains("freshness=Current"),
+            "not started"
+        );
+        assert_eq!(concepts_started(&mut dom, probe), 0);
+        // The screen opens: the read starts (and, failing here, says so).
+        dom.in_runtime(|| {
+            let mut active = probe.active;
+            active.set(true);
+        });
+        assert_eq!(concepts_started(&mut dom, probe), 1);
+        assert!(settled(&mut dom).await.contains("freshness=NotCurrent"));
+        // The flag outlives the screen: the read keeps following its
+        // triggers after it.
+        dom.in_runtime(|| {
+            let mut revision = probe.revision;
+            revision += 1;
+        });
+        assert_eq!(concepts_started(&mut dom, probe), 2);
+    }
+
+    #[test]
+    fn the_concepts_read_restarts_on_its_live_kinds_read_again_and_a_confirmed_command() {
+        use ideapot_wire::{ChangeKind, ChangeNotificationWire};
+        let (mut dom, probe) = concepts_dom();
+        dom.in_runtime(|| {
+            let mut active = probe.active;
+            active.set(true);
+        });
+        assert_eq!(concepts_started(&mut dom, probe), 1);
+        // The header's Read again.
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        assert_eq!(concepts_started(&mut dom, probe), 2);
+        // A confirmed S-06 command.
+        dom.in_runtime(|| {
+            let mut revision = probe.revision;
+            revision += 1;
+        });
+        assert_eq!(concepts_started(&mut dom, probe), 3);
+        let notify = |dom: &mut VirtualDom, kind: ChangeKind, topic: Uuid, cursor: &str| {
+            dom.in_runtime(|| {
+                let mut notification = probe.live.notification;
+                notification.set(Some(ChangeNotificationWire {
+                    schema_version: 1,
+                    kind,
+                    topic_id: Some(topic),
+                    cursor: cursor.to_owned(),
+                }));
+            });
+        };
+        // Negative controls: a change of another kind, and one of the same
+        // kind in another topic, start nothing.
+        notify(
+            &mut dom,
+            ChangeKind::AiSession,
+            concepts_topic(),
+            "other-kind",
+        );
+        assert_eq!(concepts_started(&mut dom, probe), 3);
+        notify(
+            &mut dom,
+            ChangeKind::Concept,
+            Uuid::from_u128(8),
+            "other-topic",
+        );
+        assert_eq!(concepts_started(&mut dom, probe), 3);
+        // Every live change of the seven kinds that change what the screen
+        // shows (the topic version and members, the concepts, the materials
+        // and shares a source may cite, client statements, claims and the
+        // decision a link points at) reads it again.
+        let mut expected = 3;
+        for (n, kind) in [
+            ChangeKind::Topic,
+            ChangeKind::Concept,
+            ChangeKind::Material,
+            ChangeKind::Share,
+            ChangeKind::ClientRelay,
+            ChangeKind::Claim,
+            ChangeKind::Agreement,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            notify(
+                &mut dom,
+                kind.clone(),
+                concepts_topic(),
+                &format!("live-{n}"),
+            );
+            expected += 1;
+            assert_eq!(concepts_started(&mut dom, probe), expected, "{kind:?}");
         }
     }
 }

@@ -49,14 +49,16 @@ impl Command for UnderstandingCommandWire {
 }
 
 impl FormRequest for UnderstandingCommandWire {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         crate::understanding::submit_understanding(self)
             .await
             .map(|recorded| recorded.target_id)
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        Some(landing_of_understanding(&self.action, recorded))
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        Some(landing_of_understanding(&self.action, *recorded))
     }
 }
 

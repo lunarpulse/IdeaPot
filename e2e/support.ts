@@ -69,11 +69,13 @@ export const routes = {
 
 // Surface locators.
 const hydratedMarker = (page: Page) => page.locator('[data-hydrated="true"]');
-/** The four screens of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, and decision areas. */
-export type TopicArea = "overview" | "evidence" | "understanding" | "decision";
+/** The five screens of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, decision and concepts areas. */
+export type TopicArea = "overview" | "evidence" | "understanding" | "decision" | "concepts";
 /** Each area's name in the navigation, the `main` landmark and the page title. */
-const areaNames: Record<TopicArea, string> = { overview: "Overview", evidence: "Evidence and claims", understanding: "Understanding and stance", decision: "Decision" };
-const areaPaths: Record<TopicArea, (topic: string) => string> = { overview: routes.topic, evidence: routes.evidence, understanding: routes.understanding, decision: routes.decision };
+const areaNames: Record<TopicArea, string> = { overview: "Overview", evidence: "Evidence and claims", understanding: "Understanding and stance", decision: "Decision", concepts: "Concepts" };
+const areaPaths: Record<TopicArea, (topic: string) => string> = {
+  overview: routes.topic, evidence: routes.evidence, understanding: routes.understanding, decision: routes.decision, concepts: routes.concepts,
+};
 /** The root of one area screen; it exists once the topic frame has applied its first workbench read. */
 export const areaRoot = (page: Page, area: TopicArea) => page.locator(`section[data-area="${area}"]`);
 const hydratedArea = (page: Page, area: TopicArea) => page.locator(`section[data-area="${area}"][data-hydrated="true"]`);
@@ -91,7 +93,7 @@ export const reliedEvidence = (page: Page) => page.locator('details#relied-evide
 export const freshness = (page: Page) => page.locator("#topic-freshness");
 /** The context header's read-again control (reads the topic and its workbench again). */
 export const readAgainButton = (page: Page) => contextHeader(page).getByRole("button", { name: "Read again", exact: true });
-/** The topic frame's parts beside the area screen, on all four areas: the private AI panel (closed: hidden, never unmounted) and the sharing preview. */
+/** The topic frame's parts beside the area screen, on every area: the private AI panel (closed: hidden, never unmounted) and the sharing preview. */
 export const topicFrameParts = (page: Page) => page.locator('main [data-component="private-facilitator"], main [data-component="sharing-preview"]');
 /** The sections that still stand under the overview's core: client relay summary, executions. */
 export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="executions"]');
@@ -225,22 +227,28 @@ export async function readyWithUnderstanding(page: Page): Promise<void> {
   await hydrated(understanding(page), "visible");
 }
 
-/** Each area's readiness, as its `open…` helper waits for it. */
-const areaReady: Record<TopicArea, (page: Page) => Promise<void>> = { overview: readyOverview, evidence: ready, understanding: readyUnderstanding, decision: readyDecision };
+/** The concepts area is hydrated and visible and its root has applied the frame's concepts read (which its first visit starts). */
+export async function readyConcepts(page: Page): Promise<void> {
+  await expect(hydratedArea(page, "concepts")).toBeVisible();
+  await reflected(hydratedArea(page, "concepts"), "root");
+}
 
-/** The topic and area of the screen `page` shows, or `null` off a topic's four screens. */
+/** Each area's readiness, as its `open…` helper waits for it. */
+const areaReady: Record<TopicArea, (page: Page) => Promise<void>> = { overview: readyOverview, evidence: ready, understanding: readyUnderstanding, decision: readyDecision, concepts: readyConcepts };
+
+/** The topic and area of the screen `page` shows, or `null` off a topic's five screens. */
 function topicAreaOf(page: Page): { topic: string; area: TopicArea } | null {
   const path = new URL(page.url()).pathname;
   const overview = /^\/topic\/([^/]+)$/.exec(path);
   if (overview) return { topic: overview[1], area: "overview" };
-  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision)$/.exec(path);
+  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision|concepts)$/.exec(path);
   return area ? { topic: area[1], area: area[2] as TopicArea } : null;
 }
 
 /** The readiness of the area `page` shows. */
 async function readyCurrentArea(page: Page): Promise<void> {
   const here = topicAreaOf(page);
-  if (!here) throw new Error(`${page.url()} is not one of a topic's four screens`);
+  if (!here) throw new Error(`${page.url()} is not one of a topic's five screens`);
   await areaReady[here.area](page);
 }
 
@@ -316,7 +324,7 @@ export async function openDecision(page: Page, topic: string, settle: Settle = r
  */
 export async function goToArea(page: Page, area: TopicArea): Promise<void> {
   const here = topicAreaOf(page);
-  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's four screens`);
+  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's five screens`);
   if (here.area !== area) {
     const link = workspaceNav(page).getByRole("link", { name: areaNames[area], exact: true });
     const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
@@ -622,7 +630,7 @@ export async function openDisclosure(scope: Scope, name: string): Promise<Locato
 
 /** One sent workbench action, keyed by its variant (`{ ReviewClaim: { claim_id, … } }`). */
 type SentAction = Record<string, Record<string, unknown>>;
-/** An on-demand authoring form on the shared form conventions (S-02, S-05, S-07, S-08): its opener's name, its first field (a label, or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on. */
+/** An on-demand authoring form on the shared form conventions (S-02, S-05, S-06, S-07, S-08): its opener's name, its first field (a label, or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on. */
 type OnDemandForm = {
   opener: string;
   /** The submit button's name when it differs from the form's name. */
@@ -631,14 +639,24 @@ type OnDemandForm = {
   /** The form can open with no usable field (every box disabled, none to attach): then the opener keeps the focus. */
   mayOpenWithoutField?: true;
   outcome: string;
-  landing: (action: SentAction, result: CommitResult, sent: SentBody) => string;
+  /**
+   * `read` is the value of the ready read the refresh surface applied after the commit (`SubmitWait.refresh.applied`), when it waited for one;
+   * `drafted` the link numbers of the read the form was drafted against (`fillChange` captures them for `Link meaning`).
+   */
+  landing: (action: SentAction, result: CommitResult, sent: SentBody, read: unknown, drafted: readonly number[] | undefined) => string;
   /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution). */
   removesOpener?: (action: SentAction) => boolean;
 };
-/** What a form's commit answered: a workbench command's target, or (the private panel's insight and summary forms) the member's session. */
-type CommitResult = { target_id: string; insights?: { insight_id: string; body: string }[]; summaries?: { summary_id: string }[] };
-/** The request body the browser sent: a command (`request.action`), or the private panel forms' named arguments (`body` of an insight). */
-type SentBody = { request?: { action?: SentAction }; body?: string };
+/**
+ * What a form's commit answered: a workbench command's target, (the private panel's insight and summary forms) the member's session, or (S-06)
+ * the public numbers and version of the concept, meaning or relation it recorded.
+ */
+type CommitResult = {
+  target_id?: string; insights?: { insight_id: string; body: string }[]; summaries?: { summary_id: string }[];
+  concept?: number; meaning?: number; relation?: number; version?: number;
+};
+/** The request body the browser sent: a command (`request.action`, or the S-06 request's own fields), or the private panel forms' named arguments (`body` of an insight). */
+type SentBody = { request?: { action?: SentAction; meaning?: number | MeaningEndRead; target?: TargetChoice; target_snapshot?: number; relation?: number; link?: number }; body?: string };
 /** The element id a screen gives a record it must not name (S-07, the private AI panel and the expert requests): its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier. */
 export const recordAnchor = (
   kind: "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted",
@@ -677,11 +695,11 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     opener: "Report the original location unavailable", first: "Reason", outcome: "Original location reported unavailable.",
     landing: action => `material-${action.ReportMaterialAccessLost.material_id}`, removesOpener: () => true,
   },
-  "Add key question": { opener: "Add a key question", first: "Key question", outcome: "Key question added.", landing: (_, result) => recordAnchor("key-question", result.target_id) },
+  "Add key question": { opener: "Add a key question", first: "Key question", outcome: "Key question added.", landing: (_, result) => recordAnchor("key-question", result.target_id!) },
   "Check understanding": {
-    opener: "Check your understanding", first: region => region.getByRole("textbox").first(), outcome: "Understanding check recorded.", landing: (_, result) => recordAnchor("check", result.target_id),
+    opener: "Check your understanding", first: region => region.getByRole("textbox").first(), outcome: "Understanding check recorded.", landing: (_, result) => recordAnchor("check", result.target_id!),
   },
-  "Record stance": { opener: "Record your stance", first: "Position", outcome: "Stance recorded.", landing: (_, result) => recordAnchor("stance", result.target_id) },
+  "Record stance": { opener: "Record your stance", first: "Position", outcome: "Stance recorded.", landing: (_, result) => recordAnchor("stance", result.target_id!) },
   "Propose decision wording": {
     opener: "Propose a decision wording", first: "Decision wording", outcome: "Decision wording proposed.", landing: () => "decision-wording", removesOpener: () => true,
   },
@@ -697,7 +715,49 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     opener: "Generate a summary", first: region => region.locator("input:not([disabled])").first(), mayOpenWithoutField: true, outcome: "Summary generated.",
     landing: (_, result) => recordAnchor("summary", result.summaries!.at(-1)!.summary_id),
   },
+  // The S-06 forms (crates/web/src/concept_forms.rs): the commit answers with public numbers, and the focus lands on the new or changed
+  // concept, meaning, relation or link record of the concepts read that holds it. A retraction ends both forms of its record.
+  "Create concept": { opener: "Create a concept", first: "Term", outcome: "Concept recorded.", landing: (_, result) => `concept-${result.concept}` },
+  "Add meaning": { opener: "Add a meaning", first: "Meaning", outcome: "Meaning added.", landing: (_, result) => `meaning-${result.meaning}` },
+  "Correct meaning": { opener: "Correct this meaning", first: "Meaning", outcome: "Meaning corrected.", landing: (_, result) => `meaning-${result.meaning}` },
+  "Record relation": { opener: "Record a relation", first: "From meaning", outcome: "Relation recorded.", landing: (_, result) => `relation-${result.relation}` },
+  "Correct relation": { opener: "Correct this relation", first: "From meaning", outcome: "Relation corrected.", landing: (_, result) => `relation-${result.relation}` },
+  "Retract relation": {
+    opener: "Retract this relation", first: "Change reason", outcome: "Relation retracted.", landing: (_, result) => `relation-${result.relation}`, removesOpener: () => true,
+  },
+  "Link meaning": { opener: "Link a meaning", first: "From meaning", outcome: "Link recorded.", landing: (_, __, sent, read, drafted) => recordedLink(sent, read, drafted) },
+  "Correct link": { opener: "Correct this link", first: "From meaning", outcome: "Link corrected.", landing: (_, __, sent) => `link-${sent.request!.link}` },
+  "Retract link": { opener: "Retract this link", first: "Change reason", outcome: "Link retracted.", landing: (_, __, sent) => `link-${sent.request!.link}`, removesOpener: () => true },
 };
+
+/**
+ * Where a recorded link lands, by the product's rule (crates/web/src/form.rs `Landing::resolve`): a link's receipt carries no number (link
+ * numbers belong to one read), so the read the page applied after the commit names it. The links that fit are those the drafted-against read
+ * did not hold whose first version has the request's meaning end, target kind and recorded version, and — only when the read numbers the claims
+ * as the request's `target_snapshot` did (or the target is no claim) — its target number. One that is still in force is the row; otherwise
+ * (it was retracted since, or the claims were numbered anew and none or several fit) the focus is on the list of links itself.
+ */
+function recordedLink(sent: SentBody, read: unknown, drafted: readonly number[] | undefined): string {
+  const { meaning, target, target_snapshot } = sent.request as { meaning: MeaningEndRead; target: TargetChoice; target_snapshot: number };
+  if (!drafted) throw new Error("Link meaning: the links of the read the form was drafted against were not captured (fill it with fillLink)");
+  const concepts = read as ConceptsRead | undefined;
+  if (!concepts) throw new Error("Link meaning: no concepts read was applied after the commit");
+  const numberedAlike = target.kind !== "claim" || concepts.target_snapshot === target_snapshot;
+  const fits = concepts.links.filter(link => {
+    const first = link.previous.at(-1) ?? link.current;
+    return !drafted.includes(link.link)
+      && first.meaning.concept === meaning.concept && first.meaning.meaning === meaning.meaning && first.meaning.version === meaning.version
+      && first.target.kind === target.kind && first.target.recorded_version === target.version
+      && (!numberedAlike || first.target.handle === target.handle);
+  });
+  if (fits.length === 1 && fits[0].retracted === null) return `link-${fits[0].link}`;
+  // The read compares the numbers yet holds no such link: it is from before the commit, and the page would not have landed on it.
+  if (fits.length === 0 && numberedAlike) throw new Error(`Link meaning: the read applied after the commit holds no new link of ${JSON.stringify({ meaning, target })}`);
+  return "link-list";
+}
+
+/** The link numbers the page showed when each `Link meaning` form was filled (`fillChange`): the links of the read it was drafted against. */
+const draftedLinks = new WeakMap<Locator, readonly number[]>();
 
 /** The on-demand form whose name or submit button is `name`. */
 const onDemandForm = (name: string): OnDemandForm | undefined => WORKBENCH_FORMS[name] ?? Object.values(WORKBENCH_FORMS).find(entry => entry.submit === name);
@@ -735,11 +795,16 @@ export async function form(scope: Scope, name: string): Promise<Locator> {
 export type SubmitWait = {
   /** The POST whose response is awaited (registered before the click): the landing comes from the command and its result. */
   post: string;
-  /** A read that must finish after the commit; `afterPost`: only a read first issued after the POST response counts. */
-  refresh?: { read: string; afterPost?: boolean };
+  /**
+   * A read that must finish after the commit; `afterPost`: only a read first issued after the POST response counts. `applied`: the surface whose
+   * root `data-reflected-cursor` names the reflected read it applied; the landing then gets the ready read of that cursor issued in that window.
+   */
+  refresh?: { read: string; afterPost?: boolean; applied?: (page: Page) => Locator };
   settle?: (page: Page) => Promise<unknown>;
   /** The record the commit confirmed is no longer in the read that follows (a statement on a wording that was replaced meanwhile), so the focus has no record to land on. */
   noLanding?: true;
+  /** The success sentence when it depends on what the following read shows (an S-06 correction whose impact reached the decision says so). */
+  outcome?: string;
 };
 
 /**
@@ -753,37 +818,88 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
   // An on-demand form's id base: its region `{base}-form` holds the form (read before the commit, which may stop drawing the region).
   const base = (await target.evaluate(element => element.parentElement?.closest('div[id$="-form"]')?.id ?? "")).replace(/-form$/, "");
   expect(base, `${name}: the form is not inside its on-demand region`).toBeTruthy();
-  let reflectedAfter = Infinity;
-  // Register the listeners before clicking: the refresh read starts as soon as the commit completes.
-  const refresh = wait.refresh
-    ? page.waitForResponse(response => response.ok() && response.url().includes(wait.refresh!.read) && (!wait.refresh!.afterPost || response.request().timing().startTime > reflectedAfter))
-    : undefined;
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post)),
-    target.getByRole("button", { name: onDemand.submit ?? name, exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  if (wait.refresh?.afterPost) {
+  // Collect every candidate refresh read from before the click on (the read starts as soon as the commit completes and may arrive before the POST
+  // response is handled here); the one waited for is picked once the POST's timing is known.
+  const reads = wait.refresh ? collectReads(page, wait.refresh.read) : undefined;
+  try {
+    const [response] = await Promise.all([
+      page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post)),
+      target.getByRole("button", { name: onDemand.submit ?? name, exact: true }).click(),
+    ]);
+    expect(response.ok(), await response.text()).toBe(true);
     const submitted = response.request().timing();
-    reflectedAfter = submitted.startTime + Math.max(submitted.responseEnd, 0) - 1;
+    // `afterPost`: only a read first issued after the POST response finished counts (it holds the commit); otherwise any read from the click on.
+    const after = wait.refresh?.afterPost ? submitted.startTime + Math.max(submitted.responseEnd, 0) - 1 : -Infinity;
+    const result = await response.json();
+    const sent: SentBody = response.request().postDataJSON();
+    // A command's action; the private panel's forms send named arguments, not an action.
+    const action: SentAction = sent.request?.action ?? {};
+    // The form closes on the server's confirmation, says so beside its opener, then moves the focus to the new or changed item once the read that holds it is applied.
+    const toggle = page.locator(`#${base}-toggle`);
+    if (onDemand.removesOpener?.(action)) await expect(toggle).toHaveCount(0);
+    else await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(target).toBeHidden();
+    // The sentence is the shared form outcome (crates/web/src/form.rs `FormOutcome`: a success `FeedbackMessage`), announced as a status.
+    const outcome = formOutcome(page, base);
+    await expect(outcome).toHaveText(wait.outcome ?? onDemand.outcome);
+    await expect(outcome).toHaveAttribute("role", "status");
+    const refreshed = reads ? await reads.first(after) : undefined;
+    if (refreshed) await refreshed.finished();
+    if (wait.settle) await wait.settle(page);
+    if (wait.noLanding) return result as R;
+    // The ready read the surface applied, for a landing that only a read can name (a recorded S-06 link).
+    const surface = wait.refresh?.applied?.(page);
+    const read: unknown = reads && surface ? await reads.applied(after, surface) : undefined;
+    const landing = page.locator(`[id="${onDemand.landing(action, result as CommitResult, sent, read, draftedLinks.get(target))}"]`);
+    await expect(landing).toBeFocused();
+    await expect(landing).toBeInViewport();
+    return result as R;
+  } finally {
+    reads?.detach();
   }
-  const result = await response.json();
-  const sent: SentBody = response.request().postDataJSON();
-  // A command's action; the private panel's forms send named arguments, not an action.
-  const action: SentAction = sent.request?.action ?? {};
-  // The form closes on the server's confirmation, says so beside its opener, then moves the focus to the new or changed item once the read that holds it is applied.
-  const toggle = page.locator(`#${base}-toggle`);
-  if (onDemand.removesOpener?.(action)) await expect(toggle).toHaveCount(0);
-  else await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(target).toBeHidden();
-  await expect(formOutcome(page, base)).toHaveText(onDemand.outcome);
-  if (refresh) await (await refresh).finished();
-  if (wait.settle) await wait.settle(page);
-  if (wait.noLanding) return result as R;
-  const landing = page.locator(`[id="${onDemand.landing(action, result as CommitResult, sent)}"]`);
-  await expect(landing).toBeFocused();
-  await expect(landing).toBeInViewport();
-  return result as R;
+}
+
+/**
+ * Collects the successful responses of `read` on `page` from now on. A reflected read answers `{"status":"pending"}` until it reflects its
+ * minimum and the page then reads again, so such an answer is never the refresh. `first(after)` is the first collected response that is not
+ * pending whose request started after `after` (ms since the epoch), waiting for one if none came yet; `applied(after, surface)` is the value of
+ * the ready response started after `after` whose cursor `surface` shows it applied (as `appliedAfter` picks it); `detach` stops collecting.
+ */
+function collectReads(page: Page, read: string): {
+  first: (after: number) => Promise<Response>; applied: (after: number, surface: Locator) => Promise<unknown>; detach: () => void;
+} {
+  type Collected = { response: Response; started: number; body: Promise<{ status?: string; cursor?: string; value?: unknown } | null> };
+  const seen: Collected[] = [];
+  const collect = (response: Response) => {
+    // A read still in flight when the page closes rejects; that must not fail the test.
+    if (response.ok() && response.url().includes(read)) seen.push({ response, started: response.request().timing().startTime, body: response.json().catch(() => null) });
+  };
+  page.on("response", collect);
+  return {
+    first: async after => {
+      let found: Response | undefined;
+      await expect.poll(async () => {
+        for (const entry of seen) {
+          if (entry.started > after && (await entry.body)?.status !== "pending") { found = entry.response; return true; }
+        }
+        return false;
+      }, { message: `a ${read} response that is not pending, issued after ${after}` }).toBe(true);
+      return found!;
+    },
+    applied: async (after, surface) => {
+      let value: unknown;
+      await expect.poll(async () => {
+        const cursor = await surface.getAttribute("data-reflected-cursor");
+        for (const entry of seen) {
+          const body = entry.started > after ? await entry.body : null;
+          if (cursor && body?.status === "ready" && body.cursor === cursor) { value = body.value; return true; }
+        }
+        return false;
+      }, { message: `the ${read} read issued after ${after} that the surface applied` }).toBe(true);
+      return value;
+    },
+    detach: () => { page.off("response", collect); },
+  };
 }
 
 /** A workbench form: the authorized workbench read finishes and the workbench is ready. */
@@ -809,6 +925,13 @@ export const panelCommit = (kind: "understanding" | "agreement"): SubmitWait => 
 export const endpointCommit = (endpoint: string): SubmitWait => ({ post: endpoint });
 /** A POST to `submit_{module}` only. */
 export const moduleCommit = (module: string): SubmitWait => ({ post: `submit_${module}` });
+/**
+ * An S-06 form posting to `endpoint`: the frame's concepts read issued after the POST response finishes (it holds the commit), then the concepts
+ * area is ready; `outcome` is the success sentence when the read decides it.
+ */
+export const conceptCommit = (endpoint: string, outcome?: string): SubmitWait => ({
+  post: endpoint, refresh: { read: "read_concepts_reflected", afterPost: true, applied: conceptsPanel }, settle: readyConcepts, outcome,
+});
 
 export function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
   return submitForm(page, target, name, workbenchCommit);
@@ -874,7 +997,7 @@ export async function replay(page: Page, request: Request, body: unknown) {
 /** No understanding check, stance or decision wording yet: the understanding area shows none, the decision area says so; then returns to the area it started on. */
 export async function noUnderstanding(page: Page) {
   const start = topicAreaOf(page)?.area;
-  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's four screens`);
+  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's five screens`);
   const noneShown = async () => {
     await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
     await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
@@ -912,7 +1035,7 @@ export const remaining = (page: Page) => privatePanel(page).getByText(/^Remainin
 export const sessionStatus = (page: Page, sentence: string) => privatePanel(page).getByRole("status").filter({ hasText: new RegExp(`^${escape(sentence)}$`) });
 /** The panel's question form (always drawn, never closed): its status line says a refused, lost or unconfirmed-edited question. */
 export const askForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Ask the AI privately", exact: true });
-/** The context header's button that opens and closes the private AI panel (on the topic's four screens). */
+/** The context header's button that opens and closes the private AI panel (on the topic's five screens). */
 export const privatePanelToggle = (page: Page) => contextHeader(page).getByRole("button", { name: "Private questions", exact: true });
 
 /** Opens the private AI panel from the context header when it is closed (a page load or another topic starts it closed; an area move keeps it open), then requires it open and shown. */
@@ -963,14 +1086,15 @@ export async function reloadReflected<T>(page: Page, surface: Locator, button: s
 }
 
 /**
- * The S-07 and S-08 panels have no reload of their own: the topic frame reads them, and the context header's `Read again` reads all four of
- * the frame's reads again. Presses it and returns the `endpoint` snapshot the panel `surface` applied, as `reloadReflected` picks it.
+ * The S-07, S-08 and S-06 panels have no reload of their own: the topic frame reads them, and the context header's `Read again` reads every
+ * read the frame has started again. Presses it and returns the `endpoint` snapshot the panel `surface` applied, as `reloadReflected` picks it
+ * (`at: "root"`: the surface itself carries the cursor, as the concepts area does).
  */
-export async function readAgainReflected<T>(page: Page, surface: Locator, endpoint: string): Promise<T> {
-  return appliedAfter<T>(page, surface, endpoint, () => readAgainButton(page).click());
+export async function readAgainReflected<T>(page: Page, surface: Locator, endpoint: string, at: "inside" | "root" = "inside"): Promise<T> {
+  return appliedAfter<T>(page, surface, endpoint, () => readAgainButton(page).click(), at);
 }
 
-async function appliedAfter<T>(page: Page, surface: Locator, endpoint: string, reload: () => Promise<void>): Promise<T> {
+async function appliedAfter<T>(page: Page, surface: Locator, endpoint: string, reload: () => Promise<void>, at: "inside" | "root" = "inside"): Promise<T> {
   const snapshots = new Map<string, T>();
   const remember = async (response: Response) => {
     if (!response.ok() || !response.url().includes(endpoint)) return;
@@ -983,7 +1107,7 @@ async function appliedAfter<T>(page: Page, surface: Locator, endpoint: string, r
     await reload();
     let applied: T | undefined;
     await expect.poll(async () => {
-      const cursor = await surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
+      const cursor = await (at === "root" ? surface : surface.locator("[data-reflected-cursor]")).getAttribute("data-reflected-cursor");
       applied = cursor ? snapshots.get(cursor) : undefined;
       return applied !== undefined;
     }).toBe(true);
@@ -2013,10 +2137,12 @@ export async function impactRead<T>(page: Page, accept: (value: T) => boolean, t
 type AppliedRead<T> = { value: T; text: string; cursor: string };
 
 /**
- * Runs `navigate` and returns the `endpoint` read of `topic` that `surface` applied, picked by its `data-reflected-cursor`: every
- * ready read of that topic is remembered by cursor.
+ * Runs `navigate` and returns the `endpoint` read of `topic` that `surface` applied, picked by its `data-reflected-cursor` (on a descendant, or
+ * `at: "root"` on the surface itself): every ready read of that topic is remembered by cursor.
  */
-async function openAppliedRead<T>(page: Page, surface: Locator, endpoint: string, topic: string, navigate: () => Promise<unknown>): Promise<AppliedRead<T>> {
+async function openAppliedRead<T>(
+  page: Page, surface: Locator, endpoint: string, topic: string, navigate: () => Promise<unknown>, at: "inside" | "root" = "inside",
+): Promise<AppliedRead<T>> {
   const reads = new Map<string, AppliedRead<T>>();
   const remember = async (response: Response) => {
     if (!response.ok() || !response.url().includes(endpoint)) return;
@@ -2031,7 +2157,7 @@ async function openAppliedRead<T>(page: Page, surface: Locator, endpoint: string
     await expect(surface).toHaveAttribute("data-hydrated", "true");
     let applied: AppliedRead<T> | undefined;
     await expect.poll(async () => {
-      const cursor = await surface.locator("[data-reflected-cursor]").getAttribute("data-reflected-cursor");
+      const cursor = await (at === "root" ? surface : surface.locator("[data-reflected-cursor]")).getAttribute("data-reflected-cursor");
       applied = cursor ? reads.get(cursor) : undefined;
       return applied !== undefined;
     }).toBe(true);
@@ -2378,6 +2504,12 @@ export const recordCitationHelp = "Citing a client statement records this claim 
 export const claimFocusDeferred = (page: Page, claim: string) => page.locator(`section[data-focus-deferred="${claim}"]`);
 /** The success sentence beside the opener of the S-02 authoring form whose ids start with `base` (`review-claim-{claim}`, `revise-purpose`, …) after a confirmed commit. */
 export const formOutcome = (page: Page, base: string) => page.locator(`[id="${base}-outcome"]`);
+/** The status line of the on-demand form whose ids start with `base`: the count of problems, a refusal, a conflict or an unknown outcome. */
+export const formStatus = (page: Page, base: string) => page.locator(`[id="${base}-status"]`);
+/** The region the on-demand form whose ids start with `base` opens into (hidden while closed, never unmounted). */
+export const formRegion = (page: Page, base: string) => page.locator(`[id="${base}-form"]`);
+/** What an on-demand form draws as one unit: its opener beside its success sentence and the form's region, so the floor measures the opener too. */
+export const onDemandUnit = (page: Page, base: string) => page.locator(`[id="${base}-toggle"]`).locator("xpath=../..");
 /** The success sentence beside the claim form's toggle after a confirmed record. */
 export const recordClaimOutcome = (page: Page) => formOutcome(page, "record-claim");
 
@@ -3012,15 +3144,33 @@ export async function officializedWithPremise(
   }
 }
 
-// Concepts and meanings (S-06; crates/web/src/concept.rs, crates/application/src/services/concept/).
+// Concepts and meanings (S-06, the topic frame's concepts area; crates/web/src/{relation_list,concept_forms}.rs, crates/application/src/services/concept/).
 /** The fixed S-06 sentences: the heading, the public-sharing warning shown before every save action and the empty state. */
-export const conceptsHeading = "Concepts and relations (S-06)";
+export const conceptsHeading = "Concepts and relations";
 export const conceptsDescription = "Different meanings remain separate; recording a meaning is not agreement or verification.";
 export const conceptWarning = "This term, meaning and correction reason will be visible to all current topic members.";
 export const noConcepts = "No concepts in this topic yet.";
+/** The way from a correction impact to its recorded change on S-09. */
+export const openRecordedChange = "Open the recorded change";
 /** The server's one sentence for a source that is missing, withdrawn, not the viewer's to use, of another topic or not at the chosen version. */
 export const sourceUnavailable = "The selected source is unavailable.";
-export const conceptsPanel = (page: Page) => page.locator('section[data-component="concepts"]');
+/** The concepts area: its root carries the hydration marker and the cursor of the frame's concepts read it applied. */
+export const conceptsPanel = (page: Page) => areaRoot(page, "concepts");
+/** The relation-list's summary, its first part: the counts, the concepts with several meanings and the corrections that reached the decision or need a claim review. */
+export const relationListSummary = (page: Page) => conceptsPanel(page).locator("section#concepts-summary");
+/** Whether the summary is the first part of the relation-list. */
+export const summaryLeadsRelationList = (page: Page) =>
+  relationListSummary(page).evaluate(summary => summary.parentElement?.matches('[data-component="relation-list"]') === true && summary.parentElement.firstElementChild === summary);
+/** The empty state the relation-list shows instead of the summary for a topic without concepts. */
+export const conceptsEmpty = (page: Page) => conceptsPanel(page).locator('[data-component="empty-state"]');
+/** The note that conditions and if premises are not verified facts, right after the summary. */
+export const relationsNoteLine = (page: Page) => conceptsPanel(page).locator("p#relations-links-note");
+/** The earlier versions of meaning `meaning` (a detail-disclosure, closed by default) inside `item`. */
+export const meaningPrevious = (item: Locator, meaning: number) => item.locator(`details#meaning-${meaning}-previous`);
+/** The S-06 record a confirmed form lands on (`concept-{n}`, `meaning-{m}`, `relation-{r}`, `link-{n}`). */
+export const conceptLanding = (page: Page, id: string) => page.locator(`[id="${id}"]`);
+/** The claim-record a link's target is drawn as when it is a claim (the S-06 read's facts of it, no identifier). */
+export const linkedClaim = (item: Locator) => item.locator('div.claim-record[data-component="claim-record"]');
 /** Concept `concept` of the open S-06 (concept numbers and meaning numbers are separate topic-wide handles). */
 export const conceptItem = (page: Page, concept: number) => conceptsPanel(page).locator(`ol#concept-list > li#concept-${concept}`);
 /** Meaning `meaning` of the open S-06, in whichever concept holds it. */
@@ -3056,11 +3206,11 @@ export type CorrectMeaningRequest = ConceptRequest<{ concept: number; meaning: n
 export type ConceptCommand<P> = { payload: { request: P }; request: Request; result: ConceptResult };
 
 /**
- * Runs `navigate` (by default a visit to the topic's S-06) and returns the concepts read the screen applied, picked by its
- * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
+ * Runs `navigate` (by default a visit to the topic's concepts area, whose first visit starts the frame's concepts read) and returns the concepts
+ * read the area applied, picked by its root's `data-reflected-cursor`. `navigate` may instead follow the navigation's `Concepts` link.
  */
 export async function openConcepts<T = ConceptsRead>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.concepts(topic))): Promise<AppliedRead<T>> {
-  return openAppliedRead<T>(page, conceptsPanel(page), "read_concepts_reflected", topic, navigate);
+  return openAppliedRead<T>(page, conceptsPanel(page), "read_concepts_reflected", topic, navigate, "root");
 }
 
 /** Waits for the open S-06's next settled read whose value satisfies `accept`; start it before the action that causes the read. */
@@ -3068,15 +3218,18 @@ export async function conceptsRead<T = ConceptsRead>(page: Page, accept: (value:
   return settledRead<T>(page, "read_concepts_reflected", accept, timeout);
 }
 
-/** Reloads the open S-06 through its button and returns the read it applied. */
+/** Reads the open concepts area again through the context header's `Read again` and returns the concepts read it applied. */
 export async function reloadConcepts<T = ConceptsRead>(page: Page): Promise<T> {
-  return reloadReflected<T>(page, conceptsPanel(page), "Reload concepts", "read_concepts_reflected");
+  return readAgainReflected<T>(page, conceptsPanel(page), "read_concepts_reflected", "root");
 }
 
 /** The text of a read with its read time normalized, to compare what two viewers were shown. */
 export const withoutConceptsReadTime = (read: ConceptsRead) => ({ ...read, read_at_micros: 0 });
 
-/** Opens the closed form `name` inside `scope`, fills its fields and checks the sources whose checkbox labels are `input.sources`, without submitting. */
+/**
+ * Opens the on-demand form `name` inside `scope` (its opener, when closed), fills its fields and checks the sources whose checkbox labels are
+ * `input.sources`, without submitting. A correction starts from the current meaning: filling replaces it.
+ */
 export async function fillConcept(scope: Locator, name: "Create concept" | "Add meaning" | "Correct meaning", input: { term?: string; text: string; reason?: string; sources?: string[] }): Promise<Locator> {
   const target = await form(scope, name);
   if (input.term !== undefined) await target.getByRole("textbox", { name: "Term", exact: true }).fill(input.term);
@@ -3086,48 +3239,37 @@ export async function fillConcept(scope: Locator, name: "Create concept" | "Add 
   return target;
 }
 
-/** Clicks `name` in the filled `target`, waits for the `endpoint` command response and requires it to succeed. */
-async function conceptCommand<P>(page: Page, target: Locator, name: string, endpoint: string): Promise<ConceptCommand<P>> {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
-    target.getByRole("button", { name, exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as ConceptResult };
+/**
+ * Submits the filled S-06 form `target` named `name` as `submitForm` does with `conceptCommit(endpoint, outcome)` (it closes, says so beside its
+ * opener and the focus lands on the new or changed record) and returns the request the browser sent with the server's receipt.
+ */
+export async function conceptSubmit<P, R>(page: Page, target: Locator, name: string, endpoint: string, outcome?: string): Promise<{ payload: { request: P }; request: Request; result: R }> {
+  const posted = page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint));
+  const result = await submitForm<R>(page, target, name, conceptCommit(endpoint, outcome));
+  const request = (await posted).request();
+  return { payload: request.postDataJSON() as { request: P }, request, result };
 }
 
-/** The focused status line a confirmed S-06 command leaves. */
-async function conceptResult(line: Locator, text: string) {
-  await expect(line).toHaveText(text);
-  await expect(line).toHaveAttribute("role", "status");
-  await expect(line).toBeFocused();
-}
-
-/** Creates a concept and its first meaning through the closed S-06 form and waits for its focused result line. */
+/** Creates a concept and its first meaning through the area's `Create a concept` form; the focus lands on the new concept. */
 export async function createConcept(page: Page, input: { term: string; text: string; sources?: string[] }): Promise<ConceptCommand<CreateConceptRequest>> {
   const target = await fillConcept(conceptsPanel(page), "Create concept", input);
-  const command = await conceptCommand<CreateConceptRequest>(page, target, "Create concept", "create_concept");
-  await conceptResult(conceptsPanel(page).locator("#concept-create-result"), "Concept recorded.");
-  return command;
+  return conceptSubmit<CreateConceptRequest, ConceptResult>(page, target, "Create concept", "create_concept");
 }
 
-/** Adds a new independent meaning under concept `concept` through its closed form and waits for its focused result line. */
+/** Adds a new independent meaning under concept `concept` through its `Add a meaning` form; the focus lands on the new meaning. */
 export async function addMeaning(page: Page, concept: number, input: { text: string; sources?: string[] }): Promise<ConceptCommand<AddMeaningRequest>> {
   const target = await fillConcept(conceptItem(page, concept), "Add meaning", input);
-  const command = await conceptCommand<AddMeaningRequest>(page, target, "Add meaning", "add_meaning");
-  await conceptResult(conceptItem(page, concept).locator(`#concept-${concept}-add-result`), "Meaning added.");
-  return command;
+  return conceptSubmit<AddMeaningRequest, ConceptResult>(page, target, "Add meaning", "add_meaning");
 }
 
 /**
- * Corrects meaning `meaning` through its closed form, with the sources `input.sources` checked in addition to the ones the form starts with, and waits for its
- * focused result line `result` (a correction whose recorded links reach the decision says so once the re-read shows its recorded change).
+ * Corrects meaning `meaning` through its `Correct this meaning` form, with the sources `input.sources` checked in addition to the ones the form starts
+ * with; the success sentence is `result` (a correction whose recorded links reach the decision says so once the re-read shows its recorded change)
+ * and the focus lands on the meaning.
  */
 export async function correctMeaning(page: Page, meaning: number, input: { text: string; reason: string; sources?: string[] }, result = "Meaning corrected."): Promise<ConceptCommand<CorrectMeaningRequest>> {
   const target = await fillConcept(meaningItem(page, meaning), "Correct meaning", input);
-  const command = await conceptCommand<CorrectMeaningRequest>(page, target, "Correct meaning", "correct_meaning");
-  await conceptResult(meaningItem(page, meaning).locator(`#meaning-${meaning}-correct-result`), result);
-  return command;
+  return conceptSubmit<CorrectMeaningRequest, ConceptResult>(page, target, "Correct meaning", "correct_meaning", result);
 }
 
 /** Posts the raw text `body` to the server function `request` called, with that request's method and content type, and returns the status and response text. */
@@ -3139,17 +3281,19 @@ export async function replayText(page: Page, request: Request, body: string) {
 }
 
 // Relations between meanings and links to claims, decision wording, the official record and client statements (S-06;
-// crates/web/src/concept/relations.rs, crates/application/src/services/concept/{relations,links,targets}.rs).
+// crates/web/src/{relation_list,concept_forms}.rs, crates/application/src/services/concept/{relations,links,targets}.rs).
 export const relationsHeading = "Relations and links";
 export const relationsNote = "Conditions and if premises are not verified facts.";
 export const noRelations = "No relations recorded yet.";
 export const relationWarning = "This relation, condition and change reason will be visible to all current topic members.";
-export const relationConflict = "The relation, target or source changed. Reload and choose again.";
-export const targetUnavailable = "The selected target or source is unavailable.";
+/** The public-sharing warning of the two retraction forms. */
+export const retractWarning = "This change reason will be visible to all current topic members.";
 export const selfRelation = "A meaning cannot be related to itself.";
 export const duplicateRelation = "That relation is already recorded. Correct the existing relation instead.";
 export const duplicateLink = "That link is already recorded. Correct the existing link instead.";
 export const retractedRelation = "A retracted relation or link cannot be changed.";
+/** The server's sentence for a link target that is missing, hidden or not at the chosen version (on the form's `Linked target`). */
+export const targetGone = "The selected target is unavailable.";
 export const relationsPanel = (page: Page) => conceptsPanel(page).locator("section#relations-links");
 /** Relation `relation` (its public number) and link `link` (a number of one read only) of the open S-06. */
 export const relationItem = (page: Page, relation: number) => relationsPanel(page).locator(`ol#relation-list > li#relation-${relation}`);
@@ -3191,81 +3335,79 @@ export type RetractLinkRequest = { command_id: string; topic_id: string; link: n
 type RelationInput = { from?: string; relationType?: RelationType; to?: string; condition?: string; reason?: string; sources?: string[] };
 type LinkInput = { meaning?: string; target?: string; condition?: string; reason?: string; sources?: string[] };
 
-/** Opens the closed form `name` inside `scope` and fills what `input` names (select values, texts, the sources whose checkbox labels are listed), without submitting. */
+/**
+ * Opens the on-demand form `name` inside `scope` (its opener, when closed) and fills what `input` names (select values, texts, the sources whose
+ * checkbox labels are listed), without submitting. A correction starts from the current relation or link: filling a text replaces it.
+ */
 async function fillChange(scope: Locator, name: string, input: RelationInput & LinkInput): Promise<Locator> {
   const target = await form(scope, name);
-  const select = async (label: string, value: string | undefined) => { if (value !== undefined) await target.getByRole("combobox", { name: new RegExp(`^${label}`) }).selectOption(value); };
+  // A new link's draft is pinned to the read the page shows when it is first filled (the product's `ReadPins`): its link numbers name the
+  // links that are not the new one, as its landing needs (`recordedLink`).
+  const drafted = name === "Link meaning" ? await linkNumbers(scope.page()) : undefined;
+  const select = async (label: string, value: string | undefined) => { if (value !== undefined) await target.getByRole("combobox", { name: label, exact: true }).selectOption(value); };
   await select("From meaning", input.from ?? input.meaning);
   await select("Relation type", input.relationType);
   await select("To meaning", input.to);
   await select("Linked target", input.target);
-  if (input.condition !== undefined) await target.getByRole("textbox", { name: /^Condition \(optional\)/ }).fill(input.condition);
-  if (input.reason !== undefined) await target.getByRole("textbox", { name: /^Change reason/ }).fill(input.reason);
+  if (input.condition !== undefined) await target.getByRole("textbox", { name: "Condition (optional)", exact: true }).fill(input.condition);
+  if (input.reason !== undefined) await target.getByRole("textbox", { name: "Change reason", exact: true }).fill(input.reason);
   for (const source of input.sources ?? []) await target.getByRole("checkbox", { name: source, exact: true }).check();
+  if (drafted) {
+    // A read applied while filling would leave the pinned read unknown.
+    expect(await linkNumbers(scope.page()), `${name}: the links changed while the form was filled`).toEqual(drafted);
+    draftedLinks.set(target, drafted);
+  }
   return target;
+}
+
+/** The numbers of the link rows the open S-06 shows, in order. */
+async function linkNumbers(page: Page): Promise<number[]> {
+  const ids = await relationsPanel(page).locator("ol#link-list > li").evaluateAll(items => items.map(item => item.id));
+  return ids.map(id => {
+    const number = /^link-(\d+)$/.exec(id)?.[1];
+    if (number === undefined) throw new Error(`a link row without a link id: ${id}`);
+    return Number(number);
+  });
 }
 
 export const fillRelation = (scope: Locator, name: "Record relation" | "Correct relation", input: RelationInput) => fillChange(scope, name, input);
 export const fillLink = (scope: Locator, name: "Link meaning" | "Correct link", input: LinkInput) => fillChange(scope, name, input);
 export const fillRetraction = (scope: Locator, name: "Retract relation" | "Retract link", reason: string) => fillChange(scope, name, { reason });
 
-/** Clicks `name` in the filled `target`, waits for the `endpoint` command response and requires it to succeed. */
-async function changeCommand<P, R>(page: Page, target: Locator, name: string, endpoint: string): Promise<RelationCommand<P, R>> {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
-    target.getByRole("button", { name, exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as R };
-}
-
-/** The focused status line a confirmed relation or link command leaves. */
-async function changeResult(line: Locator, text: string) {
-  await expect(line).toHaveText(text);
-  await expect(line).toHaveAttribute("role", "status");
-  await expect(line).toBeFocused();
-}
-
+/** Records a relation through `Record a relation`; the focus lands on the new relation. */
 export async function recordRelation(page: Page, input: RelationInput): Promise<RelationCommand<RecordRelationRequest, RelationResult>> {
   const target = await fillRelation(relationsPanel(page), "Record relation", input);
-  const command = await changeCommand<RecordRelationRequest, RelationResult>(page, target, "Record relation", "record_relation");
-  await changeResult(relationsPanel(page).locator("#relation-record-result"), "Relation recorded.");
-  return command;
+  return conceptSubmit<RecordRelationRequest, RelationResult>(page, target, "Record relation", "record_relation");
 }
 
+/** Corrects relation `relation` through `Correct this relation`; the focus lands on the relation. */
 export async function correctRelation(page: Page, relation: number, input: RelationInput): Promise<RelationCommand<CorrectRelationRequest, RelationResult>> {
   const target = await fillRelation(relationItem(page, relation), "Correct relation", input);
-  const command = await changeCommand<CorrectRelationRequest, RelationResult>(page, target, "Correct relation", "correct_relation");
-  await changeResult(relationItem(page, relation).locator(`#relation-${relation}-correct-result`), "Relation corrected.");
-  return command;
+  return conceptSubmit<CorrectRelationRequest, RelationResult>(page, target, "Correct relation", "correct_relation");
 }
 
+/** Retracts relation `relation` through `Retract this relation`: both of its openers go and the focus lands on the relation. */
 export async function retractRelation(page: Page, relation: number, reason: string): Promise<RelationCommand<RetractRelationRequest, RelationResult>> {
   const target = await fillRetraction(relationItem(page, relation), "Retract relation", reason);
-  const command = await changeCommand<RetractRelationRequest, RelationResult>(page, target, "Retract relation", "retract_relation");
-  await changeResult(relationItem(page, relation).locator(`#relation-${relation}-retract-result`), "Relation retracted.");
-  return command;
+  return conceptSubmit<RetractRelationRequest, RelationResult>(page, target, "Retract relation", "retract_relation");
 }
 
+/** Links a meaning through `Link a meaning`; the focus lands on the new link's row. */
 export async function recordLink(page: Page, input: LinkInput): Promise<RelationCommand<RecordLinkRequest, LinkResult>> {
   const target = await fillLink(relationsPanel(page), "Link meaning", input);
-  const command = await changeCommand<RecordLinkRequest, LinkResult>(page, target, "Link meaning", "record_link");
-  await changeResult(relationsPanel(page).locator("#link-record-result"), "Link recorded.");
-  return command;
+  return conceptSubmit<RecordLinkRequest, LinkResult>(page, target, "Link meaning", "record_link");
 }
 
+/** Corrects link `link` through `Correct this link`; the focus lands on the link. */
 export async function correctLink(page: Page, link: number, input: LinkInput): Promise<RelationCommand<CorrectLinkRequest, LinkResult>> {
   const target = await fillLink(linkItem(page, link), "Correct link", input);
-  const command = await changeCommand<CorrectLinkRequest, LinkResult>(page, target, "Correct link", "correct_link");
-  await changeResult(linkItem(page, link).locator(`#link-${link}-correct-result`), "Link corrected.");
-  return command;
+  return conceptSubmit<CorrectLinkRequest, LinkResult>(page, target, "Correct link", "correct_link");
 }
 
+/** Retracts link `link` through `Retract this link`: both of its openers go and the focus lands on the link. */
 export async function retractLink(page: Page, link: number, reason: string): Promise<RelationCommand<RetractLinkRequest, LinkResult>> {
   const target = await fillRetraction(linkItem(page, link), "Retract link", reason);
-  const command = await changeCommand<RetractLinkRequest, LinkResult>(page, target, "Retract link", "retract_link");
-  await changeResult(linkItem(page, link).locator(`#link-${link}-retract-result`), "Link retracted.");
-  return command;
+  return conceptSubmit<RetractLinkRequest, LinkResult>(page, target, "Retract link", "retract_link");
 }
 
 /** The one S-06 reflected read the open page last applied, as the page's own request would be replayed with other bodies. */
@@ -3655,6 +3797,32 @@ export async function pin(page: Page): Promise<() => Promise<void>> {
   return async () => {
     expect(page.url()).toBe(url);
     expect(await page.evaluate(() => Reflect.get(window, "__pinned"))).toBe(true);
+  };
+}
+
+/** Marks `page`'s document and returns a check that the document is still the same one: a router move keeps it, a document load drops it. */
+export async function markDocument(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate(() => { Reflect.set(window, "__sameDocument", true); });
+  return async () => {
+    expect(await page.evaluate(() => Reflect.get(window, "__sameDocument"))).toBe(true);
+  };
+}
+
+/**
+ * Holds the response to the next request to `endpoint` (the server answers meanwhile) until the returned `release` is called; `release` resolves
+ * with the response once the browser has it.
+ */
+export async function holdNextResponse(page: Page, endpoint: string): Promise<() => Promise<Response>> {
+  const gate = Promise.withResolvers<void>();
+  await page.route(`**/*${endpoint}*`, async route => {
+    const response = await route.fetch();
+    await gate.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  return async () => {
+    const answered = page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint));
+    gate.resolve();
+    return answered;
   };
 }
 

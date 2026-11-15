@@ -115,7 +115,8 @@ pub(crate) fn provide_frame_roots(vdom: &mut VirtualDom) {
 
 /// The state the topic frame provides to what it mounts (the authoring forms
 /// keep their drafts there); the workbench read is already applied (the server
-/// never applies one). The understanding and agreement reads are not.
+/// never applies one). The understanding and agreement reads are not, and the
+/// concepts read has not started (its screen never opened).
 #[cfg(feature = "server")]
 pub(crate) fn provide_frame(
     data: &ideapot_wire::workbench::TopicWorkbenchWire,
@@ -131,10 +132,22 @@ pub(crate) fn provide_frame_reads(
     understanding: Option<ideapot_wire::understanding::TopicUnderstandingWire>,
     agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
 ) -> crate::topic_frame::TopicFrameState {
+    provide_frame_with(data, understanding, agreement, None)
+}
+
+/// [`provide_frame_reads`] with the concepts read already applied too (its
+/// screen has opened and the read answered).
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame_with(
+    data: &ideapot_wire::workbench::TopicWorkbenchWire,
+    understanding: Option<ideapot_wire::understanding::TopicUnderstandingWire>,
+    agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
+    concepts: Option<ideapot_wire::concept::ConceptsWire>,
+) -> crate::topic_frame::TopicFrameState {
     use crate::topic_frame::{
-        panel_read_refused, use_workbench_forms, AgreementSnapshot, DetailRequest, FrameLatch,
-        PanelRead, PanelSnapshot, ReadResult, ReadState, TopicFrameState, UnderstandingSnapshot,
-        WorkbenchRead, WorkbenchResult, WorkbenchSnapshot,
+        panel_read_refused, use_workbench_forms, AgreementSnapshot, ConceptsSnapshot,
+        DetailRequest, FrameLatch, PanelRead, PanelSnapshot, ReadResult, ReadState,
+        TopicFrameState, UnderstandingSnapshot, WorkbenchRead, WorkbenchResult, WorkbenchSnapshot,
     };
     let detail_request = use_signal(|| None::<DetailRequest>);
     let latch = use_signal(FrameLatch::default);
@@ -182,6 +195,20 @@ pub(crate) fn provide_frame_reads(
         }),
         refusal: None,
     });
+    let concepts_resource: Resource<ReadResult<ConceptsSnapshot>> =
+        use_resource(std::future::pending);
+    let concepts_active = use_signal(|| concepts.is_some());
+    let concepts_state = use_signal(move || ReadState {
+        last: concepts.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c1".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let concepts_revision = use_signal(|| 0_u64);
     crate::online_material::use_online_material(data.topic_id, 0, workbench_revision);
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
@@ -190,6 +217,7 @@ pub(crate) fn provide_frame_reads(
     let understanding_forms =
         crate::understanding_forms::use_understanding_forms(understanding_revision);
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
+    let concept_forms = crate::concept_forms::use_concept_forms(concepts_revision);
     use_context_provider(|| TopicFrameState {
         detail_request,
         workbench_revision,
@@ -206,22 +234,34 @@ pub(crate) fn provide_frame_reads(
             state,
             latch,
             refused: crate::refusal::topic_read_refusal,
+            active: None,
         },
         understanding: PanelRead {
             resource: understanding_resource,
             state: understanding_state,
             latch,
             refused: panel_read_refused,
+            active: None,
         },
         agreement: PanelRead {
             resource: agreement_resource,
             state: agreement_state,
             latch,
             refused: panel_read_refused,
+            active: None,
         },
         understanding_forms,
         agreement_forms,
         agreement_revision,
+        concepts: PanelRead {
+            resource: concepts_resource,
+            state: concepts_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(concepts_active),
+        },
+        concepts_active,
+        concept_forms,
         share_material,
     })
 }

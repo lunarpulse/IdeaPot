@@ -173,7 +173,7 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `agreement_forms`, `member_states`, `wording_refinement`, `ai_output`,
   `answer_reuse`, `private_facilitator`, `assistant_forms`, `sharing_preview`,
   `expert_forms`, `expert_records`, `wording_suggestions`, `breadth_depth`,
-  `key_questions`,
+  `key_questions`, `relation_list`, `concept_forms`,
   the items `TopicFrame`, `TopicScope` and `FrameTopic` of `routes`,
   `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
   items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
@@ -182,8 +182,10 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   flips the scope to every product module. A server token a form sends or reads
   (`VERIFIED_FACT`, `CONDITIONAL_ASSUMPTION`, `FORM_CLAIM`, `RESOLUTION_ACCEPTED`,
   `RELATION_DEPENDS_ON`, …, like `IF_PREMISE`; the material channels, audiences and
-  offline kinds `CHANNEL_PDF`, `AUDIENCE_ONLY_ME`, `OFFLINE_KIND_RECORD`, …),
-  a form field's server name (`PURPOSE`, `TO_CLAIM`, `MATERIAL_TITLE`, …) and the
+  offline kinds `CHANNEL_PDF`, `AUDIENCE_ONLY_ME`, `OFFLINE_KIND_RECORD`, …; the
+  S-06 relation types and target kinds `type_key`, `target_key`, …, in `concept`),
+  a form field's server name (`PURPOSE`, `TO_CLAIM`, `MATERIAL_TITLE`, `TERM`,
+  `LINKED_TARGET`, …) and the
   server's body markers (`image_interpretation`, `offline_blocks`) are named by
   constants and items outside the scoped modules, because form wording belongs to
   the form conventions; so is the upload to the attachment route (`upload.rs`),
@@ -200,9 +202,12 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - A topic is named by the shell (navigation, context header, page title, the
   language form's return path) only when its id is in the viewer's own
   `list_topics_reflected` result — the one AD-8 source (`workspace_nav::nav_model`).
-  An unlisted, missing or malformed id, a loading list and a failed read are the
-  same shell. The state lives in the epoch-keyed `ShellFrame`, so a lost
-  permission unmounts it with the protected screen.
+  An unlisted, missing or malformed id, a loading list, a failed read and a topic
+  whose frame shows its refusal (`context_header::RefusedTopic`, told by the
+  frame in the render that shows the refusal, because the list is read again
+  only after the refusal reached the frame's reads) are the same shell. The
+  state lives in the epoch-keyed `ShellFrame`, so a lost permission unmounts it
+  with the protected screen.
 - Exactly one level-one heading per page: the context header's topic title on a
   topic surface; the screen's own `h1` elsewhere (home, sign-in, refusal, not
   found, error). A surface's loaded heading is an `h2`.
@@ -226,9 +231,10 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 
 ## Topic screen
 
-- A topic is four screens in one frame: the overview (`/topic/:id`), evidence
+- A topic is five screens in one frame: the overview (`/topic/:id`), evidence
   and claims (`/topics/:id/evidence`), understanding and stance
-  (`/topics/:id/understanding`) and decision (`/topics/:id/decision`). They are
+  (`/topics/:id/understanding`), decision (`/topics/:id/decision`) and concepts
+  (`/topics/:id/concepts`, S-06, a relation-list: `relation_list.rs`). They are
   the routes under the `TopicFrame` layout (`routes.rs`), which reads the topic,
   the workbench (`use_workbench_read`), the private AI session and the sharing
   selection once, so a move between them keeps what the frame owns: the reads,
@@ -244,6 +250,12 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   editor and the officialization request belong to the frame too, and so do
   both panels' reads, and the expert requests, the breadth and depth checks, the
   key question reviews and the wording suggestion requests are the frame's.
+  The concepts read (`relation_list::use_concepts_read`) and the nine S-06 form
+  states (`ConceptForms`) are the frame's too, but the read starts only the
+  first time the concepts screen opens (`TopicFrameState.concepts_active`,
+  `topic_frame::use_panel_read_while`) and then lives with the frame, so a
+  confirmation, a read again or a refusal is seen after that screen is left and
+  the other four screens never pay for it.
   Each screen is one
   `main.screen[aria-label]` with one area root `section[data-area]`.
 - The private AI panel and the sharing preview are the frame's: the panel opens
@@ -271,9 +283,14 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   material, invariant and relation records are on the evidence screen (inside
   the understanding and decision screens a claim or objection link is a
   same-page fragment that opens the relied-on evidence disclosure),
-  `understanding` and `decision` have their own screens, everything else is the
-  overview. No surface builds a `/topic/:id#fragment` for a record that lives on
-  another screen.
+  `understanding` and `decision` have their own screens, concept and meaning
+  records (`concept-{n}`, `meaning-{m}`) are on the concepts screen, everything
+  else is the overview. No surface builds a `/topic/:id#fragment` for a record that lives on
+  another screen. A link to what only the exploration view draws turns that
+  view on as it moves (the frame's `detail_request` for a record link; an
+  `InAppLink` with `exploration`, such as the concepts screen's way to the
+  claims); a way to what the official view shows (the decision wording, the
+  official record) keeps the view.
 - A form that is not part of the default view opens on demand in place: the
   opening button carries `aria-expanded` and `aria-controls`, the form is hidden
   (never unmounted) so closing keeps the draft, focus goes to the first field on
@@ -281,11 +298,14 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   "Record a claim", "Review this claim", "Relate two claims", …).
 - How current the screens are is one line in the header (`Up to date`,
   `Updating…`, `Not current: …`) and one `Read again`; the frame makes four
-  reads (the topic, the workbench, the understanding and the agreement), a
-  transient failure of any of them keeps the last applied read and the drafts,
-  a coded refusal of any of them (`topic_frame::panel_read_refused` for the
-  panel reads) clears them and shows the same refusal screen on all four
-  addresses, and `Read again` reads all four again.
+  reads (the topic, the workbench, the understanding and the agreement) and,
+  once the concepts screen has opened, a fifth (the concepts), a transient
+  failure of any of them keeps the last applied read and the drafts, a coded
+  refusal of any of them (`topic_frame::panel_read_refused` for the panel reads)
+  clears them and shows the same refusal screen on all five addresses, and
+  `Read again` reads every started read again. The refusal lifts once every
+  started read has succeeded again; a read that never started (the concepts
+  read before its screen opened) neither holds it nor keeps a refusal of its own.
 
 ## Form conventions
 
@@ -299,9 +319,13 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `ReviseInvariantForm`) and `relation_form.rs` (`RelateClaimsForm`), each drawn by a
   stateless `…View`. The S-05 material forms (register, with its online branch,
   new version, withdraw, original location unavailable) are on them too
-  (`material_forms.rs`, `online_material.rs`); every authoring form of S-02 and
-  S-05 is on these conventions, and another surface's form keeps its own
-  `Controller` and `Recovery` until its entry. So are the S-07 forms (a key
+  (`material_forms.rs`, `online_material.rs`), and so are the nine S-06 forms
+  (`concept_forms.rs`: create a concept, add a meaning, correct a meaning;
+  record, correct and retract a relation; link a meaning, correct and retract a
+  link), with their states in the frame (`ConceptForms`, one store per form and
+  record number). Every authoring form of S-02, S-05 and S-06 is on these
+  conventions, and a form of another surface outside them (S-09, S-10, S-11 and
+  the like) keeps its own `Controller` and `Recovery` until its entry. So are the S-07 forms (a key
   question, an understanding check and a stance: `understanding_forms.rs`) and
   the S-08 forms (a decision wording, its revision and a statement:
   `agreement_forms.rs`), which keep their states in the frame
@@ -341,7 +365,7 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - The form's state (`form::FormModel<S: FormSpec>` — `ClaimFormModel` is the
   record-claim spec's: draft, problems, status line, retained request,
   generation; `OnDemand`) belongs to the topic frame (`ClaimFormState` and
-  `WorkbenchForms` and `MaterialForms`, one entry per form and target, created with the frame, all
+  `WorkbenchForms`, `MaterialForms` and `ConceptForms`, one entry per form and target, created with the frame, all
   cleared by a coded refusal of the topic read; a coded refusal of a submission
   keeps them), not to the screen's component, and the frame sends the request: a
   move to another screen keeps the draft and the retained command id, and an
@@ -353,7 +377,9 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `form::classify` (the refusal code first, never the message text, then
   `command::failure`); an unknown outcome keeps the form open and is confirmed
   only by the same input (`Retry::resubmit`: the same command id; a changed
-  input is not sent). A conflict's draft is discarded only by the explicit
+  input is not sent, and a draft that fails the rules is never compared at all:
+  a missing choice or a refused character that trimming would hide is a
+  changed input, `FormUnconfirmedEdited`). A conflict's draft is discarded only by the explicit
   `Read again` (the header's or a form's own); a kind may keep it instead
   (`FormSpec::keeps_on_read_again`: a new version, an understanding check, a
   stance, a decision wording, a revision and a statement keep their inputs and
@@ -372,7 +398,9 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   is drawn for an action while the read allows it **or** while its request is in
   flight or unconfirmed (`form::action_offered`; the S-07 and S-08 forms use it
   for what is offered: an unconfirmed first decision wording stays offered even
-  when the next read already holds a decision).
+  when the next read already holds a decision; so do the S-06 row forms: an
+  unconfirmed correction or retraction stays offered once the read shows the row
+  retracted).
   What a form waits for outside the request (the read of a picked file, an
   online preview) is run by the frame too (`MaterialForms::read_register`,
   `read_version`, `online_preview`: callbacks of the frame's scope) and
@@ -394,7 +422,17 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   check `#check-{id}`, a stance `#stance-{id}`, the decision wording
   `#decision-wording` and the member's own row `#alignment-member-you`; the S-07
   and S-08 ones are found in `LandingReads`, the understanding and agreement
-  reads next to the workbench's; `tabindex="-1"`) once the read that holds it is on the
+  reads next to the workbench's; the S-06 concept `#concept-{n}`, meaning
+  `#meaning-{m}`, relation `#relation-{n}` and link `#link-{n}` are found in
+  `LandingReads.concepts` from the request's `Receipt` (`FormRequest::landing`;
+  a recorded link lands on the one new row, still in force, whose first
+  version is its meaning version and target and that the read it was drafted
+  against did not hold — a claim's number is compared only under the target
+  snapshot it came from; a read of that snapshot without such a row is from
+  before the commit and is waited for — and on the `#link-list` itself when
+  the read is after the commit but no single row in force is surely its own,
+  e.g. another member retracted it first) and are
+  never deferred by the official view; `tabindex="-1"`) once the read that holds it is on the
   screen (`form::use_landing`: deferred while the official view hides it,
   `data-focus-deferred`; ended when the screen is left), and opens again empty,
   a revision form from the current value. A finished target (an accepted or

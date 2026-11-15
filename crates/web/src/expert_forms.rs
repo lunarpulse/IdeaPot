@@ -147,14 +147,16 @@ impl Command for ExpertRequestCreateWire {
 }
 
 impl FormRequest for ExpertRequestCreateWire {
+    type Receipt = Uuid;
+
     /// The record of the request is the request the server made.
     async fn send(self) -> Result<Uuid, ServerFnError> {
         let sent = crate::routes::request_expert_clarification(self).await?;
         Ok(id_of(&sent.request_id))
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        (!recorded.is_nil()).then_some(Landing::SentRequest { id: recorded })
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::SentRequest { id: *recorded })
     }
 }
 
@@ -172,13 +174,15 @@ impl Command for ExpertAnswerWire {
 }
 
 impl FormRequest for ExpertAnswerWire {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         let updated = crate::expert_request::answer_expert_request(self).await?;
         Ok(id_of(&updated.request_id))
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        (!recorded.is_nil()).then_some(Landing::IncomingState { id: recorded })
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::IncomingState { id: *recorded })
     }
 }
 
@@ -196,13 +200,15 @@ impl Command for ExpertDeclineWire {
 }
 
 impl FormRequest for ExpertDeclineWire {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         let updated = crate::expert_request::decline_expert_request(self).await?;
         Ok(id_of(&updated.request_id))
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        (!recorded.is_nil()).then_some(Landing::IncomingState { id: recorded })
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::IncomingState { id: *recorded })
     }
 }
 
@@ -755,6 +761,7 @@ pub(crate) fn ExpertOpener(index: usize, turn: ideapot_wire::AiSessionTurnWire) 
             session: None,
             sent: (expert.sent)(),
             incoming: None,
+            concepts: None,
         },
     );
     let open = slot.on_demand.read().open

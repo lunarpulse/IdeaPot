@@ -62,13 +62,15 @@ pub(crate) fn recorded_check(session: &AiSessionWire) -> Uuid {
 }
 
 impl FormRequest for BreadthDepthCheckRequestWire {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         let session = crate::routes::check_topic_breadth_depth(self).await?;
         Ok(recorded_check(&session))
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
-        (!recorded.is_nil()).then_some(Landing::BreadthCheck { id: recorded })
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
+        (!recorded.is_nil()).then_some(Landing::BreadthCheck { id: *recorded })
     }
 }
 
@@ -451,6 +453,7 @@ pub(crate) fn BreadthDepthChecks(topic_id: String, onfollow: EventHandler<String
                 session: Some(std::rc::Rc::new(current)),
                 sent: None,
                 incoming: None,
+                concepts: None,
             },
             BreadthFormView {
                 base: BASE.to_owned(),
@@ -1004,9 +1007,9 @@ mod tests {
             command_id: String::new(),
             areas: vec![],
         };
-        assert_eq!(request.landing(Uuid::nil()), None);
+        assert_eq!(request.landing(&Uuid::nil()), None);
         assert_eq!(
-            request.landing(id(22)),
+            request.landing(&id(22)),
             Some(Landing::BreadthCheck { id: id(22) })
         );
     }

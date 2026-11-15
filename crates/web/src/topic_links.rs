@@ -1,8 +1,9 @@
 //! Where a link to a record of a topic goes. A topic is split into areas (the
-//! overview, evidence and claims, understanding and stance, decision), and
-//! every in-app link to a claim, material, invariant, objection, relation,
-//! understanding or decision record names its area here, so no surface builds
-//! a `#fragment` for a record that lives on another screen.
+//! overview, evidence and claims, understanding and stance, decision,
+//! concepts), and every in-app link to a claim, material, invariant,
+//! objection, relation, understanding, decision, concept or meaning record
+//! names its area here, so no surface builds a `#fragment` for a record that
+//! lives on another screen.
 //!
 //! Inside the understanding and decision screens a claim or objection link
 //! stays on the same page: those screens show the same records in place, in
@@ -13,7 +14,7 @@ use std::borrow::Cow;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 
-use crate::context_header::TopicContext;
+use crate::context_header::{ContentView, TopicContext};
 use crate::form::record_anchor;
 use crate::workspace_nav::Area;
 
@@ -37,14 +38,22 @@ pub(crate) fn anchor_area(anchor: &str, current: Area) -> Area {
     if anchor == "decision" || anchor.starts_with("decision-") {
         return Area::Decision;
     }
+    // The concepts screen's records by their public numbers (its relation
+    // and link rows are reached only from that screen itself).
+    if anchor.starts_with("concept-") || anchor.starts_with("meaning-") {
+        return Area::Concepts;
+    }
     Area::Overview
 }
 
-fn area_path(topic_id: &str, area: Area) -> String {
+/// The path of an area of `topic_id` (the overview for an area outside the
+/// topic's screens).
+pub(crate) fn area_path(topic_id: &str, area: Area) -> String {
     match area {
         Area::Evidence => format!("/topics/{topic_id}/evidence"),
         Area::Understanding => format!("/topics/{topic_id}/understanding"),
         Area::Decision => format!("/topics/{topic_id}/decision"),
+        Area::Concepts => format!("/topics/{topic_id}/concepts"),
         _ => format!("/topic/{topic_id}"),
     }
 }
@@ -181,12 +190,31 @@ pub(crate) fn record_link_anchor(anchor: &str) -> Cow<'_, str> {
     Cow::Borrowed(anchor)
 }
 
-/// A link to an in-app address that moves through the router.
+/// A click on a link to what only the exploration view shows: a move through
+/// the router turns that view on before it goes, as the frame does for a
+/// record a link names that the current screen does not show, so the
+/// destination does not hide it behind the official content. A modified
+/// click (a new tab or window) moves nothing here.
+fn reveal_exploration(event: &MouseEvent, target: &str, context: Option<TopicContext>) {
+    if !moves_through_router(event.modifiers().is_empty(), target) {
+        return;
+    }
+    if let Some(context) = context {
+        let mut view = context.view;
+        if *view.peek() != ContentView::Exploration {
+            view.set(ContentView::Exploration);
+        }
+    }
+}
+
+/// A link to an in-app address that moves through the router; `exploration`
+/// says the address shows what it leads to only in the exploration view.
 #[component]
 pub(crate) fn InAppLink(
     href: String,
     #[props(default)] class: Option<String>,
     #[props(default)] id: Option<String>,
+    #[props(default)] exploration: bool,
     children: Element,
 ) -> Element {
     let target = href.clone();
@@ -196,7 +224,12 @@ pub(crate) fn InAppLink(
             id,
             class,
             href: "{href}",
-            onclick: move |event: MouseEvent| follow_link(&event, &target, context),
+            onclick: move |event: MouseEvent| {
+                if exploration {
+                    reveal_exploration(&event, &target, context);
+                }
+                follow_link(&event, &target, context)
+            },
             {children}
         }
     }
@@ -238,7 +271,7 @@ mod tests {
     #[test]
     fn topic_links_route_each_anchor_to_its_area() {
         // (anchor, from Overview/Evidence, from Understanding, from Decision)
-        let cases: [(&str, Area); 13] = [
+        let cases: [(&str, Area); 15] = [
             ("claim-c1", Area::Evidence),
             ("objection-o1", Area::Evidence),
             ("material-m1", Area::Evidence),
@@ -247,6 +280,8 @@ mod tests {
             ("understanding", Area::Understanding),
             ("decision", Area::Decision),
             ("decision-wording", Area::Decision),
+            ("concept-2", Area::Concepts),
+            ("meaning-3", Area::Concepts),
             ("related-member-x", Area::Overview),
             ("execution-e1", Area::Overview),
             ("incoming-request-0123456789ab", Area::Overview),
@@ -276,6 +311,27 @@ mod tests {
         // Material, invariant and relation records are on the evidence screen
         // even from there.
         assert_eq!(anchor_area("material-m1", Area::Decision), Area::Evidence);
+    }
+
+    #[test]
+    fn concept_and_meaning_anchors_lead_to_the_concepts_screen() {
+        assert_eq!(
+            anchor_href(T, "meaning-2", Area::Evidence),
+            "/topics/t1/concepts#meaning-2"
+        );
+        assert_eq!(
+            anchor_href(T, "concept-1", Area::Overview),
+            "/topics/t1/concepts#concept-1"
+        );
+        // On the concepts screen itself the browser jumps in place.
+        assert_eq!(anchor_href(T, "meaning-2", Area::Concepts), "#meaning-2");
+        assert_eq!(area_path(T, Area::Concepts), "/topics/t1/concepts");
+        // The concepts screen's relation rows are its own fragments; a
+        // `relation-` anchor stays the evidence screen's (S-02) record.
+        assert_eq!(
+            anchor_area("relation-depends-on-a-b", Area::Concepts),
+            Area::Evidence
+        );
     }
 
     #[test]

@@ -796,6 +796,7 @@ pub(crate) fn SentRequestsSection(session_id: String, requests: Vec<ExpertReques
             session: None,
             sent: (expert.sent)(),
             incoming: None,
+            concepts: None,
         },
     );
     let notice = (expert.notice)().and_then(|notice| match notice {
@@ -1052,6 +1053,7 @@ pub(crate) fn IncomingExpertRequestSection(
             session: None,
             sent: None,
             incoming: (expert.incoming)(),
+            concepts: None,
         },
     );
     let shared = Rc::new(requests.clone());
@@ -1146,6 +1148,7 @@ fn IncomingExpertRequestItem(
         session: None,
         sent: None,
         incoming: Some(read),
+        concepts: None,
     };
     let _answer_landing = use_landing(answer.slot.on_demand, reads.clone());
     let _decline_landing = use_landing(decline.slot.on_demand, reads);

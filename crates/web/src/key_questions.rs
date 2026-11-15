@@ -40,6 +40,8 @@ impl Command for AdoptKeyQuestionsWire {
 }
 
 impl FormRequest for AdoptKeyQuestionsWire {
+    type Receipt = Uuid;
+
     /// The record of the adoption is the check it adds the questions of.
     async fn send(self) -> Result<Uuid, ServerFnError> {
         let check = Uuid::parse_str(&self.check_id).unwrap_or_else(|_| Uuid::nil());
@@ -47,9 +49,9 @@ impl FormRequest for AdoptKeyQuestionsWire {
         Ok(check)
     }
 
-    fn landing(&self, recorded: Uuid) -> Option<Landing> {
+    fn landing(&self, recorded: &Uuid) -> Option<Landing> {
         (!recorded.is_nil()).then_some(Landing::KeyQuestionsAdopted {
-            check: recorded,
+            check: *recorded,
             past: None,
         })
     }
@@ -438,6 +440,7 @@ pub(crate) fn KeyQuestionProposals(
                     session: session.map(std::rc::Rc::new),
                     sent: None,
                     incoming: None,
+                    concepts: None,
                 },
                 ReviewFormView {
                     base,

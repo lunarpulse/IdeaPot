@@ -46,13 +46,15 @@ impl Command for AgreementCommandWire {
 }
 
 impl FormRequest for AgreementCommandWire {
+    type Receipt = Uuid;
+
     async fn send(self) -> Result<Uuid, ServerFnError> {
         crate::agreement::submit_agreement(self)
             .await
             .map(|recorded| recorded.target_id)
     }
 
-    fn landing(&self, _recorded: Uuid) -> Option<Landing> {
+    fn landing(&self, _recorded: &Uuid) -> Option<Landing> {
         Some(landing_of_agreement(&self.action))
     }
 }

@@ -5,25 +5,21 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
-  addMeaning, cliLive, commandId, conceptItem, conceptWarning, conceptsDescription, conceptsHeading, conceptsPanel, conceptsRead, conflict, containsJsonString, correctMeaning,
-  createConcept, disclosure, events, fillConcept, isOpen, live, loseNextResponse, conceptMaterialChoice, meaningItem, noConcepts, noLeaks, openConcepts, openTopic, probe, recordClientAnswer,
+  addMeaning, cliLive, commandId, conceptItem, conceptSubmit, conceptWarning, conceptsDescription, conceptsEmpty, conceptsHeading, conceptsPanel, conceptsRead, conflict, containsJsonString,
+  correctMeaning, createConcept, disclosure, events, fillConcept, formOpener, formRegion, formStatus, formUnknown, goToArea, live, loseNextResponse, conceptMaterialChoice, meaningItem,
+  meaningPrevious, noConcepts, noLeaks, openConcepts, openDisclosure, openTopic, probe, recordClientAnswer, form,
   poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, routes, run, seedTopic, seedTopicAccounts, signIn, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
 } from "./support";
-import type { AddMeaningRequest, ConceptsRead, ConceptSourceChoice, ConceptSourceRead, CreateConceptRequest } from "./support";
+import type { AddMeaningRequest, ConceptResult, ConceptsRead, ConceptSourceChoice, ConceptSourceRead, CorrectMeaningRequest, CreateConceptRequest } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
 const [OWNER, OBSERVER, CONSULTANT] = handles;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
 if (!process.env.IDEAPOT_CLI || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
 
-// Exact S-06 strings (crates/web/src/concept.rs) and the fixed key sets of its requests, results and read (crates/wire/src/concept.rs).
+// Exact S-06 strings (crates/web/src/i18n/en.rs) and the fixed key sets of its requests, results and read (crates/wire/src/concept.rs).
 const formerMember = "a former member";
-const unknownCreate = "Outcome unknown. Retry creating the concept to confirm it before creating another.";
-const createRecoveryReason = "Retry creating the concept to confirm sends your earlier request unchanged; it cannot record a second concept.";
-const unknownCorrect = "Outcome unknown. Retry correcting the meaning to confirm it before correcting again.";
-const correctRecoveryReason = "Retry correcting the meaning to confirm sends your earlier request unchanged; it cannot record a second correction.";
-const unknownAdd = "Outcome unknown. Retry adding the meaning to confirm it before adding another.";
-const addRecoveryReason = "Retry adding the meaning to confirm sends your earlier request unchanged; it cannot record a second meaning.";
+const topicUnavailable = "Topic unavailable";
 const resultKeys = ["concept", "cursor", "meaning", "version"];
 const readKeys = ["candidate_snapshot", "concepts", "link_snapshot", "links", "material_candidates", "read_at_micros", "relations", "schema_version", "statement_candidates", "target_candidates", "target_snapshot", "topic_version"];
 const createKeys = ["candidate_snapshot", "command_id", "sources", "term", "text", "topic_id"];
@@ -88,18 +84,38 @@ function chosen(read: ConceptsRead, titles: string[], statements: number[] = [])
 /** The text of the source list shown by the version `locator` is a definition list of. */
 const sourceLines = (locator: Locator) => locator.locator("dd ul > li");
 
-/** Opens S-06 by following the navigation's Concepts link from the topic overview and returns the read it applied. */
+/**
+ * The form `name` (ids `base`) in `scope` stays open after a lost response: its opener says so, its region shows, its status line is the unknown
+ * outcome and every input is what was typed (`values`: label and value) or chosen (`checked`: source labels). Returns the form.
+ */
+async function keptUnknown(page: Page, scope: Locator, name: string, base: string, values: [string, string][], checked: string[] = []): Promise<Locator> {
+  await expect(formOpener(scope, name)).toHaveAttribute("aria-expanded", "true");
+  await expect(formRegion(page, base)).toBeVisible();
+  await expect(formStatus(page, base)).toHaveText(formUnknown);
+  await expect(formStatus(page, base)).toHaveAttribute("role", "alert");
+  const target = await form(scope, name);
+  for (const [label, value] of values) await expect(target.getByLabel(label, { exact: true })).toHaveValue(value);
+  for (const label of checked) await expect(target.getByRole("checkbox", { name: label, exact: true })).toBeChecked();
+  return target;
+}
+
+/** Opens the concepts area by following the navigation's Concepts link from the topic overview, marked as the current place, and returns the read it applied. */
 async function openFromTopic(page: Page, topic: string) {
   return openConcepts(page, topic, async () => {
     await openTopic(page, topic);
     const link = workspaceNav(page).getByRole("link", { name: "Concepts", exact: true });
     await expect(link).toHaveAttribute("href", routes.concepts(topic));
+    await expect(link).not.toHaveAttribute("aria-current", "page");
     await link.click();
     await expect(page).toHaveURL(new RegExp(`/topics/${topic}/concepts$`));
+    await expect(link).toHaveAttribute("aria-current", "page");
   });
 }
 
-/** The reflected-read request the page's S-06 sends for `topic` when it is opened, to replay with other bodies. */
+/**
+ * The reflected-read request the page's concepts area sends for `topic` when it is opened, to replay with other bodies. Only a member's frame
+ * draws the area (a non-member's frame refuses first), so a non-member replays a member's request with its own session.
+ */
 async function readRequest(page: Page, topic: string): Promise<Request> {
   const sent = page.waitForRequest(candidateRequest => candidateRequest.url().includes("read_concepts_reflected") && candidateRequest.postDataJSON()?.topic_id === topic);
   await page.goto(routes.concepts(topic));
@@ -140,7 +156,7 @@ test("two members record independent meanings of the same spelling and an indepe
     await poseClientQuestion(owner, `Which accounts matter first ${tag}?`);
     await recordClientAnswer(owner, 1, { quote: `The billing accounts matter first ${tag}.`, speaker: `Ms. Han ${tag}`, channel: "email", date: utcDay(-1) });
 
-    // S-06 is reached from the S-02 link and starts empty, with the fixed heading and description, and no relation, claim or decision is shown.
+    // The concepts area is reached from the navigation and starts empty, with the fixed heading and description, and no relation, claim or decision is shown.
     const opened = await openFromTopic(owner, topic);
     await openConcepts(observer, topic);
     expect(Object.keys(opened.value).sort()).toEqual(readKeys);
@@ -149,15 +165,17 @@ test("two members record independent meanings of the same spelling and an indepe
     expect(opened.value.statement_candidates).toEqual([{ statement: 1, version: 1 }]);
     await expect(conceptsPanel(owner).getByRole("heading", { name: conceptsHeading, exact: true })).toBeVisible();
     await expect(conceptsPanel(owner).getByText(conceptsDescription, { exact: true })).toBeVisible();
-    await expect(conceptsPanel(owner).locator("#concepts-none")).toHaveText(noConcepts);
+    await expect(conceptsEmpty(owner)).toHaveText(noConcepts);
     await expect(conceptsPanel(owner).locator("article")).toHaveCount(0);
 
-    // Every form is a closed disclosure with the public-sharing warning right before its save action.
-    const closed = disclosure(conceptsPanel(owner), "Create concept");
+    // Every form opens in place from its opener, closed by default, with the public-sharing warning right before its save action.
+    const closed = formOpener(conceptsPanel(owner), "Create concept");
     await expect(closed).toHaveCount(1);
-    expect(await isOpen(closed)).toBe(false);
+    await expect(closed).toHaveAttribute("aria-expanded", "false");
+    await expect(formRegion(owner, "create-concept")).toBeHidden();
 
     // The browser refuses the same input as the server and sends nothing: a blank term and meaning, raw control characters (also at the edges) and an overlong term.
+    // Every problem is reported at once with their count, and the focus goes to the first.
     let posted = 0;
     const count = (request: Request) => { if (request.method() === "POST" && request.url().includes("create_concept")) posted += 1; };
     owner.on("request", count);
@@ -168,17 +186,25 @@ test("two members record independent meanings of the same spelling and an indepe
     await save.click();
     const term = create.getByRole("textbox", { name: "Term", exact: true });
     const meaning = create.getByRole("textbox", { name: "Meaning", exact: true });
+    const createStatus = formStatus(owner, "create-concept");
+    await expect(createStatus).toHaveText("Not submitted: 2 fields need attention.");
     await expect(term).toHaveAccessibleDescription("Enter the term.");
     await expect(meaning).toHaveAccessibleDescription("Enter the meaning.");
+    await expect(term).toBeFocused();
     await term.fill("\u0007Account");
     await meaning.fill("A billing party\u0007");
     await save.click();
+    await expect(createStatus).toHaveText("Not submitted: 2 fields need attention.");
     await expect(term).toHaveAccessibleDescription("Remove control characters and line breaks from the term.");
     await expect(meaning).toHaveAccessibleDescription("Remove control characters from the meaning.");
+    await expect(term).toBeFocused();
     await term.fill("a".repeat(121));
     await meaning.fill("ok");
     await save.click();
+    await expect(createStatus).toHaveText("Not submitted: 1 field needs attention.");
     await expect(term).toHaveAccessibleDescription("Keep the term to 120 characters or fewer.");
+    await expect(meaning).not.toHaveAttribute("aria-invalid");
+    await expect(term).toBeFocused();
     expect(posted).toBe(0);
     owner.off("request", count);
 
@@ -286,7 +312,7 @@ test("two members record independent meanings of the same spelling and an indepe
     expect(JSON.stringify(ownerRead)).not.toMatch(uuid);
 
     for (const page of [owner, observer]) {
-      // Labels of a version: the sources block exists only for a version that has sources, and the earlier versions are a labelled list.
+      // Labels of a version: the sources block exists only for a version that has sources, and the earlier versions are a labelled list, on demand.
       await expect(meaningItem(page, 1).locator("#meaning-1-current > dt")).toHaveText(["Meaning", "Version", "Recorded by", "Correction reason", "Sources"]);
       await expect(meaningItem(page, 1).locator("#meaning-1-current > dd").nth(1)).toHaveText("2");
       await expect(meaningItem(page, 1).locator("#meaning-1-current > dd").nth(2)).toHaveText(OBSERVER);
@@ -294,6 +320,9 @@ test("two members record independent meanings of the same spelling and an indepe
       await expect(sourceLines(meaningItem(page, 1).locator("#meaning-1-current"))).toHaveText(
         current.current.sources.map(source => (source.kind === "material" ? `Material: ${source.title} · Version ${source.version}` : `Statement ${source.handle} · Version ${source.version}`)),
       );
+      const earlier = meaningPrevious(meaningItem(page, 1), 1);
+      await expect(earlier).toHaveCount(1);
+      await openDisclosure(meaningItem(page, 1), "Previous versions");
       const previous = meaningItem(page, 1).getByRole("list", { name: "Previous versions", exact: true });
       await expect(previous.locator(":scope > li")).toHaveCount(1);
       await expect(previous.locator("#meaning-1-v1 > dl > dt")).toHaveText(["Meaning", "Version", "Recorded by", "Sources"]);
@@ -301,11 +330,11 @@ test("two members record independent meanings of the same spelling and an indepe
       await expect(previous.locator("#meaning-1-v1 > dl > dd").nth(2)).toHaveText(OWNER);
       await expect(meaningItem(page, 2).locator("#meaning-2-current > dt")).toHaveText(["Meaning", "Version", "Recorded by", "Sources"]);
       await expect(meaningItem(page, 3).locator("#meaning-3-current > dt")).toHaveText(["Meaning", "Version", "Recorded by"]);
-      await expect(conceptsPanel(page).getByRole("heading", { name: "Previous versions", exact: true })).toHaveCount(1);
+      await expect(disclosure(conceptsPanel(page), "Previous versions")).toHaveCount(1);
       await expect(conceptsPanel(page).getByText("No visible sources.")).toHaveCount(0);
       expect((await conceptsPanel(page).innerHTML()).replace(/data-reflected-cursor="[^"]*"/g, "")).not.toMatch(uuid);
     }
-    // Both viewers read the same recorded versions, word for word (the observer's own result line is not part of the record).
+    // Both viewers read the same recorded versions, word for word (the observer's own success sentence is not part of the record).
     for (const record of ["#meaning-1-current", "#meaning-1-previous"]) expect(await meaningItem(owner, 1).locator(record).innerText()).toBe(await meaningItem(observer, 1).locator(record).innerText());
 
     // Four commands, four content-free notifications of this topic on each member's stream.
@@ -347,9 +376,10 @@ test("an Only-me material chosen as an explicit source is shown only to its owne
     const ownerForm = await fillConcept(conceptsPanel(owner), "Create concept", { text: "x" });
     await expect(ownerForm.getByRole("checkbox", { name: conceptMaterialChoice(publicTitle), exact: true })).toBeVisible();
     await expect(ownerForm.getByRole("checkbox", { name: conceptMaterialChoice(privateTitle), exact: true })).toHaveCount(0);
-    const outsiderRequest = await readRequest(consultant, topic);
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();
-    await expect(conceptsPanel(consultant).locator("#concepts-none")).toHaveCount(0);
+    // A non-member's frame refuses before any area is drawn: the concepts read is never sent from that page, so its replays below reuse the owner's request.
+    await consultant.goto(routes.concepts(topic));
+    await expect(consultant.getByRole("heading", { name: topicUnavailable, exact: true })).toBeVisible();
+    await expect(conceptsPanel(consultant)).toHaveCount(0);
 
     // The observer publishes three concepts: one citing the private notes and the public brief, one citing only the brief, one citing only the private notes.
     const mixed = `A ledger is the book of accounts ${tag}`;
@@ -392,8 +422,8 @@ test("an Only-me material chosen as an explicit source is shown only to its owne
     const observerRaw = await replay(observer, ownerRequest, body);
     expect(observerRaw.text).toContain(privateTitle);
     expect(observerRaw.text).not.toContain(privateBody);
-    const outsider = await replay(consultant, outsiderRequest, body);
-    const unknown = await replay(consultant, outsiderRequest, { topic_id: randomUUID(), minimum: null });
+    const outsider = await replay(consultant, ownerRequest, body);
+    const unknown = await replay(consultant, ownerRequest, { topic_id: randomUUID(), minimum: null });
     expect(outsider.ok).toBe(false);
     expect(outsider.text).toContain("not found");
     expect(outsider).toEqual(unknown);
@@ -415,7 +445,10 @@ test("an Only-me material chosen as an explicit source is shown only to its owne
     await expect(meaningItem(observer, 3).locator("#meaning-3-current > dt")).toHaveText(["Meaning", "Version", "Recorded by"]);
     await expect(sourceLines(meaningItem(observer, 1).locator("#meaning-1-current"))).toHaveText([`Material: ${publicTitle} · Version 1`]);
     await expect(conceptsPanel(observer)).toContainText(privateOnly);
-    await expect(observerForm.getByRole("checkbox", { name: conceptMaterialChoice(privateTitle), exact: true })).toHaveCount(0);
+    // The creation form, opened again after the three confirmed creations, offers the public brief and no longer the withdrawn notes.
+    const reopened = await form(conceptsPanel(observer), "Create concept");
+    await expect(reopened.getByRole("checkbox", { name: conceptMaterialChoice(publicTitle), exact: true })).toBeVisible();
+    await expect(reopened.getByRole("checkbox", { name: conceptMaterialChoice(privateTitle), exact: true })).toHaveCount(0);
     const finalOwner = await replay(owner, ownerRequest, body);
     const finalObserver = await replay(observer, ownerRequest, body);
     for (const raw of [finalOwner, finalObserver]) {
@@ -452,15 +485,15 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     await openConcepts(observer, topic);
     await probe(observer);
 
-    // The creation commits but its response is lost.
+    // The creation commits but its response is lost: the form stays open with the unknown outcome on its status line.
     const text = `A pilot is a first limited rollout ${tag}`;
     const lost = await loseNextResponse(owner, "create_concept");
     const observerSees = conceptsRead(observer, value => value.concepts.length === 1);
     const filled = await fillConcept(conceptsPanel(owner), "Create concept", { term: "Pilot", text, sources: [conceptMaterialChoice(brief)] });
     await filled.getByRole("button", { name: "Create concept", exact: true }).click();
-    const error = conceptsPanel(owner).locator("#concept-create-error");
-    await expect(error).toHaveText(unknownCreate);
-    await expect(error).toHaveAttribute("role", "alert");
+    const createStatus = formStatus(owner, "create-concept");
+    await expect(createStatus).toHaveText(formUnknown);
+    await expect(createStatus).toHaveAttribute("role", "alert");
     const lostResponse = lost();
     const lostBody = JSON.parse(lostResponse.body) as { request: CreateConceptRequest };
     expect(lostBody.request).toEqual({
@@ -471,35 +504,23 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     expect(lostResult).toMatchObject({ concept: 1, meaning: 1, version: 1 });
     await observerSees;
 
-    // The live update shows the committed concept while the recovery stays, outside the form, which is gone while the outcome is unknown.
+    // The live update shows the committed concept while the form stays open with its inputs and the unknown line, also after Read again and an area move.
     await expect(conceptItem(owner, 1)).toBeVisible(live);
-    const recovery = conceptsPanel(owner).getByRole("button", { name: "Retry creating the concept to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "concept-create-recovery");
-    await expect(recovery).toHaveAccessibleDescription(createRecoveryReason);
-    await expect(recovery).toBeEnabled();
-    await expect(disclosure(conceptsPanel(owner), "Create concept")).toHaveCount(0);
-    await expect(error).toHaveText(unknownCreate);
+    const createKept = () => keptUnknown(owner, conceptsPanel(owner), "Create concept", "create-concept", [["Term", "Pilot"], ["Meaning", text]], [conceptMaterialChoice(brief)]);
+    await createKept();
     const reloaded = await reloadConcepts(owner);
     expect(reloaded.concepts.map(entry => entry.concept)).toEqual([1]);
-    await expect(recovery).toBeVisible();
-    await expect(error).toHaveText(unknownCreate);
-    await expect(disclosure(conceptsPanel(owner), "Create concept")).toHaveCount(0);
+    await createKept();
+    await goToArea(owner, "evidence");
+    await goToArea(owner, "concepts");
+    const createAgain = await createKept();
 
-    // Retrying sends the exact retained request and returns the first receipt.
-    const [receipt] = await Promise.all([
-      owner.waitForResponse(candidateResponse => candidateResponse.request().method() === "POST" && candidateResponse.url().includes("create_concept")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lostResponse.body);
-    expect(await receipt.json()).toEqual(lostResult);
-    const line = conceptsPanel(owner).locator("#concept-create-result");
-    await expect(line).toHaveText("Concept recorded.");
-    await expect(line).toHaveAttribute("role", "status");
-    await expect(line).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
-    await expect(disclosure(conceptsPanel(owner), "Create concept")).toHaveCount(1);
+    // Submitting again sends the exact retained request and returns the first receipt; the form closes and the focus lands on the concept.
+    const receipt = await conceptSubmit<CreateConceptRequest, ConceptResult>(owner, createAgain, "Create concept", "create_concept");
+    expect(receipt.request.postData()).toBe(lostResponse.body);
+    expect(receipt.result).toEqual(lostResult);
+    await expect(createStatus).toHaveCount(0);
+    await expect(formOpener(conceptsPanel(owner), "Create concept")).toHaveCount(1);
     const repeated = await replayText(owner, lostResponse.request, lostResponse.body);
     expect(repeated.ok, repeated.text).toBe(true);
     expect(JSON.parse(repeated.text)).toEqual(lostResult);
@@ -518,9 +539,9 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     const correcting = await fillConcept(meaningItem(owner, 1), "Correct meaning", { text: textB, reason: why, sources: [conceptMaterialChoice(memo)] });
     await expect(correcting.getByRole("checkbox", { name: conceptMaterialChoice(brief), exact: true })).toBeChecked();
     await correcting.getByRole("button", { name: "Correct meaning", exact: true }).click();
-    const correctError = meaningItem(owner, 1).locator("#meaning-1-correct-error");
-    await expect(correctError).toHaveText(unknownCorrect);
-    await expect(correctError).toHaveAttribute("role", "alert");
+    const correctStatus = formStatus(owner, "correct-meaning-1");
+    await expect(correctStatus).toHaveText(formUnknown);
+    await expect(correctStatus).toHaveAttribute("role", "alert");
     const correctLost = lostCorrection();
     const correctBody = JSON.parse(correctLost.body) as { request: { candidate_snapshot: number } };
     expect(correctBody.request).toEqual({
@@ -546,32 +567,22 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     expect(nameless.text).toContain(sourceUnavailable);
     expect((await reloadConcepts(owner)).concepts.map(entry => entry.concept)).toEqual([1]);
 
-    // The recovery stays outside the form, which is gone, through the live update and a Reload; the committed v2 shows.
-    const correctRecovery = meaningItem(owner, 1).getByRole("button", { name: "Retry correcting the meaning to confirm", exact: true });
-    await expect(correctRecovery).toHaveAttribute("id", "meaning-1-correct-recovery");
-    await expect(correctRecovery).toHaveAccessibleDescription(correctRecoveryReason);
-    await expect(disclosure(meaningItem(owner, 1), "Correct meaning")).toHaveCount(0);
+    // The form stays open with its inputs, its pinned sources and the unknown line through the live update, Read again and an area move; the committed v2 shows.
+    const correctKept = () => keptUnknown(owner, meaningItem(owner, 1), "Correct meaning", "correct-meaning-1", [["Meaning", textB], ["Correction reason", why]], [conceptMaterialChoice(brief), conceptMaterialChoice(memo)]);
+    await correctKept();
     await expect(meaningItem(owner, 1).locator("#meaning-1-current")).toContainText(textB, live);
     await reloadConcepts(owner);
-    await expect(correctRecovery).toBeVisible();
-    await expect(correctError).toHaveText(unknownCorrect);
-    await expect(disclosure(meaningItem(owner, 1), "Correct meaning")).toHaveCount(0);
+    await correctKept();
+    await goToArea(owner, "evidence");
+    await goToArea(owner, "concepts");
+    const correctAgain = await correctKept();
 
-    // Retrying resends the identical request, with its old snapshot and sources, and returns the first receipt: one v2, never a v3.
-    const [confirmed] = await Promise.all([
-      owner.waitForResponse(candidateResponse => candidateResponse.request().method() === "POST" && candidateResponse.url().includes("correct_meaning")),
-      correctRecovery.click(),
-    ]);
-    expect(confirmed.ok(), await confirmed.text()).toBe(true);
-    expect(confirmed.request().postData()).toBe(correctLost.body);
-    expect(await confirmed.json()).toEqual(correctReceipt);
-    const correctedLine = meaningItem(owner, 1).locator("#meaning-1-correct-result");
-    await expect(correctedLine).toHaveText("Meaning corrected.");
-    await expect(correctedLine).toHaveAttribute("role", "status");
-    await expect(correctedLine).toBeFocused();
-    await expect(correctRecovery).toHaveCount(0);
-    await expect(correctError).toHaveCount(0);
-    await expect(disclosure(meaningItem(owner, 1), "Correct meaning")).toHaveCount(1);
+    // Submitting again resends the identical request, with its old snapshot and sources, and returns the first receipt: one v2, never a v3.
+    const confirmed = await conceptSubmit<CorrectMeaningRequest, ConceptResult>(owner, correctAgain, "Correct meaning", "correct_meaning");
+    expect(confirmed.request.postData()).toBe(correctLost.body);
+    expect(confirmed.result).toEqual(correctReceipt);
+    await expect(correctStatus).toHaveCount(0);
+    await expect(formOpener(meaningItem(owner, 1), "Correct meaning")).toHaveCount(1);
     const correctRepeated = await replayText(owner, correctLost.request, correctLost.body);
     expect(correctRepeated.ok, correctRepeated.text).toBe(true);
     expect(JSON.parse(correctRepeated.text)).toEqual(correctReceipt);
@@ -588,9 +599,9 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     const lostAdd = await loseNextResponse(owner, "add_meaning");
     const adding = await fillConcept(conceptItem(owner, 1), "Add meaning", { text: textD, sources: [conceptMaterialChoice(late)] });
     await adding.getByRole("button", { name: "Add meaning", exact: true }).click();
-    const addError = conceptItem(owner, 1).locator("#concept-1-add-error");
-    await expect(addError).toHaveText(unknownAdd);
-    await expect(addError).toHaveAttribute("role", "alert");
+    const addStatus = formStatus(owner, "add-meaning-1");
+    await expect(addStatus).toHaveText(formUnknown);
+    await expect(addStatus).toHaveAttribute("role", "alert");
     const addLost = lostAdd();
     const addBody = JSON.parse(addLost.body) as { request: AddMeaningRequest };
     expect(addBody.request).toEqual({ command_id: commandId, topic_id: topic, concept: 1, text: textD, candidate_snapshot: beforeAdd.candidate_snapshot, sources: chosen(beforeAdd, [late]) });
@@ -598,28 +609,18 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     expect(Object.keys(addReceipt).sort()).toEqual(resultKeys);
     expect(addReceipt).toMatchObject({ concept: 1, meaning: 2, version: 1 });
     await expect(meaningItem(owner, 2)).toBeVisible(live);
-    const addRecovery = conceptItem(owner, 1).getByRole("button", { name: "Retry adding the meaning to confirm", exact: true });
-    await expect(addRecovery).toHaveAttribute("id", "concept-1-add-recovery");
-    await expect(addRecovery).toHaveAccessibleDescription(addRecoveryReason);
-    await expect(disclosure(conceptItem(owner, 1), "Add meaning")).toHaveCount(0);
+    const addKept = () => keptUnknown(owner, conceptItem(owner, 1), "Add meaning", "add-meaning-1", [["Meaning", textD]], [conceptMaterialChoice(late)]);
+    await addKept();
     await reloadConcepts(owner);
-    await expect(addRecovery).toBeVisible();
-    await expect(addError).toHaveText(unknownAdd);
-    await expect(disclosure(conceptItem(owner, 1), "Add meaning")).toHaveCount(0);
-    const [addConfirmed] = await Promise.all([
-      owner.waitForResponse(candidateResponse => candidateResponse.request().method() === "POST" && candidateResponse.url().includes("add_meaning")),
-      addRecovery.click(),
-    ]);
-    expect(addConfirmed.ok(), await addConfirmed.text()).toBe(true);
-    expect(addConfirmed.request().postData()).toBe(addLost.body);
-    expect(await addConfirmed.json()).toEqual(addReceipt);
-    const addLine = conceptItem(owner, 1).locator("#concept-1-add-result");
-    await expect(addLine).toHaveText("Meaning added.");
-    await expect(addLine).toHaveAttribute("role", "status");
-    await expect(addLine).toBeFocused();
-    await expect(addRecovery).toHaveCount(0);
-    await expect(addError).toHaveCount(0);
-    await expect(disclosure(conceptItem(owner, 1), "Add meaning")).toHaveCount(1);
+    await addKept();
+    await goToArea(owner, "evidence");
+    await goToArea(owner, "concepts");
+    const addAgain = await addKept();
+    const addConfirmed = await conceptSubmit<AddMeaningRequest, ConceptResult>(owner, addAgain, "Add meaning", "add_meaning");
+    expect(addConfirmed.request.postData()).toBe(addLost.body);
+    expect(addConfirmed.result).toEqual(addReceipt);
+    await expect(addStatus).toHaveCount(0);
+    await expect(formOpener(conceptItem(owner, 1), "Add meaning")).toHaveCount(1);
     const addRepeated = await replayText(owner, addLost.request, addLost.body);
     expect(addRepeated.ok, addRepeated.text).toBe(true);
     expect(JSON.parse(addRepeated.text)).toEqual(addReceipt);
@@ -632,7 +633,7 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     expect(added.result).toMatchObject({ concept: 1, meaning: 3, version: 1 });
     await expect(meaningItem(owner, 3)).toBeVisible(live);
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", OBSERVER]);
-    await expect(observer.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(observer.getByRole("heading", { name: topicUnavailable, exact: true })).toBeVisible(cliLive);
     await expect(conceptsPanel(observer).locator("ol#concept-list")).toHaveCount(0);
     await noLeaks(observer, [text, textB, textC]);
     const raw = added.request.postData()!;

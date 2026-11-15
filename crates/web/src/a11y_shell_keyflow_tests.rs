@@ -514,11 +514,12 @@ const MAIN_FLOW: [&str; 4] = [
 const OTHER_AREAS: [&str; 4] = ["Impact", "Artifacts", "Concepts", "Client relay"];
 /// The routes the topic frame wraps: its own refusal and loading screens
 /// stand in for them, so the shell adds no area heading.
-const FRAME_PATTERNS: [&str; 4] = [
+const FRAME_PATTERNS: [&str; 5] = [
     "/topic/{}",
     "/topics/{}/evidence",
     "/topics/{}/understanding",
     "/topics/{}/decision",
+    "/topics/{}/concepts",
 ];
 
 #[test]
@@ -580,11 +581,70 @@ fn a11y_shell_keyflow_the_frames_routes_show_one_and_the_same_unavailable_screen
         assert_eq!(body, &bodies[0]);
     }
     // Positive control: an accessible topic that is not refused shows no
-    // unavailable screen on any of the four routes and names its title.
+    // unavailable screen on any of the five routes and names its title.
     for pattern in FRAME_PATTERNS {
         let html = shell_at(&pattern.replace("{}", &mine.to_string()), &topics);
         assert!(!html.contains("Topic unavailable"), "{pattern}: {html}");
         assert!(html.contains("Pilot evidence"), "{pattern}");
+    }
+}
+
+/// What the topic frame told the shell at `path` (the topic it shows its
+/// refusal of), with the list holding the topic: the shell's `RefusedTopic`
+/// after the first render, found on the one scope that provides it.
+fn refused_told_to_the_shell(
+    path: &str,
+    topics: &[TopicListItemWire],
+    refusal: Option<crate::refusal::Refusal>,
+) -> Option<String> {
+    use crate::context_header::RefusedTopic;
+    let mut vdom = VirtualDom::new_with_props(
+        RoutedApp,
+        RoutedAppProps {
+            path: path.to_owned(),
+            locale: UiLocale::En,
+            identity: owner(),
+            topics: Some(topics.to_vec()),
+            refusal,
+        },
+    );
+    vdom.rebuild_in_place();
+    let runtime = vdom.runtime();
+    let provided: Vec<RefusedTopic> = (0..4096)
+        .map(ScopeId)
+        .filter(|scope| vdom.get_scope(*scope).is_some())
+        .filter_map(|scope| runtime.has_context::<RefusedTopic>(scope))
+        .collect();
+    assert_eq!(provided.len(), 1, "{path}: the shell provides it once");
+    vdom.in_runtime(|| provided[0].0.peek().clone())
+}
+
+#[test]
+fn a11y_shell_keyflow_the_frame_tells_the_shell_the_topic_it_refuses() {
+    // The list read again after a removal has not answered yet: it still holds
+    // the topic while the frame shows a coded refusal. The frame tells the
+    // shell in the render that shows the refusal, so the shell's list
+    // (`use_topic_list`) names the topic nowhere.
+    let mine = Uuid::from_u128(0xabc);
+    let id = mine.to_string();
+    let topics = [listed(mine, "Pilot evidence")];
+    for pattern in FRAME_PATTERNS {
+        let path = pattern.replace("{}", &id);
+        assert_eq!(
+            refused_told_to_the_shell(
+                &path,
+                &topics,
+                Some(crate::refusal::Refusal::TopicUnavailable)
+            ),
+            Some(id.clone()),
+            "{path}"
+        );
+        // Positive control: an accessible topic is refused to no one.
+        assert_eq!(
+            refused_told_to_the_shell(&path, &topics, None),
+            None,
+            "{path}"
+        );
     }
 }
 

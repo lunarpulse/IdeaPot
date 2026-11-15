@@ -9,7 +9,7 @@ import {
   handoffExport, handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecordPart, handoffRecords, impactChange, kinds, live, markBoundary, markDraft, markFact, noLeaks,
   notified, officialContent, officializedWithPremise, officializeFrom, officialReview, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openDraft, openHandoff,
   openEvidence, openHeading, openImpactReview, openOfficialView, openResultPreview, openSession, openTopicAttention, openWorkbench, partsOf, pendingAction, pendingImpact, pendingReason,
-  prepareButton, previewedHandoff, probe, qaArticle, reconsiderationPanel, recordClientReview, recordLink, recordRelation, recordResultRelay, register, relationsNote, relationsPanel,
+  prepareButton, previewedHandoff, probe, qaArticle, reconsiderationPanel, recordClientReview, recordLink, recordRelation, recordResultRelay, register, relationsNote, relationsNoteLine, relationsPanel,
   reloadArtifacts, reloadConcepts, replay, reviewLine, reviewStatus, run, seedPremiseClaims, seedTopicAccounts, selectBox, setupDecisionTopic, shownTopicVersion, stateDecision, stateDelivery,
   targetCandidate, topicLine, topicVersion, understanding, updateDraft, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
 } from "./support";
@@ -410,7 +410,7 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       expect(withoutConceptsReadTime(await reloadConcepts(rw))).toEqual(withoutConceptsReadTime(read));
       for (const page of [ow, rw]) {
         await expect(conceptsPanel(page)).toContainText(conceptsDescription);
-        await expect(relationsPanel(page)).toContainText(relationsNote);
+        await expect(relationsNoteLine(page)).toHaveText(relationsNote);
         await expect(relationsPanel(page)).toContainText(relationCondition);
       }
     });
@@ -714,7 +714,7 @@ test("several members' conflicting and conditional inputs stay conditions, uncer
       for (const page of [ow, rw, cw]) {
         await expect(conceptsPanel(page)).toContainText(conceptsDescription);
         await expect(relationsPanel(page)).toContainText(relationCondition);
-        await expect(relationsPanel(page)).toContainText(relationsNote);
+        await expect(relationsNoteLine(page)).toHaveText(relationsNote);
       }
     });
 

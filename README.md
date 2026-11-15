@@ -1098,7 +1098,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 73 spec files and 215 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 74 spec files and 219 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
@@ -1151,8 +1151,9 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `artifact-impact.spec.ts` (artifact impact review on S-10 and S-09, three tests: a revised invariant a draft listed reaching only its **Premises and evidence** part live on both screens with the exact versions, apart from an imported artifact's recorded impact (**Recorded artifact impact**, **Affected part: undetermined**) and a later unrelated invariant that names no part; a corrected and twice superseded client statement a claim cited reaching only the part that cited it, each with its S-09 row, the follow-up causes of an already open reconsideration, and the halted irreversible and the reversible execution unchanged; and a draft from before any invariant showing **Affected part: undetermined** only, with private input, another topic, a withdrawn input, a removed member and a non-member never shown any impact),
 `artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related, an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response recovered by **Retry artifact update to confirm** with the byte-identical request after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response recovered once and a removed member's replay refused),
 `artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response recovered with the byte-identical request, each in one of the tests),
-`concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation and correction responses recovered by the byte-identical request through live updates, Reload and a changed candidate set, and a removed member's replay refused), `concept-relations.spec.ts` (S-06 relations and links, three tests: a conditional directed **Depends on** relation between two independent meanings, its reverse as a separate relation, a correction and a retraction with their reasons, and links to a claim, the decision wording, the official record and a client statement whose target moves on while the recorded version, state and text stay; an Only-me source seen only by its owner, hidden activity that moves nobody else's numbers, a non-member's and a removed member's `not found`; and a lost response to each of the six commands recovered by the byte-identical request),
-`concept-correction.spec.ts` (S-06 correction impact, three tests: a meaning linked to the official premise, its premise-chain dependency and the official record corrected in one commit that advances the topic once, opens reconsideration 1 and halts the irreversible execution while the completed execution and another topic stay, shown as **Correction impact** on S-06 with each linked claim's **Claim state** and **Condition** at the linked version, the `concept_corrected` row with its **Concept correction** block on S-09, the S-08 cause, the S-02 claim lines and the contributor's attention items, both S-09 and S-02 opening the corrected meaning's `#meaning-{m}` on S-06, cleared by relinking and retracting (S-06 then drops **Review needed**) while the recorded change stays; links to a claim outside the premise chain and a client statement recording nothing beyond the concept stream (no topic advance, no S-09 row), with the claim's S-02 line and attention item, **Review needed** only on the S-10 part that names the claim, appearing live on an S-10 tab opened before the correction, a meaning without links reading **No recorded links reach claims or decisions; other dependence is not known.**, and a claim review clearing the need; and an Only-me link source seen only by its owner while every member reads the same identifier-free impact, a non-member's and a removed member's `not found`, and a lost reacting correction recovered by the byte-identical retry with exactly one reaction),
+`concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, reached from the navigation's **Concepts** marked as the current location, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** (opened on demand) and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation, add-meaning and correction responses keeping their forms open with the inputs and confirmed by submitting the byte-identical request again through live updates, the header's **Read again**, a move to another area and back and a changed candidate set, and a removed member's replay refused), `concept-relations.spec.ts` (S-06 relations and links, three tests: a conditional directed **Depends on** relation between two independent meanings, its reverse as a separate relation, a correction and a retraction with their reasons, and links to a claim, the decision wording, the official record and a client statement whose target moves on while the recorded version, state and text stay; an Only-me source seen only by its owner, hidden activity that moves nobody else's numbers, a non-member's and a removed member's `not found`; and a lost response to each of the six commands keeping its form open with the inputs and confirmed by submitting the byte-identical request again),
+`concept-correction.spec.ts` (S-06 correction impact, three tests: a meaning linked to the official premise, its premise-chain dependency and the official record corrected in one commit that advances the topic once, opens reconsideration 1 and halts the irreversible execution while the completed execution and another topic stay, shown as **Correction impact** on S-06 with each linked claim's **Claim state** and **Condition** at the linked version, the `concept_corrected` row with its **Concept correction** block on S-09, the S-08 cause, the S-02 claim lines and the contributor's attention items, both S-09 and S-02 opening the corrected meaning's `#meaning-{m}` on S-06, cleared by relinking and retracting (S-06 then drops **Review needed**) while the recorded change stays; links to a claim outside the premise chain and a client statement recording nothing beyond the concept stream (no topic advance, no S-09 row), with the claim's S-02 line and attention item, **Review needed** only on the S-10 part that names the claim, appearing live on an S-10 tab opened before the correction, a meaning without links reading **No recorded links reach claims or decisions; other dependence is not known.**, and a claim review clearing the need; and an Only-me link source seen only by its owner while every member reads the same identifier-free impact, a non-member's and a removed member's `not found`, and a lost reacting correction kept open in its form and confirmed by submitting the byte-identical request again with exactly one reaction),
+`relation-list.spec.ts` (the S-06 concepts screen as the topic frame's fifth screen with `tracer_owner` and `tracer_observer`, four tests: **Concepts** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again**, the summary first with its exact lines, a relation's ends leading to their meanings on the same screen, a linked claim drawn as a claim-record without an identifier, **Open claims in the topic** leading to the evidence and claims screen and the summary's **Review the impact** to the recorded change on S-09; **Create a concept**, **Record a relation**, **Link a meaning**, **Correct this meaning** and **Retract this relation** reporting every problem at once with the focus on the first and nothing sent (a meaning related to itself refused on **To meaning**), then landing on the new or changed record; a lost creation, relation and link retraction keeping the form open with its inputs through a move to another area and **Read again**, a changed input not sent, the same request confirmed once (the open link retraction staying until confirmed even after the read shows it retracted) and a correction confirmed after leaving the screen landing nowhere; and a conflicted correction kept until **Read again**, another member reading the same summary and records, and a removed member's frame refusal clearing every draft with the same screen on all five addresses),
 `handoff-preview.spec.ts` (S-10 external handoff at `/topics/{topic}/handoff`, three tests: choosing and confirming an official record, a PRD draft, two concepts and a relation with one item left unconfirmed, the included and excluded wording, the JSON states, the SHA-256 recomputed from the shown bytes, no UUID and no recorded change from previewing and a lost response recovered by previewing again; an Only-me meaning source kept out of every bundle while only its owner reads the reason, identical bytes for every other member, `not found` for a non-member, and a draft without its official record or with a withdrawn source left out; and only a stale banner after another member's meaning correction reopens the official record, the changed concept left out as stale with the reconsideration state kept, and a removed member's retained result dropped),
 `handoff-delivery.spec.ts` (S-10 handoff export and delivery, four tests: an exported official record, PRD draft, two concepts and relation whose downloaded file `ideapot-handoff-export-1.json`, copied text, shown bytes and SHA-256 are exactly the preview's, one export recorded without moving the topic and shown live to the other member as **Not recorded as delivered.**, and a lost export and a lost delivery statement each surviving an event-stream reconnect's access recheck and confirmed by the byte-identical retry with one record and identical rows for both members; refusals without a record for an unconfirmed item, a meaning correction that changed the bundle after the preview and a withdrawn source, impossible delivery dates refused in the browser without a request, and a source withdrawn after an export replacing the shown bytes with the record's number; a member removed while their export's outcome is unknown getting **Topic unavailable** from **Retry export** with no second record, while a removed member and a never-member see no record, target or purpose and the remaining member still does; and a successful copy, no stale banner from the member's own `delivery` notification, a racing delivery statement refused on its row, both unknown requests kept through failed reads that drop the exported bytes, and a lost export the topic no longer builds confirmed by its number alone),
 `handoff-redelivery.spec.ts` (S-10 changes since delivery and re-delivery, three tests: a delivered export showing a corrected meaning, a retracted relation, a newer PRD draft with its recorded cause and part and a reopened official record in the exact fixed rows for both members, with the copies notice and no new `delivery` notification, export, delivery or link; a re-delivery opened from the delivered head with its target locked and every confirmation cleared, previewed with **Compared with Export 1**, whose lost export response is confirmed by the byte-identical retry outside the form carrying the earlier export number, then linked both ways (**Re-delivers Export 1.** / **Re-delivered as Export 2.**) while Export 1's own lines stay unchanged and only the latest delivered export offers **Prepare a re-delivery**; and a source withdrawn after delivery showing the withdrawn-sources count and the retention notice with no title, a re-delivery preview leaving the unavailable PRD draft out, and a removed member getting **Topic unavailable**),
@@ -1166,7 +1167,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 72 baseline specifications first;
+The `existing` Playwright project runs the 73 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1348,7 +1349,7 @@ and processing-approval identifiers. Topics without materials return an empty
 Private Q&A, private insights, and AI summaries remain private until explicitly
 shared. Open the private panel with **Private questions** in the topic header; it
 opens beside the screen (below it when the window is too narrow), on any of the
-four topic screens, and stays open through moves between them. Write a private
+five topic screens, and stays open through moves between them. Write a private
 insight with **Write a private insight**, or create a summary with **Generate a
 summary**: the summary uses only the checked Q&A and attached readable materials,
 consumes one question, and retains missing-perspective qualifications. Share one
@@ -1398,9 +1399,10 @@ The private AI panel opens from **Private questions** in the topic header, besid
 the screen, and uses the current purpose after a revision.
 The purpose and each revised invariant show the latest change reason, author,
 and UTC timestamp; newly proposed invariants have no revision reason yet.
-The topic header links to **Sharing settings**, **Impact review (S-09)**,
-**Artifacts (S-10)** and **Concepts and relations (S-06)**.
-Below it, **Client relay summary** links to **Client relay (S-11)** and shows
+The navigation's **Other areas** link to **Impact**, **Artifacts**, **Concepts**
+(S-06, the topic's fifth screen) and **Client relay**; **Sharing settings** is
+linked beside the related members.
+Below the header, **Client relay summary** links to **Client relay (S-11)** and shows
 the kept questions, questions unconfirmed by the client, explicit no-response
 records and current client statements. When official content exists, a separate
 client-review line uses the same wording as the official view; internal agreement
@@ -1526,8 +1528,9 @@ superseded at the same moment.
 link ties a claim to a meaning version that was corrected since, and the claim
 was not reviewed after that correction, the claim shows **A concept meaning this
 claim is linked to was corrected.** with one line per such meaning (**Concept 1,
-meaning 2: linked v1 (now v2)**) and **Open concept (S-06)**, which opens the
-first such meaning (`/topics/{topic}/concepts#meaning-{m}`); the read's claim
+meaning 2: linked v1 (now v2)**) and **Open concept**, a move inside the topic
+frame to the first such meaning (`/topics/{topic}/concepts#meaning-{m}`, scrolled
+to once it is drawn); the read's claim
 carries the same public numbers as `meaning_corrections` (omitted when empty).
 Its contributor gets the `claim_review_needed` attention item **A concept meaning
 your claim is linked to was corrected.** with **Open your claim** and, when the
@@ -2037,7 +2040,7 @@ Otherwise it records **Alignment held**, with unresolved questions shown.
 No check can be recorded before a shared key question or a current private key
 question exists.
 
-The screen opens on a **Members' understanding, stance and statements** table (the alignment-record): one row for each related member of the decision (and your own row when you are not one) and three columns that are three records of their own: understanding alignment, personal stance and the statement on the decision. Each cell is a named state with a symbol (for example **Aligned at Topic v3**, **Alignment held at Topic v3**, **Cannot be confirmed with your access**, **No stance recorded**, **No stance shared with you**, **Not stated**); the symbol is drawn by the stylesheet and every state has the same colour, so colour carries nothing. Another member's alignment is never readable: their cell says so and the table counts those members once below it, as a limit of confirmation, not as missing understanding. The stance column shows your own latest stance (a private one included) and, for others, only the latest stance shared with you. **Who can see what** (a permission-panel) says who sees key questions, your checks and private questions, your stances and the statements on a decision. **Add a key question**, **Check your understanding** and **Record your stance** open from their buttons on the shared form conventions: every problem is shown at once, a confirmed record closes the form with its own sentence (**Key question added.**, **Understanding check recorded.**, **Stance recorded.**) beside the button and moves the focus to the new record, and **Check your understanding** says why it cannot be used (**Add a key question before checking understanding.**) while there is nothing to check against. The Visibility selection follows the sharing default until you choose, and the form's own permission-panel shows the default and what your choice lets others see. Drafts and the unconfirmed request of each form live in the topic frame, so they survive a move to another screen, a closed form and a failed read. The understanding and agreement reads are made once for all four screens: the header says **Updating…** or **Not current: updates could not be loaded. Your current view has been kept.**, and **Read again** reads the topic, the workbench, the understanding and the agreement again.
+The screen opens on a **Members' understanding, stance and statements** table (the alignment-record): one row for each related member of the decision (and your own row when you are not one) and three columns that are three records of their own: understanding alignment, personal stance and the statement on the decision. Each cell is a named state with a symbol (for example **Aligned at Topic v3**, **Alignment held at Topic v3**, **Cannot be confirmed with your access**, **No stance recorded**, **No stance shared with you**, **Not stated**); the symbol is drawn by the stylesheet and every state has the same colour, so colour carries nothing. Another member's alignment is never readable: their cell says so and the table counts those members once below it, as a limit of confirmation, not as missing understanding. The stance column shows your own latest stance (a private one included) and, for others, only the latest stance shared with you. **Who can see what** (a permission-panel) says who sees key questions, your checks and private questions, your stances and the statements on a decision. **Add a key question**, **Check your understanding** and **Record your stance** open from their buttons on the shared form conventions: every problem is shown at once, a confirmed record closes the form with its own sentence (**Key question added.**, **Understanding check recorded.**, **Stance recorded.**) beside the button and moves the focus to the new record, and **Check your understanding** says why it cannot be used (**Add a key question before checking understanding.**) while there is nothing to check against. The Visibility selection follows the sharing default until you choose, and the form's own permission-panel shows the default and what your choice lets others see. Drafts and the unconfirmed request of each form live in the topic frame, so they survive a move to another screen, a closed form and a failed read. The understanding and agreement reads are made once for all five screens: the header says **Updating…** or **Not current: updates could not be loaded. Your current view has been kept.**, and **Read again** reads the topic, the workbench, the understanding and the agreement again (and the concepts, once the concepts screen has been opened).
 
 Checks, answers, reasons, identifiers, and even their existence are visible only
 to their author while that author remains a topic member. An understanding
@@ -3577,23 +3580,55 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 
 ### S-06 concepts and meanings
 
-**Concepts and relations (S-06)** is a screen at `/topics/<topic-uuid>/concepts`,
-linked as **Concepts and relations (S-06)** from the topic header after
-**Artifacts (S-10)**; S-02 gets only that link: no extra read, no live
-subscription and no new always-rendered section. Any current topic member,
-related or not, records what a term means through three closed forms:
-**Create concept** makes a new concept and its first meaning, **Add meaning**
-adds a new independent meaning under the concept the member chose, and
-**Correct meaning** records a new version of one meaning with a **Correction
-reason**. The same spelling is never merged: a second concept named like the
-first stays a second concept, and every meaning keeps its own number. Concept
-numbers and meaning numbers are separate topic-wide handles (**Concept 1**,
-**Meaning 2**), and a version is named by its concept, meaning and version
-number. A meaning shows its current version and, under **Previous versions**
-(newest first), every earlier one, each with **Recorded by** (a handle, or
-**a former member**), its **Correction reason** from version 2 on and its
-**Sources**. A correction adds a version: it never overwrites an earlier
-version or another meaning, and it keeps the original recorder.
+**Concepts** (S-06) is the topic frame's fifth screen, at
+`/topics/<topic-uuid>/concepts`, listed in the navigation under **Other areas**
+after **Artifacts** and marked there as the current location while it is open
+(page title **Concepts · {topic} · IdeaPot**). Moving to it from another topic
+screen, or back, is a move inside the frame: the context header with its one
+**Read again**, the private panel and every draft stay. The concepts read is the
+frame's: it starts the first time the screen is opened and then lives with the
+frame, so the other screens make no concepts read before that (S-02 gets only the
+navigation link: no extra read, no live subscription and no new always-rendered
+section). The screen, headed **Concepts and relations**, is a relation-list that
+leads with a **Summary** of what the read holds: **Concepts: {n} · meanings:
+{m}**, each concept with several meanings (**“{term}” has {n} separate
+meanings.**, linked to its record), the relations in force, with a condition and
+retracted, the active links, and each meaning whose correction reached the
+decision or left linked claims to review, with **Review the impact** to its
+recorded change on S-09 when one was recorded (a topic without concepts shows **No concepts in this
+topic yet.** instead). Then come **Conditions and if premises are not verified
+facts.**, **Create a concept**, the concept records and **Relations and links**.
+
+Any current topic member, related or not, records what a term means through
+three forms, each opened on demand in place by its own button: **Create a
+concept** opens **Create concept**, which makes a new concept and its first
+meaning, **Add a meaning** (in a concept's record) opens **Add meaning**, which
+adds a new independent meaning under that concept, and **Correct this meaning**
+(in a meaning's record) opens **Correct meaning**, which records a new version of
+that meaning with a **Correction reason** and starts from its current text and
+still-selectable sources. The same spelling is never merged: a second concept
+named like the first stays a second concept, and every meaning keeps its own
+number. Concept numbers and meaning numbers are separate topic-wide handles
+(**Concept 1**, **Meaning 2**), and a version is named by its concept, meaning and
+version number. A meaning shows its current version and, inside the
+**Previous versions** detail-disclosure (opened on demand, newest first), every
+earlier one, each with **Recorded by** (a handle, or **a former member**), its
+**Correction reason** from version 2 on and its **Sources**. A correction adds a
+version: it never overwrites an earlier version or another meaning, and it keeps
+the original recorder.
+
+The nine S-06 forms (these three and the six below) are on the shared form
+conventions: the opening button carries `aria-expanded`, a closed form is hidden,
+never unmounted, and every problem the input alone decides is shown at once on
+its control with the server's sentence and **Not submitted: N fields need
+attention.**, the focus on the first and nothing sent. A confirmed record closes
+the form with its own sentence beside the button (**Concept recorded.**,
+**Meaning added.**, **Meaning corrected.**) and moves the focus to the new or
+changed record (`#concept-{n}`, `#meaning-{m}`) as soon as the read holds it; a
+confirmation that arrives after the screen was left closes the form without
+moving the focus. The drafts, problems, status lines and unconfirmed requests
+are the topic frame's: they survive a move to another screen, a closed form and a
+failed read, and a coded refusal of the topic clears them all.
 
 Recording a meaning is not agreement or verification, and the screen says so.
 The **Term**, **Meaning** and **Correction reason** are content the member
@@ -3616,8 +3651,13 @@ cited version) and records the whole new list. A material is chosen by a number
 that is valid only together with the candidate snapshot of the read it came
 from: every command carries that snapshot, and a changed snapshot, a stale
 meaning version or a source that is withdrawn or not the viewer's to use is a
-definite conflict (**The concept or source changed. Reload and choose again.**)
-or the one sentence **The selected source is unavailable.** An Only-me
+definite conflict (the shared **Not committed: Context changed since you loaded
+it; reload to compare. Your inputs are retained.**, with the draft kept until the
+header's **Read again** starts the form again from the current read) or the
+server's **The selected source is unavailable.** on **Sources**. A choice the
+draft is pinned to that the read no longer offers stays chosen as **Chosen
+earlier, no longer offered** and is sent as pinned, so the server refuses it as a
+conflict. An Only-me
 material another member chose is absent from every other viewer's sources and
 candidates, without a placeholder, count, title, number or version, and after
 its withdrawal or any access loss from its owner's view too; the **Sources**
@@ -3625,18 +3665,23 @@ block is rendered only for a version that lists a source the viewer may use,
 and the shared meaning text stays as the member wrote it. No account, material,
 event or content identifier is read or shown.
 
-A response lost after a commit never loses the request: the creation request
-belongs to the always-mounted records component, an add-meaning request to the
-item of its concept and a correction to the item of its meaning, which keep the
-exact request, including its sources and candidate snapshot and the meaning
-version it was drafted against, through live updates, **Reload concepts** and a
-changed candidate set. While an outcome is unknown **Retry creating the concept
-to confirm**, **Retry adding the meaning to confirm** or **Retry correcting the
-meaning to confirm** resends the byte-identical request (a removed member's
-replay is `not found`); only a definite conflict starts a new command. S-06
-refreshes after a 300 ms debounce on content-free `topic`, `concept`, `material`,
-`share` and `client_relay` notifications and drops the concepts at once when
-access is lost.
+A response lost after a commit never loses the request: the form stays open with
+its inputs and **Outcome unknown: the result could not be confirmed. Your inputs
+are retained; submit again to confirm (the same request is reused).**, and the
+frame keeps the exact request, including its sources and candidate snapshot and
+the meaning version it was drafted against, through live updates, the header's
+**Read again**, a move to another screen and a changed candidate set. Submitting
+it unchanged resends the byte-identical request (a removed member's replay is
+`not found`); a changed input is not sent (**The earlier submission is not
+confirmed yet. Submit it unchanged to confirm it before changing anything.**),
+and only a definite conflict starts a new command. While the frame lives, the
+concepts read follows content-free `topic`, `concept`, `material`, `share`,
+`client_relay`, `claim` and `agreement` notifications, also after the screen is
+left. A failed refresh keeps the last read without material source titles or
+candidates while the header says it is not current; a failed first read says
+**This topic's content could not be loaded.** with **Read again**; and a coded
+refusal is the frame's one refusal screen on all five addresses, dropping the
+concepts and every draft at once.
 
 `concept-meanings.spec.ts` is a configured Playwright specification with three
 tests: two members record independent meanings of the same spelling and an
@@ -3645,10 +3690,12 @@ the other's meaning with a reason and a new source while the earlier version and
 the unrelated meanings stay; an Only-me material chosen as an explicit source is
 shown only to its owner while it is current, never to another member or a
 non-member in a response or the DOM, and nobody sees it after its withdrawal,
-apart from the shared meaning text; and lost creation and correction responses
-are recovered with the byte-identical request through live updates, Reload and a
-changed candidate set into one concept and one correction, with a removed
-member's replay refused as `not found`. Set all three tracer passwords:
+apart from the shared meaning text; and lost creation, add-meaning and
+correction responses keep their forms open with the inputs and are confirmed by
+submitting the byte-identical request again through live updates, the header's
+**Read again**, a move to another screen and back and a changed candidate set
+into one concept and one correction, with a removed member's replay refused as
+`not found`. Set all three tracer passwords:
 
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
@@ -3659,12 +3706,18 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 
 Below the concept list, **Relations and links** (`section#relations-links`) lets
 any current topic member, related or not, record how two meanings relate and
-tie a meaning to what the team already holds. A **relation** is directed and
+tie a meaning to what the team already holds, through six forms opened on demand
+like the meaning forms: **Record a relation** and **Link a meaning** below their
+lists, and **Correct this relation**, **Retract this relation**, **Correct this
+link** and **Retract this link** in each row that is not retracted. Their
+choices start at **Choose explicitly**, and a correction starts from the row's
+current ends, type, target, condition and sources. A **relation** is directed and
 typed: **Depends on** (the first meaning depends on the second), **Disputes**
 (the first disagrees with the second) or **Related to** (the first is recorded
 as related to the second). Each end is a meaning **at the version the member
-chose**; the screen writes the direction as a sentence (`Concept 1 “Account” ·
-meaning 1 · version 1 depends on Concept 2 “Order” · meaning 2 · version 1`).
+chose**; the screen writes the direction as a sentence whose ends link to the
+meanings on the same screen (`Concept 1 “Account” · meaning 1 · version 1 depends
+on Concept 2 “Order” · meaning 2 · version 1`).
 Nothing is reversed, inferred or followed: A depends on B never creates B
 depends on A, a same-spelling meaning is never merged in, and a cycle (A → B
 and B → A) is allowed and shown as its two direct rows. A meaning is never
@@ -3695,7 +3748,8 @@ value with a required **Change reason** (1–1000 characters) at the version the
 member read; a retraction closes it with a reason. Nothing is overwritten: the
 first author, every version with its recorder and reason, each version's
 sources and the retraction (**Retracted**, the closed version, who and why)
-stay, **Previous versions** lists the earlier ones newest first, and a
+stay, **Previous versions** (a detail-disclosure opened on demand) lists the
+earlier ones newest first, and a
 retracted relation or link takes no further correction or retraction. Both ends
 of a relation, and the meaning of a link, must be **the current version** of
 their meaning when the command is judged; a meaning corrected in the meantime is
@@ -3714,11 +3768,15 @@ recorded version the history does not hold makes the read `Unavailable`. A claim
 (claims in internal order), the decision and the official record by their
 version, a statement by its S-11 number; no claim, member, event, content or
 link identifier is read or shown, and a link's number is valid only with the
-`link_snapshot` of the read it came from. Each link has a real anchor to the page
-that holds its target (the topic for a claim, the decision wording and the
-official record, the client relay for a statement); neither page has an anchor
-for a single claim or statement, so navigation is section-level and carries no
-identifier but the topic's.
+`link_snapshot` of the read it came from. A linked claim is drawn as a
+claim-record (`data-component="claim-record"`) from the S-06 read's own values:
+its number, text, state, condition and versions, never an identifier. Each link
+leads to the screen that holds its target: **Open claims in the topic** to
+evidence and claims, **Open the decision in the topic** to the decision screen and
+**Open the official record in the topic** to the overview (moves inside the
+frame), **Open client statement {n} in client relay** to the client relay (a
+document load). The S-06 read carries no claim or material identifier, so this
+is area-level: it does not land on the single claim or statement.
 
 Privacy follows the sources and the viewer: a relation is shared topic content;
 only its sources depend on the viewer, so an Only-me material another member
@@ -3737,20 +3795,22 @@ source is resolved; another digest for the key is a `Conflict`. A command that
 chooses a target or a source is pinned to the read it chose from
 (`candidate_snapshot`, `target_snapshot`, `link_snapshot`, the row's version):
 a candidate set, a target version or standing, a link set or a version that
-moved is a definite conflict (**The relation, target or source changed. Reload
-and choose again.**) or the one sentence **The selected target or source is
-unavailable.**; every such command declares the stream that owns the target
+moved is a definite conflict (the shared conflict status above) or the server's
+own sentence on its field (**The selected target is unavailable.** on **Linked
+target**, **The selected source is unavailable.** on **Sources**); every such
+command declares the stream that owns the target
 and the cited source streams and holds the topic-wide snapshot guard, while a
 retraction and a relation without sources declare only the topic and concept
-streams. A response lost after a commit never loses the request: the two record
-commands belong to the always-mounted section, a correction or retraction to the
-item of its relation or link, and **Retry recording the relation to confirm**,
-**Retry correcting the relation to confirm**, **Retry retracting the relation
-to confirm**, **Retry linking the meaning to confirm**, **Retry correcting the
-link to confirm** and **Retry retracting the link to confirm** resend the
-byte-identical request through live updates, **Reload concepts** and a moved
-target set. The screen refreshes on the same content-free notifications as the
-concepts and also on `claim` and `agreement`, so a target that moved on shows
+streams. A response lost after a commit never loses the request: the form stays
+open with its inputs, a correction or retraction stays offered while its outcome
+is unconfirmed (even once the read shows the row retracted), and submitting it
+unchanged resends the byte-identical request through live updates, the header's
+**Read again**, a move to another screen and a moved target set. A confirmed
+record closes its form (**Relation recorded.**, **Relation corrected.**,
+**Relation retracted.**, **Link recorded.**, **Link corrected.**, **Link
+retracted.**) and moves the focus to its row; a retracted row offers neither
+button again. The concepts read follows `claim` and `agreement` notifications
+too, so a target that moved on shows
 **Changed**. Recording, correcting or retracting a relation or link does not
 agree, verify, sort, reopen a discussion, register an execution, raise
 attention, feed an AI or leave the system; what a later meaning correction
@@ -3765,8 +3825,10 @@ and state beside its current version and nothing is inferred; an Only-me source
 is seen only by its owner, hidden activity moves nobody else's numbers, a
 non-member and a removed member are refused with the same `not found`, and
 nothing shows after a withdrawal; and a lost response to each of the six
-commands is recovered with the byte-identical request through live updates,
-Reload and a moved candidate or target set. Set all three tracer passwords:
+commands keeps its form open with the inputs and is confirmed by submitting the
+byte-identical request again through live updates, the header's **Read again**,
+a move to another screen and back and a moved candidate or target set. Set all
+three tracer passwords:
 
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
@@ -3783,9 +3845,9 @@ Every version from 2 on shows a **Correction impact** section
 (`section#meaning-{m}-v{n}-impact`, also on earlier versions under **Previous
 versions**; `correction_impact` in the read, omitted for version 1) with
 `data-correction-decision` `reached`, `undetermined` or `not_reached`. With
-links it lists **Recorded links at the earlier meaning**: each linked claim by
-the read's claim number and the claim version the link recorded (**Linked claim
-… v…**), an excerpt, the claim's state and condition at that linked version
+links it lists **Recorded links at the earlier meaning**: each linked claim as a
+claim-record by the read's claim number and the claim version the link recorded
+(**Linked claim … v…**), an excerpt, the claim's state and condition at that linked version
 (**Claim state: …**, **Condition: …**, so a conditional assumption or an if
 premise never reads as an unqualified statement) and **Review needed** or
 **Reviewed since**; a link since corrected to the corrected meaning or
@@ -3799,8 +3861,8 @@ recorded links; other dependence is not known.** Without links it says **No
 recorded links reach claims or decisions; other dependence is not known.**,
 never "no impact". A correction that reached the decision also shows
 **Opened reconsideration …** or **Joined open reconsideration …** and **Open
-recorded change (S-09)**, and its status line becomes **Meaning corrected.
-Linked decision context changed.** once the re-read shows that change. A
+the recorded change** (S-09), and the form's confirmation sentence is **Meaning
+corrected. Linked decision context changed.** once the read shows that change. A
 correction recorded before story 7.7 shows the reach derived from its links
 but no recorded change, no reconsideration and never **Meaning corrected.
 Linked decision context changed.** Generated

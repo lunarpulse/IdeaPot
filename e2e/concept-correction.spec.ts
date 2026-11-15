@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  artifactImpacts, artifactsRead, attentionReasons, cliLive, commandId, conceptMaterialChoice, conceptsPanel, containsJsonString, correctLink, correctMeaning, createConcept, disclosure,
-  endKey, events, executionItem, executionRequest, fillConcept, generatePrd, haltedOpen, impactAt, impactChange, impactReview, linkItem, live, loseNextResponse, meaningItem, noLeaks,
-  goToArea, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openHeading, openImpactReview, opened, openTopicAttention, poseClientQuestion, probe,
-  reconsiderationPanel, recordClientAnswer, recordLink, recordProgress, registerExecution, reloadConcepts, replayText, retractLink, run, seedTopic, seedTopicAccounts, targetCandidate,
-  routes, utcDay, uuid, workbench,
+  artifactImpacts, artifactsRead, attentionReasons, cliLive, commandId, conceptMaterialChoice, conceptSubmit, conceptsPanel, containsJsonString, correctLink, correctMeaning, createConcept,
+  endKey, events, executionItem, executionRequest, fillConcept, formOpener, formRegion, formStatus, formUnknown, generatePrd, haltedOpen, impactAt, impactChange, impactReview, linkItem, live,
+  loseNextResponse, meaningItem, noLeaks, goToArea, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openHeading, openImpactReview, opened,
+  openRecordedChange, openTopicAttention, poseClientQuestion, probe, reconsiderationPanel, recordClientAnswer, recordLink, recordProgress, registerExecution, reloadConcepts, replayText, retractLink,
+  run, seedTopic, seedTopicAccounts, targetCandidate, routes, utcDay, uuid, workbench,
 } from "./support";
 import type { ArtifactImpactRead, CorrectionImpactRead } from "./support";
 
@@ -41,8 +41,7 @@ const claimLine = "A concept meaning this claim is linked to was corrected.";
 const attentionReason = "A concept meaning your claim is linked to was corrected.";
 const openConcept = "Open concept (S-06)";
 const claimOpenConcept = "Open concept";
-const unknownCorrect = "Outcome unknown. Retry correcting the meaning to confirm it before correcting again.";
-const correctRecoveryReason = "Retry correcting the meaning to confirm sends your earlier request unchanged; it cannot record a second correction.";
+const topicUnavailable = "Topic unavailable";
 const conditional = "Conditional assumption";
 const dissentPart = "Open dissent and unresolved points";
 const impactHalted = (r: number, v: number) => `Halted pending judgment since reconsideration ${r} of official version ${v}.`;
@@ -163,7 +162,7 @@ test("a corrected meaning linked to the official premise chain and the official 
       await expect(section.locator("ul#meaning-1-v2-impact-links > li").nth(2)).toHaveText("Official record v1");
       await expect(section.locator("#meaning-1-v2-impact-decision")).toHaveText(decisionReached);
       await expect(section.locator("#meaning-1-v2-impact-reconsideration")).toHaveText("Opened reconsideration 1");
-      await expect(section.locator("#meaning-1-v2-impact-change")).toHaveText(openChange);
+      await expect(section.locator("#meaning-1-v2-impact-change")).toHaveText(openRecordedChange);
       await expect(section.locator("#meaning-1-v2-impact-change")).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t}`);
       // Positive lines first, then what must be absent: no none-sentence, dependents or draft list.
       await expect(section.locator("#meaning-1-v2-impact-none")).toHaveCount(0);
@@ -478,7 +477,7 @@ test("an Only-me link source stays its owner's while every member reads the same
     }
     expect((await replayText(owner, outsideConcepts.request, bodyFor(outsideConcepts.request, other))).text).toContain("correction_impact");
     await observer.goto(routes.concepts(other));
-    await expect(observer.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(observer.getByRole("heading", { name: topicUnavailable, exact: true })).toBeVisible(cliLive);
     await noLeaks(observer, [outsideText]);
 
     // The main topic: the owner's meaning, the observer's link to P citing the observer's Only-me notes, the owner's link to the official record.
@@ -515,9 +514,9 @@ test("an Only-me link source stays its owner's while every member reads the same
     const why = `The log also keeps the rejected options ${tag}`;
     const filled = await fillConcept(meaningItem(owner, 1), "Correct meaning", { text: correctedText, reason: why });
     await filled.getByRole("button", { name: "Correct meaning", exact: true }).click();
-    const error = meaningItem(owner, 1).locator("#meaning-1-correct-error");
-    await expect(error).toHaveText(unknownCorrect);
-    await expect(error).toHaveAttribute("role", "alert");
+    const status = formStatus(owner, "correct-meaning-1");
+    await expect(status).toHaveText(formUnknown);
+    await expect(status).toHaveAttribute("role", "alert");
     const lostResponse = lost();
     expect(JSON.parse(lostResponse.body).request).toEqual({
       command_id: commandId, topic_id: topic, concept: 1, meaning: 1, version: 1, text: correctedText, reason: why, candidate_snapshot: beforeLoss.candidate_snapshot, sources: [],
@@ -525,34 +524,31 @@ test("an Only-me link source stays its owner's while every member reads the same
     const receipt = JSON.parse(lostResponse.text);
     expect(receipt).toMatchObject({ concept: 1, meaning: 1, version: 2 });
 
-    // The stable meaning controller keeps the retained request through the live update that shows the committed version and its impact, and through Reload.
-    const recovery = meaningItem(owner, 1).getByRole("button", { name: "Retry correcting the meaning to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "meaning-1-correct-recovery");
-    await expect(recovery).toHaveAccessibleDescription(correctRecoveryReason);
+    // The frame's correction form keeps the retained request open, with its inputs and the unknown line, through the live update that shows the
+    // committed version and its impact, Read again and an area move.
+    const kept = async () => {
+      await expect(formOpener(meaningItem(owner, 1), "Correct meaning")).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(owner, "correct-meaning-1")).toBeVisible();
+      await expect(status).toHaveText(formUnknown);
+      await expect(filled.getByRole("textbox", { name: "Meaning", exact: true })).toHaveValue(correctedText);
+      await expect(filled.getByRole("textbox", { name: "Correction reason", exact: true })).toHaveValue(why);
+    };
     await expect(meaningItem(owner, 1).locator("#meaning-1-current")).toContainText(correctedText, live);
     await expect(impactOf(owner, 1, 2)).toHaveAttribute("data-correction-decision", "reached", live);
-    await expect(recovery).toBeVisible();
-    await expect(disclosure(meaningItem(owner, 1), "Correct meaning")).toHaveCount(0);
+    await kept();
     await reloadConcepts(owner);
-    await expect(recovery).toBeVisible();
-    await expect(error).toHaveText(unknownCorrect);
-    await expect(disclosure(meaningItem(owner, 1), "Correct meaning")).toHaveCount(0);
+    await kept();
+    await goToArea(owner, "evidence");
+    await goToArea(owner, "concepts");
+    await kept();
 
-    // Retrying resends the byte-identical request and gets the original receipt; the status says the linked decision context changed.
-    const [confirmed] = await Promise.all([
-      owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("correct_meaning")),
-      recovery.click(),
-    ]);
-    expect(confirmed.ok(), await confirmed.text()).toBe(true);
-    expect(confirmed.request().postData()).toBe(lostResponse.body);
-    expect(await confirmed.json()).toEqual(receipt);
-    const line = meaningItem(owner, 1).locator("#meaning-1-correct-result");
-    await expect(line).toHaveText(reachedResult);
-    await expect(line).toHaveAttribute("role", "status");
-    await expect(line).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
-    await expect(disclosure(meaningItem(owner, 1), "Correct meaning")).toHaveCount(1);
+    // Submitting again resends the byte-identical request and gets the original receipt; the success sentence says the linked decision context
+    // changed and the focus lands on the meaning.
+    const confirmed = await conceptSubmit<object, unknown>(owner, filled, "Correct meaning", "correct_meaning", reachedResult);
+    expect(confirmed.request.postData()).toBe(lostResponse.body);
+    expect(confirmed.result).toEqual(receipt);
+    await expect(status).toHaveCount(0);
+    await expect(formOpener(meaningItem(owner, 1), "Correct meaning")).toHaveCount(1);
     const repeated = await replayText(owner, lostResponse.request, lostResponse.body);
     expect(repeated.ok, repeated.text).toBe(true);
     expect(JSON.parse(repeated.text)).toEqual(receipt);
@@ -611,7 +607,7 @@ test("an Only-me link source stays its owner's while every member reads the same
     expect(allowed.ok, allowed.text).toBe(true);
     expect(allowed.text).toContain("correction_impact");
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside!.accountId(OWNER), "--member-handle", CONSULTANT]);
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(consultant.getByRole("heading", { name: topicUnavailable, exact: true })).toBeVisible(cliLive);
     await expect(conceptsPanel(consultant).locator("ol#concept-list")).toHaveCount(0);
     await noLeaks(consultant, [correctedText, why, meaningText]);
     for (const request of [consultantConcepts.request, consultantImpact.request]) {

@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  cliLive, commandId, conceptMaterialChoice, conceptStatementChoice, conceptsPanel, conceptsReadBody, conflict, duplicateLink, correctLink, correctRelation, createConcept, disclosure, duplicateRelation,
-  endKey, events, fillLink, fillRelation, fillRetraction, isOpen, linkItem, live, loseNextResponse, noLeaks, openClientRelay, openConcepts, openDecision, openMembersFixture, officialTopic, poseClientQuestion, probe, recordClientAnswer, recordLink,
-  recordRelation, register, relationConflict, relationItem, relationPrevious, relationWarning, relationsHeading, relationsNote, relationsPanel, reloadConcepts, replayText, retractLink, retractRelation,
-  retractedRelation, routes, run, seedMembersTopic, selfRelation, signInMembers, summaryOf, targetCandidate, targetUnavailable, utcDay, uuid, workbench, noRelations,
+  cliLive, commandId, conceptMaterialChoice, conceptStatementChoice, conceptSubmit, conceptsPanel, conceptsReadBody, conflict, correctLink, correctRelation, createConcept, disclosure,
+  endKey, events, fillLink, fillRelation, fillRetraction, formOpener, formRegion, formStatus, formUnknown, goToArea, linkItem, live, loseNextResponse, noLeaks, openClientRelay,
+  openConcepts, openDecision, openMembersFixture, officialTopic, poseClientQuestion, probe, recordClientAnswer, recordLink, recordRelation, register, relationItem, relationPrevious, relationWarning,
+  relationsHeading, relationsNote, relationsNoteLine, relationsPanel, reloadConcepts, replayText, retractLink, retractRelation, retractedRelation, routes, run, seedMembersTopic, selfRelation,
+  signInMembers, targetCandidate, targetGone, utcDay, uuid, workbench, noRelations,
 } from "./support";
 import type {
   ConceptSourceChoice, ConceptsRead, CorrectLinkRequest, CorrectRelationRequest, LinkResult, MeaningLinkRead, RecordLinkRequest, RecordRelationRequest, RelationRead, RelationResult,
@@ -33,15 +34,7 @@ const targetKeys = ["changed", "condition", "current_version", "epistemic_state"
 const notificationKeys = ["cursor", "kind", "schema_version", "topic_id"];
 
 const formerMember = "a former member";
-// The screen's recovery wording per command (crates/web/src/concept/relations.rs).
-const recovery = {
-  recordRelation: { unknown: "Outcome unknown. Retry recording the relation to confirm it before recording another.", button: "Retry recording the relation to confirm", reason: "Retry recording the relation to confirm sends your earlier request unchanged; it cannot record a second relation." },
-  correctRelation: { unknown: "Outcome unknown. Retry correcting the relation to confirm it before correcting again.", button: "Retry correcting the relation to confirm", reason: "Retry correcting the relation to confirm sends your earlier request unchanged; it cannot record a second correction." },
-  retractRelation: { unknown: "Outcome unknown. Retry retracting the relation to confirm it before retracting again.", button: "Retry retracting the relation to confirm", reason: "Retry retracting the relation to confirm sends your earlier request unchanged; it cannot record a second retraction." },
-  recordLink: { unknown: "Outcome unknown. Retry linking the meaning to confirm it before linking another.", button: "Retry linking the meaning to confirm", reason: "Retry linking the meaning to confirm sends your earlier request unchanged; it cannot record a second link." },
-  correctLink: { unknown: "Outcome unknown. Retry correcting the link to confirm it before correcting again.", button: "Retry correcting the link to confirm", reason: "Retry correcting the link to confirm sends your earlier request unchanged; it cannot record a second correction." },
-  retractLink: { unknown: "Outcome unknown. Retry retracting the link to confirm it before retracting again.", button: "Retry retracting the link to confirm", reason: "Retry retracting the link to confirm sends your earlier request unchanged; it cannot record a second retraction." },
-} as const;
+const topicUnavailable = "Topic unavailable";
 
 /** How many content-free `concept` notifications of `topic` the page's probe has seen. */
 const conceptEvents = async (page: Page, topic: string) => (await events(page)).filter(entry => entry.notification.kind === "concept" && entry.notification.topic_id === topic).length;
@@ -68,48 +61,51 @@ async function panelHtml(page: Page, topic: string, ...own: string[]) {
   return own.reduce((html, text) => html.split(text).join(""), (await conceptsPanel(page).innerHTML()).split(topic).join("")).replace(/data-reflected-cursor="[^"]*"/g, "");
 }
 
+/** What `target` holds: each text, select and choice by id, and the label of each checked source (the read may add candidates meanwhile). */
+const valuesOf = (target: Locator) => target.locator("input, textarea, select").evaluateAll(fields => fields.flatMap(field => {
+  const input = field as HTMLInputElement;
+  if (input.type !== "checkbox") return [`${input.id}=${input.value}`];
+  return input.checked ? [`checked ${input.closest("label")?.textContent?.trim()}`] : [];
+}));
+
 /**
- * Loses the response of the command `trigger` sends to `endpoint` (the server commits), then proves the recovery: the form is gone while the outcome is
- * unknown, the alert and the recovery action stay through a live update and a Reload, and sending the recovery resends the byte-identical request and
- * gets the first receipt, with no second record. Returns the lost body and receipt.
+ * Loses the response of the command `trigger` sends from the form `form` (ids `base`) to `endpoint` (the server commits), then proves the form keeps
+ * it: the form stays open with the unknown line and every input through a live update, Read again and an area move, and submitting it again
+ * resends the byte-identical request and gets the first receipt, with no second record; the form then closes (a retraction's opener goes) and
+ * the focus lands on the record. Returns the lost body and receipt.
  */
-async function lostThenRecovered<R extends object>(
+async function lostThenConfirmed<R extends object>(
   page: Page,
   scope: Locator,
-  config: { id: string; endpoint: string; wording: { unknown: string; button: string; reason: string }; form: string; formAfter?: number; result: string; keys: string[]; trigger: () => Promise<void>; between?: () => Promise<void> },
+  config: { base: string; endpoint: string; form: string; removesOpener?: true; keys: string[]; trigger: () => Promise<Locator>; between?: () => Promise<void> },
 ): Promise<{ body: string; receipt: R; request: Request }> {
   const lost = await loseNextResponse(page, config.endpoint);
-  await config.trigger();
-  const error = scope.locator(`#${config.id}-error`);
-  await expect(error).toHaveText(config.wording.unknown);
-  await expect(error).toHaveAttribute("role", "alert");
+  const target = await config.trigger();
+  const status = formStatus(page, config.base);
+  await expect(status).toHaveText(formUnknown);
+  await expect(status).toHaveAttribute("role", "alert");
   const lostResponse = lost();
   const receipt = JSON.parse(lostResponse.text) as R;
   expect(Object.keys(receipt).sort()).toEqual(config.keys);
+  const typed = await valuesOf(target);
+  const kept = async () => {
+    await expect(formOpener(scope, config.form)).toHaveAttribute("aria-expanded", "true");
+    await expect(formRegion(page, config.base)).toBeVisible();
+    await expect(status).toHaveText(formUnknown);
+    expect(await valuesOf(target)).toEqual(typed);
+  };
   if (config.between) await config.between();
-  const retry = scope.getByRole("button", { name: config.wording.button, exact: true });
-  await expect(retry).toHaveAttribute("id", `${config.id}-recovery`);
-  await expect(retry).toHaveAccessibleDescription(config.wording.reason);
-  await expect(retry).toBeEnabled();
-  await expect(disclosure(scope, config.form)).toHaveCount(0);
+  await kept();
   await reloadConcepts(page);
-  await expect(retry).toBeVisible();
-  await expect(error).toHaveText(config.wording.unknown);
-  await expect(disclosure(scope, config.form)).toHaveCount(0);
-  const [confirmed] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(config.endpoint)),
-    retry.click(),
-  ]);
-  expect(confirmed.ok(), await confirmed.text()).toBe(true);
-  expect(confirmed.request().postData()).toBe(lostResponse.body);
-  expect(await confirmed.json()).toEqual(receipt);
-  const line = scope.locator(`#${config.id}-result`);
-  await expect(line).toHaveText(config.result);
-  await expect(line).toHaveAttribute("role", "status");
-  await expect(line).toBeFocused();
-  await expect(retry).toHaveCount(0);
-  await expect(error).toHaveCount(0);
-  await expect(disclosure(scope, config.form)).toHaveCount(config.formAfter ?? 1);
+  await kept();
+  await goToArea(page, "evidence");
+  await goToArea(page, "concepts");
+  await kept();
+  const confirmed = await conceptSubmit<object, R>(page, target, config.form, config.endpoint);
+  expect(confirmed.request.postData()).toBe(lostResponse.body);
+  expect(confirmed.result).toEqual(receipt);
+  await expect(status).toHaveCount(0);
+  await expect(formOpener(scope, config.form)).toHaveCount(config.removesOpener ? 0 : 1);
   const repeated = await replayText(page, lostResponse.request, lostResponse.body);
   expect(repeated.ok, repeated.text).toBe(true);
   expect(JSON.parse(repeated.text)).toEqual(receipt);
@@ -150,18 +146,19 @@ test("two independent meanings get a conditional directed relation and links to 
     expect(targetCandidate(opened.value, "statement")).toMatchObject({ handle: 1, version: 1, text: quote });
     for (const number of [opened.value.link_snapshot, opened.value.target_snapshot]) expect(Number.isSafeInteger(number)).toBe(true);
 
-    // The section opens with its heading, note and empty public state; no link text, list, count or placeholder exists.
+    // The section opens with its heading and empty public state after the note on conditions; no link text, list, count or placeholder exists.
     for (const page of [owner, observer]) {
       await expect(relationsPanel(page).getByRole("heading", { name: relationsHeading, exact: true, level: 2 })).toBeVisible();
-      await expect(relationsPanel(page).locator("#relations-links-note")).toHaveText(relationsNote);
+      await expect(relationsNoteLine(page)).toHaveText(relationsNote);
       await expect(relationsPanel(page).locator("#relations-none")).toHaveText(noRelations);
       await expect(relationsPanel(page).locator("ol#link-list")).toHaveCount(0);
       await expect(relationsPanel(page).getByText(/no links|0 links|links? (recorded|found)/i)).toHaveCount(0);
     }
-    // Every form is a closed disclosure with the public-sharing warning right before its save action.
-    const closedForm = disclosure(relationsPanel(owner), "Record relation");
+    // Every form opens in place from its opener, closed by default, with the public-sharing warning right before its save action.
+    const closedForm = formOpener(relationsPanel(owner), "Record relation");
     await expect(closedForm).toHaveCount(1);
-    expect(await isOpen(closedForm)).toBe(false);
+    await expect(closedForm).toHaveAttribute("aria-expanded", "false");
+    await expect(formRegion(owner, "record-relation")).toBeHidden();
 
     // Two independent concepts of different recorders.
     const textA = `An account is the party that is billed ${tag}`;
@@ -174,26 +171,39 @@ test("two independent meanings get a conditional directed relation and links to 
     const ends = { from: endKey(1, 1, 1), to: endKey(2, 2, 1) };
 
     // The browser refuses the same input as the server and sends nothing: no choice, a meaning related to itself, raw control characters at the edges and an overlong condition.
+    // Every problem is reported at once with their count, and the focus goes to the first.
     let posted = 0;
     const count = (request: Request) => { if (request.method() === "POST" && request.url().includes("record_relation")) posted += 1; };
     owner.on("request", count);
     const draft = await fillRelation(relationsPanel(owner), "Record relation", {});
     const save = draft.getByRole("button", { name: "Record relation", exact: true });
+    const draftStatus = formStatus(owner, "record-relation");
+    const from = draft.getByRole("combobox", { name: "From meaning", exact: true });
+    const type = draft.getByRole("combobox", { name: "Relation type", exact: true });
+    const to = draft.getByRole("combobox", { name: "To meaning", exact: true });
     await expect(draft.getByText(relationWarning, { exact: true })).toBeVisible();
     await expect(save).toHaveAccessibleDescription(relationWarning);
     await save.click();
-    await expect(draft.getByRole("combobox", { name: /^From meaning/ })).toHaveAccessibleDescription("Choose a meaning.");
-    await expect(draft.getByRole("combobox", { name: /^Relation type/ })).toHaveAccessibleDescription("Choose a relation type.");
-    await draft.getByRole("combobox", { name: /^From meaning/ }).selectOption(ends.from);
-    await draft.getByRole("combobox", { name: /^To meaning/ }).selectOption(ends.from);
-    await draft.getByRole("combobox", { name: /^Relation type/ }).selectOption("depends_on");
+    await expect(draftStatus).toHaveText("Not submitted: 3 fields need attention.");
+    await expect(from).toHaveAccessibleDescription("Choose a meaning.");
+    await expect(type).toHaveAccessibleDescription("Choose a relation type.");
+    await expect(to).toHaveAccessibleDescription("Choose a meaning.");
+    await expect(from).toBeFocused();
+    await from.selectOption(ends.from);
+    await to.selectOption(ends.from);
+    await type.selectOption("depends_on");
     await save.click();
-    await expect(draft.getByRole("combobox", { name: /^To meaning/ })).toHaveAccessibleDescription(selfRelation);
-    await draft.getByRole("combobox", { name: /^To meaning/ }).selectOption(ends.to);
-    const condition = draft.getByRole("textbox", { name: /^Condition \(optional\)/ });
+    await expect(draftStatus).toHaveText("Not submitted: 1 field needs attention.");
+    await expect(to).toHaveAccessibleDescription(selfRelation);
+    await expect(from).not.toHaveAttribute("aria-invalid");
+    await expect(to).toBeFocused();
+    await to.selectOption(ends.to);
+    const condition = draft.getByRole("textbox", { name: "Condition (optional)", exact: true });
     await condition.fill("\u0007edge");
     await save.click();
+    await expect(draftStatus).toHaveText("Not submitted: 1 field needs attention.");
     await expect(condition).toHaveAccessibleDescription("Remove control characters from the condition.");
+    await expect(condition).toBeFocused();
     await condition.fill("c".repeat(4001));
     await save.click();
     await expect(condition).toHaveAccessibleDescription("Keep the condition to 4000 characters or fewer.");
@@ -243,7 +253,9 @@ test("two independent meanings get a conditional directed relation and links to 
     // The same key is a duplicate, whoever asks and whatever the condition; the reverse direction is a different relation (a cycle shows both direct rows).
     const duplicate = await fillRelation(relationsPanel(observer), "Record relation", { from: ends.from, relationType: "depends_on", to: ends.to, condition: "A different condition" });
     await duplicate.getByRole("button", { name: "Record relation", exact: true }).click();
-    await expect(relationsPanel(observer).locator("#relation-record-error")).toHaveText(duplicateRelation);
+    await expect(formStatus(observer, "record-relation")).toHaveText(`Not committed: That relation is already recorded. Correct the existing relation instead. Your inputs are retained.`);
+    await expect(duplicate.getByRole("textbox", { name: "Condition (optional)", exact: true })).toHaveValue("A different condition");
+    await expect(formOpener(relationsPanel(observer), "Record relation")).toHaveAttribute("aria-expanded", "true");
     // The refused form keeps what the observer typed; the reverse relation clears the condition explicitly.
     const reverse = await recordRelation(observer, { from: ends.to, relationType: "depends_on", to: ends.from, condition: "" });
     expect(reverse.result).toMatchObject({ relation: 2, version: 1 });
@@ -276,7 +288,7 @@ test("two independent meanings get a conditional directed relation and links to 
     // The same meaning and target is a duplicate link, whoever asks and whatever the condition.
     const repeatedLink = await fillLink(relationsPanel(observer), "Link meaning", { meaning: ends.from, target: claimACandidate.key, condition: "Another condition" });
     await repeatedLink.getByRole("button", { name: "Link meaning", exact: true }).click();
-    await expect(relationsPanel(observer).locator("#link-record-error")).toHaveText(duplicateLink);
+    await expect(formStatus(observer, "record-link")).toHaveText("Not committed: That link is already recorded. Correct the existing link instead. Your inputs are retained.");
 
     const linked = await reloadConcepts(observer);
     expect(linked.links.map(entry => entry.link)).toEqual([1, 2, 3, 4]);
@@ -350,7 +362,8 @@ test("two independent meanings get a conditional directed relation and links to 
     expect(history.previous[0]).toMatchObject({ version: 1, relation_type: "depends_on", condition: relationCondition, recorded_by: OWNER, reason: null, sources: [{ kind: "statement", handle: 1 }] });
     for (const page of [owner, observer]) {
       await expect(relationItem(page, 1).locator("#relation-1-current > dt")).toHaveText(["Relation type", "From meaning", "To meaning", "Version", "Recorded by", "Change reason", "Sources"]);
-      await expect(summaryOf(relationPrevious(relationItem(page, 1), 1))).toHaveText("Previous versions");
+      await expect(disclosure(relationItem(page, 1), "Previous versions")).toHaveAttribute("id", "relation-1-previous");
+      await expect(relationPrevious(relationItem(page, 1), 1)).toHaveCount(1);
       await expect(relationItem(page, 1).locator("#relation-1-v1-record > dd").first()).toHaveText("Depends on");
       await expect(relationItem(page, 1).locator("#relation-1-v1-record")).toContainText(relationCondition);
     }
@@ -369,8 +382,11 @@ test("two independent meanings get a conditional directed relation and links to 
       await expect(relationItem(page, 2).locator("#relation-2-retracted > dt")).toHaveText(["Retracted", "Change reason"]);
       await expect(relationItem(page, 2).locator("#relation-2-retracted > dd").first()).toHaveText(`Version 1 retracted by ${OWNER}`);
       await expect(relationItem(page, 2).locator("#relation-2-retracted > dd").nth(1)).toHaveText(`Not a real dependency ${tag}`);
-      await expect(disclosure(relationItem(page, 2), "Correct relation")).toHaveCount(0);
-      await expect(disclosure(relationItem(page, 2), "Retract relation")).toHaveCount(0);
+      await expect(formOpener(relationItem(page, 2), "Correct relation")).toHaveCount(0);
+      await expect(formOpener(relationItem(page, 2), "Retract relation")).toHaveCount(0);
+      // Positive control: the relation in force keeps both openers.
+      await expect(formOpener(relationItem(page, 1), "Correct relation")).toHaveCount(1);
+      await expect(formOpener(relationItem(page, 1), "Retract relation")).toHaveCount(1);
     }
     const again = await replayText(owner, corrected.request, reissue(corrected.request.postData()!, { relation: 2, version: 1 }));
     expect(again.ok, again.text).toBe(false);
@@ -404,7 +420,11 @@ test("two independent meanings get a conditional directed relation and links to 
     for (const page of [owner, observer]) {
       await expect(linkItem(page, 1).locator("dl#link-1-retracted")).toBeVisible(live);
       await expect(linkItem(page, 1).locator("#link-1-retracted > dd").first()).toHaveText(`Version 2 retracted by ${OWNER}`);
-      await expect(disclosure(linkItem(page, 1), "Correct link")).toHaveCount(0);
+      await expect(formOpener(linkItem(page, 1), "Correct link")).toHaveCount(0);
+      await expect(formOpener(linkItem(page, 1), "Retract link")).toHaveCount(0);
+      // Positive control: a link in force keeps both openers.
+      await expect(formOpener(linkItem(page, 2), "Correct link")).toHaveCount(1);
+      await expect(formOpener(linkItem(page, 2), "Retract link")).toHaveCount(1);
     }
     const retractedLinkAgain = await replayText(owner, closedLink.request, reissue(closedLink.request.postData()!, { link_snapshot: (await reloadConcepts(owner)).link_snapshot }));
     expect(retractedLinkAgain.ok, retractedLinkAgain.text).toBe(false);
@@ -437,7 +457,10 @@ test("a private source or an access change shows nothing to anyone else: no sour
     const claimText = `Accounts are billing entities ${tag}`;
     workbench(directory, topic, OWNER, { RecordClaim: { body: claimText, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } });
     await signInMembers(fixture.pages);
+    // A member's really captured read request: a non-member's frame refuses before the concepts area is drawn, so it never sends its own.
+    const memberRead = owner.waitForRequest(sent => sent.url().includes("read_concepts_reflected") && sent.postDataJSON()?.topic_id === topic);
     await openConcepts(owner, topic);
+    const memberReadRequest = await memberRead;
     await openConcepts(observer, topic);
     await createConcept(owner, { term: "Account", text: `A billing party ${tag}` });
     await createConcept(observer, { term: "Order", text: `A purchase ${tag}` });
@@ -509,10 +532,9 @@ test("a private source or an access change shows nothing to anyone else: no sour
     expect(afterWithdrawal.relations[0].current.condition).toBe(condition);
 
     // A person with an account but no membership gets the one `not found`: no section, no relation, link or number; the commands and the read answer exactly as for an unknown topic.
-    const consultantRead = consultant.waitForRequest(sent => sent.url().includes("read_concepts_reflected") && sent.postDataJSON()?.topic_id === topic);
     await consultant.goto(routes.concepts(topic));
-    const readRequest = await consultantRead;
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(consultant.getByRole("heading", { name: topicUnavailable, exact: true })).toBeVisible(cliLive);
+    await expect(conceptsPanel(consultant)).toHaveCount(0);
     await expect(relationsPanel(consultant).locator("ol")).toHaveCount(0);
     await noLeaks(consultant, [condition, linkCondition, publicTitle, claimText, "Account", "Order"]);
     const rawRelation = relation.request.postData()!;
@@ -525,8 +547,8 @@ test("a private source or an access change shows nothing to anyone else: no sour
       expect(denied).toEqual(unknown);
       expect(denied.text).not.toContain(condition);
     }
-    // The consultant's own really captured read request, replayed, answers `not found` and names nothing.
-    const readDenied = await replayText(consultant, readRequest, conceptsReadBody(topic));
+    // A member's really captured read request, replayed with the consultant's session, answers `not found` and names nothing.
+    const readDenied = await replayText(consultant, memberReadRequest, conceptsReadBody(topic));
     expect(readDenied.text).toContain("not found");
     expect(readDenied.text).not.toContain(publicTitle);
     expect(readDenied.text).not.toContain(condition);
@@ -536,7 +558,7 @@ test("a private source or an access change shows nothing to anyone else: no sour
     await expect(linkItem(owner, 2)).toBeVisible(live);
     const eventsBefore = (await reloadConcepts(owner)).links.length;
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", OBSERVER]);
-    await expect(observer.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(observer.getByRole("heading", { name: topicUnavailable, exact: true })).toBeVisible(cliLive);
     await expect(conceptsPanel(observer).locator("ol#relation-list")).toHaveCount(0);
     await expect(conceptsPanel(observer).locator("ol#link-list")).toHaveCount(0);
     await noLeaks(observer, [condition, linkCondition, claimText, publicTitle]);
@@ -551,7 +573,9 @@ test("a private source or an access change shows nothing to anyone else: no sour
     expect(finalRead.links).toHaveLength(eventsBefore);
     expect(finalRead.links[1].recorded_by).toBe(formerMember);
     expect(finalRead.relations).toHaveLength(1);
-    await expect(conceptsPanel(owner).getByText(targetUnavailable)).toHaveCount(0);
+    // The withdrawn source is no unavailable-target or unavailable-source refusal on the owner's screen: nothing was refused.
+    await expect(conceptsPanel(owner).getByText(targetGone)).toHaveCount(0);
+    await expect(conceptsPanel(owner).getByText("The selected source is unavailable.")).toHaveCount(0);
   } finally {
     await fixture.close();
   }
@@ -583,11 +607,12 @@ test("a lost response to any relation or link command is recovered by the byte-i
 
     // 1. Recording a relation commits but its response is lost; a late material changes the candidate set the request's snapshot names.
     const beforeRecord = await reloadConcepts(owner);
-    const recordedRelation = await lostThenRecovered<RelationResult>(owner, panel, {
-      id: "relation-record", endpoint: "record_relation", wording: recovery.recordRelation, form: "Record relation", result: "Relation recorded.", keys: relationResultKeys,
+    const recordedRelation = await lostThenConfirmed<RelationResult>(owner, panel, {
+      base: "record-relation", endpoint: "record_relation", form: "Record relation", keys: relationResultKeys,
       trigger: async () => {
         const target = await fillRelation(panel, "Record relation", { from: ends.from, relationType: "depends_on", to: ends.to, condition: `Only while billing is monthly ${tag}`, sources: [conceptMaterialChoice(brief)] });
         await target.getByRole("button", { name: "Record relation", exact: true }).click();
+        return target;
       },
       between: async () => { register(directory, topic, `Late notes ${tag}`); await expect(relationItem(owner, 1)).toBeVisible(live); },
     });
@@ -603,11 +628,12 @@ test("a lost response to any relation or link command is recovered by the byte-i
     expect(staleSet.text).toContain(conflict);
 
     // 2. Correcting it commits but its response is lost.
-    const correctedRelation = await lostThenRecovered<RelationResult>(owner, relationItem(owner, 1), {
-      id: "relation-1-correct", endpoint: "correct_relation", wording: recovery.correctRelation, form: "Correct relation", result: "Relation corrected.", keys: relationResultKeys,
+    const correctedRelation = await lostThenConfirmed<RelationResult>(owner, relationItem(owner, 1), {
+      base: "correct-relation-1", endpoint: "correct_relation", form: "Correct relation", keys: relationResultKeys,
       trigger: async () => {
         const target = await fillRelation(relationItem(owner, 1), "Correct relation", { relationType: "disputes", reason: `They disagree ${tag}` });
         await target.getByRole("button", { name: "Correct relation", exact: true }).click();
+        return target;
       },
     });
     expect(correctedRelation.receipt).toMatchObject({ relation: 1, version: 2 });
@@ -617,11 +643,12 @@ test("a lost response to any relation or link command is recovered by the byte-i
     // 3. A second relation, then retracting it commits but its response is lost.
     await recordRelation(owner, { from: ends.to, relationType: "related_to", to: ends.from });
     await expect(relationItem(owner, 2)).toBeVisible(live);
-    const retractedRelationLost = await lostThenRecovered<RelationResult>(owner, relationItem(owner, 2), {
-      id: "relation-2-retract", endpoint: "retract_relation", wording: recovery.retractRelation, form: "Retract relation", formAfter: 0, result: "Relation retracted.", keys: relationResultKeys,
+    const retractedRelationLost = await lostThenConfirmed<RelationResult>(owner, relationItem(owner, 2), {
+      base: "retract-relation-2", endpoint: "retract_relation", form: "Retract relation", removesOpener: true, keys: relationResultKeys,
       trigger: async () => {
         const target = await fillRetraction(relationItem(owner, 2), "Retract relation", `Not needed ${tag}`);
         await target.getByRole("button", { name: "Retract relation", exact: true }).click();
+        return target;
       },
     });
     expect(retractedRelationLost.receipt).toMatchObject({ relation: 2, version: 1 });
@@ -633,11 +660,12 @@ test("a lost response to any relation or link command is recovered by the byte-i
     // 4. Linking commits but its response is lost; a new claim moves the target set the request's snapshot names.
     const beforeLink = await reloadConcepts(owner);
     const claimACandidate = targetCandidate(beforeLink, "claim", claimAText);
-    const linkLost = await lostThenRecovered<LinkResult>(owner, panel, {
-      id: "link-record", endpoint: "record_link", wording: recovery.recordLink, form: "Link meaning", result: "Link recorded.", keys: linkResultKeys,
+    const linkLost = await lostThenConfirmed<LinkResult>(owner, panel, {
+      base: "record-link", endpoint: "record_link", form: "Link meaning", keys: linkResultKeys,
       trigger: async () => {
         const target = await fillLink(panel, "Link meaning", { meaning: ends.from, target: claimACandidate.key, condition: `While active ${tag}` });
         await target.getByRole("button", { name: "Link meaning", exact: true }).click();
+        return target;
       },
       between: async () => { workbench(directory, topic, OWNER, { RecordClaim: { body: `A late claim ${tag}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } }); await expect(linkItem(owner, 1)).toBeVisible(live); },
     });
@@ -656,11 +684,12 @@ test("a lost response to any relation or link command is recovered by the byte-i
 
     // 5. Correcting the link to claim B commits but its response is lost.
     const claimBCandidate = targetCandidate(movedTargets, "claim", claimBText);
-    const linkCorrection = await lostThenRecovered<LinkResult>(owner, linkItem(owner, 1), {
-      id: "link-1-correct", endpoint: "correct_link", wording: recovery.correctLink, form: "Correct link", result: "Link corrected.", keys: linkResultKeys,
+    const linkCorrection = await lostThenConfirmed<LinkResult>(owner, linkItem(owner, 1), {
+      base: "correct-link-1", endpoint: "correct_link", form: "Correct link", keys: linkResultKeys,
       trigger: async () => {
         const target = await fillLink(linkItem(owner, 1), "Correct link", { target: claimBCandidate.key, reason: `Wrong claim ${tag}` });
         await target.getByRole("button", { name: "Correct link", exact: true }).click();
+        return target;
       },
     });
     expect(linkCorrection.receipt).toMatchObject({ version: 2 });
@@ -671,11 +700,12 @@ test("a lost response to any relation or link command is recovered by the byte-i
     const secondTarget = targetCandidate(await reloadConcepts(owner), "claim", claimAText);
     await recordLink(owner, { meaning: ends.to, target: secondTarget.key });
     await expect(linkItem(owner, 2)).toBeVisible(live);
-    const linkRetraction = await lostThenRecovered<LinkResult>(owner, linkItem(owner, 2), {
-      id: "link-2-retract", endpoint: "retract_link", wording: recovery.retractLink, form: "Retract link", formAfter: 0, result: "Link retracted.", keys: linkResultKeys,
+    const linkRetraction = await lostThenConfirmed<LinkResult>(owner, linkItem(owner, 2), {
+      base: "retract-link-2", endpoint: "retract_link", form: "Retract link", removesOpener: true, keys: linkResultKeys,
       trigger: async () => {
         const target = await fillRetraction(linkItem(owner, 2), "Retract link", `Not needed ${tag}`);
         await target.getByRole("button", { name: "Retract link", exact: true }).click();
+        return target;
       },
     });
     expect(linkRetraction.receipt).toMatchObject({ version: 1 });
@@ -696,7 +726,7 @@ test("a lost response to any relation or link command is recovered by the byte-i
     const observerCommand = await recordLink(observer, { meaning: endKey(2, 2, 1), target: claimAgain.key });
     await expect(linkItem(owner, 3)).toBeVisible(live);
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", OBSERVER]);
-    await expect(observer.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(observer.getByRole("heading", { name: topicUnavailable, exact: true })).toBeVisible(cliLive);
     const raw = observerCommand.request.postData()!;
     const revoked = await replayText(observer, observerCommand.request, raw);
     const unknown = await replayText(observer, observerCommand.request, reissue(raw, { topic_id: randomUUID() }));
@@ -707,9 +737,9 @@ test("a lost response to any relation or link command is recovered by the byte-i
     expect(afterRemoval.links.map(entry => [entry.link, entry.recorded_by])).toEqual([[1, OWNER], [2, OWNER], [3, formerMember]]);
     // The links keep their number order and no relation was added.
     expect(afterRemoval.relations).toHaveLength(2);
-    // An unavailable-target sentence is never shown for a valid retry.
-    await expect(conceptsPanel(owner).getByText(targetUnavailable)).toHaveCount(0);
-    await expect(conceptsPanel(owner).getByText(relationConflict)).toHaveCount(0);
+    // An unavailable-target refusal or a conflict is never shown for a valid confirmation.
+    await expect(conceptsPanel(owner).getByText(targetGone)).toHaveCount(0);
+    await expect(conceptsPanel(owner).getByText(conflict)).toHaveCount(0);
   } finally {
     await fixture.close();
   }

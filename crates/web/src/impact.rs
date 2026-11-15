@@ -52,6 +52,9 @@ const GENERATED_DRAFTS: &str = "Generated artifact drafts";
 const GENERATED_DRAFTS_UNAVAILABLE: &str =
     "Impact assessment is unavailable for generated artifact drafts.";
 const OPEN_DRAFT: &str = "Open artifact draft (S-10)";
+/// The way from a concept correction's row to the meaning on the concepts
+/// screen.
+const OPEN_CONCEPT: &str = "Open concept (S-06)";
 
 /// The S-09 screen head of a topic; other screens link here.
 pub(crate) fn impact_href(topic_id: impl std::fmt::Display) -> String {
@@ -659,7 +662,7 @@ fn ChangeRow(topic_id: Uuid, change: ImpactChangeWire, topic_version: u64) -> El
                             }
                         }
                     }
-                    a { id: "{id}-concept-correction-open", class: "block underline", href: "{crate::concept::meaning_href(topic_id, correction.meaning)}", "{crate::concept::OPEN_CONCEPT}" }
+                    a { id: "{id}-concept-correction-open", class: "block underline", href: "{crate::concept::meaning_href(topic_id, correction.meaning)}", "{OPEN_CONCEPT}" }
                 }
             }
             if !change.claims.is_empty() {

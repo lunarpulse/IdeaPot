@@ -20,7 +20,6 @@ use crate::app_shell::AppLayout;
 use crate::artifacts::{Artifacts, Handoff};
 use crate::client_relay::ClientRelay;
 use crate::components::shell::SheetPanel;
-use crate::concept::Concepts;
 use crate::context_header::{ContentView, HeaderFacts, PurposeChange, TopicContext};
 use crate::home::Home;
 use crate::i18n::{use_text, Msg};
@@ -1554,6 +1553,8 @@ pub enum Route {
     Understanding { topic_id: String },
     #[route("/topics/:topic_id/decision", crate::topic_areas::DecisionArea)]
     Decision { topic_id: String },
+    #[route("/topics/:topic_id/concepts", crate::relation_list::ConceptsArea)]
+    Concepts { topic_id: String },
     #[end_layout]
     #[route("/topics/:topic_id/sharing-settings")]
     SharingSettings { topic_id: String },
@@ -1565,8 +1566,6 @@ pub enum Route {
     Artifacts { topic_id: String },
     #[route("/topics/:topic_id/handoff")]
     Handoff { topic_id: String },
-    #[route("/topics/:topic_id/concepts")]
-    Concepts { topic_id: String },
     #[route("/:..segments")]
     NotFound { segments: Vec<String> },
 }
@@ -1617,12 +1616,12 @@ impl ChromeModal {
     }
 }
 
-/// The layout of the topic's four screens (overview, evidence and claims,
-/// understanding and stance, decision). It keeps one frame per topic id, so the
-/// reads, the private AI panel with its forms, the sharing selection and
-/// preview, and every draft outlive a move between those screens. The panel
-/// is a column beside the area, opened from the context header; the sharing
-/// preview opens at the head of the area's column.
+/// The layout of the topic's five screens (overview, evidence and claims,
+/// understanding and stance, decision, concepts). It keeps one frame per
+/// topic id, so the reads, the private AI panel with its forms, the sharing
+/// selection and preview, and every draft outlive a move between those
+/// screens. The panel is a column beside the area, opened from the context
+/// header; the sharing preview opens at the head of the area's column.
 #[component]
 fn TopicFrame() -> Element {
     let route = use_route::<Route>();
@@ -1660,6 +1659,7 @@ fn area_route(area: Area, topic_id: String) -> Route {
         Area::Evidence => Route::Evidence { topic_id },
         Area::Understanding => Route::Understanding { topic_id },
         Area::Decision => Route::Decision { topic_id },
+        Area::Concepts => Route::Concepts { topic_id },
         _ => Route::Topic { id: topic_id },
     }
 }
@@ -1738,9 +1738,25 @@ fn FrameTopic(id: String) -> Element {
     );
     let agreement =
         crate::agreement::use_agreement_read(id.clone(), agreement_revision, read_again, latch);
+    // The concepts read is the frame's too, but it starts only once the
+    // concepts screen first opens (`concepts_active`), then lives with the
+    // frame; a confirmed S-06 command reads it again (`concepts_revision`).
+    let concepts_revision = use_signal(|| 0_u64);
+    let concepts_active = use_signal(|| false);
+    let concepts = crate::relation_list::use_concepts_read(
+        id.clone(),
+        concepts_revision,
+        read_again,
+        latch,
+        concepts_active,
+    );
     let understanding_forms =
         crate::understanding_forms::use_understanding_forms(understanding_revision);
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
+    // The concept forms are the frame's too; an explicit read again of the
+    // concepts read reaches them whichever screen is shown.
+    let concept_forms = crate::concept_forms::use_concept_forms(concepts_revision);
+    crate::concept_forms::use_concept_reload(concept_forms, concepts);
     // And the decision screen's, with the agreement read they are compared
     // with: a conflicted proposal becomes the revision there.
     let agreement_reload = agreement
@@ -1812,6 +1828,9 @@ fn FrameTopic(id: String) -> Element {
         understanding_forms,
         agreement_forms,
         agreement_revision,
+        concepts,
+        concepts_active,
+        concept_forms,
         share_material,
     });
     use_context_provider(|| AnchorScope {
@@ -1862,8 +1881,8 @@ fn FrameTopic(id: String) -> Element {
         )
     };
     // A coded refusal of any read removes the protected state: the frame has
-    // one refusal, and every read's retained data and the S-07 and S-08 forms
-    // go with it (see `use_frame_refusal`).
+    // one refusal, and every read's retained data and the S-07, S-08 and S-06
+    // forms go with it (see `use_frame_refusal`).
     let purge_workbench = use_callback(move |refusal: crate::refusal::Refusal| {
         let mut retained = workbench.state;
         retained.write().purge(refusal);
@@ -1874,8 +1893,10 @@ fn FrameTopic(id: String) -> Element {
         crate::topic_frame::PanelFrame {
             understanding,
             agreement,
+            concepts,
             understanding_forms,
             agreement_forms,
+            concept_forms,
             assistant,
             sharing,
             expert,
@@ -1889,6 +1910,7 @@ fn FrameTopic(id: String) -> Element {
     #[cfg(test)]
     let refusal = refusal.or(try_use_context::<SeededRefusal>().map(|seeded| seeded.0));
     let access_denied = refusal.is_some();
+    crate::topic_frame::use_refusal_told_to_shell(&id, access_denied);
     if access_denied {
         if loaded_topic_id().is_some() {
             loaded_topic_id.set(None);
@@ -1929,6 +1951,7 @@ fn FrameTopic(id: String) -> Element {
         workbench.status(),
         understanding.status(),
         agreement.status(),
+        concepts.status(),
     ]);
     // The header's purpose and versions: the applied workbench read of this
     // topic, only while the frame shows an accessible topic.

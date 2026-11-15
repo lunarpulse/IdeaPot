@@ -1892,5 +1892,126 @@
     border: 1px solid var(--ds-color-border);
     border-radius: var(--ds-radius-sm);
   }
+
+  /* relation-list (DESIGN): the concepts screen. Relations and links are
+   * sentences with their direction in words; a condition, a decision the
+   * correction reached and a retraction are a symbol and a name, never
+   * colour alone. */
+  .relation-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-3);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border-radius: var(--ds-radius-sm);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .relation-list__summary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .relation-list__summary h3,
+  .relation-list__summary p,
+  .relation-list__summary ul {
+    margin: 0;
+  }
+  .relation-list__item,
+  .concept-record {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .concept-record__meaning {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding-inline-start: var(--ds-space-3);
+    border-inline-start: var(--ds-space-1) solid var(--ds-color-border);
+  }
+  .relation-list__item h3,
+  .relation-list__item p,
+  .concept-record h3,
+  .concept-record h4,
+  .concept-record p {
+    margin: 0;
+  }
+  .relation-list__sentence {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .relation-list__condition::before {
+    content: "◇" / "";
+    margin-inline-end: var(--ds-space-2);
+  }
+  .relation-list__impact::before {
+    content: "▲" / "";
+    margin-inline-end: var(--ds-space-2);
+  }
+  .relation-list__state--retracted {
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .relation-list__state--retracted::before {
+    content: "⊘" / "";
+    margin-inline-end: var(--ds-space-2);
+  }
+  .relation-list__item:focus,
+  .concept-record:focus,
+  .concept-record__meaning:focus {
+    outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
+    outline-offset: var(--ds-space-1);
+  }
+  /* Labelled facts: the label beside its value while both fit, the value
+   * under its label on a narrow screen. */
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ds-space-1) var(--ds-space-3);
+    margin: 0;
+  }
+  .facts dt {
+    flex: 0 0 var(--ds-space-navigation-width);
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  .facts dd {
+    flex: 1 1 var(--ds-space-navigation-width);
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  /* Who will see what a form submits: said just before its submit button. */
+  .form-note {
+    margin: 0;
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
   /* @design-components end */
 }

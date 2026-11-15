@@ -5,15 +5,17 @@
 //!
 //! A topic is named only from the list read the signed-in person is allowed to
 //! see (`list_topics_reflected`, already filtered by access). A path whose topic
-//! id is not in that list (not accessible, missing, malformed, or the list is
-//! still loading or failed) gets exactly the same model as a path with no
-//! topic, so the shell cannot tell a refused topic from an absent one.
+//! id is not in that list (not accessible, missing, malformed, the list is
+//! still loading or failed, or the topic frame shows its refusal) gets exactly
+//! the same model as a path with no topic, so the shell cannot tell a refused
+//! topic from an absent one.
 
 use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_wire::{SignedInWire, TopicListItemWire};
 
+use crate::context_header::RefusedTopic;
 use crate::controls::{ActionControl, ActionKind};
 use crate::i18n::{use_text, Msg};
 use crate::locale_switch::LocaleSwitch;
@@ -148,11 +150,15 @@ fn list_read_trigger(route: &Route, topic_id: Option<&str>) -> Option<String> {
 /// The viewer's topic list for the shell, read only while the route names a
 /// topic. It is read again on a topic change notification and when the route's
 /// topic changes; a result for another topic id is never shown. Rendering on
-/// the server never reads it, so the server HTML names no topic.
+/// the server never reads it, so the server HTML names no topic. While the
+/// topic frame shows its refusal of the route's topic ([`RefusedTopic`]) there
+/// is no list: the refusal reaches the frame's reads before this list is read
+/// again, and the topic is named nowhere meanwhile.
 pub(crate) fn use_topic_list(
     route: &Route,
     topic_id: Option<String>,
 ) -> Option<Vec<TopicListItemWire>> {
+    let refused = try_use_context::<RefusedTopic>();
     let trigger = list_read_trigger(route, topic_id.as_deref());
     #[cfg(not(feature = "web"))]
     let _ = &trigger;
@@ -189,7 +195,14 @@ pub(crate) fn use_topic_list(
     }
     // Tests stand in for the browser's read with a seeded list.
     #[cfg(test)]
-    if let (Some(seed), Some(_)) = (try_use_context::<SeededTopicList>(), &topic_id) {
+    let seeded = try_use_context::<SeededTopicList>();
+    if topic_id.is_some()
+        && refused.is_some_and(|RefusedTopic(refused)| *refused.read() == topic_id)
+    {
+        return None;
+    }
+    #[cfg(test)]
+    if let (Some(seed), Some(_)) = (seeded, &topic_id) {
         return Some(seed.0);
     }
     let held = list.read();
@@ -699,5 +712,45 @@ mod tests {
             assert_eq!(Area::of(&route), None);
             assert_eq!(topic_id_of(&route), None);
         }
+    }
+
+    /// The shell's list of the topic `shown` while the frame refuses `refused`,
+    /// drawn as the title the shell would name.
+    #[component]
+    fn ListHarness(shown: Uuid, refused: Option<Uuid>) -> Element {
+        use_context_provider(|| SeededTopicList(vec![listed(shown, "Pilot evidence")]));
+        let refused = use_signal(|| refused.map(|id| id.to_string()));
+        use_context_provider(|| RefusedTopic(refused));
+        let route = Route::Concepts {
+            topic_id: shown.to_string(),
+        };
+        let topics = use_topic_list(&route, Some(shown.to_string()));
+        let title = nav_model(&route, topics.as_deref())
+            .topic_title()
+            .unwrap_or_default();
+        rsx! { p { "title={title}" } }
+    }
+
+    #[test]
+    fn a_topic_whose_frame_shows_its_refusal_is_not_listed_while_the_list_still_holds_it() {
+        let render = |refused: Option<Uuid>| {
+            let mut vdom = VirtualDom::new_with_props(
+                ListHarness,
+                ListHarnessProps {
+                    shown: Uuid::from_u128(1),
+                    refused,
+                },
+            );
+            vdom.rebuild_in_place();
+            dioxus_ssr::render(&vdom)
+        };
+        // The list holds the topic, the frame refuses it: no title.
+        assert_eq!(render(Some(Uuid::from_u128(1))), "<p>title=</p>");
+        // Positive controls: no refusal, or another topic's, names it.
+        assert_eq!(render(None), "<p>title=Pilot evidence</p>");
+        assert_eq!(
+            render(Some(Uuid::from_u128(2))),
+            "<p>title=Pilot evidence</p>"
+        );
     }
 }

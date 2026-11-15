@@ -2341,6 +2341,215 @@ fn the_expert_and_check_surfaces_render_korean() {
     );
 }
 
+/// Whether every message's Korean value is in the Korean render and its
+/// English value is not, with the English render as the control.
+fn assert_korean(korean: &str, english: &str, messages: Vec<Msg>) {
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    for msg in messages {
+        let (korean_value, english_value) = (ko.get(msg.clone()), en.get(msg.clone()));
+        assert!(
+            english.contains(english_value.as_ref()),
+            "English control: {msg:?}: {english}"
+        );
+        assert!(korean.contains(korean_value.as_ref()), "{msg:?}: {korean}");
+        assert!(
+            !korean.contains(english_value.as_ref()),
+            "English left: {msg:?}: {korean}"
+        );
+    }
+}
+
+/// The same for one-word labels, as a control or a fact draws them.
+fn assert_korean_labels(korean: &str, english: &str, messages: Vec<Msg>) {
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    for msg in messages {
+        let (korean_value, english_value) = (ko.get(msg.clone()), en.get(msg.clone()));
+        assert!(
+            english.contains(&format!(">{english_value}<")),
+            "English control: {msg:?}"
+        );
+        assert!(korean.contains(&format!(">{korean_value}<")), "{msg:?}");
+        assert!(
+            !korean.contains(&format!(">{english_value}<")),
+            "English left: {msg:?}: {korean}"
+        );
+    }
+}
+
+/// The concepts screen with its nine forms open in their error state, in
+/// Korean: the opening buttons, the form names, labels, choices, problems,
+/// counts, source choices and who will see it are Korean, and none of their
+/// English values is left; the member's words and the material titles stay
+/// as they came. The English render is the control.
+#[test]
+fn the_concept_forms_open_with_problems_render_korean() {
+    use crate::concept_forms::tests::render_screen_in;
+    use crate::relation_list::tests::screen_read;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = render_screen_in(screen_read(), ko, true);
+    let english = render_screen_in(screen_read(), en, true);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::CreateConceptOpen,
+            Msg::AddMeaningOpen,
+            Msg::CorrectMeaningOpen,
+            Msg::RecordRelationOpen,
+            Msg::CorrectRelationOpen,
+            Msg::RetractRelationOpen,
+            Msg::LinkMeaningOpen,
+            Msg::CorrectLinkOpen,
+            Msg::RetractLinkOpen,
+            Msg::CreateConceptFormName,
+            Msg::AddMeaningFormName,
+            Msg::CorrectMeaningFormName,
+            Msg::RecordRelationFormName,
+            Msg::CorrectRelationFormName,
+            Msg::RetractRelationFormName,
+            Msg::LinkMeaningFormName,
+            Msg::CorrectLinkFormName,
+            Msg::RetractLinkFormName,
+            Msg::MaterialCandidates,
+            Msg::StatementCandidates,
+            Msg::TermRequired,
+            Msg::MeaningRequired,
+            Msg::CorrectionReasonRequired,
+            Msg::ChooseMeaning,
+            Msg::ChooseRelationType,
+            Msg::ChooseTarget,
+            Msg::ConceptChangeReasonRequired,
+            Msg::FormChooseExplicitly,
+            Msg::TypeDependsOn,
+            Msg::PublicConcept,
+            Msg::PublicRelation,
+            Msg::PublicRetract,
+            Msg::FormInvalid(3),
+            Msg::FormInvalid(2),
+            Msg::FormInvalid(1),
+            Msg::MaterialChoice {
+                title: "Interview notes".into(),
+                version: 1,
+            },
+            Msg::ConceptStatementChoice {
+                number: 3,
+                version: 1,
+            },
+            Msg::EndLabel {
+                concept: 1,
+                term: "Account".into(),
+                meaning: 1,
+                version: 2,
+            },
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::TermLabel,
+            Msg::MeaningLabel,
+            Msg::CorrectionReasonLabel,
+            Msg::SourcesLabel,
+            Msg::FromMeaningLabel,
+            Msg::RelationTypeLabel,
+            Msg::ToMeaningLabel,
+            Msg::ConditionOptionalLabel,
+            Msg::LinkedTargetLabel,
+            Msg::TargetVersionLabel,
+            Msg::ChangeReasonLabel,
+        ],
+    );
+    // The member's words, the titles and the option values are as they came.
+    for kept in [
+        "A billing party, corrected",
+        "Interview notes",
+        "Account",
+        "Invoices are monthly",
+        "value=\"1-1-2\"",
+        "value=\"depends_on\"",
+        "value=\"claim-2-3\"",
+    ] {
+        assert!(korean.contains(kept), "{kept}: {korean}");
+    }
+}
+
+/// The concepts screen itself in Korean: its heading, summary, records,
+/// relations and links, their states and the ways to other areas; the
+/// member's words stay as they came. The English render is the control.
+#[test]
+fn the_concepts_screen_renders_korean() {
+    use crate::concept_forms::tests::render_screen_in;
+    use crate::relation_list::tests::screen_read;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = render_screen_in(screen_read(), ko, false);
+    let english = render_screen_in(screen_read(), en, false);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::ConceptsHeading,
+            Msg::ConceptsDescription,
+            Msg::ConceptsCount {
+                concepts: 2,
+                meanings: 3,
+            },
+            Msg::ConceptSeveralMeanings {
+                term: "Account".into(),
+                count: 2,
+            },
+            Msg::RelationsCount {
+                active: 1,
+                conditional: 1,
+                retracted: 1,
+            },
+            Msg::LinksCount { links: 2 },
+            Msg::RelationsNote,
+            Msg::RelationsLinksHeading,
+            Msg::ConceptHeading {
+                number: 1,
+                term: "Account".into(),
+            },
+            Msg::RecordedBy {
+                handle: "owner".into(),
+            },
+            Msg::RelationHeading { number: 1 },
+            Msg::LinkHeading { number: 1 },
+            Msg::RelationVerbDependsOn,
+            Msg::TargetPhraseClaim { number: 2 },
+            Msg::OpenClaimsInTopic,
+            Msg::OpenClientStatement { number: 4 },
+            Msg::CorrectionImpactHeading,
+            Msg::OpenRecordedChange,
+            Msg::CreateConceptOpen,
+            Msg::RecordRelationOpen,
+            Msg::LinkMeaningOpen,
+            Msg::CorrectRelationOpen,
+            Msg::RetractLinkOpen,
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::ConceptsSummaryHeading,
+            Msg::PreviousVersions,
+            Msg::RetractedState,
+            Msg::RelationTypeLabel,
+            Msg::LinkedTargetLabel,
+            Msg::RecordedVersionLabel,
+        ],
+    );
+    for kept in [
+        "A billing party, corrected",
+        "If invoices are monthly",
+        "Recorded by mistake",
+        "Invoices are monthly",
+    ] {
+        assert!(korean.contains(kept), "{kept}: {korean}");
+    }
+}
+
 /// The text of the render: what is between its tags, which is what a person
 /// reads (an identifier in an attribute is not text).
 fn text_of(html: &str) -> String {

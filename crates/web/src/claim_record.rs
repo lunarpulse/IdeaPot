@@ -121,13 +121,15 @@ pub(crate) fn client_statement_review(
 
 /// The review line of a claim linked to an earlier version of a concept
 /// meaning that was corrected since, each such meaning by its public numbers,
-/// then a link to the first such meaning on S-06.
-pub(crate) fn meaning_correction_review(t: Text, topic_id: Uuid, claim: &ClaimWire) -> Element {
+/// then a link to the first such meaning on the concepts screen (a router
+/// move inside the frame, scrolled to once drawn).
+pub(crate) fn meaning_correction_review(
+    t: Text,
+    topic_id: Uuid,
+    claim: &ClaimWire,
+    current: Area,
+) -> Element {
     let id = format!("claim-{}", claim.claim_id);
-    let open = match claim.meaning_corrections.first() {
-        Some(first) => crate::concept::meaning_href(topic_id, first.meaning),
-        None => crate::concept::concepts_href(topic_id),
-    };
     rsx! {
         p { id: "{id}-meaning-corrected", class: "claim-record__row", "{t.get(Msg::MeaningCorrected)}" }
         ul { id: "{id}-meaning-corrections", class: "claim-record__row",
@@ -137,11 +139,14 @@ pub(crate) fn meaning_correction_review(t: Text, topic_id: Uuid, claim: &ClaimWi
                 }
             }
         }
-        a {
-            id: "{id}-meaning-corrected-open",
-            class: "link-control",
-            href: "{open}",
-            "{t.get(Msg::OpenConceptLink)}"
+        if let Some(first) = claim.meaning_corrections.first() {
+            TopicLink {
+                topic_id: topic_id.to_string(),
+                anchor: format!("meaning-{}", first.meaning),
+                current,
+                id: format!("{id}-meaning-corrected-open"),
+                "{t.get(Msg::OpenConceptLink)}"
+            }
         }
     }
 }
@@ -269,7 +274,7 @@ pub(crate) fn ClaimRecord(
                 {client_statement_review(t, &data, &claim)}
             }
             if data.claim_linked_meaning_corrected(&claim) {
-                {meaning_correction_review(t, data.topic_id, &claim)}
+                {meaning_correction_review(t, data.topic_id, &claim, current)}
             }
             if claim.inaccessible_evidence_count > 0 {
                 p { class: "claim-record__row", "{inaccessible_line(t, claim.inaccessible_evidence_count)}" }
@@ -359,6 +364,22 @@ pub(crate) fn ClaimReference(
                     }
                 }
             }
+        }
+    }
+}
+
+/// A claim an S-06 link names: a claim-record in short, drawn from the
+/// concepts read alone (the claim's number in that read and, as `children`,
+/// the facts the link recorded of it). The read carries no claim identifier,
+/// so the record links to nothing itself; the link's way to the claims goes
+/// to their area.
+#[component]
+pub(crate) fn LinkedClaim(number: u64, children: Element) -> Element {
+    let t = use_text();
+    rsx! {
+        div { class: "claim-record", "data-component": "claim-record",
+            p { class: "claim-record__row", {t.get(Msg::TargetNameClaim { number }).into_owned()} }
+            {children}
         }
     }
 }
