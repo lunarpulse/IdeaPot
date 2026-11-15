@@ -159,6 +159,30 @@ pub(crate) fn provide_frame_applied(
     impact: Option<ideapot_wire::impact::ImpactReviewWire>,
     executions: Option<ideapot_wire::execution::ExecutionsWire>,
 ) -> crate::topic_frame::TopicFrameState {
+    provide_frame_attention(
+        data,
+        understanding,
+        agreement,
+        concepts,
+        impact,
+        executions,
+        None,
+    )
+}
+
+/// [`provide_frame_applied`] with the attention list's read already applied
+/// too (the overview or the impact area has opened and the read answered);
+/// without, that read has not started.
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame_attention(
+    data: &ideapot_wire::workbench::TopicWorkbenchWire,
+    understanding: Option<ideapot_wire::understanding::TopicUnderstandingWire>,
+    agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
+    concepts: Option<ideapot_wire::concept::ConceptsWire>,
+    impact: Option<ideapot_wire::impact::ImpactReviewWire>,
+    executions: Option<ideapot_wire::execution::ExecutionsWire>,
+    attention: Option<ideapot_wire::AttentionListWire>,
+) -> crate::topic_frame::TopicFrameState {
     use crate::topic_frame::{
         panel_read_refused, use_workbench_forms, AgreementSnapshot, ConceptsSnapshot,
         DetailRequest, ExecutionsSnapshot, FrameLatch, ImpactSnapshot, PanelRead, PanelSnapshot,
@@ -252,6 +276,35 @@ pub(crate) fn provide_frame_applied(
     });
     let impact_revision = use_signal(|| 0_u64);
     crate::online_material::use_online_material(data.topic_id, 0, workbench_revision);
+    // The attention list's read: not started (neither area has opened) unless
+    // a list is given, which it holds as an applied read.
+    let attention_resource: Resource<ReadResult<crate::attention::AttentionSnapshot>> =
+        use_resource(std::future::pending);
+    let attention_active = use_signal(|| attention.is_some());
+    let attention_state = use_signal(move || ReadState {
+        last: attention.map(|list| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(list),
+                cursor: "c3".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let attention_revision = use_signal(|| 0_u64);
+    let attention = crate::attention::TopicAttention {
+        read: PanelRead {
+            resource: attention_resource,
+            state: attention_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(attention_active),
+        },
+        active: attention_active,
+        marks: crate::attention::use_attention_marks(attention_revision),
+        seen: use_signal(|| None),
+        announcement: use_signal(String::new),
+    };
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     let workbench_forms = use_workbench_forms(workbench_revision);
@@ -320,6 +373,7 @@ pub(crate) fn provide_frame_applied(
         },
         impact_active,
         impact_forms,
+        attention,
         share_material,
     })
 }

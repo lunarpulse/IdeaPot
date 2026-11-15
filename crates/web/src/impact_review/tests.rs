@@ -1,7 +1,10 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 use super::*;
 use crate::context_header::ContentView;
-use ideapot_wire::{ExecutionJudgmentWire, ExecutionStateWire, ReversibilityWire};
+use ideapot_wire::{
+    AttentionCategoryWire, AttentionItemWire, AttentionLinkWire, AttentionListWire,
+    AttentionScreenWire, ExecutionJudgmentWire, ExecutionStateWire, ReversibilityWire,
+};
 
 const TOPIC: u128 = 7;
 
@@ -264,7 +267,15 @@ fn RecordsHarness(data: ImpactReviewWire) -> Element {
         cursor: "c1".into(),
         reload: 0,
     });
-    crate::test_support::provide_frame(&crate::form::tests::fixtures::topic_data(vec![]));
+    crate::test_support::provide_frame_attention(
+        &crate::form::tests::fixtures::topic_data(vec![]),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(served_list(Vec::new())),
+    );
     rsx! { ImpactReviewBody { topic_id: topic(), snapshot, workbench: None, executions: None } }
 }
 
@@ -321,8 +332,8 @@ fn empty_review_shows_only_the_head_lines() {
         &html,
         &[
             "data-reflected-cursor=\"c1\" data-topic-version=\"9\"",
-            "<section id=\"impact-summary\"",
-            "<p id=\"impact-no-actions\">Nothing here needs your action.</p></section>",
+            "<div id=\"impact-summary\" class=\"impact-review__summary\"><section id=\"impact-actions\"",
+            "<p id=\"impact-no-actions\">Nothing here needs your action.</p></section></div>",
             &format!("<p id=\"impact-review-uncaused\">{}</p>", en(Msg::ImpactUncaused)),
             "<section id=\"impact-scope\" aria-labelledby=\"impact-scope-heading\"",
             "<p id=\"impact-scope-none\">No participation objections in this topic.</p></section>",
@@ -1640,6 +1651,7 @@ struct ReadsProps {
     data: ImpactReviewWire,
     executions: Option<ExecutionsWire>,
     workbench: Option<TopicWorkbenchWire>,
+    attention: Option<AttentionListWire>,
 }
 
 #[component]
@@ -1649,7 +1661,15 @@ fn ReadsHarness(props: ReadsProps) -> Element {
         cursor: "c1".into(),
         reload: 0,
     });
-    crate::test_support::provide_frame(&crate::form::tests::fixtures::topic_data(vec![]));
+    crate::test_support::provide_frame_attention(
+        &crate::form::tests::fixtures::topic_data(vec![]),
+        None,
+        None,
+        None,
+        None,
+        None,
+        props.attention,
+    );
     rsx! {
         ImpactReviewBody {
             topic_id: topic(),
@@ -1660,10 +1680,20 @@ fn ReadsHarness(props: ReadsProps) -> Element {
     }
 }
 
+/// The reads rendered in a frame whose attention list holds nothing.
 fn render_reads(
     data: ImpactReviewWire,
     executions: Option<ExecutionsWire>,
     workbench: Option<TopicWorkbenchWire>,
+) -> String {
+    render_reads_with_attention(data, executions, workbench, Some(served_list(Vec::new())))
+}
+
+fn render_reads_with_attention(
+    data: ImpactReviewWire,
+    executions: Option<ExecutionsWire>,
+    workbench: Option<TopicWorkbenchWire>,
+    attention: Option<AttentionListWire>,
 ) -> String {
     let mut dom = VirtualDom::new_with_props(
         ReadsHarness,
@@ -1671,6 +1701,7 @@ fn render_reads(
             data,
             executions,
             workbench,
+            attention,
         },
     );
     crate::test_support::provide_frame_roots(&mut dom);
@@ -1678,35 +1709,248 @@ fn render_reads(
     dioxus_ssr::render(&dom)
 }
 
+// ── What the member needs to do: the attention items that reach the area ──
+
+/// The server's items the way the application builds them for the impact
+/// review's cases: each with the reason and action as the server words them,
+/// the links it names, and a key of its own.
+struct Served;
+
+impl Served {
+    const TOPIC: u128 = 7;
+
+    fn item(
+        key: &str,
+        category: AttentionCategoryWire,
+        reason: &str,
+        action: &str,
+        links: &[(&str, &str, AttentionScreenWire)],
+    ) -> AttentionItemWire {
+        let mut served = crate::attention::fixtures::item(key, category, 1);
+        served.reason = reason.to_owned();
+        served.action = action.to_owned();
+        served.topic_id = Uuid::from_u128(Self::TOPIC);
+        served.links = links
+            .iter()
+            .map(|(label, anchor, screen)| AttentionLinkWire {
+                label: (*label).to_owned(),
+                anchor: (*anchor).to_owned(),
+                screen: *screen,
+            })
+            .collect();
+        served
+    }
+
+    /// An understanding that no longer counts: the way to check again and to
+    /// the change.
+    fn understanding() -> AttentionItemWire {
+        Self::item(
+            "u",
+            AttentionCategoryWire::ChangesAffectingMe,
+            "Your understanding check no longer counts.",
+            "Check your understanding again at Topic v9.",
+            &[
+                (
+                    "Open understanding and stance",
+                    "understanding",
+                    AttentionScreenWire::Topic,
+                ),
+                (
+                    "Review the impact (S-09)",
+                    "impact-change-v9",
+                    AttentionScreenWire::Impact,
+                ),
+            ],
+        )
+    }
+
+    /// An open reconsideration the viewer may confirm.
+    fn reconsideration() -> AttentionItemWire {
+        Self::item(
+            "r",
+            AttentionCategoryWire::DissentAndPremises,
+            "Reconsideration 1 is open.",
+            "Review the causes, then confirm that no change is needed or state your position on the decision again.",
+            &[
+                (
+                    "Open decision and consensus",
+                    "decision",
+                    AttentionScreenWire::Topic,
+                ),
+                (
+                    "Review the impact (S-09)",
+                    "impact-change-v9",
+                    AttentionScreenWire::Impact,
+                ),
+            ],
+        )
+    }
+
+    /// An execution waiting for a judgment the viewer may state.
+    fn execution() -> AttentionItemWire {
+        Self::item(
+            "e",
+            AttentionCategoryWire::ChangesAffectingMe,
+            "Execution 1 is waiting for a judgment.",
+            "State your judgment on Execution 1.",
+            &[
+                ("Open execution", "execution-1", AttentionScreenWire::Topic),
+                (
+                    "Review the impact (S-09)",
+                    "impact-review",
+                    AttentionScreenWire::Impact,
+                ),
+            ],
+        )
+    }
+
+    /// An open participation objection the viewer is a required party of.
+    fn objection() -> AttentionItemWire {
+        Self::item(
+            "o",
+            AttentionCategoryWire::DissentAndPremises,
+            "Participation objection 2 is open.",
+            "State your judgment on participation objection 2.",
+            &[(
+                "Open the participation objection (S-09)",
+                "impact-scope-objection-2",
+                AttentionScreenWire::Impact,
+            )],
+        )
+    }
+
+    /// An expert's request: a record of the overview, nothing of this area.
+    fn expert_request() -> AttentionItemWire {
+        Self::item(
+            "x",
+            AttentionCategoryWire::ExpertRequests,
+            "An expert request is waiting.",
+            "Answer or decline the request.",
+            &[(
+                "Open the request",
+                "incoming-expert-question-r1",
+                AttentionScreenWire::Topic,
+            )],
+        )
+    }
+
+    /// A dissent on a claim: a record of the evidence area, nothing of this
+    /// area.
+    fn dispute() -> AttentionItemWire {
+        Self::item(
+            "d",
+            AttentionCategoryWire::DissentAndPremises,
+            "Two of your claims are disputed.",
+            "Review the disputing claims.",
+            &[("Open claim", "claim-0001", AttentionScreenWire::Topic)],
+        )
+    }
+}
+
+fn served_list(items: Vec<AttentionItemWire>) -> AttentionListWire {
+    crate::attention::fixtures::list(
+        Some(Uuid::from_u128(Served::TOPIC)),
+        crate::attention::fixtures::immediate(),
+        items,
+    )
+}
+
+fn key_of(letter: &str) -> String {
+    letter.repeat(64)
+}
+
 #[test]
-fn the_summary_leads_with_what_the_member_needs_to_do() {
-    let data = busy_review();
-    let executions = executions_waiting();
-    assert_eq!(
-        actions_of(&data, Some(&executions)),
-        [
-            Action::RecheckUnderstanding(9),
-            Action::ConfirmNoChange(1),
-            Action::JudgeExecution(1),
-            Action::JudgeObjection {
-                number: 2,
-                objector: "consultant".into()
-            },
-        ]
-    );
-    let html = render_reads(data, Some(executions), None);
+fn the_impact_area_lists_the_attention_items_that_reach_it() {
     let topic = topic();
+    let items = vec![
+        Served::expert_request(),
+        Served::understanding(),
+        Served::dispute(),
+        Served::reconsideration(),
+        Served::execution(),
+        Served::objection(),
+    ];
+    let html = render_reads_with_attention(
+        busy_review(),
+        Some(executions_waiting()),
+        None,
+        Some(served_list(items.clone())),
+    );
+    // Only the items with a link that reaches the area, in the server's
+    // order.
+    let shown: Vec<usize> = ["u", "r", "e", "o"]
+        .iter()
+        .map(|letter| {
+            html.find(&format!("data-item-key=\"{}\"", key_of(letter)))
+                .unwrap_or_else(|| panic!("{letter} is listed: {html}"))
+        })
+        .collect();
+    assert!(shown.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+    // Positive control: the same list holds the two that do not.
+    assert_eq!(items.len(), 6);
+    for letter in ["x", "d"] {
+        assert!(
+            !html.contains(&format!("data-item-key=\"{}\"", key_of(letter))),
+            "{letter}: {html}"
+        );
+    }
+    for absent in [
+        "An expert request is waiting.",
+        "Two of your claims are disputed.",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+    // The server's sentences, and the way to where each is done.
     assert_in_order(
         &html,
         &[
-            // The summary is the review's first part, its actions first.
-            "data-topic-version=\"9\"><section id=\"impact-summary\" class=\"impact-review__summary\" aria-labelledby=\"impact-actions-heading\">",
-            "<h3 id=\"impact-actions-heading\" class=\"type-label\">What you need to do</h3>",
-            "<ul id=\"impact-actions\" class=\"impact-review__actions\">",
-            &format!("<li class=\"impact-review__action\"><a class=\"link-control\" href=\"/topics/{topic}/understanding\">Check your understanding again at Topic v9.</a></li>"),
-            &format!("<li class=\"impact-review__action\"><a class=\"link-control\" href=\"/topics/{topic}/decision#decision-reconsideration\">Reconsideration 1 is open: confirm that no change is needed or agree again.</a></li>"),
-            "<li class=\"impact-review__action\"><a class=\"link-control\" href=\"#execution-1\">Execution 1 needs a joint judgment; you are a required judge.</a></li>",
-            "<li class=\"impact-review__action\"><a class=\"link-control\" href=\"#impact-scope-objection-2\">Participation objection 2 by consultant is open; you are a required party.</a></li></ul>",
+            "Needed action: Check your understanding again at Topic v9.",
+            &format!("href=\"/topics/{topic}/understanding\""),
+            "Open understanding and stance",
+            "href=\"#impact-change-v9\"",
+            "Review the impact (S-09)",
+            "Needed action: Review the causes, then confirm that no change is needed or state your position on the decision again.",
+            &format!("href=\"/topics/{topic}/decision\""),
+            "Open decision and consensus",
+            "Needed action: State your judgment on Execution 1.",
+            "href=\"#execution-1\"",
+            "Open execution",
+            "href=\"#impact-review\"",
+            "Needed action: State your judgment on participation objection 2.",
+            "href=\"#impact-scope-objection-2\"",
+            "Open the participation objection (S-09)",
+        ],
+    );
+    // The area's own list is not the 12.16 one: no client-computed action
+    // list, no link into a heading of the decision area.
+    for absent in [
+        "What you need to do",
+        "class=\"impact-review__action\"",
+        "#decision-reconsideration",
+    ] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+}
+
+#[test]
+fn the_attention_part_leads_the_impact_summary() {
+    let items = vec![Served::understanding(), Served::reconsideration()];
+    let html = render_reads_with_attention(
+        busy_review(),
+        Some(executions_waiting()),
+        None,
+        Some(served_list(items)),
+    );
+    assert_in_order(
+        &html,
+        &[
+            // The summary is the review's first part, the attention items
+            // first.
+            "data-topic-version=\"9\"><div id=\"impact-summary\" class=\"impact-review__summary\"><section id=\"impact-actions\" class=\"attention-list\" aria-labelledby=\"impact-actions-heading\" data-component=\"attention-list\">",
+            "<h3 id=\"impact-actions-heading\" class=\"type-label\">Needs your attention</h3>",
+            "<ul class=\"item-list\" aria-label=\"Attention items\">",
+            "<li class=\"attention-item\"",
+            "</ul></section>",
             // Then what changed.
             "<h3 id=\"impact-summary-heading\" class=\"type-label\">What changed</h3>",
             "<ul id=\"impact-summary-lines\"",
@@ -1718,54 +1962,43 @@ fn the_summary_leads_with_what_the_member_needs_to_do() {
             "1 linked artifact is marked affected.",
             "3 members are affected.",
             "<a class=\"link-control\" href=\"#impact-scope\">1 participation objection is open.</a>",
-            "</ul></section><p id=\"impact-review-uncaused\"",
+            "</ul></div><p id=\"impact-review-uncaused\"",
             "<ol id=\"impact-changes\"",
         ],
-    );
-    // A member with nothing to do is told so, and what changed is the same.
-    let mut calm = review(Some(current(true)), vec![full(5)]);
-    calm.changes[0].my_understanding = None;
-    let html = render_reads(calm, None, None);
-    assert!(
-        html.contains("<p id=\"impact-no-actions\">Nothing here needs your action.</p>"),
-        "{html}"
-    );
-    assert!(!html.contains("impact-actions\""), "{html}");
-    assert!(
-        html.contains("1 recorded change; the newest is at Topic v5."),
-        "{html}"
     );
 }
 
 #[test]
-fn actions_only_ask_what_the_viewer_may_do() {
-    let executions = executions_waiting();
-    // Positive control: the same reads ask for all four.
-    assert_eq!(actions_of(&busy_review(), Some(&executions)).len(), 4);
-    let mut data = busy_review();
-    // Checked again since the change.
-    data.changes[0].my_understanding = Some(ImpactUnderstandingWire {
-        checked_at_topic_version: 4,
-        checked_again_at_topic_version: Some(7),
-    });
-    // Not a related member, then one who already confirmed.
-    data.reconsiderations[0].viewer_may_confirm = false;
-    let mut confirmed = reconsideration(2);
-    confirmed.viewer_confirmed = true;
-    data.reconsiderations.push(confirmed);
-    // Not a required party, then a closed objection.
-    data.scope.objections = vec![
-        scope_objection(2, true, false),
-        scope_objection(3, false, true),
-    ];
-    // No judgment the viewer may state, then a completed execution.
-    let mut executions = executions;
-    executions.executions[0].allowed_judgments.clear();
-    executions.executions[1].allowed_judgments = vec![ExecutionJudgmentWire::Maintain];
-    executions.executions[1].completed = true;
-    assert_eq!(actions_of(&data, Some(&executions)), []);
-    // Without the executions read there is nothing to ask about executions.
-    assert_eq!(actions_of(&busy_review(), None).len(), 3);
+fn nothing_reaching_the_impact_area_says_so_here() {
+    // Only items of other areas: the area's own sentence, not the
+    // overview's; what changed is the same (positive control).
+    let mut calm = review(Some(current(true)), vec![full(5)]);
+    calm.changes[0].my_understanding = None;
+    for items in [
+        vec![Served::expert_request(), Served::dispute()],
+        Vec::new(),
+    ] {
+        let html =
+            render_reads_with_attention(calm.clone(), None, None, Some(served_list(items.clone())));
+        assert!(
+            html.contains("<p id=\"impact-no-actions\">Nothing here needs your action.</p>"),
+            "{items:?}: {html}"
+        );
+        assert!(
+            !html.contains("Nothing needs your attention right now."),
+            "{html}"
+        );
+        assert!(!html.contains("data-item-key"), "{html}");
+        assert!(
+            html.contains("1 recorded change; the newest is at Topic v5."),
+            "{html}"
+        );
+    }
+    // Before the attention read answered the part says it is loading and
+    // claims nothing.
+    let html = render_reads_with_attention(calm, None, None, None);
+    assert!(html.contains("Loading attention items…"), "{html}");
+    assert!(!html.contains("impact-no-actions"), "{html}");
 }
 
 #[test]
@@ -1999,21 +2232,23 @@ fn objection_and_change_records_take_the_focus() {
 struct AreaProps {
     impact: Option<ImpactReviewWire>,
     executions: Option<ExecutionsWire>,
+    attention: Option<AttentionListWire>,
     text: Text,
 }
 
-/// The impact area inside a frame whose impact and executions reads are
-/// applied as given.
+/// The impact area inside a frame whose impact, executions and attention
+/// reads are applied as given.
 #[component]
 fn AreaHarness(props: AreaProps) -> Element {
     use_context_provider(|| props.text.locale());
-    crate::test_support::provide_frame_applied(
+    crate::test_support::provide_frame_attention(
         &crate::form::tests::fixtures::topic_data(vec![]),
         None,
         None,
         None,
         props.impact,
         props.executions,
+        props.attention,
     );
     rsx! { ImpactArea { topic_id: topic().to_string() } }
 }
@@ -2022,17 +2257,29 @@ fn render_area(impact: Option<ImpactReviewWire>, executions: Option<ExecutionsWi
     render_area_in(Text::english(), impact, executions)
 }
 
-/// The impact area in `t`'s locale with the reads applied as given.
+/// The impact area in `t`'s locale with the reads applied as given (the
+/// attention read has not answered).
 pub(crate) fn render_area_in(
     t: Text,
     impact: Option<ImpactReviewWire>,
     executions: Option<ExecutionsWire>,
+) -> String {
+    render_area_with_attention(t, impact, executions, None)
+}
+
+/// [`render_area_in`] with the attention list's read applied too.
+pub(crate) fn render_area_with_attention(
+    t: Text,
+    impact: Option<ImpactReviewWire>,
+    executions: Option<ExecutionsWire>,
+    attention: Option<AttentionListWire>,
 ) -> String {
     let mut dom = VirtualDom::new_with_props(
         AreaHarness,
         AreaProps {
             impact,
             executions,
+            attention,
             text: t,
         },
     );

@@ -2248,13 +2248,17 @@ mod tests {
                 anchor: anchor.clone(),
                 screen: AttentionScreenWire::Topic,
             };
-            for home in [false, true] {
-                let href = crate::attention::link_href(home, topic, &link);
+            for place in [
+                crate::attention::LinkPlace::Home,
+                crate::attention::LinkPlace::Area(crate::workspace_nav::Area::Overview),
+                crate::attention::LinkPlace::Area(crate::workspace_nav::Area::Impact),
+            ] {
+                let href = crate::attention::link_href(place, topic, &link);
                 assert!(!href.contains(&request_id.to_string()), "{href}");
                 let fragment = href.split_once('#').expect("a fragment").1;
                 assert!(
                     html.contains(&format!("id=\"{fragment}\"")),
-                    "{anchor} home={home}: {href}\n{html}"
+                    "{anchor} place={place:?}: {href}\n{html}"
                 );
             }
         }

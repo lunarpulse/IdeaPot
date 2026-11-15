@@ -5,7 +5,9 @@
 //! between areas never reads them again and keeps the person's drafts,
 //! content view and selections. The concepts read starts the first time the
 //! concepts screen opens, the impact and executions reads the first time the
-//! impact screen opens; each then lives with the frame.
+//! impact screen opens, the attention list's read (with its read marks) the
+//! first time the overview or the impact screen opens; each then lives with
+//! the frame.
 
 use std::future::Future;
 use std::rc::Rc;
@@ -88,6 +90,7 @@ pub(crate) enum FrameRead {
     Concepts,
     Impact,
     Executions,
+    Attention,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,17 +102,18 @@ struct Runs {
 }
 
 /// One refusal for the whole frame. A coded refusal of ANY read (the topic,
-/// the workbench, the understanding, the agreement, the concepts, the impact
-/// or the executions read) latches it; while latched nothing protected is
-/// shown, whatever any resource still holds. It lifts only when every read
-/// has produced a successful result from a run that started after the
-/// refusal, so a cached pre-refusal result can never bring the frame back. A
-/// read that never ran (the concepts read before its screen first opened,
-/// the impact and executions reads before the impact screen first opened)
-/// holds nothing back.
+/// the workbench, the understanding, the agreement, the concepts, the impact,
+/// the executions or the attention read) latches it; while latched nothing
+/// protected is shown, whatever any resource still holds. It lifts only when
+/// every read has produced a successful result from a run that started after
+/// the refusal, so a cached pre-refusal result can never bring the frame
+/// back. A read that never ran (the concepts read before its screen first
+/// opened, the impact and executions reads before the impact screen first
+/// opened, the attention read before the overview or the impact area first
+/// opened) holds nothing back.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(crate) struct FrameLatch {
-    runs: [Runs; 7],
+    runs: [Runs; 8],
     refusal: Option<Refusal>,
 }
 
@@ -541,6 +545,8 @@ pub(crate) struct PanelFrame {
     pub(crate) agreement_forms: crate::agreement_forms::AgreementForms,
     pub(crate) concept_forms: crate::concept_forms::ConceptForms,
     pub(crate) impact_forms: crate::impact_forms::ImpactForms,
+    /// The attention list's read (it may not have started yet) and marks.
+    pub(crate) attention: crate::attention::TopicAttention,
     /// The private AI panel's state, the sharing state and whether the panel
     /// is open: a refusal clears all three.
     pub(crate) assistant: crate::private_facilitator::AssistantState,
@@ -553,9 +559,10 @@ pub(crate) struct PanelFrame {
 
 /// The frame's one reaction to a coded refusal of any of its reads: the
 /// refusal latches the frame (see [`FrameLatch`]), every retained read (the
-/// concepts, impact and executions reads' too, once started) is dropped and
-/// the S-07, S-08, S-06 and S-09 drafts and requests are cleared. `earlier` is the
-/// fresh refusal of the topic and workbench reads (`purge_workbench` drops
+/// concepts, impact, executions and attention reads' too, once started) is
+/// dropped, the attention list's read marks and announcements are cleared and
+/// the S-07, S-08, S-06 and S-09 drafts and requests are cleared. `earlier` is
+/// the fresh refusal of the topic and workbench reads (`purge_workbench` drops
 /// the workbench's retained read), `held` the workbench's refusal in force.
 /// Returns the refusal in force, the one the refusal screen shows.
 pub(crate) fn use_frame_refusal(
@@ -580,20 +587,23 @@ pub(crate) fn use_frame_refusal(
         expert,
         suggestions,
         open,
+        attention,
     } = panels;
     let fresh = earlier
         .or(understanding.latest_refusal())
         .or(agreement.latest_refusal())
         .or(concepts.latest_refusal())
         .or(impact.latest_refusal())
-        .or(executions.latest_refusal());
+        .or(executions.latest_refusal())
+        .or(attention.read.latest_refusal());
     let in_force = fresh
         .or(held)
         .or(understanding.refusal())
         .or(agreement.refusal())
         .or(concepts.refusal())
         .or(impact.refusal())
-        .or(executions.refusal());
+        .or(executions.refusal())
+        .or(attention.read.refusal());
     let mut latch = latch;
     use_effect(use_reactive!(|fresh| {
         if let Some(refusal) = fresh {
@@ -619,6 +629,11 @@ pub(crate) fn use_frame_refusal(
                     let mut retained = executions.state;
                     retained.write().purge(refusal);
                 }
+                if attention.read.started() {
+                    let mut retained = attention.read.state;
+                    retained.write().purge(refusal);
+                }
+                attention.reset();
                 understanding_forms.reset();
                 agreement_forms.reset();
                 concept_forms.reset();
@@ -667,10 +682,10 @@ pub(crate) struct ReadStatus {
 }
 
 /// The header's one line of how current the screens are: a failed read of ANY
-/// of the frame's seven reads makes it "not current" (the last read stays on
+/// of the frame's eight reads makes it "not current" (the last read stays on
 /// screen), a read under way "updating" (a read that has not started is
 /// neither).
-pub(crate) fn frame_freshness(reads: [ReadStatus; 7]) -> crate::context_header::Freshness {
+pub(crate) fn frame_freshness(reads: [ReadStatus; 8]) -> crate::context_header::Freshness {
     use crate::context_header::Freshness;
     if reads.iter().any(|read| read.failed) {
         Freshness::NotCurrent
@@ -802,6 +817,13 @@ pub(crate) struct TopicFrameState {
     /// The states of the S-09 forms, kept beyond the impact screen; a
     /// confirmed one starts the impact and executions reads again.
     pub(crate) impact_forms: crate::impact_forms::ImpactForms,
+    /// The attention list's read and read marks, started the first time the
+    /// overview or the impact area opens (`attention.active`, set by those
+    /// screens and never cleared while the frame lives): the list, the keys
+    /// already announced and the marks outlive the screen that shows them, and
+    /// a later answer, live change, read again or refusal is seen after it is
+    /// left.
+    pub(crate) attention: crate::attention::TopicAttention,
     /// Opens the sharing preview for one material.
     pub(crate) share_material: Callback<Uuid>,
 }
@@ -852,7 +874,7 @@ pub(crate) fn AreaPending() -> Element {
 mod tests {
     use super::*;
 
-    const READS: [FrameRead; 7] = [
+    const READS: [FrameRead; 8] = [
         FrameRead::Topic,
         FrameRead::Workbench,
         FrameRead::Understanding,
@@ -860,9 +882,10 @@ mod tests {
         FrameRead::Concepts,
         FrameRead::Impact,
         FrameRead::Executions,
+        FrameRead::Attention,
     ];
 
-    /// A frame whose seven reads each finished well once.
+    /// A frame whose eight reads each finished well once.
     fn every_read_ok() -> FrameLatch {
         let mut latch = FrameLatch::default();
         for read in READS {
@@ -927,7 +950,8 @@ mod tests {
         ];
         // The four reads that always run finished well; the reads that wait
         // for their screen (the concepts read, the impact and executions
-        // reads) have not started (their screen never opened).
+        // reads, the attention read) have not started (their screen never
+        // opened).
         let only_the_four = || {
             let mut latch = FrameLatch::default();
             for read in four {
@@ -954,6 +978,7 @@ mod tests {
             FrameRead::Concepts,
             FrameRead::Impact,
             FrameRead::Executions,
+            FrameRead::Attention,
         ] {
             // Positive control: once the read has started, the refusal waits
             // for it too.
@@ -1084,11 +1109,11 @@ mod tests {
         use crate::context_header::Freshness;
         let fine = status(false, false);
         // Positive control: nothing failing or under way is current.
-        assert_eq!(frame_freshness([fine; 7]), Freshness::Current);
-        // A failure of any one of the seven reads, the workbench read being
+        assert_eq!(frame_freshness([fine; 8]), Freshness::Current);
+        // A failure of any one of the eight reads, the workbench read being
         // fine, is not current.
-        for failing in 0..7 {
-            let mut reads = [fine; 7];
+        for failing in 0..8 {
+            let mut reads = [fine; 8];
             reads[failing] = status(true, false);
             assert_eq!(
                 frame_freshness(reads),
@@ -1097,15 +1122,15 @@ mod tests {
             );
         }
         // A read under way is updating, and a failure wins over it.
-        for updating in 0..7 {
-            let mut reads = [fine; 7];
+        for updating in 0..8 {
+            let mut reads = [fine; 8];
             reads[updating] = status(false, true);
             assert_eq!(
                 frame_freshness(reads),
                 Freshness::Updating,
                 "read {updating}"
             );
-            reads[(updating + 1) % 7] = status(true, false);
+            reads[(updating + 1) % 8] = status(true, false);
             assert_eq!(frame_freshness(reads), Freshness::NotCurrent);
         }
     }
@@ -1219,6 +1244,9 @@ mod tests {
         /// Whether the impact screen has opened (the impact and executions
         /// reads run).
         impact_active: Signal<bool>,
+        /// Whether the overview or the impact area has opened (the attention
+        /// read runs).
+        attention_active: Signal<bool>,
     }
 
     /// The frame's panel reads, forms and refusal reaction, with a draft in
@@ -1318,6 +1346,32 @@ mod tests {
                 }
             },
         );
+        let attention = crate::attention::use_topic_attention_from(
+            "topic".into(),
+            probe.reload,
+            probe.latch,
+            probe.attention_active,
+            move |_topic: String, _minimum: Option<String>| async move {
+                if *refusing.peek() == 6 {
+                    Err(coded())
+                } else if *refusing.peek() == 7 {
+                    Err(ServerFnError::new("down"))
+                } else {
+                    Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: crate::attention::fixtures::list(
+                            Some(concepts_topic()),
+                            crate::attention::fixtures::immediate(),
+                            vec![crate::attention::fixtures::item(
+                                "a",
+                                ideapot_wire::AttentionCategoryWire::ExpertRequests,
+                                1,
+                            )],
+                        ),
+                        cursor: "c1".into(),
+                    })
+                }
+            },
+        );
         let understanding_forms =
             crate::understanding_forms::use_understanding_forms(understanding_revision);
         let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
@@ -1390,6 +1444,16 @@ mod tests {
             adding.write().open = true;
             let mut corrected = concept_forms.corrected;
             corrected.write().insert(1, 2);
+            // A read mark whose answer was lost: its request and its failure
+            // line.
+            attention.marks.seed_unconfirmed(
+                crate::attention::AttentionPart::List,
+                ideapot_wire::MarkAttentionReadWire {
+                    command_id: Uuid::from_u128(1),
+                    topic_id: Some(concepts_topic()),
+                    item_keys: vec!["a".repeat(64)],
+                },
+            );
         });
         let purge = use_callback(|_: Refusal| {});
         let refusal = use_frame_refusal(
@@ -1410,6 +1474,7 @@ mod tests {
                 expert,
                 suggestions,
                 open,
+                attention,
             },
             probe.latch,
             purge,
@@ -1456,9 +1521,12 @@ mod tests {
             .clone();
         let concept_add_open = concept_forms.add.slot(key).on_demand.read().open;
         let corrected = concept_forms.corrected.read().len();
+        let marks_line = attention.marks.describe();
+        let seen_line = attention.seen.read().is_some();
+        let announcement_line = attention.announcement.read().clone();
         rsx! {
             p {
-                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm} concepts={concepts.snapshot().is_some()} concept_term={concept_term} concept_add_open={concept_add_open} corrected={corrected} impact={impact.snapshot().is_some()} executions={executions.snapshot().is_some()}"
+                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm} concepts={concepts.snapshot().is_some()} concept_term={concept_term} concept_add_open={concept_add_open} corrected={corrected} impact={impact.snapshot().is_some()} executions={executions.snapshot().is_some()} attention={attention.read.snapshot().is_some()} marks=[{marks_line}] seen={seen_line} announcement={announcement_line}"
             }
         }
     }
@@ -1487,6 +1555,7 @@ mod tests {
                 refusing: Signal::new(0),
                 concepts_active: Signal::new(false),
                 impact_active: Signal::new(false),
+                attention_active: Signal::new(false),
             });
             dom.provide_root_context(probe);
             let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1530,6 +1599,7 @@ mod tests {
             refusing: Signal::new(0),
             concepts_active: Signal::new(true),
             impact_active: Signal::new(false),
+            attention_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1570,6 +1640,7 @@ mod tests {
                 refusing: Signal::new(0),
                 concepts_active: Signal::new(true),
                 impact_active: Signal::new(false),
+                attention_active: Signal::new(false),
             });
             dom.provide_root_context(probe);
             dom.provide_root_context(live);
@@ -1600,6 +1671,7 @@ mod tests {
                 refusing: Signal::new(0),
                 concepts_active: Signal::new(concepts_active),
                 impact_active: Signal::new(false),
+                attention_active: Signal::new(false),
             });
             dom.provide_root_context(probe);
             let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1693,6 +1765,7 @@ mod tests {
             refusing: Signal::new(0),
             concepts_active: Signal::new(true),
             impact_active: Signal::new(false),
+            attention_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1755,6 +1828,7 @@ mod tests {
             refusing: Signal::new(0),
             concepts_active: Signal::new(false),
             impact_active: Signal::new(impact_active),
+            attention_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, live_state);
@@ -1859,6 +1933,7 @@ mod tests {
             refusing: Signal::new(0),
             concepts_active: Signal::new(false),
             impact_active: Signal::new(true),
+            attention_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, live_state);
@@ -1956,6 +2031,7 @@ mod tests {
             fine,
             impact.status(),
             executions.status(),
+            fine,
         ]);
         rsx! {
             p { "freshness={freshness:?}" }
@@ -2074,7 +2150,8 @@ mod tests {
             failed: false,
             updating: false,
         };
-        let freshness = frame_freshness([fine, fine, fine, fine, concepts.status(), fine, fine]);
+        let freshness =
+            frame_freshness([fine, fine, fine, fine, concepts.status(), fine, fine, fine]);
         rsx! {
             p { "freshness={freshness:?}" }
         }
@@ -2214,6 +2291,354 @@ mod tests {
             );
             expected += 1;
             assert_eq!(concepts_started(&mut dom, probe), expected, "{kind:?}");
+        }
+    }
+
+    // ── The attention read ─────────────────────────────────────────────────
+
+    /// The refusal harness with the overview or the impact area opened or not.
+    fn attention_refusal_dom(attention_active: bool) -> (VirtualDom, Refuse) {
+        let mut dom = VirtualDom::new(RefusalHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
+            reload: Signal::new(0),
+            latch: Signal::new(FrameLatch::default()),
+            refusing: Signal::new(0),
+            concepts_active: Signal::new(false),
+            impact_active: Signal::new(false),
+            attention_active: Signal::new(attention_active),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    /// What the harness says of the attention list while a read mark whose
+    /// answer was lost is kept.
+    const MARK_KEPT: &str = "attention=true marks=[pending=false outcome=Some((List, false)) retained=true generation=0 asked=None] seen=true";
+    const MARK_CLEARED: &str = "attention=false marks=[pending=false outcome=None retained=false generation=1 asked=None] seen=false announcement=";
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_attention_read_refuses_the_whole_frame_and_clears_the_marks() {
+        // 6: the attention read refused by code; 7: it fails in passing.
+        let (mut dom, probe) = attention_refusal_dom(true);
+        // Positive control: every read applied (the attention read too), the
+        // drafts and the kept read mark are there, no refusal.
+        let before = settled(&mut dom).await;
+        assert!(
+            before.contains("refusal=None understanding=true agreement=true stance_open=true")
+                && before.contains(MARK_KEPT),
+            "{before}"
+        );
+        // Negative control: a failure that is no refusal keeps the list and
+        // the marks.
+        refuse_with(&mut dom, probe, 7);
+        let transient = settled(&mut dom).await;
+        assert!(
+            transient.contains("refusal=None understanding=true agreement=true")
+                && transient.contains(MARK_KEPT),
+            "{transient}"
+        );
+        // The attention read alone is refused by code: the frame's one refusal
+        // is in force, every read is dropped, the stores are cleared and so
+        // are the read marks and the announcements.
+        refuse_with(&mut dom, probe, 6);
+        let after = settled(&mut dom).await;
+        assert!(
+            after.contains("refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false question= session=false selection=0 open=false composing=false notice=false outcome=false check_draft=0 adopting=0 suggestion=false confirm=false")
+                && after.contains("impact=false executions=false")
+                && after.contains(MARK_CLEARED),
+            "{after}"
+        );
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());
+        // And a refusal of another read drops the attention read and its
+        // marks with the rest.
+        let (mut dom, probe) = attention_refusal_dom(true);
+        assert!(settled(&mut dom).await.contains(MARK_KEPT));
+        refuse_with(&mut dom, probe, 1);
+        let after = settled(&mut dom).await;
+        assert!(
+            after.contains("refusal=Some(TopicUnavailable)") && after.contains(MARK_CLEARED),
+            "{after}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_lifts_once_the_reads_that_ran_succeed_again_whether_or_not_the_attention_list_opened(
+    ) {
+        for attention_active in [false, true] {
+            let (mut dom, probe) = attention_refusal_dom(attention_active);
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true")
+                    && before.contains(&format!("attention={attention_active} ")),
+                "attention list opened {attention_active}: {before}"
+            );
+            // The member is removed: a read of the frame is refused, the
+            // frame shows its refusal.
+            refuse_with(&mut dom, probe, 1);
+            let refused = settled(&mut dom).await;
+            assert!(
+                refused
+                    .contains("refusal=Some(TopicUnavailable) understanding=false agreement=false"),
+                "attention list opened {attention_active}: {refused}"
+            );
+            // The member is admitted again: every read that runs answers
+            // again and the frame shows the topic, the attention read too once
+            // its areas had opened; an attention read that never started holds
+            // nothing back.
+            refuse_with(&mut dom, probe, 0);
+            let recovered = settled(&mut dom).await;
+            assert!(
+                recovered.contains("refusal=None understanding=true agreement=true")
+                    && recovered.contains(&format!("attention={attention_active} ")),
+                "attention list opened {attention_active}: {recovered}"
+            );
+            assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_coded_refusal_of_the_attention_read_names_the_topic_nowhere_in_the_shell() {
+        let mut dom = VirtualDom::new_with_props(ShellHarness, ShellHarnessProps { impact: false });
+        let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
+            reload: Signal::new(0),
+            latch: Signal::new(FrameLatch::default()),
+            refusing: Signal::new(0),
+            concepts_active: Signal::new(false),
+            impact_active: Signal::new(false),
+            attention_active: Signal::new(true),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        // Positive control: the topic is accessible, the shell names it.
+        let before = settled(&mut dom).await;
+        assert!(
+            before.contains("title=Pilot evidence")
+                && before.contains("refusal=None")
+                && before.contains("attention=true"),
+            "{before}"
+        );
+        // The attention read is refused by code: the frame shows its refusal
+        // and the shell names the topic nowhere, though its list still holds
+        // it.
+        refuse_with(&mut dom, probe, 6);
+        let refused = settled(&mut dom).await;
+        assert!(
+            refused.contains("<p>title=</p>")
+                && refused.contains("refusal=Some(TopicUnavailable)")
+                && !refused.contains("Pilot evidence")
+                && !refused.contains(&concepts_topic().to_string()),
+            "{refused}"
+        );
+        // The fresh refusal of the attention read is what propagates to the
+        // whole frame: the latch is held and every other read is dropped too
+        // (not only the attention read hiding itself).
+        assert!(
+            refused.contains("understanding=false agreement=false"),
+            "{refused}"
+        );
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());
+        // Admitted again: the refusal lifts and the shell names the topic.
+        refuse_with(&mut dom, probe, 0);
+        let recovered = settled(&mut dom).await;
+        assert!(
+            recovered.contains("title=Pilot evidence") && recovered.contains("refusal=None"),
+            "{recovered}"
+        );
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_none());
+    }
+
+    #[derive(Clone, Copy)]
+    struct AttentionProbe {
+        reload: Signal<u64>,
+        active: Signal<bool>,
+        latch: Signal<FrameLatch>,
+        /// The requests the read made.
+        calls: Signal<u64>,
+        live: crate::live_updates::LiveState,
+        /// The frame's attention state the harness made.
+        attention: Signal<Option<crate::attention::TopicAttention>>,
+    }
+
+    /// The frame's attention state the way the frame makes it, with a fetch
+    /// that counts its requests and fails at once, and the header's line of
+    /// how current the frame is with the other seven reads fine.
+    #[component]
+    fn AttentionReadsHarness() -> Element {
+        let probe = use_context::<AttentionProbe>();
+        let calls = probe.calls;
+        let attention = crate::attention::use_topic_attention_from(
+            concepts_topic().to_string(),
+            probe.reload,
+            probe.latch,
+            probe.active,
+            move |_topic: String, _minimum: Option<String>| {
+                let mut calls = calls;
+                calls += 1;
+                async move {
+                    Err::<ideapot_wire::ReflectedReadWire<ideapot_wire::AttentionListWire>, _>(
+                        ServerFnError::new("down"),
+                    )
+                }
+            },
+        );
+        use_hook(|| {
+            let mut handed = probe.attention;
+            handed.set(Some(attention));
+        });
+        let fine = ReadStatus {
+            failed: false,
+            updating: false,
+        };
+        let freshness = frame_freshness([
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            attention.read.status(),
+        ]);
+        rsx! {
+            p { "freshness={freshness:?}" }
+        }
+    }
+
+    fn attention_dom() -> (VirtualDom, AttentionProbe) {
+        let mut dom = VirtualDom::new(AttentionReadsHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || AttentionProbe {
+            reload: Signal::new(0),
+            active: Signal::new(false),
+            latch: Signal::new(FrameLatch::default()),
+            calls: Signal::new(0),
+            live: live_state(),
+            attention: Signal::new(None),
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(probe.live);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    /// A confirmed read mark: its answer counts the marks' revision, which
+    /// reads the list again.
+    fn bump_attention_revision(dom: &mut VirtualDom, probe: AttentionProbe) {
+        dom.in_runtime(|| {
+            let attention = (*probe.attention.peek())
+                .expect("the harness hands over the frame's attention state");
+            attention.marks.bump_revision();
+        });
+    }
+
+    /// The runs of the attention read in the latch and the requests it made.
+    fn attention_runs(dom: &mut VirtualDom, probe: AttentionProbe) -> (u64, u64) {
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dom.in_runtime(|| {
+            (
+                probe.latch.peek().runs[FrameRead::Attention as usize].started,
+                *probe.calls.peek(),
+            )
+        })
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_attention_read_starts_only_once_the_overview_or_impact_area_opened() {
+        let (mut dom, probe) = attention_dom();
+        // Before an area that shows the list opened: no request, no run in
+        // the latch, and the header's line is current (the read is neither
+        // failing nor under way), whatever else happens: a read again, a
+        // confirmed read mark.
+        assert_eq!(attention_runs(&mut dom, probe), (0, 0));
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        bump_attention_revision(&mut dom, probe);
+        assert!(
+            settled(&mut dom).await.contains("freshness=Current"),
+            "not started"
+        );
+        assert_eq!(attention_runs(&mut dom, probe), (0, 0));
+        // An area opens: the read starts and asks (and, failing here, says
+        // so).
+        dom.in_runtime(|| {
+            let mut active = probe.active;
+            active.set(true);
+        });
+        assert!(settled(&mut dom).await.contains("freshness=NotCurrent"));
+        let (runs, calls) = attention_runs(&mut dom, probe);
+        assert_eq!(runs, 1);
+        assert!(calls >= 1);
+        // The flag outlives the area: the read keeps following its triggers
+        // after it (a confirmed read mark, the header's Read again).
+        bump_attention_revision(&mut dom, probe);
+        assert_eq!(attention_runs(&mut dom, probe).0, 2);
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        assert_eq!(attention_runs(&mut dom, probe).0, 3);
+    }
+
+    #[test]
+    fn the_attention_read_restarts_on_its_live_kinds_read_again_and_a_confirmed_mark() {
+        use ideapot_wire::{ChangeKind, ChangeNotificationWire};
+        let (mut dom, probe) = attention_dom();
+        dom.in_runtime(|| {
+            let mut active = probe.active;
+            active.set(true);
+        });
+        assert_eq!(attention_runs(&mut dom, probe).0, 1);
+        // The header's Read again.
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        assert_eq!(attention_runs(&mut dom, probe).0, 2);
+        // A confirmed read mark.
+        bump_attention_revision(&mut dom, probe);
+        assert_eq!(attention_runs(&mut dom, probe).0, 3);
+        let notify = |dom: &mut VirtualDom, kind: ChangeKind, topic: Uuid, cursor: &str| {
+            dom.in_runtime(|| {
+                let mut notification = probe.live.notification;
+                notification.set(Some(ChangeNotificationWire {
+                    schema_version: 1,
+                    kind,
+                    topic_id: Some(topic),
+                    cursor: cursor.to_owned(),
+                }));
+            });
+        };
+        // Negative controls: a change of a kind no item follows, and one of
+        // an attention kind in another topic, start nothing.
+        notify(&mut dom, ChangeKind::Share, concepts_topic(), "other-kind");
+        assert_eq!(attention_runs(&mut dom, probe).0, 3);
+        notify(
+            &mut dom,
+            ChangeKind::Agreement,
+            Uuid::from_u128(8),
+            "other-topic",
+        );
+        assert_eq!(attention_runs(&mut dom, probe).0, 3);
+        // Every live change of every kind an item follows reads it again,
+        // whichever area is shown.
+        let mut expected = 3;
+        for (n, kind) in crate::attention::ATTENTION_KINDS.iter().enumerate() {
+            notify(
+                &mut dom,
+                kind.clone(),
+                concepts_topic(),
+                &format!("live-{n}"),
+            );
+            expected += 1;
+            assert_eq!(attention_runs(&mut dom, probe).0, expected, "{kind:?}");
         }
     }
 }

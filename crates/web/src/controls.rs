@@ -422,8 +422,15 @@ pub fn FileControl(
 /// are `alert`. The symbol is drawn by the stylesheet (a `::before` with an
 /// empty alternative text), so it is neither part of the element's text nor
 /// announced; the text carries the meaning, so colour is never the only signal.
+/// `focusable` lets a script move the focus to the message (`tabindex="-1"`):
+/// the outcome of an action whose button goes away with it.
 #[component]
-pub fn FeedbackMessage(id: String, tone: Tone, text: String) -> Element {
+pub fn FeedbackMessage(
+    id: String,
+    tone: Tone,
+    text: String,
+    #[props(default)] focusable: bool,
+) -> Element {
     let role = match tone {
         Tone::Success | Tone::Info => "status",
         Tone::Warning | Tone::Error => "alert",
@@ -433,6 +440,7 @@ pub fn FeedbackMessage(id: String, tone: Tone, text: String) -> Element {
             id: "{id}",
             "data-component": "feedback-message",
             role,
+            tabindex: if focusable { "-1" },
             class: match tone {
                 Tone::Success => "feedback-message feedback-message--success",
                 Tone::Info => "feedback-message feedback-message--info",

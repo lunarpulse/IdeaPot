@@ -1,0 +1,659 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { expect, test } from "@playwright/test";
+import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
+import {
+  announced, attention, attentionHrefs, attentionItems, attentionRead, cliLive, commandId, contextHeader, expectExperienceFloor, failNextRequest, failRequestsUntil,
+  feedbackMessage, formOpener, formUnconfirmedEdited, goToArea, holdNextResponse, impactActions, impactAttention, impactChange, impactRead, itemByKey, loseNextResponse,
+  mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, onlyTopicAndLinks, openHome, openOfficialView, openSession, openTopic, openTopicAttention, pin,
+  questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, refusedTopicRead, reportDefaultViewBudget, routes, run, surfacesOf, urlLine, uuids,
+  workbench, workbenchRoot,
+} from "./support";
+import type { AttentionItemRead, AttentionListRead, Settings, Surfaces } from "./support";
+
+// The one attention-list component (crates/web/src/attention.rs) on the home (S-01), the topic overview (S-02: the next step and the list) and
+// the impact area (S-09), with the topic frame's attention read and read marks; sentences from crates/web/src/i18n/en.rs, items and their
+// sentences from the server (crates/application/src/services/attention/items.rs).
+const OWNER = "tracer_owner";
+const OBSERVER = "tracer_observer";
+const CONSULTANT = "tracer_consultant";
+for (const name of ["IDEAPOT_CLI", "TRACER_OWNER_PASSWORD", "TRACER_OBSERVER_PASSWORD", "TRACER_CONSULTANT_PASSWORD"]) {
+  if (!process.env[name]) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
+}
+
+const understandingReason = "The topic changed after your understanding check at Topic v";
+const reconsiderationReason = "Official version 1 is under reconsideration after a recorded change.";
+const disputeReason = `A claim by ${OBSERVER} disputes another claim.`;
+const ownerDisputeReason = `A claim by ${OWNER} disputes another claim.`;
+const reviewReason = "Evidence you cited changed after you recorded this claim.";
+const categoryLabels: Record<string, string> = {
+  expert_requests: "Expert requests", changes_affecting_me: "Changes that affect you", dissent_and_premises: "Dissent and conditional premises",
+};
+const since = /^Since -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/;
+const markedLine = "Marked as read.";
+const failedLine = "Could not mark as read. Try again.";
+
+type ImpactReviewRead = { topic_version: number; changes: { topic_version: number }[] };
+
+type SurfacesFixture = {
+  directory: string; unique: string; topic: string; ownerId: string; title: string; pages: Page[];
+  /** The observer's two claims (the disputed one cites the public material) and the material. */
+  claims: { cited: string; disputing: string }; material: string;
+  /** The topic version of the material revision: the one change row, which opened reconsideration 1. */
+  t: number;
+  /**
+   * The observer's items: the change made their understanding check not current, opened the reconsideration and asks them to review the
+   * claim that cites the changed material; the dispute came before.
+   */
+  items: { understanding: AttentionItemRead; reconsideration: AttentionItemRead; review: AttentionItemRead; dispute: AttentionItemRead };
+  /** The keys of the observer's last attention read before the change: the items the observer's frame had already seen. */
+  seenBefore: Set<string>;
+  /** The observer's attention read that brought the change's items onto the impact area. */
+  revised: AttentionListRead;
+  /** The observer's impact area was neither reloaded nor left since the revision. */
+  stayed: () => Promise<void>;
+  /** The owner records a claim disputing the observer's cited claim (a new item for every member, announced at once); returns its id. */
+  ownerDispute: () => string;
+  close: () => Promise<void>;
+};
+
+/** The one item of `list` whose reason `matches`. */
+function itemOf(list: AttentionListRead, matches: (reason: string) => boolean): AttentionItemRead {
+  const found = list.items.filter(item => matches(item.reason));
+  expect(found, JSON.stringify(list.items.map(item => item.reason))).toHaveLength(1);
+  return found[0];
+}
+
+/**
+ * Takes a topic to official version 1 (`officialTopic`: owner and observer related and aligned, the consultant a member who is not; every page
+ * ends on the impact area, whose first visit started the frame's attention read), then records a public material, the observer's verified claim
+ * citing it and the observer's second claim that disputes it (an item every member gets, linked only to the two claims: it does not reach the
+ * impact area), and the owner revises the material: one change row at Topic v`t`, which opens reconsideration 1. Every page records its
+ * attention announcements.
+ */
+async function surfacesFixture(browser: Browser, label: string): Promise<SurfacesFixture> {
+  const directory = mkdtempSync(join(tmpdir(), `ideapot-${label}-`));
+  const contexts = await Promise.all([0, 1, 2].map(() => browser.newContext()));
+  const close = async () => {
+    await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+  };
+  try {
+    for (const context of contexts) await context.addInitScript(recordAnnouncements);
+    const pages = await Promise.all(contexts.map(context => context.newPage()));
+    const observer = pages[1];
+    const unique = randomUUID();
+    const tag = unique.slice(0, 8);
+    const official = await officialTopic(directory, unique, pages);
+    const { topic } = official;
+    const as = (handle: string, action: unknown) => workbench(directory, topic, handle, action).target_id;
+    const materialTitle = `Pilot log ${tag}`;
+    const material = as(OWNER, { RegisterMaterial: { filename: "pilot-log.md", title: materialTitle, body: `# ${materialTitle}`, audience: "Topic members", original_location: null, source_revision: null, authored_at_micros: null } });
+    const cited = as(OBSERVER, { RecordClaim: { body: `Pilot covers two teams ${tag}`, form: "Claim", state: "Verified fact", evidence: [{ material_id: material, version: 1 }], condition: null, scope: null, review_result: `The pilot log lists two teams ${tag}` } });
+    const disputing = as(OBSERVER, { RecordClaim: { body: `Only one team joins the pilot ${tag}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } });
+    // The observer's frame reads the dispute live on the impact area: it is known before the change.
+    const disputed = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.reason === disputeReason), cliLive.timeout);
+    as(OBSERVER, { RelateClaim: { claim_id: disputing, related_claim_id: cited, kind: "Disputes" } });
+    const disputedList = (await disputed).list;
+    const dispute = itemOf(disputedList, reason => reason === disputeReason);
+    expect(dispute.links).toEqual([{ label: "Open the disputing claim", anchor: `claim-${disputing}` }, { label: "Open the disputed claim", anchor: `claim-${cited}` }]);
+
+    const stayed = await pin(observer);
+    const changed = impactRead<ImpactReviewRead>(observer, value => value.changes.length === 1, cliLive.timeout);
+    const revisedRead = attentionRead<AttentionListRead>(observer, topic, list => [reconsiderationReason, reviewReason].every(reason => list.items.some(item => item.reason === reason))
+      && list.items.some(item => item.reason.startsWith(understandingReason)), cliLive.timeout);
+    as(OWNER, { ReviseMaterial: { material_id: material, version: 1, filename: "pilot-log.md", body: `# ${materialTitle} v2`, reason: `Second team dropped ${tag}` } });
+    const impact = (await changed).value;
+    const t = impact.changes[0].topic_version;
+    const revised = (await revisedRead).list;
+    const understanding = itemOf(revised, reason => reason.startsWith(understandingReason));
+    const reconsideration = itemOf(revised, reason => reason === reconsiderationReason);
+    expect(understanding).toMatchObject({
+      category: "changes_affecting_me", importance: "normal", action: `Check your understanding again at Topic v${impact.topic_version}.`, read: false,
+      links: [{ label: "Open understanding and stance", anchor: "understanding" }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }],
+    });
+    expect(reconsideration).toMatchObject({
+      category: "dissent_and_premises", importance: "high", read: false,
+      action: "Review the causes, then confirm that no change is needed or state your position on the decision again.",
+      links: [{ label: "Open decision and consensus", anchor: "decision" }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }],
+    });
+    const review = itemOf(revised, reason => reason === reviewReason);
+    expect(review).toMatchObject({
+      category: "changes_affecting_me", importance: "normal", read: false, action: "Review your claim.",
+      links: [{ label: "Open your claim", anchor: `claim-${cited}` }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }],
+    });
+    expect(itemOf(revised, reason => reason === disputeReason).item_key).toBe(dispute.item_key);
+    let disputes = 0;
+    const ownerDispute = () => {
+      const claim = as(OWNER, { RecordClaim: { body: `The pilot needs a third team ${tag} ${++disputes}`, form: "Claim", state: "Uncertainty", evidence: [], condition: null, scope: null, review_result: null } });
+      as(OWNER, { RelateClaim: { claim_id: claim, related_claim_id: cited, kind: "Disputes" } });
+      return claim;
+    };
+    return {
+      directory, unique, topic, ownerId: official.ownerId, title: `Executions ${unique}`, pages, claims: { cited, disputing }, material, t,
+      items: { understanding, reconsideration, review, dispute }, seenBefore: new Set(disputedList.items.map(item => item.item_key)), revised, stayed,
+      ownerDispute, close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+/** The address of a claim of the topic: an attention link's and a change row's (the only places a record's identifier may stand). */
+const claimHref = (topic: string, claim: string) => `${routes.evidence(topic)}#claim-${claim}`;
+
+/**
+ * `seen` names no record but the topic (and `others`, identifiers of other topics the viewer may see) apart from exactly the link addresses
+ * `hrefs`, each of which is there as a link; exempting only one fails.
+ */
+function onlyTopicAndTheseLinks(seen: Surfaces, unique: string, topic: string, hrefs: [string, string], others: string[] = []) {
+  for (const href of hrefs) {
+    expect(seen.html).toContain(`href="${href}"`);
+    expect(seen.tree.split("\n").some(line => urlLine(line, href))).toBe(true);
+  }
+  expect(() => onlyTopicAndLinks(seen, unique, topic, [hrefs[1]], others), "positive control: the first link is scanned when it is not exempted").toThrow();
+  expect(() => onlyTopicAndLinks(seen, unique, topic, [hrefs[0]], others), "positive control: the second link is scanned when it is not exempted").toThrow();
+  onlyTopicAndLinks(seen, unique, topic, hrefs, others);
+}
+
+/** The computed colour, weight and background of one line of an item. */
+const look = (line: Locator) => line.evaluate(element => {
+  const style = getComputedStyle(element);
+  return { color: style.color, weight: style.fontWeight, background: style.backgroundColor };
+});
+
+/** The item's lines and then its links are drawn top to bottom in their order. */
+async function linesInOrder(item: Locator) {
+  const tops = await item.locator("p").evaluateAll(lines => lines.map(line => line.getBoundingClientRect().top));
+  const firstLink = await item.getByRole("link").first().boundingBox();
+  expect(firstLink).not.toBeNull();
+  tops.push(firstLink!.y);
+  for (let index = 1; index < tops.length; index++) expect(tops[index], `line ${index} below line ${index - 1}`).toBeGreaterThan(tops[index - 1]);
+}
+
+/** Counts the read-mark POSTs the page sends from now on. */
+function countMarks(page: Page): () => number {
+  let posts = 0;
+  page.on("request", (request: Request) => {
+    if (request.method() === "POST" && request.url().includes("mark_attention_read")) posts++;
+  });
+  return () => posts;
+}
+
+test("the same change reads alike on the home, the overview and the impact area, reaches the same places, and is absent for a member who cannot see the topic", async ({ browser }, testInfo) => {
+  test.setTimeout(600_000);
+  const fixture = await surfacesFixture(browser, "attention-surfaces-alike");
+  try {
+    const [, observer, consultant] = fixture.pages;
+    const { topic, unique, t, title, material } = fixture;
+    const { understanding, reconsideration, dispute } = fixture.items;
+    const { cited, disputing } = fixture.claims;
+    const changeKeys = [understanding.item_key, reconsideration.item_key];
+    const absolute = (path: string) => new URL(path, observer.url()).href;
+    const impactRow = absolute(`${routes.impact(topic)}#impact-change-v${t}`);
+    const destinations: Record<string, [string, string][]> = {
+      [understanding.item_key]: [["Open understanding and stance", absolute(routes.understanding(topic))], ["Review the impact (S-09)", impactRow]],
+      [reconsideration.item_key]: [["Open decision and consensus", absolute(routes.decision(topic))], ["Review the impact (S-09)", impactRow]],
+    };
+
+    // Live on the observer's impact area, without a reload: the change's two items, in the server's order of the items that reach it, and the
+    // announcement of the newest one to be announced; the dispute does not reach the impact area.
+    const onImpact = (key: string) => impactActions(observer).and(itemByKey(observer, key));
+    for (const key of changeKeys) await expect(onImpact(key)).toHaveCount(1, cliLive);
+    await fixture.stayed();
+    const reaching = fixture.revised.items.filter(reachesImpact);
+    expect(reaching.map(item => item.item_key)).toEqual(expect.arrayContaining(changeKeys));
+    expect(reaching.map(item => item.item_key)).not.toContain(dispute.item_key);
+    await expect.poll(() => impactActions(observer).evaluateAll(items => items.map(item => item.getAttribute("data-item-key")))).toEqual(reaching.map(item => item.item_key));
+    await expect(itemByKey(observer, dispute.item_key)).toHaveCount(0);
+    // The announcement is the newest of every item this read brought that the frame had not seen and that is announced at once (ties: the
+    // smaller key), as `announce` in crates/web/src/attention.rs picks it.
+    const immediate = (item: AttentionItemRead) =>
+      item.category === "dissent_and_premises" || fixture.revised.settings[item.category as keyof Settings] === "immediate";
+    const fresh = fixture.revised.items.filter(item => !fixture.seenBefore.has(item.item_key) && item.announce && immediate(item));
+    expect(fresh.map(item => item.item_key)).toEqual(expect.arrayContaining([reconsideration.item_key]));
+    const newest = [...fresh].sort((a, b) => b.since_micros - a.since_micros || (a.item_key < b.item_key ? -1 : 1))[0];
+    await expect.poll(() => announced(observer)).toContain(`New for you: ${categoryLabels[newest.category]} — ${newest.reason}`);
+    const lines: Record<string, string[]> = {};
+    for (const item of [understanding, reconsideration]) {
+      const shown = await onImpact(item.item_key).locator("p").allInnerTexts();
+      expect(shown.slice(0, 4)).toEqual([
+        `${item.importance === "high" ? "Important" : "Normal"} · ${categoryLabels[item.category]}`, `Reason: ${item.reason}`, `Impact: ${item.impact}`, `Needed action: ${item.action}`,
+      ]);
+      expect(shown.at(-2)).toMatch(since);
+      expect(shown.at(-1)).toBe("Unread");
+      lines[item.item_key] = shown;
+      expect(await attentionHrefs(onImpact(item.item_key))).toEqual(destinations[item.item_key]);
+      // On the impact area itself the S-09 row is a link on the same page.
+      await expect(onImpact(item.item_key).getByRole("link", { name: "Review the impact (S-09)", exact: true })).toHaveAttribute("href", `#impact-change-v${t}`);
+    }
+    const impactPrimary = onImpact(understanding.item_key).getByRole("link", { name: "Open understanding and stance", exact: true });
+    await expectExperienceFloor(attention(observer), { present: [impactPrimary, onImpact(understanding.item_key).getByRole("button", { name: "Mark as read", exact: true })] });
+    // AD-8: the impact area names no record but the topic apart from the change row's links to the cited claim and the material.
+    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, cited), `${routes.evidence(topic)}#material-${material}`]);
+
+    // The home: the same lines with the topic's title, the same places; the dispute is listed here (positive control). The home also lists the
+    // account's other topics and their items: their identifiers are collected from the reads that brought them (the topic list, and the home
+    // attention read without this topic's items), and this topic's records are kept out of them.
+    const others = new Set<string>();
+    let topicLists = 0;
+    const collect = async (response: Response) => {
+      if (!response.ok() || !response.url().includes("list_topics_reflected")) return;
+      const body = await response.json().catch(() => null);
+      if (body?.status !== "ready") return;
+      for (const id of JSON.stringify(body.value).match(uuids) ?? []) others.add(id.toLowerCase());
+      topicLists++;
+    };
+    observer.on("response", collect);
+    const homeRead = attentionRead<AttentionListRead>(observer, null, list => [...changeKeys, dispute.item_key].every(key => list.items.some(item => item.item_key === key)));
+    await openHome(observer);
+    const homeList = (await homeRead).list;
+    await expect.poll(() => topicLists).toBeGreaterThan(0);
+    observer.off("response", collect);
+    for (const id of JSON.stringify(homeList.items.filter(item => item.topic_id !== topic)).match(uuids) ?? []) others.add(id.toLowerCase());
+    others.delete(topic);
+    for (const own of [cited, disputing, material]) expect(others.has(own), `${own} is this topic's record`).toBe(false);
+    for (const key of changeKeys) {
+      await expect(itemByKey(observer, key).locator("p")).toHaveText([lines[key][0], `Topic: ${title}`, ...lines[key].slice(1)]);
+      expect(await attentionHrefs(itemByKey(observer, key))).toEqual(destinations[key]);
+    }
+    await expect(itemByKey(observer, dispute.item_key)).toHaveCount(1);
+    const homePrimary = itemByKey(observer, understanding.item_key).getByRole("link", { name: "Open understanding and stance", exact: true });
+    await expectExperienceFloor(attention(observer), {
+      present: [homePrimary, itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true }), attention(observer).getByRole("button", { name: "Mark all as read", exact: true })],
+    });
+    await reportDefaultViewBudget(observer, testInfo, "home", homePrimary);
+    // AD-8: the whole home names no record of this topic but the dispute's two claim links.
+    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, disputing), claimHref(topic, cited)], [...others]);
+
+    // The overview: the next step is the server's first item (the reconsideration), the list the rest; the same lines and places.
+    const overview = await openTopicAttention<AttentionListRead>(observer, topic);
+    expect(overview.items[0].item_key).toBe(reconsideration.item_key);
+    await expect(nextStep(observer).getByRole("listitem")).toHaveAttribute("data-item-key", reconsideration.item_key);
+    for (const key of changeKeys) {
+      await expect(itemByKey(observer, key).locator("p")).toHaveText(lines[key]);
+      expect(await attentionHrefs(itemByKey(observer, key))).toEqual(destinations[key]);
+    }
+    await expect(attentionItems(observer).and(itemByKey(observer, dispute.item_key))).toHaveCount(1);
+    const nextMark = nextStep(observer).getByRole("button", { name: "Mark as read", exact: true });
+    await expectExperienceFloor(nextStep(observer), { present: [nextStep(observer).getByRole("link", { name: "Open decision and consensus", exact: true }), nextMark] });
+    await expectExperienceFloor(attention(observer), {
+      present: [
+        itemByKey(observer, understanding.item_key).getByRole("link", { name: "Open understanding and stance", exact: true }),
+        itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true }),
+        attention(observer).getByRole("button", { name: "Mark all as read", exact: true }),
+        attention(observer).getByRole("link", { name: "Notification settings", exact: true }),
+      ],
+    });
+    onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, disputing), claimHref(topic, cited)]);
+
+    // The impact area of this document, from the frame's read: the same lines and places.
+    await goToArea(observer, "impact");
+    for (const key of changeKeys) {
+      await expect(onImpact(key).locator("p")).toHaveText(lines[key]);
+      expect(await attentionHrefs(onImpact(key))).toEqual(destinations[key]);
+    }
+    await expect(itemByKey(observer, dispute.item_key)).toHaveCount(0);
+
+    // Under the Official view the next step, the list and the impact area's items stay; a claim link turns the exploration view on.
+    await goToArea(observer, "overview");
+    await openOfficialView(observer);
+    await expect(contextHeader(observer).getByRole("button", { name: "Official view", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(nextStep(observer).getByRole("listitem")).toHaveAttribute("data-item-key", reconsideration.item_key);
+    for (const key of [understanding.item_key, dispute.item_key]) await expect(attentionItems(observer).and(itemByKey(observer, key))).toBeVisible();
+    await goToArea(observer, "impact");
+    for (const key of changeKeys) await expect(onImpact(key)).toBeVisible();
+    await goToArea(observer, "overview");
+    await itemByKey(observer, dispute.item_key).getByRole("link", { name: "Open the disputing claim", exact: true }).click();
+    await observer.waitForURL(url => url.pathname === routes.evidence(topic) && url.hash === `#claim-${disputing}`);
+    await ready(observer);
+    await expect(contextHeader(observer).getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(observer.locator(`[id="claim-${disputing}"]`)).toBeInViewport();
+
+    // The consultant is not related: neither of the change's items, on the overview or on the impact area, which says nothing needs the
+    // consultant here while it shows the same change row; the dispute is the consultant's too (positive control).
+    const consultantList = await openTopicAttention<AttentionListRead>(consultant, topic);
+    expect(consultantList.items.map(item => item.item_key)).toContain(dispute.item_key);
+    for (const key of changeKeys) {
+      expect(consultantList.items.map(item => item.item_key)).not.toContain(key);
+      await expect(itemByKey(consultant, key)).toHaveCount(0);
+    }
+    await expect(itemByKey(consultant, dispute.item_key)).toHaveCount(1);
+    await goToArea(consultant, "impact");
+    await expect(impactAttention(consultant).getByText("Nothing here needs your action.", { exact: true })).toBeVisible();
+    await expect(impactChange(consultant, t)).toBeVisible();
+    for (const key of [...changeKeys, dispute.item_key]) await expect(itemByKey(consultant, key)).toHaveCount(0);
+
+    // Removed from the topic, the consultant has none of its items on the home and the frame's one refusal screen on the overview and the impact area.
+    run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", fixture.ownerId, "--member-handle", CONSULTANT]);
+    const removedHome = attentionRead<AttentionListRead>(consultant, null, () => true);
+    await openHome(consultant);
+    expect((await removedHome).list.items.filter(item => item.topic_id === topic)).toEqual([]);
+    await expect(itemByKey(consultant, dispute.item_key)).toHaveCount(0);
+    await noLeaks(consultant, [title, topic, dispute.item_key, cited, disputing]);
+    for (const path of [routes.topic(topic), routes.impact(topic)]) {
+      await refusedTopicRead(consultant, path, topic);
+      await expect(attention(consultant)).toHaveCount(0);
+      await noLeaks(consultant, [title, dispute.item_key]);
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("read marks and importance never read as agreement or alignment, and a mark made on the impact area holds everywhere", async ({ browser }) => {
+  test.setTimeout(600_000);
+  const fixture = await surfacesFixture(browser, "attention-surfaces-marks");
+  try {
+    const observer = fixture.pages[1];
+    const { topic } = fixture;
+    const { understanding, reconsideration, review, dispute } = fixture.items;
+
+    // S-07 and S-08 as the observer sees them before any mark.
+    const sections = await memberSections(observer, topic);
+
+    // The impact area's first visit in this document shows the frame's read; the mark's outcome is the impact part's own line, focused.
+    const listed = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.item_key === understanding.item_key));
+    await goToArea(observer, "impact");
+    await listed;
+    await markRead(observer, topic, understanding.item_key);
+    const impactOutcome = impactAttention(observer).locator("#impact-attention-mark-outcome");
+    await expect(impactOutcome).toHaveText(markedLine);
+    await expect(impactOutcome).toBeFocused();
+
+    // The overview and the home show it read, without the button.
+    const overview = await openTopicAttention<AttentionListRead>(observer, topic);
+    expect(overview.items.find(item => item.item_key === understanding.item_key)?.read).toBe(true);
+    await expect(itemByKey(observer, understanding.item_key).locator("p").last()).toHaveText("Read");
+    await expect(itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
+    const homeRead = attentionRead<AttentionListRead>(observer, null, list => list.items.some(item => item.item_key === understanding.item_key && item.read));
+    await openHome(observer);
+    await homeRead;
+    await expect(itemByKey(observer, understanding.item_key).locator("p").last()).toHaveText("Read");
+    await expect(itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
+    // A read mark records nothing on S-07 or S-08.
+    expect(await memberSections(observer, topic)).toEqual(sections);
+
+    // Read and Unread, Important and Normal differ only in their words: the same colour, weight and background, the state in the colour of the
+    // Since line; no symbol and no feedback message in an item.
+    await openTopicAttention<AttentionListRead>(observer, topic);
+    const readItem = itemByKey(observer, understanding.item_key);
+    const unreadItem = itemByKey(observer, dispute.item_key);
+    await expect(readItem).toHaveAttribute("data-read", "true");
+    await expect(unreadItem).toHaveAttribute("data-read", "false");
+    await expect(readItem.locator("p").last()).toHaveText("Read");
+    await expect(unreadItem.locator("p").last()).toHaveText("Unread");
+    expect(await look(readItem.locator("p").last())).toEqual(await look(unreadItem.locator("p").last()));
+    expect((await look(unreadItem.locator("p").last())).color).toBe((await look(unreadItem.locator("p").filter({ hasText: since }))).color);
+    expect([understanding.importance, dispute.importance, reconsideration.importance]).toEqual(["normal", "high", "high"]);
+    await expect(readItem).toHaveAttribute("data-importance", "normal");
+    await expect(unreadItem).toHaveAttribute("data-importance", "high");
+    await expect(readItem.locator("p").first()).toHaveText("Normal · Changes that affect you");
+    await expect(unreadItem.locator("p").first()).toHaveText("Important · Dissent and conditional premises");
+    expect(await look(readItem.locator("p").first())).toEqual(await look(unreadItem.locator("p").first()));
+    for (const key of [understanding.item_key, dispute.item_key, reconsideration.item_key]) {
+      await expect(itemByKey(observer, key)).toBeVisible();
+      await expect(itemByKey(observer, key).locator('[aria-hidden="true"]')).toHaveCount(0);
+      await expect(feedbackMessage(itemByKey(observer, key))).toHaveCount(0);
+    }
+
+    // A mark that never reaches the server: the next step's own failure line (not the list's), the button stays; pressed again, the same request
+    // is sent and recorded.
+    const nextItem = nextStep(observer).getByRole("listitem");
+    await expect(nextItem).toHaveAttribute("data-item-key", reconsideration.item_key);
+    const nextMark = nextItem.getByRole("button", { name: "Mark as read", exact: true });
+    const nextOutcome = nextStep(observer).locator("#next-step-mark-outcome");
+    const listOutcome = attention(observer).locator("#attention-mark-outcome");
+    const failed = await failNextRequest(observer, "mark_attention_read");
+    await nextMark.click();
+    await expect(nextOutcome).toHaveText(failedLine);
+    await expect(nextOutcome).toHaveAttribute("role", "alert");
+    await expect(listOutcome).toHaveCount(0);
+    await expect(nextMark).toBeVisible();
+    await expectExperienceFloor(nextStep(observer), { present: [nextMark, nextOutcome] });
+    const failedBody = failed();
+    expect(JSON.parse(failedBody)).toEqual({ request: { command_id: commandId, topic_id: topic, item_keys: [reconsideration.item_key] } });
+    const [again] = await Promise.all([
+      observer.waitForResponse(response => response.request().method() === "POST" && response.url().includes("mark_attention_read")),
+      nextMark.click(),
+    ]);
+    expect(again.ok()).toBe(true);
+    expect(again.request().postData()).toBe(failedBody);
+    await expect(nextOutcome).toHaveText(markedLine);
+    await expect(nextOutcome).toHaveAttribute("role", "status");
+    await expect(observer.getByRole("status").filter({ hasText: /^Marked as read\.$/ })).toHaveCount(1);
+    await expect(listOutcome).toHaveCount(0);
+    await expect(nextItem.locator("p").last()).toHaveText("Read");
+    await expect(nextMark).toHaveCount(0);
+
+    // A mark whose answer is lost after the server recorded it: the list's failure line until the next read shows the key read, which settles it.
+    const listItem = attentionItems(observer).and(itemByKey(observer, dispute.item_key));
+    const listMark = listItem.getByRole("button", { name: "Mark as read", exact: true });
+    const marks = countMarks(observer);
+    const settled = attentionRead<AttentionListRead>(observer, topic, list => list.items.find(item => item.item_key === dispute.item_key)?.read === true);
+    const releaseRead = await holdNextResponse(observer, "read_attention_reflected");
+    const lost = await loseNextResponse(observer, "mark_attention_read");
+    await listMark.click();
+    await expect(listOutcome).toHaveText(failedLine);
+    await expect(listOutcome).toHaveAttribute("role", "alert");
+    await expect(nextOutcome).toHaveCount(0);
+    // The unknown request can be sent again whatever the list shows: its own control, in the part's outcome line.
+    const resendMark = attention(observer).getByRole("button", { name: "Send the mark again", exact: true });
+    await expect(resendMark).toBeVisible();
+    await expectExperienceFloor(attention(observer), { present: [listMark, listOutcome, resendMark] });
+    expect(JSON.parse(lost().body)).toEqual({ request: { command_id: commandId, topic_id: topic, item_keys: [dispute.item_key] } });
+    await releaseRead();
+    await settled;
+    await expect(resendMark).toHaveCount(0);
+    await expect(listOutcome).toHaveCount(0);
+    await expect(listItem.locator("p").last()).toHaveText("Read");
+    await expect(listMark).toHaveCount(0);
+    expect(marks()).toBe(1);
+
+    // While a mark is unconfirmed (its answer lost, no read has confirmed it yet), another item cannot be marked: nothing is sent and the part
+    // that was pressed says the earlier submission must be confirmed first; the earlier one sent again unchanged is the same command, and then the
+    // other item marks. A new dissent (the owner's dispute) is the overview's next step now: the other item is in another part.
+    const ownerDisputeRead = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.reason === ownerDisputeReason), cliLive.timeout);
+    fixture.ownerDispute();
+    const ownerItem = itemOf((await ownerDisputeRead).list, reason => reason === ownerDisputeReason);
+    await expect(nextItem).toHaveAttribute("data-item-key", ownerItem.item_key, cliLive);
+    const ownerMark = nextItem.getByRole("button", { name: "Mark as read", exact: true });
+    const reviewItem = attentionItems(observer).and(itemByKey(observer, review.item_key));
+    const reviewMark = reviewItem.getByRole("button", { name: "Mark as read", exact: true });
+    const releaseHeld = await holdNextResponse(observer, "read_attention_reflected");
+    const lostReview = await loseNextResponse(observer, "mark_attention_read");
+    await reviewMark.click();
+    await expect(listOutcome).toHaveText(failedLine);
+    const lostReviewBody = lostReview().body;
+    expect(JSON.parse(lostReviewBody)).toEqual({ request: { command_id: commandId, topic_id: topic, item_keys: [review.item_key] } });
+    expect(marks()).toBe(2);
+    await ownerMark.click();
+    await expect(nextOutcome).toHaveText(formUnconfirmedEdited);
+    await expect(nextOutcome).toHaveAttribute("role", "alert");
+    await expect(listOutcome).toHaveCount(0);
+    await expect(ownerMark).toBeVisible();
+    await expectExperienceFloor(nextStep(observer), { present: [ownerMark, nextOutcome] });
+    expect(marks()).toBe(2);
+    const [resent] = await Promise.all([
+      observer.waitForResponse(response => response.request().method() === "POST" && response.url().includes("mark_attention_read")),
+      reviewMark.click(),
+    ]);
+    expect(resent.ok()).toBe(true);
+    expect(resent.request().postData()).toBe(lostReviewBody);
+    await expect(listOutcome).toHaveText(markedLine);
+    await expect(nextOutcome).toHaveCount(0);
+    const reviewRead = attentionRead<AttentionListRead>(observer, topic, list => list.items.find(item => item.item_key === review.item_key)?.read === true);
+    await releaseHeld();
+    await reviewRead;
+    await expect(reviewItem.locator("p").last()).toHaveText("Read");
+    await expect(reviewMark).toHaveCount(0);
+    await markRead(observer, topic, ownerItem.item_key);
+    await expect(nextOutcome).toHaveText(markedLine);
+    expect(marks()).toBe(4);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the frame keeps the attention read and marks across areas, and the attention list holds the floor at 390 wide", async ({ browser }) => {
+  test.setTimeout(600_000);
+  const fixture = await surfacesFixture(browser, "attention-surfaces-frame");
+  try {
+    const observer = fixture.pages[1];
+    const { topic } = fixture;
+    const { understanding, reconsideration, review, dispute } = fixture.items;
+
+    // A first attention read that fails, on the home and on the overview: the error line and Read again, both on the floor; Read again reads the
+    // list (on the overview it reads the whole frame again). Every attention read fails until the server is reachable again, so a live
+    // update or a reconnect cannot hide the failure.
+    const loadFailed = attention(observer).locator("#attention-load-failed");
+    const listReadAgain = attention(observer).getByRole("button", { name: "Read again", exact: true });
+    const homeFailing = await failRequestsUntil(observer, "read_attention_reflected");
+    await openHome(observer);
+    await expect(loadFailed).toHaveText("Attention items could not be loaded.");
+    await expect(loadFailed).toHaveAttribute("role", "alert");
+    await expect(listReadAgain).toHaveAttribute("id", "attention-read-again");
+    await expectExperienceFloor(attention(observer), { present: [listReadAgain, loadFailed] });
+    expect(homeFailing.aborted()).toBeGreaterThan(0);
+    await homeFailing.restore();
+    const homeRecovered = attentionRead<AttentionListRead>(observer, null, list => list.items.some(item => item.item_key === understanding.item_key));
+    await listReadAgain.click();
+    await homeRecovered;
+    await expect(loadFailed).toHaveCount(0);
+    await expect(listReadAgain).toHaveCount(0);
+    await expect(itemByKey(observer, understanding.item_key)).toBeVisible();
+    const topicFailing = await failRequestsUntil(observer, "read_attention_reflected");
+    await openTopic(observer, topic);
+    await expect(loadFailed).toHaveText("Attention items could not be loaded.");
+    await expect(loadFailed).toHaveAttribute("role", "alert");
+    await expect(listReadAgain).toHaveAttribute("id", "attention-read-again");
+    await expect(nextStep(observer).getByRole("listitem")).toHaveCount(0);
+    await expectExperienceFloor(attention(observer), { present: [listReadAgain, loadFailed] });
+    expect(topicFailing.aborted()).toBeGreaterThan(0);
+    await topicFailing.restore();
+    const topicRecovered = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.item_key === dispute.item_key));
+    await listReadAgain.click();
+    await topicRecovered;
+    await expect(loadFailed).toHaveCount(0);
+    await expect(listReadAgain).toHaveCount(0);
+    await expect(nextStep(observer).getByRole("listitem")).toHaveAttribute("data-item-key", reconsideration.item_key);
+
+    // A mark pressed on the overview's list and answered while the observer works in another area: the answer settles the frame's state without
+    // pulling the focus, and the overview shows it on return without taking the focus either.
+    await openTopicAttention<AttentionListRead>(observer, topic);
+    const listItem = attentionItems(observer).and(itemByKey(observer, dispute.item_key));
+    const confirmed = attentionRead<AttentionListRead>(observer, topic, list => list.items.find(item => item.item_key === dispute.item_key)?.read === true);
+    const release = await holdNextResponse(observer, "mark_attention_read");
+    await listItem.getByRole("button", { name: "Mark as read", exact: true }).click();
+    await goToArea(observer, "evidence");
+    // The router move focuses the screen's main region twice: at once and again two animation frames after the area drew
+    // (`focus_main_when_settled`). Only when both have happened is the opener's focus the person's own and not taken from them a moment later:
+    // wait for the first, then for animation frames to pass, and see the main region still focused.
+    await expect(mainContent(observer)).toBeFocused();
+    await observer.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+    await expect(mainContent(observer)).toBeFocused();
+    const opener = formOpener(workbenchRoot(observer), "Register material");
+    const active = () => observer.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+    await opener.focus();
+    await expect(opener).toBeFocused();
+    const reread = attentionRead<AttentionListRead>(observer, topic, list => list.items.find(item => item.item_key === dispute.item_key)?.read === true);
+    const answer = await release();
+    expect(answer.ok()).toBe(true);
+    await confirmed;
+    await reread;
+    await expect.poll(active, { message: "the focus stays on the opener (the id or tag of what holds it is the value)" }).toBe("register-material-toggle");
+    await expect(opener).toBeFocused();
+    await goToArea(observer, "overview");
+    await expect(listItem.locator("p").last()).toHaveText("Read");
+    await expect(listItem.getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
+    const listOutcome = attention(observer).locator("#attention-mark-outcome");
+    await expect(listOutcome).toHaveText(markedLine);
+    await expect(listOutcome).not.toBeFocused();
+
+    // An answer that arrives while the observer types in a field of the same page (the private panel's question) leaves the focus and the text
+    // where they are; the list's outcome line says it without taking the focus.
+    await openSession(observer);
+    const field = questionInput(observer);
+    const typed = `A question typed while a mark is answered ${fixture.unique}`;
+    const reviewItem = attentionItems(observer).and(itemByKey(observer, review.item_key));
+    const releaseMark = await holdNextResponse(observer, "mark_attention_read");
+    await reviewItem.getByRole("button", { name: "Mark as read", exact: true }).click();
+    await field.click();
+    await field.fill(typed);
+    await expect(field).toBeFocused();
+    const reviewRead = attentionRead<AttentionListRead>(observer, topic, list => list.items.find(item => item.item_key === review.item_key)?.read === true);
+    expect((await releaseMark()).ok()).toBe(true);
+    await reviewRead;
+    await expect(reviewItem.locator("p").last()).toHaveText("Read");
+    await expect(listOutcome).toHaveText(markedLine);
+    await expect(listOutcome).not.toBeFocused();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(typed);
+
+    // 390 wide: one column on each surface, every control of the attention list on the floor, the lines and links in their order.
+    await observer.setViewportSize({ width: 390, height: 844 });
+    const homeRead = attentionRead<AttentionListRead>(observer, null, list => list.items.some(item => item.item_key === understanding.item_key));
+    await openHome(observer);
+    await homeRead;
+    const homeItem = itemByKey(observer, understanding.item_key);
+    await expectExperienceFloor(attention(observer), {
+      present: [
+        homeItem.getByRole("link", { name: "Open understanding and stance", exact: true }), homeItem.getByRole("button", { name: "Mark as read", exact: true }),
+        attention(observer).getByRole("button", { name: "Mark all as read", exact: true }),
+      ],
+    });
+    await linesInOrder(homeItem);
+    await openTopicAttention<AttentionListRead>(observer, topic);
+    const nextItem = nextStep(observer).getByRole("listitem");
+    await expectExperienceFloor(nextStep(observer), {
+      present: [nextItem.getByRole("link", { name: "Open decision and consensus", exact: true }), nextItem.getByRole("button", { name: "Mark as read", exact: true })],
+    });
+    await linesInOrder(nextItem);
+    const overviewItem = itemByKey(observer, understanding.item_key);
+    await expectExperienceFloor(attention(observer), {
+      present: [
+        overviewItem.getByRole("link", { name: "Open understanding and stance", exact: true }), overviewItem.getByRole("button", { name: "Mark as read", exact: true }),
+        attention(observer).getByRole("button", { name: "Mark all as read", exact: true }), attention(observer).getByRole("link", { name: "Notification settings", exact: true }),
+      ],
+    });
+    await linesInOrder(overviewItem);
+    await goToArea(observer, "impact");
+    const impactItem = impactActions(observer).and(itemByKey(observer, understanding.item_key));
+    await expectExperienceFloor(attention(observer), {
+      present: [impactItem.getByRole("link", { name: "Open understanding and stance", exact: true }), impactItem.getByRole("button", { name: "Mark as read", exact: true })],
+    });
+    await linesInOrder(impactItem);
+
+    // Announcements in this document: a new item is announced once; a read that brings nothing new clears the line; moving overview → impact →
+    // overview announces nothing again (a part that mounts showing the frame's line is not an announcement); and the same sentence for the
+    // next new item is recorded again (the recorder keeps repeats).
+    await goToArea(observer, "overview");
+    const start = await announced(observer);
+    const ownerAnnouncement = `New for you: Dissent and conditional premises — ${ownerDisputeReason}`;
+    const firstNew = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.reason === ownerDisputeReason), cliLive.timeout);
+    fixture.ownerDispute();
+    const firstOwnerItem = itemOf((await firstNew).list, reason => reason === ownerDisputeReason);
+    await expect(itemByKey(observer, firstOwnerItem.item_key)).toBeVisible(cliLive);
+    await expect.poll(() => announced(observer), cliLive).toEqual([...start, ownerAnnouncement]);
+    const cleared = attentionRead<AttentionListRead>(observer, topic, list => list.items.some(item => item.item_key === firstOwnerItem.item_key));
+    await readAgainButton(observer).click();
+    await cleared;
+    await expect(attention(observer).locator("#attention-announcement")).toHaveText("");
+    const settledHistory = await announced(observer);
+    expect(settledHistory).toEqual([...start, ownerAnnouncement]);
+    await goToArea(observer, "impact");
+    for (const key of [understanding.item_key, reconsideration.item_key]) await expect(impactActions(observer).and(itemByKey(observer, key))).toBeVisible();
+    await goToArea(observer, "overview");
+    await expect(itemByKey(observer, firstOwnerItem.item_key)).toBeVisible();
+    expect(await announced(observer)).toEqual(settledHistory);
+    const secondNew = attentionRead<AttentionListRead>(observer, topic, list => list.items.filter(item => item.reason === ownerDisputeReason).length === 2, cliLive.timeout);
+    fixture.ownerDispute();
+    await secondNew;
+    await expect.poll(() => announced(observer), cliLive).toEqual([...settledHistory, ownerAnnouncement]);
+  } finally {
+    await fixture.close();
+  }
+});

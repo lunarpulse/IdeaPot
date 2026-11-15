@@ -2576,21 +2576,48 @@ fn text_of(html: &str) -> String {
 /// came. The English render is the control.
 #[test]
 fn the_impact_area_renders_korean() {
-    use crate::impact_review::tests::{busy_review, executions_waiting, render_area_in};
+    use crate::impact_review::tests::{
+        busy_review, executions_waiting, render_area_with_attention,
+    };
+    use ideapot_wire::{AttentionCategoryWire, AttentionLinkWire, AttentionScreenWire};
     let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
-    let korean = render_area_in(ko, Some(busy_review()), Some(executions_waiting()));
-    let english = render_area_in(en, Some(busy_review()), Some(executions_waiting()));
+    // The viewer's one attention item that reaches the area: what it says is
+    // the server's; what the area says around it is the catalog's.
+    let mut item =
+        crate::attention::fixtures::item("a", AttentionCategoryWire::ChangesAffectingMe, 1_000_000);
+    item.links = vec![AttentionLinkWire {
+        label: "Review the impact (S-09)".into(),
+        anchor: "impact-change-v5".into(),
+        screen: AttentionScreenWire::Impact,
+    }];
+    let attention = crate::attention::fixtures::list(
+        Some(item.topic_id),
+        crate::attention::fixtures::immediate(),
+        vec![item],
+    );
+    let render = |t| {
+        render_area_with_attention(
+            t,
+            Some(busy_review()),
+            Some(executions_waiting()),
+            Some(attention.clone()),
+        )
+    };
+    let (korean, english) = (render(ko), render(en));
     assert_korean(
         &korean,
         &english,
         vec![
             Msg::ActionRecheck { topic_version: 9 },
-            Msg::ActionConfirmNoChange { reconsideration: 1 },
-            Msg::ActionJudgeExecution { number: 1 },
-            Msg::ActionJudgeObjection {
-                number: 2,
-                objector: "consultant".into(),
-            },
+            Msg::AttentionIntro,
+            Msg::AttentionReason("Reason a.".into()),
+            Msg::AttentionImpact("Impact a.".into()),
+            Msg::AttentionAction("Action a.".into()),
+            Msg::AttentionSince(crate::workbench::utc(1_000_000)),
+            Msg::AttentionUnread,
+            Msg::AttentionMarkRead,
+            Msg::AttentionImportanceNormal,
+            Msg::AttentionCategoryChanges,
             Msg::ChangesLine {
                 changes: 1,
                 newest: 5,
@@ -2634,7 +2661,7 @@ fn the_impact_area_renders_korean() {
         &english,
         vec![
             Msg::ImpactReviewHeading,
-            Msg::ImpactActionsHeading,
+            Msg::AttentionHeading,
             Msg::ImpactChangedHeading,
             Msg::ImpactCurrentHeading,
             Msg::ScopeHeading,

@@ -36,11 +36,9 @@ const SERVER_SRC: &str = "crates/server/src";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Checks {
-    /// T1–T4.
-    Text,
     /// C1, C2 (and T4).
     Classes,
-    /// All of the above.
+    /// T1–T4 and C1, C2.
     Both,
     /// T4 only (the catalog values).
     SurfaceCodes,
@@ -48,7 +46,7 @@ enum Checks {
 
 impl Checks {
     fn text(self) -> bool {
-        matches!(self, Checks::Text | Checks::Both)
+        matches!(self, Checks::Both)
     }
     fn classes(self) -> bool {
         matches!(self, Checks::Classes | Checks::Both)
@@ -123,9 +121,24 @@ const SCOPE: &[ScopeEntry] = &[
     ScopeEntry {
         path: "crates/web/src/attention.rs",
         items: Some(&[
+            "LinkPlace",
+            "link_href",
+            "reaches_impact",
+            "AttentionPart",
+            "AttentionView",
+            "AttentionMarks",
+            "use_attention_marks",
+            "TopicAttention",
+            "use_topic_attention",
+            "use_topic_attention_from",
+            "use_attention_read_from",
+            "HomeAttention",
+            "use_home_attention",
             "AttentionList",
             "AttentionSection",
+            "AttentionItems",
             "AttentionItem",
+            "AttentionOutcome",
             "category_label",
             "importance_label",
             "delivery_label",
@@ -134,10 +147,8 @@ const SCOPE: &[ScopeEntry] = &[
             "premise_line",
             "conditions_line",
             "announce",
-            "use_attention",
-            "AttentionFirstItem",
         ]),
-        checks: Checks::Text,
+        checks: Checks::Both,
     },
     ScopeEntry {
         path: "crates/web/src/overview.rs",

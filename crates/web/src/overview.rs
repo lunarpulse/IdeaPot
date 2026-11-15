@@ -12,7 +12,10 @@ use ideapot_wire::agreement::{DecisionUnderstandingWire, TopicAgreementWire};
 use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
 
-use crate::attention::{use_attention, AttentionFirstItem, AttentionSection, AttentionState};
+use crate::attention::{
+    AttentionItems, AttentionMarks, AttentionOutcome, AttentionPart, AttentionSection,
+    AttentionView,
+};
 use crate::context_header::{ContentView, TopicContext};
 use crate::context_summary::ContextSummary;
 use crate::i18n::{use_text, Msg, Text};
@@ -29,7 +32,15 @@ pub(crate) fn Overview(id: String) -> Element {
     let state = use_context::<TopicFrameState>();
     let context = use_context::<TopicContext>();
     let hydrated = use_hydrated();
-    let attention = use_attention(Some(id.clone()));
+    // The attention list's read starts the first time the overview opens and
+    // then lives with the frame: the screen only shows it.
+    let mut attention_active = state.attention.active;
+    use_effect(move || {
+        if !*attention_active.peek() {
+            attention_active.set(true);
+        }
+    });
+    let read_again = context.read_again;
     // A document load or a router move to an address with a fragment.
     use_effect(crate::section_scroll::scroll_to_location_hash_when_drawn);
     let Some(snapshot) = state.workbench.snapshot() else {
@@ -42,7 +53,12 @@ pub(crate) fn Overview(id: String) -> Element {
             cursor: snapshot.cursor.clone(),
             official: (context.view)() == ContentView::Official,
             hydrated: hydrated(),
-            attention,
+            attention: state.attention.view(),
+            marks: state.attention.marks,
+            onretry: move |()| {
+                let mut read_again = read_again;
+                read_again += 1;
+            },
             detail_request: state.detail_request,
             understanding: state.understanding.snapshot().map(|read| read.data.clone()),
             agreement: state.agreement.snapshot().map(|read| read.data.clone()),
@@ -50,7 +66,8 @@ pub(crate) fn Overview(id: String) -> Element {
     }
 }
 
-/// What the overview shows for one workbench read and one attention read.
+/// What the overview shows for one workbench read and the frame's attention
+/// read.
 #[component]
 pub(crate) fn OverviewView(
     topic_id: String,
@@ -58,7 +75,10 @@ pub(crate) fn OverviewView(
     cursor: String,
     official: bool,
     hydrated: bool,
-    attention: AttentionState,
+    attention: AttentionView,
+    marks: AttentionMarks,
+    /// The header's Read again: what the list's own Read again does.
+    onretry: EventHandler<()>,
     detail_request: Signal<Option<crate::topic_frame::DetailRequest>>,
     /// The frame's understanding and agreement reads, once they are applied:
     /// the state lines of the two areas say the viewer's own states.
@@ -73,9 +93,7 @@ pub(crate) fn OverviewView(
             "data-area": "overview",
             "data-hydrated": "{hydrated}",
             "data-reflected-cursor": "{cursor}",
-            if !attention.hidden {
-                NextStep { topic_id: id.clone(), attention: attention.clone() }
-            }
+            NextStep { topic_id: id.clone(), attention: attention.clone(), marks }
             if official {
                 crate::official::OfficialContent {
                     key: "official-{id}",
@@ -87,16 +105,12 @@ pub(crate) fn OverviewView(
             div { hidden: official,
                 ContextSummary { data: data.clone(), current: Area::Overview, related_members: true }
             }
-            if !attention.hidden {
-                AttentionSection {
-                    home: false,
-                    list: attention.list.clone(),
-                    failed: attention.failed,
-                    announcement: attention.announcement.clone(),
-                    onretry: move |_| attention.retry.call(()),
-                    oncommitted: move |_| attention.committed.call(()),
-                    skip_first: true,
-                }
+            AttentionSection {
+                part: AttentionPart::List,
+                view: attention,
+                marks,
+                onretry,
+                skip_first: true,
             }
             AreaStatus { data, understanding, agreement }
             crate::client_relay::ClientRelaySummary { key: "client-relay-summary-{id}", topic_id: id.clone() }
@@ -108,13 +122,26 @@ pub(crate) fn OverviewView(
 /// The first thing that needs the person's attention, as guidance rather than
 /// an order: every area and every allowed action stays available.
 #[component]
-fn NextStep(topic_id: String, attention: AttentionState) -> Element {
+pub(crate) fn NextStep(
+    topic_id: String,
+    attention: AttentionView,
+    marks: AttentionMarks,
+) -> Element {
     let t = use_text();
-    let first = attention.list.as_ref().and_then(|list| {
+    let first = attention.list.as_deref().and_then(|list| {
         list.items
             .first()
             .map(|item| (list.scope_topic_id, item.clone()))
     });
+    // The outcome line is the section's, not the keyed item's: a live read
+    // that replaces the first item before the answer comes leaves it standing,
+    // and it shows only the outcome of the item it draws.
+    let first_keys: Option<Vec<String>> = Some(
+        first
+            .iter()
+            .map(|(_, item)| item.item_key.clone())
+            .collect(),
+    );
     rsx! {
         section {
             class: "next-step section stack",
@@ -123,11 +150,12 @@ fn NextStep(topic_id: String, attention: AttentionState) -> Element {
             h2 { id: "next-step-heading", class: "type-heading", "{t.get(Msg::NextStepHeading)}" }
             match first {
                 Some((scope, item)) => rsx! {
-                    AttentionFirstItem {
+                    AttentionItems {
                         key: "{topic_id}-{item.item_key}",
+                        part: AttentionPart::NextStep,
+                        items: vec![item],
+                        marks,
                         scope,
-                        item,
-                        oncommitted: move |_| attention.committed.call(()),
                     }
                     p { class: "type-meta", "{t.get(Msg::OverviewGuidance)}" }
                 },
@@ -139,6 +167,7 @@ fn NextStep(topic_id: String, attention: AttentionState) -> Element {
                     p { role: "status", "{t.get(Msg::AttentionLoading)}" }
                 },
             }
+            AttentionOutcome { part: AttentionPart::NextStep, marks, shown: first_keys }
         }
     }
 }
@@ -437,16 +466,11 @@ mod tests {
             applied: Signal::new(None),
         });
         let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
-        let retry = use_callback(|()| {});
-        let committed = use_callback(|()| {});
-        let attention = crate::attention::AttentionState {
-            home: false,
+        let marks = crate::attention::use_attention_marks(use_signal(|| 0_u64));
+        let attention = crate::attention::AttentionView {
             list: None,
             failed: false,
-            hidden: false,
             announcement: String::new(),
-            retry,
-            committed,
         };
         rsx! {
             OverviewView {
@@ -456,6 +480,8 @@ mod tests {
                 official,
                 hydrated: false,
                 attention,
+                marks,
+                onretry: move |()| {},
                 detail_request,
             }
         }

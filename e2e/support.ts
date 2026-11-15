@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
-import type { Browser, Locator, Page, Request, Response, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, Request, Response, Route, TestInfo } from "@playwright/test";
 
 type ProbeNotification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 /** One frame the independent notification stream (`probe`) recorded. */
@@ -13,6 +13,8 @@ declare global {
   interface Window {
     sseProbeEvents: ProbeEvent[];
     sseProbeAbort?: AbortController;
+    /** Every non-empty text the attention announcement showed in this document (`recordAnnouncements`). */
+    attentionAnnouncements: string[];
   }
 }
 
@@ -1500,13 +1502,30 @@ export async function findExpertAnswers<C extends object>(page: Page, question: 
   return found;
 }
 
-// Attention list (4.7).
+// Attention list (4.7): the one attention-list component of the home (S-01), the overview's list (S-02) and the impact area (S-09).
+/** The attention list of the page: the home list, the overview's list of the other items, or the impact area's part (`#impact-actions`). */
 export const attention = (page: Page) => page.locator('[data-component="attention-list"]');
 export const attentionItems = (page: Page) => attention(page).getByRole("list", { name: "Attention items", exact: true }).getByRole("listitem");
-/** The overview's next step and the attention list (or, on the home, the list alone): the next step shows the first item, the list the rest. */
+/** The overview's next step and the attention list (or, on the home and the impact area, the list alone): the next step shows the first item, the list the rest. */
 export const attentionParts = (page: Page) => page.locator('section[data-component="next-step"], [data-component="attention-list"]');
 /** The attention item `key`, in the next step or in the list. */
 export const itemByKey = (page: Page, key: string) => attentionParts(page).locator(`li[data-item-key="${key}"]`);
+/** The links of an attention item as `[name, absolute address]` pairs, in order (the `href` property, so a same-page `#…` is resolved too). */
+export async function attentionHrefs(item: Locator): Promise<[string, string][]> {
+  await expect(item).toHaveCount(1);
+  return item.getByRole("link").evaluateAll(links => links.map(link => [(link.textContent ?? "").trim(), (link as HTMLAnchorElement).href] as [string, string]));
+}
+
+/** One attention item as the server sends it. */
+export type AttentionItemRead = {
+  item_key: string; category: string; importance: string; topic_id: string; topic_title: string; reason: string; impact: string; action: string;
+  links: AttentionLink[]; since_micros: number; read: boolean; announce: boolean;
+};
+/** An attention read as the server sends it. */
+export type AttentionListRead = { scope_topic_id: string | null; settings: Settings; items: AttentionItemRead[] };
+/** Whether `item` is one the impact area lists: one of its links opens an S-09 row, or a record the impact area shows (an `impact-…` or `execution-…` anchor). */
+export const reachesImpact = (item: { links: AttentionLink[] }) =>
+  item.links.some(link => link.screen === "impact" || (link.screen === undefined && /^(impact|execution)-/.test(link.anchor)));
 /** The text of the next step and the attention list together; assert on it with `expect.poll(() => attentionText(page))`. */
 export async function attentionText(page: Page): Promise<string> {
   const parts = attentionParts(page);
@@ -1527,6 +1546,68 @@ export async function attentionRead<L>(page: Page, scope: string | null, accept:
   }, { timeout });
   const text = await response.text();
   return { list: JSON.parse(text).value as L, text, request: response.request() };
+}
+
+/**
+ * Presses `Mark as read` on the item `key` of `scope`'s list: the button is described by the item's reason, the browser posts exactly that key,
+ * and the outcome line of the part that holds the item (the list, the next step or the impact area's part) says `Marked as read.` and takes the
+ * focus; the item then reads `Read` without the button.
+ */
+export async function markRead(page: Page, scope: string, key: string) {
+  const item = itemByKey(page, key);
+  const button = item.getByRole("button", { name: "Mark as read", exact: true });
+  await expect(button).toHaveAccessibleDescription(await item.locator('[id^="attention-reason-"]').innerText());
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("mark_attention_read")),
+    button.click(),
+  ]);
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON()).toEqual({ request: { command_id: commandId, topic_id: scope, item_keys: [key] } });
+  // The outcome line of the attention list, or of the next step when the item is the first one, or of the impact area's part.
+  const outcome = page.getByRole("status").filter({ hasText: /^Marked as read\.$/ });
+  await expect(outcome).toBeVisible();
+  await expect(outcome).toBeFocused();
+  await expect(item.locator("p").last()).toHaveText("Read");
+  await expect(button).toHaveCount(0);
+}
+
+/**
+ * Records every announcement in this document (add it as an init script): each time the text of the live announcement element turns into a
+ * non-empty text — from empty or from another text, so the same text announced again after it was cleared is recorded again. An element's text at
+ * the moment it is first seen (a part that mounts showing the text it already holds) is not an announcement: a live region announces changes only.
+ */
+export function recordAnnouncements() {
+  window.attentionAnnouncements = [];
+  const last = new WeakMap<Element, string>();
+  const record = () => {
+    const element = document.getElementById("attention-announcement");
+    if (!element) return;
+    const text = element.textContent ?? "";
+    const before = last.get(element);
+    last.set(element, text);
+    if (before !== undefined && text && text !== before) window.attentionAnnouncements.push(text);
+  };
+  new MutationObserver(record).observe(document, { childList: true, subtree: true, characterData: true });
+}
+
+/** The announcements `recordAnnouncements` recorded in the page's current document. */
+export async function announced(page: Page): Promise<string[]> {
+  return page.evaluate(() => window.attentionAnnouncements);
+}
+
+const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
+
+/** The S-07 and S-08 sections as shown (each on its own area of `topic`), without their read timestamps. */
+export async function memberSections(page: Page, topic: string): Promise<string[]> {
+  const texts: string[] = [];
+  for (const [open, id] of [[openUnderstanding, "understanding"], [openDecision, "decision"]] as const) {
+    await open(page, topic);
+    const section = page.locator(`section#${id}`);
+    await hydrated(section);
+    await versionShown(section);
+    texts.push((await section.innerText()).replace(readAt, "Read at [read timestamp]"));
+  }
+  return texts;
 }
 
 // Breadth and depth check, private key questions and the S-07 understanding check (4.8, 4.9).
@@ -2211,10 +2292,12 @@ export function linkArtifact(as: string, artifact: string, topic: string, invari
 export const impactReview = (page: Page) => page.locator('[data-component="impact-review"]');
 /** One S-09 change row, keyed by the first topic version of its source event. */
 export const impactChange = (page: Page, version: number) => impactReview(page).locator(`li#impact-change-v${version}`);
-/** The impact review's summary, its first part: what the member needs to do, then what changed. */
-export const impactSummary = (page: Page) => impactReview(page).locator("section#impact-summary");
-/** The summary's actions (`What you need to do`), each a link to where it is done; absent when nothing needs the member's action. */
-export const impactActions = (page: Page) => impactSummary(page).locator("ul#impact-actions > li");
+/** The impact review's summary, its first part: the attention items that reach the impact area, then what changed. */
+export const impactSummary = (page: Page) => impactReview(page).locator("#impact-summary");
+/** The summary's attention part (`Needs your attention`): the attention list of the items that reach the impact area. */
+export const impactAttention = (page: Page) => impactSummary(page).locator('#impact-actions[data-component="attention-list"]');
+/** The attention part's items, each with its links to where it is done; absent when nothing here needs the member's action. */
+export const impactActions = (page: Page) => impactAttention(page).getByRole("list", { name: "Attention items", exact: true }).getByRole("listitem");
 /** The summary's lines of what changed, each a link to its part of the screen; absent without a recorded change. */
 export const impactSummaryLines = (page: Page) => impactSummary(page).locator("ul#impact-summary-lines > li");
 /** Whether the summary is the first part of the read the impact review applied. */
@@ -2397,12 +2480,20 @@ export async function impactAt(page: Page, version: number, options?: { timeout:
  * screen (`Topic unavailable`), and no impact area (its reads never start in a refused frame).
  */
 export async function refusedTopicRead(page: Page, path: string, topic: string): Promise<string> {
-  // The read of THIS topic: a late response of the page being left would have its body discarded by the navigation.
-  const read = page.waitForResponse(response => response.url().includes("load_topic_ai_reflected") && (response.request().postData() ?? response.url()).includes(topic));
+  // The read of THIS topic that can still be read: the body is taken inside the predicate, before anything can navigate. A response of the
+  // document being left (a live read in flight when the page is told to go) has lost its body to the navigation and is not the read being waited for.
+  let body = "";
+  const read = page.waitForResponse(async response => {
+    if (!response.url().includes("load_topic_ai_reflected") || !(response.request().postData() ?? response.url()).includes(topic)) return false;
+    try {
+      body = await response.text();
+      return true;
+    } catch {
+      return false;
+    }
+  });
   await page.goto(path);
   const response = await read;
-  // A response body is only readable until the page navigates; read it before anything else.
-  const body = await response.text();
   await expect(page.getByRole("main").getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
   await expect(areaRoot(page, "impact")).toHaveCount(0);
   return `${response.status()} ${body}`;
@@ -2419,6 +2510,29 @@ export const uuids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 /** Every identifier outside the test's unique marker belongs to the allowed set. */
 export function onlyIds(json: string, unique: string, allowed: string[]) {
   expect((json.split(unique).join("").match(uuids) ?? []).filter(id => !allowed.includes(id.toLowerCase()))).toEqual([]);
+}
+
+/** What a page shows: its markup, its accessibility tree and its title. */
+export type Surfaces = { html: string; tree: string; title: string };
+
+export async function surfacesOf(page: Page): Promise<Surfaces> {
+  return { html: await page.content(), tree: await page.locator("body").ariaSnapshot(), title: await page.title() };
+}
+
+/** The accessibility-tree property line of a link whose address is exactly `href` (quoted when the snapshot quotes it). */
+export const urlLine = (line: string, href: string) => [`- /url: ${href}`, `- /url: "${href}"`].includes(line.trim());
+
+/**
+ * `surfaces` name no record by its identifier: once exactly the `href="…"` attributes and the accessibility tree's `/url:` lines of the link
+ * addresses in `hrefs` are removed (and the test's marker, as `onlyIds` does), the topic's id is the only identifier left. The same address
+ * anywhere else — visible text, another attribute, the title — is still scanned. `others` are identifiers a surface shows of other topics the
+ * viewer may see (the home lists every topic of the account); the caller must keep this topic's records out of them.
+ */
+export function onlyTopicAndLinks(surfaces: Surfaces, unique: string, topic: string, hrefs: string[], others: string[] = []) {
+  const allowed = [topic, ...others];
+  onlyIds(hrefs.reduce((html, href) => html.split(`href="${href}"`).join(""), surfaces.html), unique, allowed);
+  onlyIds(surfaces.tree.split("\n").filter(line => !hrefs.some(href => urlLine(line, href))).join("\n"), unique, allowed);
+  onlyIds(surfaces.title, unique, allowed);
 }
 export const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const holdsOnly = "A judgment holds only when every required judge states the same judgment.";
@@ -2801,6 +2915,37 @@ export async function loseNextResponse(page: Page, endpoint: string): Promise<()
     expect(lost!.ok, lost!.text).toBe(true);
     return lost!;
   };
+}
+
+/**
+ * Aborts the next `endpoint` request before it reaches the server (the pair of `loseNextResponse`: nothing is recorded); the getter returns the
+ * exact body the browser sent and requires that the request was made.
+ */
+export async function failNextRequest(page: Page, endpoint: string): Promise<() => string> {
+  let body: string | undefined;
+  await page.route(`**/*${endpoint}*`, async route => {
+    body = route.request().postData() ?? "";
+    await route.abort("failed");
+  }, { times: 1 });
+  return () => {
+    expect(body).toBeDefined();
+    return body!;
+  };
+}
+
+/**
+ * Aborts every `endpoint` request before it reaches the server until the returned `restore` is called: a read that failed stays failed though a
+ * live update or a reconnect starts it again; `aborted` counts the aborted requests.
+ */
+export async function failRequestsUntil(page: Page, endpoint: string): Promise<{ restore: () => Promise<void>; aborted: () => number }> {
+  const pattern = `**/*${endpoint}*`;
+  let aborted = 0;
+  const handler = async (route: Route) => {
+    aborted++;
+    await route.abort("failed");
+  };
+  await page.route(pattern, handler);
+  return { restore: () => page.unroute(pattern, handler), aborted: () => aborted };
 }
 
 /** The accessible name of the client answer form of question `n` on S-11. */

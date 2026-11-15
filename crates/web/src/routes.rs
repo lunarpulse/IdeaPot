@@ -1763,6 +1763,11 @@ fn FrameTopic(id: String) -> Element {
     };
     let impact = crate::topic_frame::use_impact_read(id.clone(), impact_triggers, latch);
     let executions = crate::topic_frame::use_executions_read(id.clone(), impact_triggers, latch);
+    // The attention list's read and read marks are the frame's too: they
+    // start once the overview or the impact area first opens
+    // (`attention.active`) and then live with the frame, so a mark answered
+    // after the screen is left, a live change and a refusal are all seen.
+    let attention = crate::attention::use_topic_attention(id.clone(), read_again, latch);
     let understanding_forms =
         crate::understanding_forms::use_understanding_forms(understanding_revision);
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
@@ -1853,6 +1858,7 @@ fn FrameTopic(id: String) -> Element {
         executions,
         impact_active,
         impact_forms,
+        attention,
         share_material,
     });
     use_context_provider(|| AnchorScope {
@@ -1926,6 +1932,7 @@ fn FrameTopic(id: String) -> Element {
             sharing,
             expert,
             suggestions,
+            attention,
             open: context.assistant,
         },
         latch,
@@ -1979,6 +1986,7 @@ fn FrameTopic(id: String) -> Element {
         concepts.status(),
         impact.status(),
         executions.status(),
+        attention.read.status(),
     ]);
     // The header's purpose and versions: the applied workbench read of this
     // topic, only while the frame shows an accessible topic.

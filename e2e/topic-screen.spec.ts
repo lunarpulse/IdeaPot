@@ -86,8 +86,8 @@ test("the overview leads with the next step and the current context", async ({ b
     const nextLink = itemByKey(page, first).getByRole("link", { name: "Open the disputing claim", exact: true });
     const openEvidenceLink = areaStatus(page).getByRole("link", { name: "Open Evidence and claims", exact: true });
     await expectPrimaryAction(nextLink);
-    // The attention item itself and the tail sections are outside this screen's floor; the frame's closed panel is hidden, so nothing of it is measured.
-    await expectExperienceFloor(page.locator("main"), { exclude: [attention(page), itemByKey(page, first), overviewTail(page)], present: [nextLink, openEvidenceLink] });
+    // The attention item and the list are inside this screen's floor with their Mark as read; the tail sections are outside it; the frame's closed panel is hidden, so nothing of it is measured.
+    await expectExperienceFloor(page.locator("main"), { exclude: [overviewTail(page)], present: [nextLink, openEvidenceLink, itemByKey(page, first).getByRole("button", { name: "Mark as read", exact: true })] });
     await reportDefaultViewBudget(page, testInfo, "topic-overview", nextLink);
 
     // An attention link followed from the Official overview lands on a claim the reader can see: the link chooses the exploration view, which stays until the reader picks Official again.

@@ -20,7 +20,7 @@ use ideapot_wire::{
     UiLocale,
 };
 
-use crate::attention::AttentionState;
+use crate::attention::AttentionView;
 use crate::claim_record::{ClaimRecord, ClaimsSection};
 use crate::context_header::{
     ContentView, ContextHeader, Freshness, HeaderFacts, PurposeChange, TopicContext,
@@ -1215,16 +1215,14 @@ fn OverviewHarness(props: OverviewProps) -> Element {
     use_context_provider(|| props.locale);
     provide_live();
     let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
-    let retry = use_callback(|()| {});
-    let committed = use_callback(|()| {});
-    let attention = AttentionState {
-        home: false,
-        list: props.items.clone().map(attention_list),
+    let marks = crate::attention::use_attention_marks(use_signal(|| 0_u64));
+    let attention = AttentionView {
+        list: props
+            .items
+            .clone()
+            .map(|items| Rc::new(attention_list(items))),
         failed: false,
-        hidden: false,
         announcement: String::new(),
-        retry,
-        committed,
     };
     rsx! {
         crate::overview::OverviewView {
@@ -1234,6 +1232,8 @@ fn OverviewHarness(props: OverviewProps) -> Element {
             official: props.official,
             hydrated: false,
             attention,
+            marks,
+            onretry: move |()| {},
             detail_request,
         }
     }
@@ -1300,6 +1300,50 @@ fn overview_orders_next_step_summary_attention_and_area_status() {
         core.contains("2 cited evidence item(s)") || core.contains("materials · 4 claims"),
         "{core}"
     );
+}
+
+/// The overview's next step and list in Korean: what they say around the
+/// server's sentences is the catalog's, and none of the English values is
+/// left; the English render is the control.
+#[test]
+fn the_overview_attention_renders_korean() {
+    use crate::i18n::{Msg, Text};
+    let items = vec![
+        attention_item("a", "Review a"),
+        attention_item("b", "Review b"),
+    ];
+    let korean = render_overview(Some(items.clone()), UiLocale::Ko);
+    let english = render_overview(Some(items), UiLocale::En);
+    for msg in [
+        Msg::NextStepHeading,
+        Msg::OverviewGuidance,
+        Msg::AttentionHeading,
+        Msg::AttentionIntro,
+        Msg::AttentionReason("reason a".into()),
+        Msg::AttentionReason("reason b".into()),
+        Msg::AttentionImpact("impact b".into()),
+        Msg::AttentionAction("Review b".into()),
+        Msg::AttentionUnread,
+        Msg::AttentionMarkRead,
+        Msg::AttentionMarkAll,
+        Msg::AttentionImportanceHigh,
+        Msg::AttentionCategoryDissent,
+    ] {
+        let (ko, en) = (
+            Text::new(UiLocale::Ko).get(msg.clone()),
+            Text::new(UiLocale::En).get(msg.clone()),
+        );
+        assert!(english.contains(en.as_ref()), "English control: {msg:?}");
+        assert!(korean.contains(ko.as_ref()), "{msg:?}: {korean}");
+        assert!(
+            !korean.contains(en.as_ref()),
+            "English left: {msg:?}: {korean}"
+        );
+    }
+    // The loading line of a list not read yet is Korean too.
+    let waiting = render_overview(None, UiLocale::Ko);
+    assert!(waiting.contains("행동 항목을 불러오는 중…"), "{waiting}");
+    assert!(!waiting.contains("Loading attention items"), "{waiting}");
 }
 
 #[test]

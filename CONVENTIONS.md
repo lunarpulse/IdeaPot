@@ -176,8 +176,8 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `key_questions`, `relation_list`, `concept_forms`, `impact_review`,
   `participation_scope`, `execution_records`, `reconsideration_records`,
   `impact_forms`, the items `TopicFrame`, `TopicScope` and `FrameTopic` of `routes`,
-  `topic_links`, `workspace_nav`, the catalog files, the attention-list wording
-  items and the evidence-and-claims items of `workbench` (`EvidenceArea`,
+  `topic_links`, `workspace_nav`, the catalog files, the attention-list items
+  and the evidence-and-claims items of `workbench` (`EvidenceArea`,
   `EvidenceBody`, the relations and invariants sections,
   `InvariantHistory`, `Objections`). A surface entry adds its modules; entry 19
   flips the scope to every product module. A server token a form sends or reads
@@ -282,6 +282,21 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   attention and the state of each area. Its core (up to the area states) has no
   forms; the client relay summary and incoming expert requests stand under it
   until their screens take them over (the executions are the impact screen's).
+  The attention list is one component (`attention::AttentionSection`,
+  `AttentionItems`, `AttentionItem`; the DESIGN `attention-list`) on the home,
+  the overview (`AttentionPart::{NextStep, List}`) and the impact area
+  (`AttentionPart::Impact`, the items one of whose links reaches the area,
+  `attention::reaches_impact`): one item layout, one destination per link
+  (`attention::link_href` with a `LinkPlace`), and read and importance shown as
+  text only. A topic's attention read (`TopicFrameState.attention`,
+  `attention::use_topic_attention`) and its read marks (`AttentionMarks`) are
+  the frame's: the read starts the first time the overview or the impact area
+  opens (`attention.active`), follows `ATTENTION_KINDS`, `Read again` and every
+  answered mark while the area is away, and the keys already announced are the
+  frame's too; a mark's request is sent in the frame's scope, so an answer
+  after the screen is left settles the frame's state, and a refusal clears the
+  list, the marks and the announcement. The home list is no frame and owns its
+  own read and marks.
 - The context-summary shows every section and item of the server's summary in
   its order and words (no filtering) and links each item's claims to the claim's
   record. An inaccessible citation is a count and a limit sentence, never a name.
@@ -310,14 +325,15 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - How current the screens are is one line in the header (`Up to date`,
   `Updating…`, `Not current: …`) and one `Read again`; the frame makes four
   reads (the topic, the workbench, the understanding and the agreement) and,
-  once their screens have opened, the concepts read and the impact and
-  executions reads, a transient failure of any of them keeps the last applied
+  once their screens have opened, the concepts read, the impact and
+  executions reads and the attention read, a transient failure of any of them keeps the last applied
   read and the drafts, a coded refusal of any of them
   (`topic_frame::panel_read_refused` for the panel reads) clears them and shows
   the same refusal screen on all six addresses, and `Read again` reads every
   started read again. The refusal lifts once every started read has succeeded
-  again; a read that never started (the concepts, impact or executions read
-  before its screen opened) neither holds it nor keeps a refusal of its own.
+  again; a read that never started (the concepts, impact, executions or
+  attention read before its screen opened) neither holds it nor keeps a refusal
+  of its own.
 
 ## Form conventions
 

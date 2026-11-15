@@ -5,14 +5,14 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
-  areaRoot, cliLive, contextHeader, decisionPanel, executionCommit, executionItem, executionRequest, executions, executionsRead, expectExperienceFloor, fillExecutionJudgment,
+  areaRoot, attentionRead, cliLive, contextHeader, decisionPanel, executionCommit, executionItem, executionRequest, executions, executionsRead, expectExperienceFloor, fillExecutionJudgment,
   fillNoChange, fillScopeObjection, form, formOpener, formOutcome, formRegion, formStatus, formUnconfirmedEdited, formUnknown, goToArea, holdNextResponse, impactActions, impactAt,
-  impactChange, impactCommit, impactFocusDeferred, impactReview, impactScope, impactSubmit, impactSummary, impactSummaryLines, live, loseNextResponse, mainContent, markDocument,
-  noChangeCommit, noLeaks, officialTopic, onDemandUnit, onlyIds, openImpactReview, openOfficialView, openTopic, readAgainButton, readAgainReflected, ready, reconsiderationClosed,
-  reconsiderationPanel, refusedTopicRead, registerExecution, reportDefaultViewBudget, routes, run, scopeObjection, stateJudgment, summaryLeadsImpactReview, workbench, workspaceNav,
-  confirmNoChange, raiseScopeObjection,
+  impactChange, impactCommit, impactFocusDeferred, impactReview, impactScope, impactSubmit, impactSummary, impactSummaryLines, itemByKey, live, loseNextResponse, mainContent, markDocument,
+  noChangeCommit, noLeaks, officialTopic, onDemandUnit, onlyTopicAndLinks, openImpactReview, openOfficialView, openTopic, reachesImpact, readAgainButton, readAgainReflected, ready,
+  reconsiderationClosed, reconsiderationPanel, refusedTopicRead, registerExecution, reportDefaultViewBudget, routes, run, scopeObjection, stateJudgment, summaryLeadsImpactReview,
+  surfacesOf, urlLine, workbench, workspaceNav, confirmNoChange, raiseScopeObjection,
 } from "./support";
-import type { ExecutionResult, NoChangePayload, NoChangeResult, RaiseScopeObjectionRequest, ScopeObjectionResult, StateJudgmentInput } from "./support";
+import type { AttentionListRead, ExecutionResult, NoChangePayload, NoChangeResult, RaiseScopeObjectionRequest, ScopeObjectionResult, StateJudgmentInput } from "./support";
 
 // The impact area (S-09) as an impact-review inside the topic frame, its executions section and its seven forms on the shared form conventions
 // (crates/web/src/{impact_review,participation_scope,execution_records,reconsideration_records,impact_forms}.rs; sentences from
@@ -105,27 +105,6 @@ async function formFloor(page: Page, scope: Locator, name: string, base: string)
 const claimHref = (topic: string, claim: string) => `${routes.evidence(topic)}#claim-${claim}`;
 const materialHref = (topic: string, material: string) => `${routes.evidence(topic)}#material-${material}`;
 
-/** What a page shows: its markup, its accessibility tree and its title. */
-type Surfaces = { html: string; tree: string; title: string };
-
-async function surfacesOf(page: Page): Promise<Surfaces> {
-  return { html: await page.content(), tree: await page.locator("body").ariaSnapshot(), title: await page.title() };
-}
-
-/** The accessibility-tree property line of a link whose address is exactly `href` (quoted when the snapshot quotes it). */
-const urlLine = (line: string, href: string) => [`- /url: ${href}`, `- /url: "${href}"`].includes(line.trim());
-
-/**
- * `surfaces` name no record by its identifier: once exactly the `href="…"` attributes and the accessibility tree's `/url:` lines of the link
- * addresses in `hrefs` are removed (and the test's marker, as `onlyIds` does), the topic's id is the only identifier left. The same address
- * anywhere else — visible text, another attribute, the title — is still scanned.
- */
-function onlyTopicAndLinks(surfaces: Surfaces, unique: string, topic: string, hrefs: string[]) {
-  onlyIds(hrefs.reduce((html, href) => html.split(`href="${href}"`).join(""), surfaces.html), unique, [topic]);
-  onlyIds(surfaces.tree.split("\n").filter(line => !hrefs.some(href => urlLine(line, href))).join("\n"), unique, [topic]);
-  onlyIds(surfaces.title, unique, [topic]);
-}
-
 /** The read without the read time and the viewer's own understanding check, reconsideration and participation-scope permissions, to compare what members see. */
 function shared(value: ImpactReviewRead) {
   return {
@@ -182,7 +161,7 @@ test("the impact area is reached from the navigation with its place marked, lead
     // cites that the consultant cannot open counted among them.
     expect(await summaryLeadsImpactReview(consultant)).toBe(true);
     const summary = impactSummary(consultant);
-    await expect(summary.getByRole("heading", { level: 3, name: "What you need to do", exact: true })).toBeVisible();
+    await expect(summary.getByRole("heading", { level: 3, name: "Needs your attention", exact: true })).toBeVisible();
     await expect(summary.getByText("Nothing here needs your action.", { exact: true })).toBeVisible();
     await expect(impactActions(consultant)).toHaveCount(0);
     await expect(summary.getByRole("heading", { level: 3, name: "What changed", exact: true })).toBeVisible();
@@ -223,25 +202,39 @@ test("the impact area is reached from the navigation with its place marked, lead
     await expect(observerClaim.getByText("1 cited source you cannot open.", { exact: true })).toHaveCount(0);
     await expect(summary.getByText(changed[2], { exact: true })).toBeVisible();
 
-    // The owner needs to check again, confirm or agree again, and judge the halted execution, in that order; each line leads to where it is done.
-    const actions = [
-      `Check your understanding again at Topic v${t}.`,
-      "Reconsideration 1 is open: confirm that no change is needed or agree again.",
-      "Execution 1 needs a joint judgment; you are a required judge.",
-    ];
-    await expect(impactActions(owner)).toHaveText(actions, live);
-    await expect(impactActions(owner).getByRole("link", { name: actions[0], exact: true })).toHaveAttribute("href", routes.understanding(topic));
+    // The owner needs to check again, confirm or state a position again, and judge the halted execution; the owner also stated a position on the
+    // decision before the change, so the server lists "your statement no longer counts" with its S-09 row: the attention items that reach the impact
+    // area, in the server's order, each with the way to where it is done. That statement item is one the former client-computed list never had.
+    // The live list is there first; then a read the header's Read again starts.
+    const needed = {
+      understanding: `Check your understanding again at Topic v${t}.`,
+      reconsideration: "Review the causes, then confirm that no change is needed or state your position on the decision again.",
+      execution: "State your judgment on Execution 1.",
+      statement: `State your position again at Topic v${t}.`,
+    };
+    await expect(impactActions(owner)).toHaveCount(4, live);
+    // Waits for the four items that reach the area, so a different fourth sentence fails the exact set below with the real texts.
+    const ownerRead = attentionRead<AttentionListRead>(owner, topic, list => list.items.filter(reachesImpact).length === 4);
+    await readAgainButton(owner).click();
+    const reaching = (await ownerRead).list.items.filter(reachesImpact);
+    expect(reaching.map(item => item.action).sort()).toEqual(Object.values(needed).sort());
+    await expect.poll(() => impactActions(owner).evaluateAll(items => items.map(item => item.getAttribute("data-item-key")))).toEqual(reaching.map(item => item.item_key));
+    const ownerItem = (action: string) => impactActions(owner).and(itemByKey(owner, reaching.find(item => item.action === action)!.item_key));
+    for (const action of Object.values(needed)) await expect(ownerItem(action).getByText(`Needed action: ${action}`, { exact: true })).toBeVisible();
+    const primary = ownerItem(needed.understanding).getByRole("link", { name: "Open understanding and stance", exact: true });
+    await expect(primary).toHaveAttribute("href", routes.understanding(topic));
     const ownerDocument = await markDocument(owner);
-    const primary = impactActions(owner).getByRole("link", { name: actions[0], exact: true });
-    await expectExperienceFloor(areaRoot(owner, "impact"), { present: [primary, impactActions(owner).getByRole("link", { name: actions[2], exact: true })] });
+    const openExecution = ownerItem(needed.execution).getByRole("link", { name: "Open execution", exact: true });
+    await expectExperienceFloor(areaRoot(owner, "impact"), { present: [primary, openExecution, ownerItem(needed.understanding).getByRole("button", { name: "Mark as read", exact: true })] });
     await reportDefaultViewBudget(owner, testInfo, "topic-impact", primary);
-    await impactActions(owner).getByRole("link", { name: actions[2], exact: true }).click();
+    await openExecution.click();
     await expect(owner).toHaveURL(new RegExp(`${routes.impact(topic)}#execution-1$`));
     await expect(executionItem(owner, 1)).toBeInViewport();
-    await impactActions(owner).getByRole("link", { name: actions[1], exact: true }).click();
-    await owner.waitForURL(url => url.pathname === routes.decision(topic) && url.hash === "#decision-reconsideration");
+    // The reconsideration item leads to the decision area itself (its server anchor is the area): the area is entered with its entry point focused.
+    await ownerItem(needed.reconsideration).getByRole("link", { name: "Open decision and consensus", exact: true }).click();
+    await owner.waitForURL(url => url.pathname === routes.decision(topic) && url.hash === "");
     await expect(reconsiderationPanel(owner)).toBeVisible();
-    await expect(reconsiderationPanel(owner)).toBeInViewport();
+    await expect(mainContent(owner)).toBeFocused();
     await ownerDocument();
 
     // Under the Official view the impact area shows as it is; a claim's way turns the exploration view on, which the overview then keeps.

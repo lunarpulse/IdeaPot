@@ -1188,6 +1188,13 @@ fn StoresHarness() -> Element {
         expert: crate::expert_records::use_expert_state(assistant.session_revision),
         suggestions: crate::wording_suggestions::use_suggestion_state(assistant.session),
         open: use_signal(|| false),
+        attention: crate::attention::use_topic_attention_from(
+            "topic".into(),
+            probe.reload,
+            latch,
+            use_signal(|| false),
+            crate::attention::fixtures::unanswered_list,
+        ),
     };
     let refused = ((probe.reload)() > 0).then_some(crate::refusal::Refusal::TopicUnavailable);
     let purge = use_callback(|_: crate::refusal::Refusal| {});

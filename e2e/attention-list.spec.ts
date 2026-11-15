@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, attentionText, commandId, composer, expectSelection, goToArea, hydrated, incoming, incomingState, itemByKey, nextStep, noLeaks, notificationsRegion, openDecision, openHome, openSession, openSettings, openTopic, openUnderstanding, privatePanel, recordAnchor, remaining, replay, requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, useSettings, versionShown } from "./support";
+import { announced, answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, attentionText, composer, expectSelection, goToArea, incoming, incomingState, itemByKey, markRead, memberSections, nextStep, noLeaks, notificationsRegion, openHome, openSession, openSettings, openTopic, openUnderstanding, privatePanel, recordAnchor, recordAnnouncements, replay, requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, useSettings } from "./support";
 import type { Delivery, Settings } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -22,11 +22,6 @@ type Item = {
 type AttentionList = { schema_version: number; scope_topic_id: string | null; read_at_micros: number; settings: Settings; summaries: unknown[]; items: Item[] };
 type Session = { session_id: string; remaining: number; turns: { turn_id: string; question: string }[] };
 type ExpertRequest = { request_id: string; session_id: string; source_turn_id: string; question: string; reason: string };
-declare global {
-  interface Window {
-    attentionAnnouncements: string[];
-  }
-}
 
 const IMMEDIATE: Settings = { expert_requests: "immediate", changes_affecting_me: "immediate" };
 // R (the related expert) batches expert requests; dissent is never batchable.
@@ -34,7 +29,6 @@ const EXPERT_DAILY: Settings = { expert_requests: "daily_summary", changes_affec
 const deliveryShort: Record<Delivery, string> = { immediate: "Immediately", daily_summary: "Once a day" };
 const itemKeys = ["action", "announce", "category", "impact", "importance", "item_key", "links", "read", "reason", "since_micros", "topic_id", "topic_title"];
 const since = /^Since -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/;
-const readAt = /Read at -?\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/g;
 const dissentHeading = "Important · Dissent and conditional premises";
 const reasons = {
   incoming: `${handles[0]} asked you a clarification question.`,
@@ -390,21 +384,6 @@ async function setup(browser: Browser): Promise<Fixture> {
   }
 }
 
-/** Records every non-empty text of the live announcement in this document, which is otherwise cleared by the next read. */
-function recordAnnouncements() {
-  window.attentionAnnouncements = [];
-  const record = () => {
-    const text = document.getElementById("attention-announcement")?.textContent ?? "";
-    const history = window.attentionAnnouncements;
-    if (text && history[history.length - 1] !== text) history.push(text);
-  };
-  new MutationObserver(record).observe(document, { childList: true, subtree: true, characterData: true });
-}
-
-async function announced(page: Page): Promise<string[]> {
-  return page.evaluate(() => window.attentionAnnouncements);
-}
-
 function workbench(fixture: Fixture, as: string, action: unknown): { target_id: string } {
   const path = join(fixture.directory, `${randomUUID()}.json`);
   writeFileSync(path, JSON.stringify({ command_id: randomUUID(), topic_id: fixture.topic, action }));
@@ -434,35 +413,6 @@ async function homeAttention(page: Page, accept: (list: AttentionList) => boolea
   const result = await read;
   await expect(attention(page).getByText(settingsLine(result.list.settings), { exact: true })).toBeVisible({ timeout: 60_000 });
   return result;
-}
-
-/** The S-07 and S-08 sections as shown (each on its own area of `topic`), without their read timestamps. */
-async function memberSections(page: Page, topic: string): Promise<string[]> {
-  const texts: string[] = [];
-  for (const [open, id] of [[openUnderstanding, "understanding"], [openDecision, "decision"]] as const) {
-    await open(page, topic);
-    const section = page.locator(`section#${id}`);
-    await hydrated(section);
-    await versionShown(section);
-    texts.push((await section.innerText()).replace(readAt, "Read at [read timestamp]"));
-  }
-  return texts;
-}
-
-async function markRead(page: Page, scope: string, key: string) {
-  const item = itemByKey(page, key);
-  const button = item.getByRole("button", { name: "Mark as read", exact: true });
-  await expect(button).toHaveAccessibleDescription(await item.locator('[id^="attention-reason-"]').innerText());
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("mark_attention_read")),
-    button.click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  expect(response.request().postDataJSON()).toEqual({ request: { command_id: commandId, topic_id: scope, item_keys: [key] } });
-  // The outcome line of the attention list, or of the next step when the item is the first one.
-  await expect(page.getByRole("status").filter({ hasText: /^Marked as read\.$/ })).toBeVisible();
-  await expect(item.locator("p").last()).toHaveText("Read");
-  await expect(button).toHaveCount(0);
 }
 
 const ask = (page: Page, question: string) => askPrivately<Session>(page, question);

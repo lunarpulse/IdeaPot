@@ -9,9 +9,11 @@
 //! The impact and executions reads are the frame's (`TopicFrameState.impact`
 //! and `.executions`): they start the first time this screen opens
 //! (`impact_active`) and then live with the frame, so a later confirmation,
-//! an explicit read again or a refusal is seen after the screen is left. A
-//! refusal is the frame's one refusal screen; nothing here compares the
-//! server's words.
+//! an explicit read again or a refusal is seen after the screen is left. What
+//! the member needs to do is the frame's attention list ([`AttentionSection`],
+//! the items of the server that reach this area), read once for the frame and
+//! started by this screen too. A refusal is the frame's one refusal screen;
+//! nothing here compares the server's words.
 //!
 //! Everything comes from the authorized reads. What the viewer may not open
 //! is counted, never named: the sources an affected claim cites that the
@@ -29,6 +31,7 @@ use ideapot_wire::impact::*;
 use ideapot_wire::workbench::TopicWorkbenchWire;
 use ideapot_wire::{JudgmentRequestEffectWire, RoundStatusWire};
 
+use crate::attention::{AttentionPart, AttentionSection};
 use crate::context_header::TopicContext;
 use crate::controls::{ActionControl, ActionKind, EmptyState, FeedbackMessage, Tone};
 use crate::execution_records::{kind as judgment_kind, reversibility_text, state_attr, state_text};
@@ -371,109 +374,6 @@ fn chain_line(path: &[String]) -> Msg {
 
 // ── The summary ────────────────────────────────────────────────────────────
 
-/// One thing the member needs to do, each the way to where it is done.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Action {
-    /// The viewer's understanding check no longer counts: check again at the
-    /// current topic version.
-    RecheckUnderstanding(u64),
-    /// An open reconsideration the viewer may still confirm.
-    ConfirmNoChange(u64),
-    /// An execution waiting for a judgment the viewer may state.
-    JudgeExecution(u64),
-    /// An open participation objection the viewer is a required party of.
-    JudgeObjection { number: u64, objector: String },
-}
-
-impl Action {
-    fn text(&self) -> Msg {
-        match self {
-            Action::RecheckUnderstanding(topic_version) => Msg::ActionRecheck {
-                topic_version: *topic_version,
-            },
-            Action::ConfirmNoChange(reconsideration) => Msg::ActionConfirmNoChange {
-                reconsideration: *reconsideration,
-            },
-            Action::JudgeExecution(number) => Msg::ActionJudgeExecution { number: *number },
-            Action::JudgeObjection { number, objector } => Msg::ActionJudgeObjection {
-                number: *number,
-                objector: objector.clone(),
-            },
-        }
-    }
-
-    fn key(&self) -> String {
-        match self {
-            Action::RecheckUnderstanding(_) => "understanding".to_owned(),
-            Action::ConfirmNoChange(r) => format!("reconsideration-{r}"),
-            Action::JudgeExecution(n) => format!("execution-{n}"),
-            Action::JudgeObjection { number, .. } => format!("objection-{number}"),
-        }
-    }
-}
-
-/// What the member needs to do, from what the reads hold and only what the
-/// viewer may do: their understanding check again, then each reconsideration
-/// they may confirm, each execution they may judge and each objection they
-/// are a required party of, by number.
-pub(crate) fn actions_of(
-    impact: &ImpactReviewWire,
-    executions: Option<&ExecutionsWire>,
-) -> Vec<Action> {
-    let mut actions = Vec::new();
-    let recheck = impact.changes.iter().any(|change| {
-        change
-            .my_understanding
-            .as_ref()
-            .is_some_and(|mine| mine.checked_again_at_topic_version.is_none())
-    });
-    if recheck {
-        actions.push(Action::RecheckUnderstanding(impact.topic_version));
-    }
-    let mut reconsiderations: Vec<u64> = impact
-        .reconsiderations
-        .iter()
-        .filter(|item| {
-            crate::reconsideration::is_open(item)
-                && item.viewer_may_confirm
-                && !item.viewer_confirmed
-        })
-        .map(|item| item.reconsideration)
-        .collect();
-    reconsiderations.sort_unstable();
-    actions.extend(reconsiderations.into_iter().map(Action::ConfirmNoChange));
-    if let Some(executions) = executions {
-        let mut numbers: Vec<u64> = executions
-            .executions
-            .iter()
-            .filter(|execution| {
-                !execution.completed
-                    && execution.judgment_request.is_some()
-                    && !execution.allowed_judgments.is_empty()
-            })
-            .map(|execution| execution.number)
-            .collect();
-        numbers.sort_unstable();
-        actions.extend(numbers.into_iter().map(Action::JudgeExecution));
-    }
-    let mut objections: Vec<(u64, String)> = impact
-        .scope
-        .objections
-        .iter()
-        .filter(|objection| {
-            crate::participation_scope::is_open(objection) && objection.viewer_may_judge
-        })
-        .map(|objection| (objection.objection, objection.objector.clone()))
-        .collect();
-    objections.sort_unstable();
-    actions.extend(
-        objections
-            .into_iter()
-            .map(|(number, objector)| Action::JudgeObjection { number, objector }),
-    );
-    actions
-}
-
 /// One line of what changed, each the way to its part of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SummaryLine {
@@ -720,9 +620,15 @@ pub(crate) fn ImpactArea(topic_id: String) -> Element {
     let context = use_context::<TopicContext>();
     let hydrated = use_hydrated();
     let mut active = state.impact_active;
+    let mut attention_active = state.attention.active;
     use_effect(move || {
         if !*active.peek() {
             active.set(true);
+        }
+        // The viewer's attention items that reach this area are the frame's
+        // attention read too: it starts here as well, and lives on.
+        if !*attention_active.peek() {
+            attention_active.set(true);
         }
     });
     // A document load or a router move to an address with a fragment.
@@ -790,12 +696,11 @@ pub(crate) fn ImpactReviewBody(
     let data = snapshot.data.clone();
     let reads = crate::impact_forms::impact_reads(data.clone(), executions.clone());
     let summary = summary_of(&data, executions.as_deref(), workbench.as_deref());
-    let actions = actions_of(&data, executions.as_deref());
     let hidden = Rc::new(hidden_sources(workbench.as_deref()));
     let topic = topic_id.to_string();
     rsx! {
         div { class: "stack", "data-reflected-cursor": "{snapshot.cursor}", "data-topic-version": "{data.topic_version}",
-            ImpactSummary { topic_id: topic.clone(), actions, summary }
+            ImpactSummary { summary }
             p { id: "impact-review-uncaused", "{t.get(Msg::ImpactUncaused)}" }
             if data.generated_drafts_unavailable {
                 p { id: "impact-generated-drafts-unavailable", role: "status", "{t.get(Msg::ImpactGeneratedDraftsUnavailable)}" }
@@ -826,24 +731,28 @@ pub(crate) fn ImpactReviewBody(
     }
 }
 
-/// What the member needs to do (or that nothing does), then what changed;
-/// every line leads to where it is done or shown.
+/// What the member needs to do (the viewer's attention items that reach this
+/// area: the same items, the same way, with the same destinations as the home
+/// and the overview), then what changed; every line of what changed leads to
+/// where it is shown.
 #[component]
-fn ImpactSummary(topic_id: String, actions: Vec<Action>, summary: Summary) -> Element {
+fn ImpactSummary(summary: Summary) -> Element {
     let t = use_text();
+    let state = use_context::<TopicFrameState>();
+    let context = try_use_context::<TopicContext>();
     rsx! {
-        section { id: "impact-summary", class: "impact-review__summary", "aria-labelledby": "impact-actions-heading",
-            h3 { id: "impact-actions-heading", class: "type-label", "{t.get(Msg::ImpactActionsHeading)}" }
-            if actions.is_empty() {
-                p { id: "impact-no-actions", "{t.get(Msg::ImpactNoActions)}" }
-            } else {
-                ul { id: "impact-actions", class: "impact-review__actions",
-                    for action in actions.iter() {
-                        li { key: "{action.key()}", class: "impact-review__action",
-                            ActionLink { topic_id: topic_id.clone(), action: action.clone() }
-                        }
+        div { id: "impact-summary", class: "impact-review__summary",
+            AttentionSection {
+                part: AttentionPart::Impact,
+                view: state.attention.view(),
+                marks: state.attention.marks,
+                onretry: move |()| {
+                    if let Some(context) = context {
+                        let mut read_again = context.read_again;
+                        read_again += 1;
                     }
-                }
+                },
+                skip_first: false,
             }
             if !summary.lines.is_empty() {
                 h3 { id: "impact-summary-heading", class: "type-label", "{t.get(Msg::ImpactChangedHeading)}" }
@@ -856,29 +765,6 @@ fn ImpactSummary(topic_id: String, actions: Vec<Action>, summary: Summary) -> El
                 }
             }
         }
-    }
-}
-
-/// The way to where an action is done: the understanding and decision areas
-/// through the router (the decision panel shows in both content views), a
-/// record on this screen by its fragment.
-#[component]
-fn ActionLink(topic_id: String, action: Action) -> Element {
-    let t = use_text();
-    let text = t.get(action.text()).into_owned();
-    match &action {
-        Action::RecheckUnderstanding(_) => rsx! {
-            InAppLink { class: "link-control".to_owned(), href: anchor_path(&topic_id, "understanding", Area::Impact), "{text}" }
-        },
-        Action::ConfirmNoChange(_) => rsx! {
-            InAppLink { class: "link-control".to_owned(), href: anchor_path(&topic_id, "decision-reconsideration", Area::Impact), "{text}" }
-        },
-        Action::JudgeExecution(n) => rsx! {
-            a { class: "link-control", href: "#execution-{n}", "{text}" }
-        },
-        Action::JudgeObjection { number, .. } => rsx! {
-            a { class: "link-control", href: "#impact-scope-objection-{number}", "{text}" }
-        },
     }
 }
 

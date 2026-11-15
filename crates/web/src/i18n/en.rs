@@ -90,7 +90,6 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttentionHeading => "Needs your attention".into(),
         Msg::AttentionIntro => "Only you can see this list. It shows what you can act on now. Marking an item as read does not remove it, and nothing here records understanding, stance or agreement.".into(),
         Msg::AttentionLoadFailed => "Attention items could not be loaded.".into(),
-        Msg::AttentionRetry => "Retry attention items".into(),
         Msg::AttentionChangeHint => {
             "Change them under Sharing settings in any of your topics.".into()
         }
@@ -102,6 +101,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttentionLoading => "Loading attention items…".into(),
         Msg::AttentionMarked => "Marked as read.".into(),
         Msg::AttentionMarkFailed => "Could not mark as read. Try again.".into(),
+        Msg::AttentionMarkSendAgain => "Send the mark again".into(),
         Msg::AttentionTopic(title) => format!("Topic: {title}").into(),
         Msg::AttentionReason(reason) => format!("Reason: {reason}").into(),
         Msg::AttentionImpact(impact) => format!("Impact: {impact}").into(),
@@ -1429,12 +1429,8 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ImpactLoadFailed => "Impact review could not be loaded.".into(),
         Msg::ExecutionsLoading => "Loading executions…".into(),
         Msg::ExecutionsLoadFailed => "Executions could not be loaded.".into(),
-        Msg::ImpactActionsHeading => "What you need to do".into(),
         Msg::ImpactNoActions => "Nothing here needs your action.".into(),
         Msg::ActionRecheck { topic_version } => format!("Check your understanding again at Topic v{topic_version}.").into(),
-        Msg::ActionConfirmNoChange { reconsideration } => format!("Reconsideration {reconsideration} is open: confirm that no change is needed or agree again.").into(),
-        Msg::ActionJudgeExecution { number } => format!("Execution {number} needs a joint judgment; you are a required judge.").into(),
-        Msg::ActionJudgeObjection { number, objector } => format!("Participation objection {number} by {objector} is open; you are a required party.").into(),
         Msg::ImpactChangedHeading => "What changed".into(),
         Msg::ChangesLine { changes, newest } => format!("{changes} recorded {}; the newest is at Topic v{newest}.", if changes == 1 { "change" } else { "changes" }).into(),
         Msg::UnverifiedLine { changes } => (if changes == 1 { format!("{changes} change has a cause you cannot verify; only its topic version is shown.") } else { format!("{changes} changes have a cause you cannot verify; only their topic versions are shown.") }).into(),

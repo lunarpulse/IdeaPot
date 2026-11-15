@@ -1,15 +1,25 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! The viewer's own attention list (S-01 for every topic, S-02 for one topic)
-//! and the personal "Your notifications" settings on S-12.
+//! The viewer's own attention list (S-01 for every topic, S-02 and S-09 for
+//! one topic) and the personal "Your notifications" settings on S-12.
 //!
 //! Items are fixed sentences computed by the server from the viewer's own
 //! authorized reads. Read marks and settings only change how new items are
 //! announced: they never remove an item, and nothing here records
-//! understanding, stance or agreement. All state lives in memory under the
-//! epoch-keyed protected routes, so an access recheck clears it.
-use crate::controls::{FeedbackMessage, Tone};
+//! understanding, stance or agreement. The home, the topic's overview and its
+//! impact area draw the same items the same way ([`AttentionSection`],
+//! [`AttentionItems`]) and every link leads to the same place from all three
+//! ([`link_href`]). A topic's read and its read marks belong to the topic
+//! frame (`TopicAttention`): they outlive the screen that shows them. The
+//! home list is no topic frame, so its read and marks belong to the home
+//! screen. All state lives in memory under the epoch-keyed protected routes,
+//! so an access recheck clears it.
+use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg, Text};
+use crate::topic_frame::{
+    use_panel_read_while, FrameLatch, FrameRead, PanelRead, PanelSnapshot, ReadTriggers,
+};
 use crate::workbench::utc;
+use crate::workspace_nav::Area;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{
@@ -20,9 +30,11 @@ use ideapot_wire::{
 };
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::future::Future;
+use std::rc::Rc;
 
 /// Every change that can create, change or end an attention item.
-const ATTENTION_KINDS: &[ChangeKind] = &[
+pub(crate) const ATTENTION_KINDS: &[ChangeKind] = &[
     ChangeKind::Topic,
     ChangeKind::Material,
     ChangeKind::Claim,
@@ -223,14 +235,28 @@ fn conditions_line(t: Text, conditions: &str) -> String {
         .into_owned()
 }
 
-/// S-01 links open the item's topic screen; S-02 links stay on it. Impact,
-/// client relay, generated artifact and handoff links open that topic's S-09
-/// row, S-11 record, S-10 draft or handoff record from either list.
-pub(crate) fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) -> String {
+/// Where a list of attention items is drawn, for its links: the home list
+/// (outside any topic screen) or one of the topic's areas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkPlace {
+    Home,
+    Area(Area),
+}
+
+/// The one destination of an item's link, whichever list it is drawn in. The
+/// home list's links open the item's topic screen; the topic's own areas keep
+/// a link to a record of the area they are on on the page, and move the
+/// router to the area that shows any other. Impact, client relay, generated
+/// artifact and handoff links open that topic's S-09 row, S-11 record, S-10
+/// draft or handoff record from every list.
+pub(crate) fn link_href(place: LinkPlace, topic_id: Uuid, link: &AttentionLinkWire) -> String {
     match link.screen {
-        AttentionScreenWire::Impact => {
-            format!("{}#{}", crate::impact::impact_href(topic_id), link.anchor)
-        }
+        AttentionScreenWire::Impact => match place {
+            LinkPlace::Area(Area::Impact) => format!("#{}", link.anchor),
+            LinkPlace::Home | LinkPlace::Area(_) => {
+                format!("{}#{}", crate::impact::impact_href(topic_id), link.anchor)
+            }
+        },
         AttentionScreenWire::ClientRelay => format!(
             "{}#{}",
             crate::client_relay::client_relay_href(topic_id),
@@ -246,19 +272,32 @@ pub(crate) fn link_href(home: bool, topic_id: Uuid, link: &AttentionLinkWire) ->
             crate::artifacts::handoff::handoff_href(topic_id),
             link.anchor
         ),
-        // The topic list names the topic's screen with its path; the topic's
-        // own overview reaches the area that shows the record.
-        AttentionScreenWire::Topic if home => crate::topic_links::anchor_path(
-            &topic_id.to_string(),
-            &crate::topic_links::record_link_anchor(&link.anchor),
-            crate::workspace_nav::Area::Overview,
-        ),
-        AttentionScreenWire::Topic => crate::topic_links::anchor_href(
-            &topic_id.to_string(),
-            &crate::topic_links::record_link_anchor(&link.anchor),
-            crate::workspace_nav::Area::Overview,
-        ),
+        // The topic list names the topic's screen with its path; a topic's
+        // own area reaches the area that shows the record.
+        AttentionScreenWire::Topic => {
+            let topic = topic_id.to_string();
+            let anchor = crate::topic_links::record_link_anchor(&link.anchor);
+            match place {
+                LinkPlace::Home => crate::topic_links::anchor_path(&topic, &anchor, Area::Overview),
+                LinkPlace::Area(area) => crate::topic_links::anchor_href(&topic, &anchor, area),
+            }
+        }
     }
+}
+
+/// Whether an item reaches the impact area: one of its links names an S-09
+/// row, or a record the impact area shows (a change row, a participation
+/// objection, an execution). The impact area lists these and no other.
+pub(crate) fn reaches_impact(item: &AttentionItemWire) -> bool {
+    item.links.iter().any(|link| match link.screen {
+        AttentionScreenWire::Impact => true,
+        AttentionScreenWire::Topic => {
+            crate::topic_links::anchor_area(&link.anchor, Area::Overview) == Area::Impact
+        }
+        AttentionScreenWire::ClientRelay
+        | AttentionScreenWire::Artifacts
+        | AttentionScreenWire::Handoff => false,
+    })
 }
 
 fn delivers_immediately(
@@ -313,38 +352,648 @@ pub(crate) fn announce(
     (text, next)
 }
 
-/// Server messages that hide the section (S-01 without a session, S-02
-/// without access). They stay string comparisons until this surface migrates
-/// to coded refusals (see the deferred-work list).
+/// The server message that hides the home section (no session). It stays a
+/// string comparison until the home list migrates to coded refusals (see the
+/// deferred-work list).
 const UNAUTHENTICATED_MESSAGE: &str = "unauthenticated";
-const NOT_FOUND_MESSAGE: &str = "not found";
 
-/// What one attention read holds. The topic overview reads once and shows the
-/// first item as its next step and the others as the list.
-#[derive(Clone, PartialEq)]
-pub(crate) struct AttentionState {
-    pub(crate) home: bool,
-    /// The last applied list.
-    pub(crate) list: Option<AttentionListWire>,
-    pub(crate) failed: bool,
-    /// The server answered that the section must not show (no session, no
-    /// access): the screen already says the topic is unavailable.
-    pub(crate) hidden: bool,
-    pub(crate) announcement: String,
-    pub(crate) retry: Callback<()>,
-    pub(crate) committed: Callback<()>,
+/// The places an attention list is drawn: the home list, and the topic's
+/// overview (its next step and the list) and impact area. A part keeps its
+/// own outcome line, so a mark made in one never reports in another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttentionPart {
+    /// S-01: every topic of the viewer.
+    Home,
+    /// The overview's next step: the first item of the topic's list.
+    NextStep,
+    /// The overview's list of the other items.
+    List,
+    /// The impact area: the items that reach it.
+    Impact,
 }
 
-/// The attention read: S-01 (`topic_id` absent, every topic) or S-02 (that
-/// topic only).
-pub(crate) fn use_attention(topic_id: Option<String>) -> AttentionState {
-    let home = topic_id.is_none();
+impl AttentionPart {
+    /// Where the part's links are drawn.
+    fn place(self) -> LinkPlace {
+        match self {
+            Self::Home => LinkPlace::Home,
+            Self::NextStep | Self::List => LinkPlace::Area(Area::Overview),
+            Self::Impact => LinkPlace::Area(Area::Impact),
+        }
+    }
+
+    /// The id of the part's outcome line.
+    fn outcome_id(self) -> &'static str {
+        match self {
+            Self::Home | Self::List => "attention-mark-outcome",
+            Self::NextStep => "next-step-mark-outcome",
+            Self::Impact => "impact-attention-mark-outcome",
+        }
+    }
+}
+
+/// What one attention read shows: the last applied list (shared with the
+/// read), whether the first read failed, and the live announcement.
+#[derive(Clone, PartialEq)]
+pub(crate) struct AttentionView {
+    pub(crate) list: Option<Rc<AttentionListWire>>,
+    /// The read failed and there is no list to show; a failed refresh of a
+    /// list that is there is the header's "not current" instead.
+    pub(crate) failed: bool,
+    pub(crate) announcement: String,
+}
+
+/// The signals of the read-mark requests of one owner (the topic frame, or
+/// the home list).
+#[derive(Clone, Copy, PartialEq)]
+struct MarkState {
+    pending: Signal<bool>,
+    /// The part that last had an answer and how it ended.
+    outcome: Signal<Option<(AttentionPart, bool)>>,
+    /// The request not yet known to be recorded.
+    retained: Signal<Option<MarkAttentionReadWire>>,
+    /// Counts the resets: an answer of an earlier one settles nothing.
+    generation: Signal<u64>,
+    /// The part whose mounted screen asked for the request in flight (its
+    /// outcome line takes the focus once it is answered); a screen that went
+    /// away forgets it, so a later mount is never pulled to the line.
+    asked: Signal<Option<AttentionPart>>,
+    /// Counts the answers: the owner reads its list again with each.
+    revision: Signal<u64>,
+    /// The keys the outcome shown is about (a part that draws one item shows
+    /// only the outcome of its own).
+    keys: Signal<Vec<String>>,
+    /// The outcome is a refused change of input, not an answer.
+    edited: Signal<bool>,
+}
+
+/// How the last mark of a part ended, as its outcome line says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkLine {
+    Recorded,
+    Failed,
+    Unconfirmed,
+}
+
+impl MarkState {
+    /// An answer. Only one of the generation it was sent at settles anything.
+    fn settle(self, sent_at: u64, part: AttentionPart, result: Result<(), ServerFnError>) {
+        if *self.generation.peek() != sent_at {
+            return;
+        }
+        let (mut pending, mut outcome, mut retained, mut revision) =
+            (self.pending, self.outcome, self.retained, self.revision);
+        let mut edited = self.edited;
+        edited.set(false);
+        match result {
+            Ok(()) => {
+                retained.set(None);
+                outcome.set(Some((part, true)));
+            }
+            Err(error) => {
+                // Only an unknown outcome keeps the request: the same keys
+                // are sent again with the same command id. A refusal (the
+                // server did not record it: not found, a conflict, a
+                // rejection) frees the frame for the next request.
+                if crate::command::failure(&error) != crate::command::Failure::Unknown {
+                    retained.set(None);
+                }
+                outcome.set(Some((part, false)));
+            }
+        }
+        // The list is read again either way: a key that vanished is the usual
+        // cause of a failure.
+        revision += 1;
+        pending.set(false);
+    }
+}
+
+/// The state of the read-mark requests of one owner: one request at a time, a
+/// failed or unanswered request is sent again with the same command id for
+/// the same keys, and an answer that belongs to a generation before a reset
+/// settles nothing. The requests are sent in the owner's scope (a callback
+/// made by the frame or the home list), so an answer settles the owner's state
+/// whether or not the screen that asked is still there.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct AttentionMarks {
+    state: MarkState,
+    send: Callback<(u64, AttentionPart, MarkAttentionReadWire)>,
+}
+
+/// The request as it goes to the server (the tests stand in for it).
+async fn send_mark(request: MarkAttentionReadWire) -> Result<(), ServerFnError> {
+    #[cfg(all(test, feature = "server"))]
+    {
+        if let Some(answer) = tests::held_mark_answer(&request) {
+            return answer.await;
+        }
+    }
+    mark_attention_read(request).await
+}
+
+/// The marks of the caller; `revision` counts every answer, a failed one
+/// included, and the owner reads its list again on each.
+pub(crate) fn use_attention_marks(revision: Signal<u64>) -> AttentionMarks {
+    let state = MarkState {
+        pending: use_signal(|| false),
+        outcome: use_signal(|| None),
+        retained: use_signal(|| None),
+        generation: use_signal(|| 0_u64),
+        asked: use_signal(|| None),
+        keys: use_signal(Vec::new),
+        edited: use_signal(|| false),
+        revision,
+    };
+    let send = use_callback(
+        move |(sent_at, part, request): (u64, AttentionPart, MarkAttentionReadWire)| {
+            spawn(async move {
+                let result = send_mark(request).await;
+                state.settle(sent_at, part, result);
+            });
+        },
+    );
+    AttentionMarks { state, send }
+}
+
+impl AttentionMarks {
+    /// Whether a request is in flight (read in a component, it follows it).
+    pub(crate) fn pending(self) -> bool {
+        (self.state.pending)()
+    }
+
+    /// Whether a request whose outcome is unknown waits to be sent again.
+    pub(crate) fn can_resend(self) -> bool {
+        (self.state.retained)().is_some() && !(self.state.pending)()
+    }
+
+    /// Sends the request whose outcome is unknown again, as it was (the same
+    /// command id, whatever the list shows now); whether one was sent.
+    pub(crate) fn resend(self, part: AttentionPart) -> bool {
+        let kept = self.state.retained.peek().clone();
+        match kept {
+            Some(kept) => self.mark(part, kept.topic_id, kept.item_keys),
+            None => false,
+        }
+    }
+
+    /// How the last answer for `part` ended. `shown`: the keys of the one
+    /// item the part draws; a request for other keys is not the part's.
+    fn outcome_for(self, part: AttentionPart, shown: Option<&[String]>) -> Option<MarkLine> {
+        let (of, recorded) = (self.state.outcome)()?;
+        if of != part
+            || shown.is_some_and(|shown| !shown.is_empty() && *shown != *(self.state.keys)())
+        {
+            return None;
+        }
+        Some(match (recorded, (self.state.edited)()) {
+            (true, _) => MarkLine::Recorded,
+            (false, true) => MarkLine::Unconfirmed,
+            (false, false) => MarkLine::Failed,
+        })
+    }
+
+    /// Marks `keys` of the list of `scope` (`None`: the home list) as read,
+    /// for `part`; whether a request was sent (none is while another is in
+    /// flight, or with no key). A request that failed or was never answered
+    /// is sent again as it was, and nothing else is sent until it is
+    /// confirmed or sent again: its command id is the only one that can
+    /// settle it, so a different request is refused with the earlier
+    /// submission's own sentence.
+    pub(crate) fn mark(self, part: AttentionPart, scope: Option<Uuid>, keys: Vec<String>) -> bool {
+        let MarkState {
+            pending,
+            outcome,
+            retained,
+            generation,
+            asked,
+            keys: shown_keys,
+            edited,
+            ..
+        } = self.state;
+        if *pending.peek() || keys.is_empty() {
+            return false;
+        }
+        let kept = retained.peek().clone();
+        let (mut pending, mut outcome, mut retained, mut asked) =
+            (pending, outcome, retained, asked);
+        let (mut shown_keys, mut edited) = (shown_keys, edited);
+        if let Some(kept) = &kept {
+            if kept.topic_id != scope || kept.item_keys != keys {
+                shown_keys.set(keys);
+                edited.set(true);
+                outcome.set(Some((part, false)));
+                asked.set(Some(part));
+                return false;
+            }
+        }
+        let request = kept.unwrap_or_else(|| MarkAttentionReadWire {
+            command_id: Uuid::now_v7(),
+            topic_id: scope,
+            item_keys: keys,
+        });
+        shown_keys.set(request.item_keys.clone());
+        edited.set(false);
+        retained.set(Some(request.clone()));
+        pending.set(true);
+        outcome.set(None);
+        asked.set(Some(part));
+        let sent_at = *generation.peek();
+        self.send.call((sent_at, part, request));
+        true
+    }
+
+    /// A list that shows every key of the request not yet known to be
+    /// recorded as read confirms it: the request is dropped, and so is a
+    /// failure line (the answer was lost, the mark was not). Nothing is
+    /// decided while a request is in flight.
+    pub(crate) fn observe(self, list: &AttentionListWire) {
+        let MarkState {
+            pending,
+            outcome,
+            retained,
+            ..
+        } = self.state;
+        if *pending.peek() {
+            return;
+        }
+        let Some(request) = retained.peek().clone() else {
+            return;
+        };
+        let recorded = request.item_keys.iter().all(|key| {
+            list.items
+                .iter()
+                .any(|item| item.read && item.item_key == *key)
+        });
+        if recorded {
+            let (mut retained, mut outcome, mut edited) = (retained, outcome, self.state.edited);
+            retained.set(None);
+            if matches!(*outcome.peek(), Some((_, false))) {
+                outcome.set(None);
+                edited.set(false);
+            }
+        }
+    }
+
+    /// What a coded refusal does: nothing stays, and the answer of a request
+    /// still in flight settles nothing.
+    pub(crate) fn reset(self) {
+        let MarkState {
+            pending,
+            outcome,
+            retained,
+            generation,
+            asked,
+            keys,
+            edited,
+            ..
+        } = self.state;
+        let (mut pending, mut outcome, mut retained, mut generation, mut asked) =
+            (pending, outcome, retained, generation, asked);
+        let (mut keys, mut edited) = (keys, edited);
+        generation += 1;
+        pending.set(false);
+        outcome.set(None);
+        retained.set(None);
+        asked.set(None);
+        keys.set(Vec::new());
+        edited.set(false);
+    }
+
+    /// The screen of `part` is gone: its outcome line no longer takes the
+    /// focus.
+    fn forget(self, part: AttentionPart) {
+        let mut asked = self.state.asked;
+        let Ok(mut now) = asked.try_write() else {
+            return;
+        };
+        if *now == Some(part) {
+            *now = None;
+        }
+    }
+}
+
+/// Confirms a request whose answer was lost: whenever the list shows, or an
+/// answer ends, [`AttentionMarks::observe`] looks at the list.
+pub(crate) fn use_marks_observing(marks: AttentionMarks, list: Option<Rc<AttentionListWire>>) {
+    use_effect(use_reactive!(|list| {
+        let _ = marks.pending();
+        if let Some(list) = list {
+            marks.observe(&list);
+        }
+    }));
+}
+
+/// The outcome of the last mark of `part`, and the focus on it once the
+/// answer to a request this screen asked for arrives (the button that was
+/// pressed is gone by then). A request answered after the screen went away
+/// is shown when it is back, and takes nothing from where the focus is.
+/// `shown` names the keys of the one item a part draws (the next step): the
+/// outcome of a request for other keys is not its own.
+#[component]
+pub(crate) fn AttentionOutcome(
+    part: AttentionPart,
+    marks: AttentionMarks,
+    #[props(default)] shown: Option<Vec<String>>,
+) -> Element {
+    let t = use_text();
+    let focus = crate::section_scroll::use_focus_scope();
+    let own = shown.clone();
+    use_effect(use_reactive!(|own| {
+        if marks.outcome_for(part, own.as_deref()).is_none()
+            || *marks.state.asked.peek() != Some(part)
+        {
+            return;
+        }
+        let mut asked = marks.state.asked;
+        asked.set(None);
+        let focus = focus.clone();
+        spawn(async move {
+            let _ = focus.focus_when_shown(part.outcome_id()).await;
+        });
+    }));
+    use_drop(move || marks.forget(part));
+    let line = marks.outcome_for(part, shown.as_deref());
+    // A request whose outcome is unknown can be sent again whatever is listed
+    // now: its item may be gone, and absence is no confirmation.
+    let resend =
+        matches!(line, Some(MarkLine::Failed | MarkLine::Unconfirmed)) && marks.can_resend();
+    let (tone, text) = match line {
+        Some(MarkLine::Recorded) => (Tone::Success, t.get(Msg::AttentionMarked)),
+        Some(MarkLine::Failed) => (Tone::Error, t.get(Msg::AttentionMarkFailed)),
+        Some(MarkLine::Unconfirmed) => (Tone::Error, t.get(Msg::FormUnconfirmedEdited)),
+        None => return rsx! {},
+    };
+    rsx! {
+        FeedbackMessage {
+            id: part.outcome_id(),
+            tone,
+            text: text.into_owned(),
+            focusable: true,
+        }
+        if resend {
+            div { class: "action-row",
+                ActionControl {
+                    id: "{part.outcome_id()}-resend",
+                    label: t.get(Msg::AttentionMarkSendAgain).into_owned(),
+                    kind: ActionKind::Secondary,
+                    busy: marks.pending(),
+                    onclick: move |_| {
+                        marks.resend(part);
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// One attention list: the home list (S-01), the overview's list of the other
+/// items and the impact area's items. All three draw the same items the same
+/// way; the impact area shows the items that reach it and nothing else.
+#[component]
+pub(crate) fn AttentionSection(
+    part: AttentionPart,
+    view: AttentionView,
+    marks: AttentionMarks,
+    onretry: EventHandler<()>,
+    /// The first item is shown elsewhere (the overview's next step).
+    skip_first: bool,
+) -> Element {
+    let t = use_text();
+    let impact = part == AttentionPart::Impact;
+    let heading_id = if impact {
+        "impact-actions-heading"
+    } else {
+        "attention-heading"
+    };
+    let AttentionView {
+        list,
+        failed,
+        announcement,
+    } = view;
+    let pending = marks.pending();
+    let scope = list.as_deref().and_then(|list| list.scope_topic_id);
+    let visible: Vec<AttentionItemWire> = list
+        .as_deref()
+        .map(|list| {
+            list.items
+                .iter()
+                .filter(|item| !impact || reaches_impact(item))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let nothing = visible.is_empty();
+    let shown: Vec<AttentionItemWire> = visible.into_iter().skip(usize::from(skip_first)).collect();
+    rsx! {
+        section {
+            id: if impact { "impact-actions" },
+            class: "attention-list",
+            "aria-labelledby": heading_id,
+            "data-component": "attention-list",
+            if impact {
+                h3 { id: heading_id, class: "type-label", "{t.get(Msg::AttentionHeading)}" }
+            } else {
+                h2 { id: heading_id, class: "type-heading", "{t.get(Msg::AttentionHeading)}" }
+            }
+            p { class: "attention-list__note type-meta", "{t.get(Msg::AttentionIntro)}" }
+            p { id: "attention-announcement", class: "attention-list__note", "aria-live": "polite", "{announcement}" }
+            if failed {
+                FeedbackMessage {
+                    id: "attention-load-failed",
+                    tone: Tone::Error,
+                    text: t.get(Msg::AttentionLoadFailed).into_owned(),
+                }
+                div { class: "action-row",
+                    ActionControl {
+                        id: "attention-read-again",
+                        label: t.get(Msg::ReadAgain).into_owned(),
+                        kind: ActionKind::Secondary,
+                        onclick: move |_| onretry.call(()),
+                    }
+                }
+            }
+            if let Some(list) = list.as_deref() {
+                if !impact {
+                    p { class: "attention-list__note type-meta", "{settings_line(t, &list.settings)}" }
+                    if part == AttentionPart::Home {
+                        p { class: "attention-list__note type-meta", "{t.get(Msg::AttentionChangeHint)}" }
+                    } else if let Some(scope) = list.scope_topic_id {
+                        p {
+                            a { class: "link-control", href: "/topics/{scope}/sharing-settings#notification-settings-heading", "{t.get(Msg::AttentionNotificationSettingsLink)}" }
+                        }
+                    }
+                    if !list.summaries.is_empty() {
+                        ul { "aria-label": "{t.get(Msg::AttentionDailySummariesLabel)}", class: "item-list",
+                            for summary in list.summaries.iter() {
+                                li { "{summary_line(t, summary)}" }
+                            }
+                        }
+                    }
+                }
+                if nothing {
+                    if impact {
+                        p { id: "impact-no-actions", "{t.get(Msg::ImpactNoActions)}" }
+                    } else {
+                        p { "{t.get(Msg::AttentionNothing)}" }
+                    }
+                } else if shown.is_empty() {
+                    p { "{t.get(Msg::AttentionNoOther)}" }
+                } else {
+                    AttentionItems { part, items: shown, marks, scope }
+                }
+                if !impact && list.items.iter().any(|item| !item.read) {
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "attention-mark-all",
+                            label: t.get(Msg::AttentionMarkAll).into_owned(),
+                            kind: ActionKind::Secondary,
+                            busy: pending,
+                            onclick: {
+                                let keys: Vec<String> = list
+                                    .items
+                                    .iter()
+                                    .filter(|item| !item.read)
+                                    .map(|item| item.item_key.clone())
+                                    .collect();
+                                move |_| {
+                                    marks.mark(part, scope, keys.clone());
+                                }
+                            },
+                        }
+                    }
+                }
+            } else if !failed {
+                // The home list's loading line has no role (it is the page's
+                // first content); a topic's parts say it as a status.
+                p { role: if part != AttentionPart::Home { "status" }, class: "type-meta", "{t.get(Msg::AttentionLoading)}" }
+            }
+            AttentionOutcome { part, marks }
+        }
+    }
+}
+
+/// The items of one part as a list. The part's outcome line is not drawn
+/// here: an item may be replaced by a live read before its answer comes, and
+/// the line belongs to the part, not to the item (the next step draws
+/// [`AttentionOutcome`] itself).
+#[component]
+pub(crate) fn AttentionItems(
+    part: AttentionPart,
+    items: Vec<AttentionItemWire>,
+    marks: AttentionMarks,
+    scope: Option<Uuid>,
+) -> Element {
+    let t = use_text();
+    let label =
+        (part != AttentionPart::NextStep).then(|| t.get(Msg::AttentionItemsLabel).into_owned());
+    rsx! {
+        ul { class: "item-list", "aria-label": label,
+            for item in items {
+                AttentionItem { key: "{item.item_key}", part, scope, item, marks }
+            }
+        }
+    }
+}
+
+/// What a link of an item shows only in the exploration view: the evidence
+/// area's records. The official view turns the exploration view on before the
+/// link moves there.
+fn link_reveals_exploration(link: &AttentionLinkWire) -> bool {
+    matches!(link.screen, AttentionScreenWire::Topic)
+        && crate::topic_links::anchor_area(&link.anchor, Area::Overview) == Area::Evidence
+}
+
+#[component]
+fn AttentionItem(
+    part: AttentionPart,
+    scope: Option<Uuid>,
+    item: AttentionItemWire,
+    marks: AttentionMarks,
+) -> Element {
+    let t = use_text();
+    let place = part.place();
+    let reason_id = format!("attention-reason-{}", item.item_key);
+    let heading = format!(
+        "{} · {}",
+        importance_label(t, item.importance),
+        category_label(t, item.category)
+    );
+    let key = item.item_key.clone();
+    let pending = marks.pending();
+    let importance = match item.importance {
+        AttentionImportanceWire::High => "high",
+        AttentionImportanceWire::Normal => "normal",
+    };
+    rsx! {
+        li {
+            class: "attention-item",
+            "data-item-key": "{item.item_key}",
+            "data-read": "{item.read}",
+            "data-importance": importance,
+            p { class: "attention-item__label", "{heading}" }
+            if part == AttentionPart::Home {
+                p { class: "attention-item__meta", "{t.get(Msg::AttentionTopic(item.topic_title.clone()))}" }
+            }
+            p { id: "{reason_id}", class: "attention-item__row", "{t.get(Msg::AttentionReason(item.reason.clone()))}" }
+            p { class: "attention-item__row", "{t.get(Msg::AttentionImpact(item.impact.clone()))}" }
+            p { class: "attention-item__row", "{t.get(Msg::AttentionAction(item.action.clone()))}" }
+            if let Some(premise) = &item.premise {
+                p { class: "attention-item__row", "{premise_line(t, premise)}" }
+            }
+            if let Some(conditions) = &item.conditions {
+                p { class: "attention-item__row", "{conditions_line(t, conditions)}" }
+            }
+            p { class: "attention-item__meta", "{t.get(Msg::AttentionSince(utc(item.since_micros)))}" }
+            p { class: "attention-item__state",
+                if item.read { "{t.get(Msg::AttentionRead)}" } else { "{t.get(Msg::AttentionUnread)}" }
+            }
+            if !item.links.is_empty() || !item.read {
+                div { class: "action-row attention-item__links",
+                    for link in item.links.iter() {
+                        crate::topic_links::InAppLink {
+                            class: "link-control".to_owned(),
+                            exploration: link_reveals_exploration(link),
+                            href: link_href(place, item.topic_id, link),
+                            "{link.label}"
+                        }
+                    }
+                    if !item.read {
+                        ActionControl {
+                            id: "attention-mark-{item.item_key}",
+                            label: t.get(Msg::AttentionMarkRead).into_owned(),
+                            kind: ActionKind::Secondary,
+                            busy: pending,
+                            described_by: reason_id.clone(),
+                            onclick: move |_| {
+                                marks.mark(part, scope, vec![key.clone()]);
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the home list holds: the read of S-01 and its marks.
+pub(crate) struct HomeAttention {
+    pub(crate) view: AttentionView,
+    /// The server answered that the section must not show (no session): the
+    /// screen already says so.
+    pub(crate) hidden: bool,
+    pub(crate) read_again: Callback<()>,
+}
+
+/// The home list's read (S-01, every topic). The home is not a topic frame,
+/// so the list's read and `marks` live in the home screen: leaving it drops
+/// the read, and the next home read shows what an answer that came too late
+/// recorded. `revision` is what `marks` counts its answers in.
+pub(crate) fn use_home_attention(revision: Signal<u64>, marks: AttentionMarks) -> HomeAttention {
     let t = use_text();
     let mut live = use_context::<crate::live_updates::LiveState>();
-    let minimum = crate::live_updates::use_minimum(topic_id.clone(), ATTENTION_KINDS);
-    let mut reload = use_signal(|| 0_u64);
-    let mut resource = use_resource(use_reactive!(|topic_id| {
-        let _ = reload();
+    let minimum = crate::live_updates::use_minimum(None, ATTENTION_KINDS);
+    let mut resource = use_resource(move || {
+        let _ = revision();
         let minimum = minimum();
         async move {
             // A burst of changes restarts this read; waiting briefly first lets
@@ -354,7 +1003,7 @@ pub(crate) fn use_attention(topic_id: Option<String>) -> AttentionState {
                 gloo_timers::future::TimeoutFuture::new(300).await;
             }
             let result = crate::live_updates::read_reflected(|| {
-                read_attention_reflected(topic_id.clone(), minimum.clone())
+                read_attention_reflected(None, minimum.clone())
             })
             .await;
             if let Ok((_, cursor)) = &result {
@@ -364,25 +1013,17 @@ pub(crate) fn use_attention(topic_id: Option<String>) -> AttentionState {
             }
             result
         }
-    }));
-    let mut snapshot = use_signal(|| None::<AttentionListWire>);
+    });
+    let mut snapshot = use_signal(|| None::<Rc<AttentionListWire>>);
     // Only a new read replaces the list and its announcement.
     let mut applied = use_signal(|| None::<(AttentionListWire, String)>);
     let mut seen = use_signal(|| None::<BTreeSet<String>>);
     let mut announcement = use_signal(String::new);
-    let retry = use_callback(move |()| resource.restart());
-    let committed = use_callback(move |()| reload += 1);
+    let read_again = use_callback(move |()| resource.restart());
     let response = resource.read();
-    // S-01 without a session and S-02 without access show no section: the
-    // topic screen already says the topic is unavailable.
-    let hidden_message = if home {
-        UNAUTHENTICATED_MESSAGE
-    } else {
-        NOT_FOUND_MESSAGE
-    };
     let hidden = matches!(
         &*response,
-        Some(Err(ServerFnError::ServerError { message, .. })) if message == hidden_message
+        Some(Err(ServerFnError::ServerError { message, .. })) if message == UNAUTHENTICATED_MESSAGE
     );
     match &*response {
         Some(Ok(value)) => {
@@ -391,7 +1032,7 @@ pub(crate) fn use_attention(topic_id: Option<String>) -> AttentionState {
                 let (text, next) = announce(t, seen.peek().as_ref(), &value.0);
                 seen.set(Some(next));
                 announcement.set(text);
-                snapshot.set(Some(value.0.clone()));
+                snapshot.set(Some(Rc::new(value.0.clone())));
             }
         }
         _ if hidden && snapshot.peek().is_some() => {
@@ -402,261 +1043,178 @@ pub(crate) fn use_attention(topic_id: Option<String>) -> AttentionState {
         }
         _ => {}
     }
-    AttentionState {
-        home,
+    let view = AttentionView {
         list: snapshot(),
         failed: matches!(&*response, Some(Err(_))),
-        hidden,
         announcement: announcement(),
-        retry,
-        committed,
+    };
+    drop(response);
+    use_marks_observing(marks, view.list.clone());
+    HomeAttention {
+        view,
+        hidden,
+        read_again,
     }
 }
 
-/// S-01 (`topic_id` absent, every topic) or S-02 (that topic only).
+/// S-01: the viewer's attention list for every topic.
 #[component]
-pub fn AttentionList(topic_id: Option<String>) -> Element {
-    let state = use_attention(topic_id);
-    if state.hidden {
+pub fn AttentionList() -> Element {
+    let revision = use_signal(|| 0_u64);
+    let marks = use_attention_marks(revision);
+    let home = use_home_attention(revision, marks);
+    if home.hidden {
         return rsx! {};
     }
     rsx! {
         AttentionSection {
-            home: state.home,
-            list: state.list,
-            failed: state.failed,
-            announcement: state.announcement,
-            onretry: move |_| state.retry.call(()),
-            oncommitted: move |_| state.committed.call(()),
+            part: AttentionPart::Home,
+            view: home.view,
+            marks,
+            onretry: move |_| home.read_again.call(()),
             skip_first: false,
         }
     }
 }
+/// One applied read of a topic's attention list.
+pub(crate) type AttentionSnapshot = PanelSnapshot<AttentionListWire>;
 
-/// Per-section state of the read-mark commands; a failed command is retried
-/// with the same command id for the same keys.
-#[derive(Clone, Copy, PartialEq)]
-struct MarkUi {
-    pending: Signal<bool>,
-    outcome: Signal<Option<bool>>,
-    retry: Signal<Option<MarkAttentionReadWire>>,
-    oncommitted: EventHandler<()>,
-}
-
-impl MarkUi {
-    fn mark(mut self, scope: Option<Uuid>, item_keys: Vec<String>) {
-        if *self.pending.peek() || item_keys.is_empty() {
-            return;
-        }
-        let request = self
-            .retry
-            .peek()
-            .clone()
-            .filter(|request| request.topic_id == scope && request.item_keys == item_keys)
-            .unwrap_or_else(|| MarkAttentionReadWire {
-                command_id: Uuid::now_v7(),
-                topic_id: scope,
-                item_keys,
-            });
-        self.retry.set(Some(request.clone()));
-        self.pending.set(true);
-        self.outcome.set(None);
-        spawn(async move {
-            match mark_attention_read(request).await {
-                Ok(()) => {
-                    self.retry.set(None);
-                    self.outcome.set(Some(true));
-                    self.oncommitted.call(());
-                }
-                Err(_) => {
-                    self.outcome.set(Some(false));
-                    // A key that vanished is the usual cause: show the current list.
-                    self.oncommitted.call(());
-                }
-            }
-            self.pending.set(false);
-        });
+/// The reflected read the frame makes of its topic's list. A burst of changes
+/// restarts the read; waiting briefly first lets only the last one of the
+/// burst reach the server.
+async fn read_topic_attention(
+    topic_id: String,
+    minimum: Option<String>,
+) -> Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError> {
+    #[cfg(feature = "web")]
+    if minimum.is_some() {
+        gloo_timers::future::TimeoutFuture::new(300).await;
     }
+    read_attention_reflected(Some(topic_id), minimum).await
 }
 
-#[component]
-pub(crate) fn AttentionSection(
-    home: bool,
-    list: Option<AttentionListWire>,
-    failed: bool,
-    announcement: String,
-    onretry: EventHandler<()>,
-    oncommitted: EventHandler<()>,
-    /// The first item is shown elsewhere (the overview's next step).
-    skip_first: bool,
-) -> Element {
-    let t = use_text();
-    let ui = MarkUi {
-        pending: use_signal(|| false),
-        outcome: use_signal(|| None),
-        retry: use_signal(|| None),
-        oncommitted,
-    };
-    let pending = (ui.pending)();
-    rsx! {
-        section {
-            class: "mt-6 rounded border border-rule bg-surface-card p-4",
-            "aria-labelledby": "attention-heading",
-            "data-component": "attention-list",
-            h2 { id: "attention-heading", class: "text-doc-h3 text-ink", "{t.get(Msg::AttentionHeading)}" }
-            p { class: "mt-2 text-ui text-ink-soft",
-                "{t.get(Msg::AttentionIntro)}"
-            }
-            p { id: "attention-announcement", "aria-live": "polite", class: "mt-2 text-doc-body text-ink", "{announcement}" }
-            if failed {
-                p { role: "alert", class: "mt-3 text-doc-body text-danger", "{t.get(Msg::AttentionLoadFailed)}" }
-                button {
-                    r#type: "button",
-                    class: "mt-2 rounded border border-border-default px-4 py-3 text-ink",
-                    onclick: move |_| onretry.call(()),
-                    "{t.get(Msg::AttentionRetry)}"
-                }
-            }
-            if let Some(list) = list {
-                p { class: "mt-3 text-ui text-ink-soft", "{settings_line(t, &list.settings)}" }
-                if home {
-                    p { class: "text-ui text-ink-soft", "{t.get(Msg::AttentionChangeHint)}" }
-                } else if let Some(scope) = list.scope_topic_id {
-                    p { class: "text-ui",
-                        a { class: "underline", href: "/topics/{scope}/sharing-settings#notification-settings-heading", "{t.get(Msg::AttentionNotificationSettingsLink)}" }
-                    }
-                }
-                if !list.summaries.is_empty() {
-                    ul { "aria-label": "{t.get(Msg::AttentionDailySummariesLabel)}", class: "mt-3 flex flex-col gap-1",
-                        for summary in list.summaries.iter() {
-                            li { class: "text-doc-body", "{summary_line(t, summary)}" }
-                        }
-                    }
-                }
-                if list.items.is_empty() {
-                    p { class: "mt-3 text-doc-body", "{t.get(Msg::AttentionNothing)}" }
-                } else if skip_first && list.items.len() == 1 {
-                    p { class: "mt-3 text-doc-body", "{t.get(Msg::AttentionNoOther)}" }
-                } else {
-                    ul { "aria-label": "{t.get(Msg::AttentionItemsLabel)}", class: "mt-3 flex flex-col gap-4",
-                        for item in list.items.iter().skip(usize::from(skip_first)) {
-                            AttentionItem {
-                                key: "{item.item_key}",
-                                home,
-                                scope: list.scope_topic_id,
-                                item: item.clone(),
-                                pending,
-                                ui,
-                            }
-                        }
-                    }
-                }
-                if list.items.iter().any(|item| !item.read) {
-                    button {
-                        r#type: "button",
-                        class: "mt-3 rounded border border-border-default px-4 py-3 text-ink",
-                        disabled: pending,
-                        onclick: {
-                            let scope = list.scope_topic_id;
-                            let keys: Vec<String> = list.items.iter().filter(|item| !item.read).map(|item| item.item_key.clone()).collect();
-                            move |_| ui.mark(scope, keys.clone())
-                        },
-                        "{t.get(Msg::AttentionMarkAll)}"
-                    }
-                }
-            } else if !failed {
-                p { class: "mt-3 text-doc-body text-ink-soft", "{t.get(Msg::AttentionLoading)}" }
-            }
-            match (ui.outcome)() {
-                Some(true) => rsx! { p { role: "status", class: "mt-3 text-doc-body text-ink-soft", "{t.get(Msg::AttentionMarked)}" } },
-                Some(false) => rsx! { p { role: "alert", class: "mt-3 text-doc-body text-danger", "{t.get(Msg::AttentionMarkFailed)}" } },
-                None => rsx! {},
-            }
-        }
-    }
+/// The frame's attention read, made with the reflected read `fetch`: it
+/// starts the first time the overview or the impact area opens
+/// (`triggers.active`) and then again with a confirmed read mark
+/// (`revision`), the header's Read again (`reload`) and every live change of
+/// [`ATTENTION_KINDS`], whichever area is shown. A failed refresh keeps the
+/// last applied list and a coded refusal (the bare `not found` included)
+/// drops it and latches the frame. The tests stand in for the server's read.
+pub(crate) fn use_attention_read_from<F, Fut>(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<AttentionSnapshot>
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError>>
+        + 'static,
+{
+    use_panel_read_while(
+        FrameRead::Attention,
+        ATTENTION_KINDS,
+        topic_id,
+        triggers,
+        latch,
+        fetch,
+    )
 }
 
-/// One attention item shown on its own (the overview's next step), with its
-/// own read-mark state.
-#[component]
-pub(crate) fn AttentionFirstItem(
-    scope: Option<Uuid>,
-    item: AttentionItemWire,
-    oncommitted: EventHandler<()>,
-) -> Element {
-    let ui = MarkUi {
-        pending: use_signal(|| false),
-        outcome: use_signal(|| None),
-        retry: use_signal(|| None),
-        oncommitted,
-    };
-    let t = use_text();
-    let pending = (ui.pending)();
-    rsx! {
-        ul { class: "item-list",
-            AttentionItem { key: "{item.item_key}", home: false, scope, item, pending, ui }
-        }
-        match (ui.outcome)() {
-            Some(true) => rsx! {
-                FeedbackMessage {
-                    id: "next-step-mark-outcome",
-                    tone: Tone::Success,
-                    text: t.get(Msg::AttentionMarked).into_owned(),
-                }
-            },
-            Some(false) => rsx! {
-                FeedbackMessage {
-                    id: "next-step-mark-outcome",
-                    tone: Tone::Error,
-                    text: t.get(Msg::AttentionMarkFailed).into_owned(),
-                }
-            },
-            None => rsx! {},
-        }
-    }
+/// What the topic frame owns of the attention list: the read, the flag that an
+/// area that shows it has opened (the read waits for it), the read marks, the
+/// keys already seen (so moving between areas never announces an item again)
+/// and the live announcement.
+#[derive(Clone, Copy)]
+pub(crate) struct TopicAttention {
+    pub(crate) read: PanelRead<AttentionSnapshot>,
+    pub(crate) active: Signal<bool>,
+    pub(crate) marks: AttentionMarks,
+    pub(crate) seen: Signal<Option<BTreeSet<String>>>,
+    pub(crate) announcement: Signal<String>,
 }
 
-#[component]
-fn AttentionItem(
-    home: bool,
-    scope: Option<Uuid>,
-    item: AttentionItemWire,
-    pending: bool,
-    ui: MarkUi,
-) -> Element {
+/// The frame's attention state for `topic_id`; `read_again` is the header's
+/// Read again.
+pub(crate) fn use_topic_attention(
+    topic_id: String,
+    read_again: Signal<u64>,
+    latch: Signal<FrameLatch>,
+) -> TopicAttention {
+    let active = use_signal(|| false);
+    use_topic_attention_from(topic_id, read_again, latch, active, read_topic_attention)
+}
+
+/// [`use_topic_attention`] with the flag that an area that shows the list has
+/// opened (`active`) and the reflected read it makes (the tests stand in for
+/// both).
+pub(crate) fn use_topic_attention_from<F, Fut>(
+    topic_id: String,
+    read_again: Signal<u64>,
+    latch: Signal<FrameLatch>,
+    active: Signal<bool>,
+    fetch: F,
+) -> TopicAttention
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError>>
+        + 'static,
+{
     let t = use_text();
-    let reason_id = format!("attention-reason-{}", item.item_key);
-    let heading = format!(
-        "{} · {}",
-        importance_label(t, item.importance),
-        category_label(t, item.category)
+    let revision = use_signal(|| 0_u64);
+    let marks = use_attention_marks(revision);
+    let read = use_attention_read_from(
+        topic_id,
+        ReadTriggers {
+            revision,
+            reload: read_again,
+            active: Some(active),
+        },
+        latch,
+        fetch,
     );
-    let key = item.item_key.clone();
-    rsx! {
-        li { class: "rounded border border-rule p-3", "data-item-key": "{item.item_key}",
-            p { class: "font-semibold", "{heading}" }
-            if home { p { "{t.get(Msg::AttentionTopic(item.topic_title.clone()))}" } }
-            p { id: "{reason_id}", "{t.get(Msg::AttentionReason(item.reason.clone()))}" }
-            p { "{t.get(Msg::AttentionImpact(item.impact.clone()))}" }
-            p { "{t.get(Msg::AttentionAction(item.action.clone()))}" }
-            if let Some(premise) = &item.premise { p { "{premise_line(t, premise)}" } }
-            if let Some(conditions) = &item.conditions { p { "{conditions_line(t, conditions)}" } }
-            p { class: "text-ui-meta text-ink-faint", "{t.get(Msg::AttentionSince(utc(item.since_micros)))}" }
-            p { if item.read { "{t.get(Msg::AttentionRead)}" } else { "{t.get(Msg::AttentionUnread)}" } }
-            for link in item.links.iter() {
-                crate::topic_links::InAppLink { class: "block underline".to_owned(), href: link_href(home, item.topic_id, link), "{link.label}" }
-            }
-            if !item.read {
-                button {
-                    r#type: "button",
-                    class: "mt-2 rounded border border-border-default px-4 py-3 text-ink",
-                    "aria-describedby": "{reason_id}",
-                    disabled: pending,
-                    onclick: move |_| ui.mark(scope, vec![key.clone()]),
-                    "{t.get(Msg::AttentionMarkRead)}"
-                }
-            }
+    let mut seen = use_signal(|| None::<BTreeSet<String>>);
+    let mut announcement = use_signal(String::new);
+    // Every newly applied read is announced (or not) here, in the frame, once:
+    // the keys seen are the frame's, not a screen's.
+    let applied = read.snapshot();
+    use_effect(use_reactive!(|applied| {
+        let Some(snapshot) = applied else {
+            return;
+        };
+        let (text, next) = announce(t, seen.peek().as_ref(), &snapshot.data);
+        seen.set(Some(next));
+        announcement.set(text);
+    }));
+    use_marks_observing(marks, read.snapshot().map(|snapshot| snapshot.data.clone()));
+    TopicAttention {
+        read,
+        active,
+        marks,
+        seen,
+        announcement,
+    }
+}
+
+impl TopicAttention {
+    /// What the screens show: the last applied list, the first read's failure
+    /// and the announcement.
+    pub(crate) fn view(self) -> AttentionView {
+        let list = self.read.snapshot().map(|snapshot| snapshot.data.clone());
+        AttentionView {
+            failed: list.is_none() && self.read.failed(),
+            list,
+            announcement: (self.announcement)(),
         }
+    }
+
+    /// A coded refusal of the topic: nothing of the list, the marks or the
+    /// announcements stays.
+    pub(crate) fn reset(self) {
+        self.marks.reset();
+        let (mut seen, mut announcement) = (self.seen, self.announcement);
+        seen.set(None);
+        announcement.set(String::new());
     }
 }
 
@@ -784,23 +1342,14 @@ fn DeliveryChoice(
     }
 }
 
+/// Lists and items the tests of this module and of the frame draw.
 #[cfg(test)]
-mod tests {
+pub(crate) mod fixtures {
     use super::*;
 
-    const TITLE: &str = "Pilot onboarding topic";
+    pub(crate) const TITLE: &str = "Pilot onboarding topic";
 
-    fn en() -> Text {
-        Text::new(crate::i18n::UiLocale::En)
-    }
-
-    fn render<P: Clone + 'static>(root: fn(P) -> Element, props: P) -> String {
-        let mut vdom = VirtualDom::new_with_props(root, props);
-        vdom.rebuild_in_place();
-        dioxus_ssr::render(&vdom)
-    }
-
-    fn settings(
+    pub(crate) fn settings(
         expert_requests: NotificationDeliveryWire,
         changes_affecting_me: NotificationDeliveryWire,
     ) -> NotificationSettingsWire {
@@ -810,14 +1359,18 @@ mod tests {
         }
     }
 
-    fn immediate() -> NotificationSettingsWire {
+    pub(crate) fn immediate() -> NotificationSettingsWire {
         settings(
             NotificationDeliveryWire::Immediate,
             NotificationDeliveryWire::Immediate,
         )
     }
 
-    fn item(key: &str, category: AttentionCategoryWire, since_micros: i64) -> AttentionItemWire {
+    pub(crate) fn item(
+        key: &str,
+        category: AttentionCategoryWire,
+        since_micros: i64,
+    ) -> AttentionItemWire {
         AttentionItemWire {
             item_key: key.repeat(64 / key.len()),
             category,
@@ -844,7 +1397,7 @@ mod tests {
         }
     }
 
-    fn list(
+    pub(crate) fn list(
         scope: Option<Uuid>,
         settings: NotificationSettingsWire,
         items: Vec<AttentionItemWire>,
@@ -859,31 +1412,108 @@ mod tests {
         }
     }
 
+    /// A reflected read that never answers.
+    pub(crate) async fn unanswered_list(
+        _topic: String,
+        _minimum: Option<String>,
+    ) -> Result<ideapot_wire::ReflectedReadWire<AttentionListWire>, ServerFnError> {
+        std::future::pending().await
+    }
+}
+
+#[cfg(test)]
+impl AttentionMarks {
+    /// The marks' state as one line for a test to read.
+    pub(crate) fn describe(self) -> String {
+        let MarkState {
+            pending,
+            outcome,
+            retained,
+            generation,
+            asked,
+            ..
+        } = self.state;
+        format!(
+            "pending={} outcome={:?} retained={} generation={} asked={:?}",
+            pending.peek(),
+            outcome.peek(),
+            retained.peek().is_some(),
+            generation.peek(),
+            asked.peek(),
+        )
+    }
+
+    /// A request whose answer was lost: its failure line and the request kept
+    /// to be sent again.
+    pub(crate) fn seed_unconfirmed(self, part: AttentionPart, request: MarkAttentionReadWire) {
+        let (mut outcome, mut retained) = (self.state.outcome, self.state.retained);
+        retained.set(Some(request));
+        outcome.set(Some((part, false)));
+    }
+
+    /// A confirmed read mark, as far as the list's read is concerned: the
+    /// marks' revision counts one more answer.
+    pub(crate) fn bump_revision(self) {
+        let mut revision = self.state.revision;
+        revision += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{immediate, item, list, settings, TITLE};
+    use super::*;
+
+    fn en() -> Text {
+        Text::new(crate::i18n::UiLocale::En)
+    }
+
+    fn render<P: Clone + 'static>(root: fn(P) -> Element, props: P) -> String {
+        let mut vdom = VirtualDom::new_with_props(root, props);
+        vdom.rebuild_in_place();
+        dioxus_ssr::render(&vdom)
+    }
+
     #[component]
     fn SectionHarness(
-        home: bool,
+        part: AttentionPart,
         list: Option<AttentionListWire>,
         failed: bool,
         announcement: String,
     ) -> Element {
+        let marks = use_attention_marks(use_signal(|| 0_u64));
+        let view = AttentionView {
+            list: list.map(Rc::new),
+            failed,
+            announcement,
+        };
         rsx! {
             AttentionSection {
-                home,
-                list,
-                failed,
-                announcement,
+                part,
+                view,
+                marks,
                 onretry: move |_: ()| {},
-                oncommitted: move |_: ()| {},
                 skip_first: false,
             }
         }
     }
 
     fn render_section(home: bool, list: AttentionListWire) -> String {
+        render_part(
+            if home {
+                AttentionPart::Home
+            } else {
+                AttentionPart::List
+            },
+            list,
+        )
+    }
+
+    fn render_part(part: AttentionPart, list: AttentionListWire) -> String {
         render(
             SectionHarness,
             SectionHarnessProps {
-                home,
+                part,
                 list: Some(list),
                 failed: false,
                 announcement: String::new(),
@@ -1005,7 +1635,7 @@ mod tests {
             ],
         );
         let scope = Uuid::from_u128(7);
-        let topic = render_section(false, list(Some(scope), immediate(), vec![impact]));
+        let topic = render_section(false, list(Some(scope), immediate(), vec![impact.clone()]));
         assert_in_order(
             &topic,
             &[
@@ -1017,8 +1647,25 @@ mod tests {
         );
         assert!(!topic.contains("href=\"#impact-change-v5\""), "{topic}");
         assert!(!topic.contains("href=\"/topic/"), "{topic}");
+        // The impact area: the S-09 row is on the page itself; a record of
+        // the overview is a move to it.
+        let area = render_part(
+            AttentionPart::Impact,
+            list(Some(scope), immediate(), vec![impact]),
+        );
+        assert_in_order(
+            &area,
+            &[
+                "href=\"/topic/00000000-0000-0000-0000-000000000007#incoming-expert-question-r1\"",
+                "Open the request",
+                "href=\"#impact-change-v5\"",
+                "Review the impact (S-09)",
+            ],
+        );
+        assert!(!area.contains(href), "{area}");
         assert_quiet(&home);
         assert_quiet(&topic);
+        assert_quiet(&area);
     }
 
     #[test]
@@ -1058,6 +1705,36 @@ mod tests {
         );
         assert!(html.contains("Conditions: None"), "{html}");
         assert!(!html.contains("Premise:"), "{html}");
+    }
+
+    #[test]
+    fn the_loading_line_is_a_status_on_a_topics_parts_and_has_no_role_on_the_home() {
+        let loading = |part| {
+            render(
+                SectionHarness,
+                SectionHarnessProps {
+                    part,
+                    list: None,
+                    failed: false,
+                    announcement: String::new(),
+                },
+            )
+        };
+        for part in [AttentionPart::List, AttentionPart::Impact] {
+            let html = loading(part);
+            assert!(
+                html.contains(
+                    "<p role=\"status\" class=\"type-meta\">Loading attention items…</p>"
+                ),
+                "{part:?}: {html}"
+            );
+        }
+        // Positive control: the home's line is the plain one.
+        let home = loading(AttentionPart::Home);
+        assert!(
+            home.contains("<p class=\"type-meta\">Loading attention items…</p>"),
+            "{home}"
+        );
     }
 
     #[test]
@@ -1101,7 +1778,7 @@ mod tests {
         let loading = render(
             SectionHarness,
             SectionHarnessProps {
-                home: true,
+                part: AttentionPart::Home,
                 list: None,
                 failed: false,
                 announcement: String::new(),
@@ -1113,7 +1790,7 @@ mod tests {
         let failed = render(
             SectionHarness,
             SectionHarnessProps {
-                home: true,
+                part: AttentionPart::Home,
                 list: None,
                 failed: true,
                 announcement: String::new(),
@@ -1124,10 +1801,7 @@ mod tests {
             failed.contains("Attention items could not be loaded."),
             "{failed}"
         );
-        assert!(
-            failed.contains(">Retry attention items</button>"),
-            "{failed}"
-        );
+        assert!(failed.contains(">Read again</button>"), "{failed}");
         assert!(!failed.contains("Loading attention items"), "{failed}");
     }
 
@@ -1322,6 +1996,26 @@ mod tests {
             }
             assert_quiet(&html);
         }
+        // The impact area lists the answer (it names an S-09 row, now on the
+        // page itself) and not the response (it reaches no row); the S-11
+        // link is the same place.
+        let area = render_part(
+            AttentionPart::Impact,
+            list(Some(scope), immediate(), vec![answer, review]),
+        );
+        assert_in_order(
+            &area,
+            &[
+                &format!("href=\"{relay}#client-statement-1\""),
+                ">Open the client statement (S-11)</a>",
+                "href=\"#impact-change-v4\"",
+                ">Review the impact (S-09)</a>",
+            ],
+        );
+        for absent in ["Open the client response (S-11)", "client-review-2"] {
+            assert!(!area.contains(absent), "{absent}: {area}");
+        }
+        assert_quiet(&area);
     }
 
     #[test]
@@ -1386,12 +2080,36 @@ mod tests {
             }
             assert_quiet(&html);
         }
+        // The impact area lists the draft (it names an S-09 row, now on the
+        // page itself) and not the delivery record (it reaches no row);
+        // the S-10 link is the same place.
+        let area = render_part(
+            AttentionPart::Impact,
+            list(Some(scope), immediate(), vec![draft, delivery]),
+        );
+        assert_in_order(
+            &area,
+            &[
+                &format!("href=\"{topic}/artifacts#artifact-draft-ux-1\""),
+                ">Open the draft (S-10)</a>",
+                "href=\"#impact-change-v4\"",
+                ">Review the impact (S-09)</a>",
+            ],
+        );
+        for absent in ["Open the delivery record (S-10)", "handoff-record-2"] {
+            assert!(!area.contains(absent), "{absent}: {area}");
+        }
+        assert_quiet(&area);
     }
 
     #[component]
-    fn KoreanSection(home: bool, list: Option<AttentionListWire>, failed: bool) -> Element {
+    fn KoreanSection(
+        part: AttentionPart,
+        list: Option<AttentionListWire>,
+        failed: bool,
+    ) -> Element {
         use_context_provider(|| crate::i18n::UiLocale::Ko);
-        rsx! { SectionHarness { home, list, failed, announcement: String::new() } }
+        rsx! { SectionHarness { part, list, failed, announcement: String::new() } }
     }
 
     fn text_of(html: &str) -> String {
@@ -1441,7 +2159,7 @@ mod tests {
         let html = render(
             KoreanSection,
             KoreanSectionProps {
-                home: true,
+                part: AttentionPart::Home,
                 list: Some(shown),
                 failed: false,
             },
@@ -1493,22 +2211,1427 @@ mod tests {
         let failed = render(
             KoreanSection,
             KoreanSectionProps {
-                home: true,
+                part: AttentionPart::Home,
                 list: None,
                 failed: true,
             },
         );
         let text = text_of(&failed);
         assert!(text.contains("행동 항목을 불러오지 못했습니다."), "{text}");
-        assert!(text.contains("행동 항목 다시 불러오기"), "{text}");
+        assert!(text.contains("다시 읽기"), "{text}");
         let loading = render(
             KoreanSection,
             KoreanSectionProps {
-                home: true,
+                part: AttentionPart::Home,
                 list: None,
                 failed: false,
             },
         );
         assert!(text_of(&loading).contains("행동 항목을 불러오는 중…"));
+    }
+
+    // ── Links: one destination from every place ────────────────────────────
+
+    const TOPIC_7: &str = "00000000-0000-0000-0000-000000000007";
+
+    fn link(screen: AttentionScreenWire, anchor: &str) -> AttentionLinkWire {
+        AttentionLinkWire {
+            label: "Open".into(),
+            anchor: anchor.into(),
+            screen,
+        }
+    }
+
+    const PLACES: [LinkPlace; 4] = [
+        LinkPlace::Home,
+        LinkPlace::Area(Area::Overview),
+        LinkPlace::Area(Area::Evidence),
+        LinkPlace::Area(Area::Impact),
+    ];
+
+    #[test]
+    fn link_href_names_one_destination_per_place_and_screen() {
+        let topic = Uuid::from_u128(7);
+        let t = format!("/topics/{TOPIC_7}");
+        let on_topic = format!("/topic/{TOPIC_7}");
+        let request = Uuid::from_u128(5);
+        let pseudonym = crate::form::record_anchor("incoming-request", &request);
+        let incoming = format!("incoming-expert-question-{request}");
+        let same = |address: String| [address.clone(), address.clone(), address.clone(), address];
+        // The destinations per place: home, overview, evidence, impact.
+        let rows: Vec<(AttentionScreenWire, String, [String; 4])> = vec![
+            (
+                AttentionScreenWire::Topic,
+                "claim-0001".into(),
+                [
+                    format!("{t}/evidence#claim-0001"),
+                    format!("{t}/evidence#claim-0001"),
+                    "#claim-0001".into(),
+                    format!("{t}/evidence#claim-0001"),
+                ],
+            ),
+            (
+                AttentionScreenWire::Topic,
+                "understanding".into(),
+                same(format!("{t}/understanding")),
+            ),
+            (
+                AttentionScreenWire::Topic,
+                "decision".into(),
+                same(format!("{t}/decision")),
+            ),
+            (
+                AttentionScreenWire::Topic,
+                "execution-1".into(),
+                [
+                    format!("{t}/impact#execution-1"),
+                    format!("{t}/impact#execution-1"),
+                    format!("{t}/impact#execution-1"),
+                    "#execution-1".into(),
+                ],
+            ),
+            (
+                AttentionScreenWire::Topic,
+                incoming,
+                [
+                    format!("{on_topic}#{pseudonym}"),
+                    format!("#{pseudonym}"),
+                    format!("{on_topic}#{pseudonym}"),
+                    format!("{on_topic}#{pseudonym}"),
+                ],
+            ),
+            (
+                AttentionScreenWire::Impact,
+                "impact-change-v5".into(),
+                [
+                    format!("{t}/impact#impact-change-v5"),
+                    format!("{t}/impact#impact-change-v5"),
+                    format!("{t}/impact#impact-change-v5"),
+                    "#impact-change-v5".into(),
+                ],
+            ),
+            (
+                AttentionScreenWire::Impact,
+                "impact-review".into(),
+                [
+                    format!("{t}/impact#impact-review"),
+                    format!("{t}/impact#impact-review"),
+                    format!("{t}/impact#impact-review"),
+                    "#impact-review".into(),
+                ],
+            ),
+            (
+                AttentionScreenWire::ClientRelay,
+                "client-statement-1".into(),
+                same(format!("{t}/client-relay#client-statement-1")),
+            ),
+            (
+                AttentionScreenWire::Artifacts,
+                "artifact-draft-ux-1".into(),
+                same(format!("{t}/artifacts#artifact-draft-ux-1")),
+            ),
+            (
+                AttentionScreenWire::Handoff,
+                "handoff-record-2".into(),
+                same(format!("{t}/handoff#handoff-record-2")),
+            ),
+        ];
+        for (screen, anchor, expected) in rows {
+            for (place, expected) in PLACES.into_iter().zip(expected) {
+                let href = link_href(place, topic, &link(screen, &anchor));
+                assert_eq!(href, expected, "{place:?} {anchor}");
+                assert!(!href.contains(&request.to_string()), "{href}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_link_resolves_to_one_address_from_every_place() {
+        let topic = Uuid::from_u128(7);
+        let request = Uuid::from_u128(5);
+        let page = |place: LinkPlace| match place {
+            LinkPlace::Home => "/".to_owned(),
+            LinkPlace::Area(Area::Overview) => format!("/topic/{TOPIC_7}"),
+            LinkPlace::Area(Area::Impact) => format!("/topics/{TOPIC_7}/impact"),
+            LinkPlace::Area(_) => unreachable!("no list is drawn there"),
+        };
+        // A fragment alone stays on the page it is drawn on.
+        let resolved = |place: LinkPlace, link: &AttentionLinkWire| {
+            let href = link_href(place, topic, link);
+            if href.starts_with('#') {
+                format!("{}{href}", page(place))
+            } else {
+                href
+            }
+        };
+        for link in [
+            link(AttentionScreenWire::Topic, "claim-0001"),
+            link(AttentionScreenWire::Topic, "understanding"),
+            link(AttentionScreenWire::Topic, "decision"),
+            link(AttentionScreenWire::Topic, "execution-1"),
+            link(
+                AttentionScreenWire::Topic,
+                &format!("incoming-expert-question-{request}"),
+            ),
+            link(AttentionScreenWire::Impact, "impact-change-v5"),
+            link(AttentionScreenWire::ClientRelay, "client-statement-1"),
+            link(AttentionScreenWire::Artifacts, "artifact-draft-ux-1"),
+            link(AttentionScreenWire::Handoff, "handoff-record-2"),
+        ] {
+            let home = resolved(LinkPlace::Home, &link);
+            for place in [
+                LinkPlace::Area(Area::Overview),
+                LinkPlace::Area(Area::Impact),
+            ] {
+                assert_eq!(resolved(place, &link), home, "{place:?} {}", link.anchor);
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_reaches_the_impact_area_only_through_its_links() {
+        let with = |links: Vec<AttentionLinkWire>| {
+            let mut shown = item("a", AttentionCategoryWire::ChangesAffectingMe, 1);
+            shown.links = links;
+            shown
+        };
+        assert!(reaches_impact(&with(vec![link(
+            AttentionScreenWire::Impact,
+            "impact-change-v5"
+        )])));
+        assert!(reaches_impact(&with(vec![link(
+            AttentionScreenWire::Topic,
+            "execution-1"
+        )])));
+        // A participation objection's own row is the impact area's too.
+        assert!(reaches_impact(&with(vec![link(
+            AttentionScreenWire::Topic,
+            "impact-scope-objection-1"
+        )])));
+        // One link among others is enough.
+        assert!(reaches_impact(&with(vec![
+            link(AttentionScreenWire::Topic, "understanding"),
+            link(AttentionScreenWire::Impact, "impact-review"),
+        ])));
+        // Positive controls: what other areas show does not reach it.
+        for other in [
+            vec![link(AttentionScreenWire::Topic, "claim-0001")],
+            vec![link(AttentionScreenWire::Topic, "understanding")],
+            vec![link(AttentionScreenWire::Topic, "decision")],
+            vec![link(
+                AttentionScreenWire::Topic,
+                "incoming-expert-question-r1",
+            )],
+            vec![link(AttentionScreenWire::ClientRelay, "client-statement-1")],
+            vec![link(AttentionScreenWire::Artifacts, "artifact-draft-ux-1")],
+            vec![link(AttentionScreenWire::Handoff, "handoff-record-2")],
+            Vec::new(),
+        ] {
+            assert!(!reaches_impact(&with(other.clone())), "{other:?}");
+        }
+    }
+
+    // ── The one representation ─────────────────────────────────────────────
+
+    fn full_impact_item() -> AttentionItemWire {
+        let mut shown = full_item();
+        shown
+            .links
+            .push(link(AttentionScreenWire::Impact, "impact-change-v5"));
+        shown
+    }
+
+    /// The text of each line (`p`) of the first item of `html`.
+    fn item_lines(html: &str) -> Vec<String> {
+        let start = html.find("<li").expect("an item is drawn");
+        let end = start + html[start..].find("</li>").expect("it ends");
+        html[start..end]
+            .split("<p")
+            .skip(1)
+            .map(|line| text_of(&format!("<p{}", line.split("</p>").next().unwrap_or(""))))
+            .collect()
+    }
+
+    #[component]
+    fn ItemsHarness(part: AttentionPart, items: Vec<AttentionItemWire>) -> Element {
+        let marks = use_attention_marks(use_signal(|| 0_u64));
+        rsx! { AttentionItems { part, items, marks, scope: Some(Uuid::from_u128(7)) } }
+    }
+
+    fn render_items(part: AttentionPart, items: Vec<AttentionItemWire>) -> String {
+        render(ItemsHarness, ItemsHarnessProps { part, items })
+    }
+
+    #[test]
+    fn the_item_reads_the_same_on_every_part() {
+        let shown = full_impact_item();
+        let home = item_lines(&render_part(
+            AttentionPart::Home,
+            list(None, immediate(), vec![shown.clone()]),
+        ));
+        let scope = Some(Uuid::from_u128(7));
+        let overview = item_lines(&render_part(
+            AttentionPart::List,
+            list(scope, immediate(), vec![shown.clone()]),
+        ));
+        let next_step = item_lines(&render_items(AttentionPart::NextStep, vec![shown.clone()]));
+        let impact = item_lines(&render_part(
+            AttentionPart::Impact,
+            list(scope, immediate(), vec![shown]),
+        ));
+        // Positive control: the lines are all there to be compared.
+        assert_eq!(
+            overview,
+            [
+                "Normal · Expert requests",
+                "Reason: Reason a.",
+                "Impact: Impact a.",
+                "Needed action: Action a.",
+                "Premise: Conditional assumption (was If premise) · Condition: Unknown",
+                "Conditions: Keep the pilot small",
+                "Since 1970-01-01 00:00:02 UTC",
+                "Unread",
+            ]
+        );
+        assert_eq!(next_step, overview);
+        assert_eq!(impact, overview);
+        // Only the home list names the topic, between the category and the reason.
+        let mut with_topic = overview.clone();
+        with_topic.insert(1, format!("Topic: {TITLE}"));
+        assert_eq!(home, with_topic);
+    }
+
+    #[test]
+    fn read_and_importance_carry_no_agreement_marker() {
+        let mut read = item("r", AttentionCategoryWire::DissentAndPremises, 3);
+        read.read = true;
+        let unread = item("u", AttentionCategoryWire::DissentAndPremises, 2);
+        let normal = item("n", AttentionCategoryWire::ChangesAffectingMe, 1);
+        let mut normal_read = item("m", AttentionCategoryWire::ChangesAffectingMe, 0);
+        normal_read.read = true;
+        let html = render_part(
+            AttentionPart::List,
+            list(
+                Some(Uuid::from_u128(7)),
+                immediate(),
+                vec![read, unread, normal, normal_read],
+            ),
+        );
+        // Every state and category line is the same element with the same
+        // class, whether read or unread, important or normal.
+        assert_eq!(
+            html.matches("<p class=\"attention-item__state\">").count(),
+            4,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("<p class=\"attention-item__label\">").count(),
+            4,
+            "{html}"
+        );
+        for text in ["Read", "Unread", "Important · ", "Normal · "] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        // Nothing marks an item with a symbol or a status message.
+        for absent in [
+            "feedback-message",
+            "aria-hidden",
+            "✓",
+            "✕",
+            "≠",
+            "◇",
+            "⊘",
+            "▶",
+            "--unread",
+            "--important",
+            "--read",
+        ] {
+            assert!(!html.contains(absent), "{absent}: {html}");
+        }
+    }
+
+    #[test]
+    fn the_attention_classes_draw_no_status_colour_or_symbol() {
+        let css = include_str!("../../../style/tailwind.css");
+        let start = css
+            .find("  .attention-list {")
+            .expect("the attention classes");
+        let end = start
+            + css[start..]
+                .find("/* @design-components end */")
+                .expect("the end of the component classes");
+        let block = &css[start..end];
+        for absent in [
+            "--ds-color-success",
+            "--ds-color-warning",
+            "--ds-color-error",
+            "--ds-color-primary",
+            "::before",
+            "::after",
+            "content:",
+        ] {
+            assert!(!block.contains(absent), "{absent}");
+        }
+        // Read and unread, a date and a category share one rule.
+        assert!(
+            block.contains("  .attention-item__meta,\n  .attention-item__state {"),
+            "{block}"
+        );
+    }
+
+    #[test]
+    fn the_impact_part_has_no_settings_summaries_or_mark_all() {
+        let scope = Some(Uuid::from_u128(7));
+        let mut shown = list(scope, immediate(), vec![full_impact_item()]);
+        shown.summaries = vec![AttentionSummaryWire {
+            category: AttentionCategoryWire::ExpertRequests,
+            day: "2026-10-31".into(),
+            count: 2,
+        }];
+        let area = render_part(AttentionPart::Impact, shown.clone());
+        for absent in [
+            "Notifications:",
+            "Daily summaries",
+            "Notification settings",
+            "Mark all as read",
+            "attention-mark-all",
+            "id=\"attention-heading\"",
+        ] {
+            assert!(!area.contains(absent), "{absent}: {area}");
+        }
+        // What it does have: its own heading, the intro, the announcement
+        // line and the items.
+        assert_in_order(
+            &area,
+            &[
+                "id=\"impact-actions\"",
+                "aria-labelledby=\"impact-actions-heading\"",
+                "id=\"impact-actions-heading\"",
+                "Needs your attention",
+                "nothing here records understanding, stance or agreement",
+                "id=\"attention-announcement\"",
+                "aria-label=\"Attention items\"",
+                "data-item-key=",
+                "Mark as read",
+            ],
+        );
+        // Positive control: the overview's list has all of them.
+        let overview = render_part(AttentionPart::List, shown);
+        for present in [
+            "Notifications:",
+            "Daily summaries",
+            "Notification settings",
+            "Mark all as read",
+        ] {
+            assert!(overview.contains(present), "{present}: {overview}");
+        }
+        // Nothing reaching the area says so in the area's own sentence.
+        let empty = list(
+            scope,
+            immediate(),
+            vec![item("a", AttentionCategoryWire::ExpertRequests, 1)],
+        );
+        let area = render_part(AttentionPart::Impact, empty.clone());
+        assert!(
+            area.contains("<p id=\"impact-no-actions\">Nothing here needs your action.</p>"),
+            "{area}"
+        );
+        assert!(!area.contains("data-item-key"), "{area}");
+        assert!(
+            !area.contains("Nothing needs your attention right now."),
+            "{area}"
+        );
+        // Positive control: the overview shows the same item.
+        let overview = render_part(AttentionPart::List, empty);
+        assert!(overview.contains("data-item-key"), "{overview}");
+        assert!(!overview.contains("impact-no-actions"), "{overview}");
+    }
+
+    // ── Links that turn the exploration view on ────────────────────────────
+
+    #[derive(Routable, Clone, PartialEq)]
+    enum WayRoute {
+        #[route("/")]
+        Items {},
+        #[route("/topics/:topic_id/evidence")]
+        EvidenceArrival { topic_id: String },
+        #[route("/topics/:topic_id/understanding")]
+        UnderstandingArrival { topic_id: String },
+    }
+
+    #[component]
+    fn Items() -> Element {
+        let mut shown = item("a", AttentionCategoryWire::ChangesAffectingMe, 1);
+        shown.links = vec![
+            link(AttentionScreenWire::Topic, "claim-0001"),
+            link(AttentionScreenWire::Topic, "understanding"),
+        ];
+        let marks = use_attention_marks(use_signal(|| 0_u64));
+        let view = AttentionView {
+            list: Some(Rc::new(list(
+                Some(Uuid::from_u128(7)),
+                immediate(),
+                vec![shown],
+            ))),
+            failed: false,
+            announcement: String::new(),
+        };
+        rsx! {
+            AttentionSection {
+                part: AttentionPart::List,
+                view,
+                marks,
+                onretry: move |_: ()| {},
+                skip_first: false,
+            }
+        }
+    }
+
+    #[component]
+    fn EvidenceArrival(topic_id: String) -> Element {
+        rsx! { p { "arrived=evidence of {topic_id}" } }
+    }
+
+    #[component]
+    fn UnderstandingArrival(topic_id: String) -> Element {
+        rsx! { p { "arrived=understanding of {topic_id}" } }
+    }
+
+    #[component]
+    fn WayRoot() -> Element {
+        use_hook(|| {
+            dioxus::history::provide_history_context(Rc::new(
+                dioxus::history::MemoryHistory::with_initial_path("/"),
+            ))
+        });
+        rsx! { Router::<WayRoute> {} }
+    }
+
+    /// Clicks the link to `href` (its registered listener, as the browser
+    /// would) with the topic's content view at `view`; the view after the
+    /// click and where the router went.
+    fn follow(
+        href: &str,
+        view: crate::context_header::ContentView,
+    ) -> (crate::context_header::ContentView, String) {
+        use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let mut dom = VirtualDom::new(WayRoot);
+        crate::test_support::provide_frame_roots(&mut dom);
+        let context = dom.in_scope(
+            ScopeId::ROOT,
+            consume_context::<crate::context_header::TopicContext>,
+        );
+        dom.in_runtime(|| {
+            let mut shown = context.view;
+            shown.set(view);
+        });
+        let mutations = dom.rebuild_to_vec();
+        let element = mutations
+            .edits
+            .iter()
+            .find_map(|edit| match edit {
+                dioxus::dioxus_core::Mutation::SetAttribute {
+                    name: "href",
+                    value: dioxus::dioxus_core::AttributeValue::Text(value),
+                    id: element,
+                    ..
+                } if value == href => Some(*element),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{href} is drawn"));
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        let data = PlatformEventData::new(Box::new(SerializedMouseData::default()));
+        dom.runtime()
+            .handle_event("click", Event::new(Rc::new(data), true).into_any(), element);
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        let shown = dom.in_runtime(|| *context.view.peek());
+        (shown, dioxus_ssr::render(&dom))
+    }
+
+    #[test]
+    fn evidence_links_turn_the_exploration_view_on() {
+        use crate::context_header::ContentView;
+        // From the official view the evidence area is reached in the
+        // exploration view, which shows the record.
+        let claim = format!("/topics/{TOPIC_7}/evidence#claim-0001");
+        let (view, html) = follow(&claim, ContentView::Official);
+        assert!(html.contains("arrived=evidence"), "{html}");
+        assert_eq!(view, ContentView::Exploration);
+        // Positive control: the understanding area shows the same in both
+        // views, so its link moves without changing the view.
+        let (view, html) = follow(
+            &format!("/topics/{TOPIC_7}/understanding"),
+            ContentView::Official,
+        );
+        assert!(html.contains("arrived=understanding"), "{html}");
+        assert_eq!(view, ContentView::Official);
+    }
+
+    // ── The read-mark requests (the server stands in) ──────────────────────
+
+    /// The requests the tests hold back and the answers they give.
+    #[cfg(feature = "server")]
+    #[derive(Default)]
+    pub(super) struct HeldMarks {
+        sent: Vec<MarkAttentionReadWire>,
+        answers: Vec<Option<u8>>,
+        waiting: Vec<std::task::Waker>,
+    }
+
+    #[cfg(feature = "server")]
+    thread_local! {
+        static HELD_MARKS: std::cell::RefCell<Option<Rc<std::cell::RefCell<HeldMarks>>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// A request's answer as the tests hand it back.
+    #[cfg(feature = "server")]
+    type HeldAnswer = std::pin::Pin<Box<dyn Future<Output = Result<(), ServerFnError>>>>;
+
+    /// The answer a read-mark request waits for instead of the server's,
+    /// while a test holds the requests back ([`hold_marks`]).
+    #[cfg(feature = "server")]
+    pub(super) fn held_mark_answer(request: &MarkAttentionReadWire) -> Option<HeldAnswer> {
+        let held = HELD_MARKS.with(|slot| slot.borrow().clone())?;
+        let number = {
+            let mut held = held.borrow_mut();
+            held.sent.push(request.clone());
+            held.answers.push(None);
+            held.sent.len() - 1
+        };
+        Some(Box::pin(std::future::poll_fn(move |context| {
+            let mut held = held.borrow_mut();
+            match held.answers[number] {
+                Some(1) => std::task::Poll::Ready(Ok(())),
+                Some(2) => std::task::Poll::Ready(Err(ServerFnError::new("not found"))),
+                Some(_) => std::task::Poll::Ready(Err(ServerFnError::Request(
+                    dioxus::fullstack::RequestError::Request("offline".into()),
+                ))),
+                None => {
+                    held.waiting.push(context.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        })))
+    }
+
+    #[cfg(feature = "server")]
+    fn hold_marks() -> Rc<std::cell::RefCell<HeldMarks>> {
+        let held = Rc::new(std::cell::RefCell::new(HeldMarks::default()));
+        HELD_MARKS.with(|slot| *slot.borrow_mut() = Some(held.clone()));
+        held
+    }
+
+    /// Answers request `number`: recorded, or the server not reached (the
+    /// outcome is unknown).
+    #[cfg(feature = "server")]
+    fn answer_mark(held: &Rc<std::cell::RefCell<HeldMarks>>, number: usize, recorded: bool) {
+        give_answer(held, number, u8::from(recorded));
+    }
+
+    /// Answers request `number` with the server's `not found`: nothing was
+    /// recorded (a refusal, not an unknown outcome).
+    #[cfg(feature = "server")]
+    fn refuse_mark(held: &Rc<std::cell::RefCell<HeldMarks>>, number: usize) {
+        give_answer(held, number, 2);
+    }
+
+    #[cfg(feature = "server")]
+    fn give_answer(held: &Rc<std::cell::RefCell<HeldMarks>>, number: usize, answer: u8) {
+        let waiting = {
+            let mut held = held.borrow_mut();
+            held.answers[number] = Some(answer);
+            std::mem::take(&mut held.waiting)
+        };
+        for waker in waiting {
+            waker.wake();
+        }
+    }
+
+    #[cfg(feature = "server")]
+    async fn drive(dom: &mut VirtualDom) {
+        for _ in 0..12 {
+            tokio::select! {
+                biased;
+                () = dom.wait_for_work() => {}
+                () = tokio::task::yield_now() => {}
+            }
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    }
+
+    /// What a test hands the harnesses and reads back.
+    #[cfg(feature = "server")]
+    #[derive(Clone, Copy)]
+    struct MarksProbe {
+        marks: Signal<Option<AttentionMarks>>,
+        revision: Signal<u64>,
+        list: Signal<Option<Rc<AttentionListWire>>>,
+        show: Signal<bool>,
+        /// The letter of the item the next step draws (none: no item).
+        first: Signal<Option<&'static str>>,
+    }
+
+    /// The marks of the frame or the home list, and a list shown to them.
+    #[cfg(feature = "server")]
+    #[component]
+    fn MarksHarness() -> Element {
+        let probe = use_context::<MarksProbe>();
+        let marks = use_attention_marks(probe.revision);
+        use_hook(|| {
+            let mut handed = probe.marks;
+            handed.set(Some(marks));
+        });
+        use_marks_observing(marks, (probe.list)());
+        // The screens that show the marks: the overview's next step and list.
+        let first_letter = (probe.first)();
+        // No first letter: nothing is listed at all (the item is gone).
+        let mut items = Vec::new();
+        if let Some(letter) = first_letter {
+            items.push(item(letter, AttentionCategoryWire::ExpertRequests, 2));
+            items.push(item("b", AttentionCategoryWire::ExpertRequests, 1));
+        }
+        let shown = list(Some(Uuid::from_u128(7)), immediate(), items);
+        let view = AttentionView {
+            list: Some(Rc::new(shown)),
+            failed: false,
+            announcement: String::new(),
+        };
+        rsx! {
+            if (probe.show)() {
+                crate::overview::NextStep {
+                    topic_id: "topic".to_owned(),
+                    attention: view.clone(),
+                    marks,
+                }
+                AttentionSection {
+                    part: AttentionPart::List,
+                    view,
+                    marks,
+                    onretry: move |_: ()| {},
+                    skip_first: true,
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "server")]
+    fn marks_dom() -> (VirtualDom, MarksProbe, AttentionMarks) {
+        let (dom, probe, marks, _) = marks_dom_with_buttons();
+        (dom, probe, marks)
+    }
+
+    /// [`marks_dom`] and the buttons the screens drew, by their ids.
+    #[cfg(feature = "server")]
+    fn marks_dom_with_buttons() -> (
+        VirtualDom,
+        MarksProbe,
+        AttentionMarks,
+        Vec<(String, dioxus::dioxus_core::ElementId)>,
+    ) {
+        let mut dom = VirtualDom::new(MarksHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || MarksProbe {
+            marks: Signal::new(None),
+            revision: Signal::new(0),
+            list: Signal::new(None),
+            show: Signal::new(true),
+            first: Signal::new(Some("a")),
+        });
+        dom.provide_root_context(probe);
+        let mutations = dom.rebuild_to_vec();
+        let buttons = mutations
+            .edits
+            .iter()
+            .filter_map(|edit| match edit {
+                dioxus::dioxus_core::Mutation::SetAttribute {
+                    name: "id",
+                    value: dioxus::dioxus_core::AttributeValue::Text(value),
+                    id,
+                    ..
+                } if value.starts_with("attention-mark-") => Some((value.clone(), *id)),
+                _ => None,
+            })
+            .collect();
+        let marks = dom
+            .in_runtime(|| *probe.marks.peek())
+            .expect("the harness hands over its marks");
+        (dom, probe, marks, buttons)
+    }
+
+    /// Presses the button `element` (its registered listener, as the browser
+    /// would).
+    #[cfg(feature = "server")]
+    fn press(dom: &mut VirtualDom, element: dioxus::dioxus_core::ElementId) {
+        use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let data = PlatformEventData::new(Box::new(SerializedMouseData::default()));
+        dom.runtime()
+            .handle_event("click", Event::new(Rc::new(data), true).into_any(), element);
+    }
+
+    #[cfg(feature = "server")]
+    fn topic() -> Option<Uuid> {
+        Some(Uuid::from_u128(7))
+    }
+
+    #[cfg(feature = "server")]
+    fn key(letter: &str) -> String {
+        letter.repeat(64)
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_mark_is_sent_again_with_the_same_command() {
+        let held = hold_marks();
+        let (mut dom, probe, marks) = marks_dom();
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        // One request at a time.
+        assert!(!dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        assert_eq!(held.borrow().sent.len(), 1);
+        // The server is not reached: the failure shows, the request is kept
+        // and the list is read again all the same.
+        answer_mark(&held, 0, false);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=false outcome=Some((List, false)) retained=true"),
+            "{line}"
+        );
+        assert_eq!(dom.in_runtime(|| *probe.revision.peek()), 1);
+        // Pressing again sends the same command for the same keys.
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        {
+            let held = held.borrow();
+            assert_eq!(held.sent.len(), 2);
+            assert_eq!(held.sent[1].command_id, held.sent[0].command_id);
+            assert_eq!(held.sent[1].item_keys, vec![key("a")]);
+            assert_eq!(held.sent[1].topic_id, topic());
+        }
+        answer_mark(&held, 1, true);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=false outcome=Some((List, true)) retained=false"),
+            "{line}"
+        );
+        assert_eq!(dom.in_runtime(|| *probe.revision.peek()), 2);
+
+        // An unconfirmed request is the only thing that can be sent: lost
+        // mark A, then marking B is refused with the earlier submission's
+        // sentence and nothing is sent; A sent again confirms with its
+        // original command id; then B can be marked as a new command.
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        answer_mark(&held, 2, false);
+        drive(&mut dom).await;
+        assert!(!dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
+        drive(&mut dom).await;
+        assert_eq!(held.borrow().sent.len(), 3, "nothing is sent for B");
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("The earlier submission is not confirmed yet. Submit it unchanged to confirm it before changing anything."),
+            "{html}"
+        );
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=false") && line.contains("retained=true"),
+            "{line}"
+        );
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        {
+            let held = held.borrow();
+            assert_eq!(held.sent.len(), 4);
+            assert_eq!(held.sent[3].command_id, held.sent[2].command_id);
+            assert_eq!(held.sent[3].item_keys, vec![key("a")]);
+        }
+        answer_mark(&held, 3, true);
+        drive(&mut dom).await;
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
+        drive(&mut dom).await;
+        let held = held.borrow();
+        assert_eq!(held.sent.len(), 5);
+        assert_ne!(held.sent[4].command_id, held.sent[3].command_id);
+        assert_eq!(held.sent[4].item_keys, vec![key("b")]);
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_read_showing_every_retained_key_read_settles_a_lost_mark() {
+        let held = hold_marks();
+        let (mut dom, probe, marks) = marks_dom();
+        let keys = vec![key("a"), key("b")];
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), keys.clone())));
+        drive(&mut dom).await;
+        // The answer is lost: the failure shows and the request is kept.
+        answer_mark(&held, 0, false);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("outcome=Some((List, false)) retained=true"),
+            "{line}"
+        );
+        // A read that shows only one of the keys read decides nothing.
+        let shown = |read: &[&str]| {
+            let mut shown = list(
+                topic(),
+                immediate(),
+                vec![
+                    item("a", AttentionCategoryWire::ExpertRequests, 2),
+                    item("b", AttentionCategoryWire::ExpertRequests, 1),
+                ],
+            );
+            for item in &mut shown.items {
+                item.read = read.iter().any(|letter| key(letter) == item.item_key);
+            }
+            Some(Rc::new(shown))
+        };
+        dom.in_runtime(|| {
+            let mut list = probe.list;
+            list.set(shown(&["a"]));
+        });
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("outcome=Some((List, false)) retained=true"),
+            "{line}"
+        );
+        // A read that shows every one of them read confirms the mark: the
+        // request and the failure line are gone.
+        dom.in_runtime(|| {
+            let mut list = probe.list;
+            list.set(shown(&["a", "b"]));
+        });
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=false outcome=None retained=false"),
+            "{line}"
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_read_decides_nothing_while_a_request_is_in_flight() {
+        let held = hold_marks();
+        let (mut dom, probe, marks) = marks_dom();
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        let mut read = item("a", AttentionCategoryWire::ExpertRequests, 2);
+        read.read = true;
+        dom.in_runtime(|| {
+            let mut list = probe.list;
+            list.set(Some(Rc::new(list_of(read))));
+        });
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=true outcome=None retained=true"),
+            "{line}"
+        );
+        answer_mark(&held, 0, true);
+        drive(&mut dom).await;
+    }
+
+    #[cfg(feature = "server")]
+    fn list_of(read: AttentionItemWire) -> AttentionListWire {
+        list(topic(), immediate(), vec![read])
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_mark_answer_after_a_reset_settles_nothing() {
+        let held = hold_marks();
+        let (mut dom, probe, marks) = marks_dom();
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        // A refusal clears the marks while the request is in flight.
+        dom.in_runtime(|| marks.reset());
+        drive(&mut dom).await;
+        answer_mark(&held, 0, true);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=false outcome=None retained=false generation=1 asked=None"),
+            "{line}"
+        );
+        // The late answer did not even ask for a read.
+        assert_eq!(dom.in_runtime(|| *probe.revision.peek()), 0);
+        // Positive control: one sent after the reset settles.
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        answer_mark(&held, 1, true);
+        drive(&mut dom).await;
+        assert_eq!(dom.in_runtime(|| *probe.revision.peek()), 1);
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(line.contains("outcome=Some((List, true))"), "{line}");
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_outcome_shows_only_in_the_part_that_marked() {
+        let held = hold_marks();
+        let (mut dom, _probe, marks) = marks_dom();
+        // The next step is marked: its outcome line is drawn, the list's is not.
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::NextStep, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        answer_mark(&held, 0, true);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(html.matches("Marked as read.").count(), 1, "{html}");
+        assert!(html.contains("id=\"next-step-mark-outcome\""), "{html}");
+        assert!(!html.contains("id=\"attention-mark-outcome\""), "{html}");
+        // Then the list: only its own line.
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
+        drive(&mut dom).await;
+        answer_mark(&held, 1, false);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            html.matches("Could not mark as read. Try again.").count(),
+            1,
+            "{html}"
+        );
+        assert!(html.contains("id=\"attention-mark-outcome\""), "{html}");
+        assert!(!html.contains("id=\"next-step-mark-outcome\""), "{html}");
+        assert!(!html.contains("Marked as read."), "{html}");
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_screen_that_asked_takes_the_outcome_line_and_one_that_left_does_not() {
+        let held = hold_marks();
+        let (mut dom, probe, marks) = marks_dom();
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(line.contains("asked=Some(List)"), "{line}");
+        answer_mark(&held, 0, true);
+        drive(&mut dom).await;
+        // The mounted screen took its outcome line: nothing is left to ask.
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("outcome=Some((List, true)) retained=false generation=0 asked=None"),
+            "{line}"
+        );
+        // Leaving the screen before the answer forgets the request's screen:
+        // the answer is kept (shown on return), the focus is not taken.
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
+        drive(&mut dom).await;
+        dom.in_runtime(|| {
+            let mut show = probe.show;
+            show.set(false);
+        });
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=true") && line.contains("asked=None"),
+            "{line}"
+        );
+        answer_mark(&held, 1, true);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=false outcome=Some((List, true)) retained=false")
+                && line.contains("asked=None"),
+            "{line}"
+        );
+        assert_eq!(dom.in_runtime(|| *probe.revision.peek()), 2);
+        dom.in_runtime(|| {
+            let mut show = probe.show;
+            show.set(true);
+        });
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Marked as read."), "{html}");
+    }
+
+    #[cfg(feature = "server")]
+    fn button(
+        buttons: &[(String, dioxus::dioxus_core::ElementId)],
+        id: &str,
+    ) -> dioxus::dioxus_core::ElementId {
+        buttons
+            .iter()
+            .find(|(name, _)| name == id)
+            .unwrap_or_else(|| panic!("{id} is drawn: {buttons:?}"))
+            .1
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_mark_answered_after_the_overview_is_gone_settles_the_frame_state() {
+        for leave in [false, true] {
+            let held = hold_marks();
+            let (mut dom, probe, marks, buttons) = marks_dom_with_buttons();
+            // The next step's button asks; the request goes out in the
+            // frame's scope.
+            press(
+                &mut dom,
+                button(&buttons, &format!("attention-mark-{}", key("a"))),
+            );
+            drive(&mut dom).await;
+            assert_eq!(held.borrow().sent.len(), 1, "leave {leave}");
+            assert_eq!(held.borrow().sent[0].item_keys, vec![key("a")]);
+            assert_eq!(held.borrow().sent[0].topic_id, topic());
+            let line = dom.in_runtime(|| marks.describe());
+            assert!(
+                line.contains("pending=true") && line.contains("asked=Some(NextStep)"),
+                "leave {leave}: {line}"
+            );
+            if leave {
+                // The overview is gone when the answer comes.
+                dom.in_runtime(|| {
+                    let mut show = probe.show;
+                    show.set(false);
+                });
+                drive(&mut dom).await;
+            }
+            answer_mark(&held, 0, true);
+            drive(&mut dom).await;
+            let line = dom.in_runtime(|| marks.describe());
+            assert!(
+                line.contains("pending=false outcome=Some((NextStep, true)) retained=false"),
+                "leave {leave}: {line}"
+            );
+            assert_eq!(
+                dom.in_runtime(|| *probe.revision.peek()),
+                1,
+                "leave {leave}"
+            );
+            if leave {
+                // Back on the overview the answer is shown.
+                dom.in_runtime(|| {
+                    let mut show = probe.show;
+                    show.set(true);
+                });
+                drive(&mut dom).await;
+            }
+            let html = dioxus_ssr::render(&dom);
+            assert!(
+                html.contains("id=\"next-step-mark-outcome\"")
+                    && html.matches("Marked as read.").count() == 1,
+                "leave {leave}: {html}"
+            );
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn mark_all_sends_every_unread_key_of_the_list() {
+        let held = hold_marks();
+        let (mut dom, _probe, marks, buttons) = marks_dom_with_buttons();
+        press(&mut dom, button(&buttons, "attention-mark-all"));
+        drive(&mut dom).await;
+        {
+            let held = held.borrow();
+            assert_eq!(held.sent.len(), 1);
+            assert_eq!(held.sent[0].item_keys, vec![key("a"), key("b")]);
+            assert_eq!(held.sent[0].topic_id, topic());
+        }
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=true") && line.contains("asked=Some(List)"),
+            "{line}"
+        );
+    }
+
+    #[cfg(feature = "server")]
+    fn set_first(dom: &mut VirtualDom, probe: MarksProbe, letter: Option<&'static str>) {
+        dom.in_runtime(|| {
+            let mut first = probe.first;
+            first.set(letter);
+        });
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_next_step_outcome_belongs_to_the_section_and_to_the_item_it_asked_for() {
+        let held = hold_marks();
+        let (mut dom, probe, marks, buttons) = marks_dom_with_buttons();
+        press(
+            &mut dom,
+            button(&buttons, &format!("attention-mark-{}", key("a"))),
+        );
+        drive(&mut dom).await;
+        // A live read replaces the first item (another one is first now)
+        // before the answer comes: the section stays, and so does who asked.
+        set_first(&mut dom, probe, Some("c"));
+        drive(&mut dom).await;
+        answer_mark(&held, 0, true);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("outcome=Some((NextStep, true))")
+                && line.contains("asked=Some(NextStep)"),
+            "{line}"
+        );
+        // The other item does not show the first item's outcome.
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("id=\"next-step-mark-outcome\""), "{html}");
+        assert!(!html.contains("Marked as read."), "{html}");
+        // Positive control: the item it was asked for, when it is first again,
+        // shows it.
+        set_first(&mut dom, probe, Some("a"));
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("id=\"next-step-mark-outcome\"")
+                && html.matches("Marked as read.").count() == 1,
+            "{html}"
+        );
+        // With no first item the section still tells it, and takes the focus
+        // it was asked for.
+        set_first(&mut dom, probe, None);
+        drive(&mut dom).await;
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Marked as read."), "{html}");
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(line.contains("asked=None"), "{line}");
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_frees_the_frame_and_an_unknown_outcome_keeps_the_request() {
+        let held = hold_marks();
+        let (mut dom, _probe, marks) = marks_dom();
+        // The server refuses (the item vanished before the mark): nothing was
+        // recorded, the failure is told, and the next request may go.
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
+        drive(&mut dom).await;
+        refuse_mark(&held, 0);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(
+            line.contains("pending=false outcome=Some((List, false)) retained=false"),
+            "{line}"
+        );
+        assert!(!dom.in_runtime(|| marks.can_resend()));
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("a")])));
+        drive(&mut dom).await;
+        assert_eq!(held.borrow().sent.len(), 2);
+        // Positive control: an answer that never came leaves the outcome
+        // unknown, and the request is kept.
+        answer_mark(&held, 1, false);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(line.contains("retained=true"), "{line}");
+        assert!(dom.in_runtime(|| marks.can_resend()));
+        assert!(!dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_lost_mark_whose_item_is_gone_can_be_sent_again_and_frees_the_frame() {
+        let held = hold_marks();
+        let (mut dom, probe, marks) = marks_dom();
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("b")])));
+        drive(&mut dom).await;
+        answer_mark(&held, 0, false);
+        drive(&mut dom).await;
+        // The item is answered elsewhere and leaves the list before any read
+        // confirmed the mark: its button is gone, and absence is no
+        // confirmation.
+        set_first(&mut dom, probe, None);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(line.contains("retained=true"), "{line}");
+        assert!(!dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("c")])));
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("id=\"attention-mark-outcome-resend\"")
+                && html.contains(">Send the mark again</button>"),
+            "{html}"
+        );
+        // The control sends the same command again.
+        assert!(dom.in_runtime(|| marks.resend(AttentionPart::List)));
+        drive(&mut dom).await;
+        {
+            let held = held.borrow();
+            assert_eq!(held.sent.len(), 2);
+            assert_eq!(held.sent[1].command_id, held.sent[0].command_id);
+            assert_eq!(held.sent[1].item_keys, vec![key("b")]);
+        }
+        // Its answer, even a refusal, frees the frame.
+        refuse_mark(&held, 1);
+        drive(&mut dom).await;
+        let line = dom.in_runtime(|| marks.describe());
+        assert!(line.contains("retained=false"), "{line}");
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("-resend\""), "{html}");
+        assert!(dom.in_runtime(|| marks.mark(AttentionPart::List, topic(), vec![key("c")])));
+    }
+
+    // ── The frame's announcements ──────────────────────────────────────────
+
+    #[cfg(feature = "server")]
+    #[derive(Clone, Copy)]
+    struct FrameProbe {
+        reload: Signal<u64>,
+        latch: Signal<crate::topic_frame::FrameLatch>,
+        active: Signal<bool>,
+        calls: Signal<u64>,
+        screen: Signal<u8>,
+    }
+
+    /// The frame's attention state with a read that answers one more item
+    /// each time (a, then a and b, then a, b and c; the times are such that
+    /// the newest item of the third read is not the newest of all), and the
+    /// two screens that show it, as the router mounts them: the overview's
+    /// list and the impact area are different components, one unmounted
+    /// when the other is mounted.
+    #[cfg(feature = "server")]
+    #[component]
+    fn FrameAttentionHarness() -> Element {
+        let probe = use_context::<FrameProbe>();
+        let calls = probe.calls;
+        let attention = use_topic_attention_from(
+            "topic".into(),
+            probe.reload,
+            probe.latch,
+            probe.active,
+            move |_topic: String, _minimum: Option<String>| {
+                let mut calls = calls;
+                calls += 1;
+                let count = (*calls.peek() as usize).min(3);
+                async move {
+                    let items = ["a", "b", "c"][..count]
+                        .iter()
+                        .map(|letter| {
+                            let since = match *letter {
+                                "a" => 5,
+                                "b" => 10,
+                                _ => 7,
+                            };
+                            item(letter, AttentionCategoryWire::ExpertRequests, since)
+                        })
+                        .collect();
+                    Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: list(topic(), immediate(), items),
+                        cursor: format!("c{count}"),
+                    })
+                }
+            },
+        );
+        use_context_provider(|| attention);
+        rsx! {
+            if (probe.screen)() == 0 {
+                OverviewScreen {}
+            } else {
+                ImpactScreen {}
+            }
+        }
+    }
+
+    /// The overview's list, a screen of its own.
+    #[cfg(feature = "server")]
+    #[component]
+    fn OverviewScreen() -> Element {
+        let attention = use_context::<TopicAttention>();
+        rsx! {
+            AttentionSection {
+                part: AttentionPart::List,
+                view: attention.view(),
+                marks: attention.marks,
+                onretry: move |_: ()| {},
+                skip_first: false,
+            }
+        }
+    }
+
+    /// The impact area's part, a screen of its own.
+    #[cfg(feature = "server")]
+    #[component]
+    fn ImpactScreen() -> Element {
+        let attention = use_context::<TopicAttention>();
+        rsx! {
+            AttentionSection {
+                part: AttentionPart::Impact,
+                view: attention.view(),
+                marks: attention.marks,
+                onretry: move |_: ()| {},
+                skip_first: false,
+            }
+        }
+    }
+
+    /// The text of the live announcement line of `html`.
+    #[cfg(feature = "server")]
+    fn announcement_of(html: &str) -> String {
+        let open =
+            "id=\"attention-announcement\" class=\"attention-list__note\" aria-live=\"polite\">";
+        let from = html.find(open).unwrap_or_else(|| panic!("{open}: {html}")) + open.len();
+        html[from..from + html[from..].find("</p>").expect("it ends")].to_owned()
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn moving_between_overview_and_impact_announces_nothing_again() {
+        let mut dom = VirtualDom::new(FrameAttentionHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || FrameProbe {
+            reload: Signal::new(0),
+            latch: Signal::new(crate::topic_frame::FrameLatch::default()),
+            active: Signal::new(true),
+            calls: Signal::new(0),
+            screen: Signal::new(0),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        // The first read announces nothing, whatever it holds.
+        drive(&mut dom).await;
+        assert_eq!(dom.in_runtime(|| *probe.calls.peek()), 1);
+        assert_eq!(announcement_of(&dioxus_ssr::render(&dom)), "");
+        // A later read announces the item that is new.
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        drive(&mut dom).await;
+        let b = "New for you: Expert requests — Reason b.";
+        assert_eq!(announcement_of(&dioxus_ssr::render(&dom)), b);
+        // The impact area draws the frame's announcement as it is: moving
+        // between the areas reads nothing and announces nothing.
+        dom.in_runtime(|| {
+            let mut screen = probe.screen;
+            screen.set(1);
+        });
+        drive(&mut dom).await;
+        assert_eq!(dom.in_runtime(|| *probe.calls.peek()), 2);
+        assert_eq!(announcement_of(&dioxus_ssr::render(&dom)), b);
+        // The keys seen are the frame's: the next read announces only the
+        // item that is new since, not the ones the other area saw.
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        drive(&mut dom).await;
+        assert_eq!(
+            announcement_of(&dioxus_ssr::render(&dom)),
+            "New for you: Expert requests — Reason c."
+        );
+        dom.in_runtime(|| {
+            let mut screen = probe.screen;
+            screen.set(0);
+        });
+        drive(&mut dom).await;
+        assert_eq!(dom.in_runtime(|| *probe.calls.peek()), 3);
+        assert_eq!(
+            announcement_of(&dioxus_ssr::render(&dom)),
+            "New for you: Expert requests — Reason c."
+        );
     }
 }

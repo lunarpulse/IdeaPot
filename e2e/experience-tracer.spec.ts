@@ -14,7 +14,6 @@ if (accounts.some(({ password }) => !password)) {
 const [owner, observer] = accounts;
 // Dioxus wraps the serialized server error in the payload `data`; the coded refusal is its `details`.
 const refusalError = { message: "not found", code: 500, details: { schema_version: 1, code: "TopicUnavailable" } };
-const attention = (page: Page) => page.getByRole("region", { name: "Needs your attention", exact: true });
 
 /** Opens `target` as the signed-in `page` and returns what the coded refusal of its read looks like on the wire and on the screen. */
 async function visitRefused(page: Page, target: string) {
@@ -97,12 +96,12 @@ test("the home shows topics and opens the topic form on demand", async ({ page }
   await expect(titleInput).toBeHidden();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expectPrimaryAction(toggle);
-  await expectExperienceFloor(page.locator("main"), { exclude: [attention(page)], present: [toggle] });
+  await expectExperienceFloor(page.locator("main"), { present: [toggle] });
   await reportDefaultViewBudget(page, testInfo, "home", toggle);
 
   await openTopicForm(page);
   await expect(titleInput).toBeFocused();
-  await expectExperienceFloor(page.locator("main"), { exclude: [attention(page)], present: [toggle, titleInput, page.getByRole("textbox", { name: "Purpose", exact: true }), page.getByRole("button", { name: "Open topic", exact: true }), page.getByRole("button", { name: "Close the form", exact: true })] });
+  await expectExperienceFloor(page.locator("main"), { present: [toggle, titleInput, page.getByRole("textbox", { name: "Purpose", exact: true }), page.getByRole("button", { name: "Open topic", exact: true }), page.getByRole("button", { name: "Close the form", exact: true })] });
   await titleInput.fill("Typed before closing");
   await page.getByRole("button", { name: "Close the form", exact: true }).click();
   await expect(titleInput).toBeHidden();

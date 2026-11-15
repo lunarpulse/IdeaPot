@@ -554,7 +554,7 @@
 ## Deferred from: epic-experience-conformance 12.16 S-09 impact review (2026-11-15)
 
 - (a) STOP S2 결과(사용자 결정 2026-11-14 (b)): 영향 읽기(`ImpactReviewWire`)에는 권한 밖 항목 수가 없다 — "모든 구성원이 같은 행"이고 보이지 않는 원인은 `Unverified`로만 온다. 요약·행의 권한 밖 개수는 프레임 작업 공간 읽기의 주장별 `ClaimWire.inaccessible_evidence_count`와 `Unverified` 원인 수에서 온다. `Unverified`를 만드는 e2e fixture가 없어 그 경로(요약 줄)는 SSR 시험으로만 지킨다; 서버가 숨은 영향 수를 주게 하려면 경계 예외 승인 뒤 다시 계획한다.
-- (b) 영향 영역의 할 일(`impact_review::actions_of`)은 서버 attention 항목과 따로 계산한다 — attention-list 공용 표현(엔트리 20)이 두 목록을 맞출 때 다시 본다.
+- (b) 해소(12.20): 영향 영역의 할 일은 이제 서버 attention 항목(프레임 attention 읽기 중 영향 영역에 닿는 것)이고 `impact_review::actions_of`는 없어졌다 — attention-list 공용 표현이 세 표면의 목록을 맞춘다(새 12.20 절 (a)).
 - (c) `[budget] topic-impact`: 행이 많은 사안에서 기본 보기 길이가 예산을 넘을 수 있다(보고만). 행을 접는 것은 E2(상세 경로·존재)를 지키는 방식으로 엔트리 14 관찰 뒤 재검토한다(USER-DECISION 8은 행을 펼친 채 둔다).
 - (d) `reconsideration.rs`의 `not_current_line`·`closed_line`·`no_change_line`과 `official.rs`(공식 뷰)의 `Open decision and consensus (S-08)`·`impact::REVIEW_IMPACT`는 범위 밖으로 남는다(12.7 절 (b)의 소유 지정과 함께).
 - (e) 클라이언트 진술·응답 블록의 문장(`client_relay::{statement_label, channel_text, target_text, outcome_label}`)과 생성 초안 문장(`artifacts::{impact_part_text, impact_cause_text}`)은 엔트리 18·17이 카탈로그로 옮긴다.
@@ -562,3 +562,13 @@
 - (g) `Unverified` 원인 문장 `The topic context changed at Topic v{n}.`은 서버 문장이다(epic-locale-completion).
 - (h) 해소: 12.3 절의 `execution.rs:768`·`impact.rs:457`(`"not found"` 비교)은 프레임 거절(`panel_read_refused`)로 없어졌고(위 줄에 표시), 12.22 절 (a)의 "`ReconsiderationPanel`·`NoChangeOutcome`은 엔트리 16"은 재논의 확인이 프레임 `ImpactForms.no_change`(결정 영역의 `NoChangeDisclosure`)로 옮겨 해소됐다. S-09·실행·재논의 폼의 `Controller`/`Recovery`(위 6.10 sweep 절의 execution `OutcomeSlot`·reconsideration no-change settle)는 공용 폼 규약으로 옮겨 없어졌다.
 - (i) AD-8 결정(리뷰 Q4, 2026-11-15): 영향 행의 영향받은 주장 `Open claim`(`…/evidence#claim-{uuid}`)과 원인 자료 링크(`…/evidence#material-{uuid}`, `Msg::OpenSourceInWorkbench`)의 href는 주장·자료의 전체 UUID를 담는다. 도착지 앵커(근거와 주장 영역의 `claim-{uuid}`·`material-{uuid}`)가 아직 전체 UUID이기 때문이다(12.9 절 (h)·12.15와 같은 상태; 번호·`record_anchor` 기반 앵커로 바꾸는 것은 엔트리 13 후보). 이 엔트리는 그 밖의 새 UUID를 DOM에 두지 않으며(새 착지 id는 번호 기반), e2e의 UUID 허용 목록은 그 두 종류의 href(해당 주장·해당 원인 자료)와 사안 id로만 한정한다. 앵커가 바뀌면 이 href와 허용 목록을 함께 바꾼다.
+
+## Deferred from: epic-experience-conformance 12.20 attention-list (2026-11-15)
+
+- (a) STOP S1 (a) 사용자 결정의 결과: S-09 할 일은 프레임 attention 읽기 중 영향 영역에 닿는 서버 attention 항목(같은 `AttentionItem`)이라 그 문장은 서버 영어다(엔트리 19·epic-locale-completion). 재논의 항목의 링크는 12.16의 `#decision-reconsideration`이 아니라 결정 영역 경로(`/topics/{t}/decision`, 조각 없음)로 간다 — `impact-area.spec.ts`의 그 착지 단언은 결정 영역 진입(경로·빈 해시·진입점 포커스)으로 바뀌었다. 서버 앵커가 바뀌면 같은 `attention::link_href`가 따라간다. 12.16의 할 일 계산(`actions_of`)과 그 키 넷(`ImpactActionsHeading`·`ActionConfirmNoChange`·`ActionJudgeExecution`·`ActionJudgeObjection`)은 이 엔트리가 지웠다(12.16 절 (b) 해소; `ActionRecheck`·`ImpactNoActions`는 영향 행·빈 상태가 계속 쓴다).
+- (b) 홈의 `unauthenticated` 숨김 문자열 비교(`attention::UNAUTHENTICATED_MESSAGE`)는 남는다(12.3 목록).
+- (c) `ClientRelay`·`Artifacts`·`Handoff` 링크는 문서 경로 그대로다 — 엔트리 18·17이 그 화면을 영역으로 옮길 때 `attention::link_href`의 그 줄만 바꾼다.
+- (d) 홈 attention은 프레임 밖 화면 소유(`attention::use_home_attention`·홈의 `AttentionMarks`)라 홈을 떠나면 읽음 표시 응답은 버려진다(다음 홈 읽기가 확인한다).
+- (e) `[budget] topic-impact`: 영향 영역에 닿는 attention 항목이 많으면 버튼·길이가 늘 수 있다(보고만).
+- (f) AD-8: attention 링크 중 근거 기록 앵커(`claim-{uuid}` 등 서버 앵커)는 전체 UUID를 href에 담는다 — 도착지 앵커가 아직 UUID라서이며(12.9 (h)·12.16 (i)과 같은 상태, 엔트리 13 후보), e2e UUID 검사는 그 정확한 주소만 면제한다(`onlyTopicAndLinks`는 support로 옮겨 두 스펙이 함께 쓴다). 전문가 요청 앵커는 12.22 (g)대로 `record_anchor`로 바꿔 그린다.
+- (g) 홈의 첫 읽기 전 줄(`Loading attention items…`)은 역할 없는 `p`로 남고(기존 단언), 사안 부분(개요 목록·영향 영역)은 `role=status`로 말한다.
