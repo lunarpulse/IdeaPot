@@ -3,7 +3,7 @@ title: '개념·관계 화면(S-06): relation-list'
 type: 'feature'
 ticket: '11'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: 'f96c5933776de19a9a8913d673ff7dc83b81c26b'
 route: 'full'
 route_source: 'auto'
