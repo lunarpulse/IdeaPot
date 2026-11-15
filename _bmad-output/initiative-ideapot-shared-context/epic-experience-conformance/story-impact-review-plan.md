@@ -3,7 +3,7 @@ title: '영향·재논의·실행 화면(S-09): impact-review'
 type: 'feature'
 ticket: '16'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: 'e9410f4818fd12e1d065bdf9d651b99db036c126'
 route: 'full'
 route_source: 'auto'
