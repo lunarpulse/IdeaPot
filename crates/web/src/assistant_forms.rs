@@ -319,6 +319,8 @@ pub(crate) fn AskForm(topic_id: String) -> Element {
             sent: None,
             incoming: None,
             concepts: None,
+            impact: None,
+            executions: None,
         },
     );
     let pending = (assistant.pending)();
@@ -570,6 +572,8 @@ pub(crate) fn InsightForm(topic_id: String) -> Element {
                 sent: None,
                 incoming: None,
                 concepts: None,
+                impact: None,
+                executions: None,
             },
             InsightFormView {
                 base,
@@ -912,6 +916,8 @@ pub(crate) fn SummaryForm(topic_id: String) -> Element {
                 sent: None,
                 incoming: None,
                 concepts: None,
+                impact: None,
+                executions: None,
             },
             SummaryFormView {
                 base,

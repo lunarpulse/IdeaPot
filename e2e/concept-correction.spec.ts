@@ -39,8 +39,8 @@ const decisionReached = "Decision impact: reached";
 const decisionNotReached = "Decision impact: not reached by recorded links; other dependence is not known.";
 const claimLine = "A concept meaning this claim is linked to was corrected.";
 const attentionReason = "A concept meaning your claim is linked to was corrected.";
-const openConcept = "Open concept (S-06)";
-const claimOpenConcept = "Open concept";
+/** The way to the corrected meaning, alike from the S-09 row and from the claim (12.6 `OpenConceptLink`). */
+const openConcept = "Open concept";
 const topicUnavailable = "Topic unavailable";
 const conditional = "Conditional assumption";
 const dissentPart = "Open dissent and unresolved points";
@@ -95,8 +95,8 @@ test("a corrected meaning linked to the official premise chain and the official 
     const [owner, observer, consultant] = fixture.pages;
     const { topic, unique } = fixture;
     const { text } = claims;
-    // Two executions on official version 1 (on the overview): an open irreversible one and an already completed one.
-    await goToArea(observer, "overview");
+    // Two executions on official version 1 (on the impact area): an open irreversible one and an already completed one.
+    await goToArea(observer, "impact");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await registerExecution(observer, { name: `Kickoff mail ${unique}`, description: `Send the kickoff mail ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await recordProgress(observer, 2, `Mail sent ${unique}`, true);
@@ -217,7 +217,7 @@ test("a corrected meaning linked to the official premise chain and the official 
     // The unrelated claim U is not listed (after the positive claim lines).
     await expect(row).not.toContainText(text.u);
 
-    // S-02 of P's and Q's contributor: one attention item per claim with its row link, the halted execution (overview), the claim lines
+    // S-02 of P's and Q's contributor: one attention item per claim with its row link, the halted execution (impact area), the claim lines
     // (evidence and claims) and the open reconsideration (decision).
     const ownerList = await openTopicAttention<AttentionList>(owner, topic);
     const linked = ownerList.items.filter(item => item.reason === attentionReason);
@@ -225,6 +225,7 @@ test("a corrected meaning linked to the official premise chain and the official 
     for (const item of linked) {
       expect(item.links).toEqual([{ label: "Open your claim", anchor: item.links[0].anchor }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }]);
     }
+    await goToArea(owner, "impact");
     await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted");
     await expect(executionRequest(owner, 1)).toHaveText(haltedOpen(t, 1, 1));
     await expect(executionItem(owner, 2).locator("#execution-2-progress")).toHaveText("Progress: Completed");
@@ -233,7 +234,7 @@ test("a corrected meaning linked to the official premise chain and the official 
     for (const claim of [claims.p, claims.q]) {
       await expect(owner.locator(`#claim-${claim}-meaning-corrected`)).toHaveText(claimLine);
       await expect(owner.locator(`ul#claim-${claim}-meaning-corrections > li`)).toHaveText(["Concept 1, meaning 1: linked v1 (now v2)"]);
-      await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveText(claimOpenConcept);
+      await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveText(openConcept);
       await expect(owner.locator(`#claim-${claim}-meaning-corrected-open`)).toHaveAttribute("href", `/topics/${topic}/concepts#meaning-1`);
     }
     await expect(owner.locator(`#claim-${claims.u}`)).toBeVisible();
@@ -453,9 +454,9 @@ test("an Only-me link source stays its owner's while every member reads the same
     const { topic, unique } = fixture;
     const tag = unique.slice(0, 8);
     const other = outside!.topic;
-    await goToArea(observer, "overview");
+    await goToArea(observer, "impact");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
-    await goToArea(owner, "overview");
+    await goToArea(owner, "impact");
     await expect(executionItem(owner, 1)).toBeVisible(live);
 
     // A non-member: the owner corrects a meaning in the outside topic and reads it; the observer's same reads are the unknown-topic `not found`.

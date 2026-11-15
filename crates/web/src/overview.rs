@@ -1,8 +1,9 @@
 //! The topic overview (`/topic/:id`): the next step first, then the current
 //! context, the rest of what needs the person's attention, and the state of
 //! each area. Its one place for forms is the requests an expert is asked, which
-//! the recipient answers where they are listed; client relay and the executions
-//! still stand under it until their screens take them over.
+//! the recipient answers where they are listed; client relay still stands
+//! under it until its screen takes it over. The executions are the impact
+//! area's.
 
 use std::rc::Rc;
 
@@ -100,11 +101,6 @@ pub(crate) fn OverviewView(
             AreaStatus { data, understanding, agreement }
             crate::client_relay::ClientRelaySummary { key: "client-relay-summary-{id}", topic_id: id.clone() }
             crate::expert_records::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
-            // Executions were part of the exploration content: hidden (not
-            // unmounted) in the official view.
-            div { hidden: official,
-                crate::execution::Executions { key: "executions-{id}", topic_id: id.clone() }
-            }
         }
     }
 }
@@ -430,5 +426,61 @@ mod tests {
             assert!(html.contains(line), "{line}: {html}");
         }
         assert!(!html.contains("Your understanding"), "{html}");
+    }
+
+    #[component]
+    fn ViewHarness(official: bool) -> Element {
+        use_context_provider(|| crate::live_updates::LiveState {
+            notification: Signal::new(None),
+            #[cfg(feature = "web")]
+            epoch: Signal::new(0),
+            applied: Signal::new(None),
+        });
+        let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
+        let retry = use_callback(|()| {});
+        let committed = use_callback(|()| {});
+        let attention = crate::attention::AttentionState {
+            home: false,
+            list: None,
+            failed: false,
+            hidden: false,
+            announcement: String::new(),
+            retry,
+            committed,
+        };
+        rsx! {
+            OverviewView {
+                topic_id: "00000000-0000-0000-0000-000000000007".to_owned(),
+                data: Rc::new(fixtures::topic_data(vec![])),
+                cursor: "c1".to_owned(),
+                official,
+                hydrated: false,
+                attention,
+                detail_request,
+            }
+        }
+    }
+
+    #[test]
+    fn the_overview_has_no_executions_in_either_view() {
+        for official in [false, true] {
+            let mut vdom = VirtualDom::new_with_props(ViewHarness, ViewHarnessProps { official });
+            vdom.rebuild_in_place();
+            let html = dioxus_ssr::render(&vdom);
+            // Positive control: the overview is drawn, its area states last.
+            assert!(
+                html.contains("data-component=\"area-status\""),
+                "{official}: {html}"
+            );
+            for absent in [
+                "data-component=\"executions\"",
+                "executions-heading",
+                "execution-list",
+                "Register execution",
+                "No executions recorded.",
+            ] {
+                assert!(!html.contains(absent), "{official} {absent}: {html}");
+            }
+        }
     }
 }

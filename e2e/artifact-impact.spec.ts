@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
   affectedUndetermined, artifactDraft, artifactImpactKeys, artifactImpacts, artifactPanel, artifactsRead, correctClientStatement, correctionRow, executionItem, executionRequest, goToArea,
   generatedDrafts, generatedDraftsHeading, generatePrd, haltedOpen, haltedState, impactChange, impactLines, impactReview, impactReviewHeading, importArtifact, importedImpactText, importedImpacts,
   linkArtifact, live, noDraftImpacts, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openDraft, openImpactReview, recordClientOpinion,
-  recordLaterStatement, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, utcDay, workbench,
+  recordLaterStatement, refusedTopicRead, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, utcDay, workbench,
 } from "./support";
 import type { ArtifactImpactRead, ArtifactImport } from "./support";
 
@@ -174,8 +175,8 @@ test("a corrected and a superseded client statement a claim cited, and an open r
   try {
     const [owner, observer, consultant] = fixture.pages;
     const { topic, directory, unique } = fixture;
-    // Two executions as the owner of the official decision sees them: one irreversible, one reversible. The list lives on the overview: every page watches it there first.
-    for (const page of fixture.pages) await goToArea(page, "overview");
+    // Two executions as the owner of the official decision sees them: one irreversible, one reversible. The list lives on the impact area: every page watches it there first.
+    for (const page of fixture.pages) await goToArea(page, "impact");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await registerExecution(observer, { name: `Pilot rollout ${unique}`, description: `Roll the pilot out to two teams ${unique}`, assignee: OWNER, reversibility: "reversible" });
     for (const page of fixture.pages) await expect(executionItem(page, 2)).toBeVisible(live);
@@ -213,7 +214,7 @@ test("a corrected and a superseded client statement a claim cited, and an open r
     // The correction is the first recorded cause after the official record: it opens reconsideration 1 in its own batch.
     expect(firstImpact).toMatchObject({ draft_version: 1, part: dissentPart, cause: "Client statement 1 was corrected: wording version 1 → 2.", reconsideration: { number: 1, status: "open" }, change_topic_version: correction.result.context_topic_version });
     const t = correction.result.context_topic_version!;
-    await owner.goto(routes.topic(topic));
+    await owner.goto(routes.impact(topic));
     await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted", live);
     await expect(owner.locator("#execution-1-state")).toHaveText(haltedState);
     await expect(executionRequest(owner, 1)).toHaveText(haltedOpen(t, 1, 1));
@@ -268,7 +269,7 @@ test("a corrected and a superseded client statement a claim cited, and an open r
     const revision = impactsOf(openedRead.drafts[0])[3];
     expect(revision).toMatchObject({ part: premisesPart, cause: invariantRevised(1, 2), reconsideration: { number: 1, status: "open" } });
     expect(revision.change_topic_version).toBeGreaterThan(later.result.context_topic_version!);
-    await owner.goto(routes.topic(topic));
+    await owner.goto(routes.impact(topic));
     await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted", live);
     await expect(executionRequest(owner, 1)).toHaveText(requests[0]);
     await expect(executionRequest(owner, 2)).toHaveText(requests[1]);
@@ -358,9 +359,13 @@ test("a draft from before any invariant shows an undetermined impact only, priva
     await observer.goto(routes.artifacts(outside.topic));
     await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
     await noLeaks(observer, [impact.cause, "Artifact impact review"]);
-    await observer.goto(routes.impact(outside.topic));
-    await expect(impactReview(observer)).not.toContainText(generatedDraftsHeading);
-    await noLeaks(observer, [impact.cause]);
+    // S-09 is the frame's: its one refusal screen, the same answer as for a topic that does not exist, and no impact area at all.
+    const refused = await refusedTopicRead(observer, routes.impact(outside.topic), outside.topic);
+    await expect(impactReview(observer)).toHaveCount(0);
+    await noLeaks(observer, [impact.cause, generatedDraftsHeading]);
+    expect(refused).not.toContain(outside.topic);
+    const unknown = randomUUID();
+    expect(await refusedTopicRead(observer, routes.impact(unknown), unknown)).toBe(refused);
     expect(stripRead((await openArtifacts<ArtifactsRead>(owner, outside.topic)).value)).toEqual(stripRead(outsideBefore));
 
     // A withdrawn input the draft cites blocks the draft and its protected impact on S-10 and on S-09.

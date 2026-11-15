@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Authorized official decision content, separate from verification and exploration.
-use crate::reconsideration::{is_open, no_change_line, not_current_line, ReconsiderationRecords};
+use crate::reconsideration::{is_open, no_change_line, not_current_line};
+use crate::reconsideration_records::ReconsiderationRecords;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::*;
@@ -826,17 +827,32 @@ mod tests {
         assert!(!render_data(data).contains("official-no-change"));
     }
 
+    /// The decision area's panel and its no-change confirmation (on the
+    /// frame's state) beside the official view, as one page draws them.
+    #[cfg(feature = "server")]
     #[component]
     fn PageHarness(data: OfficialContentWire, item: ReconsiderationWire) -> Element {
         let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
-        let controller = crate::reconsideration::use_no_change_controller(0);
+        crate::test_support::provide_frame(&crate::form::tests::fixtures::topic_data(vec![]));
+        let reads = crate::form::LandingReads {
+            workbench: None,
+            understanding: None,
+            agreement: None,
+            session: None,
+            sent: None,
+            incoming: None,
+            concepts: None,
+            impact: None,
+            executions: None,
+        };
         rsx! {
-            crate::reconsideration::ReconsiderationPanel { topic_id: Uuid::from_u128(1), topic_version: 8, item, controller, onconfirm: move |_| {} }
-            crate::reconsideration::NoChangeOutcome { controller, onrecover: move |_| {} }
+            crate::reconsideration_records::ReconsiderationPanel { topic_version: 8, item: item.clone() }
+            crate::impact_forms::NoChangeDisclosure { topic_id: Uuid::from_u128(1), topic_version: 8, reconsideration: Some(item), reads, reload_generation: 0 }
             OfficialRecords { topic_id: Uuid::from_u128(1).to_string(), data, points: Vec::new(), detail_request }
         }
     }
 
+    #[cfg(feature = "server")]
     #[test]
     fn the_s08_panel_and_the_official_view_share_no_id_on_one_page() {
         let item = reconsideration(2, 2, ReconsiderationStatusWire::Open);
@@ -852,6 +868,7 @@ mod tests {
             reconsideration(1, 1, ReconsiderationStatusWire::Reofficialized),
         ];
         let mut dom = VirtualDom::new_with_props(PageHarness, PageHarnessProps { data, item });
+        crate::test_support::provide_frame_roots(&mut dom);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         let mut ids = Vec::new();
@@ -875,6 +892,10 @@ mod tests {
             "{html}"
         );
         assert!(ids.contains(&"official-client-review".to_owned()), "{html}");
+        assert!(
+            ids.contains(&"confirm-no-change-2-reason".to_owned()),
+            "{html}"
+        );
         let mut unique = ids.clone();
         unique.sort();
         unique.dedup();

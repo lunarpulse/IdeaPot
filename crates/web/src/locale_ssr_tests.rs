@@ -2568,3 +2568,243 @@ fn text_of(html: &str) -> String {
     }
     out
 }
+
+/// The impact area in Korean: the summary (what to do, what changed), the
+/// current decision state, the participation scope, the change rows, the
+/// reconsiderations and the executions, their headings, lines and ways to
+/// other areas; the members' words and the server's sentences stay as they
+/// came. The English render is the control.
+#[test]
+fn the_impact_area_renders_korean() {
+    use crate::impact_review::tests::{busy_review, executions_waiting, render_area_in};
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = render_area_in(ko, Some(busy_review()), Some(executions_waiting()));
+    let english = render_area_in(en, Some(busy_review()), Some(executions_waiting()));
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::ActionRecheck { topic_version: 9 },
+            Msg::ActionConfirmNoChange { reconsideration: 1 },
+            Msg::ActionJudgeExecution { number: 1 },
+            Msg::ActionJudgeObjection {
+                number: 2,
+                objector: "consultant".into(),
+            },
+            Msg::ChangesLine {
+                changes: 1,
+                newest: 5,
+            },
+            Msg::ClaimsLine {
+                claims: 5,
+                review: 3,
+            },
+            Msg::ExecutionsLine {
+                halted: 1,
+                needed: 1,
+            },
+            Msg::PeopleLine { members: 3 },
+            Msg::ObjectionsLine { objections: 1 },
+            Msg::ImpactUncaused,
+            Msg::ScopeRule,
+            Msg::ChangeHeadingRange { first: 5, last: 6 },
+            Msg::ScopeObjectionTitle {
+                number: 2,
+                objector: "consultant".into(),
+            },
+            Msg::ScopeReviewing {
+                objector: "consultant".into(),
+            },
+            Msg::ReconsiderationRecordOpen {
+                reconsideration: 1,
+                official_version: 1,
+                opened: 5,
+            },
+            Msg::ExecutionsSeparate,
+            Msg::ExecutionStateHalted,
+            Msg::LinkedArtifactAffected {
+                number: 1,
+                version: 1,
+            },
+            Msg::OfficialStillCurrent,
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::ImpactReviewHeading,
+            Msg::ImpactActionsHeading,
+            Msg::ImpactChangedHeading,
+            Msg::ImpactCurrentHeading,
+            Msg::ScopeHeading,
+            Msg::AffectedClaimsHeading,
+            Msg::ImpactReconsiderationHeading,
+            Msg::OpenClaim,
+            Msg::OpenUnderstandingAndStance,
+            Msg::OpenDecisionAndConsensus,
+            Msg::OpenTheExecution,
+            Msg::RequiredJudgesHeading,
+        ],
+    );
+    // The causes, the claims' words and the handles are as they came.
+    for kept in [
+        "“Pilot log” changed from v1 to v2.",
+        "Claim 10",
+        "consultant",
+        "Second team dropped",
+    ] {
+        assert!(korean.contains(kept), "{kept}: {korean}");
+    }
+}
+
+/// The seven S-09 forms open with the problems of an empty submit, in
+/// Korean: the opening buttons, the form names, labels, hints, choices,
+/// problems, counts, submits and who will see it are Korean, and none of
+/// their English values is left; the choice values (the server's tokens) and
+/// the handles stay as they are. The English render is the control.
+#[test]
+fn the_seven_impact_forms_open_with_problems_render_korean() {
+    use crate::impact_forms::tests::render_forms_in;
+    use ideapot_wire::execution::ExecutionJudgmentWire;
+    use ideapot_wire::ScopeJudgmentWire;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = render_forms_in(ko);
+    let english = render_forms_in(en);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::RaiseScopeObjectionOpen,
+            Msg::JudgeObjectionOpen,
+            Msg::RegisterExecutionOpen,
+            Msg::ProgressOpen,
+            Msg::CompletionOpen,
+            Msg::ExecutionJudgmentOpen,
+            Msg::NoChangeOpen,
+            Msg::RaiseScopeObjectionFormName,
+            Msg::JudgeObjectionFormName { number: 1 },
+            Msg::RegisterExecutionFormName,
+            Msg::ProgressFormName,
+            Msg::CompletionFormName,
+            Msg::ExecutionJudgmentFormName,
+            Msg::NoChangeFormName,
+            Msg::RaiseScopeObjectionSubmit,
+            Msg::JudgeObjectionSubmit,
+            Msg::ProgressSubmit,
+            Msg::CompletionSubmit,
+            Msg::RaiseScopeObjectionHelp,
+            Msg::JudgeObjectionHelp,
+            Msg::RegisterLinksTo {
+                official_version: 1,
+            },
+            Msg::ExecutionJudgmentNote,
+            Msg::NoChangeHelp,
+            Msg::ScopeImpactRequired,
+            Msg::ScopeReasonRequired,
+            Msg::ScopeChooseJudgment,
+            Msg::JudgmentReasonRequired,
+            Msg::ExecutionNameRequired,
+            Msg::ExecutionDescriptionRequired,
+            Msg::AssigneeRequired,
+            Msg::ReversibilityRequired,
+            Msg::ProgressNoteRequired,
+            Msg::CompletionNoteRequired,
+            Msg::ChooseJudgment,
+            Msg::ReviewConditionRequired,
+            Msg::NoChangeReasonRequired,
+            Msg::ConditionsHint,
+            Msg::FormInvalid(4),
+            Msg::FormInvalid(3),
+            Msg::FormInvalid(2),
+            Msg::FormInvalid(1),
+            Msg::ReversibilityUnclassifiedOption,
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::ScopeImpactLabel,
+            Msg::ScopeReasonLabel,
+            Msg::ScopeJudgeReasonLabel,
+            Msg::JudgmentLabel,
+            Msg::ExecutionNameLabel,
+            Msg::ExecutionDescriptionLabel,
+            Msg::AssigneeLabel,
+            Msg::ReversibilityLabel,
+            Msg::ProgressNoteLabel,
+            Msg::CompletionNoteLabel,
+            Msg::ReasonLabel,
+            Msg::RiskConditionsLabel,
+            Msg::ReviewConditionLabel,
+            Msg::NoChangeReasonLabel,
+            Msg::Reversible,
+            Msg::Irreversible,
+            crate::participation_scope::judgment_text(ScopeJudgmentWire::Accept),
+            crate::participation_scope::judgment_text(ScopeJudgmentWire::Reject),
+            crate::execution_records::kind(ExecutionJudgmentWire::Maintain),
+            crate::execution_records::kind(ExecutionJudgmentWire::Restrict),
+            crate::execution_records::kind(ExecutionJudgmentWire::Stop),
+            crate::execution_records::kind(ExecutionJudgmentWire::Resume),
+        ],
+    );
+    // The choices' values are the server's tokens and the handle is as it came.
+    for kept in [
+        "value=\"accept\"",
+        "value=\"reject\"",
+        "value=\"reversible\"",
+        "value=\"maintain\"",
+        "tracer_observer",
+    ] {
+        assert!(korean.contains(kept), "{kept}: {korean}");
+    }
+}
+
+/// The decision area's open reconsideration and its no-change confirmation
+/// in Korean: the section's heading, lines and tally and the opening button
+/// are Korean; the cause stays the server's sentence. The English render is
+/// the control.
+#[test]
+fn the_decision_area_reconsideration_renders_korean() {
+    use crate::impact_forms::tests::render_decision_in;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = render_decision_in(ko);
+    let english = render_decision_in(en);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::ReconsiderationOpenFor {
+                reconsideration: 1,
+                official_version: 1,
+            },
+            Msg::ReconsiderationStatusLine {
+                official_version: 1,
+                agreed: 6,
+            },
+            Msg::ReconsiderationCloses { topic_version: 9 },
+            Msg::TallyLine {
+                confirmed: 0,
+                required: 2,
+                topic_version: 9,
+            },
+            Msg::NoChangeOpen,
+            Msg::NoChangeFormName,
+            Msg::NoChangeHelp,
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::CausesHeading,
+            Msg::NoChangeNeededHeading,
+            Msg::NoChangeReasonLabel,
+        ],
+    );
+    assert!(
+        korean.contains("“Pilot log” changed at Topic v7."),
+        "{korean}"
+    );
+}

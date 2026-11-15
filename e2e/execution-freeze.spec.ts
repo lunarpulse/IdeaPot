@@ -5,10 +5,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, commandId, confirmNoChange, conflict, decisionPanel, differ, disclosure, events,
-  executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, goToArea, haltedClosed, haltedOpen, haltedState, holds, impactChange, live, missing,
-  officialContent, officialize, officialTopic, openDecision, openHeading, openImpactReview, openOfficialView, openPreview, openTopic, openTopicAttention, probe, reconsiderationPanel, recordProgress,
-  registerExecution, reloadReflected, replay, settledTopicText, stateDecision, stateJudgment, statusLine, topicLine, understanding, uuid, workbench,
+  attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, commandId, confirmNoChange, conflict, decisionPanel, differ, events, executionCommit,
+  executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, formOpener, formOutcome, formRegion, formStatus, formUnknown, goToArea,
+  haltedClosed, haltedOpen, haltedState, holds, impactChange, impactSubmit, live, missing, officialContent, officialize, officialTopic, openDecision, openHeading,
+  openImpactReview, openOfficialView, openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationPanel, recordProgress,
+  registerExecution, replay, settledTopicText, stateDecision, stateJudgment, statusLine, topicLine, understanding, uuid, workbench,
 } from "./support";
 import { pin } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
@@ -36,7 +37,7 @@ type AttentionList = { items: { reason: string; links: { label: string; anchor: 
 type ImpactReviewRead = { changes: { topic_version: number; executions: ({ number: number; state: string; judgment_request?: JudgmentRequest } & Record<string, unknown>)[] }[] } & Record<string, unknown>;
 type Fixture = { directory: string; unique: string; pages: Page[]; official: OfficialTopic; topic: string; material: string; title: string; close: () => Promise<void> };
 
-// Exact S-02, S-09 and attention strings (crates/web/src/{execution,impact,reconsideration}.rs, crates/domain/src/execution.rs,
+// Exact S-09 execution, impact and attention strings (crates/web/src/{execution_records,impact_review,i18n/en}.rs, crates/domain/src/execution.rs,
 // crates/application/src/services/attention/items.rs).
 const stoppedState = "Execution state: Stopped. Progress and completion are refused until every required judge states Resume.";
 const neededOpen = (t: number, v: number, r: number) =>
@@ -47,7 +48,6 @@ const haltedReason = (n: number, r: number, v: number) => `Execution ${n} is hal
 const neededReason = (n: number, r: number, v: number) => `Execution ${n} needs a joint judgment after reconsideration ${r} of official version ${v} opened.`;
 const haltedRefusal = "This execution is halted pending a joint judgment. Progress and completion are recorded again only after every required judge states Resume.";
 const stoppedRefusal = "This execution is stopped.";
-const judgmentUnknown = "Outcome unknown: your judgment may or may not have been recorded. State judgment again to confirm; the same request is reused.";
 const OWNER = "topic owner, related member";
 const RELATED = "related member";
 const notStated = [`${handles[0]} (${OWNER}) — not stated in this round`, `${handles[1]} (${RELATED}) — not stated in this round`];
@@ -59,7 +59,8 @@ const executionKeys = [
   "registered_at_micros", "registered_by", "reversibility", "round", "round_status", "state", "treated_as_irreversible", "version", "viewer_may_record_progress",
 ];
 
-const read = (page: Page) => reloadReflected<ExecutionsRead>(page, executions(page), "Reload executions", "read_executions_reflected");
+/** The header's `Read again` on the impact area: the executions read its executions section then applied. */
+const read = (page: Page) => readAgainReflected<ExecutionsRead>(page, executions(page), "read_executions_reflected");
 const numbered = (value: ExecutionsRead, number: number) => value.executions.find(execution => execution.number === number)!;
 const executionReasons = (list: AttentionList) => attentionReasons(list).filter(reason => reason.startsWith("Execution "));
 
@@ -96,7 +97,10 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     await expect(executionItem(otherOwner, 1)).toBeVisible(live);
     await probe(consultant);
 
-    // The material revision opens reconsideration 1 and, in the same commit, the judgment requests.
+    // The material revision opens reconsideration 1 and, in the same commit, the judgment requests. The attention is read on the overview
+    // only, so every page waits there for the revision (the frame keeps the executions read the impact area started live); the executions
+    // are then read on the impact area.
+    for (const page of fixture.pages) await goToArea(page, "overview");
     const reads = fixture.pages.map(page => executionsRead<ExecutionsRead>(page, topic, value => numbered(value, 1)?.state === "halted"));
     const expectedReasons = [haltedReason(1, 1, 1), haltedReason(2, 1, 1), neededReason(3, 1, 1)].sort();
     const judges = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => executionReasons(list).length === 3));
@@ -108,6 +112,8 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     await topicAt(fixture, t);
     const [ownerRead, , consultantRead] = await Promise.all(reads);
     expect(consultantRead.value.topic_version).toBe(t);
+    const judged = await Promise.all(judges);
+    for (const page of fixture.pages) await goToArea(page, "impact");
 
     for (const page of fixture.pages) {
       for (const n of [1, 2]) {
@@ -140,10 +146,10 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     await expect(ownerHalted.getByRole("radio")).toHaveCount(2);
     const ownerReversible = await form(executionItem(owner, 3), "State judgment");
     await expect(ownerReversible.getByRole("radio", { name: "Maintain", exact: true })).toHaveCount(1);
-    await expect(disclosure(executionItem(observer, 3), "Record progress")).toHaveCount(1);
+    await expect(formOpener(executionItem(observer, 3), "Record progress")).toHaveAttribute("aria-expanded", "false");
     for (const n of [1, 2]) {
-      await expect(disclosure(executionItem(observer, n), "Record progress")).toHaveCount(0);
-      await expect(disclosure(executionItem(observer, n), "Record completion")).toHaveCount(0);
+      await expect(formOpener(executionItem(observer, n), "Record progress")).toHaveCount(0);
+      await expect(formOpener(executionItem(observer, n), "Record completion")).toHaveCount(0);
     }
 
     // The read carries the requests without identifiers; the completed execution keeps the 5.3 key set.
@@ -166,8 +172,7 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     await recordProgress<ProgressRequest>(observer, 3, `First team onboarded ${unique}`, false);
 
     // Only the two required judges get one content-free item per open request.
-    for (const judge of judges) {
-      const { list } = await judge;
+    for (const { list } of judged) {
       expect(executionReasons(list)).toEqual(expectedReasons);
       const first = list.items.find(item => item.reason === haltedReason(1, 1, 1))!;
       expect(first.links).toEqual([
@@ -182,6 +187,7 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     }, cliLive).toBe(true);
     // The unrelated member sees the halted execution (above) but gets no request item.
     const bystander = await openTopicAttention<AttentionList>(consultant, topic);
+    await goToArea(consultant, "impact");
     await expect(executionItem(consultant, 1)).toHaveAttribute("data-execution-state", "halted");
     expect(executionReasons(bystander)).toEqual([]);
 
@@ -275,7 +281,7 @@ test("a halted execution resumes only on every required judge's Resume after the
     await refuse(observer, contract, 1, haltedRefusal);
 
     // Every related member confirms on the decision area, in a second tab of the same session, that no change is needed: the
-    // reconsideration closes, and the overview each member kept open before the confirmations shows the execution still halted
+    // reconsideration closes, and the impact area each member kept open before the confirmations shows the execution still halted
     // without navigating.
     const stays = await Promise.all(fixture.pages.map(pin));
     const deciders = await Promise.all(fixture.pages.map(page => secondTab(page, topic, "decision")));
@@ -297,7 +303,8 @@ test("a halted execution resumes only on every required judge's Resume after the
     expect(executionReasons(observerItems)).toEqual([haltedReason(1, 1, 1)]);
     expect(executionReasons(await openTopicAttention<AttentionList>(owner, topic))).toEqual([]);
 
-    // Different judgments stay pending.
+    // Different judgments stay pending (the executions are on the impact area).
+    for (const page of fixture.pages) await goToArea(page, "impact");
     const observerStop: StateJudgmentInput = { judgment: "Stop", reason: `Legal review pending ${unique}`, review: `When legal approves ${unique}` };
     expect((await stateJudgment<JudgmentCommandRequest>(observer, 1, observerStop)).result.held).toBeNull();
     for (const page of fixture.pages) {
@@ -305,8 +312,8 @@ test("a halted execution resumes only on every required judge's Resume after the
       await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
     }
 
-    // The observer's Resume commits and holds but its response is lost. The recovery outside the hidden form survives the live
-    // refresh and an explicit reload and resends the exact retained request, which returns the original receipt.
+    // The observer's Resume commits and holds but its response is lost. The form stays open with its inputs and the unknown line through
+    // the live refresh and Read again, and its same submission resends the exact retained request, which returns the original receipt.
     const before = await read(observer);
     const resumedAt = before.topic_version;
     const observerResume: StateJudgmentInput = { judgment: "Resume", reason: `Legal approved ${unique}`, conditions: `Weekly check-ins ${unique}`, review: `After the first month ${unique}` };
@@ -321,9 +328,10 @@ test("a halted execution resumes only on every required judge's Resume after the
     await judgment.getByRole("textbox", { name: "Reason", exact: true }).fill(observerResume.reason);
     await judgment.getByRole("textbox", { name: "Risk and conditions", exact: true }).fill(observerResume.conditions!);
     await judgment.getByRole("textbox", { name: "Review condition", exact: true }).fill(observerResume.review);
-    await judgment.getByRole("button", { name: "State judgment", exact: true }).click();
-    const unknown = executionItem(observer, 1).locator("#execution-1-state-judgment-recovery-reason");
-    await expect(unknown).toHaveText(judgmentUnknown);
+    const submit = judgment.getByRole("button", { name: "State judgment", exact: true });
+    await submit.click();
+    const unknown = formStatus(observer, "state-judgment-1");
+    await expect(unknown).toHaveText(formUnknown);
     await expect(unknown).toHaveAttribute("role", "alert");
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
@@ -339,23 +347,20 @@ test("a halted execution resumes only on every required judge's Resume after the
     const committed = await read(observer);
     expect(numbered(committed, 1)).toMatchObject({ state: "resumed", version: lostResult.version });
     expect(numbered(committed, 1).held.map(held => [held.round, held.judgment])).toEqual([[2, "resume"]]);
-    const recovery = executionItem(observer, 1).getByRole("button", { name: "State judgment again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "execution-1-state-judgment-recovery");
-    await expect(unknown).toHaveText(judgmentUnknown);
-    await expect(disclosure(executionItem(observer, 1), "State judgment")).toHaveCount(0);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      observer.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("state_execution_judgment")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost!.body);
-    const confirmed = await receipt.json() as ExecutionResult;
-    expect({ number: confirmed.number, version: confirmed.version, held: confirmed.held }).toEqual({ number: 1, version: lostResult.version, held: "resume" });
-    const result = executionItem(observer, 1).locator("#execution-1-result");
-    await expect(result).toHaveText("Judgment recorded. The judgment now holds: Resume.");
-    await expect(result).toBeFocused();
-    await expect(recovery).toHaveCount(0);
+    // The read shows the Resume held, yet the opener, the form (still offering the Resume it was drafted with), the inputs and the unknown line stay.
+    await expect(formOpener(executionItem(observer, 1), "State judgment")).toHaveAttribute("aria-expanded", "true");
+    await expect(formRegion(observer, "state-judgment-1")).toBeVisible();
+    await expect(unknown).toHaveText(formUnknown);
+    await expect(judgment.getByRole("radio", { name: "Resume", exact: true })).toBeChecked();
+    await expect(judgment.getByRole("textbox", { name: "Reason", exact: true })).toHaveValue(observerResume.reason);
+    await expect(judgment.getByRole("textbox", { name: "Risk and conditions", exact: true })).toHaveValue(observerResume.conditions!);
+    await expect(judgment.getByRole("textbox", { name: "Review condition", exact: true })).toHaveValue(observerResume.review);
+    await expect(submit).toBeEnabled();
+    const confirmed = await impactSubmit<JudgmentCommandRequest, ExecutionResult>(observer, judgment, "State judgment", executionCommit("state_execution_judgment"));
+    expect(confirmed.request.postData()).toBe(lost!.body);
+    expect({ number: confirmed.result.number, version: confirmed.result.version, held: confirmed.result.held }).toEqual({ number: 1, version: lostResult.version, held: "resume" });
+    await expect(formOutcome(observer, "state-judgment-1")).toHaveText("Judgment recorded. The judgment now holds: Resume.");
+    await expect(executionItem(observer, 1)).toBeFocused();
     await expect(unknown).toHaveCount(0);
     expect(numbered(await read(observer), 1).version).toBe(lostResult.version);
 
@@ -439,8 +444,8 @@ test("an execution registered while a reconsideration is open starts halted, a n
     await stateDecision(owner, "Agree", "RelatedMembers", `Owner agrees again ${unique}`);
     await stateDecision(observer, "Agree", "Holder", `Observer agrees again ${unique}`);
     for (const page of fixture.pages) await expect(decisionPanel(page).getByText(consensusOn, { exact: true })).toBeVisible();
-    // A second tab of each member keeps the overview open from before the officialization: its executions update live.
-    const watchers = await Promise.all(fixture.pages.map(page => secondTab(page, topic, "overview")));
+    // A second tab of each member keeps the impact area open from before the officialization: its executions update live.
+    const watchers = await Promise.all(fixture.pages.map(page => secondTab(page, topic, "impact")));
     for (const watcher of watchers) {
       await settledTopicText(watcher);
       for (const n of [1, 2]) await expect(executionItem(watcher, n).locator(`#execution-${n}-link`)).toHaveText("Linked to official version 1.");
@@ -461,7 +466,7 @@ test("an execution registered while a reconsideration is open starts halted, a n
       await watched[index]!();
       await watcher.close();
     }
-    for (const page of fixture.pages) await goToArea(page, "overview");
+    for (const page of fixture.pages) await goToArea(page, "impact");
 
     // An unclassified execution on official version 2, registered with nothing open, has no request.
     const third = await registerExecution<RegisterRequest>(observer, { name: `Data migration ${unique}`, description: `Move the pilot records ${unique}`, assignee: handles[1], reversibility: "unclassified" });
@@ -476,10 +481,10 @@ test("an execution registered while a reconsideration is open starts halted, a n
     }
 
     // Reconsideration 2 of official version 2 halts only the execution linked to it. A second tab of each member keeps the
-    // decision area open from before the change and shows reconsideration 2 open live; the overviews stay where they are.
+    // decision area open from before the change and shows reconsideration 2 open live; the impact areas stay where they are.
     const decisions = await Promise.all(fixture.pages.map(page => secondTab(page, topic, "decision")));
     for (const decision of decisions) await settledTopicText(decision);
-    const overviewsStay = await Promise.all(fixture.pages.map(pin));
+    const impactsStay = await Promise.all(fixture.pages.map(pin));
     const decisionsStay = await Promise.all(decisions.map(pin));
     revise(fixture, 2, `Log extended ${unique}`);
     const t2 = t1 + 1;
@@ -491,7 +496,7 @@ test("an execution registered while a reconsideration is open starts halted, a n
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText("Execution state: Maintained");
       await expect(executionRequest(page, 1)).toHaveCount(0);
       await expect(executionRequest(page, 2)).toHaveText(haltedClosed(t1, 1, 1));
-      await overviewsStay[index]!();
+      await impactsStay[index]!();
       // The decision area shows reconsideration 2 open.
       await expect(reconsiderationPanel(decisions[index]!).locator("#decision-reconsideration-heading")).toHaveText(openHeading(2, 2), cliLive);
       await decisionsStay[index]!();
@@ -555,15 +560,15 @@ function revise(fixture: Fixture, version: number, reason: string) {
   workbench(fixture.directory, fixture.topic, handles[0], { ReviseMaterial: { material_id: fixture.material, version, filename: "pilot-log.md", body: `# ${fixture.title} v${version + 1}`, reason } });
 }
 
-/** Waits until every page's context header shows `version` after a CLI change (the pages stay on the overview with its executions). */
+/** Waits until every page's context header shows `version` after a CLI change, whatever area the page is on. */
 async function topicAt(fixture: Fixture, version: number) {
   for (const page of fixture.pages) await expect(topicLine(page)).toHaveText(new RegExp(` · Topic v${version}$`), cliLive);
 }
 
 /** A second tab of `page`'s session, open on `area` of `topic`. */
-async function secondTab(page: Page, topic: string, area: "overview" | "decision"): Promise<Page> {
+async function secondTab(page: Page, topic: string, area: "impact" | "decision"): Promise<Page> {
   const tab = await page.context().newPage();
-  if (area === "overview") await openTopic(tab, topic);
+  if (area === "impact") await openImpactReview(tab, topic);
   else await openDecision(tab, topic);
   return tab;
 }

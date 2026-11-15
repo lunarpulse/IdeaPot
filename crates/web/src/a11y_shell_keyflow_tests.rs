@@ -514,12 +514,13 @@ const MAIN_FLOW: [&str; 4] = [
 const OTHER_AREAS: [&str; 4] = ["Impact", "Artifacts", "Concepts", "Client relay"];
 /// The routes the topic frame wraps: its own refusal and loading screens
 /// stand in for them, so the shell adds no area heading.
-const FRAME_PATTERNS: [&str; 5] = [
+const FRAME_PATTERNS: [&str; 6] = [
     "/topic/{}",
     "/topics/{}/evidence",
     "/topics/{}/understanding",
     "/topics/{}/decision",
     "/topics/{}/concepts",
+    "/topics/{}/impact",
 ];
 
 #[test]

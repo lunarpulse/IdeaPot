@@ -16,22 +16,32 @@ declare global {
   }
 }
 
-/** The S-07 and S-08 panels carry the topic version of the read they show as `data-topic-version` on their root; every other reflected surface says it in its `Topic v… · Read at …` line. */
+/**
+ * The S-07 and S-08 panels carry the topic version of the read they show as `data-topic-version` on their root, the impact review (S-09) on the
+ * root of the read it applied (`[data-reflected-cursor]`); every other reflected surface says it in its `Topic v… · Read at …` line.
+ */
 const versionPanels = '[data-component="alignment-record"], [data-component="consensus-panel"]';
-const isVersionPanel = (surface: Locator) => surface.evaluate((element, selector) => element.matches(selector), versionPanels);
+const versionReads = '[data-component="impact-review"]';
+/** The element whose `data-topic-version` names the topic version `surface` shows, or `null` when it says it in a `Topic v` line. */
+async function versionCarrier(surface: Locator): Promise<Locator | null> {
+  const kind = await surface.evaluate((element, selectors) => element.matches(selectors.panels) ? "root" : element.matches(selectors.reads) ? "read" : "line", { panels: versionPanels, reads: versionReads });
+  return kind === "root" ? surface : kind === "read" ? surface.locator("[data-reflected-cursor]") : null;
+}
 
-/** The topic version `surface` shows once a read is applied: an S-07 or S-08 panel's `data-topic-version`, otherwise its `Topic v` line. */
+/** The topic version `surface` shows once a read is applied: an S-07, S-08 or S-09 `data-topic-version`, otherwise its `Topic v` line. */
 export async function shownTopicVersion(surface: Locator): Promise<number> {
-  if (await isVersionPanel(surface)) {
-    await expect(surface).toHaveAttribute("data-topic-version", /^\d+$/);
-    return Number(await surface.getAttribute("data-topic-version"));
+  const carrier = await versionCarrier(surface);
+  if (carrier) {
+    await expect(carrier).toHaveAttribute("data-topic-version", /^\d+$/);
+    return Number(await carrier.getAttribute("data-topic-version"));
   }
   return Number((await surface.locator("[data-reflected-cursor] > p").first().innerText()).match(/Topic v(\d+)/)![1]);
 }
 
 /** `surface` shows topic version `version` (as `shownTopicVersion` reads it). */
 export async function expectTopicVersion(surface: Locator, version: number, options?: { timeout: number }): Promise<void> {
-  if (await isVersionPanel(surface)) await expect(surface).toHaveAttribute("data-topic-version", String(version), options);
+  const carrier = await versionCarrier(surface);
+  if (carrier) await expect(carrier).toHaveAttribute("data-topic-version", String(version), options);
   else await expect(surface.locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
 }
 
@@ -69,12 +79,14 @@ export const routes = {
 
 // Surface locators.
 const hydratedMarker = (page: Page) => page.locator('[data-hydrated="true"]');
-/** The five screens of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, decision and concepts areas. */
-export type TopicArea = "overview" | "evidence" | "understanding" | "decision" | "concepts";
+/** The six screens of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, decision, concepts and impact areas. */
+export type TopicArea = "overview" | "evidence" | "understanding" | "decision" | "concepts" | "impact";
 /** Each area's name in the navigation, the `main` landmark and the page title. */
-const areaNames: Record<TopicArea, string> = { overview: "Overview", evidence: "Evidence and claims", understanding: "Understanding and stance", decision: "Decision", concepts: "Concepts" };
+const areaNames: Record<TopicArea, string> = {
+  overview: "Overview", evidence: "Evidence and claims", understanding: "Understanding and stance", decision: "Decision", concepts: "Concepts", impact: "Impact",
+};
 const areaPaths: Record<TopicArea, (topic: string) => string> = {
-  overview: routes.topic, evidence: routes.evidence, understanding: routes.understanding, decision: routes.decision, concepts: routes.concepts,
+  overview: routes.topic, evidence: routes.evidence, understanding: routes.understanding, decision: routes.decision, concepts: routes.concepts, impact: routes.impact,
 };
 /** The root of one area screen; it exists once the topic frame has applied its first workbench read. */
 export const areaRoot = (page: Page, area: TopicArea) => page.locator(`section[data-area="${area}"]`);
@@ -95,8 +107,8 @@ export const freshness = (page: Page) => page.locator("#topic-freshness");
 export const readAgainButton = (page: Page) => contextHeader(page).getByRole("button", { name: "Read again", exact: true });
 /** The topic frame's parts beside the area screen, on every area: the private AI panel (closed: hidden, never unmounted) and the sharing preview. */
 export const topicFrameParts = (page: Page) => page.locator('main [data-component="private-facilitator"], main [data-component="sharing-preview"]');
-/** The sections that still stand under the overview's core: client relay summary, executions. */
-export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"], [data-component="executions"]');
+/** The sections that still stand under the overview's core: the client relay summary (the executions moved to the impact area). */
+export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"]');
 /** The topic frame's main column: the sharing preview and its outcome line at its head, then the area screen. The private AI panel stands beside it (or after it, when the column cannot keep its width). */
 export const mainColumn = (page: Page) => page.locator("main .topic-workspace > .screen-column");
 /** A material record's state line (`State: Available`, `Withdrawn`, `Original location unavailable`, `Unconfirmed`). */
@@ -138,9 +150,10 @@ export async function reflected(surface: Locator, at: "inside" | "root" = "insid
   await expect(at === "inside" ? surface.locator("[data-reflected-cursor]") : surface).toHaveAttribute("data-reflected-cursor", /.+/);
 }
 
-/** The reflected read inside `surface` shows its topic version (an S-07 or S-08 panel's `data-topic-version`, otherwise its `Topic v` line). */
+/** The reflected read inside `surface` shows its topic version (an S-07, S-08 or S-09 `data-topic-version`, otherwise its `Topic v` line). */
 export async function versionShown(surface: Locator): Promise<void> {
-  if (await isVersionPanel(surface)) await expect(surface).toHaveAttribute("data-topic-version", /^\d+$/);
+  const carrier = await versionCarrier(surface);
+  if (carrier) await expect(carrier).toHaveAttribute("data-topic-version", /^\d+$/);
   else await expect(surface.locator("[data-reflected-cursor] > p").first()).toContainText("Topic v");
 }
 
@@ -233,22 +246,36 @@ export async function readyConcepts(page: Page): Promise<void> {
   await reflected(hydratedArea(page, "concepts"), "root");
 }
 
-/** Each area's readiness, as its `open…` helper waits for it. */
-const areaReady: Record<TopicArea, (page: Page) => Promise<void>> = { overview: readyOverview, evidence: ready, understanding: readyUnderstanding, decision: readyDecision, concepts: readyConcepts };
+/**
+ * The impact area is hydrated and visible, its impact review is hydrated and has applied the frame's impact read, and its executions section is
+ * hydrated and has applied the frame's executions read (both reads start on the area's first visit).
+ */
+export async function readyImpact(page: Page): Promise<void> {
+  await expect(hydratedArea(page, "impact")).toBeVisible();
+  await hydrated(impactReview(page));
+  await reflected(impactReview(page));
+  await hydrated(executions(page));
+  await reflected(executions(page));
+}
 
-/** The topic and area of the screen `page` shows, or `null` off a topic's five screens. */
+/** Each area's readiness, as its `open…` helper waits for it. */
+const areaReady: Record<TopicArea, (page: Page) => Promise<void>> = {
+  overview: readyOverview, evidence: ready, understanding: readyUnderstanding, decision: readyDecision, concepts: readyConcepts, impact: readyImpact,
+};
+
+/** The topic and area of the screen `page` shows, or `null` off a topic's six screens. */
 function topicAreaOf(page: Page): { topic: string; area: TopicArea } | null {
   const path = new URL(page.url()).pathname;
   const overview = /^\/topic\/([^/]+)$/.exec(path);
   if (overview) return { topic: overview[1], area: "overview" };
-  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision|concepts)$/.exec(path);
+  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision|concepts|impact)$/.exec(path);
   return area ? { topic: area[1], area: area[2] as TopicArea } : null;
 }
 
 /** The readiness of the area `page` shows. */
 async function readyCurrentArea(page: Page): Promise<void> {
   const here = topicAreaOf(page);
-  if (!here) throw new Error(`${page.url()} is not one of a topic's five screens`);
+  if (!here) throw new Error(`${page.url()} is not one of a topic's six screens`);
   await areaReady[here.area](page);
 }
 
@@ -324,7 +351,7 @@ export async function openDecision(page: Page, topic: string, settle: Settle = r
  */
 export async function goToArea(page: Page, area: TopicArea): Promise<void> {
   const here = topicAreaOf(page);
-  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's five screens`);
+  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's six screens`);
   if (here.area !== area) {
     const link = workspaceNav(page).getByRole("link", { name: areaNames[area], exact: true });
     const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
@@ -630,7 +657,10 @@ export async function openDisclosure(scope: Scope, name: string): Promise<Locato
 
 /** One sent workbench action, keyed by its variant (`{ ReviewClaim: { claim_id, … } }`). */
 type SentAction = Record<string, Record<string, unknown>>;
-/** An on-demand authoring form on the shared form conventions (S-02, S-05, S-06, S-07, S-08): its opener's name, its first field (a label, or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on. */
+/**
+ * An on-demand authoring form on the shared form conventions (S-02, S-05, S-06, S-07, S-08, S-09): its opener's name, its first field (a label,
+ * or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on.
+ */
 type OnDemandForm = {
   opener: string;
   /** The submit button's name when it differs from the form's name. */
@@ -638,22 +668,25 @@ type OnDemandForm = {
   first: string | ((region: Locator) => Locator);
   /** The form can open with no usable field (every box disabled, none to attach): then the opener keeps the focus. */
   mayOpenWithoutField?: true;
-  outcome: string;
+  /** The success sentence, or (S-09) the one the server's answer decides. */
+  outcome: string | ((result: CommitResult) => string);
   /**
    * `read` is the value of the ready read the refresh surface applied after the commit (`SubmitWait.refresh.applied`), when it waited for one;
    * `drafted` the link numbers of the read the form was drafted against (`fillChange` captures them for `Link meaning`).
    */
   landing: (action: SentAction, result: CommitResult, sent: SentBody, read: unknown, drafted: readonly number[] | undefined) => string;
-  /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution). */
-  removesOpener?: (action: SentAction) => boolean;
+  /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution, a decided objection). */
+  removesOpener?: (action: SentAction, result: CommitResult) => boolean;
 };
 /**
- * What a form's commit answered: a workbench command's target, (the private panel's insight and summary forms) the member's session, or (S-06)
- * the public numbers and version of the concept, meaning or relation it recorded.
+ * What a form's commit answered: a workbench command's target, (the private panel's insight and summary forms) the member's session, (S-06)
+ * the public numbers and version of the concept, meaning or relation it recorded, or (S-09) the participation objection, execution or
+ * reconsideration it recorded with what the commit decided.
  */
 type CommitResult = {
   target_id?: string; insights?: { insight_id: string; body: string }[]; summaries?: { summary_id: string }[];
   concept?: number; meaning?: number; relation?: number; version?: number;
+  objection?: number; outcome?: ScopeObjectionResult["outcome"]; number?: number; held?: ExecutionResult["held"]; reconsideration?: number; closed?: boolean;
 };
 /** The request body the browser sent: a command (`request.action`, or the S-06 request's own fields), or the private panel forms' named arguments (`body` of an insight). */
 type SentBody = { request?: { action?: SentAction; meaning?: number | MeaningEndRead; target?: TargetChoice; target_snapshot?: number; relation?: number; link?: number }; body?: string };
@@ -728,6 +761,44 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
   "Link meaning": { opener: "Link a meaning", first: "From meaning", outcome: "Link recorded.", landing: (_, __, sent, read, drafted) => recordedLink(sent, read, drafted) },
   "Correct link": { opener: "Correct this link", first: "From meaning", outcome: "Link corrected.", landing: (_, __, sent) => `link-${sent.request!.link}` },
   "Retract link": { opener: "Retract this link", first: "Change reason", outcome: "Link retracted.", landing: (_, __, sent) => `link-${sent.request!.link}`, removesOpener: () => true },
+  // The S-09 forms (crates/web/src/impact_forms.rs): the commit answers with the public number of the participation objection, execution or
+  // reconsideration, and the focus lands on that record once the read that holds it is drawn. The judgment form of objection `n` is
+  // `IMPACT_JUDGMENT_FORM` below (its name carries the number).
+  "Object to the participation scope": {
+    opener: "Raise a participation objection", submit: "Submit objection", first: "How the decision affects you", outcome: result => scopeRaisedLine(result.objection!),
+    landing: (_, result) => `impact-scope-objection-${result.objection}`, removesOpener: () => true,
+  },
+  "Register execution": {
+    opener: "Register an execution", first: "Execution name", outcome: result => `Execution ${result.number} registered.`, landing: (_, result) => `execution-${result.number}`,
+  },
+  "Record progress": { opener: "Add a progress note", first: "Progress note", outcome: "Progress recorded.", landing: (_, result) => `execution-${result.number}` },
+  // A completion ends the execution: neither its progress nor its completion form is offered any more.
+  "Record completion": {
+    opener: "Record the completion", first: "Completion note", outcome: "Completion recorded.", landing: (_, result) => `execution-${result.number}`, removesOpener: () => true,
+  },
+  "State judgment": {
+    opener: "State your judgment", first: region => region.getByRole("group", { name: "Judgment", exact: true }).getByRole("radio").first(),
+    outcome: result => judgmentOutcome(result.held ?? null), landing: (_, result) => `execution-${result.number}`,
+  },
+  // The decision area's confirmation that no change is needed, after the open reconsideration's section; a confirmation that closed the
+  // reconsideration lands on the official status line that says so.
+  "Confirm no change needed": {
+    opener: "Confirm that no change is needed", first: "Why no change is needed", outcome: result => noChangeOutcome(result.reconsideration!, result.closed!),
+    landing: (_, result) => result.closed ? "decision-reconsideration-closed" : "decision-reconsideration", removesOpener: () => true,
+  },
+};
+
+/** The judgment form of participation objection `n` (`Judge objection {n}`); an accepted judgment's sentence names the objector, so its caller passes it as `SubmitWait.outcome`. */
+const IMPACT_JUDGMENT_FORM: { name: RegExp; form: OnDemandForm } = {
+  name: /^Judge objection \d+$/,
+  form: {
+    opener: "Judge this objection", submit: "Submit judgment", first: region => region.getByRole("group", { name: "Judgment", exact: true }).getByRole("radio").first(),
+    outcome: result => {
+      if (result.outcome === "accepted") throw new Error("Judge objection: an accepted judgment names the objector; pass it as SubmitWait.outcome");
+      return scopeJudgedLine(result.outcome ?? null, "");
+    },
+    landing: (_, result) => `impact-scope-objection-${result.objection}`, removesOpener: (_, result) => result.outcome !== null && result.outcome !== undefined,
+  },
 };
 
 /**
@@ -759,12 +830,16 @@ function recordedLink(sent: SentBody, read: unknown, drafted: readonly number[] 
 /** The link numbers the page showed when each `Link meaning` form was filled (`fillChange`): the links of the read it was drafted against. */
 const draftedLinks = new WeakMap<Locator, readonly number[]>();
 
+/** The on-demand form named `name`. */
+const namedForm = (name: string): OnDemandForm | undefined => WORKBENCH_FORMS[name] ?? (IMPACT_JUDGMENT_FORM.name.test(name) ? IMPACT_JUDGMENT_FORM.form : undefined);
+
 /** The on-demand form whose name or submit button is `name`. */
-const onDemandForm = (name: string): OnDemandForm | undefined => WORKBENCH_FORMS[name] ?? Object.values(WORKBENCH_FORMS).find(entry => entry.submit === name);
+const onDemandForm = (name: string): OnDemandForm | undefined =>
+  namedForm(name) ?? [...Object.values(WORKBENCH_FORMS), IMPACT_JUDGMENT_FORM.form].find(entry => entry.submit === name);
 
 /** The opener of the on-demand form named `name` in `scope` (for asserting a blocked or open opener without opening it). */
 export function formOpener(scope: Scope, name: string): Locator {
-  const onDemand = WORKBENCH_FORMS[name];
+  const onDemand = namedForm(name);
   if (!onDemand) throw new Error(`formOpener: ${name} is not an on-demand form`);
   return scope.getByRole("button", { name: onDemand.opener, exact: true });
 }
@@ -775,7 +850,7 @@ export function formOpener(scope: Scope, name: string): Locator {
  * opens the disclosure whose summary is its name.
  */
 export async function form(scope: Scope, name: string): Promise<Locator> {
-  const onDemand = WORKBENCH_FORMS[name];
+  const onDemand = namedForm(name);
   if (!onDemand) return (await openDisclosure(scope, name)).getByRole("form", { name, exact: true });
   const toggle = formOpener(scope, name);
   const region = pageOf(scope).locator(`[id="${await toggle.getAttribute("aria-controls")}"]`);
@@ -803,8 +878,11 @@ export type SubmitWait = {
   settle?: (page: Page) => Promise<unknown>;
   /** The record the commit confirmed is no longer in the read that follows (a statement on a wording that was replaced meanwhile), so the focus has no record to land on. */
   noLanding?: true;
-  /** The success sentence when it depends on what the following read shows (an S-06 correction whose impact reached the decision says so). */
-  outcome?: string;
+  /**
+   * The success sentence when it depends on what the following read shows (an S-06 correction whose impact reached the decision says so), or on
+   * the server's answer (an S-09 judgment that accepted an objection names its objector): then computed from the answer once it arrived.
+   */
+  outcome?: string | ((result: unknown) => string);
 };
 
 /**
@@ -836,12 +914,14 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
     const action: SentAction = sent.request?.action ?? {};
     // The form closes on the server's confirmation, says so beside its opener, then moves the focus to the new or changed item once the read that holds it is applied.
     const toggle = page.locator(`#${base}-toggle`);
-    if (onDemand.removesOpener?.(action)) await expect(toggle).toHaveCount(0);
+    const answer = result as CommitResult;
+    if (onDemand.removesOpener?.(action, answer)) await expect(toggle).toHaveCount(0);
     else await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(target).toBeHidden();
     // The sentence is the shared form outcome (crates/web/src/form.rs `FormOutcome`: a success `FeedbackMessage`), announced as a status.
     const outcome = formOutcome(page, base);
-    await expect(outcome).toHaveText(wait.outcome ?? onDemand.outcome);
+    const sentence = wait.outcome ?? onDemand.outcome;
+    await expect(outcome).toHaveText(typeof sentence === "function" ? sentence(answer) : sentence);
     await expect(outcome).toHaveAttribute("role", "status");
     const refreshed = reads ? await reads.first(after) : undefined;
     if (refreshed) await refreshed.finished();
@@ -850,7 +930,7 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
     // The ready read the surface applied, for a landing that only a read can name (a recorded S-06 link).
     const surface = wait.refresh?.applied?.(page);
     const read: unknown = reads && surface ? await reads.applied(after, surface) : undefined;
-    const landing = page.locator(`[id="${onDemand.landing(action, result as CommitResult, sent, read, draftedLinks.get(target))}"]`);
+    const landing = page.locator(`[id="${onDemand.landing(action, answer, sent, read, draftedLinks.get(target))}"]`);
     await expect(landing).toBeFocused();
     await expect(landing).toBeInViewport();
     return result as R;
@@ -932,6 +1012,32 @@ export const moduleCommit = (module: string): SubmitWait => ({ post: `submit_${m
 export const conceptCommit = (endpoint: string, outcome?: string): SubmitWait => ({
   post: endpoint, refresh: { read: "read_concepts_reflected", afterPost: true, applied: conceptsPanel }, settle: readyConcepts, outcome,
 });
+/**
+ * An S-09 participation scope form posting to `endpoint`: the frame's impact read issued after the POST response finishes (it holds the
+ * commit), then the impact area is ready; `outcome` is the success sentence when the caller knows more than the answer (the objector).
+ */
+export const impactCommit = (endpoint: string, outcome?: SubmitWait["outcome"]): SubmitWait => ({
+  post: endpoint, refresh: { read: "read_impact_review_reflected", afterPost: true }, settle: readyImpact, outcome,
+});
+/** An S-09 execution form posting to `endpoint`: the frame's executions read issued after the POST response finishes, then the impact area is ready. */
+export const executionCommit = (endpoint: string): SubmitWait => ({
+  post: endpoint, refresh: { read: "read_executions_reflected", afterPost: true }, settle: readyImpact,
+});
+/** The decision area's confirmation that no change is needed: the decision read issued after the POST response finishes, then the decision area is ready. */
+export const noChangeCommit: SubmitWait = {
+  post: "confirm_no_change_needed", refresh: { read: "read_topic_agreement_reflected", afterPost: true }, settle: readyDecision,
+};
+
+/**
+ * Submits the filled S-09 form `target` named `name` as `submitForm` does with `wait` (it closes, says so beside its opener and the focus lands
+ * on the new or changed record) and returns the request the browser sent with the server's answer.
+ */
+export async function impactSubmit<P, R>(page: Page, target: Locator, name: string, wait: SubmitWait): Promise<{ payload: { request: P }; request: Request; result: R }> {
+  const posted = page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post));
+  const result = await submitForm<R>(page, target, name, wait);
+  const request = (await posted).request();
+  return { payload: request.postDataJSON() as { request: P }, request, result };
+}
 
 export function commit(page: Page, target: Locator, name: string): Promise<{ target_id: string }> {
   return submitForm(page, target, name, workbenchCommit);
@@ -943,21 +1049,20 @@ export function submitTo(page: Page, target: Locator, name: string, kind: "under
 }
 
 /**
- * Captures topic text only after the independent sections of the current area settle (the overview's executions and client relay
- * summary; the decision area's decision panel, wording suggestions and open reconsideration); keeps all role-specific content unchanged.
+ * Captures topic text only after the independent sections of the current area settle (the overview's client relay summary; the decision
+ * area's decision panel, wording suggestions and open reconsideration; the impact area's impact review and executions); keeps all
+ * role-specific content unchanged.
  */
 export async function settledTopicText(page: Page, scope: Locator = page.locator("main")): Promise<string> {
   const area = topicAreaOf(page)?.area;
   if (area === "overview") {
-    const section = executions(page);
-    await expect(section.getByRole("heading", { name: "Executions", exact: true })).toBeVisible();
-    await expect(section).not.toContainText("Loading executions…");
+    // The overview always draws the client relay summary; its own read settles after the overview's.
     const summary = relaySummary(page);
-    if (await summary.count()) {
-      await expect(summary).toHaveAttribute("data-reflected-cursor", /.+/);
-      await expect(summary).not.toContainText("Loading client relay summary…");
-    }
+    await expect(summary).toBeVisible();
+    await expect(summary).toHaveAttribute("data-reflected-cursor", /.+/);
+    await expect(summary).not.toContainText("Loading client relay summary…");
   }
+  if (area === "impact") await readyImpact(page);
   if (area === "evidence") {
     // The received shares load after the workbench read; a snapshot taken before that differs from one taken after.
     const shared = page.getByRole("region", { name: "Shared with you", exact: true });
@@ -997,7 +1102,7 @@ export async function replay(page: Page, request: Request, body: unknown) {
 /** No understanding check, stance or decision wording yet: the understanding area shows none, the decision area says so; then returns to the area it started on. */
 export async function noUnderstanding(page: Page) {
   const start = topicAreaOf(page)?.area;
-  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's five screens`);
+  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's six screens`);
   const noneShown = async () => {
     await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
     await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
@@ -1035,7 +1140,7 @@ export const remaining = (page: Page) => privatePanel(page).getByText(/^Remainin
 export const sessionStatus = (page: Page, sentence: string) => privatePanel(page).getByRole("status").filter({ hasText: new RegExp(`^${escape(sentence)}$`) });
 /** The panel's question form (always drawn, never closed): its status line says a refused, lost or unconfirmed-edited question. */
 export const askForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Ask the AI privately", exact: true });
-/** The context header's button that opens and closes the private AI panel (on the topic's five screens). */
+/** The context header's button that opens and closes the private AI panel (on the topic's six screens). */
 export const privatePanelToggle = (page: Page) => contextHeader(page).getByRole("button", { name: "Private questions", exact: true });
 
 /** Opens the private AI panel from the context header when it is closed (a page load or another topic starts it closed; an area move keeps it open), then requires it open and shown. */
@@ -1652,7 +1757,7 @@ export async function openOfficialView<T>(page: Page): Promise<OfficialRead<T>> 
   }
 }
 
-// Execution records (5.3).
+// Execution records (5.3), the impact area's executions section (`section#impact-executions`, after the impact review).
 export const executions = (page: Page) => page.locator('section[data-component="executions"]');
 export const executionItem = (page: Page, number: number) => executions(page).locator(`li#execution-${number}`);
 /** The open judgment request line of execution `number` (5.9); absent while it has no open request. */
@@ -1666,19 +1771,17 @@ export type ExecutionCommand<P> = { payload: { request: P }; request: Request; r
 
 const judgmentKinds: Record<NonNullable<ExecutionResult["held"]>, ExecutionJudgmentKind> = { maintain: "Maintain", restrict: "Restrict", stop: "Stop", resume: "Resume" };
 
-/** Clicks `button` in `target`, waits for the `endpoint` command response and requires it to succeed. */
-async function executionCommand<P>(page: Page, target: Locator, button: string, endpoint: string): Promise<ExecutionCommand<P>> {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
-    target.getByRole("button", { name: button, exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as ExecutionResult };
+/** The success sentence of a stated judgment: whether it now holds (`held`, from the server's answer). */
+export function judgmentOutcome(held: ExecutionResult["held"]): string {
+  return held
+    ? `Judgment recorded. The judgment now holds: ${judgmentKinds[held]}.`
+    : "Judgment recorded. It holds only when every required judge states the same judgment.";
 }
 
-/** Opens the S-02 registration form and fills it with `input`, without submitting. */
+/** Moves to the impact area, opens its `Register an execution` form (once the executions read offers it) and fills it with `input`, without submitting. */
 export async function fillRegistration(page: Page, input: RegisterExecutionInput): Promise<Locator> {
-  await expect(disclosure(executions(page), "Register execution")).toHaveCount(1, { timeout: 30_000 });
+  await goToArea(page, "impact");
+  await expect(formOpener(executions(page), "Register execution")).toHaveCount(1, { timeout: 30_000 });
   const register = await form(executions(page), "Register execution");
   await register.getByRole("textbox", { name: "Execution name", exact: true }).fill(input.name);
   await register.getByRole("textbox", { name: "Description", exact: true }).fill(input.description);
@@ -1687,44 +1790,36 @@ export async function fillRegistration(page: Page, input: RegisterExecutionInput
   return register;
 }
 
-/** Registers an execution through the S-02 form and waits for its focused result line. */
+/** Registers an execution through the impact area's form: it closes, says `Execution {n} registered.` and the focus lands on `li#execution-{n}`. */
 export async function registerExecution<P>(page: Page, input: RegisterExecutionInput): Promise<ExecutionCommand<P>> {
-  // The executions are on the overview.
-  await goToArea(page, "overview");
   const register = await fillRegistration(page, input);
-  const command = await executionCommand<P>(page, register, "Register execution", "register_execution");
-  const result = executions(page).locator("#execution-register-result");
-  await expect(result).toHaveText(`Execution ${command.result.number} registered.`);
-  await expect(result).toBeFocused();
-  return command;
+  return impactSubmit<P, ExecutionResult>(page, register, "Register execution", executionCommit("register_execution"));
 }
 
-/** Records a progress note, or the completion when `completes`, on execution `number` and waits for its result line. */
+/** Records a progress note, or the completion when `completes`, on execution `number`: the form closes, says so and the focus lands on the execution. */
 export async function recordProgress<P>(page: Page, number: number, note: string, completes: boolean): Promise<ExecutionCommand<P>> {
+  await goToArea(page, "impact");
   const name = completes ? "Record completion" : "Record progress";
   const record = await form(executionItem(page, number), name);
   await record.getByRole("textbox", { name: completes ? "Completion note" : "Progress note", exact: true }).fill(note);
-  const command = await executionCommand<P>(page, record, name, "record_execution_progress");
-  const result = executionItem(page, number).locator(`#execution-${number}-result`);
-  await expect(result).toHaveText(completes ? "Completion recorded." : "Progress recorded.");
-  await expect(result).toBeFocused();
-  return command;
+  return impactSubmit<P, ExecutionResult>(page, record, name, executionCommit("record_execution_progress"));
 }
 
-/** States a judgment on execution `number` and waits for the result line that says whether it now holds. */
-export async function stateJudgment<P>(page: Page, number: number, input: StateJudgmentInput): Promise<ExecutionCommand<P>> {
+/** Moves to the impact area, opens the `State your judgment` form of execution `number` and fills it with `input`, without submitting. */
+export async function fillExecutionJudgment(page: Page, number: number, input: StateJudgmentInput): Promise<Locator> {
+  await goToArea(page, "impact");
   const judgment = await form(executionItem(page, number), "State judgment");
   await judgment.getByRole("radio", { name: input.judgment, exact: true }).check();
   await judgment.getByRole("textbox", { name: "Reason", exact: true }).fill(input.reason);
   await judgment.getByRole("textbox", { name: "Risk and conditions", exact: true }).fill(input.conditions ?? "");
   await judgment.getByRole("textbox", { name: "Review condition", exact: true }).fill(input.review);
-  const command = await executionCommand<P>(page, judgment, "State judgment", "state_execution_judgment");
-  const result = executionItem(page, number).locator(`#execution-${number}-result`);
-  await expect(result).toHaveText(command.result.held
-    ? `Judgment recorded. The judgment now holds: ${judgmentKinds[command.result.held]}.`
-    : "Judgment recorded. It holds only when every required judge states the same judgment.");
-  await expect(result).toBeFocused();
-  return command;
+  return judgment;
+}
+
+/** States a judgment on execution `number`: the form closes, says whether the judgment now holds and the focus lands on the execution. */
+export async function stateJudgment<P>(page: Page, number: number, input: StateJudgmentInput): Promise<ExecutionCommand<P>> {
+  const judgment = await fillExecutionJudgment(page, number, input);
+  return impactSubmit<P, ExecutionResult>(page, judgment, "State judgment", executionCommit("state_execution_judgment"));
 }
 
 /** Waits for a settled executions read of `topic` whose value satisfies `accept`; start it before the action that causes the read. */
@@ -1755,8 +1850,8 @@ export type OfficialTopic = {
 /**
  * Seeds a topic owned by `tracer_owner` with `tracer_owner` and `tracer_observer` related and `tracer_consultant` a member who is not
  * related, signs the three `pages` in (in that order), opens the topic's understanding area, and takes it through S-07 alignment and
- * S-08 consent (decision area) to official version 1, officialized by the observer from the preview; every page ends on the overview
- * with its executions read applied. Accounts are seeded before sign-in so this helper works alone.
+ * S-08 consent (decision area) to official version 1, officialized by the observer from the preview; every page ends on the impact area
+ * with its impact review and executions reads applied. Accounts are seeded before sign-in so this helper works alone.
  */
 export async function officialTopic(directory: string, unique: string, pages: Page[]): Promise<OfficialTopic> {
   const [owner, observer] = pages;
@@ -1815,9 +1910,8 @@ export async function officialTopic(directory: string, unique: string, pages: Pa
   expect((await response.json()).official_version).toBe(1);
   for (const page of pages) {
     await expect(page.locator("#decision-official-status")).toHaveText(`Official version 1 records decision wording v1 at Topic v${topicVersion}. Read it in the Official view of the topic workbench.`);
-    await goToArea(page, "overview");
-    await expect(executions(page)).toHaveAttribute("data-hydrated", "true");
-    await expect(executions(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
+    // The executions are the impact area's; its first visit starts the frame's impact and executions reads.
+    await goToArea(page, "impact");
   }
   return {
     topic: seeded.topic, ownerId: seeded.accountId("tracer_owner"), topicVersion, wording,
@@ -2113,16 +2207,29 @@ export function linkArtifact(as: string, artifact: string, topic: string, invari
   return JSON.parse(run(["admin", "artifact", "link", "--as", as, "--artifact", artifact, "--version", "1", "--topic", topic, "--invariant", invariant])) as ArtifactLink;
 }
 
-// Impact review (5.7, S-09 at `/topics/{topic}/impact`).
+// Impact review (5.7, S-09: the topic frame's impact area at `/topics/{topic}/impact`; the impact review, then the executions section).
 export const impactReview = (page: Page) => page.locator('[data-component="impact-review"]');
 /** One S-09 change row, keyed by the first topic version of its source event. */
 export const impactChange = (page: Page, version: number) => impactReview(page).locator(`li#impact-change-v${version}`);
+/** The impact review's summary, its first part: what the member needs to do, then what changed. */
+export const impactSummary = (page: Page) => impactReview(page).locator("section#impact-summary");
+/** The summary's actions (`What you need to do`), each a link to where it is done; absent when nothing needs the member's action. */
+export const impactActions = (page: Page) => impactSummary(page).locator("ul#impact-actions > li");
+/** The summary's lines of what changed, each a link to its part of the screen; absent without a recorded change. */
+export const impactSummaryLines = (page: Page) => impactSummary(page).locator("ul#impact-summary-lines > li");
+/** Whether the summary is the first part of the read the impact review applied. */
+export const summaryLeadsImpactReview = (page: Page) =>
+  impactSummary(page).evaluate(summary => summary.parentElement?.matches("[data-reflected-cursor]") === true
+    && summary.parentElement.parentElement?.matches('[data-component="impact-review"]') === true && summary.parentElement.firstElementChild === summary);
+/** The impact area's on-demand forms whose landing waits for the official view to be left (none should: the impact area has no content view). */
+export const impactFocusDeferred = (page: Page) => areaRoot(page, "impact").locator("[data-focus-deferred]");
 
 export type ImpactRead<T> = AppliedRead<T>;
 
 /**
  * Runs `navigate` (by default a visit to the topic's S-09) and returns the impact review read the screen applied, picked by its
- * `data-reflected-cursor`. `navigate` may instead follow a link to S-09.
+ * `data-reflected-cursor`. `navigate` may instead follow a link or the navigation to S-09, but it must start an impact read: the frame starts
+ * it on the impact area's first visit and keeps it, so a later router move back applies no new read (use `readAgainReflected` then).
  */
 export async function openImpactReview<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.impact(topic))): Promise<ImpactRead<T>> {
   return openAppliedRead<T>(page, impactReview(page), "read_impact_review_reflected", topic, navigate);
@@ -2184,36 +2291,37 @@ export type NoChangeResult = { reconsideration: number; closed: boolean; cursor:
 
 /** The S-08 section of the open reconsideration; it is absent while no reconsideration is open. */
 export const reconsiderationPanel = (page: Page) => decisionPanel(page).locator("section#decision-reconsideration");
+/** The decision area's official status line that says the reconsideration closed (the landing of the confirmation that closed it). */
+export const reconsiderationClosed = (page: Page) => decisionPanel(page).locator("p#decision-reconsideration-closed");
 /** Reconsideration `number` in one screen's reconsideration list (`prefix` = the screen's id prefix). */
 export const reconsiderationRecord = (scope: Locator, prefix: "decision" | "official" | "impact", number: number) =>
   scope.locator(`ol#${prefix}-reconsiderations > li#${prefix}-reconsideration-${number}`);
 
-/** Opens the S-08 "Confirm no change needed" form and fills its reason, without submitting. */
+/** The success sentence of a confirmation that no change is needed: whether it closed reconsideration `reconsideration` (from the server's answer). */
+export function noChangeOutcome(reconsideration: number, closed: boolean): string {
+  return closed
+    ? `No change needed recorded. Reconsideration ${reconsideration} is closed: every related member confirmed that no change is needed.`
+    : `No change needed recorded. Reconsideration ${reconsideration} stays open until every related member confirms.`;
+}
+
+/**
+ * Moves to the decision area, opens its `Confirm that no change is needed` form (after the open reconsideration's section) and fills its
+ * reason, without submitting.
+ */
 export async function fillNoChange(page: Page, reason: string): Promise<Locator> {
-  const confirm = await form(reconsiderationPanel(page), "Confirm no change needed");
+  await goToArea(page, "decision");
+  const confirm = await form(decisionPanel(page), "Confirm no change needed");
   await confirm.getByRole("textbox", { name: "Why no change is needed", exact: true }).fill(reason);
   return confirm;
 }
 
-/** Confirms through S-08 that no change is needed, requires success, waits for the focused result line and the refreshed decision read. */
+/**
+ * Confirms that no change is needed: the form closes, says whether the reconsideration closed, and the focus lands on the open
+ * reconsideration's section or, when this confirmation closed it, on the official status line that says so.
+ */
 export async function confirmNoChange(page: Page, reason: string): Promise<{ payload: NoChangePayload; request: Request; result: NoChangeResult }> {
   const confirm = await fillNoChange(page, reason);
-  // Register both listeners before submitting: the refreshed read starts as soon as the commit completes.
-  const refresh = page.waitForResponse(response => response.ok() && response.url().includes("read_topic_agreement_reflected"));
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("confirm_no_change_needed")),
-    confirm.getByRole("button", { name: "Confirm no change needed", exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  const result = await response.json() as NoChangeResult;
-  const status = decisionPanel(page).locator("#no-change-status");
-  await expect(status).toHaveText(result.closed
-    ? `No change needed recorded. Reconsideration ${result.reconsideration} is closed: every related member confirmed that no change is needed.`
-    : `No change needed recorded. Reconsideration ${result.reconsideration} stays open until every related member confirms.`);
-  await expect(status).toHaveAttribute("role", "status");
-  await expect(status).toBeFocused();
-  await (await refresh).finished();
-  return { payload: response.request().postDataJSON() as NoChangePayload, request: response.request(), result };
+  return impactSubmit<NoChangePayload["request"], NoChangeResult>(page, confirm, "Confirm no change needed", noChangeCommit);
 }
 
 // Participation scope objections (5.10, `section#impact-scope` of S-09).
@@ -2225,8 +2333,6 @@ export type ScopeObjectionCommand<P> = { payload: { request: P }; request: Reque
 export const impactScope = (page: Page) => impactReview(page).locator("section#impact-scope");
 /** Participation objection `number` in the open S-09's objection list. */
 export const scopeObjection = (page: Page, number: number) => impactScope(page).locator(`ol#impact-scope-objections > li#impact-scope-objection-${number}`);
-/** The failure line of a raise or judgment whose response was lost. */
-export const scopeUnknown = "Outcome unknown. Reload the impact review before trying again.";
 export const scopeRaisedLine = (number: number) =>
   `Participation objection ${number} recorded. The participation scope is unchanged until the topic owner, you and every related member state the same judgment.`;
 export function scopeJudgedLine(outcome: ScopeObjectionResult["outcome"], objector: string): string {
@@ -2235,70 +2341,71 @@ export function scopeJudgedLine(outcome: ScopeObjectionResult["outcome"], object
   return "Judgment recorded. The objection stays unresolved until every required party states the same judgment.";
 }
 
-/** Clicks `button` in `target`, waits for the `endpoint` command response and requires it to succeed. */
-async function scopeCommand<P>(page: Page, target: Locator, button: string, endpoint: string): Promise<ScopeObjectionCommand<P>> {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
-    target.getByRole("button", { name: button, exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as ScopeObjectionResult };
-}
-
-/** Opens the S-09 objection form and fills it, without submitting. */
+/** Moves to the impact area, opens its `Raise a participation objection` form and fills it, without submitting. */
 export async function fillScopeObjection(page: Page, impact: string, reason: string): Promise<Locator> {
+  await goToArea(page, "impact");
   const raise = await form(impactScope(page), "Object to the participation scope");
   await raise.getByRole("textbox", { name: "How the decision affects you", exact: true }).fill(impact);
   await raise.getByRole("textbox", { name: "Why you should take part", exact: true }).fill(reason);
   return raise;
 }
 
-/** Raises a participation objection through S-09 and waits for its focused result line. */
+/** Raises a participation objection: the form closes, its opener goes, it says so and the focus lands on `li#impact-scope-objection-{n}`. */
 export async function raiseScopeObjection(page: Page, impact: string, reason: string): Promise<ScopeObjectionCommand<RaiseScopeObjectionRequest>> {
   const raise = await fillScopeObjection(page, impact, reason);
-  const command = await scopeCommand<RaiseScopeObjectionRequest>(page, raise, "Submit objection", "raise_scope_objection");
-  const result = impactScope(page).locator("#scope-objection-result");
-  await expect(result).toHaveText(scopeRaisedLine(command.result.objection));
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return impactSubmit<RaiseScopeObjectionRequest, ScopeObjectionResult>(page, raise, "Object to the participation scope", impactCommit("raise_scope_objection"));
 }
 
-/** Opens the judgment form of objection `number` and fills it, without submitting. */
+/** Moves to the impact area, opens the `Judge this objection` form of objection `number` and fills it (the judgment by its name), without submitting. */
 export async function fillScopeJudgment(page: Page, number: number, judgment: "Accept" | "Reject", reason: string): Promise<Locator> {
+  await goToArea(page, "impact");
   const judge = await form(scopeObjection(page, number), `Judge objection ${number}`);
   await judge.getByRole("radio", { name: judgment, exact: true }).check();
   await judge.getByRole("textbox", { name: "Reason for your judgment", exact: true }).fill(reason);
   return judge;
 }
 
-/** Judges objection `number` (raised by `objector`) through S-09 and waits for the focused result line its outcome names. */
+/**
+ * Judges objection `number` (raised by `objector`): the form closes (its opener goes once the objection is decided), says what the judgment
+ * decided and the focus lands on the objection.
+ */
 export async function judgeScopeObjection(page: Page, number: number, judgment: "Accept" | "Reject", reason: string, objector: string): Promise<ScopeObjectionCommand<JudgeScopeObjectionRequest>> {
   const judge = await fillScopeJudgment(page, number, judgment, reason);
-  const command = await scopeCommand<JudgeScopeObjectionRequest>(page, judge, "Submit judgment", "judge_scope_objection");
-  const result = scopeObjection(page, number).locator(`#impact-scope-objection-${number}-result`);
-  await expect(result).toHaveText(scopeJudgedLine(command.result.outcome, objector));
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  const outcome = (result: unknown) => scopeJudgedLine((result as ScopeObjectionResult).outcome, objector);
+  return impactSubmit<JudgeScopeObjectionRequest, ScopeObjectionResult>(page, judge, `Judge objection ${number}`, impactCommit("judge_scope_objection", outcome));
 }
 
-/** Opens the topic overview and returns the attention list its fresh load read, once the overview and its executions read are applied. */
+/** Opens the topic overview and returns the attention list its fresh load read, once the overview has applied its read. */
 export async function openTopicAttention<L>(page: Page, topic: string): Promise<L> {
   const loaded = attentionRead<L>(page, topic, () => true);
   await page.goto(routes.topic(topic));
   const { list } = await loaded;
   await readyOverview(page);
-  await expect(executions(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-reflected-cursor", /.+/);
   return list;
 }
 
 /** The overview's related-member reasons (`#related-member-{handle}`, in the context-summary). */
 export const relatedMembers = (page: Page) => page.locator('p[id^="related-member-"]');
 
-/** The open S-09 shows `version` as its topic version. */
+/** The open S-09 shows `version` as the topic version of the impact read it applied. */
 export async function impactAt(page: Page, version: number, options?: { timeout: number }) {
-  await expect(impactReview(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
+  await expect(impactReview(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-topic-version", String(version), options);
+}
+
+/**
+ * Visits `path` of `topic` as a member who may not open it and returns the topic read's answer (`{status} {body}`): the frame's one refusal
+ * screen (`Topic unavailable`), and no impact area (its reads never start in a refused frame).
+ */
+export async function refusedTopicRead(page: Page, path: string, topic: string): Promise<string> {
+  // The read of THIS topic: a late response of the page being left would have its body discarded by the navigation.
+  const read = page.waitForResponse(response => response.url().includes("load_topic_ai_reflected") && (response.request().postData() ?? response.url()).includes(topic));
+  await page.goto(path);
+  const response = await read;
+  // A response body is only readable until the page navigates; read it before anything else.
+  const body = await response.text();
+  await expect(page.getByRole("main").getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
+  await expect(areaRoot(page, "impact")).toHaveCount(0);
+  return `${response.status()} ${body}`;
 }
 
 // Shared expectations (epic 5).
@@ -3048,7 +3155,8 @@ export const impactLines = (impact: ArtifactImpactRead) => ({
 export const impactReviewHeading = "Artifact impact review";
 export const noDraftImpacts = "No recorded impacts for this draft.";
 export const openChange = "Open recorded change (S-09)";
-export const openDraft = "Open artifact draft (S-10)";
+/** The link of a generated draft part on an impact row or a concept correction's impact to the draft on the artifacts screen. */
+export const openDraft = "Open the artifact draft";
 export const generatedDraftsHeading = "Generated artifact drafts";
 export const recordedImpact = "Recorded artifact impact";
 export const affectedUndetermined = "Affected part: undetermined";

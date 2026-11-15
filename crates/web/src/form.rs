@@ -13,10 +13,12 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
-use ideapot_wire::agreement::{AgreementActionWire, TopicAgreementWire};
+use ideapot_wire::agreement::{AgreementActionWire, ReconsiderationStatusWire, TopicAgreementWire};
 use ideapot_wire::concept::{
     ConceptsWire, LinkTargetChoiceWire, LinkTargetKindWire, MeaningEndWire,
 };
+use ideapot_wire::execution::ExecutionsWire;
+use ideapot_wire::impact::ImpactReviewWire;
 use ideapot_wire::understanding::{TopicUnderstandingWire, UnderstandingActionWire};
 use ideapot_wire::workbench::{
     MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
@@ -167,8 +169,9 @@ pub(crate) fn FormStatusLine(id: String, status: Option<FormStatus>) -> Element 
 
 /// The reads a confirmed record can be found in: the topic workbench for the
 /// S-02 and S-05 records, the understanding and agreement reads for the S-07
-/// and S-08 ones, the concepts read for the S-06 ones. A read that is not
-/// there holds nothing.
+/// and S-08 ones, the concepts read for the S-06 ones, the impact and
+/// executions reads for the S-09 ones. A read that is not there holds
+/// nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LandingReads {
     pub(crate) workbench: Option<Rc<TopicWorkbenchWire>>,
@@ -183,6 +186,11 @@ pub(crate) struct LandingReads {
     pub(crate) incoming: Option<Rc<Vec<IncomingExpertRequestWire>>>,
     /// The concepts read (a concept, a meaning, a relation or a link).
     pub(crate) concepts: Option<Rc<ConceptsWire>>,
+    /// The impact read (a participation objection raised or judged).
+    pub(crate) impact: Option<Rc<ImpactReviewWire>>,
+    /// The executions read (an execution registered, its progress, its
+    /// completion or a judgment on it).
+    pub(crate) executions: Option<Rc<ExecutionsWire>>,
 }
 
 impl LandingReads {
@@ -196,6 +204,8 @@ impl LandingReads {
             sent: None,
             incoming: None,
             concepts: None,
+            impact: None,
+            executions: None,
         }
     }
 }
@@ -344,6 +354,27 @@ pub(crate) enum Landing {
     LinkRetracted {
         link: u64,
     },
+    /// An S-09 participation objection raised or judged, by the number and
+    /// version the server answered with (numbers are the topic's own and
+    /// never renumbered by a read): the impact read holds the commit once
+    /// the objection is there at least at that version.
+    ScopeObjection {
+        objection: u64,
+        version: u64,
+    },
+    /// An S-09 execution registered, its progress or completion recorded or
+    /// a judgment stated, by the number and version the server answered
+    /// with: the executions read holds it at least at that version.
+    Execution {
+        number: u64,
+        version: u64,
+    },
+    /// A confirmation that no change is needed: the open panel while the
+    /// reconsideration stays open, else the decision's closed line (see
+    /// [`Landing::resolve`]).
+    NoChange {
+        reconsideration: u64,
+    },
 }
 
 /// The element id of an S-07 record: the kind and the random tail of its id.
@@ -352,6 +383,14 @@ pub(crate) enum Landing {
 /// same way from the id the server answered with.
 pub(crate) fn record_anchor(kind: &str, id: &Uuid) -> String {
     format!("{kind}-{:012x}", id.as_u128() & 0xffff_ffff_ffff)
+}
+
+/// The key a form's state is kept under for a record named by its public
+/// number (an S-06 concept, meaning, relation or link; an S-09 objection,
+/// execution or reconsideration): the number as a uuid. The stores of forms
+/// of different kinds never meet; the key is never drawn or sent.
+pub(crate) fn number_key(number: u64) -> Uuid {
+    Uuid::from_u128(u128::from(number))
 }
 
 /// Whether the id a read carries as text is this record's.
@@ -363,7 +402,8 @@ impl Landing {
     /// Whether the Official content view hides what the focus is to go to:
     /// the workbench records and the materials (their sections are not drawn
     /// there), not the S-07 and S-08 panels, which the view never hides, nor
-    /// the S-06 records (the concepts screen has no content views).
+    /// the S-06 and S-09 records (the concepts and impact screens have no
+    /// content views; the decision's reconsideration panel is never hidden).
     pub(crate) fn hidden_by_official_view(&self) -> bool {
         match self {
             Landing::Claim { .. }
@@ -394,7 +434,10 @@ impl Landing {
             | Landing::RelationRetracted { .. }
             | Landing::LinkRecorded { .. }
             | Landing::LinkChanged { .. }
-            | Landing::LinkRetracted { .. } => false,
+            | Landing::LinkRetracted { .. }
+            | Landing::ScopeObjection { .. }
+            | Landing::Execution { .. }
+            | Landing::NoChange { .. } => false,
         }
     }
 
@@ -405,7 +448,8 @@ impl Landing {
     }
 
     /// The id of the element that takes the focus (for a recorded link, whose
-    /// row the read decides, the list's; see [`Landing::resolve`]).
+    /// row the read decides, the list's, and for a confirmation that no change
+    /// is needed the open panel's; see [`Landing::resolve`]).
     pub(crate) fn element_id(&self) -> String {
         match self {
             Landing::Claim { id, .. } => format!("claim-{id}"),
@@ -443,6 +487,11 @@ impl Landing {
             Landing::LinkChanged { link, .. } | Landing::LinkRetracted { link } => {
                 format!("link-{link}")
             }
+            Landing::ScopeObjection { objection, .. } => {
+                format!("impact-scope-objection-{objection}")
+            }
+            Landing::Execution { number, .. } => format!("execution-{number}"),
+            Landing::NoChange { .. } => "decision-reconsideration".to_owned(),
         }
     }
 
@@ -464,7 +513,10 @@ impl Landing {
     /// The id of the element the focus goes to once `reads` hold the
     /// commit, `None` before. A recorded link's is its row when the read
     /// surely holds it in force, else the list of links (see the rule
-    /// inside); every other landing's is its element id.
+    /// inside); a confirmation that no change is needed goes to the open
+    /// panel once the read holds the viewer's confirmation, or to the
+    /// decision's closed line once the reconsideration is closed; every
+    /// other landing's is its element id.
     pub(crate) fn resolve(&self, reads: &LandingReads) -> Option<String> {
         match self {
             Landing::LinkRecorded {
@@ -507,6 +559,23 @@ impl Landing {
                     // focus goes to the list of links, never to a row that
                     // may be another link, and the landing waits no longer.
                     _ => Some(self.element_id()),
+                }
+            }
+            Landing::NoChange {
+                reconsideration: number,
+            } => {
+                let reconsideration = reads
+                    .agreement
+                    .as_deref()?
+                    .reconsideration
+                    .as_ref()
+                    .filter(|item| item.reconsideration == *number)?;
+                if reconsideration.status != ReconsiderationStatusWire::Open {
+                    Some("decision-reconsideration-closed".to_owned())
+                } else if reconsideration.viewer_confirmed {
+                    Some(self.element_id())
+                } else {
+                    None
                 }
             }
             _ => self.drawn(reads).then(|| self.element_id()),
@@ -616,7 +685,24 @@ impl Landing {
                             && statement.reason.as_ref().is_none_or(|own| own == reason)
                     })
             }),
-            Landing::LinkRecorded { .. } => self.resolve(reads).is_some(),
+            Landing::LinkRecorded { .. } | Landing::NoChange { .. } => {
+                self.resolve(reads).is_some()
+            }
+            Landing::ScopeObjection { objection, version } => {
+                reads.impact.as_deref().is_some_and(|data| {
+                    data.scope
+                        .objections
+                        .iter()
+                        .any(|held| held.objection == *objection && held.version >= *version)
+                })
+            }
+            Landing::Execution { number, version } => {
+                reads.executions.as_deref().is_some_and(|data| {
+                    data.executions
+                        .iter()
+                        .any(|held| held.number == *number && held.version >= *version)
+                })
+            }
             Landing::Concept { .. }
             | Landing::Meaning { .. }
             | Landing::ConceptRelation { .. }
@@ -734,7 +820,10 @@ impl Landing {
             | Landing::RelationRetracted { .. }
             | Landing::LinkRecorded { .. }
             | Landing::LinkChanged { .. }
-            | Landing::LinkRetracted { .. } => false,
+            | Landing::LinkRetracted { .. }
+            | Landing::ScopeObjection { .. }
+            | Landing::Execution { .. }
+            | Landing::NoChange { .. } => false,
         }
     }
 }
@@ -1898,6 +1987,24 @@ impl<S: FormSpec> FormStore<S> {
         slots.values().any(|slot| slot.model.read().busy())
     }
 
+    /// The forms of the store whose request is in flight or whose outcome is
+    /// unknown, by key. Read in a component, it follows the state of every
+    /// form already made (a form settling or losing its answer); the forms
+    /// themselves are listed as they are now.
+    pub(crate) fn unsettled(self) -> Vec<(Uuid, FormSlot<S>)> {
+        let slots: Vec<(Uuid, FormSlot<S>)> = self
+            .answers
+            .slots
+            .peek()
+            .iter()
+            .map(|(key, slot)| (*key, *slot))
+            .collect();
+        slots
+            .into_iter()
+            .filter(|(_, slot)| slot.model.read().unsettled())
+            .collect()
+    }
+
     /// What a coded refusal of the topic does: nothing protected stays.
     pub(crate) fn reset(self) {
         let slots: Vec<FormSlot<S>> = self.answers.slots.peek().values().copied().collect();
@@ -2826,6 +2933,8 @@ pub(crate) mod tests {
             sent: None,
             incoming: None,
             concepts: None,
+            impact: None,
+            executions: None,
         }
     }
 
@@ -2963,6 +3072,21 @@ pub(crate) mod tests {
                 false,
             ),
             (Landing::LinkRetracted { link: 1 }, false),
+            (
+                Landing::ScopeObjection {
+                    objection: 1,
+                    version: 2,
+                },
+                false,
+            ),
+            (
+                Landing::Execution {
+                    number: 1,
+                    version: 3,
+                },
+                false,
+            ),
+            (Landing::NoChange { reconsideration: 1 }, false),
         ]
     }
 
@@ -3465,6 +3589,345 @@ pub(crate) mod tests {
         }
     }
 
+    // ── The S-09 landings, on impact, executions and agreement reads ──
+
+    fn scope_objection(number: u64, version: u64) -> ideapot_wire::ScopeObjectionWire {
+        ideapot_wire::ScopeObjectionWire {
+            objection: number,
+            version,
+            objector: "tracer_consultant".into(),
+            raised_topic_version: 5,
+            raised_at_micros: 0,
+            impact: "I run the pilot".into(),
+            reason: "I know the site".into(),
+            status: ideapot_wire::ScopeObjectionStatusWire::Reviewing,
+            pending: None,
+            stated: 1,
+            required: 3,
+            parties: vec![],
+            resolution: None,
+            viewer_may_judge: true,
+        }
+    }
+
+    /// An impact read whose participation scope holds objection 1 at version
+    /// 2 and objection 2 at version 1.
+    pub(crate) fn impact_read() -> ImpactReviewWire {
+        ImpactReviewWire {
+            schema_version: 1,
+            topic_version: 7,
+            read_at_micros: 0,
+            current: None,
+            changes: vec![],
+            reconsiderations: vec![],
+            scope: ideapot_wire::ParticipationScopeWire {
+                related: vec![],
+                viewer_may_raise: false,
+                viewer_open_objection: None,
+                objections: vec![scope_objection(2, 1), scope_objection(1, 2)],
+            },
+            generated_drafts_unavailable: false,
+        }
+    }
+
+    fn execution(number: u64, version: u64) -> ideapot_wire::execution::ExecutionWire {
+        use ideapot_wire::execution::{ExecutionStateWire, ReversibilityWire, RoundStatusWire};
+        ideapot_wire::execution::ExecutionWire {
+            number,
+            version,
+            name: "Pilot".into(),
+            description: "Run the pilot".into(),
+            assignee: "tracer_observer".into(),
+            registered_by: "tracer_owner".into(),
+            registered_at_micros: 0,
+            official_version: 1,
+            reversibility: ReversibilityWire::Irreversible,
+            treated_as_irreversible: true,
+            state: ExecutionStateWire::NotJudged,
+            completed: false,
+            progress: vec![],
+            round: 1,
+            round_status: RoundStatusWire::NotStated,
+            pending_reason: None,
+            judges: vec![],
+            held: vec![],
+            viewer_may_record_progress: true,
+            allowed_judgments: vec![],
+            judgment_request: None,
+        }
+    }
+
+    /// An executions read holding execution 1 at version 3 and execution 2
+    /// at version 1.
+    pub(crate) fn executions_read() -> ExecutionsWire {
+        ExecutionsWire {
+            schema_version: 1,
+            topic_version: 7,
+            read_at_micros: 0,
+            current_official_version: Some(1),
+            viewer_may_register: true,
+            assignable: vec![],
+            executions: vec![execution(1, 3), execution(2, 1)],
+        }
+    }
+
+    fn reconsideration(
+        number: u64,
+        status: ReconsiderationStatusWire,
+        viewer_confirmed: bool,
+    ) -> ideapot_wire::agreement::ReconsiderationWire {
+        ideapot_wire::agreement::ReconsiderationWire {
+            reconsideration: number,
+            official_version: 1,
+            agreed_topic_version: 5,
+            opened_topic_version: 6,
+            opened_at_micros: 0,
+            status,
+            closed_topic_version: (status != ReconsiderationStatusWire::Open).then_some(8),
+            closed_at_micros: None,
+            reofficialized_as: None,
+            causes: vec![],
+            confirmations: vec![],
+            confirmed: 1,
+            required: 2,
+            too_few: false,
+            viewer_may_confirm: true,
+            viewer_confirmed,
+        }
+    }
+
+    fn agreement_with(
+        reconsideration: ideapot_wire::agreement::ReconsiderationWire,
+    ) -> TopicAgreementWire {
+        TopicAgreementWire {
+            reconsideration: Some(reconsideration),
+            ..agreement_read(Some(2))
+        }
+    }
+
+    fn with_s09(
+        impact: Option<ImpactReviewWire>,
+        executions: Option<ExecutionsWire>,
+        agreement: Option<TopicAgreementWire>,
+    ) -> LandingReads {
+        LandingReads {
+            impact: impact.map(Rc::new),
+            executions: executions.map(Rc::new),
+            ..reads(None, agreement)
+        }
+    }
+
+    #[test]
+    fn impact_landings_are_resolved_only_when_the_read_holds_the_change() {
+        let held = with_s09(Some(impact_read()), Some(executions_read()), None);
+        // The read holds the objection or execution at the answered version
+        // or a later one: its numbered record.
+        for (landing, element) in [
+            (
+                Landing::ScopeObjection {
+                    objection: 1,
+                    version: 2,
+                },
+                "impact-scope-objection-1",
+            ),
+            (
+                Landing::ScopeObjection {
+                    objection: 2,
+                    version: 1,
+                },
+                "impact-scope-objection-2",
+            ),
+            (
+                Landing::Execution {
+                    number: 1,
+                    version: 2,
+                },
+                "execution-1",
+            ),
+            (
+                Landing::Execution {
+                    number: 1,
+                    version: 3,
+                },
+                "execution-1",
+            ),
+        ] {
+            assert_eq!(
+                landing.resolve(&held).as_deref(),
+                Some(element),
+                "{landing:?}"
+            );
+            assert!(landing.drawn(&held), "{landing:?}");
+        }
+        // A read from before the commit (the record at an older version, or
+        // not there yet) holds nothing: the focus waits.
+        for landing in [
+            Landing::ScopeObjection {
+                objection: 1,
+                version: 3,
+            },
+            Landing::ScopeObjection {
+                objection: 3,
+                version: 1,
+            },
+            Landing::Execution {
+                number: 1,
+                version: 4,
+            },
+            Landing::Execution {
+                number: 3,
+                version: 1,
+            },
+        ] {
+            assert_eq!(landing.resolve(&held), None, "{landing:?}");
+            assert!(!landing.drawn(&held), "{landing:?}");
+        }
+        // Without the read that holds it, nothing is drawn, whatever the
+        // other read says (an objection is not an execution).
+        let objection = Landing::ScopeObjection {
+            objection: 1,
+            version: 2,
+        };
+        let execution = Landing::Execution {
+            number: 1,
+            version: 3,
+        };
+        let only_executions = with_s09(None, Some(executions_read()), None);
+        let only_impact = with_s09(Some(impact_read()), None, None);
+        assert_eq!(objection.resolve(&only_executions), None);
+        assert_eq!(execution.resolve(&only_impact), None);
+        assert_eq!(objection.resolve(&reads(None, None)), None);
+        assert_eq!(execution.resolve(&reads(None, None)), None);
+        // The anchors are numbers, never an identifier.
+        assert_eq!(objection.marker(), "impact-scope-objection-1");
+        assert_eq!(execution.marker(), "execution-1");
+    }
+
+    #[test]
+    fn a_no_change_landing_goes_to_the_open_panel_or_the_closed_line() {
+        use ReconsiderationStatusWire as Status;
+        let landing = Landing::NoChange { reconsideration: 1 };
+        let resolved = |status, confirmed| {
+            landing.resolve(&with_s09(
+                None,
+                None,
+                Some(agreement_with(reconsideration(1, status, confirmed))),
+            ))
+        };
+        // Still open and the read holds the viewer's confirmation: the panel.
+        assert_eq!(
+            resolved(Status::Open, true).as_deref(),
+            Some("decision-reconsideration")
+        );
+        // Closed by the confirmation (or by a new official version since):
+        // the decision's closed line, which is drawn instead of the panel.
+        for status in [Status::NoChangeNeeded, Status::Reofficialized] {
+            for confirmed in [false, true] {
+                assert_eq!(
+                    resolved(status, confirmed).as_deref(),
+                    Some("decision-reconsideration-closed"),
+                    "{status:?}"
+                );
+            }
+        }
+        // Open without the viewer's confirmation: a read from before the
+        // commit; the focus waits.
+        assert_eq!(resolved(Status::Open, false), None);
+        // Another reconsideration, no reconsideration or no agreement read:
+        // nothing to land on.
+        let other = with_s09(
+            None,
+            None,
+            Some(agreement_with(reconsideration(
+                2,
+                Status::NoChangeNeeded,
+                true,
+            ))),
+        );
+        assert_eq!(landing.resolve(&other), None);
+        assert_eq!(
+            landing.resolve(&with_s09(None, None, Some(agreement_read(Some(2))))),
+            None
+        );
+        assert_eq!(landing.resolve(&reads(None, None)), None);
+        assert!(!landing.drawn(&reads(None, None)));
+        assert!(landing.drawn(&with_s09(
+            None,
+            None,
+            Some(agreement_with(reconsideration(1, Status::Open, true)))
+        )));
+    }
+
+    #[test]
+    fn impact_landings_are_never_deferred_by_the_official_view() {
+        let s09 = [
+            Landing::ScopeObjection {
+                objection: 1,
+                version: 2,
+            },
+            Landing::Execution {
+                number: 1,
+                version: 3,
+            },
+            Landing::NoChange { reconsideration: 1 },
+        ];
+        // Positive control: a claim of the evidence area, which the view
+        // hides, waits in the same harness under the same view.
+        let mut cases = vec![(
+            Landing::Claim {
+                id: id(1),
+                past: None,
+            },
+            true,
+        )];
+        for landing in s09 {
+            assert!(!landing.hidden_by_official_view(), "{landing:?}");
+            assert!(!landing.waits_for_exploration(true), "{landing:?}");
+            cases.push((landing, false));
+        }
+        for (landing, hidden) in cases {
+            let mut dom = VirtualDom::new_with_props(
+                OfficialLanding,
+                OfficialLandingProps {
+                    pending: PendingLanding {
+                        landing: landing.clone(),
+                    },
+                },
+            );
+            dom.rebuild_in_place();
+            for _ in 0..4 {
+                dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            }
+            let html = dioxus_ssr::render(&dom);
+            // Held by the harness's reads (a landing nobody holds would not
+            // wait either, which would prove nothing).
+            assert!(html.contains("resolved=true"), "{landing:?}: {html}");
+            assert!(
+                html.contains(&format!("deferred={hidden}")),
+                "{landing:?}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn number_keys_never_collide_between_progress_and_completion() {
+        // One store keeps the progress form of execution n under 2n and its
+        // completion form under 2n + 1: every key is its own.
+        let mut keys = std::collections::BTreeSet::new();
+        for number in 1..=64_u64 {
+            assert!(keys.insert(number_key(2 * number)), "progress {number}");
+            assert!(
+                keys.insert(number_key(2 * number + 1)),
+                "completion {number}"
+            );
+        }
+        assert_eq!(keys.len(), 128);
+        // The key is the number itself, and it is never a record's id: the
+        // nil key (a form of the screen as a whole) is not one of them.
+        assert_eq!(number_key(7), Uuid::from_u128(7));
+        assert!(!keys.contains(&Uuid::nil()));
+    }
+
     #[test]
     fn only_landings_the_official_view_hides_wait_for_exploration() {
         for (landing, hidden) in every_landing() {
@@ -3498,22 +3961,28 @@ pub(crate) mod tests {
             focus_pending: Some(landing.clone()),
             ..OnDemand::default()
         });
-        let mut workbench = fixtures::topic_data(vec![]);
+        let mut workbench = fixtures::topic_data(vec![fixtures::claim(1, 2)]);
         workbench.purpose_version = 3;
-        let deferred = use_landing(
-            on_demand,
-            LandingReads {
-                workbench: Some(Rc::new(workbench)),
-                understanding: Some(Rc::new(understanding_read())),
-                agreement: None,
-                session: Some(Rc::new(session_read())),
-                sent: None,
-                incoming: None,
-                concepts: Some(Rc::new(concepts_read())),
-            },
-        );
+        let reads = LandingReads {
+            workbench: Some(Rc::new(workbench)),
+            understanding: Some(Rc::new(understanding_read())),
+            agreement: Some(Rc::new(agreement_with(reconsideration(
+                1,
+                ReconsiderationStatusWire::Open,
+                true,
+            )))),
+            session: Some(Rc::new(session_read())),
+            sent: None,
+            incoming: None,
+            concepts: Some(Rc::new(concepts_read())),
+            impact: Some(Rc::new(impact_read())),
+            executions: Some(Rc::new(executions_read())),
+        };
+        let resolved = pending.landing.resolve(&reads).is_some();
+        let deferred = use_landing(on_demand, reads);
         rsx! {
             p { "deferred={deferred.read().is_some()}" }
+            p { "resolved={resolved}" }
         }
     }
 

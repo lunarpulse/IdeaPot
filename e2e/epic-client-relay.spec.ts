@@ -7,11 +7,11 @@ import type { Browser, Page, Request } from "@playwright/test";
 import {
   acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionReasons, attentionRead, attentionText, checkUnderstanding, clientQuestion,
   clientRelay, clientRelayRead, clientReview, clientStatement, clientUnconfirmed, cliLive, commitWorkbench, containsJsonString, contextCause, contextRowCause,
-  contextSummary, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, decisionPanel, expectTopicVersion, disclosure, escape, events, executionItem,
-  executionRequest, executions, executionsRead, form, goToArea, haltedClosed, haltedOpen, haltedState, impactAt, impactChange, interpretations, itemByKey, laterResult, live,
+  contextSummary, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, decisionPanel, expectTopicVersion, escape, events, executionItem,
+  executionRequest, executions, executionsRead, form, formOpener, formRegion, goToArea, haltedClosed, haltedOpen, haltedState, impactAt, impactChange, interpretations, itemByKey, laterResult, live,
   noInterpretation, noLeaks, noRelayRecords, noResponseKind, notificationKeys, officialContent, officializeFrom, officialReview, onlyIds, openClientRelay,
   openDecision, openHeading, openImpactReview, openOfficialView, openResultPreview, openTopic, openTopicAttention, openWorkbench, opened, outcomeLabel, pastReview,
-  poseClientQuestion, probe, readAnswer, readResponse, reconsiderationPanel, recheckAction, recordClientAnswer,
+  poseClientQuestion, probe, readAnswer, readResponse, reconsiderationPanel, recheckAction, recordClientAnswer, refusedTopicRead,
   recordClientNoResponse, recordClientOpinion, recordClientRelay, recordClientReview, recordLaterStatement, recordResultRelay, registerExecution,
   relayCounts, relaySummary, relaySummaryRead, reloadClientRelay, reloadReflected, replay, resultBoundary, resultExcluded, resultRelay, reviewBinding,
   reviewBoundary, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, reviewStatus, routes, run, seedTopicAccounts, settledTopicText,
@@ -96,9 +96,12 @@ async function attentionLacks(page: Page, reason: string) {
   await expect.poll(() => attentionText(page)).not.toContain("Loading attention items…");
   await expect.poll(() => attentionText(page)).not.toContain(reason);
 }
-/** Runs `check` on each of the open topic's four areas, which the single topic page used to show at once; ends on the decision area. */
+/**
+ * Runs `check` on each of the open topic's areas that hold what the single topic page used to show at once (its executions are the impact
+ * area's now); ends on the decision area.
+ */
 async function onEveryArea(page: Page, check: () => Promise<void>) {
-  for (const area of ["overview", "evidence", "understanding", "decision"] as const) {
+  for (const area of ["overview", "evidence", "understanding", "impact", "decision"] as const) {
     await goToArea(page, area);
     await check();
   }
@@ -167,12 +170,14 @@ async function setup(browser: Browser, label: string) {
 }
 
 /**
- * The unrelated topic B as M sees it: attention keys, what the old workbench root showed (the overview's context summary and executions, and the
- * evidence and claims area), S-11 and S-09 reads, each with only its read time normalized.
+ * The unrelated topic B as M sees it: attention keys, what the old workbench root showed (the overview's context summary, the impact area's
+ * executions and the evidence and claims area), S-11 and S-09 reads, each with only its read time normalized.
  */
 async function otherState(page: Page, topic: string) {
   const attention = await openTopicAttention<List>(page, topic);
-  const overview = [await settledTopicText(page, contextSummary(page)), await settledTopicText(page, executions(page))];
+  const summary = await settledTopicText(page, contextSummary(page));
+  await goToArea(page, "impact");
+  const overview = [summary, await settledTopicText(page, executions(page))];
   await goToArea(page, "evidence");
   const text = [...overview, await settledTopicText(page, workbenchRoot(page))].join("\n");
   const relay = await openClientRelay<ClientRelayView>(page, topic);
@@ -180,11 +185,14 @@ async function otherState(page: Page, topic: string) {
   return { attention: attention.items.map(item => `${item.item_key} ${item.reason}`).sort(), text, relay: normalized(relay.value), impact: normalized(impact.value) };
 }
 
-/** The real read of `id` from `screen` as `page` gets it: status and body; the page must show only `Topic unavailable`. */
+/**
+ * The real read of `id` from `screen` as `page` gets it: status and body; the page must show only `Topic unavailable`. S-09 is a screen of
+ * the topic frame: the topic read answers, the frame's one refusal screen shows and the impact reads never start.
+ */
 async function unavailable(page: Page, screen: "client-relay" | "impact", id: string): Promise<string> {
-  const endpoint = screen === "impact" ? "read_impact_review_reflected" : "read_client_relay_reflected";
-  const answered = page.waitForResponse(response => response.url().includes(endpoint) && response.request().postDataJSON()?.topic_id === id);
-  await page.goto(screen === "impact" ? routes.impact(id) : routes.clientRelay(id));
+  if (screen === "impact") return refusedTopicRead(page, routes.impact(id), id);
+  const answered = page.waitForResponse(response => response.url().includes("read_client_relay_reflected") && response.request().postDataJSON()?.topic_id === id);
+  await page.goto(routes.clientRelay(id));
   const response = await answered;
   const text = await response.text();
   await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();
@@ -304,10 +312,13 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const result = await officializeFrom(observer, 1);
       expect(result).toBe(a);
       for (const page of pages) await expect(page.locator("#decision-official-status")).toHaveText(statusLine(1, a), live);
-      for (const page of pages) await goToArea(page, "overview");
+      // E1 is registered on the impact area; the client relay summary stays on the overview.
+      for (const page of pages) await goToArea(page, "impact");
       await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
       for (const page of pages) await expect(executionItem(page, 1)).toBeVisible(live);
-      await expect(disclosure(executionItem(observer, 1), "Record progress")).toHaveCount(1);
+      await expect(formOpener(executionItem(observer, 1), "Record progress")).toHaveAttribute("aria-expanded", "false");
+      await expect(formRegion(observer, "record-progress-1")).toBeHidden();
+      for (const page of pages) await goToArea(page, "overview");
       await openOfficialView(owner);
       for (const page of pages) {
         await expect(review(page)).toHaveText(reviewNotRelayed(1), live);
@@ -348,14 +359,16 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(clientQuestion(mtab, 1).locator("#client-question-1-status")).toHaveCount(0);
       for (const page of pages) {
         await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${t}$`), live);
+        await expect(counts(page)).toHaveText(relayCounts(1, 0, 0, 1), live);
+        await goToArea(page, "impact");
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted", live);
         await expect(page.locator("#execution-1-state")).toHaveText(haltedState);
         await expect(executionRequest(page, 1)).toHaveText(haltedOpen(t, 1, 1));
-        await expect(counts(page)).toHaveText(relayCounts(1, 0, 0, 1), live);
+        // After the positive halted state: the assignee has no progress or completion form.
+        if (page === observer) for (const name of ["Record progress", "Record completion"]) await expect(formOpener(executionItem(observer, 1), name)).toHaveCount(0);
+        await goToArea(page, "overview");
       }
       await expect(officialContent(owner).locator("#official-current-heading")).toHaveText("Official version 1 (under reconsideration)", cliLive);
-      // After the positive halted state: the assignee has no progress or completion form.
-      for (const name of ["Record progress", "Record completion"]) await expect(disclosure(executionItem(observer, 1), name)).toHaveCount(0);
       for (const { tab, stayed } of decisions) {
         await expect(reconsiderationPanel(tab).locator("#decision-reconsideration-heading")).toHaveText(openHeading(1, 1), live);
         await expect(reconsiderationPanel(tab).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, cause)]);
@@ -468,7 +481,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(block.locator(`ul#impact-change-v${t}-client-targets > li`)).toHaveText([decisionBox(flow.wording)]);
       await expect(row.locator(`#impact-change-v${t}-official-1-reconsideration`)).toHaveText("This change opened reconsideration 1.");
       await expect(row.locator(`#impact-change-v${t}-execution-1-request`)).toHaveText(impactHalted(1, 1));
-      await openClientRelay<ClientRelayView>(mtab, topic, () => block.getByRole("link", { name: "Open the client statement (S-11)", exact: true }).click());
+      await openClientRelay<ClientRelayView>(mtab, topic, () => block.getByRole("link", { name: "Open the client statement", exact: true }).click());
       await expect(mtab).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-statement-1$`));
       await expect(clientStatement(mtab, 1)).toBeInViewport();
     });
@@ -510,9 +523,11 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(clientRelay(mtab).locator("#client-statement-2-kind")).toHaveText(clientOpinionKind);
       await expect(observer.locator(`p#claim-${P}-client-statement-changed`)).toHaveText(statementChanged, live);
       await expect(observer.locator(`ul#claim-${P}-client-statement-changes > li > a`)).toHaveText(["Client statement 1 (now wording v2; cited v1)"]);
+      // The attention lists read on the overview: take them before the pages leave it for the impact area.
+      for (const page of pages) await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${tc}$`), live);
+      const lists = (await Promise.all(reads)).map(response => response.list);
       for (const [index, page] of pages.entries()) {
-        await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${tc}$`), live);
-        await goToArea(page, "overview");
+        await goToArea(page, "impact");
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
         const { tab, stayed } = decisions[index]!;
         await expect(reconsiderationPanel(tab).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, contextCause(1, CONSULTANT, t)), added(tc, correctionReason)], live);
@@ -521,7 +536,6 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await tab.close();
         await goToArea(page, "decision");
       }
-      const lists = (await Promise.all(reads)).map(response => response.list);
       await observerOverview.close();
       const impactLink = link("Review the impact (S-09)", `impact-change-v${tc}`, "impact");
       expect(byReason(lists[1], statementChangedReason)).toMatchObject({ impact: "Your claim may no longer be current.", action: "Review your claim.", links: [{ label: "Open your claim", anchor: `claim-${P}` }, impactLink] });
@@ -584,16 +598,17 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await stateDecision(observer, "Agree", "Holder", text.second.observerReason);
       for (const page of pages) await expect(decisionPanel(page).getByText("Consensus — all 2 related members agree to wording v1.", { exact: true })).toBeVisible(live);
       // Team consensus is an internal state: no client review exists and E1 is still halted while the decision is not yet officialized.
-      await goToArea(observer, "overview");
+      await goToArea(observer, "impact");
       await expect(executionItem(observer, 1)).toHaveAttribute("data-execution-state", "halted");
       await goToArea(observer, "decision");
       expect(await officializeFrom(owner, 2)).toBe(tc);
       for (const page of pages) {
         await expect(page.locator("#decision-official-status")).toHaveText(statusLine(2, tc), live);
         await expect(page.locator("#decision-reconsideration-closed")).toHaveText(closedByOfficial(1, 2));
-        await goToArea(page, "overview");
+        await goToArea(page, "impact");
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
         await expect(executionRequest(page, 1)).toHaveText(haltedClosed(t, 1, 1));
+        await goToArea(page, "overview");
         await expect(review(page)).toHaveText(reviewNotRelayed(2), live);
       }
       await expect(officialContent(owner).locator("#official-current-heading")).toHaveText("Official version 2 (current)", cliLive);
@@ -672,8 +687,9 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await goToArea(owner, "decision");
       await expect(owner.locator("#decision-official-status")).toHaveText(statusLine(2, tc));
       await expect(topicLine(owner)).toHaveText(new RegExp(`Topic v${tc}$`));
-      await goToArea(owner, "overview");
+      await goToArea(owner, "impact");
       await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted");
+      await goToArea(owner, "overview");
       const lists = (await Promise.all(reads)).map(response => response.list);
       for (const index of [0, 1]) {
         expect(byReason(lists[index], acceptReason)).toMatchObject({
@@ -719,11 +735,13 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(clientStatement(page, 3).locator("blockquote#client-statement-3-quote")).toHaveText(text.later);
         await expect(clientStatement(page, 3).locator("#client-statement-3-source")).toHaveText(`Said by ${speaker} · Phone or video call · said on ${today} UTC`);
       }
+      // The attention lists read on the overview: take them before the pages leave it for the impact area.
+      for (const page of pages) await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${t3}$`), live);
+      const lists = (await Promise.all(reads)).map(response => response.list);
       for (const page of pages) {
-        await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${t3}$`), live);
+        await goToArea(page, "impact");
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
       }
-      const lists = (await Promise.all(reads)).map(response => response.list);
       statementItemKey = byReason(lists[1], statementChangedReason).item_key;
       for (const index of [0, 1]) expect(byReason(lists[index], supersedeReason)).toMatchObject({ impact: statementChangedImpact(t3), action: recheckAction(t3) });
       // The acceptance item of official version 2 survives the later statement and reconsideration 2; only a new official version removes it (step 13).
@@ -776,8 +794,9 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       for (const page of pages) {
         await expect(page.locator("#decision-official-status")).toHaveText(statusLine(3, t3), live);
         await expect(page.locator("#decision-reconsideration-closed")).toHaveText(closedByOfficial(2, 3));
-        await goToArea(page, "overview");
+        await goToArea(page, "impact");
         await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
+        await goToArea(page, "overview");
       }
       const past = `${reviewNotRelayedSince(3, 2, today, 1)} ${pastReview("accepted", 2, 1, today, 3)}`;
       for (const page of pages) {

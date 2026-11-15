@@ -1056,15 +1056,15 @@ fn header_facts_need_the_listed_topic() {
         assert!(!other.contains(absent), "{absent}: {other}");
     }
     assert!(other.contains("Pilot evidence"), "{other}");
-    // Facts only apply to the topic's four screens.
-    let impact = render_header(
+    // Facts only apply to the topic's six screens.
+    let artifacts = render_header(
         "t1",
         Freshness::Current,
         ContentView::Exploration,
-        Area::Impact,
+        Area::Artifacts,
         UiLocale::En,
     );
-    assert!(!impact.contains("Ship the pilot"), "{impact}");
+    assert!(!artifacts.contains("Ship the pilot"), "{artifacts}");
 }
 
 #[test]

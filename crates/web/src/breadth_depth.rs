@@ -454,6 +454,8 @@ pub(crate) fn BreadthDepthChecks(topic_id: String, onfollow: EventHandler<String
                 sent: None,
                 incoming: None,
                 concepts: None,
+                impact: None,
+                executions: None,
             },
             BreadthFormView {
                 base: BASE.to_owned(),

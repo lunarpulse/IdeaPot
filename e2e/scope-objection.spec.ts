@@ -5,11 +5,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, disclosure, escape, events, executionItem,
-  executionRequest, executionsRead, fillScopeJudgment, fillScopeObjection, haltedClosed, haltedOpen, haltedState, impactChange, impactRead, impactReview,
-  impactScope, judgeScopeObjection, live, noLeaks, notificationKeys, officialContent, officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview,
-  previewOpener, probe, raiseScopeObjection, reconsiderationRecord, registerExecution, reloadReflected, reofficializedLine, replay, routes, run, scopeJudgedLine,
-  scopeObjection, scopeRaisedLine, scopeUnknown, seedTopicAccounts, signIn, stateDecision, statusLine, uuid,
+  attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, escape, events, executionItem,
+  executionRequest, executionsRead, fillScopeJudgment, fillScopeObjection, formOpener, formOutcome, formRegion, formStatus, formUnknown, haltedClosed, haltedOpen,
+  haltedState, impactChange, impactCommit, impactRead, impactReview, impactScope, impactSubmit, judgeScopeObjection, live, noLeaks, notificationKeys, officialContent,
+  officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview, previewOpener, probe, raiseScopeObjection, readAgainReflected,
+  reconsiderationRecord, refusedTopicRead, registerExecution, reofficializedLine, replay, routes, run, scopeJudgedLine,
+  scopeObjection, scopeRaisedLine, seedTopicAccounts, signIn, stateDecision, statusLine, uuid,
   goToArea, itemByKey, openTopic, openTopicAttention, relatedMembers, impactAt,
 } from "./support";
 import type { JudgeScopeObjectionRequest, RaiseScopeObjectionRequest, ScopeObjectionResult } from "./support";
@@ -38,7 +39,7 @@ type ExecutionsRead = { executions: { number: number; state: string }[] } & Reco
 type Lost = { request: Request; body: string; ok: boolean; text: string };
 type Fixture = { directory: string; unique: string; pages: Page[]; close: () => Promise<void> };
 
-// Exact S-09, S-02, S-08, official view and attention strings (crates/web/src/{scope_objection,impact,workbench,official,execution}.rs,
+// Exact S-09, S-02, S-08, official view and attention strings (crates/web/src/{participation_scope,impact_review,execution_records,workbench,official}.rs,
 // crates/domain/src/topic/scope_objection.rs, crates/application/src/services/{context_reason,attention/items}.rs).
 const ROLES = { owner: "topic owner, related member", objector: "objector", related: "related member" };
 const reviewing = (o: string) =>
@@ -61,8 +62,6 @@ const scopeCause = (o: string, t: number, n: number) => `Participation scope cha
 const alreadyRelated = "You are already a related member of this topic.";
 const alreadyOpen = "You already have an open participation objection on this topic.";
 const alreadyDecided = "This participation objection is already decided.";
-const raiseRecoveryReason = "Submit objection again to confirm sends your earlier request unchanged; it cannot record a second objection.";
-const judgeRecoveryReason = "Submit judgment again to confirm sends your earlier request unchanged; it cannot record a second judgment.";
 const raiseKeys = ["command_id", "impact", "reason", "topic_id"];
 const judgeKeys = ["command_id", "judgment", "objection", "reason", "topic_id", "version"];
 const resultKeys = ["cursor", "objection", "outcome", "version"];
@@ -85,7 +84,8 @@ const parties = (page: Page, n: number) => scopeObjection(page, n).locator(`ul#i
 const status = (page: Page, n: number) => scopeObjection(page, n).locator(`#impact-scope-objection-${n}-status`);
 const related = (page: Page) => impactScope(page).locator("ul#impact-scope-related > li");
 const objection = (value: ImpactReviewRead, n: number) => value.scope.objections.find(item => item.objection === n)!;
-const reloadImpact = (page: Page) => reloadReflected<ImpactReviewRead>(page, impactReview(page), "Reload impact review", "read_impact_review_reflected");
+/** The header's `Read again` on the impact area: the impact read the review then applied. */
+const reloadImpact = (page: Page) => readAgainReflected<ImpactReviewRead>(page, impactReview(page), "read_impact_review_reflected");
 
 test("an objection every required party accepts makes the objector a related member in its own commit, reopens the official decision, halts the irreversible execution and takes part in the new agreement", async ({ browser }) => {
   test.setTimeout(240_000);
@@ -116,9 +116,12 @@ test("an objection every required party accepts makes the objector a related mem
     await expect(impactScope(consultant).getByRole("heading", { level: 2, name: "Participation scope", exact: true })).toBeVisible();
     await expect(related(consultant)).toHaveText(relatedBefore);
     await expect(impactScope(consultant).locator("#impact-scope-none")).toHaveText(noObjections);
-    await expect(disclosure(impactScope(consultant), "Object to the participation scope")).toHaveCount(1);
+    const raiseOpener = formOpener(impactScope(consultant), "Object to the participation scope");
+    await expect(raiseOpener).toHaveAttribute("aria-expanded", "false");
+    await expect(formRegion(consultant, "raise-scope-objection")).toHaveCount(1);
+    await expect(formRegion(consultant, "raise-scope-objection")).toBeHidden();
     await expect(related(owner)).toHaveText(relatedBefore);
-    await expect(disclosure(impactScope(owner), "Object to the participation scope")).toHaveCount(0);
+    await expect(formOpener(impactScope(owner), "Object to the participation scope")).toHaveCount(0);
     await expect(impactScope(owner).locator("#scope-objection-open")).toHaveCount(0);
 
     // The consultant raises objection 1: it counts as their own Accept and changes neither the topic version nor the scope.
@@ -130,7 +133,7 @@ test("an objection every required party accepts makes the objector a related mem
     expect(Object.keys(raised.result).sort()).toEqual(resultKeys);
     expect(raised.result).toMatchObject({ objection: 1, version: 2, outcome: null });
     await expect(impactScope(consultant).locator("#scope-objection-open")).toHaveText(openNotice(1));
-    await expect(disclosure(impactScope(consultant), "Object to the participation scope")).toHaveCount(0);
+    await expect(raiseOpener).toHaveCount(0);
     const afterRaise = await Promise.all(raisedReads);
     for (const page of fixture.pages) {
       const item = scopeObjection(page, 1);
@@ -207,8 +210,12 @@ test("an objection every required party accepts makes the objector a related mem
     for (const page of fixture.pages) {
       expect(scopeReasons(await openTopicAttention<AttentionList>(page, topic))).toEqual([unresolvedReason(1, CONSULTANT)]);
       await expect(relatedMembers(page)).toHaveCount(2);
+      // The executions are on the impact area.
+      await goToArea(page, "impact");
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText("Execution state: Not judged");
     }
+    // The content views are chosen on the overview.
+    await goToArea(consultant, "overview");
     await openOfficialView(consultant);
     await expect(officialContent(consultant).locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     for (const page of fixture.pages) await openImpactReview(page, topic);
@@ -259,14 +266,17 @@ test("an objection every required party accepts makes the objector a related mem
     for (const page of fixture.pages) {
       const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
       const list = await openTopicAttention<AttentionList>(page, topic);
-      await halted;
       await expect(page.locator(`#related-member-${CONSULTANT}`)).toHaveText(`${CONSULTANT}: ${text.reason}`);
       await expect(relatedMembers(page)).toHaveCount(3);
+      // The executions are on the impact area: its first visit after the overview's load reads them.
+      await goToArea(page, "impact");
+      await halted;
       await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText(haltedState);
       await expect(executionRequest(page, 1)).toHaveText(haltedOpen(t, 1, 1));
       expect(scopeReasons(list)).toEqual(page === consultant ? [acceptedReason(1)] : []);
     }
+    await goToArea(consultant, "overview");
     await openOfficialView(consultant);
     const view = officialContent(consultant);
     await expect(view.locator("#official-current-heading")).toHaveText("Official version 1 (under reconsideration)");
@@ -292,6 +302,7 @@ test("an objection every required party accepts makes the objector a related mem
     // A second tab of the consultant keeps the overview open from before the reofficialization, with the halt request still open.
     const watcher = await consultant.context().newPage();
     await openTopic(watcher, topic);
+    await goToArea(watcher, "impact");
     await expect(executionItem(watcher, 1)).toHaveAttribute("data-execution-state", "halted");
     await expect(executionRequest(watcher, 1)).toHaveText(haltedOpen(t, 1, 1));
     const watcherUrl = watcher.url();
@@ -309,9 +320,10 @@ test("an objection every required party accepts makes the objector a related mem
     expect(watcher.url()).toBe(watcherUrl);
     expect(await watcher.evaluate(() => Reflect.get(window, "__pinned"))).toBe(true);
     await watcher.close();
-    await goToArea(consultant, "overview");
+    await goToArea(consultant, "impact");
     await expect(executionItem(consultant, 1)).toHaveAttribute("data-execution-state", "halted");
     await expect(executionRequest(consultant, 1)).toHaveText(haltedClosed(t, 1, 1));
+    await goToArea(consultant, "overview");
     await openOfficialView(consultant);
     await expect(view.locator("#official-current-heading")).toHaveText("Official version 2 (current)", live);
     await expect(reconsiderationRecord(view, "official", 1)).toHaveAttribute("data-reconsideration-state", "reofficialized");
@@ -341,8 +353,9 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
     const reads = await Promise.all(fixture.pages.map(page => openImpactReview<ImpactReviewRead>(page, topic)));
     const a = reads[0].value.topic_version;
 
-    // The raise commits but its response is lost. The recovery outside the hidden form survives the live refresh and an explicit
-    // reload, and resends the exact retained request, which returns the original receipt without a second objection.
+    // The raise commits but its response is lost. The form stays open with its inputs and the unknown line through the live refresh that
+    // shows the objection open, Read again and an area move, and its same submission resends the exact retained request, which returns the
+    // original receipt without a second objection.
     let lost: Lost | undefined;
     await consultant.route("**/*raise_scope_objection*", async route => {
       const response = await route.fetch();
@@ -351,9 +364,9 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
     }, { times: 1 });
     const raise = await fillScopeObjection(consultant, text.impact, text.reason);
     await raise.getByRole("button", { name: "Submit objection", exact: true }).click();
-    const error = impactReview(consultant).locator("#scope-objection-error");
-    await expect(error).toHaveText(scopeUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const raiseStatus = formStatus(consultant, "raise-scope-objection");
+    await expect(raiseStatus).toHaveText(formUnknown);
+    await expect(raiseStatus).toHaveAttribute("role", "alert");
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
     const raiseBody = JSON.parse(lost!.body) as { request: RaiseScopeObjectionRequest };
@@ -363,24 +376,29 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
     for (const page of fixture.pages) await expect(scopeObjection(page, 1)).toHaveAttribute("data-objection-status", "reviewing", live);
     const reloaded = await reloadImpact(consultant);
     expect(reloaded.scope.objections.map(item => item.objection)).toEqual([1]);
-    const recovery = impactReview(consultant).getByRole("button", { name: "Submit objection again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "scope-objection-recovery");
-    await expect(impactReview(consultant).locator("#scope-objection-recovery-reason")).toHaveText(raiseRecoveryReason);
-    await expect(error).toHaveText(scopeUnknown);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("raise_scope_objection")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost!.body);
-    const confirmed = await receipt.json() as ScopeObjectionResult;
-    expect({ objection: confirmed.objection, version: confirmed.version, outcome: confirmed.outcome }).toEqual({ objection: 1, version: 2, outcome: null });
-    const raised = impactScope(consultant).locator("#scope-objection-result");
-    await expect(raised).toHaveText(scopeRaisedLine(1));
-    await expect(raised).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
+    const raiseOpener = formOpener(impactScope(consultant), "Object to the participation scope");
+    const submit = raise.getByRole("button", { name: "Submit objection", exact: true });
+    // The read shows the objection open, yet its opener, form, inputs and unknown line stay until the same submission confirms it.
+    const kept = async () => {
+      await expect(impactScope(consultant).locator("#scope-objection-open")).toHaveText(openNotice(1));
+      await expect(raiseOpener).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(consultant, "raise-scope-objection")).toBeVisible();
+      await expect(raiseStatus).toHaveText(formUnknown);
+      await expect(raise.getByRole("textbox", { name: "How the decision affects you", exact: true })).toHaveValue(text.impact);
+      await expect(raise.getByRole("textbox", { name: "Why you should take part", exact: true })).toHaveValue(text.reason);
+      await expect(submit).toBeEnabled();
+    };
+    await kept();
+    await goToArea(consultant, "overview");
+    await goToArea(consultant, "impact");
+    await kept();
+    const confirmed = await impactSubmit<RaiseScopeObjectionRequest, ScopeObjectionResult>(consultant, raise, "Object to the participation scope", impactCommit("raise_scope_objection"));
+    expect(confirmed.request.postData()).toBe(lost!.body);
+    expect({ objection: confirmed.result.objection, version: confirmed.result.version, outcome: confirmed.result.outcome }).toEqual({ objection: 1, version: 2, outcome: null });
+    await expect(formOutcome(consultant, "raise-scope-objection")).toHaveText(scopeRaisedLine(1));
+    await expect(scopeObjection(consultant, 1)).toBeFocused();
+    await expect(raiseOpener).toHaveCount(0);
+    await expect(raiseStatus).toHaveCount(0);
     expect((await reloadImpact(consultant)).scope.objections.map(item => item.objection)).toEqual([1]);
 
     // The owner's and the observer's Reject leave it unresolved while the objector's own Accept stands.
@@ -511,8 +529,9 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
     await expect(impactScope(owner)).toBeInViewport();
     const version = objection(linked.value, 1).version;
 
-    // The owner states Accept again; the commit is accepted but its response is lost. The recovery outside the hidden form survives
-    // the live refresh and an explicit reload and resends the exact retained request, which returns the original receipt.
+    // The owner states Accept again; the commit is accepted but its response is lost. The form stays open with its inputs and the unknown
+    // line through the live refresh that shows the objection accepted and Read again, and its same submission resends the exact retained
+    // request, which returns the original receipt.
     let lost: Lost | undefined;
     await owner.route("**/*judge_scope_objection*", async route => {
       const response = await route.fetch();
@@ -521,9 +540,9 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
     }, { times: 1 });
     const judge = await fillScopeJudgment(owner, 1, "Accept", text.ownerAgain);
     await judge.getByRole("button", { name: "Submit judgment", exact: true }).click();
-    const error = scopeObjection(owner, 1).locator("#impact-scope-objection-1-error");
-    await expect(error).toHaveText(scopeUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const unknown = formStatus(owner, "judge-scope-objection-1");
+    await expect(unknown).toHaveText(formUnknown);
+    await expect(unknown).toHaveAttribute("role", "alert");
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
     const lostBody: { request: JudgeScopeObjectionRequest } = JSON.parse(lost!.body);
@@ -532,25 +551,23 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
     expect(lostResult).toMatchObject({ objection: 1, outcome: "accepted" });
     for (const page of [owner, consultant]) await expect(scopeObjection(page, 1)).toHaveAttribute("data-objection-status", "accepted", live);
     expect(objection(await reloadImpact(owner), 1)).toMatchObject({ status: "accepted", version: lostResult.version });
-    const recovery = scopeObjection(owner, 1).getByRole("button", { name: "Submit judgment again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "impact-scope-objection-1-recovery");
-    await expect(scopeObjection(owner, 1).locator("#impact-scope-objection-1-recovery-reason")).toHaveText(judgeRecoveryReason);
-    await expect(error).toHaveText(scopeUnknown);
-    await expect(disclosure(scopeObjection(owner, 1), "Judge objection 1")).toHaveCount(0);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("judge_scope_objection")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost!.body);
-    const confirmed = await receipt.json() as ScopeObjectionResult;
-    expect({ objection: confirmed.objection, version: confirmed.version, outcome: confirmed.outcome }).toEqual({ objection: 1, version: lostResult.version, outcome: "accepted" });
-    const result = scopeObjection(owner, 1).locator("#impact-scope-objection-1-result");
-    await expect(result).toHaveText(scopeJudgedLine("accepted", CONSULTANT));
-    await expect(result).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
+    // The read shows the objection decided, yet its judgment opener, form, inputs and unknown line stay.
+    const judgeOpener = formOpener(scopeObjection(owner, 1), "Judge objection 1");
+    await expect(judgeOpener).toHaveAttribute("aria-expanded", "true");
+    await expect(formRegion(owner, "judge-scope-objection-1")).toBeVisible();
+    await expect(unknown).toHaveText(formUnknown);
+    await expect(judge.getByRole("radio", { name: "Accept", exact: true })).toBeChecked();
+    await expect(judge.getByRole("textbox", { name: "Reason for your judgment", exact: true })).toHaveValue(text.ownerAgain);
+    await expect(judge.getByRole("button", { name: "Submit judgment", exact: true })).toBeEnabled();
+    const confirmed = await impactSubmit<JudgeScopeObjectionRequest, ScopeObjectionResult>(
+      owner, judge, "Judge objection 1", impactCommit("judge_scope_objection", scopeJudgedLine("accepted", CONSULTANT)),
+    );
+    expect(confirmed.request.postData()).toBe(lost!.body);
+    expect({ objection: confirmed.result.objection, version: confirmed.result.version, outcome: confirmed.result.outcome }).toEqual({ objection: 1, version: lostResult.version, outcome: "accepted" });
+    await expect(formOutcome(owner, "judge-scope-objection-1")).toHaveText(scopeJudgedLine("accepted", CONSULTANT));
+    await expect(scopeObjection(owner, 1)).toBeFocused();
+    await expect(judgeOpener).toHaveCount(0);
+    await expect(unknown).toHaveCount(0);
 
     // Accepted once: the consultant is related from Topic v{a+3}; without official content no reconsideration opens.
     const t = a + 3;
@@ -618,13 +635,12 @@ async function signInAll(pages: Page[]) {
   for (const [index, page] of pages.entries()) await signIn(page, handles[index], passwords[index]!);
 }
 
-/** Opens S-09 of `topic` and returns the server's answer, which must render only the unknown-topic alert. */
+/**
+ * Visits S-09 of `topic` and returns the topic read's answer: the frame's one refusal screen, with no impact area or participation scope
+ * (the impact read never starts in a refused frame).
+ */
 async function unavailable(page: Page, topic: string): Promise<string> {
-  const answered = page.waitForResponse(candidate => candidate.url().includes("read_impact_review_reflected") && candidate.request().postDataJSON()?.topic_id === topic);
-  await page.goto(routes.impact(topic));
-  const response = await answered;
-  const body = await response.text();
-  await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();
+  const answer = await refusedTopicRead(page, routes.impact(topic), topic);
   await expect(page.locator("section#impact-scope")).toHaveCount(0);
-  return `${response.status()} ${body}`;
+  return answer;
 }

@@ -124,10 +124,10 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     const { response: officialized } = await officialize(observer);
     expect(officialized.ok(), await officialized.text()).toBe(true);
     for (const page of fixture.pages) await expect(page.locator("#decision-official-status")).toHaveText(statusLine(1, a), live);
-    // Executions are on the overview.
-    await goToArea(observer, "overview");
+    // Executions are on the impact area.
+    await goToArea(observer, "impact");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
-    await goToArea(owner, "overview");
+    await goToArea(owner, "impact");
     await expect(executionItem(owner, 1)).toBeVisible(live);
     const versionLine = await topicLine(owner).innerText();
     expect(versionLine).toMatch(new RegExp(`Topic v${a}$`));
@@ -295,13 +295,15 @@ test("the recorder corrects a client answer two interpretations cite: one commit
       onlyIds(JSON.stringify(read), unique, [P, Q]);
     }
 
-    // The overview: the irreversible execution is halted; attention asks only the authors of P and Q to review their claims.
+    // The impact area: the irreversible execution is halted; attention asks only the authors of P and Q to review their claims.
     const lists: AttentionList[] = [];
     for (const page of fixture.pages) {
-      const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
       lists.push(await openTopicAttention<AttentionList>(page, topic));
-      await halted;
       await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${t}$`));
+      // The executions read starts on the impact area's first visit of this frame.
+      const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
+      await goToArea(page, "impact");
+      await halted;
       await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
     }
     const cause = correctionCause(1, CONSULTANT, 2, t);
@@ -519,7 +521,7 @@ test("any member records what the client said later against a marked answer and 
     await expect(block.locator(`blockquote#impact-change-v${t1 + 1}-client-quote`)).toHaveText(said.w3);
     await expect(block.locator(`#impact-change-v${t1 + 1}-client-supersedes`)).toHaveText("Supersedes client statement 1. What the client said earlier:");
     await expect(block.locator(`blockquote#impact-change-v${t1 + 1}-client-previous-quote`)).toHaveText(said.w1);
-    await expect(block.getByRole("link", { name: "Open statement 1 (S-11)", exact: true })).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
+    await expect(block.getByRole("link", { name: "Open statement 1", exact: true })).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
     await expect(block.getByRole("heading", { name: "Marked as changed", exact: true })).toHaveCount(0);
     const superseding = impact.value.changes.find(change => change.topic_version === t1 + 1);
     expect(superseding, JSON.stringify(impact.value)).toMatchObject({

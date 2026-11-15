@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser } from "@playwright/test";
 import {
-  agreeOnWording, attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, confirmNoChange, decisionPanel, disclosure, escape,
-  expectTopicVersion, expectTopicVersionOf, fillNoChange, form, goToArea, impactChange, impactReview, kinds, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
-  openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay, routes, setupDecisionTopic, stateDecision, statusLine, submitTo,
-  understanding, uuids, workbench,
+  agreeOnWording, attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, confirmNoChange, decisionPanel, escape,
+  expectTopicVersion, expectTopicVersionOf, fillNoChange, form, formOpener, formOutcome, formRegion, formStatus, formUnknown, goToArea, impactChange, impactReview,
+  impactSubmit, kinds, noChangeCommit, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
+  openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationClosed, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay,
+  routes, setupDecisionTopic, stateDecision, statusLine, submitTo, understanding, uuids, workbench,
 } from "./support";
-import type { AgreedWording, DecisionFixture } from "./support";
+import type { AgreedWording, DecisionFixture, NoChangePayload, NoChangeResult } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -23,7 +24,7 @@ type AgreementRead = { reconsideration?: ReconsiderationRead } & Record<string, 
 type ImpactReviewRead = { changes: unknown[] } & Record<string, unknown>;
 type Official = DecisionFixture & { material: string; title: string; flow: AgreedWording; a: number };
 
-// Exact S-08, S-02, S-09 and attention strings (crates/web/src/{reconsideration,agreement,official,impact}.rs,
+// Exact S-08, S-02, S-09 and attention strings (crates/web/src/{reconsideration,reconsideration_records,impact_review,agreement,official,i18n/en}.rs,
 // crates/application/src/services/attention/items.rs).
 const attentionReason = "Official version 1 is under reconsideration after a recorded change.";
 const statementReason = (topic: number) => `The topic changed after your decision statement at Topic v${topic}.`;
@@ -44,7 +45,6 @@ const noChangeLine = (r: number, n: number, c: number) => `Reconsideration ${r} 
 const added = (x: number, text: string) => `Added while open — Topic v${x}: ${text}`;
 const revisedCause = (title: string, from: number, x: number, why: string) => `No longer current: “${title}” changed from v${from} to v${from + 1} at Topic v${x}. Reason: ${why}.`;
 const consensusOn = "Consensus — all 2 related members agree to wording v1.";
-const recoveryReason = "Outcome unknown: your confirmation may or may not have been recorded. Confirm no change needed again to confirm; the same request is reused.";
 const requestKeys = ["command_id", "reason", "reconsideration", "topic_id", "topic_version"];
 const resultKeys = ["closed", "cursor", "reconsideration"];
 
@@ -211,14 +211,14 @@ test("a change without a recorded cause only marks the official version not curr
 
     // The member who is not related is offered no form, and the server refuses the same request from them.
     await expect(reconsiderationPanel(consultant).getByText(onlyRelated, { exact: true })).toBeVisible();
-    await expect(disclosure(reconsiderationPanel(consultant), "Confirm no change needed")).toHaveCount(0);
+    await expect(formOpener(decisionPanel(consultant), "Confirm no change needed")).toHaveCount(0);
     const unrelated = await replay(consultant, first.request, { request: { ...first.payload.request, command_id: randomUUID() } });
     expect(unrelated.ok).toBe(false);
     expect(unrelated.text).toContain(onlyRelated);
     await expect(reconsiderationPanel(consultant).locator("#decision-no-change-tally")).toHaveText(tally(1, 2, now));
 
-    // The observer's closing confirmation commits but its response is lost. The retained recovery outside the section survives
-    // the live refresh that removes the closed section and an explicit reload, and resends the exact request.
+    // The observer's closing confirmation commits but its response is lost. The form after the section stays open with its reason and the
+    // unknown line through the live refresh that removes the closed section and Read again, and its same submission resends the exact request.
     const observerReason = `The mirror is kept current ${unique}`;
     let lost: { body: string; ok: boolean; text: string } | undefined;
     await observer.route("**/*confirm_no_change_needed*", async route => {
@@ -228,8 +228,8 @@ test("a change without a recorded cause only marks the official version not curr
     }, { times: 1 });
     const confirm = await fillNoChange(observer, observerReason);
     await confirm.getByRole("button", { name: "Confirm no change needed", exact: true }).click();
-    const unknown = decisionPanel(observer).locator("#no-change-recovery-reason");
-    await expect(unknown).toHaveText(recoveryReason);
+    const unknown = formStatus(observer, "confirm-no-change-1");
+    await expect(unknown).toHaveText(formUnknown);
     await expect(unknown).toHaveAttribute("role", "alert");
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
@@ -240,23 +240,20 @@ test("a change without a recorded cause only marks the official version not curr
     for (const page of fixture.pages) await expect(officialContent(page).locator("#official-current-heading")).toHaveText("Official version 1 (current)", cliLive);
     await expect(reconsiderationPanel(observer)).toHaveCount(0);
     await readAgainReflected<AgreementRead>(observer, decisionPanel(observer), "read_topic_agreement_reflected");
-    const recovery = decisionPanel(observer).getByRole("button", { name: "Confirm no change needed again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "no-change-recovery");
-    await expect(unknown).toHaveText(recoveryReason);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      observer.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("confirm_no_change_needed")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost!.body);
-    const replayed = await receipt.json();
-    expect(Object.keys(replayed).sort()).toEqual(resultKeys);
-    expect(replayed).toMatchObject({ reconsideration: 1, closed: true });
-    const status = decisionPanel(observer).locator("#no-change-status");
-    await expect(status).toHaveText(closedStatus(1));
-    await expect(status).toBeFocused();
-    await expect(recovery).toHaveCount(0);
+    const opener = formOpener(decisionPanel(observer), "Confirm no change needed");
+    const submit = confirm.getByRole("button", { name: "Confirm no change needed", exact: true });
+    await expect(opener).toHaveAttribute("aria-expanded", "true");
+    await expect(formRegion(observer, "confirm-no-change-1")).toBeVisible();
+    await expect(unknown).toHaveText(formUnknown);
+    await expect(confirm.getByRole("textbox", { name: "Why no change is needed", exact: true })).toHaveValue(observerReason);
+    await expect(submit).toBeEnabled();
+    const replayed = await impactSubmit<NoChangePayload["request"], NoChangeResult>(observer, confirm, "Confirm no change needed", noChangeCommit);
+    expect(replayed.request.postData()).toBe(lost!.body);
+    expect(Object.keys(replayed.result).sort()).toEqual(resultKeys);
+    expect(replayed.result).toMatchObject({ reconsideration: 1, closed: true });
+    await expect(formOutcome(observer, "confirm-no-change-1")).toHaveText(closedStatus(1));
+    await expect(reconsiderationClosed(observer)).toBeFocused();
+    await expect(opener).toHaveCount(0);
     await expect(unknown).toHaveCount(0);
 
     // Every screen shows official version 1 current again with both confirmations and their reasons.
@@ -340,7 +337,7 @@ test("a recorded change in one topic leaves another topic's official content as 
     const stale = new RegExp(`^${escape(`${handles[0]}: ${ownerReason} · Topic v${a + 1} · `)}.+ UTC${escape(` — does not count at Topic v${a + 2}`)}$`);
     for (const page of [observer, consultant]) await expect(reconsiderationPanel(page).locator("#decision-no-change-confirmations > li")).toHaveText([stale]);
     // The owner may confirm again at the new topic version.
-    await expect(disclosure(reconsiderationPanel(owner), "Confirm no change needed")).toHaveCount(1);
+    await expect(formOpener(decisionPanel(owner), "Confirm no change needed")).toHaveAttribute("aria-expanded", "false");
 
     // S-09 of topic A marks which change opened the reconsideration and which joined it.
     const impact = await openImpactReview<ImpactReviewRead>(consultant, fixture.topic);
@@ -351,7 +348,7 @@ test("a recorded change in one topic leaves another topic's official content as 
     await expect(section.getByRole("heading", { level: 2, name: "Reconsideration", exact: true })).toBeVisible();
     await expect(reconsiderationRecord(section, "impact", 1)).toHaveAttribute("data-reconsideration-state", "open");
     await expect(reconsiderationRecord(section, "impact", 1)).toContainText(revisedCause(title, 1, a + 1, first));
-    await expect(section.getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", routes.decision(fixture.topic));
+    await expect(section.getByRole("link", { name: "Open decision and consensus", exact: true })).toHaveAttribute("href", routes.decision(fixture.topic));
 
     // Topic B is still as it was, on S-02 and on its S-09.
     await unchanged(other);

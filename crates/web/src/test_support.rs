@@ -144,10 +144,26 @@ pub(crate) fn provide_frame_with(
     agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
     concepts: Option<ideapot_wire::concept::ConceptsWire>,
 ) -> crate::topic_frame::TopicFrameState {
+    provide_frame_applied(data, understanding, agreement, concepts, None, None)
+}
+
+/// [`provide_frame_with`] with the impact and executions reads already
+/// applied too (the impact screen has opened and both reads answered); with
+/// neither, those reads have not started.
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame_applied(
+    data: &ideapot_wire::workbench::TopicWorkbenchWire,
+    understanding: Option<ideapot_wire::understanding::TopicUnderstandingWire>,
+    agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
+    concepts: Option<ideapot_wire::concept::ConceptsWire>,
+    impact: Option<ideapot_wire::impact::ImpactReviewWire>,
+    executions: Option<ideapot_wire::execution::ExecutionsWire>,
+) -> crate::topic_frame::TopicFrameState {
     use crate::topic_frame::{
         panel_read_refused, use_workbench_forms, AgreementSnapshot, ConceptsSnapshot,
-        DetailRequest, FrameLatch, PanelRead, PanelSnapshot, ReadResult, ReadState,
-        TopicFrameState, UnderstandingSnapshot, WorkbenchRead, WorkbenchResult, WorkbenchSnapshot,
+        DetailRequest, ExecutionsSnapshot, FrameLatch, ImpactSnapshot, PanelRead, PanelSnapshot,
+        ReadResult, ReadState, TopicFrameState, UnderstandingSnapshot, WorkbenchRead,
+        WorkbenchResult, WorkbenchSnapshot,
     };
     let detail_request = use_signal(|| None::<DetailRequest>);
     let latch = use_signal(FrameLatch::default);
@@ -209,6 +225,32 @@ pub(crate) fn provide_frame_with(
         refusal: None,
     });
     let concepts_revision = use_signal(|| 0_u64);
+    // Unless the impact screen has opened, its two reads have not started.
+    let impact_resource: Resource<ReadResult<ImpactSnapshot>> = use_resource(std::future::pending);
+    let executions_resource: Resource<ReadResult<ExecutionsSnapshot>> =
+        use_resource(std::future::pending);
+    let impact_active = use_signal(|| impact.is_some() || executions.is_some());
+    let impact_state = use_signal(move || ReadState {
+        last: impact.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c1".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let executions_state = use_signal(move || ReadState {
+        last: executions.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c2".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let impact_revision = use_signal(|| 0_u64);
     crate::online_material::use_online_material(data.topic_id, 0, workbench_revision);
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
@@ -218,6 +260,7 @@ pub(crate) fn provide_frame_with(
         crate::understanding_forms::use_understanding_forms(understanding_revision);
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
     let concept_forms = crate::concept_forms::use_concept_forms(concepts_revision);
+    let impact_forms = crate::impact_forms::use_impact_forms(impact_revision, agreement_revision);
     use_context_provider(|| TopicFrameState {
         detail_request,
         workbench_revision,
@@ -252,7 +295,6 @@ pub(crate) fn provide_frame_with(
         },
         understanding_forms,
         agreement_forms,
-        agreement_revision,
         concepts: PanelRead {
             resource: concepts_resource,
             state: concepts_state,
@@ -262,6 +304,22 @@ pub(crate) fn provide_frame_with(
         },
         concepts_active,
         concept_forms,
+        impact: PanelRead {
+            resource: impact_resource,
+            state: impact_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(impact_active),
+        },
+        executions: PanelRead {
+            resource: executions_resource,
+            state: executions_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(impact_active),
+        },
+        impact_active,
+        impact_forms,
         share_material,
     })
 }

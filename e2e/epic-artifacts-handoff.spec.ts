@@ -121,9 +121,12 @@ async function exportChoice(page: Page, choice: Parameters<typeof choose>[1]) {
   expect(exported.receipt).toMatchObject({ bundle_sha256: preview.value.bundle_sha256, bundle_json: preview.value.bundle_json });
   return { preview: preview.value, receipt: exported.receipt };
 }
-/** Runs `check` on each of the open topic's four areas, which the single topic page used to show at once; ends on the decision area. */
+/**
+ * Runs `check` on each of the open topic's areas that hold what the single topic page used to show at once (its executions are the impact
+ * area's now); ends on the decision area.
+ */
 async function onEveryArea(page: Page, check: () => Promise<void>) {
-  for (const area of ["overview", "evidence", "understanding", "decision"] as const) {
+  for (const area of ["overview", "evidence", "understanding", "impact", "decision"] as const) {
     await goToArea(page, area);
     await check();
   }

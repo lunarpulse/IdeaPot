@@ -1152,17 +1152,37 @@ fn StoresHarness() -> Element {
         use_signal(|| false),
         unanswered,
     );
+    let impact_triggers = crate::topic_frame::ReadTriggers {
+        revision: probe.revision,
+        reload: probe.reload,
+        active: Some(use_signal(|| false)),
+    };
+    let impact = crate::topic_frame::use_impact_read_from(
+        "topic".into(),
+        impact_triggers,
+        latch,
+        unanswered,
+    );
+    let executions = crate::topic_frame::use_executions_read_from(
+        "topic".into(),
+        impact_triggers,
+        latch,
+        unanswered,
+    );
     let forms = use_concept_forms(probe.revision);
     let assistant = crate::private_facilitator::use_assistant_state();
     let panels = PanelFrame {
         understanding,
         agreement,
         concepts,
+        impact,
+        executions,
         understanding_forms: crate::understanding_forms::use_understanding_forms(
             understanding_revision,
         ),
         agreement_forms: crate::agreement_forms::use_agreement_forms(agreement_revision),
         concept_forms: forms,
+        impact_forms: crate::impact_forms::use_impact_forms(probe.revision, agreement_revision),
         assistant,
         sharing: crate::sharing_preview::use_sharing_state(assistant.session, use_signal(|| 0_u64)),
         expert: crate::expert_records::use_expert_state(assistant.session_revision),

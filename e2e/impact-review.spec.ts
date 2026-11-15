@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersion, expectTopicVersionOf, form, goToArea, impactChange, impactRead, impactReview, importArtifact,
-  linkArtifact, live, nextStep, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, registerExecution, replay, routes, seedPremiseClaims,
-  seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench, workspaceNav,
+  agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersion, expectTopicVersionOf, form, goToArea, impactAt, impactChange, impactRead, impactReview, importArtifact,
+  linkArtifact, live, nextStep, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, openTopic, registerExecution, replay, routes, seedPremiseClaims,
+  refusedTopicRead, seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench, workspaceNav,
   importedImpactText,
 } from "./support";
 import type { DecisionFixture, PremiseClaims } from "./support";
@@ -40,7 +40,7 @@ type ImpactReviewRead = {
 };
 type WorkbenchRead = { claims: { claim_id: string; version: number }[]; invariants: { invariant_id: string; version: number }[] };
 
-// Exact S-09 strings (crates/web/src/impact.rs) and the attention link (crates/application/src/services/attention/items.rs).
+// Exact S-09 strings (crates/web/src/{impact_review,i18n/en}.rs) and the attention link (crates/application/src/services/attention/items.rs).
 const conditional = "Conditional assumption";
 const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const agreedBy = "Agreed by: tracer_observer, tracer_owner";
@@ -127,7 +127,8 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(view.locator("#impact-review-uncaused")).toHaveText(uncaused);
     await expect(view.locator("ol#impact-changes > li")).toHaveCount(0);
     await expect(view.locator("#impact-current")).toHaveCount(0);
-    await expect(view.getByRole("status")).toHaveCount(0);
+    // The one status is the empty state itself: nothing is loading and no form says anything.
+    await expect(view.getByRole("status")).toHaveText([empty]);
     await expect(view.getByRole("alert")).toHaveCount(0);
 
     // The revision arrives on the open S-09 without navigation (the owner watches the decision area).
@@ -206,7 +207,8 @@ test("a material revision shows its cause, the affected claim and objection, the
     }
     await expect(row.locator(`#impact-change-v${t}-execution-1-request`)).toHaveText("Halted pending judgment since reconsideration 1 of official version 1.");
     await expect(execution).not.toContainText("Progress: Completed");
-    await expect(execution.getByRole("link", { name: "Open execution (S-02)", exact: true })).toHaveAttribute("href", `/topic/${topic}#execution-1`);
+    // The row's execution link stays on the impact area: the executions section follows the review.
+    await expect(execution.getByRole("link", { name: "Open the execution", exact: true })).toHaveAttribute("href", "#execution-1");
     await expect(row.locator(`#impact-change-v${t}-people > li`)).toHaveText([
       `tracer_observer — ${relatedRole(t)}; assignee of Execution 1`,
       `tracer_owner — ${ownerRole}; ${relatedRole(t)}`,
@@ -216,11 +218,12 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(row.getByRole("heading", { name: "Your understanding", exact: true })).toHaveCount(0);
     await expect(view.locator("#impact-current-agreement")).toHaveText(noAgreement(t, 0, 2, 1));
     await expect(view.locator("#impact-current-official")).toHaveText(currentOfficial(1, 1, t0));
-    await expect(view.locator("#impact-current").getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", routes.decision(topic));
+    await expect(view.locator("#impact-current").getByRole("link", { name: "Open decision and consensus", exact: true })).toHaveAttribute("href", routes.decision(topic));
     await expect(view.locator("ol#impact-changes > li")).toHaveCount(1);
 
-    // The owner follows the attention item's appended S-09 link to the row (on the overview: the next step or the list).
-    await goToArea(owner, "overview");
+    // The owner follows the attention item's appended S-09 link to the row (on the overview: the next step or the list). The overview is
+    // loaded afresh so that the link's router move is the impact area's first visit, which starts the frame's impact read.
+    await openTopic(owner, topic);
     const outdated = attentionItem(owner).filter({ hasText: `Reason: The topic changed after your understanding check at Topic v${t0}` });
     await expect(outdated.getByRole("link")).toHaveText(["Open understanding and stance", impactLink], cliLive);
     const link = outdated.getByRole("link", { name: impactLink, exact: true });
@@ -231,7 +234,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     const ownCheck = impactChange(owner, t).locator(`#impact-change-v${t}-my-understanding`);
     await expect(ownCheck).toContainText(checkedBefore(t0));
     await expect(ownCheck).toContainText(`Check your understanding again at Topic v${t}.`);
-    await expect(impactChange(owner, t).getByRole("link", { name: "Open understanding and stance (S-07)", exact: true })).toHaveAttribute("href", routes.understanding(topic));
+    await expect(impactChange(owner, t).getByRole("link", { name: "Open understanding and stance", exact: true })).toHaveAttribute("href", routes.understanding(topic));
     expect(ownerRead.value.changes[0].my_understanding).toEqual({ checked_at_topic_version: t0, checked_again_at_topic_version: null });
     expectShape(ownerRead.value);
     expect(shared(ownerRead.value)).toEqual(shared(read.value));
@@ -421,7 +424,7 @@ test("an accepted objection's correction and an invariant revision show correcte
       claim_id: ids.c, claim: text.c, raised_by: handles[1], reason: text.cObjection, status: "unresolved",
       resolution: { status: "unresolved", resolved_by: handles[0], reason: text.unresolved }, made_this_change: false,
     });
-    await expect(view.locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${t1} ·`);
+    await impactAt(consultant, t1);
     await expect(objections).toHaveCount(2);
     await expect(objections.nth(1)).toHaveAttribute("data-objection-status", "unresolved");
     await expect(objections.nth(1)).toContainText(`Objection by tracer_observer to “${text.c}”: ${text.cObjection} — unresolved.`);
@@ -518,8 +521,9 @@ test("a premise chain change and an overlapping material revision determine the 
     const agreed = await agreeOnWording(fixture, "Agree", { premise: { state: conditional, claim: text.p } });
     const t0 = agreed.topicVersion;
     await officializeVersion(observer, fixture.pages, 1, t0);
-    await goToArea(observer, "overview");
     await registerExecution(observer, { name: `Pilot rollout ${unique}`, description: `Roll the pilot out to the first teams ${unique}`, assignee: handles[0], reversibility: "reversible" });
+    // The observer then watches the overview's attention (the executions are on the impact area).
+    await goToArea(observer, "overview");
     const initial = await openImpactReview<ImpactReviewRead>(consultant, topic);
     expect(initial.value.changes).toEqual([]);
     const view = impactReview(consultant);
@@ -650,16 +654,15 @@ function claimVersion(read: WorkbenchRead, claim: string): number {
   return read.claims.find(entry => entry.claim_id === claim)!.version;
 }
 
-/** Opens S-09 of `topic` and returns the server's answer, which must render only the unknown-topic alert. */
+/**
+ * Visits S-09 of `topic` and returns the topic read's answer: the frame's one refusal screen, with no impact area, change rows or empty
+ * state (the impact read never starts in a refused frame).
+ */
 async function unavailable(page: Page, topic: string): Promise<string> {
-  const answered = page.waitForResponse(candidate => candidate.url().includes("read_impact_review_reflected") && candidate.request().postDataJSON()?.topic_id === topic);
-  await page.goto(routes.impact(topic));
-  const response = await answered;
-  const body = await response.text();
-  await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();
+  const answer = await refusedTopicRead(page, routes.impact(topic), topic);
   await expect(page.locator("ol#impact-changes")).toHaveCount(0);
   await expect(page.locator("#impact-review-empty")).toHaveCount(0);
-  return `${response.status()} ${body}`;
+  return answer;
 }
 
 /** The read without the read time and the viewer's own understanding check, reconsideration and participation-scope permissions, to compare what members see. */

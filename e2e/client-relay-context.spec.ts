@@ -108,8 +108,9 @@ test("a member who is not related marks a claim and the decision in a client ans
     const a = flow.topicVersion;
     const t = a + 1;
     await officializeFirst(fixture, a);
-    // Executions and the client relay summary link are on the overview.
-    for (const page of fixture.pages) await goToArea(page, "overview");
+    // The executions are on the impact area; the client relay summary link is on the overview.
+    for (const page of [owner, observer]) await goToArea(page, "impact");
+    await goToArea(consultant, "overview");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await expect(executionItem(owner, 1)).toBeVisible(live);
 
@@ -213,7 +214,7 @@ test("a member who is not related marks a claim and the decision in a client ans
       await expect(block.locator(`#impact-change-v${t}-client-recorder`)).toHaveText(recorder);
       await expect(block.getByRole("heading", { level: 3, name: "Marked as changed", exact: true })).toBeVisible();
       await expect(block.locator(`ul#impact-change-v${t}-client-targets > li`)).toHaveText(targets);
-      const back = block.getByRole("link", { name: "Open the client statement (S-11)", exact: true });
+      const back = block.getByRole("link", { name: "Open the client statement", exact: true });
       await expect(back).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
       // Only the marked claim is affected; the unmarked claim B is not listed (after the positive line).
       const claims = row.locator(`ul#impact-change-v${t}-claims > li`);
@@ -247,16 +248,18 @@ test("a member who is not related marks a claim and the decision in a client ans
     for (const view of shared.slice(1)) expect(view).toEqual(shared[0]);
 
     // The S-09 link back opens S-11 at the statement.
-    await openClientRelay<ClientRelayView>(consultant, topic, () => impactChange(consultant, t).getByRole("link", { name: "Open the client statement (S-11)", exact: true }).click());
+    await openClientRelay<ClientRelayView>(consultant, topic, () => impactChange(consultant, t).getByRole("link", { name: "Open the client statement", exact: true }).click());
     await expect(consultant).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-statement-1$`));
     await expect(clientStatement(consultant, 1)).toBeInViewport();
 
-    // The overview: the irreversible execution is halted by reconsideration 1; the evidence and claims area: claim A keeps its state
+    // The impact area: the irreversible execution is halted by reconsideration 1; the evidence and claims area: claim A keeps its state
     // (marking is not a review); the understanding area reads the new topic version.
     const lists: AttentionList[] = [];
     for (const page of fixture.pages) {
-      const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
       lists.push(await openTopicAttention<AttentionList>(page, topic));
+      // The executions read starts on the impact area's first visit of this frame.
+      const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
+      await goToArea(page, "impact");
       await halted;
       await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
       await expect(executionItem(page, 1).locator("#execution-1-state")).toHaveText(haltedState);

@@ -746,7 +746,7 @@ fn ConceptsSummary(topic_id: String, summary: Summary) -> Element {
                     {t.get(line.text()).into_owned()}
                     if let Some(anchor) = &line.anchor {
                         " "
-                        a { class: "link-control", href: "{impact}#{anchor}", "{t.get(Msg::ReviewImpact)}" }
+                        InAppLink { class: "link-control".to_owned(), href: "{impact}#{anchor}", "{t.get(Msg::ReviewImpact)}" }
                     }
                 }
             }
@@ -964,16 +964,16 @@ fn CorrectionImpact(topic_id: Uuid, id: String, impact: CorrectionImpactWire) ->
                 p { id: "{id}-reconsideration", "{t.get(reconsideration_text(reconsideration))}" }
             }
             if let Some(anchor) = &impact.change_anchor {
-                a {
+                InAppLink {
                     id: "{id}-change",
-                    class: "link-control",
+                    class: "link-control".to_owned(),
                     href: "{crate::impact::impact_href(topic_id)}#{anchor}",
                     "{t.get(Msg::OpenRecordedChange)}"
                 }
             }
             if !impact.generated_drafts.is_empty() {
                 p { class: "type-label", "{t.get(Msg::GeneratedDraftsHeading)}" }
-                crate::impact::GeneratedDraftList { topic_id, id: id.clone(), drafts: impact.generated_drafts.clone() }
+                crate::impact_review::GeneratedDraftList { topic_id, id: id.clone(), drafts: impact.generated_drafts.clone() }
             }
             if impact.generated_drafts_unavailable {
                 p { id: "{id}-generated-drafts-unavailable", role: "status", "{t.get(Msg::GeneratedDraftsUnavailable)}" }

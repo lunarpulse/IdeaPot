@@ -104,7 +104,7 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
     });
     // An area screen has no heading of its own while the shell may not name the
     // topic (refused, missing, malformed, list loading or failed): its area name
-    // is the page's one h1, the same for every such address. The topic's five
+    // is the page's one h1, the same for every such address. The topic's six
     // screens (`TopicFrame`) bring their own refusal heading.
     let fallback_area = (header.is_none()
         && !matches!(
@@ -114,6 +114,7 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
                 | Route::Understanding { .. }
                 | Route::Decision { .. }
                 | Route::Concepts { .. }
+                | Route::ImpactReview { .. }
         ))
     .then(|| Area::of(&route).map(Area::label))
     .flatten();

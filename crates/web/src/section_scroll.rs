@@ -35,13 +35,25 @@ pub(crate) fn is_shown(element: &web_sys::Element) -> bool {
 
 /// Focuses the first field (text field, input or choice) inside the element
 /// `container_id` once the renderer has shown it (a hidden element cannot take
-/// focus). Of a group of radios the chosen one is the field: it is the one
-/// tab stop of the group. A disabled control cannot take it (a summary form
-/// whose first question is history), so the first one that can is the field.
+/// focus); see [`focus_first_field_script`].
 pub(crate) fn focus_first_field_when_shown(container_id: &str) {
-    let _ = document::eval(&format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#{container_id} textarea:not([disabled]), #{container_id} input:not([type=radio]):not([disabled]), #{container_id} input[type=radio]:checked:not([disabled]), #{container_id} select:not([disabled])')?.focus()));"
-    ));
+    let _ = document::eval(&focus_first_field_script(container_id));
+}
+
+/// The script that focuses the first field inside the element
+/// `container_id` after two animation frames, in document order. Of a group
+/// of radios the chosen one is the field (it is the group's one tab stop);
+/// a group with none chosen yet (a judgment not made) is entered at its first
+/// radio that can take the focus. A control that cannot take it is not a
+/// field: one disabled itself or by its fieldset (a summary form whose first
+/// question is history), or one not shown (a `hidden` ancestor, no box, or
+/// invisible) — so a hidden chosen radio leaves its group to its first
+/// usable radio, and a group with none usable leaves the focus to the next
+/// field. A control the focus does not land on hands it to the next one.
+fn focus_first_field_script(container_id: &str) -> String {
+    format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const container = document.getElementById('{container_id}'); if (!container) return; const usable = control => !control.matches(':disabled') && !control.closest('[hidden]') && (control.checkVisibility ? control.checkVisibility({{ visibilityProperty: true }}) : control.getClientRects().length > 0); const radios = name => [...container.querySelectorAll('input[type=radio]:not([disabled])')].filter(radio => radio.name === name && usable(radio)); for (const control of container.querySelectorAll('textarea, input, select')) {{ if (!usable(control)) continue; if (control.type === 'radio') {{ const group = radios(control.name); const chosen = group.find(radio => radio.checked); if ((chosen ?? group[0]) !== control) continue; }} control.focus(); if (document.activeElement === control) return; }} }}));"
+    )
 }
 
 /// The script that focuses the form control `id` after two animation frames:
@@ -258,6 +270,62 @@ mod tests {
         );
         // Nothing returns before the loop has tried them all but a landing.
         assert_eq!(script.matches("return;").count(), 1, "{script}");
+    }
+
+    #[test]
+    fn opening_a_form_focuses_its_first_field_and_enters_an_unchosen_group_at_its_first_radio() {
+        let script = focus_first_field_script("state-judgment-1-form");
+        assert!(
+            script.contains("document.getElementById('state-judgment-1-form')"),
+            "{script}"
+        );
+        // Whether a control can take the focus: not disabled (itself or by its
+        // fieldset) and shown (no `hidden` ancestor, a box, visible).
+        let usable = script
+            .find("const usable = control => !control.matches(':disabled') && !control.closest('[hidden]') && (control.checkVisibility ? control.checkVisibility({ visibilityProperty: true }) : control.getClientRects().length > 0);")
+            .expect("what can take the focus");
+        // A radio's group is made of its usable radios only, so a hidden
+        // chosen radio is not the chosen one and a hidden first radio is not
+        // the fallback.
+        let group = script
+            .find("radio.name === name && usable(radio)")
+            .expect("the radio's group: same name, usable");
+        // Every control of the region in document order; one that cannot
+        // take the focus is passed over.
+        let walk = script
+            .find("for (const control of container.querySelectorAll('textarea, input, select'))")
+            .expect("the controls in document order");
+        let skipped = script
+            .find("if (!usable(control)) continue;")
+            .expect("an unusable control is passed over");
+        // A radio is the field only as its group's tab stop: the chosen one,
+        // or, with none chosen, the group's first radio that can take it.
+        let chosen = script
+            .find("const chosen = group.find(radio => radio.checked);")
+            .expect("the chosen radio first");
+        let fallback = script
+            .find("if ((chosen ?? group[0]) !== control) continue;")
+            .expect("an unchosen group is entered at its first radio");
+        // The search ends only once the focus landed; otherwise the next
+        // control is tried.
+        let focus = script
+            .find("control.focus(); if (document.activeElement === control) return;")
+            .expect("the focus, and the search ends only where it landed");
+        assert!(
+            usable < group
+                && group < walk
+                && walk < skipped
+                && skipped < chosen
+                && chosen < fallback
+                && fallback < focus,
+            "{script}"
+        );
+        assert!(!script.contains("control.focus(); return;"), "{script}");
+        assert!(
+            script.contains("input[type=radio]:not([disabled])"),
+            "{script}"
+        );
+        assert!(script.starts_with("requestAnimationFrame(() => requestAnimationFrame("));
     }
 
     #[test]

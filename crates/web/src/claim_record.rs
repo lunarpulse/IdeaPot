@@ -259,9 +259,9 @@ pub(crate) fn ClaimRecord(
             }
             if data.claim_cited_evidence_changed(&claim) {
                 p { class: "claim-record__row", "{t.get(Msg::ClaimEvidenceChanged)}" }
-                a {
-                    class: "link-control",
-                    href: "{crate::impact::impact_href(data.topic_id)}",
+                crate::topic_links::InAppLink {
+                    class: "link-control".to_owned(),
+                    href: crate::impact::impact_href(data.topic_id),
                     "{t.get(Msg::ReviewImpact)}"
                 }
             }

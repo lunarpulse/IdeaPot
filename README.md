@@ -1098,7 +1098,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 74 spec files and 219 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 75 spec files and 223 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
@@ -1130,13 +1130,13 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `s07-reasons.spec.ts` (server-backed S-07 reason text after material revision, accepted public-evidence claim correction and invariant revision),
 `officialization.spec.ts` (a related member who is not the topic owner officializing the agreed wording from the S-08 preview while an unrelated member can preview but not officialize, a content-free `agreement` notification and the same S-02 official content for every member with agreeing members, the not-verification line and links to unresolved objections, disputes and conditional claims, unchanged claim states, review history and objections; refusal on a hold, on a topic change after the preview, on statements from an earlier topic version and for an unrelated member, with no record or notification until both members align and agree again; idempotent retry; and a revised wording officialized as version 2 with version 1 kept as a past official version, a neutral wording-change line and a later recorded topic change opening reconsideration of official version 2 with both versions unchanged),
 `premise-links.spec.ts` (a related member linking a conditional premise in S-08 shown alike to every member while an unrelated member gets no form, an unlinked claim's review leaving the topic, statements and consensus unchanged, a chain claim's review advancing the topic once with the premise status, chain line, **Not current** reason, attention item and a content-free `topic` notification and only topic and claim identifiers in the agreement read, cleared by both related members stating again; a cited **Topic members** material revision after officialization advancing the topic twice with both reasons, which open reconsideration of the official version as its two causes, while an unrelated material joins that reconsideration as a cause and adds no premise change; a revision replacing the premise set whose lost response keeps its checked premises across the live update and a reload and is confirmed by resubmitting the identical request without a second version, with the earlier version's premises kept, no advance from a former premise, a citation-only review or an **Only me** material revision, and a replayed revision with a foreign premise refused without a write),
-`execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member),
+`execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view, the executions shown on the impact area and on the overview in neither view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member),
 `wording-refinement.spec.ts` (a one-letter refinement from the S-08 preview blocking officialization of that preview and refused in the browser without a reason, submitted as decision wording v2 with the unchanged conditions and uncertainty, shown live to every member with the v1/v2 change, **Review needed** and the related members who have not stated, v1 and its statements kept as history, nothing official until both related members state on v2 and it is officialized as stored; official version 1 kept current with a neutral wording line while a conditions-only refinement is discussed, an officialize request carrying wording refused without a record, and v2 becoming official version 2 with version 1 as a past version; and a trailing space counted as a change, discard restoring officialization, an unchanged refinement never sent, an unrelated member offered no refinement, a draft kept through a topic change, a conflict and a rebasing header **Read again**, and a lost response whose retained request survives a reload and is confirmed once by **Recover wording refinement**), and
 `wording-clarification.spec.ts` (requester-only S-08 AI wording suggestions, a lost-response retry retaining the exact command through live updates and Reload with one debit, unchanged Q&A and consensus, nonowner/SSE isolation behind a public-material fence, filling and protecting the human refinement editor before a human-authored revision with retained premises and required restatement; cited evidence staleness, free conflict rejection, last-question exhaustion, processing approval and existence-hiding session ownership),
-`impact-review.spec.ts` (S-09 at `/topics/{topic}/impact`: a **Topic members** material revision after officialization arriving on an open S-09 as one row with its cause, reason and changer, the citing claim and its objection, the **Undetermined** decision with the past agreement, the official version current then, the linked irreversible execution halted pending judgment with its request line and the affected people, the same for every member except their own understanding-check line, a fixed key set with only claim and material identifiers, an attention item's appended **Review the impact (S-09)** link scrolling to the row, the new agreement after both related members agree again while the row's past agreement stays, an Only-me revision making no row and an unchanged empty S-09 of another topic; an accepted objection's correction listing the corrected and dependent claims with the accepted and an Unresolved ruling, official version 1 becoming past after official version 2, and an invariant revision row with the linked artifact's impact fact and no artifact identifier or content; a premise chain review and an overlapping material revision as one **Determined** row spanning two topic versions with its premise sentences and chain, the reversible execution's judgment-needed line that the joining revision does not renew, the decision-premise attention link to the row, and the same unknown-topic answer for a topic the member is not in and a random topic),
-`reconsideration.spec.ts` (a **Topic members** material revision after officialization opening reconsideration 1 in the same commit, shown live in S-08 and the official view of every member with its cause, **(under reconsideration)**, the unchanged official content, content-free `topic` and `agreement` notifications and an attention item for the two related members only, a second revision joining it as **Added while open**, and both related members agreeing again and officializing version 2 as the new agreement with version 1 as the reconsidered past agreement and only topic and material identifiers in the reads; a key question without a recorded cause showing only the not-current line without reconsideration or attention item, then an access-loss report opening reconsideration, the owner's no-change confirmation with its exact request, refusal for the unrelated member in the browser and on the server, the observer's closing confirmation whose lost response is recovered outside the closed section after live updates and a reload by resending the exact request, both confirmations and reasons shown alike, and a later confirmation refused with nothing open; and a second topic's official content, S-08 and S-09 unchanged by the first topic's revisions while a later revision makes the owner's confirmation not count and S-09 marks which change opened the reconsideration),
-`execution-freeze.spec.ts` (a **Topic members** material revision opening reconsideration 1 and, in the same commit, halting the linked irreversible and unclassified executions with their request lines, **Stop** and **Resume** as the only judgments and no progress forms, while the reversible execution keeps its state and progress with a judgment-needed line, the completed execution, the read's key set and another topic's execution stay as they were; a retained progress request refused with the halted reason, request items for the two required judges only, content-free `execution`, `agreement` and `topic` notifications, the S-09 request lines and no execution wording in S-08 or the official view; an earlier **Maintain** that no longer counts and conflicts when retried, one **Resume** and different judgments leaving it halted, every related member's no-change confirmation closing the reconsideration while the execution stays halted with the closed request line, and a joint **Resume** whose lost response is confirmed by resending the exact request through Reload, allowing progress again and ending both items; an irreversible execution registered while reconsideration 1 is open starting halted, its exact replay returning the first receipt without a second execution or request, reofficialization keeping it halted, a new reconsideration of official version 2 requesting only the execution linked to it, and a joint **Stop** keeping the 5.3 stopped refusal),
-`scope-objection.spec.ts` (S-09's participation scope section: the related members with their reasons, no objections and the objection form only for the member who is not related; that member's objection counting as their own Accept with the exact request and result keys, shown live to every member with its required parties and no topic-version change, a content-free `participation_scope` notification and judgment items for the owner and the observer that open the objection; one Accept leaving it unresolved with **2 of 3** stated, a Reject making the judgments differ with unresolved items for all three and S-02, the official view and the execution unchanged, and the last Accept accepting it in one commit that relates the objector with their participation reason, adds the caused S-09 row without a changer, opens reconsideration 1 of official version 1 with the participation-scope cause and halts the irreversible execution, tells the objector, and lets all three related members agree and officialize version 2 while the execution stays halted; a raise whose lost response is confirmed by resending the exact request through a live refresh and Reload, the objector's own Reject rejecting it with the topic and scope unchanged, the original request returning its first receipt, a new objection 2 listed first, and retries refused as already open, already related, already decided and stale, with the nonmember answer equal to an unknown topic's; a removed party's Reject no longer counting so the objection is unresolved because the parties changed, the S-02 link to the section, the owner's repeated Accept whose lost response is confirmed with the same request accepting it without official content, reconsideration or execution lines, and readmitting the observer leaving the decided record as it was),
+`impact-review.spec.ts` (S-09, the topic frame's impact area at `/topics/{topic}/impact`: a **Topic members** material revision after officialization arriving on an open S-09 as one row with its cause, reason and changer, the citing claim and its objection, the **Undetermined** decision with the past agreement, the official version current then, the linked irreversible execution halted pending judgment with its request line and the affected people, the same for every member except their own understanding-check line, a fixed key set with only claim and material identifiers, an attention item's appended **Review the impact (S-09)** link scrolling to the row, the new agreement after both related members agree again while the row's past agreement stays, an Only-me revision making no row and an unchanged empty S-09 of another topic; an accepted objection's correction listing the corrected and dependent claims with the accepted and an Unresolved ruling, official version 1 becoming past after official version 2, and an invariant revision row with the linked artifact's impact fact and no artifact identifier or content; a premise chain review and an overlapping material revision as one **Determined** row spanning two topic versions with its premise sentences and chain, the reversible execution's judgment-needed line that the joining revision does not renew, the decision-premise attention link to the row, and the frame's one refusal screen with the same topic-read answer for a topic the member is not in and a random topic),
+`reconsideration.spec.ts` (a **Topic members** material revision after officialization opening reconsideration 1 in the same commit, shown live in S-08 and the official view of every member with its cause, **(under reconsideration)**, the unchanged official content, content-free `topic` and `agreement` notifications and an attention item for the two related members only, a second revision joining it as **Added while open**, and both related members agreeing again and officializing version 2 as the new agreement with version 1 as the reconsidered past agreement and only topic and material identifiers in the reads; a key question without a recorded cause showing only the not-current line without reconsideration or attention item, then an access-loss report opening reconsideration, the owner's no-change confirmation with its exact request, refusal for the unrelated member in the browser and on the server, the observer's closing confirmation whose lost response keeps its open form, inputs and unknown line after the section closes, through live updates and **Read again**, and is confirmed by the same submission with the exact request, both confirmations and reasons shown alike, and a later confirmation refused with nothing open; and a second topic's official content, S-08 and S-09 unchanged by the first topic's revisions while a later revision makes the owner's confirmation not count and S-09 marks which change opened the reconsideration),
+`execution-freeze.spec.ts` (a **Topic members** material revision opening reconsideration 1 and, in the same commit, halting the linked irreversible and unclassified executions with their request lines, **Stop** and **Resume** as the only judgments and no progress forms, while the reversible execution keeps its state and progress with a judgment-needed line, the completed execution, the read's key set and another topic's execution stay as they were; a retained progress request refused with the halted reason, request items for the two required judges only, content-free `execution`, `agreement` and `topic` notifications, the S-09 request lines and no execution wording in S-08 or the official view; an earlier **Maintain** that no longer counts and conflicts when retried, one **Resume** and different judgments leaving it halted, every related member's no-change confirmation closing the reconsideration while the execution stays halted with the closed request line, and a joint **Resume** whose lost response keeps its open form through **Read again** and is confirmed by the same submission with the exact request, allowing progress again and ending both items; an irreversible execution registered while reconsideration 1 is open starting halted, its exact replay returning the first receipt without a second execution or request, reofficialization keeping it halted, a new reconsideration of official version 2 requesting only the execution linked to it, and a joint **Stop** keeping the 5.3 stopped refusal),
+`scope-objection.spec.ts` (S-09's participation scope section: the related members with their reasons, no objections and the objection form only for the member who is not related; that member's objection counting as their own Accept with the exact request and result keys, shown live to every member with its required parties and no topic-version change, a content-free `participation_scope` notification and judgment items for the owner and the observer that open the objection; one Accept leaving it unresolved with **2 of 3** stated, a Reject making the judgments differ with unresolved items for all three and S-02, the official view and the execution unchanged, and the last Accept accepting it in one commit that relates the objector with their participation reason, adds the caused S-09 row without a changer, opens reconsideration 1 of official version 1 with the participation-scope cause and halts the irreversible execution, tells the objector, and lets all three related members agree and officialize version 2 while the execution stays halted; a raise whose lost response keeps its open form through a live refresh and **Read again** and is confirmed by the same submission with the exact request, the objector's own Reject rejecting it with the topic and scope unchanged, the original request returning its first receipt, a new objection 2 listed first, and retries refused as already open, already related, already decided and stale, with the nonmember answer equal to an unknown topic's; a removed party's Reject no longer counting so the objection is unresolved because the parties changed, the S-02 link to the section, the owner's repeated Accept whose lost response is confirmed with the same request accepting it without official content, reconsideration or execution lines, and readmitting the observer leaving the decided record as it was),
 `epic-officialization.spec.ts` (the epic's KF-3 integration across five accounts: officialization after explicit consensus on a wording with a linked premise, a related expert's new Topic members evidence and S-02 claim review reopening official version 1 and halting the irreversible execution in the same commit, the S-09 row with its cause, premise chain, past agreement, official version, execution requests and affected people, a linked artifact's impact fact from an invariant revision that joins the open reconsideration, a participation objection from S-09 accepted by every required party that also joins it and adds a third required judge, joint Stop, Maintain and Resume judgments that leave consensus untouched, a private AI wording suggestion and a preview refinement submitted as wording v2 that all three related members agree to and that is officialized as official version 2 with the past version kept, statement reasons and private content visible only to the right members, an unrelated member without action items, an outsider who cannot tell the topic from a random one and another topic left unchanged; and an unresolved objection, a hold and silent judges that settle nothing while officializing again leaves an unclassified execution halted; requires `DEMO_MINSEO_PASSWORD` and `DEMO_JIMIN_PASSWORD`),
 `client-relay.spec.ts` (S-11 opened from the S-02 link: a member who is not related keeping two client questions with the exact request and result keys, shown live to the owner newest first as **Team question (written by the team)** with **No client answer recorded** and the writer's handle; the owner recording the client's verbatim answer to question 1 with the exact request, shown live to both as **Client answer (client statement, verbatim)** with who said it, the channel, the date and the recorder while question 2 stays unanswered, the same handle-only read with a fixed key set and no identifiers for both members, content-free `client_relay` notifications only, and the S-02 topic version and S-08 panel unchanged; a blank question refused in the browser without a request, a control character, blank client's words, a line break in who said it, an unknown question and a date after today refused by the server with nothing recorded, an answer whose lost response is confirmed by resending the exact request through a live refresh and Reload, the original request returning its first receipt, the nonmember answer equal to an unknown topic's for both commands and the screen, and a removed member's original question request answered `not found` while the record stays, written by **a former member**),
 `client-relay-context.spec.ts` (a member who is not related recording a client answer on S-11 that marks one claim and the decision wording out of the exact candidates every member reads alike — the topic's claims in record order, its invariant and the current wording, with an Only-me material neither a candidate nor shown — with the exact request and result keys, the same commit advancing the topic once, opening reconsideration 1 of official version 1 and halting the irreversible execution, the statement's marked records and its S-09 link shown live on all three S-11, the S-09 row with the verbatim answer, who said it, the channel, the date, the recorder and the marked records linking back to S-11 and listing only the marked claim, the S-07 and S-08 reasons, the official view's opened reconsideration and the owner's understanding item naming the statement, content-free `client_relay`, `topic`, `agreement` and `execution` notifications, and the claim's own state unchanged; an unmarked answer leaving the topic version, S-09, official content and notifications (`client_relay` only) as they were, nine marks, a repeated mark, an unknown id, another topic's claim, an Only-me material, an invariant marked as a claim and version 0 refused with nothing written and the last four answered exactly like the unknown id, a mark of a reviewed claim's earlier version and a different mark under the same command conflicting, and a removed recorder's original marked request answered `not found`; and a marked answer without official content whose lost response is confirmed by resending the exact request after a live update and Reload, advancing the topic once with one S-09 row and no reconsideration),
@@ -1154,6 +1154,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, reached from the navigation's **Concepts** marked as the current location, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** (opened on demand) and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation, add-meaning and correction responses keeping their forms open with the inputs and confirmed by submitting the byte-identical request again through live updates, the header's **Read again**, a move to another area and back and a changed candidate set, and a removed member's replay refused), `concept-relations.spec.ts` (S-06 relations and links, three tests: a conditional directed **Depends on** relation between two independent meanings, its reverse as a separate relation, a correction and a retraction with their reasons, and links to a claim, the decision wording, the official record and a client statement whose target moves on while the recorded version, state and text stay; an Only-me source seen only by its owner, hidden activity that moves nobody else's numbers, a non-member's and a removed member's `not found`; and a lost response to each of the six commands keeping its form open with the inputs and confirmed by submitting the byte-identical request again),
 `concept-correction.spec.ts` (S-06 correction impact, three tests: a meaning linked to the official premise, its premise-chain dependency and the official record corrected in one commit that advances the topic once, opens reconsideration 1 and halts the irreversible execution while the completed execution and another topic stay, shown as **Correction impact** on S-06 with each linked claim's **Claim state** and **Condition** at the linked version, the `concept_corrected` row with its **Concept correction** block on S-09, the S-08 cause, the S-02 claim lines and the contributor's attention items, both S-09 and S-02 opening the corrected meaning's `#meaning-{m}` on S-06, cleared by relinking and retracting (S-06 then drops **Review needed**) while the recorded change stays; links to a claim outside the premise chain and a client statement recording nothing beyond the concept stream (no topic advance, no S-09 row), with the claim's S-02 line and attention item, **Review needed** only on the S-10 part that names the claim, appearing live on an S-10 tab opened before the correction, a meaning without links reading **No recorded links reach claims or decisions; other dependence is not known.**, and a claim review clearing the need; and an Only-me link source seen only by its owner while every member reads the same identifier-free impact, a non-member's and a removed member's `not found`, and a lost reacting correction kept open in its form and confirmed by submitting the byte-identical request again with exactly one reaction),
 `relation-list.spec.ts` (the S-06 concepts screen as the topic frame's fifth screen with `tracer_owner` and `tracer_observer`, four tests: **Concepts** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again**, the summary first with its exact lines, a relation's ends leading to their meanings on the same screen, a linked claim drawn as a claim-record without an identifier, **Open claims in the topic** leading to the evidence and claims screen and the summary's **Review the impact** to the recorded change on S-09; **Create a concept**, **Record a relation**, **Link a meaning**, **Correct this meaning** and **Retract this relation** reporting every problem at once with the focus on the first and nothing sent (a meaning related to itself refused on **To meaning**), then landing on the new or changed record; a lost creation, relation and link retraction keeping the form open with its inputs through a move to another area and **Read again**, a changed input not sent, the same request confirmed once (the open link retraction staying until confirmed even after the read shows it retracted) and a correction confirmed after leaving the screen landing nowhere; and a conflicted correction kept until **Read again**, another member reading the same summary and records, and a removed member's frame refusal clearing every draft with the same screen on all five addresses),
+`impact-area.spec.ts` (the S-09 impact area as the topic frame's sixth screen with `tracer_owner`, `tracer_observer` and `tracer_consultant` after official version 1, a material revision and an execution, four tests: **Impact** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again** and no content view to choose, the summary first with **Nothing here needs your action.** and the exact lines of what changed, the source an affected claim cites that the consultant cannot open counted in the summary and under the claim without its title and with no identifier but the topic's, the claim's and the public material's on the page, while the observer who can open it sees neither count beside the same row, the owner's three actions in order leading to the execution on the same screen and to the open reconsideration in the decision area, the floor and the `topic-impact` budget, and a claim's link under the Official view turning the exploration view on while a move through the impact area alone keeps the Official view; **Raise a participation objection**, **Judge this objection**, **Register an execution**, **State your judgment** and **Confirm that no change is needed** each reporting every problem at once with the focus on the first and nothing sent, the risk and conditions required for **Maintain** after their hint, every open form meeting the floor, and each confirmed form landing on its new or changed record, the registration under the Official view at once; a lost raise, execution judgment and closing no-change confirmation keeping their open forms, inputs and unknown lines through **Read again** and an area move even when the read already shows the objection open or the reconsideration closed, an edited input sending nothing and the same submission confirming the exact request once, and a progress note confirmed after leaving the area closing its form without pulling the focus; and a conflicted judgment draft kept until **Read again** on another area discards it, the same impact read and lines of what changed for all three members, and a removed member's open objection draft cleared behind the frame's one refusal screen on all six addresses, the topic read answering as for an unknown topic, and no draft left after admission),
 `handoff-preview.spec.ts` (S-10 external handoff at `/topics/{topic}/handoff`, three tests: choosing and confirming an official record, a PRD draft, two concepts and a relation with one item left unconfirmed, the included and excluded wording, the JSON states, the SHA-256 recomputed from the shown bytes, no UUID and no recorded change from previewing and a lost response recovered by previewing again; an Only-me meaning source kept out of every bundle while only its owner reads the reason, identical bytes for every other member, `not found` for a non-member, and a draft without its official record or with a withdrawn source left out; and only a stale banner after another member's meaning correction reopens the official record, the changed concept left out as stale with the reconsideration state kept, and a removed member's retained result dropped),
 `handoff-delivery.spec.ts` (S-10 handoff export and delivery, four tests: an exported official record, PRD draft, two concepts and relation whose downloaded file `ideapot-handoff-export-1.json`, copied text, shown bytes and SHA-256 are exactly the preview's, one export recorded without moving the topic and shown live to the other member as **Not recorded as delivered.**, and a lost export and a lost delivery statement each surviving an event-stream reconnect's access recheck and confirmed by the byte-identical retry with one record and identical rows for both members; refusals without a record for an unconfirmed item, a meaning correction that changed the bundle after the preview and a withdrawn source, impossible delivery dates refused in the browser without a request, and a source withdrawn after an export replacing the shown bytes with the record's number; a member removed while their export's outcome is unknown getting **Topic unavailable** from **Retry export** with no second record, while a removed member and a never-member see no record, target or purpose and the remaining member still does; and a successful copy, no stale banner from the member's own `delivery` notification, a racing delivery statement refused on its row, both unknown requests kept through failed reads that drop the exported bytes, and a lost export the topic no longer builds confirmed by its number alone),
 `handoff-redelivery.spec.ts` (S-10 changes since delivery and re-delivery, three tests: a delivered export showing a corrected meaning, a retracted relation, a newer PRD draft with its recorded cause and part and a reopened official record in the exact fixed rows for both members, with the copies notice and no new `delivery` notification, export, delivery or link; a re-delivery opened from the delivered head with its target locked and every confirmation cleared, previewed with **Compared with Export 1**, whose lost export response is confirmed by the byte-identical retry outside the form carrying the earlier export number, then linked both ways (**Re-delivers Export 1.** / **Re-delivered as Export 2.**) while Export 1's own lines stay unchanged and only the latest delivered export offers **Prepare a re-delivery**; and a source withdrawn after delivery showing the withdrawn-sources count and the retention notice with no title, a re-delivery preview leaving the unavailable PRD draft out, and a removed member getting **Topic unavailable**),
@@ -1167,7 +1168,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 73 baseline specifications first;
+The `existing` Playwright project runs the 74 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1399,8 +1400,9 @@ The private AI panel opens from **Private questions** in the topic header, besid
 the screen, and uses the current purpose after a revision.
 The purpose and each revised invariant show the latest change reason, author,
 and UTC timestamp; newly proposed invariants have no revision reason yet.
-The navigation's **Other areas** link to **Impact**, **Artifacts**, **Concepts**
-(S-06, the topic's fifth screen) and **Client relay**; **Sharing settings** is
+The navigation's **Other areas** link to **Impact** (S-09, the topic's sixth
+screen), **Artifacts**, **Concepts** (S-06, the topic's fifth screen) and
+**Client relay**; **Sharing settings** is
 linked beside the related members.
 Below the header, **Client relay summary** links to **Client relay (S-11)** and shows
 the kept questions, questions unconfirmed by the client, explicit no-response
@@ -1946,15 +1948,19 @@ citation baseline alongside its version: live reflection and **Reload workbench*
 cannot change an unknown review's retained request. Confirming it returns the
 original receipt without adding another review.
 
-The exploration view also has an **Executions** section (never in the official
-view or S-08): related members register work the team does on the current
-official version (`register_execution`) with a name, description, a related
-member as assignee and whether it can be reversed; **Unclassified** executions
-are treated as irreversible. Related members and the assignee record progress
-and completion (`record_execution_progress`). The topic owner and every current
+The impact area (S-09) has an **Executions** section after the impact review
+(`section#impact-executions`; never on the overview, in S-08 or the official
+view): related members register work the team does on the current official
+version (**Register an execution**, `register_execution`) with a name,
+description, a related member as assignee and whether it can be reversed;
+**Unclassified** executions are treated as irreversible. Related members and the
+assignee record progress and completion (**Add a progress note**, **Record the
+completion**, `record_execution_progress`). The topic owner and every current
 related member are the required judges; each states **Maintain**, **Restrict**,
 **Stop** or **Resume** with a reason, risk and conditions (required except for
-Stop) and a review condition (`state_execution_judgment`). A judgment holds only
+Stop) and a review condition (**State your judgment**,
+`state_execution_judgment`). The four forms follow the S-09 form conventions
+below. A judgment holds only
 when every required judge states the same judgment in the round; otherwise it is
 pending with its reason, and silence or a member's removal never counts as a
 judgment. A held Stop refuses progress and completion until every required judge
@@ -1982,7 +1988,8 @@ officializing again or by every related member's no-change confirmation, a
 member change, silence or time never lifts it, and a further cause while the
 reconsideration is open adds no request. Every required judge who has not stated
 in the new round gets an attention item (**Changes that affect you**) with
-**Open execution** and **Review the impact (S-09)**; it ends when they state.
+**Open execution** (to `/topics/<topic-uuid>/impact#execution-<n>`) and **Review
+the impact (S-09)**; it ends when they state.
 The read carries `judgment_request` only while a request is open.
 
 `topic-workbench.spec.ts` seeds an isolated pair of topics and uses separate
@@ -2216,8 +2223,9 @@ its causes, and a cause recorded while it is open joins its causes (**Added
 while open**) without opening another. S-08 then shows **Reconsideration … is
 open for official version …**, its causes, how many related members confirmed
 at the current topic version that no change is needed, and, for a related
-member, **Confirm no change needed** with a required reason (1–1000 characters,
-visible to every topic member). The official view titles the version **(under
+member, **Confirm that no change is needed** right after that section, which
+opens the form **Confirm no change needed** in place with a required reason
+(1–1000 characters, visible to every topic member). The official view titles the version **(under
 reconsideration)**, keeps its content as the past agreement and lists every
 reconsideration with its causes and confirmations. Reconsideration closes only
 when the decision is officialized again — the new version reads **New
@@ -2233,10 +2241,15 @@ longer the current agreement. Related members get the attention item
 **Official version … is under reconsideration after a recorded change.** until
 they confirm or state on the current wording again. Only people can confirm,
 members who are not related are refused and a retried request returns its first
-receipt. An outcome-unknown confirmation keeps its exact request outside the
-reconsideration section, across live updates that close the section and
-the header **Read again**, and **Confirm no change needed again to confirm** resends
-it. Other topics' official content is unaffected.
+receipt. The form's draft, problems and retained request are the topic frame's,
+so they survive area moves. An outcome-unknown confirmation keeps the form open
+with its inputs and exact request, also after live updates close the section
+and the header **Read again**, and the same submission confirms it; only then
+does the opener go. A confirmed confirmation lands on the open reconsideration's
+section (`section#decision-reconsideration`) or, when it closed the
+reconsideration, on the official status line that says so
+(`p#decision-reconsideration-closed`). Other topics' official content is
+unaffected.
 
 Related members can link the claims a wording depends on: the proposal and
 revision forms list this topic's claims under **Premises (optional)** (a
@@ -2394,9 +2407,38 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 
 ### S-09 impact review
 
-**Impact review** is a screen at `/topics/<topic-uuid>/impact`, linked
-as **Impact review (S-09)** from the topic after **Sharing settings**. It lists,
-newest first, every topic change with a recorded cause: a **Topic members**
+**Impact** is the topic frame's sixth screen at `/topics/<topic-uuid>/impact`,
+reached from the navigation's **Impact** (marked **Current location** there) and
+from every **Review the impact** link by a move inside the frame. The header
+keeps the topic's purpose, versions, freshness line, **Read again** and
+**Private questions**, and offers no content view: the area looks the same in
+the exploration and the Official view, and a confirmed form's focus is never
+deferred. The impact and executions reads are the frame's: they start on the
+area's first visit and then live with the frame, so drafts, unconfirmed
+requests and confirmations survive moving between areas. A refused topic is the
+frame's one refusal screen (**Topic unavailable**), the same on all six
+addresses and naming the topic nowhere; until the first read answers the area
+says **Loading impact review…** and **Loading executions…**, and a later failed
+read is the header's **Not current** line over the last read.
+
+The area is an impact-review that starts with a **summary**. **What you need to
+do** lists, each as a link to where it is done, checking your understanding
+again at the current topic version, confirming that no change is needed (or
+agreeing again) on an open reconsideration, judging an execution you are a
+required judge of, and judging a participation objection you are a required
+party of, in that order; otherwise **Nothing here needs your action.** **What
+changed** then counts what the reads hold, each line a link to its part: the
+recorded changes and the newest, changes with a cause you cannot verify (only
+their topic version is shown), affected claims and how many need review, the
+sources affected claims cite that you cannot open (**Affected claims cite …
+source(s) you cannot open; … counted, not shown.** — counted from the frame's
+workbench read, never named), the changes that reach or leave undetermined the
+decision premise, each open reconsideration, executions halted or needing a
+judgment, affected artifacts and draft parts, affected members and open
+participation objections; a count of nothing is no line. The executions section
+follows the review in the same area.
+
+The review then lists, newest first, every topic change with a recorded cause: a **Topic members**
 material revised, withdrawn or reported without its original location, a claim
 corrected after an accepted objection, an invariant revision, a decision
 premise change, a client answer marked on S-11 as changing the existing
@@ -2410,8 +2452,12 @@ changes without a recorded cause (purpose, key questions, members and
 relatedness, invariant proposals) are not rows; a fixed note says they also make
 earlier statements and understanding checks not current.
 
-Each row follows the cause to what it affects: the cause sentences, reason and
-who changed it when (with a link to a source you can see); the affected claims
+Each row follows the cause to what it affects: the cause sentences, the reason
+on its own line and who changed it when (with a link to a source you can see);
+the affected claims, each a claim-record row with **Open claim** (which turns
+the exploration view on before moving, since the Official view hides the
+claims) and, when it cites sources you cannot open, **… cited source(s) you
+cannot open.**
 (claims citing the source at that time, the corrected claim and the conclusions
 that depend on it, or the premise and its chain) with their current state and
 whether they were reviewed since; every objection on those claims with its
@@ -2435,7 +2481,7 @@ A marked client answer's row (`client_statement_recorded`) says **Client
 statement … (an answer to question …) changes the existing context.** and
 shows the client's words verbatim, who said it, the channel and the date, the
 recorder with the topic version and time it was recorded at, the records marked
-as changed and **Open the client statement (S-11)**. No one is named as the
+as changed and **Open the client statement**. No one is named as the
 changer and no reason is shown; only the marked claims are listed (**Marked as
 changed by the client statement.**, with their review state), and the decision
 impact stays **Undetermined**.
@@ -2447,8 +2493,8 @@ wording v….** and shows the wording after that correction, **Corrected by … 
 … UTC. Reason: …** and the earlier wording with who said it, the channel and
 the date; a later statement says **Client statement … (…) supersedes client
 statement ….**, shows the new words and **Supersedes client statement ….
-What the client said earlier:** with the earlier wording and **Open statement …
-(S-11)** (an opinion's parenthesis is **(a client opinion)**). Its marked
+What the client said earlier:** with the earlier wording and **Open statement
+…** (an opinion's parenthesis is **(a client opinion)**). Its marked
 records are those of the corrected statement or of the later statement (none:
 no **Marked as changed** list), and the claims listed are the ones currently
 interpreting the corrected or superseded statement (**Interprets the changed
@@ -2462,7 +2508,7 @@ verbatim)** block (`#impact-change-v…-client-review`): the outcome line (**Cli
 requested changes to official version …**), the client's words, who said it,
 the channel and the date, the recorder with the topic version and time it was
 recorded at, **Marked as changed** with the marked records, and **Open the client
-response (S-11)**, which opens `li#client-review-…` on S-11; the response links
+response**, which opens `li#client-review-…` on S-11; the response links
 back to the row with **Review the impact (S-09)**. Claims the response marked are
 listed with **Marked as changed by the client's review response.**
 
@@ -2473,7 +2519,7 @@ the premise chain of either. It says **Concept …, meaning … was corrected fr
 v… to v….** with the correction reason and the corrector, a **Concept
 correction** block (`#impact-change-v…-concept-correction`: **Concept …, meaning
 …: v… → v…**, the linked client statements and the meanings that depend on it,
-and **Open concept (S-06)**, which opens the corrected meaning
+and **Open concept**, which opens the corrected meaning
 (`/topics/{topic}/concepts#meaning-{m}`)), and the linked claims (**Linked to the corrected
 meaning.**, with their review state). The same commit advances the topic and,
 when an official record exists and no reconsideration is open, opens one and
@@ -2490,10 +2536,13 @@ members' checks, invalidations, statement reasons, private materials and AI
 content are never read. The read (`read_impact_review_reflected`) carries no
 identifier but claim ids and the ids of source materials you can see, takes one
 workbench snapshot and one access check, and a nonmember gets the same
-`not found` as an unknown topic. While the screen is open, topic, claim,
+`not found` as an unknown topic. Once the frame started the read, topic, claim,
 agreement, understanding and execution notifications refresh it (batched for
-300 ms); a first visit with a row anchor scrolls to that row once. Apart from
-the participation scope section below, the screen has no commands. The attention items for an understanding check, a claim review
+300 ms); an address with a row, objection or execution anchor scrolls to it once
+drawn. Links carry no surface code: **Open decision and consensus** and **Open
+understanding and stance** move inside the frame, **Open the execution** stays
+on the screen. Apart from the participation scope, the executions and the
+decision area's no-change confirmation below, the screen has no commands. The attention items for an understanding check, a claim review
 need from a recorded change, a statement that is no longer current and a changed
 decision premise end with **Review the impact (S-09)**, which opens the row of
 that change; S-07's change reasons, S-08's **Not current** section and premise
@@ -2503,7 +2552,7 @@ lines link to the top of the screen. When a change reached official content,
 its official version line says **This change opened reconsideration …** or
 that the reconsideration was already open and the change joined its causes, and
 a **Reconsideration** section after the rows lists the topic's reconsiderations
-with a link to S-08. An execution with an open judgment request (5.9) shows
+with **Open decision and consensus**. An execution with an open judgment request (5.9) shows
 **Halted pending judgment since reconsideration …** or **Judgment needed since
 reconsideration …; reversible, so it may continue.** under its state.
 
@@ -2512,12 +2561,12 @@ links to it as **Participation scope and objections (S-09)** after its related
 members) lists the current related members with their participation reasons and
 every participation objection of the topic, newest first. A current topic member
 who is not a related member can object to being left out with how the decision
-affects them and why they should take part (**Object to the participation
-scope**); the objection, its reasons and their handle are visible to every topic
+affects them and why they should take part (**Raise a participation
+objection** opens the form **Object to the participation scope**); the objection, its reasons and their handle are visible to every topic
 member and count as their own Accept. The required parties are the topic owner,
 the objector and every current related member, recomputed on every read and
-judgment; each states **Accept** or **Reject** with a reason (**Judge objection
-…**) and may state again. Only when every required party's latest judgment is
+judgment; each states **Accept** or **Reject** with a reason (**Judge this
+objection** opens **Judge objection …**) and may state again. Only when every required party's latest judgment is
 the same is the objection decided: **Accepted** makes the objector a related
 member in the same commit, with their participation reason, as a caused topic
 change that S-09 lists as a row (no changer is named) and that opens
@@ -2529,12 +2578,40 @@ change; silence never decides it. Raising and judging do not change the topic
 version. One person has at most one open objection; after a decision they may
 object again under a new number. Commands authorize before replaying, carry no
 identifiers but the topic's and the command's, and a lost response keeps its
-exact request: **Submit objection again to confirm** or **Submit judgment again
-to confirm** resends it after live updates and Reload. Parties without a
+exact request in the open form (see the form conventions below). Parties without a
 judgment get an attention item to judge it, parties whose judgments
 differ an unresolved item, and the objector a result item until the topic
 changes again; content-free `participation_scope` notifications refresh S-09
 and attention.
+
+The seven S-09 forms — the objection and its judgment, the execution
+registration, progress, completion and judgment, and the decision area's
+no-change confirmation — follow the shared form conventions. Each opens in place
+from its own button (**Raise a participation objection**, **Judge this
+objection**, **Register an execution**, **Add a progress note**, **Record the
+completion**, **State your judgment**, **Confirm that no change is needed**) with
+the focus on its first field (a judgment's first choice); the opener stays
+while the read allows the form or while a request of it is unconfirmed. A
+submission checks every field at once without sending anything (**Not
+submitted: N field(s) need attention.**, each problem on its field, the focus on
+the first); the server's field refusal is shown on the field
+(**Not committed: … Your inputs are retained.**), any other refusal on the
+form's status line. The first edit pins the draft to the version it was written
+against (the objection's or execution's version, the allowed judgments, the
+official version, the topic version); a later read never moves it, a stale
+submission answers with the shared conflict sentence and keeps the inputs, and
+only the header's **Read again** — from any area — discards a conflicted draft.
+A confirmed command closes its form, says so beside its opener and moves the
+focus to the new or changed record once the read holds it
+(`li#impact-scope-objection-<n>`, `li#execution-<n>`,
+`section#decision-reconsideration` or `p#decision-reconsideration-closed`);
+confirmed after the member left the area, it lands nowhere. A lost response
+keeps the form open with its inputs and **Outcome unknown**, through live
+updates, **Read again** and area moves, even when the read already shows the
+objection open, the judgment holding or the reconsideration closed; the same
+submission resends the exact request once and a changed input sends nothing
+until it is confirmed. Drafts, problems and retained requests are the topic
+frame's and are cleared when the topic is refused.
 
 `impact-review.spec.ts` is a configured Playwright specification. Each of its
 three scenarios seeds its own topic with `tracer_owner` (the topic owner) and
@@ -2558,6 +2635,19 @@ Set all three tracer passwords:
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/scope-objection.spec.ts --repeat-each=3
+```
+
+`impact-area.spec.ts` is a configured Playwright specification. Each of its four
+tests seeds its own topic with `tracer_owner` (the topic owner) and
+`tracer_observer` as related members and `tracer_consultant` as a member who is
+not related, takes it to official version 1 through S-07 and S-08, records a
+**Topic members** material, the observer's claim citing it (in the first test
+also the observer's **Only me** memo) and an execution, and revises the
+material through the CLI. Set all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/impact-area.spec.ts --repeat-each=3
 ```
 
 `epic-officialization.spec.ts` is a configured Playwright specification. Each of
@@ -3080,7 +3170,7 @@ generated at Topic v… · current Topic v…** and, when the change has an S-09
 **Open recorded change (S-09)**; a draft without one says **No recorded impacts
 for this draft.** On S-09 each row that is such a change lists **Generated
 artifact drafts** with **{kind} draft v…** (PRD, UX, …), the same **Affected part**
-and **Cause**, and **Open artifact draft (S-10)**, which opens that kind's draft; the earlier **Linked artifacts**
+and **Cause**, and **Open the artifact draft**, which opens that kind's draft; the earlier **Linked artifacts**
 (an import's recorded impact) now read **Recorded artifact impact** with
 **Affected part: undetermined** and keep their own number and version. A client statement's chain is followed through every later replacement,
 including replacements recorded before the draft; a correction of any statement

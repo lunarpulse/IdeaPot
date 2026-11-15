@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  cliLive, commandId, conflict, decisionPanel, differ, disclosure, escape, events, executionItem, executions, executionsRead, fillRegistration, form, holds, live,
-  missing, noLeaks, notificationKeys, officialContent, officialTopic, openOfficialView, probe, recordProgress, registerExecution, reloadReflected, replay, run,
-  goToArea, stateJudgment, summaryOf, uuid,
+  cliLive, commandId, conflict, decisionPanel, differ, disclosure, escape, events, executionCommit, executionItem, executions, executionsRead, fillRegistration, form,
+  formOpener, formOutcome, formRegion, formStatus, formUnknown, holds, impactSubmit, live, missing, noLeaks, notificationKeys, officialContent, officialTopic,
+  openOfficialView, probe, readAgainReflected, recordProgress, registerExecution, replay, run, goToArea, stateJudgment, summaryOf, uuid,
 } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
 
@@ -38,14 +38,15 @@ type JudgmentRequest = {
 };
 type Fixture = { directory: string; unique: string; pages: Page[]; official: OfficialTopic; close: () => Promise<void> };
 
-// Exact S-02 strings (crates/web/src/execution.rs) and server refusals (crates/domain/src/execution.rs, crates/application/src/services/execution.rs).
+// Exact S-09 execution strings (crates/web/src/{execution_records,impact_forms,i18n/en}.rs) and server refusals (crates/domain/src/execution.rs,
+// crates/application/src/services/execution.rs).
 const separate = "Executions are work the team records. Their states and judgments are separate from agreement and official content: maintaining an execution is not agreement.";
 const onlyRelated = "Only related members can register executions.";
 const notRecorder = "Only related members and the assignee can record progress.";
 const notJudge = "Only the topic owner and related members can state a judgment on an execution.";
 const stopped = "This execution is stopped.";
 const conditionsRequired = "State the risk and conditions for this judgment.";
-const registrationUnknown = "Outcome unknown: the registration may or may not have been recorded. Register again to confirm; the same request is reused.";
+const conditionsHint = "Required for Maintain, Restrict and Resume.";
 const stateLines = {
   not_judged: "Execution state: Not judged",
   maintained: "Execution state: Maintained",
@@ -67,7 +68,8 @@ const requestKeys = ["assignee", "command_id", "description", "name", "official_
 const resultKeys = ["cursor", "held", "number", "version"];
 const utc = "-?\\d{4,}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} UTC";
 
-const read = (page: Page) => reloadReflected<ExecutionsRead>(page, executions(page), "Reload executions", "read_executions_reflected");
+/** The header's `Read again` on the impact area: the executions read its executions section then applied. */
+const read = (page: Page) => readAgainReflected<ExecutionsRead>(page, executions(page), "read_executions_reflected");
 /** A read without the per-viewer fields and the read time, to compare what members see. */
 const shared = (value: ExecutionsRead) => ({
   ...value, read_at_micros: 0, viewer_may_register: false, assignable: [],
@@ -90,9 +92,11 @@ test("related members register executions every member reads live, the assignee 
     await expect(intro.getByRole("heading", { level: 2, name: "Executions", exact: true })).toBeVisible();
     await expect(intro.locator("#executions-separate")).toHaveText(separate);
     await expect(intro.getByText("No executions recorded.", { exact: true })).toBeVisible();
-    await expect(disclosure(executions(observer), "Register execution")).toHaveCount(1, live);
+    const registerOpener = formOpener(executions(observer), "Register execution");
+    await expect(registerOpener).toHaveCount(1, live);
+    await expect(registerOpener).toHaveAttribute("aria-expanded", "false");
     await expect(intro.getByText(onlyRelated, { exact: true })).toBeVisible();
-    await expect(disclosure(intro, "Register execution")).toHaveCount(0);
+    await expect(formOpener(intro, "Register execution")).toHaveCount(0);
 
     // The related observer registers three executions linked to the current official version.
     const inputs = [
@@ -106,8 +110,8 @@ test("related members register executions every member reads live, the assignee 
     expect(Object.keys(first.result).sort()).toEqual(resultKeys);
     expect(first.result).toMatchObject({ number: 1, held: null });
 
-    // The second registration commits but its response is lost. The recovery outside the hidden form survives an explicit
-    // reload and resends the exact retained request, which returns the original receipt and records nothing new.
+    // The second registration commits but its response is lost. The form stays open with its inputs and the unknown line through Read
+    // again, and its same submission resends the exact retained request, which returns the original receipt and records nothing new.
     await expect(executionItem(observer, 1)).toBeVisible();
     let lost: { body: string | null; ok: boolean; text: string } | undefined;
     await observer.route("**/*register_execution*", async route => {
@@ -116,9 +120,10 @@ test("related members register executions every member reads live, the assignee 
       await route.abort("failed");
     }, { times: 1 });
     const lostForm = await fillRegistration(observer, inputs[1]);
-    await lostForm.getByRole("button", { name: "Register execution", exact: true }).click();
-    const unknown = executions(observer).locator("#execution-register-recovery-reason");
-    await expect(unknown).toHaveText(registrationUnknown);
+    const submit = lostForm.getByRole("button", { name: "Register execution", exact: true });
+    await submit.click();
+    const unknown = formStatus(observer, "register-execution");
+    await expect(unknown).toHaveText(formUnknown);
     await expect(unknown).toHaveAttribute("role", "alert");
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
@@ -131,22 +136,20 @@ test("related members register executions every member reads live, the assignee 
     expect(lostResult).toMatchObject({ number: 2, held: null });
     const committed = await read(observer);
     expect(committed.executions.map(execution => [execution.number, execution.name])).toEqual([[1, inputs[0].name], [2, inputs[1].name]]);
-    const recovery = executions(observer).getByRole("button", { name: "Register again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "execution-register-recovery");
-    await expect(unknown).toHaveText(registrationUnknown);
-    await expect(disclosure(executions(observer), "Register execution")).toHaveCount(0);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      observer.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("register_execution")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost!.body);
-    expect(await receipt.json()).toEqual(lostResult);
-    const registered = executions(observer).locator("#execution-register-result");
-    await expect(registered).toHaveText("Execution 2 registered.");
-    await expect(registered).toBeFocused();
-    await expect(recovery).toHaveCount(0);
+    await expect(registerOpener).toHaveAttribute("aria-expanded", "true");
+    await expect(formRegion(observer, "register-execution")).toBeVisible();
+    await expect(unknown).toHaveText(formUnknown);
+    await expect(lostForm.getByRole("textbox", { name: "Execution name", exact: true })).toHaveValue(inputs[1].name);
+    await expect(lostForm.getByRole("textbox", { name: "Description", exact: true })).toHaveValue(inputs[1].description);
+    await expect(lostForm.getByRole("combobox", { name: "Assignee", exact: true })).toHaveValue(inputs[1].assignee);
+    await expect(lostForm.getByRole("combobox", { name: "Reversibility", exact: true })).toHaveValue(inputs[1].reversibility);
+    await expect(submit).toBeEnabled();
+    const registered = await impactSubmit<RegisterRequest, ExecutionResult>(observer, lostForm, "Register execution", executionCommit("register_execution"));
+    expect(registered.request.postData()).toBe(lost!.body);
+    expect(registered.result).toEqual(lostResult);
+    await expect(formOutcome(observer, "register-execution")).toHaveText("Execution 2 registered.");
+    await expect(executionItem(observer, 2)).toBeFocused();
+    await expect(registerOpener).toHaveAttribute("aria-expanded", "false");
     await expect(unknown).toHaveCount(0);
     const confirmed = await read(observer);
     expect(confirmed.executions.map(execution => [execution.number, execution.name, execution.registered_by])).toEqual([
@@ -195,8 +198,9 @@ test("related members register executions every member reads live, the assignee 
       await expect(executionItem(page, 1).locator("#execution-1-progress")).toHaveText("Progress: In progress", live);
       await expect(executionItem(page, 1).getByText(new RegExp(`^tracer_owner · ${utc}: ${escape(onboarded)}$`))).toBeVisible();
     }
-    // The completion's response is held until the owner's own live read shows the execution completed and its forms gone;
-    // the released response still reports and focuses its result, and exactly one completion is recorded.
+    // The completion's response is held until the owner's own live read shows the execution completed: its progress form is gone, while
+    // the completion form, whose request is not confirmed yet, stays open without a sentence. The released response then closes it, says
+    // so and lands on the execution, and exactly one completion is recorded.
     let releaseCompletion!: () => void;
     const completionGate = new Promise<void>(resolve => { releaseCompletion = resolve; });
     let markHeld!: () => void;
@@ -222,9 +226,9 @@ test("related members register executions every member reads live, the assignee 
       expect(independent.value.executions[0].progress.map(entry => [entry.note, entry.completes])).toEqual([[onboarded, false], [finished, true]]);
       const ownerItem = executionItem(owner, 1);
       await expect(ownerItem.locator("#execution-1-progress")).toHaveText("Progress: Completed", live);
-      await expect(disclosure(ownerItem, "Record progress")).toHaveCount(0);
-      await expect(disclosure(ownerItem, "Record completion")).toHaveCount(0);
-      await expect(ownerItem.locator("#execution-1-result")).toHaveCount(0);
+      await expect(formOpener(ownerItem, "Record progress")).toHaveCount(0);
+      await expect(formOpener(ownerItem, "Record completion")).toHaveAttribute("aria-expanded", "true");
+      await expect(formOutcome(owner, "record-completion-1")).toHaveCount(0);
     } finally {
       releaseCompletion();
     }
@@ -232,14 +236,17 @@ test("related members register executions every member reads live, the assignee 
     expect(completed.payload.request).toMatchObject({ command_id: commandId, topic_id: topic, number: 1, note: finished, completes: true });
     expect(completed.result).toEqual(JSON.parse(heldCompletion!.text));
     expect(completed.result).toMatchObject({ number: 1, version: 3, held: null });
-    await expect(executionItem(owner, 1).locator("#execution-1-record-completion-recovery")).toHaveCount(0);
+    await expect(formOutcome(owner, "record-completion-1")).toHaveText("Completion recorded.");
+    await expect(executionItem(owner, 1)).toBeFocused();
+    await expect(formOpener(executionItem(owner, 1), "Record completion")).toHaveCount(0);
+    await expect(formStatus(owner, "record-completion-1")).toHaveCount(0);
     await expect(executionItem(owner, 1).getByText(new RegExp(`: Completed — ${escape(finished)}$`))).toHaveCount(1);
     for (const page of fixture.pages) {
       const item = executionItem(page, 1);
       await expect(item.locator("#execution-1-progress")).toHaveText("Progress: Completed", live);
       await expect(item.getByText(new RegExp(`^tracer_owner · ${utc}: Completed — ${escape(finished)}$`))).toBeVisible();
-      await expect(disclosure(item, "Record progress")).toHaveCount(0);
-      await expect(disclosure(item, "Record completion")).toHaveCount(0);
+      await expect(formOpener(item, "Record progress")).toHaveCount(0);
+      await expect(formOpener(item, "Record completion")).toHaveCount(0);
     }
 
     // The observer, assignee of execution 3, records progress; the unrelated member who is not its assignee cannot.
@@ -271,22 +278,27 @@ test("related members register executions every member reads live, the assignee 
     expect(observerRead.executions.slice(1).map(execution => execution.viewer_may_record_progress)).toEqual([true, true]);
     expect(shared(observerRead)).toEqual(shared(after));
 
-    // The official view and S-08 carry no execution wording. S-08 is on the decision area; the executions are on the overview, where the official view hides them.
+    // The official view and S-08 carry no execution wording. S-08 is on the decision area; the executions are on the impact area, never
+    // on the overview in either view, and the impact area (which has no content view) shows them while the official view stays on.
     for (const page of fixture.pages) {
       await goToArea(page, "decision");
       await expect(page.locator("#decision-official-status")).toBeVisible();
       await expect(decisionPanel(page).getByText(/\bexecutions?\b/i)).toHaveCount(0);
     }
     await goToArea(observer, "overview");
-    await expect(executionItem(observer, 1)).toBeVisible();
+    await expect(executions(observer)).toHaveCount(0);
     await openOfficialView(observer);
     await expect(officialContent(observer).locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(officialContent(observer).getByText(fixture.official.wording, { exact: true })).toBeVisible();
     await expect(officialContent(observer).getByText(/\bexecutions?\b/i)).toHaveCount(0);
-    await expect(executions(observer)).toHaveCount(1);
-    await expect(executions(observer)).toBeHidden();
-    await observer.getByRole("button", { name: "Exploration view", exact: true }).click();
+    await expect(executions(observer)).toHaveCount(0);
+    await goToArea(observer, "impact");
     await expect(executionItem(observer, 1)).toBeVisible();
+    await goToArea(observer, "overview");
+    await expect(observer.getByRole("button", { name: "Official view", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await observer.getByRole("button", { name: "Exploration view", exact: true }).click();
+    await expect(observer.getByRole("button", { name: "Exploration view", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(executions(observer)).toHaveCount(0);
 
     await noLeaks(consultant, fixture.official.secrets.observer);
   } finally { await fixture.close(); }
@@ -315,7 +327,7 @@ test("a judgment holds only when every required judge states the same one, a sto
       await expect(item.locator("#execution-1-state")).toHaveText(stateLines.not_judged);
     }
 
-    // Maintain needs risk and conditions: the browser refuses it without calling the server.
+    // Maintain needs risk and conditions: the browser reports that one field (its hint before the problem), focuses it and calls no server.
     const judgment = await form(executionItem(observer, 1), "State judgment");
     let sent = 0;
     const count = (request: Request) => { if (request.url().includes("state_execution_judgment")) sent += 1; };
@@ -326,7 +338,12 @@ test("a judgment holds only when every required judge states the same one, a sto
       await judgment.getByRole("textbox", { name: "Risk and conditions", exact: true }).fill("");
       await judgment.getByRole("textbox", { name: "Review condition", exact: true }).fill(`When legal replies ${unique}`);
       await judgment.getByRole("button", { name: "State judgment", exact: true }).click();
-      await expect(disclosure(executionItem(observer, 1), "State judgment").getByText(conditionsRequired, { exact: true })).toBeVisible();
+      await expect(formStatus(observer, "state-judgment-1")).toHaveText("Not submitted: 1 field needs attention.");
+      const conditions = judgment.getByRole("textbox", { name: "Risk and conditions", exact: true });
+      await expect(judgment.getByText(conditionsRequired, { exact: true })).toBeVisible();
+      await expect(conditions).toHaveAccessibleDescription(`${conditionsHint} ${conditionsRequired}`);
+      await expect(conditions).toHaveAttribute("aria-invalid", "true");
+      await expect(conditions).toBeFocused();
       expect(sent).toBe(0);
     } finally { observer.off("request", count); }
 
@@ -351,8 +368,8 @@ test("a judgment holds only when every required judge states the same one, a sto
       await expect(holding.locator("ul > li").filter({ hasText: heldLine(handles[0], ownerStop) })).toHaveCount(1);
       await expect(holding.locator("ul > li").filter({ hasText: heldLine(handles[1], observerStop) })).toHaveCount(1);
       await expect(item.locator("#execution-1-state")).toHaveText(stateLines.stopped);
-      await expect(disclosure(item, "Record progress")).toHaveCount(0);
-      await expect(disclosure(item, "Record completion")).toHaveCount(0);
+      await expect(formOpener(item, "Record progress")).toHaveCount(0);
+      await expect(formOpener(item, "Record completion")).toHaveCount(0);
     }
 
     // Progress is refused while stopped, and a stopped execution can only be kept stopped or resumed.

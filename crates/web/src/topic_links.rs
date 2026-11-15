@@ -1,9 +1,9 @@
 //! Where a link to a record of a topic goes. A topic is split into areas (the
 //! overview, evidence and claims, understanding and stance, decision,
-//! concepts), and every in-app link to a claim, material, invariant,
-//! objection, relation, understanding, decision, concept or meaning record
-//! names its area here, so no surface builds a `#fragment` for a record that
-//! lives on another screen.
+//! concepts, impact), and every in-app link to a claim, material, invariant,
+//! objection, relation, understanding, decision, concept, meaning, change,
+//! participation objection or execution record names its area here, so no
+//! surface builds a `#fragment` for a record that lives on another screen.
 //!
 //! Inside the understanding and decision screens a claim or objection link
 //! stays on the same page: those screens show the same records in place, in
@@ -43,6 +43,12 @@ pub(crate) fn anchor_area(anchor: &str, current: Area) -> Area {
     if anchor.starts_with("concept-") || anchor.starts_with("meaning-") {
         return Area::Concepts;
     }
+    // The impact screen's change rows, participation scope and objections,
+    // and the executions it shows (the server's attention items name an
+    // execution by `execution-{n}`).
+    if anchor.starts_with("impact-") || anchor.starts_with("execution-") {
+        return Area::Impact;
+    }
     Area::Overview
 }
 
@@ -54,6 +60,7 @@ pub(crate) fn area_path(topic_id: &str, area: Area) -> String {
         Area::Understanding => format!("/topics/{topic_id}/understanding"),
         Area::Decision => format!("/topics/{topic_id}/decision"),
         Area::Concepts => format!("/topics/{topic_id}/concepts"),
+        Area::Impact => format!("/topics/{topic_id}/impact"),
         _ => format!("/topic/{topic_id}"),
     }
 }
@@ -271,7 +278,7 @@ mod tests {
     #[test]
     fn topic_links_route_each_anchor_to_its_area() {
         // (anchor, from Overview/Evidence, from Understanding, from Decision)
-        let cases: [(&str, Area); 15] = [
+        let cases: [(&str, Area); 17] = [
             ("claim-c1", Area::Evidence),
             ("objection-o1", Area::Evidence),
             ("material-m1", Area::Evidence),
@@ -283,7 +290,9 @@ mod tests {
             ("concept-2", Area::Concepts),
             ("meaning-3", Area::Concepts),
             ("related-member-x", Area::Overview),
-            ("execution-e1", Area::Overview),
+            ("execution-e1", Area::Impact),
+            ("impact-change-v3", Area::Impact),
+            ("impact-scope-objection-1", Area::Impact),
             ("incoming-request-0123456789ab", Area::Overview),
             ("sent-request-0123456789ab", Area::Overview),
             ("official-content-heading", Area::Overview),
@@ -335,6 +344,33 @@ mod tests {
     }
 
     #[test]
+    fn impact_and_execution_anchors_name_the_impact_area() {
+        // The server's attention link to an execution and the impact
+        // screen's own records lead to the impact screen.
+        assert_eq!(
+            anchor_href(T, "execution-1", Area::Overview),
+            "/topics/t1/impact#execution-1"
+        );
+        assert_eq!(
+            record_href(T, "execution-1"),
+            "/topics/t1/impact#execution-1"
+        );
+        assert_eq!(
+            anchor_href(T, "impact-scope-objection-2", Area::Decision),
+            "/topics/t1/impact#impact-scope-objection-2"
+        );
+        // On the impact screen itself the browser jumps in place.
+        assert_eq!(anchor_href(T, "execution-1", Area::Impact), "#execution-1");
+        assert_eq!(area_path(T, Area::Impact), "/topics/t1/impact");
+        // Positive control: a decision anchor that names the impact stays the
+        // decision screen's.
+        assert_eq!(
+            anchor_area("decision-impact-link", Area::Overview),
+            Area::Decision
+        );
+    }
+
+    #[test]
     fn hrefs_name_the_path_and_keep_the_fragment() {
         assert_eq!(
             anchor_href(T, "claim-c1", Area::Overview),
@@ -364,7 +400,7 @@ mod tests {
         );
         assert_eq!(
             anchor_href(T, "execution-e1", Area::Evidence),
-            "/topic/t1#execution-e1"
+            "/topics/t1/impact#execution-e1"
         );
         assert_eq!(
             anchor_href(T, "related-member-x", Area::Overview),

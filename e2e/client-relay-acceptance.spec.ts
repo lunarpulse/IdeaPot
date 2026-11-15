@@ -358,7 +358,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     await expect(row).toHaveAttribute("data-change-kinds", /client_review_recorded/, live);
     await expect(row.locator(`#impact-change-v${a + 1}-causes > li`)).toHaveText([impactReviewCause("change_requested", 2, 1, 1)]);
     await expect(row.locator(`#impact-change-v${a + 1}-client-review-quote`)).toHaveText(quote);
-    await row.getByRole("link", { name: "Open the client response (S-11)", exact: true }).click();
+    await row.getByRole("link", { name: "Open the client response", exact: true }).click();
     await expect(clientReview(consultant, 2)).toBeInViewport(live);
 
     // Someone else's correction is refused and writes nothing.

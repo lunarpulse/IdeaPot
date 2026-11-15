@@ -184,6 +184,8 @@ fn UnderstandingBody(
         sent: None,
         incoming: None,
         concepts: None,
+        impact: None,
+        executions: None,
     };
     let latest_check = data.my_checks.first().cloned();
     let latest_check_current = latest_check
@@ -252,10 +254,10 @@ fn UnderstandingBody(
                         p { {t.get(Msg::CheckAgain { version: data.topic_version }).into_owned()} }
                     }
                     if check_has_change_reason(&check) {
-                        a {
-                            id: "understanding-impact-link",
-                            class: "link-control",
-                            href: "{crate::impact::impact_href(data.topic_id)}",
+                        crate::topic_links::InAppLink {
+                            id: "understanding-impact-link".to_owned(),
+                            class: "link-control".to_owned(),
+                            href: crate::impact::impact_href(data.topic_id),
                             "{t.get(Msg::ReviewImpact)}"
                         }
                     }

@@ -84,7 +84,7 @@ fn InvariantHistory(
                         }
                         p { {t.get(Msg::ChangedBy { who: change.changed_by.clone(), at: utc(change.changed_at_micros) }).into_owned()} }
                         if change.version >= 2 {
-                            a { class: "link-control", href: "{crate::impact::impact_href(topic_id)}", "{t.get(Msg::ReviewImpact)}" }
+                            crate::topic_links::InAppLink { class: "link-control".to_owned(), href: crate::impact::impact_href(topic_id), "{t.get(Msg::ReviewImpact)}" }
                         }
                     }
                 }
@@ -1225,6 +1225,152 @@ pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         "A meaning cannot be related to itself.",
         crate::concept::TO,
     ),
+    // S-09 participation objections: the scope objection service's
+    // sentences, tied to the field of the form that drew it (an objection;
+    // a judgment of one). A reason sentence names both reasons: each form
+    // takes only the one it draws.
+    (
+        "Describe how the decision affects you.",
+        crate::scope_objection::IMPACT,
+    ),
+    (
+        "Remove control characters from the impact.",
+        crate::scope_objection::IMPACT,
+    ),
+    (
+        "Keep the impact to 1000 characters or fewer.",
+        crate::scope_objection::IMPACT,
+    ),
+    (
+        "Explain why you should take part in the decision.",
+        crate::scope_objection::REASON,
+    ),
+    (
+        "Remove control characters from the reason.",
+        crate::scope_objection::REASON,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::scope_objection::REASON,
+    ),
+    (
+        "Give a reason for your judgment.",
+        crate::scope_objection::JUDGE_REASON,
+    ),
+    (
+        "Remove control characters from the reason.",
+        crate::scope_objection::JUDGE_REASON,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::scope_objection::JUDGE_REASON,
+    ),
+    // S-09 executions: the execution service's sentences and the domain's
+    // refusals of a judgment, tied to the field of the form that drew it (a
+    // registration; a progress or completion note; a judgment on an
+    // execution). A note sentence names both notes and a reason sentence
+    // the judgment's reason too: each form takes only the one it draws.
+    ("Name the execution.", crate::execution::NAME),
+    (
+        "Keep the execution name on one line.",
+        crate::execution::NAME,
+    ),
+    (
+        "Keep the execution name to 120 characters or fewer.",
+        crate::execution::NAME,
+    ),
+    ("Describe the execution.", crate::execution::DESCRIPTION),
+    (
+        "Remove control characters from the description.",
+        crate::execution::DESCRIPTION,
+    ),
+    (
+        "Keep the description to 2000 characters or fewer.",
+        crate::execution::DESCRIPTION,
+    ),
+    (
+        "Choose a related member as the assignee.",
+        crate::execution::ASSIGNEE,
+    ),
+    ("Write a progress note.", crate::execution::PROGRESS_NOTE),
+    ("Write a completion note.", crate::execution::COMPLETION_NOTE),
+    (
+        "Remove control characters from the note.",
+        crate::execution::PROGRESS_NOTE,
+    ),
+    (
+        "Remove control characters from the note.",
+        crate::execution::COMPLETION_NOTE,
+    ),
+    (
+        "Keep the note to 1000 characters or fewer.",
+        crate::execution::PROGRESS_NOTE,
+    ),
+    (
+        "Keep the note to 1000 characters or fewer.",
+        crate::execution::COMPLETION_NOTE,
+    ),
+    (
+        "Give a reason for your judgment.",
+        crate::execution::REASON,
+    ),
+    (
+        "Remove control characters from the reason.",
+        crate::execution::REASON,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::execution::REASON,
+    ),
+    (
+        "State the risk and conditions for this judgment.",
+        crate::execution::CONDITIONS,
+    ),
+    (
+        "Remove control characters from the risk and conditions.",
+        crate::execution::CONDITIONS,
+    ),
+    (
+        "Keep the risk and conditions to 1000 characters or fewer.",
+        crate::execution::CONDITIONS,
+    ),
+    (
+        "State when this judgment should be reviewed.",
+        crate::execution::REVIEW_CONDITION,
+    ),
+    (
+        "Remove control characters from the review condition.",
+        crate::execution::REVIEW_CONDITION,
+    ),
+    (
+        "Keep the review condition to 500 characters or fewer.",
+        crate::execution::REVIEW_CONDITION,
+    ),
+    (
+        "A halted execution can only be stopped or resumed.",
+        crate::execution::JUDGMENT,
+    ),
+    (
+        "A stopped execution can only be kept stopped or resumed.",
+        crate::execution::JUDGMENT,
+    ),
+    (
+        "Only a stopped execution can be resumed.",
+        crate::execution::JUDGMENT,
+    ),
+    // S-08 reconsideration: the "no change needed" confirmation's reason.
+    (
+        "Give a reason why no change is needed.",
+        crate::reconsideration::REASON,
+    ),
+    (
+        "Remove control characters from the reason.",
+        crate::reconsideration::REASON,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::reconsideration::REASON,
+    ),
     (
         "an if-premise cannot become a verified fact directly",
         VERIFICATION_STATE,
@@ -1340,7 +1486,8 @@ mod tests {
                 || crate::material_forms::tests::server_message_is_linked(message)
                 || crate::understanding_forms::tests::server_message_is_linked(message)
                 || crate::agreement_forms::tests::server_message_is_linked(message)
-                || crate::concept_forms::tests::server_message_is_linked(message);
+                || crate::concept_forms::tests::server_message_is_linked(message)
+                || crate::impact_forms::tests::server_message_is_linked(message);
             assert!(rendered, "unreachable field mapping: {message}");
         }
         // The rows this table gained for the relation and review forms are

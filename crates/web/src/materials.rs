@@ -424,9 +424,9 @@ fn change_lines(
         p { class: "source-record__row",
             "{t.get(wording(change.changed_by.clone(), utc(change.changed_at_micros), change.reason.clone()))}"
         }
-        a {
-            class: "link-control",
-            href: "{crate::impact::impact_href(topic_id)}",
+        crate::topic_links::InAppLink {
+            class: "link-control".to_owned(),
+            href: crate::impact::impact_href(topic_id),
             "{t.get(Msg::ReviewImpact)}"
         }
     }

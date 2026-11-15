@@ -40,8 +40,8 @@ use crate::concept::{
 };
 use crate::controls::{ActionKind, CheckOption, ChoiceGroup, InputControl, SelectControl};
 use crate::form::{
-    action_offered, use_form, use_form_store, use_form_store_with, FormDisclosure, FormRequest,
-    FormShell, FormSpec, FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
+    action_offered, number_key, use_form, use_form_store, use_form_store_with, FormDisclosure,
+    FormRequest, FormShell, FormSpec, FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
 };
 use crate::i18n::{use_text, Msg, Text};
 use crate::relation_list::{
@@ -50,13 +50,6 @@ use crate::relation_list::{
 };
 use crate::topic_frame::{ConceptsSnapshot, PanelRead, TopicFrameState};
 use crate::workbench::server_field_name;
-
-/// The frame's key of the form of one numbered record (a concept, a meaning,
-/// a relation or a link). Each kind of form has its own store, so the numbers
-/// of different kinds never meet; the key is never drawn or sent.
-pub(crate) fn number_key(number: u64) -> Uuid {
-    Uuid::from_u128(u128::from(number))
-}
 
 /// The landing reads of a form of the concepts screen: the concepts read.
 pub(crate) fn concept_reads(data: Rc<ConceptsWire>) -> LandingReads {
@@ -68,6 +61,8 @@ pub(crate) fn concept_reads(data: Rc<ConceptsWire>) -> LandingReads {
         sent: None,
         incoming: None,
         concepts: Some(data),
+        impact: None,
+        executions: None,
     }
 }
 

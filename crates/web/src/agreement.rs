@@ -6,13 +6,12 @@ use crate::controls::{
 };
 use crate::form::LandingReads;
 use crate::i18n::{use_text, Msg, Text};
+use crate::impact_forms::NoChangeDisclosure;
 use crate::member_states::{
     is_consensus, member_rows, tally_text, MemberStateTable, StatementPosition,
 };
-use crate::reconsideration::{
-    closed_line, is_open, not_current_line, use_no_change_controller, NoChangeOutcome,
-    ReconsiderationPanel,
-};
+use crate::reconsideration::{closed_line, is_open, not_current_line};
+use crate::reconsideration_records::ReconsiderationPanel;
 use crate::topic_frame::{AgreementSnapshot, TopicFrameState, UnderstandingSnapshot};
 use crate::wording_refinement::{
     Refinement, RefinementBase, RefinementEditor, WordingChangeSection,
@@ -245,7 +244,6 @@ fn AgreementBody(
     let t = use_text();
     let frame = use_context::<TopicFrameState>();
     let forms = frame.agreement_forms;
-    let mut agreement_revision = frame.agreement_revision;
     let data = read.data.clone();
     let reload = read.reload;
     let reads = LandingReads {
@@ -256,13 +254,11 @@ fn AgreementBody(
         sent: None,
         incoming: None,
         concepts: None,
+        impact: None,
+        executions: None,
     };
     let mut preview = use_signal(|| None::<Preview>);
     let mut refinement_restore_focus = use_signal(|| false);
-    // The "no change needed" request is owned here, not by the reconsideration
-    // panel, which closes with the reconsideration; live updates and a read
-    // again never drop a retained request.
-    let no_change = use_no_change_controller(reload);
     let suggestions = frame.suggestions;
     let mut clarify_confirm = suggestions.confirm;
     let mut official = forms.officialization;
@@ -306,17 +302,6 @@ fn AgreementBody(
             preview.set(None);
         }
     }));
-    // The no-change request is sent from this stable scope; its answer
-    // reads the decision again.
-    let send_no_change = move |request: ConfirmNoChangeNeededWire| {
-        no_change.sending();
-        spawn(async move {
-            let sent = crate::reconsideration::confirm_no_change_needed(request).await;
-            if no_change.settle(sent) {
-                agreement_revision += 1;
-            }
-        });
-    };
     // Using a suggestion only fills the editor; nothing is sent.
     let mut use_suggestion = move |number: u32,
                                    confirmed: bool,
@@ -400,30 +385,25 @@ fn AgreementBody(
                     {context_change_reasons(change, t)}
                     p { {t.get(Msg::ContextChangeStatements { version: data.topic_version }).into_owned()} }
                     p { {t.get(Msg::ContextChangeRecheck { version: data.topic_version }).into_owned()} }
-                    a {
-                        id: "decision-impact-link",
-                        class: "link-control",
-                        href: "{crate::impact::impact_href(data.topic_id)}",
+                    crate::topic_links::InAppLink {
+                        id: "decision-impact-link".to_owned(),
+                        class: "link-control".to_owned(),
+                        href: crate::impact::impact_href(data.topic_id),
                         "{t.get(Msg::ReviewImpact)}"
                     }
                 }
             }
             if let Some(item) = data.reconsideration.clone().filter(is_open) {
-                ReconsiderationPanel {
-                    topic_id: data.topic_id,
-                    topic_version: data.topic_version,
-                    item,
-                    controller: no_change,
-                    onconfirm: move |request: ConfirmNoChangeNeededWire| send_no_change(request),
-                }
+                ReconsiderationPanel { topic_version: data.topic_version, item }
             }
-            NoChangeOutcome {
-                controller: no_change,
-                onrecover: move |_| {
-                    if let Some(request) = no_change.recover() {
-                        send_no_change(request);
-                    }
-                },
+            // Right after the panel's place, open or closed: an unconfirmed
+            // confirmation and the sentence of the one that closed it stay.
+            NoChangeDisclosure {
+                topic_id: data.topic_id,
+                topic_version: data.topic_version,
+                reconsideration: data.reconsideration.clone(),
+                reads: reads.clone(),
+                reload_generation: reload,
             }
             section { class: "stack", "aria-labelledby": "decision-wording",
                 if let Some(decision) = &data.decision {
@@ -833,7 +813,7 @@ fn OfficialStatus(
             p { id: "decision-official-not-current", "{not_current_line(official.official_version, agreed_topic_version)}" }
         }
         if let Some(line) = reconsideration.as_ref().and_then(closed_line) {
-            p { id: "decision-reconsideration-closed", "{line}" }
+            p { id: "decision-reconsideration-closed", class: "focus-target", tabindex: "-1", "{line}" }
         }
     }
 }
@@ -1000,10 +980,10 @@ fn DecisionPremises(
                         }
                     }
                 }
-                a {
-                    id: "decision-premise-impact-link",
-                    class: "link-control",
-                    href: "{crate::impact::impact_href(topic_id)}",
+                crate::topic_links::InAppLink {
+                    id: "decision-premise-impact-link".to_owned(),
+                    class: "link-control".to_owned(),
+                    href: crate::impact::impact_href(topic_id),
                     "{t.get(Msg::ReviewImpact)}"
                 }
             }
@@ -1442,12 +1422,12 @@ mod officialization_tests {
             None,
             Some(reconsideration(ReconsiderationStatusWire::NoChangeNeeded)),
         );
-        assert!(html.ends_with("<p id=\"decision-reconsideration-closed\">Reconsideration 1 closed at Topic v8: every related member confirmed that no change is needed.</p>"), "{html}");
+        assert!(html.ends_with("<p id=\"decision-reconsideration-closed\" class=\"focus-target\" tabindex=\"-1\">Reconsideration 1 closed at Topic v8: every related member confirmed that no change is needed.</p>"), "{html}");
         let html = render_status(
             None,
             Some(reconsideration(ReconsiderationStatusWire::Reofficialized)),
         );
-        assert!(html.ends_with("<p id=\"decision-reconsideration-closed\">Reconsideration 1 closed when the decision was officialized again as official version 2.</p>"), "{html}");
+        assert!(html.ends_with("<p id=\"decision-reconsideration-closed\" class=\"focus-target\" tabindex=\"-1\">Reconsideration 1 closed when the decision was officialized again as official version 2.</p>"), "{html}");
         for html in [current, open] {
             assert!(!html.contains("role="), "{html}");
         }
