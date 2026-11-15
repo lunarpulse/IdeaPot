@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  artifactsRead, changedHead, choose, cliLive, commandId, compareHeading, confirmBox, correctMeaning, createConcept, endKey, expectTopicVersionOf, form, generatePrd, handoffChanges as changes, handoffCompare as compare, handoffExport,
-  handoffForm, handoffPanel, handoffRead, handoffRecord, handoffRecordPart as part, handoffRecords, live, loseNextResponse, noChange, noLeaks, noRecall, notified, notRecorded, officializedWithPremise, openArtifacts, openConcepts, openHandoff,
-  prepareButton, previewedHandoff, probe, topicUnavailable as unavailable,
-  recordLink, recordRelation, reloadConcepts, retractRelation, routes, run, seedTopicAccounts, selectBox, stateDelivery, targetCandidate, utcDay, workbench,
+  artifactsRead, changedHead, choose, cliLive, commandId, compareHeading, confirmAndPreview, confirmBox, correctMeaning, createConcept, endKey, escape, expectTopicVersionOf, exportArea, exportButton,
+  exportStatus, form, formUnknown, generatePrd, handoffChanges as changes, handoffCompare as compare, handoffExport, handoffForm, handoffPanel, handoffRead, handoffRecord,
+  handoffRecordPart as part, handoffRecords, live, loseNextResponse, noChange, noLeaks, noRecall, notified, notRecorded, officializedWithPremise, openArtifacts, openConcepts, openHandoff,
+  prepareButton, previewedHandoff, probe, recordLink, recordRelation, refusedTopicRead, reloadConcepts, replay, retractRelation, routes, run, seedTopicAccounts, selectBox, stateDelivery,
+  targetCandidate, utcDay, workbench,
 } from "./support";
 
 const OWNER = "tracer_owner";
@@ -28,13 +29,11 @@ type Preview = {
 type Receipt = { export: number; bundle_sha256: string; bundle_json: string | null };
 type ArtifactsRead = { drafts: { version: number }[] };
 
-// Exact strings (crates/web/src/artifacts/handoff/{compare,redelivery}.rs; the plan's fixed UI wording).
+// Exact strings (crates/web/src/handoff_area.rs; the plan's fixed UI wording).
 const compareScope = "Only recorded changes to the delivered items are compared.";
 const copiesKept = "Withdrawing or deleting something here does not remove it from copies already given outside. How long records are kept and how they are deleted is not decided yet.";
 const redeliveryNotice = (n: number) => `Re-delivery of Export ${n} to the same external target. Choose and confirm every item again; nothing carries over from the earlier confirmation.`;
 const notConfirmed = "Not included: external sharing was not confirmed for this item.";
-const exportUnknown = "The export may or may not have been recorded.";
-const confirmAndPreview = "Confirm every chosen item and preview again before exporting.";
 const reachedResult = "Meaning corrected. Linked decision context changed.";
 const deliveredLine = (date: string, by: string, d: number) => `Delivered on ${date} (recorded by ${by} as delivery ${d}).`;
 
@@ -42,8 +41,6 @@ const all = ["official-1", "prd-1", "concept-1", "concept-2", "relation-1"];
 const labels = ["Official record v1", "PRD draft v1", "Concept 1 (1 meanings)", "Concept 2 (1 meanings)", "Relation 1 v1"];
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-const exportButton = (page: Page) => handoffPanel(page).locator("button#handoff-export-button");
-const exportRecovery = (page: Page) => handoffPanel(page).locator("div#handoff-export-recovery");
 
 /** A successful preview whose shown bytes are exactly the answer's JSON. */
 const previewed = (page: Page) => previewedHandoff<Preview, { topic_id: string; target: string; purpose: string; items: unknown[]; redelivers?: number }>(page);
@@ -89,7 +86,9 @@ async function delivered(browser: Browser, label: string, linked: boolean) {
   const today = utcDay(0);
   await stateDelivery(owner, 1, today);
   for (const page of [owner, observer]) await expect(part(page, 1, "status")).toHaveText(deliveredLine(today, OWNER, 1), live);
-  expect(await notified(observer, topic, "delivery")).toBe(2);
+  // The probe is a notification stream of its own, apart from the app's: the app may read and show the delivery before the probe has been sent
+  // its notification, so the probe's count is awaited (the export's and the delivery's, exactly two).
+  await expect.poll(() => notified(observer, topic, "delivery"), live).toBe(2);
   return { fixture, claims, owner, observer, topic, directory, tag, target, purpose, sha, today, json, close: () => fixture.close() };
 }
 
@@ -185,7 +184,7 @@ test("a delivered export shows its recorded changes since delivery — a correct
   }
 });
 
-test("a re-delivery opens from the delivered head with its target locked and every confirmation cleared, previews what changed, survives a lost export response through the byte-identical retry outside the form, links both exports with their numbers, and leaves the earlier record's text unchanged with no way to re-deliver it again", async ({ browser }) => {
+test("a re-delivery opens the choice form from the delivered head with its target locked and every confirmation cleared, previews what changed, keeps a lost export in the execution area until its same Export bundle confirms the byte-identical request, links both exports with their numbers, and leaves the earlier record's text unchanged with no way to re-deliver it again", async ({ browser }) => {
   test.setTimeout(600_000);
   const d = await delivered(browser, "handoff-redeliver", false);
   try {
@@ -220,7 +219,9 @@ test("a re-delivery opens from the delivered head with its target locked and eve
       notConfirmed, "Not included: also select and confirm the official record it is based on.", notConfirmed, notConfirmed, "Not included: also select and confirm both related concepts.",
     ]);
     await expect(exportButton(owner)).toBeDisabled();
-    await expect(handoffPanel(owner).locator("p#handoff-export-guidance")).toHaveText(confirmAndPreview);
+    await expect(exportButton(owner)).toHaveAttribute("aria-disabled", "true");
+    await expect(exportArea(owner).getByText(confirmAndPreview, { exact: true })).toBeVisible();
+    await expect(exportButton(owner)).toHaveAccessibleDescription(new RegExp(escape(confirmAndPreview)));
 
     // Confirmed again and previewed: the preview is compared with Export 1 (nothing moved, so the bytes are the same).
     await choose(owner, { confirm: all });
@@ -233,11 +234,14 @@ test("a re-delivery opens from the delivered head with its target locked and eve
     await expect(handoffPanel(owner).locator("p#handoff-compared-identical")).toHaveText("This bundle is identical to the one delivered as Export 1.");
     expect(confirmed.value.bundle_sha256).toBe(sha);
 
-    // The export commits but its response is lost: the outcome is unknown outside the form, with the exact retained request, earlier export included.
+    // The export commits but its response is lost: the execution area says the outcome is unknown and keeps its same Export bundle, with the
+    // exact kept request, earlier export included; nothing outside it offers a retry.
     const lost = await loseNextResponse(owner, "export_handoff");
     await exportButton(owner).click();
-    await expect(handoffPanel(owner).locator("p#handoff-export-recovery-unknown")).toHaveText(exportUnknown);
-    await expect(exportButton(owner)).toBeDisabled();
+    await expect(exportStatus(owner)).toHaveText(formUnknown);
+    await expect(exportStatus(owner)).toHaveAttribute("role", "alert");
+    await expect(exportButton(owner)).toBeEnabled();
+    await expect(handoffPanel(owner).getByRole("button", { name: /^Retry / })).toHaveCount(0);
     const dropped = lost();
     const sent = (JSON.parse(dropped.body) as { request: Record<string, unknown> }).request;
     expect(Object.keys(sent).sort()).toEqual(["bundle_sha256", "command_id", "items", "purpose", "redelivers", "target", "topic_id"]);
@@ -254,19 +258,19 @@ test("a re-delivery opens from the delivered head with its target locked and eve
     // An export that is not delivered has no comparison block, and shows no change of its own.
     await expect(compare(owner, 2)).toHaveCount(0);
     await expect(compare(observer, 2)).toHaveCount(0);
-    // The earlier export stays the head until Export 2 is delivered.
+    // The earlier export stays the head until Export 2 is delivered. The unknown export is still kept in the execution area.
     await expect(prepareButton(owner, 1)).toBeVisible();
+    await expect(exportStatus(owner)).toHaveText(formUnknown);
 
-    // Retry export, outside every form, sends the byte-identical request and returns the same export once.
-    const [retried] = await Promise.all([
-      owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("export_handoff")),
-      exportRecovery(owner).getByRole("button", { name: "Retry export", exact: true }).click(),
-    ]);
-    expect(retried.request().postData()).toBe(dropped.body);
-    expect(retried.ok(), await retried.text()).toBe(true);
-    expect(((await retried.json()) as Receipt).export).toBe(2);
-    await expect(exportRecovery(owner)).toHaveCount(0);
-    const read = (await handoffRead<Candidates>(owner, value => value.records_total === 2)).value;
+    // The same Export bundle sends the byte-identical request and returns the same export once.
+    const reread = handoffRead<Candidates>(owner, value => value.records_total === 2);
+    const retried = await handoffExport<Record<string, unknown>>(owner);
+    expect(retried.request.postData()).toBe(dropped.body);
+    expect(retried.response.ok(), retried.text).toBe(true);
+    expect((JSON.parse(retried.text) as Receipt).export).toBe(2);
+    await expect(exportStatus(owner)).toHaveCount(0);
+    await expect(handoffPanel(owner).getByText(formUnknown, { exact: true })).toHaveCount(0);
+    const read = (await reread).value;
     expect(read.records.map(record => record.export)).toEqual([2, 1]);
     expect(read.records[0]).toMatchObject({ export: 2, redelivers: 1, delivery: null });
     expect(read.records[1].redelivered_as).toEqual([{ export: 2, delivered: false }]);
@@ -298,7 +302,7 @@ test("a re-delivery opens from the delivered head with its target locked and eve
   }
 });
 
-test("a source withdrawn after delivery shows the withdrawn-sources count and the copies notice without any title, a re-delivery preview leaves the unavailable PRD draft out, and a removed member gets Topic unavailable with no record", async ({ browser }) => {
+test("a source withdrawn after delivery shows the withdrawn-sources count and the copies notice without any title, a re-delivery preview leaves the unavailable PRD draft out, and a removed member gets the frame's refusal, the same as for a topic that does not exist, with no record", async ({ browser }) => {
   test.setTimeout(600_000);
   const d = await delivered(browser, "handoff-withdrawn", false);
   try {
@@ -323,7 +327,9 @@ test("a source withdrawn after delivery shows the withdrawn-sources count and th
       // Neither the material's title nor any text of it is on this screen.
       await noLeaks(page, [claims.text.material]);
     }
+    const candidatesRead = owner.waitForResponse(response => response.url().includes("read_handoff_candidates_reflected") && response.ok());
     const read = (await openHandoff<Candidates>(owner, topic)).value;
+    const candidatesRequest = (await candidatesRead).request();
     expect(read.records[0].comparison?.withdrawn_sources).toBe(true);
     expect(JSON.stringify(read)).not.toContain(claims.text.material);
 
@@ -339,20 +345,21 @@ test("a source withdrawn after delivery shows the withdrawn-sources count and th
     await expect(exportButton(owner)).toBeDisabled();
     await noLeaks(owner, [claims.text.material]);
 
-    // The observer is removed from the topic: the screen answers Topic unavailable and shows no record, target, purpose or digest.
+    // The observer is removed from the topic: every address of it answers with the frame's one refusal, the same as for a topic that does not
+    // exist, and shows no record, target, purpose or digest; the candidate read is `not found` for them, naming nothing.
     const outside = seedTopicAccounts(directory, `handoff-withdrawn-outside-${d.fixture.unique}`, {
       owner: OWNER, title: `Handoff outside ${d.fixture.unique}`, purpose: "Give the owner an account lookup", members: [], related: [{ handle: OWNER, reason: `Owns the outside topic ${d.fixture.unique}` }],
     });
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", "tracer_observer"]);
-    const [denied] = await Promise.all([
-      observer.waitForResponse(candidate => candidate.url().includes("read_handoff_candidates_reflected")),
-      observer.goto(routes.handoff(topic)),
-    ]);
-    expect(denied.ok()).toBe(false);
-    const deniedText = await denied.text();
-    expect(deniedText).toContain("not found");
-    for (const secret of [target, purpose, sha, "Sources used by"]) expect(deniedText).not.toContain(secret);
-    await expect(unavailable(observer)).toBeVisible(cliLive);
+    const nowhere = randomUUID();
+    const refused = await refusedTopicRead(observer, routes.handoff(topic), topic);
+    expect(refused).toBe(await refusedTopicRead(observer, routes.handoff(nowhere), nowhere));
+    await refusedTopicRead(observer, routes.handoff(topic), topic);
+    for (const secret of [target, purpose, sha, "Sources used by"]) expect(refused).not.toContain(secret);
+    const denied = await replay(observer, candidatesRequest, candidatesRequest.postDataJSON());
+    expect(denied.ok).toBe(false);
+    expect(denied.text).toContain("not found");
+    for (const secret of [target, purpose, sha, "Sources used by"]) expect(denied.text).not.toContain(secret);
     await expect(handoffRecords(observer)).toHaveCount(0);
     await noLeaks(observer, [target, purpose, sha, "Sources used by", compareHeading, noRecall]);
     // Positive fence: the remaining member still reads the record and its comparison.

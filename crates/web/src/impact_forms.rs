@@ -84,6 +84,8 @@ pub(crate) fn impact_reads(
         concepts: None,
         impact: Some(impact),
         executions,
+        artifacts: None,
+        handoff: None,
     }
 }
 
@@ -103,6 +105,8 @@ pub(crate) fn execution_reads(
         concepts: None,
         impact,
         executions: Some(executions),
+        artifacts: None,
+        handoff: None,
     }
 }
 

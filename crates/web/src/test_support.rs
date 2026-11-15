@@ -183,12 +183,67 @@ pub(crate) fn provide_frame_attention(
     executions: Option<ideapot_wire::execution::ExecutionsWire>,
     attention: Option<ideapot_wire::AttentionListWire>,
 ) -> crate::topic_frame::TopicFrameState {
+    provide_frame_artifacts(
+        data,
+        FrameReads {
+            understanding,
+            agreement,
+            concepts,
+            impact,
+            executions,
+            attention,
+            artifacts: None,
+            handoff: None,
+            handoff_failed: false,
+        },
+    )
+}
+
+/// What a test frame holds as applied reads; a read given none has not
+/// started (the concepts, impact, attention and artifacts reads wait for
+/// their screens) or has not answered.
+#[cfg(feature = "server")]
+#[derive(Default)]
+pub(crate) struct FrameReads {
+    pub(crate) understanding: Option<ideapot_wire::understanding::TopicUnderstandingWire>,
+    pub(crate) agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
+    pub(crate) concepts: Option<ideapot_wire::concept::ConceptsWire>,
+    pub(crate) impact: Option<ideapot_wire::impact::ImpactReviewWire>,
+    pub(crate) executions: Option<ideapot_wire::execution::ExecutionsWire>,
+    pub(crate) attention: Option<ideapot_wire::AttentionListWire>,
+    /// The artifacts and handoff reads: given either, a screen of the
+    /// artifacts area has opened (both reads started).
+    pub(crate) artifacts: Option<ideapot_wire::artifact::ArtifactsWire>,
+    pub(crate) handoff: Option<ideapot_wire::delivery::HandoffCandidatesWire>,
+    /// The handoff read's latest result is a transient failure (over the
+    /// applied `handoff`, if one is given); it fails once the frame runs.
+    pub(crate) handoff_failed: bool,
+}
+
+/// [`provide_frame_attention`] with every read the frame makes given (see
+/// [`FrameReads`]).
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame_artifacts(
+    data: &ideapot_wire::workbench::TopicWorkbenchWire,
+    reads: FrameReads,
+) -> crate::topic_frame::TopicFrameState {
     use crate::topic_frame::{
-        panel_read_refused, use_workbench_forms, AgreementSnapshot, ConceptsSnapshot,
-        DetailRequest, ExecutionsSnapshot, FrameLatch, ImpactSnapshot, PanelRead, PanelSnapshot,
-        ReadResult, ReadState, TopicFrameState, UnderstandingSnapshot, WorkbenchRead,
-        WorkbenchResult, WorkbenchSnapshot,
+        panel_read_refused, use_workbench_forms, AgreementSnapshot, ArtifactsSnapshot,
+        ConceptsSnapshot, DetailRequest, ExecutionsSnapshot, FrameLatch, HandoffSnapshot,
+        ImpactSnapshot, PanelRead, PanelSnapshot, ReadResult, ReadState, TopicFrameState,
+        UnderstandingSnapshot, WorkbenchRead, WorkbenchResult, WorkbenchSnapshot,
     };
+    let FrameReads {
+        understanding,
+        agreement,
+        concepts,
+        impact,
+        executions,
+        attention,
+        artifacts,
+        handoff,
+        handoff_failed,
+    } = reads;
     let detail_request = use_signal(|| None::<DetailRequest>);
     let latch = use_signal(FrameLatch::default);
     let workbench_revision = use_signal(|| 0_u64);
@@ -305,6 +360,40 @@ pub(crate) fn provide_frame_attention(
         seen: use_signal(|| None),
         announcement: use_signal(String::new),
     };
+    // Unless a screen of the artifacts area has opened, its two reads have
+    // not started.
+    let artifacts_resource: Resource<ReadResult<ArtifactsSnapshot>> =
+        use_resource(std::future::pending);
+    let handoff_resource: Resource<ReadResult<HandoffSnapshot>> =
+        use_resource(move || async move {
+            if handoff_failed {
+                Err(ServerFnError::new("offline"))
+            } else {
+                std::future::pending().await
+            }
+        });
+    let artifacts_active = use_signal(|| artifacts.is_some() || handoff.is_some());
+    let artifacts_state = use_signal(move || ReadState {
+        last: artifacts.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c4".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let handoff_state = use_signal(move || ReadState {
+        last: handoff.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c5".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let artifacts_revision = use_signal(|| 0_u64);
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     let workbench_forms = use_workbench_forms(workbench_revision);
@@ -314,6 +403,10 @@ pub(crate) fn provide_frame_attention(
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
     let concept_forms = crate::concept_forms::use_concept_forms(concepts_revision);
     let impact_forms = crate::impact_forms::use_impact_forms(impact_revision, agreement_revision);
+    let artifact_forms = crate::artifact_forms::use_artifact_forms(artifacts_revision);
+    // The external handoff's state, with the app layout's store of kept
+    // requests and requests that never answer.
+    let handoff = crate::handoff_forms::use_idle_handoff(data.topic_id.to_string());
     use_context_provider(|| TopicFrameState {
         detail_request,
         workbench_revision,
@@ -374,6 +467,23 @@ pub(crate) fn provide_frame_attention(
         impact_active,
         impact_forms,
         attention,
+        artifacts: PanelRead {
+            resource: artifacts_resource,
+            state: artifacts_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(artifacts_active),
+        },
+        handoff_read: PanelRead {
+            resource: handoff_resource,
+            state: handoff_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(artifacts_active),
+        },
+        artifacts_active,
+        artifact_forms,
+        handoff,
         share_material,
     })
 }

@@ -4,53 +4,54 @@
 //!
 //! A request keeps its command id until a definite answer: a lost response
 //! leaves its outcome unknown, and only that exact request (same command id,
-//! same body) is sent again to confirm it. Reloads, candidate and record
+//! same body) is sent again to confirm it. Reads again, candidate and record
 //! refetches and live updates never touch it; only a definite refusal or a
 //! success ends it (the next attempt has a new command id), and lost access
-//! drops it with everything else the screen held.
+//! drops it with everything else the frame held.
 //!
 //! The unresolved requests (never what a read or an answer returned) are
-//! also kept in [`HandoffCommands`], provided above the protected route
-//! subtree that every access recheck remounts, so a remount (an SSE
-//! reconnect starts with one) restores them instead of losing them; a full
-//! page reload does lose them.
+//! also kept in [`HandoffCommands`], provided by the app layout above the
+//! protected route subtree that every access recheck remounts, so a remount
+//! (an SSE reconnect starts with one) restores them in the new topic frame
+//! instead of losing them; a full page reload does lose them.
 use crate::command::CONFLICT;
+use crate::i18n::Msg;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::delivery::{HandoffDeliveryRequestWire, HandoffExportRequestWire};
 use std::collections::BTreeMap;
 
-/// How the candidate and record read stands for this render.
+/// How the frame's candidate and record read stands for this render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReadState {
+pub(crate) enum ReadState {
     Loading,
     Ready,
     /// The read failed without saying the topic is gone: nothing it read
     /// before may stay on screen as if current.
     Failed,
-    /// The topic is gone for this member (a "not found" from any read or
-    /// command).
+    /// The topic is gone for this member (a coded refusal of the frame).
     Denied,
 }
 
-/// `lost` is set by a command that found the topic gone; it holds until the
-/// route is opened again.
-pub(super) fn read_state<T>(lost: bool, response: Option<&Result<T, ServerFnError>>) -> ReadState {
-    if lost {
-        return ReadState::Denied;
-    }
-    match response {
-        None => ReadState::Loading,
-        Some(Ok(_)) => ReadState::Ready,
-        Some(Err(error)) if super::read_denied(error) => ReadState::Denied,
-        Some(Err(_)) => ReadState::Failed,
+/// The state of the frame's handoff read (`PanelRead`): `refused` is the
+/// frame's refusal in force, `failed` that its latest read failed, `answered`
+/// that a read has been applied.
+pub(crate) fn read_state(refused: bool, failed: bool, answered: bool) -> ReadState {
+    if refused {
+        ReadState::Denied
+    } else if failed {
+        ReadState::Failed
+    } else if answered {
+        ReadState::Ready
+    } else {
+        ReadState::Loading
     }
 }
 
 /// What the screen may show of the last good read: nothing after a failed
 /// or denied read, so a failed read never shows candidates or records (or
 /// "nothing exported") as if current.
-pub(super) fn visible<T>(read: ReadState, snapshot: Option<T>) -> Option<T> {
+pub(crate) fn visible<T>(read: ReadState, snapshot: Option<T>) -> Option<T> {
     match read {
         ReadState::Failed | ReadState::Denied => None,
         ReadState::Loading | ReadState::Ready => snapshot,
@@ -59,11 +60,12 @@ pub(super) fn visible<T>(read: ReadState, snapshot: Option<T>) -> Option<T> {
 
 /// How a command failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum CommandFailure {
+pub(crate) enum CommandFailure {
     /// "not found": the topic is gone for this member.
     Lost,
-    /// Definitely not recorded, in the member's words.
-    Refused(&'static str),
+    /// Definitely not recorded, in the catalog's words or the server's own
+    /// sentence.
+    Refused(Msg),
     /// Definitely not recorded, in the server's own sentence, which names an
     /// export number (a re-delivery refusal).
     Told(String),
@@ -74,32 +76,34 @@ pub(super) enum CommandFailure {
 /// `conflict` words a definite conflict; `known` finds the server's own
 /// refusals. Any other message and any transport failure leave the outcome
 /// unknown.
-pub(super) fn command_failure(
+pub(crate) fn command_failure(
     error: &ServerFnError,
-    conflict: &'static str,
+    conflict: Msg,
     known: impl Fn(&str) -> Option<&'static str>,
 ) -> CommandFailure {
     let ServerFnError::ServerError { message, .. } = error else {
         return CommandFailure::Unknown;
     };
-    if message == "not found" {
+    if message == crate::command::NOT_FOUND {
         return CommandFailure::Lost;
     }
     if message == CONFLICT {
         return CommandFailure::Refused(conflict);
     }
-    known(message.as_str()).map_or(CommandFailure::Unknown, CommandFailure::Refused)
+    known(message.as_str()).map_or(CommandFailure::Unknown, |text| {
+        CommandFailure::Refused(Msg::ServerSentence(text.to_owned()))
+    })
 }
 
-/// The text of `texts` equal to `message`, as the screen's own constant.
-pub(super) fn known_text(texts: &[&'static str], message: &str) -> Option<&'static str> {
+/// The text of `texts` equal to `message`, as the wire's own constant.
+pub(crate) fn known_text(texts: &[&'static str], message: &str) -> Option<&'static str> {
     texts.iter().find(|text| **text == message).copied()
 }
 
-/// What a settled answer asks of the screen.
+/// What a settled answer asks of the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Settled {
-    /// The answer belongs to a request the screen already dropped.
+pub(crate) enum Settled {
+    /// The answer belongs to a request the frame already dropped.
     Ignored,
     /// The topic is gone: everything protected goes.
     Lost,
@@ -111,13 +115,13 @@ pub(super) enum Settled {
 
 /// The retained request of one command.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Attempt<R> {
+pub(crate) struct Attempt<R> {
     /// The exact request sent, kept until the server settles it.
-    pub(super) retained: Option<R>,
-    pub(super) pending: bool,
-    pub(super) unknown: bool,
+    pub(crate) retained: Option<R>,
+    pub(crate) pending: bool,
+    pub(crate) unknown: bool,
     /// Moves when access is lost, so an answer still on its way is dropped.
-    pub(super) generation: u64,
+    pub(crate) generation: u64,
 }
 
 impl<R> Default for Attempt<R> {
@@ -133,13 +137,13 @@ impl<R> Default for Attempt<R> {
 
 impl<R: Clone> Attempt<R> {
     /// Sent or unconfirmed: no new attempt may start.
-    pub(super) fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         self.pending || self.unknown
     }
 
     /// A new attempt with a fresh command id: none while a request is in
     /// flight or its outcome is unknown.
-    pub(super) fn start(&mut self, build: impl FnOnce(Uuid) -> R) -> Option<(R, u64)> {
+    pub(crate) fn start(&mut self, build: impl FnOnce(Uuid) -> R) -> Option<(R, u64)> {
         if self.busy() {
             return None;
         }
@@ -150,7 +154,7 @@ impl<R: Clone> Attempt<R> {
     }
 
     /// The exact retained request, to confirm an unknown outcome.
-    pub(super) fn recover(&mut self) -> Option<(R, u64)> {
+    pub(crate) fn recover(&mut self) -> Option<(R, u64)> {
         if self.pending || !self.unknown {
             return None;
         }
@@ -160,8 +164,8 @@ impl<R: Clone> Attempt<R> {
     }
 
     /// Settles the answer to the request sent under `generation`: `None` is
-    /// a success. Returns `false` for an answer the screen already dropped.
-    pub(super) fn settle(&mut self, generation: u64, failure: Option<&CommandFailure>) -> bool {
+    /// a success. Returns `false` for an answer the frame already dropped.
+    pub(crate) fn settle(&mut self, generation: u64, failure: Option<&CommandFailure>) -> bool {
         if generation != self.generation || !self.pending {
             return false;
         }
@@ -181,13 +185,13 @@ impl<R: Clone> Attempt<R> {
     }
 
     /// Nothing is retained or on its way.
-    pub(super) fn is_clear(&self) -> bool {
+    pub(crate) fn is_clear(&self) -> bool {
         self.retained.is_none() && !self.pending && !self.unknown
     }
 
     /// Lost access: the request goes, and an answer still on its way is
     /// dropped.
-    pub(super) fn forget(&mut self) {
+    pub(crate) fn forget(&mut self) {
         if self.is_clear() {
             return;
         }
@@ -197,10 +201,10 @@ impl<R: Clone> Attempt<R> {
         };
     }
 
-    /// The screen that sent a pending request was unmounted, and its task
+    /// The frame that sent a pending request was unmounted, and its task
     /// with it: whether the server recorded the request is unknown, and an
     /// answer to it can no longer arrive.
-    pub(super) fn orphaned(&mut self) {
+    pub(crate) fn orphaned(&mut self) {
         if self.pending {
             self.pending = false;
             self.unknown = true;
@@ -212,20 +216,20 @@ impl<R: Clone> Attempt<R> {
 /// One topic's unresolved handoff requests: requests the member made, never
 /// a read or an answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Unresolved {
-    pub(super) export: Attempt<HandoffExportRequestWire>,
-    pub(super) delivery: Attempt<HandoffDeliveryRequestWire>,
+pub(crate) struct Unresolved {
+    pub(crate) export: Attempt<HandoffExportRequestWire>,
+    pub(crate) delivery: Attempt<HandoffDeliveryRequestWire>,
 }
 
 impl Unresolved {
-    pub(super) fn is_clear(&self) -> bool {
+    pub(crate) fn is_clear(&self) -> bool {
         self.export.is_clear() && self.delivery.is_clear()
     }
 }
 
 /// Keeps `value` as the topic's unresolved requests; a topic with none
 /// leaves no entry.
-pub(super) fn kept(entries: &mut BTreeMap<Uuid, Unresolved>, topic: Uuid, value: Unresolved) {
+pub(crate) fn kept(entries: &mut BTreeMap<Uuid, Unresolved>, topic: Uuid, value: Unresolved) {
     if value.is_clear() {
         entries.remove(&topic);
     } else {
@@ -233,9 +237,9 @@ pub(super) fn kept(entries: &mut BTreeMap<Uuid, Unresolved>, topic: Uuid, value:
     }
 }
 
-/// The topic's unresolved requests for a newly mounted screen: a request
-/// that was on its way when the previous screen unmounted is unknown now.
-pub(super) fn restored(entries: &mut BTreeMap<Uuid, Unresolved>, topic: Uuid) -> Unresolved {
+/// The topic's unresolved requests for a newly mounted frame: a request
+/// that was on its way when the previous frame unmounted is unknown now.
+pub(crate) fn restored(entries: &mut BTreeMap<Uuid, Unresolved>, topic: Uuid) -> Unresolved {
     let mut value = entries.remove(&topic).unwrap_or_default();
     value.export.orphaned();
     value.delivery.orphaned();
@@ -245,7 +249,7 @@ pub(super) fn restored(entries: &mut BTreeMap<Uuid, Unresolved>, topic: Uuid) ->
 
 /// The unresolved handoff requests of every topic, owned by the app layout
 /// above the protected route subtree.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct HandoffCommands {
     entries: Signal<BTreeMap<Uuid, Unresolved>>,
 }
@@ -257,14 +261,14 @@ pub(crate) fn use_handoff_commands_provider() {
 }
 
 impl HandoffCommands {
-    pub(super) fn restore(mut self, topic: Option<Uuid>) -> Unresolved {
+    pub(crate) fn restore(mut self, topic: Option<Uuid>) -> Unresolved {
         match topic {
             Some(topic) => restored(&mut self.entries.write(), topic),
             None => Unresolved::default(),
         }
     }
 
-    pub(super) fn keep(
+    pub(crate) fn keep(
         mut self,
         topic: Option<Uuid>,
         export: &Attempt<HandoffExportRequestWire>,
@@ -286,26 +290,20 @@ impl HandoffCommands {
             kept(&mut self.entries.write(), topic, value);
         }
     }
-}
 
-/// Shown while a request's outcome is unknown, outside every form and
-/// disclosure, so a reload or a live change cannot hide it or replace the
-/// request it sends again.
-#[component]
-pub(super) fn Recovery(
-    id: &'static str,
-    text: &'static str,
-    label: &'static str,
-    pending: bool,
-    onretry: EventHandler<()>,
-) -> Element {
-    rsx! {
-        div { id: "{id}", class: "mt-4",
-            p { id: "{id}-unknown", role: "alert", "{text}" }
-            button { id: "{id}-retry", r#type: "button", class: "mt-2 rounded border border-rule px-4 py-3", "aria-describedby": "{id}-unknown", disabled: pending,
-                onclick: move |_| onretry.call(()),
-                "{label}"
-            }
+    /// A coded refusal of the topic: nothing it kept survives, here either.
+    pub(crate) fn clear(mut self, topic: Option<Uuid>) {
+        let Some(topic) = topic else {
+            return;
+        };
+        if self.entries.peek().contains_key(&topic) {
+            self.entries.write().remove(&topic);
         }
+    }
+
+    /// What the store keeps for `topic` (the tests read it).
+    #[cfg(test)]
+    pub(crate) fn of(self, topic: Uuid) -> Option<Unresolved> {
+        self.entries.peek().get(&topic).cloned()
     }
 }

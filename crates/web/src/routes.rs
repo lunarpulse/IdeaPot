@@ -17,7 +17,6 @@
 use dioxus::prelude::*;
 
 use crate::app_shell::AppLayout;
-use crate::artifacts::{Artifacts, Handoff};
 use crate::client_relay::ClientRelay;
 use crate::components::shell::SheetPanel;
 use crate::context_header::{ContentView, HeaderFacts, PurposeChange, TopicContext};
@@ -1556,15 +1555,15 @@ pub enum Route {
     Concepts { topic_id: String },
     #[route("/topics/:topic_id/impact", crate::impact_review::ImpactArea)]
     ImpactReview { topic_id: String },
+    #[route("/topics/:topic_id/artifacts", crate::artifact_panel::ArtifactsArea)]
+    Artifacts { topic_id: String },
+    #[route("/topics/:topic_id/handoff", crate::handoff_area::HandoffArea)]
+    Handoff { topic_id: String },
     #[end_layout]
     #[route("/topics/:topic_id/sharing-settings")]
     SharingSettings { topic_id: String },
     #[route("/topics/:topic_id/client-relay")]
     ClientRelay { topic_id: String },
-    #[route("/topics/:topic_id/artifacts")]
-    Artifacts { topic_id: String },
-    #[route("/topics/:topic_id/handoff")]
-    Handoff { topic_id: String },
     #[route("/:..segments")]
     NotFound { segments: Vec<String> },
 }
@@ -1615,10 +1614,12 @@ impl ChromeModal {
     }
 }
 
-/// The layout of the topic's six screens (overview, evidence and claims,
-/// understanding and stance, decision, concepts, impact). It keeps one frame
-/// per topic id, so the reads, the private AI panel with its forms, the
-/// sharing selection and preview, and every draft outlive a move between
+/// The layout of the topic's eight addresses, its seven areas (overview,
+/// evidence and claims, understanding and stance, decision, concepts,
+/// impact, and artifacts with its two screens: the drafts and the external
+/// handoff). It keeps one frame per topic id, so the reads, the private AI
+/// panel with its forms, the sharing selection and preview, every draft and
+/// the handoff's choice, preview and kept requests outlive a move between
 /// those screens. The panel is a column beside the area, opened from the
 /// context header; the sharing preview opens at the head of the area's
 /// column.
@@ -1661,7 +1662,19 @@ fn area_route(area: Area, topic_id: String) -> Route {
         Area::Decision => Route::Decision { topic_id },
         Area::Concepts => Route::Concepts { topic_id },
         Area::Impact => Route::ImpactReview { topic_id },
+        Area::Artifacts => Route::Artifacts { topic_id },
         _ => Route::Topic { id: topic_id },
+    }
+}
+
+/// The route of the screen of `area` that shows `anchor`: the area's own,
+/// except an export record, which the artifacts area shows on its handoff
+/// screen.
+fn anchor_route(anchor: &str, area: Area, topic_id: String) -> Route {
+    if crate::topic_links::on_handoff_screen(anchor, area) {
+        Route::Handoff { topic_id }
+    } else {
+        area_route(area, topic_id)
     }
 }
 
@@ -1768,6 +1781,32 @@ fn FrameTopic(id: String) -> Element {
     // (`attention.active`) and then live with the frame, so a mark answered
     // after the screen is left, a live change and a refusal are all seen.
     let attention = crate::attention::use_topic_attention(id.clone(), read_again, latch);
+    // The artifacts and handoff reads are the frame's too: they start once a
+    // screen of the artifacts area first opens (`artifacts_active`) and then
+    // live with the frame; a confirmed draft command reads the artifacts
+    // again (`artifacts_revision`), a settled export or delivery the handoff
+    // (`handoff_revision`).
+    let artifacts_active = use_signal(|| false);
+    let artifacts_revision = use_signal(|| 0_u64);
+    let handoff_revision = use_signal(|| 0_u64);
+    let artifacts = crate::topic_frame::use_artifacts_read(
+        id.clone(),
+        crate::topic_frame::ReadTriggers {
+            revision: artifacts_revision,
+            reload: read_again,
+            active: Some(artifacts_active),
+        },
+        latch,
+    );
+    let handoff_read = crate::topic_frame::use_handoff_read(
+        id.clone(),
+        crate::topic_frame::ReadTriggers {
+            revision: handoff_revision,
+            reload: read_again,
+            active: Some(artifacts_active),
+        },
+        latch,
+    );
     let understanding_forms =
         crate::understanding_forms::use_understanding_forms(understanding_revision);
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
@@ -1781,6 +1820,18 @@ fn FrameTopic(id: String) -> Element {
     // whichever screen is shown.
     let impact_forms = crate::impact_forms::use_impact_forms(impact_revision, agreement_revision);
     crate::impact_forms::use_impact_reload(impact_forms, impact, agreement);
+    // And the S-10 draft forms: a confirmed one reads the artifacts again,
+    // and an explicit read again of the artifacts read reaches them whichever
+    // screen is shown.
+    let artifact_forms = crate::artifact_forms::use_artifact_forms(artifacts_revision);
+    crate::artifact_forms::use_artifact_reload(artifact_forms, artifacts);
+    // And the external handoff's choice, preview, export and delivery
+    // statements: a settled command reads the handoff again, the handoff
+    // read's new candidates, failures and explicit reads again reach the
+    // state whichever screen is shown, and the app layout's kept requests of
+    // this topic are restored as unknown on a remount.
+    let handoff = crate::handoff_forms::use_handoff_state(id.clone(), handoff_revision);
+    crate::handoff_forms::use_handoff_reload(handoff, handoff_read);
     // And the decision screen's, with the agreement read they are compared
     // with: a conflicted proposal becomes the revision there.
     let agreement_reload = agreement
@@ -1859,6 +1910,11 @@ fn FrameTopic(id: String) -> Element {
         impact_active,
         impact_forms,
         attention,
+        artifacts,
+        handoff_read,
+        artifacts_active,
+        artifact_forms,
+        handoff,
         share_material,
     });
     use_context_provider(|| AnchorScope {
@@ -1888,7 +1944,7 @@ fn FrameTopic(id: String) -> Element {
             let current = *area.peek();
             let destination = anchor_area(&target, current);
             if destination != current {
-                navigator().push(area_route(destination, topic.clone()));
+                navigator().push(anchor_route(&target, destination, topic.clone()));
                 crate::section_scroll::focus_main_when_settled();
                 if destination != Area::Evidence {
                     crate::section_scroll::scroll_into_view_when_drawn(&target);
@@ -1909,8 +1965,9 @@ fn FrameTopic(id: String) -> Element {
         )
     };
     // A coded refusal of any read removes the protected state: the frame has
-    // one refusal, and every read's retained data and the S-07, S-08, S-06 and
-    // S-09 forms go with it (see `use_frame_refusal`).
+    // one refusal, and every read's retained data, the S-07, S-08, S-06, S-09
+    // and S-10 forms and the handoff's kept requests go with it (see
+    // `use_frame_refusal`).
     let purge_workbench = use_callback(move |refusal: crate::refusal::Refusal| {
         let mut retained = workbench.state;
         retained.write().purge(refusal);
@@ -1924,10 +1981,14 @@ fn FrameTopic(id: String) -> Element {
             concepts,
             impact,
             executions,
+            artifacts,
+            handoff_read,
             understanding_forms,
             agreement_forms,
             concept_forms,
             impact_forms,
+            artifact_forms,
+            handoff,
             assistant,
             sharing,
             expert,
@@ -1987,6 +2048,8 @@ fn FrameTopic(id: String) -> Element {
         impact.status(),
         executions.status(),
         attention.read.status(),
+        artifacts.status(),
+        handoff_read.status(),
     ]);
     // The header's purpose and versions: the applied workbench read of this
     // topic, only while the frame shows an accessible topic.

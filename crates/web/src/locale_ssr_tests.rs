@@ -2569,6 +2569,38 @@ fn text_of(html: &str) -> String {
     out
 }
 
+/// The generated draft parts an impact row and a concept correction list
+/// (S-09's draft lines, now the catalog's) in Korean; the server's cause and
+/// the part's heading stay as they came. The English render is the control.
+#[test]
+fn generated_draft_lines_come_from_the_catalog() {
+    use crate::impact_review::tests::render_draft_list;
+    let ko = render_draft_list(Text::new(UiLocale::Ko));
+    let mut from = 0;
+    for part in [
+        "PRD 초안 v2",
+        "<p>영향받은 부분: Premises and evidence</p>",
+        "<p>원인: Invariant 1 was revised: version 1 → 2.</p>",
+        "산출물 초안 열기</a>",
+        "<p>영향받은 부분: 미확정</p>",
+    ] {
+        let at = ko[from..]
+            .find(part)
+            .unwrap_or_else(|| panic!("{part} after {from}: {ko}"));
+        from += at + part.len();
+    }
+    let en = render_draft_list(Text::new(UiLocale::En));
+    for english in [
+        "Affected part:",
+        "Cause:",
+        "Open the artifact draft",
+        "draft v2",
+    ] {
+        assert!(en.contains(english), "control {english}: {en}");
+        assert!(!ko.contains(english), "{english}: {ko}");
+    }
+}
+
 /// The impact area in Korean: the summary (what to do, what changed), the
 /// current decision state, the participation scope, the change rows, the
 /// reconsiderations and the executions, their headings, lines and ways to
@@ -2834,4 +2866,222 @@ fn the_decision_area_reconsideration_renders_korean() {
         korean.contains("“Pilot log” changed at Topic v7."),
         "{korean}"
     );
+}
+
+/// The artifacts screen in Korean: the panel's heading, scope, summary,
+/// official content and draft records are the catalog's Korean, and no
+/// catalog English is left; the drafts' kinds, the parts and the server's
+/// sentences stay as they came. The English render is the control.
+#[test]
+fn the_artifacts_screen_renders_korean() {
+    use crate::artifact_panel::tests::render_area_in;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = render_area_in(ko);
+    let english = render_area_in(en);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::ArtifactsBoundary,
+            Msg::GenerateOpen,
+            Msg::OpenOfficialContent,
+            Msg::NotDeliveredLine { export: 1 },
+            Msg::PrepareHandoff,
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::ArtifactsHeading,
+            Msg::ReviewHeading,
+            Msg::StatusHeading,
+            Msg::HandoffSummaryHeading,
+            Msg::DraftsHeading,
+        ],
+    );
+    // Left as they came: the generated sections' headings (`Unconfirmed`,
+    // `Premises and evidence`), their lineage lines (`Premise claim ·
+    // Conditional assumption · v1`, `Evidence · Verified fact · v3`,
+    // `Agreed to the official wording · v2 · owner`) and the generated
+    // text's own label quoted in the catalog's sentence.
+    assert_eq!(
+        s10_english_left(
+            &korean,
+            &[
+                "Verified fact",
+                "Conditional assumption",
+                "Unconfirmed",
+                "Agree",
+                "wording",
+                "Evidence",
+                "Condition",
+                "Premises",
+                "Draft — not official content",
+            ],
+        ),
+        Vec::<String>::new(),
+        "{korean}"
+    );
+    // The scope sentence is Korean (its English has an apostrophe the
+    // renderer escapes, so it is compared escaped).
+    assert!(
+        korean.contains(Text::new(UiLocale::Ko).get(Msg::ArtifactsScope).as_ref()),
+        "{korean}"
+    );
+    assert!(
+        english.contains(
+            &Text::new(UiLocale::En)
+                .get(Msg::ArtifactsScope)
+                .replace('\'', "&#39;")
+        ),
+        "{english}"
+    );
+    assert!(!korean.contains("topic&#39;s official content"), "{korean}");
+    // The kinds are the server's labels in both languages.
+    for kept in ["PRD", "UX", "Epic", "Story"] {
+        assert!(korean.contains(kept), "{kept}: {korean}");
+    }
+}
+
+/// The five S-10 forms open in their error state in Korean (the generation,
+/// an update, a mark, the choice of a handoff and a delivery statement),
+/// with the shown preview, its permission panel, the execution area and the
+/// records: the opening buttons, form names, labels, problems, counts,
+/// submits, notes and the permission rows are Korean and none of their
+/// English values is left; what the member typed, the items' titles and the
+/// server's sentences stay as they came. The English render is the control.
+#[test]
+fn the_five_s10_forms_open_with_problems_and_the_preview_render_korean() {
+    use crate::artifact_forms::tests::render_open_forms_in;
+    use crate::handoff_forms::tests::render_screen_in;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = format!("{}{}", render_open_forms_in(ko), render_screen_in(ko));
+    let english = format!("{}{}", render_open_forms_in(en), render_screen_in(en));
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            // The artifact forms.
+            Msg::GenerateOpen,
+            Msg::UpdateOpen,
+            Msg::MarkOpen,
+            Msg::GenerateFormName,
+            Msg::UpdateFormName,
+            Msg::MarkFormName,
+            Msg::GenerateSubmit,
+            Msg::UpdateSubmit {
+                kind: "PRD".into(),
+                version: 2,
+            },
+            Msg::MarkSubmit {
+                kind: "PRD".into(),
+                version: 2,
+            },
+            Msg::GenerateHelp,
+            Msg::UpdateHelp,
+            Msg::MarkHelp,
+            Msg::ChooseDraftKind,
+            Msg::MarkConfirmMissing,
+            Msg::MarkConfirmLabel {
+                kind: "PRD".into(),
+                version: 2,
+            },
+            Msg::ReviewedRequest {
+                kind: "PRD".into(),
+                version: 2,
+            },
+            Msg::FormChooseExplicitly,
+            Msg::FormUnknown,
+            // The choice of a handoff.
+            Msg::ChooseOpen,
+            Msg::ChooseFormName,
+            Msg::PreviewSubmit,
+            Msg::TargetHelp,
+            Msg::HandoffTargetRequired,
+            Msg::HandoffPurposeRequired,
+            Msg::HandoffNoItems,
+            Msg::ItemConfirm,
+            Msg::FormInvalid(3),
+            // The preview, its permission panel and the execution area.
+            Msg::ContextVersion { topic_version: 9 },
+            Msg::HandoffPermissionHeading,
+            Msg::PermIncludedValue,
+            Msg::PermAllowsValue,
+            Msg::PermCopiesValue,
+            Msg::BundleSha { sha: SHA.into() },
+            Msg::ExportNotice,
+            Msg::ExportSubmit,
+            // The records and the delivery statement of export 2.
+            Msg::RecordsBoundary,
+            Msg::NotRecordedDelivered,
+            Msg::DeliveryOpen,
+            Msg::DeliveryFormName { export: 2 },
+            Msg::DeliverySubmit,
+            Msg::DeliveryHelp,
+            Msg::DeliveryAcknowledgement {
+                prefix: "a".repeat(12),
+            },
+            Msg::DeliveryDateRequired,
+            Msg::DeliveryConfirmFile,
+            Msg::FormInvalid(2),
+            Msg::FormInvalid(1),
+            // The screen around them.
+            Msg::HandoffScope,
+            Msg::HandoffBoundary,
+            Msg::BackToDrafts,
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::DraftKindLabel,
+            Msg::TargetLabel,
+            Msg::HandoffPurposeLabel,
+            Msg::DeliveredOnLabel,
+            Msg::PermRecipient,
+            Msg::PermIncluded,
+            Msg::PermAllows,
+            Msg::PermCopies,
+            Msg::IncludedHeading,
+            Msg::RecordsHeading,
+            Msg::HandoffHeading,
+        ],
+    );
+    // Left as they came: a part's heading (`Premises and evidence`), the
+    // item's title (`Official record v2`) and lineage (`Lineage: …`), and the
+    // Korean `묶음 SHA-256: …`.
+    assert_eq!(
+        s10_english_left(
+            &korean,
+            &["SHA-256: ", "Premises", "Official record", "Lineage"]
+        ),
+        Vec::<String>::new(),
+        "{korean}"
+    );
+    // What the member typed and the server's titles stay as they came; the
+    // kinds' values are the server's tokens.
+    for kept in [
+        "Implementation agent",
+        "Plan the pilot",
+        "Official record v2",
+        "value=\"prd\"",
+    ] {
+        assert!(korean.contains(kept), "{kept}: {korean}");
+    }
+}
+
+/// The bundle digest the handoff screen's preview shows.
+const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The catalog's English values left in an S-10 Korean render's text, apart
+/// from `server`: words that are only parts of what the server or the
+/// member wrote (a part's heading, a generated section's heading and its
+/// lineage lines, an item's title and lineage) or of a Korean value.
+fn s10_english_left(korean: &str, server: &[&str]) -> Vec<String> {
+    english_values_missing_from(&visible_text(korean))
+        .into_iter()
+        .filter(|value| !server.contains(&value.as_str()))
+        .collect()
 }

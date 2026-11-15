@@ -14,9 +14,11 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::{AgreementActionWire, ReconsiderationStatusWire, TopicAgreementWire};
+use ideapot_wire::artifact::{ArtifactStatusWire, ArtifactsWire};
 use ideapot_wire::concept::{
     ConceptsWire, LinkTargetChoiceWire, LinkTargetKindWire, MeaningEndWire,
 };
+use ideapot_wire::delivery::HandoffCandidatesWire;
 use ideapot_wire::execution::ExecutionsWire;
 use ideapot_wire::impact::ImpactReviewWire;
 use ideapot_wire::understanding::{TopicUnderstandingWire, UnderstandingActionWire};
@@ -170,8 +172,8 @@ pub(crate) fn FormStatusLine(id: String, status: Option<FormStatus>) -> Element 
 /// The reads a confirmed record can be found in: the topic workbench for the
 /// S-02 and S-05 records, the understanding and agreement reads for the S-07
 /// and S-08 ones, the concepts read for the S-06 ones, the impact and
-/// executions reads for the S-09 ones. A read that is not there holds
-/// nothing.
+/// executions reads for the S-09 ones, the artifacts and handoff reads for
+/// the S-10 ones. A read that is not there holds nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LandingReads {
     pub(crate) workbench: Option<Rc<TopicWorkbenchWire>>,
@@ -191,6 +193,10 @@ pub(crate) struct LandingReads {
     /// The executions read (an execution registered, its progress, its
     /// completion or a judgment on it).
     pub(crate) executions: Option<Rc<ExecutionsWire>>,
+    /// The artifacts read (a draft generated, updated or marked).
+    pub(crate) artifacts: Option<Rc<ArtifactsWire>>,
+    /// The handoff read (a delivery recorded on an export).
+    pub(crate) handoff: Option<Rc<HandoffCandidatesWire>>,
 }
 
 impl LandingReads {
@@ -206,6 +212,8 @@ impl LandingReads {
             concepts: None,
             impact: None,
             executions: None,
+            artifacts: None,
+            handoff: None,
         }
     }
 }
@@ -375,6 +383,25 @@ pub(crate) enum Landing {
     NoChange {
         reconsideration: u64,
     },
+    /// An S-10 draft generated or made by an update, by its kind's label
+    /// and the version the server answered with (a draft's number is its
+    /// kind's own, never renumbered by a read): the artifacts read holds it
+    /// once that draft is there.
+    ArtifactDraft {
+        kind: String,
+        version: u64,
+    },
+    /// An S-10 draft marked as an official artifact: the read holds it once
+    /// that draft is there and marked.
+    ArtifactMarked {
+        kind: String,
+        version: u64,
+    },
+    /// An S-10 delivery recorded on an export, by the export's number: the
+    /// handoff read holds it once that export's row has a delivery.
+    HandoffDelivered {
+        export: u64,
+    },
 }
 
 /// The element id of an S-07 record: the kind and the random tail of its id.
@@ -402,8 +429,9 @@ impl Landing {
     /// Whether the Official content view hides what the focus is to go to:
     /// the workbench records and the materials (their sections are not drawn
     /// there), not the S-07 and S-08 panels, which the view never hides, nor
-    /// the S-06 and S-09 records (the concepts and impact screens have no
-    /// content views; the decision's reconsideration panel is never hidden).
+    /// the S-06, S-09 and S-10 records (the concepts, impact and artifacts
+    /// screens have no content views; the decision's reconsideration panel is
+    /// never hidden).
     pub(crate) fn hidden_by_official_view(&self) -> bool {
         match self {
             Landing::Claim { .. }
@@ -437,7 +465,10 @@ impl Landing {
             | Landing::LinkRetracted { .. }
             | Landing::ScopeObjection { .. }
             | Landing::Execution { .. }
-            | Landing::NoChange { .. } => false,
+            | Landing::NoChange { .. }
+            | Landing::ArtifactDraft { .. }
+            | Landing::ArtifactMarked { .. }
+            | Landing::HandoffDelivered { .. } => false,
         }
     }
 
@@ -492,6 +523,11 @@ impl Landing {
             }
             Landing::Execution { number, .. } => format!("execution-{number}"),
             Landing::NoChange { .. } => "decision-reconsideration".to_owned(),
+            Landing::ArtifactDraft { kind, version }
+            | Landing::ArtifactMarked { kind, version } => {
+                crate::artifacts::draft_id(kind, *version)
+            }
+            Landing::HandoffDelivered { export } => format!("handoff-record-{export}"),
         }
     }
 
@@ -703,6 +739,27 @@ impl Landing {
                         .any(|held| held.number == *number && held.version >= *version)
                 })
             }
+            Landing::ArtifactDraft { kind, version } => {
+                reads.artifacts.as_deref().is_some_and(|data| {
+                    data.drafts
+                        .iter()
+                        .any(|draft| draft.kind == *kind && draft.version == *version)
+                })
+            }
+            Landing::ArtifactMarked { kind, version } => {
+                reads.artifacts.as_deref().is_some_and(|data| {
+                    data.drafts.iter().any(|draft| {
+                        draft.kind == *kind
+                            && draft.version == *version
+                            && draft.status == ArtifactStatusWire::OfficialMarked
+                    })
+                })
+            }
+            Landing::HandoffDelivered { export } => reads.handoff.as_deref().is_some_and(|data| {
+                data.records
+                    .iter()
+                    .any(|record| record.export == *export && record.delivery.is_some())
+            }),
             Landing::Concept { .. }
             | Landing::Meaning { .. }
             | Landing::ConceptRelation { .. }
@@ -823,7 +880,10 @@ impl Landing {
             | Landing::LinkRetracted { .. }
             | Landing::ScopeObjection { .. }
             | Landing::Execution { .. }
-            | Landing::NoChange { .. } => false,
+            | Landing::NoChange { .. }
+            | Landing::ArtifactDraft { .. }
+            | Landing::ArtifactMarked { .. }
+            | Landing::HandoffDelivered { .. } => false,
         }
     }
 }
@@ -1173,9 +1233,40 @@ pub(crate) fn FormDisclosure(
 ) -> Element {
     let deferred = use_landing(on_demand, data);
     rsx! {
+        FormDisclosureView {
+            base,
+            label,
+            outcome,
+            offered,
+            on_demand,
+            blocked_reason,
+            deferred: deferred(),
+            {children}
+        }
+    }
+}
+
+/// [`FormDisclosure`] without its landing: for a form whose place on the
+/// screen is redrawn while the screen stays (the newest draft of a kind is
+/// replaced by the draft its update created), the focus that follows its
+/// confirmed record is waited for by a component of the screen itself
+/// ([`use_landing`] there), so moving the form never ends the wait.
+/// `deferred` is the landing that waits for the Exploration view, if any.
+#[component]
+pub(crate) fn FormDisclosureView(
+    base: String,
+    label: Msg,
+    outcome: Msg,
+    offered: bool,
+    on_demand: Signal<OnDemand>,
+    #[props(default)] blocked_reason: Option<Msg>,
+    #[props(default)] deferred: Option<Landing>,
+    children: Element,
+) -> Element {
+    rsx! {
         div {
             class: "section stack",
-            "data-focus-deferred": deferred().map(|landing| landing.marker()),
+            "data-focus-deferred": deferred.map(|landing| landing.marker()),
             div { class: "action-row",
                 FormToggle {
                     base: base.clone(),
@@ -2935,6 +3026,8 @@ pub(crate) mod tests {
             concepts: None,
             impact: None,
             executions: None,
+            artifacts: None,
+            handoff: None,
         }
     }
 
@@ -3087,6 +3180,21 @@ pub(crate) mod tests {
                 false,
             ),
             (Landing::NoChange { reconsideration: 1 }, false),
+            (
+                Landing::ArtifactDraft {
+                    kind: "UX".into(),
+                    version: 2,
+                },
+                false,
+            ),
+            (
+                Landing::ArtifactMarked {
+                    kind: "PRD".into(),
+                    version: 2,
+                },
+                false,
+            ),
+            (Landing::HandoffDelivered { export: 1 }, false),
         ]
     }
 
@@ -3909,6 +4017,261 @@ pub(crate) mod tests {
         }
     }
 
+    // ── The S-10 landings, on the artifacts and handoff reads ──
+
+    /// A current draft of `kind` at `version` with `status`.
+    fn artifact_draft(
+        kind: &str,
+        version: u64,
+        status: ArtifactStatusWire,
+    ) -> ideapot_wire::artifact::ArtifactDraftWire {
+        ideapot_wire::artifact::ArtifactDraftWire {
+            kind: kind.into(),
+            version,
+            generated_topic_version: 7,
+            official_version: 1,
+            wording_version: 1,
+            official_topic_version: 5,
+            generated_by: "tracer_owner".into(),
+            standing: ideapot_wire::artifact::DraftStandingWire::Current,
+            status,
+            superseded: false,
+            mark: None,
+            update: None,
+            pending: None,
+            body: Some("Draft — not official content".into()),
+            sections: vec![],
+            impacts: vec![],
+            impacts_unavailable: false,
+        }
+    }
+
+    /// An artifacts read holding UX draft v2 (not marked) and PRD draft v2
+    /// (marked) over PRD draft v1.
+    pub(crate) fn artifacts_read() -> ArtifactsWire {
+        let mut superseded = artifact_draft("PRD", 1, ArtifactStatusWire::Draft);
+        superseded.superseded = true;
+        ArtifactsWire {
+            schema_version: 1,
+            topic_version: 7,
+            read_at_micros: 0,
+            official_stream_version: 1,
+            generated_version: 3,
+            official: None,
+            drafts: vec![
+                artifact_draft("UX", 2, ArtifactStatusWire::Draft),
+                artifact_draft("PRD", 2, ArtifactStatusWire::OfficialMarked),
+                superseded,
+            ],
+        }
+    }
+
+    /// An export record with its delivery, if any.
+    fn export_record(
+        export: u64,
+        delivery: Option<ideapot_wire::delivery::HandoffDeliveryRecordWire>,
+    ) -> ideapot_wire::delivery::HandoffExportRecordWire {
+        ideapot_wire::delivery::HandoffExportRecordWire {
+            export,
+            context_version: 7,
+            item_count: 1,
+            exported_by: "tracer_owner".into(),
+            exported_at_micros: 0,
+            target: "Implementation agent".into(),
+            purpose: "Build the pilot".into(),
+            items: vec!["PRD draft v2".into()],
+            bundle_sha256: "a".repeat(64),
+            delivery,
+            item_refs: vec![],
+            redelivers: None,
+            redelivered_as: vec![],
+            comparison: None,
+        }
+    }
+
+    /// A handoff read whose export 1 is recorded as delivered and export 2
+    /// is not.
+    pub(crate) fn handoff_read() -> HandoffCandidatesWire {
+        HandoffCandidatesWire {
+            schema_version: 1,
+            topic_version: 7,
+            read_at_micros: 0,
+            items: vec![],
+            records: vec![
+                export_record(2, None),
+                export_record(
+                    1,
+                    Some(ideapot_wire::delivery::HandoffDeliveryRecordWire {
+                        delivery: 1,
+                        confirmed_by: "tracer_owner".into(),
+                        delivered_on_micros: 0,
+                    }),
+                ),
+            ],
+            records_total: 2,
+            records_unavailable: false,
+        }
+    }
+
+    fn with_s10(
+        artifacts: Option<ArtifactsWire>,
+        handoff: Option<HandoffCandidatesWire>,
+    ) -> LandingReads {
+        LandingReads {
+            artifacts: artifacts.map(Rc::new),
+            handoff: handoff.map(Rc::new),
+            ..reads(None, None)
+        }
+    }
+
+    #[test]
+    fn artifact_landings_are_resolved_only_when_the_read_holds_the_draft() {
+        let draft = |kind: &str, version| Landing::ArtifactDraft {
+            kind: kind.into(),
+            version,
+        };
+        let marked = |kind: &str, version| Landing::ArtifactMarked {
+            kind: kind.into(),
+            version,
+        };
+        let held = with_s10(Some(artifacts_read()), Some(handoff_read()));
+        // The read holds the draft (marked, for a mark) or the export's
+        // delivery: its numbered record.
+        for (landing, element) in [
+            (draft("UX", 2), "artifact-draft-ux-2"),
+            (draft("PRD", 2), "artifact-draft-2"),
+            (draft("PRD", 1), "artifact-draft-1"),
+            (marked("PRD", 2), "artifact-draft-2"),
+            (Landing::HandoffDelivered { export: 1 }, "handoff-record-1"),
+        ] {
+            assert_eq!(
+                landing.resolve(&held).as_deref(),
+                Some(element),
+                "{landing:?}"
+            );
+            assert!(landing.drawn(&held), "{landing:?}");
+        }
+        // A read from before the commit holds nothing: the draft is not
+        // there yet (or only another kind's of the same number), the draft is
+        // there but not marked yet, the export is there but has no delivery
+        // yet, or it is not there at all.
+        for landing in [
+            draft("UX", 3),
+            draft("Epic", 2),
+            marked("UX", 2),
+            marked("PRD", 3),
+            marked("PRD", 1),
+            Landing::HandoffDelivered { export: 2 },
+            Landing::HandoffDelivered { export: 3 },
+        ] {
+            assert_eq!(landing.resolve(&held), None, "{landing:?}");
+            assert!(!landing.drawn(&held), "{landing:?}");
+        }
+        // Without the read that holds it nothing is drawn, whatever the
+        // other read says.
+        let only_artifacts = with_s10(Some(artifacts_read()), None);
+        let only_handoff = with_s10(None, Some(handoff_read()));
+        assert_eq!(draft("UX", 2).resolve(&only_handoff), None);
+        assert_eq!(marked("PRD", 2).resolve(&only_handoff), None);
+        assert_eq!(
+            Landing::HandoffDelivered { export: 1 }.resolve(&only_artifacts),
+            None
+        );
+        for landing in [
+            draft("UX", 2),
+            marked("PRD", 2),
+            Landing::HandoffDelivered { export: 1 },
+        ] {
+            assert_eq!(landing.resolve(&reads(None, None)), None, "{landing:?}");
+            assert!(!landing.drawn(&reads(None, None)), "{landing:?}");
+        }
+    }
+
+    #[test]
+    fn artifact_landings_are_never_deferred_by_the_official_view() {
+        let s10 = [
+            Landing::ArtifactDraft {
+                kind: "UX".into(),
+                version: 2,
+            },
+            Landing::ArtifactMarked {
+                kind: "PRD".into(),
+                version: 2,
+            },
+            Landing::HandoffDelivered { export: 1 },
+        ];
+        // Positive control: a claim of the evidence area, which the view
+        // hides, waits in the same harness under the same view.
+        let mut cases = vec![(
+            Landing::Claim {
+                id: id(1),
+                past: None,
+            },
+            true,
+        )];
+        for landing in s10 {
+            assert!(!landing.hidden_by_official_view(), "{landing:?}");
+            assert!(!landing.waits_for_exploration(true), "{landing:?}");
+            cases.push((landing, false));
+        }
+        for (landing, hidden) in cases {
+            let mut dom = VirtualDom::new_with_props(
+                OfficialLanding,
+                OfficialLandingProps {
+                    pending: PendingLanding {
+                        landing: landing.clone(),
+                    },
+                },
+            );
+            dom.rebuild_in_place();
+            for _ in 0..4 {
+                dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            }
+            let html = dioxus_ssr::render(&dom);
+            // Held by the harness's reads (a landing nobody holds would not
+            // wait either, which would prove nothing).
+            assert!(html.contains("resolved=true"), "{landing:?}: {html}");
+            assert!(
+                html.contains(&format!("deferred={hidden}")),
+                "{landing:?}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn artifact_landing_ids_carry_kind_and_number_only() {
+        for (landing, element) in [
+            (
+                Landing::ArtifactDraft {
+                    kind: "UX".into(),
+                    version: 2,
+                },
+                "artifact-draft-ux-2",
+            ),
+            (
+                Landing::ArtifactDraft {
+                    kind: "PRD".into(),
+                    version: 2,
+                },
+                "artifact-draft-2",
+            ),
+            (
+                Landing::ArtifactMarked {
+                    kind: "Architecture".into(),
+                    version: 4,
+                },
+                "artifact-draft-architecture-4",
+            ),
+            (Landing::HandoffDelivered { export: 1 }, "handoff-record-1"),
+        ] {
+            assert_eq!(landing.element_id(), element, "{landing:?}");
+            // The deferred marker is the same pseudonym: no identifier.
+            assert_eq!(landing.marker(), element, "{landing:?}");
+            let hex: usize = element.chars().filter(char::is_ascii_hexdigit).count();
+            assert!(hex < 32, "{element} carries no uuid");
+        }
+    }
+
     #[test]
     fn number_keys_never_collide_between_progress_and_completion() {
         // One store keeps the progress form of execution n under 2n and its
@@ -3977,6 +4340,8 @@ pub(crate) mod tests {
             concepts: Some(Rc::new(concepts_read())),
             impact: Some(Rc::new(impact_read())),
             executions: Some(Rc::new(executions_read())),
+            artifacts: Some(Rc::new(artifacts_read())),
+            handoff: Some(Rc::new(handoff_read())),
         };
         let resolved = pending.landing.resolve(&reads).is_some();
         let deferred = use_landing(on_demand, reads);

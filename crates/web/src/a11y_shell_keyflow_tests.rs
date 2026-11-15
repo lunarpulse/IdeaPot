@@ -514,13 +514,15 @@ const MAIN_FLOW: [&str; 4] = [
 const OTHER_AREAS: [&str; 4] = ["Impact", "Artifacts", "Concepts", "Client relay"];
 /// The routes the topic frame wraps: its own refusal and loading screens
 /// stand in for them, so the shell adds no area heading.
-const FRAME_PATTERNS: [&str; 6] = [
+const FRAME_PATTERNS: [&str; 8] = [
     "/topic/{}",
     "/topics/{}/evidence",
     "/topics/{}/understanding",
     "/topics/{}/decision",
     "/topics/{}/concepts",
     "/topics/{}/impact",
+    "/topics/{}/artifacts",
+    "/topics/{}/handoff",
 ];
 
 #[test]
@@ -582,7 +584,7 @@ fn a11y_shell_keyflow_the_frames_routes_show_one_and_the_same_unavailable_screen
         assert_eq!(body, &bodies[0]);
     }
     // Positive control: an accessible topic that is not refused shows no
-    // unavailable screen on any of the five routes and names its title.
+    // unavailable screen on any of the frame's routes and names its title.
     for pattern in FRAME_PATTERNS {
         let html = shell_at(&pattern.replace("{}", &mine.to_string()), &topics);
         assert!(!html.contains("Topic unavailable"), "{pattern}: {html}");

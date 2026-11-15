@@ -4,7 +4,51 @@ use super::attempt::*;
 use super::export::*;
 use super::records::*;
 use super::*;
+use crate::form::{FormStatus, Issues};
+use crate::handoff_area::{ExportArea, ExportResult, ExportResultProps, RecordsSection};
+use crate::handoff_forms::{delivery_day, delivery_issues, DeliveryField, Shown};
+use crate::i18n::{Msg, Text};
 use crate::test_support::has_uuid;
+
+/// The screen's sentences, as `export_and_delivery_wording_is_the_plans`
+/// pins the catalog's English to them.
+const EXPORT_NOTICE: &str = "Exporting records the target, purpose, items and SHA-256 of this bundle for every topic member to see. IdeaPot never sends it anywhere; you give it to the recipient yourself.";
+const EXPORT: &str = "Export bundle";
+const EXPORTING: &str = "Exporting…";
+const CONFIRM_AND_PREVIEW: &str = "Confirm every chosen item and preview again before exporting.";
+const EXPORTED: &str = "Exported";
+const DOWNLOAD: &str = "Download JSON";
+const COPY: &str = "Copy JSON";
+const COPIED: &str = "Copied.";
+const COPY_FAILED: &str = "Copy failed. The JSON is selected; copy it with your keyboard.";
+const COPY_FAILED_UNSELECTED: &str = "Copy failed. Select the JSON and copy it with your keyboard.";
+const NOT_DELIVERED: &str = "Exported is not delivered. After you give this file to the recipient, record the delivery below.";
+const NO_EXPORTS: &str = "No bundle has been exported yet.";
+const RECORDS_BOUNDARY: &str = "A delivered bundle grants no permission to write to or execute anything in this product, and delivered copies cannot be recalled.";
+const RECORDS_UNAVAILABLE: &str = "The handoff records could not be read.";
+const DELIVERY_HELP: &str =
+    "IdeaPot records only what you state. It does not send, track or confirm delivery itself.";
+
+/// `message` in English.
+fn en(message: Msg) -> String {
+    Text::english().get(message).into_owned()
+}
+
+/// The server's own sentence `text`.
+fn said(text: &str) -> Msg {
+    Msg::ServerSentence(text.to_owned())
+}
+
+fn exported_line(export: u64, sha: &str) -> String {
+    en(Msg::ExportedLine {
+        export,
+        sha: sha.to_owned(),
+    })
+}
+
+fn recorded_line(export: u64) -> String {
+    en(Msg::RecordedEarlierLine { export })
+}
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OTHER_SHA: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -131,23 +175,34 @@ fn delivered(delivery: u64) -> HandoffDeliveryRecordWire {
 
 #[test]
 fn export_and_delivery_wording_is_the_plans() {
-    assert_eq!(EXPORT_NOTICE, "Exporting records the target, purpose, items and SHA-256 of this bundle for every topic member to see. IdeaPot never sends it anywhere; you give it to the recipient yourself.");
-    assert_eq!(EXPORT, "Export bundle");
-    assert_eq!(EXPORTING, "Exporting…");
-    assert_eq!(PREVIEW_FIRST, "Preview the bundle before exporting.");
-    assert_eq!(
-        CONFIRM_AND_PREVIEW,
-        "Confirm every chosen item and preview again before exporting."
-    );
-    assert_eq!(EXPORTED, "Exported");
-    assert_eq!(DOWNLOAD, "Download JSON");
-    assert_eq!(COPY, "Copy JSON");
-    assert_eq!(COPIED, "Copied.");
-    assert_eq!(
-        COPY_FAILED,
-        "Copy failed. The JSON is selected; copy it with your keyboard."
-    );
-    assert_eq!(NOT_DELIVERED, "Exported is not delivered. After you give this file to the recipient, record the delivery below.");
+    for (message, english) in [
+        (Msg::ExportNotice, EXPORT_NOTICE),
+        (Msg::ExportSubmit, EXPORT),
+        (Msg::ExportWorking, EXPORTING),
+        (Msg::PreviewFirst, "Preview the bundle before exporting."),
+        (Msg::ConfirmAndPreview, CONFIRM_AND_PREVIEW),
+        (Msg::ExportedHeading, EXPORTED),
+        (Msg::DownloadJson, DOWNLOAD),
+        (Msg::CopyJson, COPY),
+        (Msg::JsonCopied, COPIED),
+        (Msg::CopyFailedSelected, COPY_FAILED),
+        (Msg::ExportedNotDelivered, NOT_DELIVERED),
+        (
+            Msg::ExportConflict,
+            "Not exported: the topic changed while exporting. Preview again.",
+        ),
+        (Msg::RecordsHeading, "Exports and deliveries"),
+        (Msg::NoExports, NO_EXPORTS),
+        (Msg::RecordsBoundary, RECORDS_BOUNDARY),
+        (Msg::NotRecordedDelivered, "Not recorded as delivered."),
+        (Msg::DeliveredOnLabel, "Delivered on"),
+        (Msg::DeliveryHelp, DELIVERY_HELP),
+        (Msg::DeliverySubmit, "Record delivery"),
+        (Msg::HandoffRecordsUnreadable, RECORDS_UNAVAILABLE),
+        (Msg::CopyFailedUnselected, COPY_FAILED_UNSELECTED),
+    ] {
+        assert_eq!(en(message), english);
+    }
     assert_eq!(
         HANDOFF_BUNDLE_CHANGED,
         "Not exported: the bundle changed since your preview. Preview again before exporting."
@@ -155,10 +210,6 @@ fn export_and_delivery_wording_is_the_plans() {
     assert_eq!(
         HANDOFF_NOT_ALL_INCLUDED,
         "Not exported: some chosen items can no longer be included. Preview again to see why."
-    );
-    assert_eq!(
-        EXPORT_CONFLICT,
-        "Not exported: the topic changed while exporting. Preview again."
     );
     assert_eq!(
         HANDOFF_CONFIRM_EVERY_ITEM,
@@ -169,27 +220,11 @@ fn export_and_delivery_wording_is_the_plans() {
         "Preview the bundle again before exporting."
     );
     assert_eq!(
-        EXPORT_UNKNOWN,
-        "The export may or may not have been recorded."
-    );
-    assert_eq!(RETRY_EXPORT, "Retry export");
-    assert_eq!(
         exported_line(4, SHA),
         format!("Exported as export 4. Bundle SHA-256: {SHA}")
     );
     assert_eq!(recorded_line(4), "Recorded as export 4 earlier. The topic has changed since, so the bundle is not shown again. Preview again to export the current version.");
     assert_eq!(download_name(4), "ideapot-handoff-export-4.json");
-
-    assert_eq!(RECORDS_HEADING, "Exports and deliveries");
-    assert_eq!(NO_EXPORTS, "No bundle has been exported yet.");
-    assert_eq!(RECORDS_BOUNDARY, "A delivered bundle grants no permission to write to or execute anything in this product, and delivered copies cannot be recalled.");
-    assert_eq!(NOT_RECORDED_DELIVERED, "Not recorded as delivered.");
-    assert_eq!(DELIVERED_ON, "Delivered on");
-    assert_eq!(
-        DELIVERY_HELP,
-        "IdeaPot records only what you state. It does not send, track or confirm delivery itself."
-    );
-    assert_eq!(RECORD_DELIVERY, "Record delivery");
     assert_eq!(
         DELIVERY_TEXTS,
         [
@@ -201,14 +236,9 @@ fn export_and_delivery_wording_is_the_plans() {
             "The export changed. Reload the handoff.",
         ]
     );
+    assert_eq!(en(delivery_summary(3)), "Record the delivery of export 3");
     assert_eq!(
-        DELIVERY_UNKNOWN,
-        "The delivery may or may not have been recorded."
-    );
-    assert_eq!(RETRY_DELIVERY, "Retry recording the delivery");
-    assert_eq!(delivery_summary(3), "Record the delivery of export 3");
-    assert_eq!(
-        acknowledgement(SHA),
+        en(acknowledgement(SHA)),
         "I gave exactly this exported file (SHA-256 0123456789ab…) to the recipient named in its target."
     );
 }
@@ -249,18 +279,18 @@ fn a_delivery_rereads_the_records_but_never_marks_a_preview_stale() {
 
 #[test]
 fn only_an_exportable_preview_with_a_digest_can_be_exported() {
-    assert_eq!(export_gate(None), Err(PREVIEW_FIRST));
+    assert_eq!(export_gate(None), Err(Msg::PreviewFirst));
     assert_eq!(
         export_gate(Some(&previewed(false, Some(SHA)))),
-        Err(CONFIRM_AND_PREVIEW)
+        Err(Msg::ConfirmAndPreview)
     );
     assert_eq!(
         export_gate(Some(&previewed(false, None))),
-        Err(CONFIRM_AND_PREVIEW)
+        Err(Msg::ConfirmAndPreview)
     );
     assert_eq!(
         export_gate(Some(&previewed(true, None))),
-        Err(CONFIRM_AND_PREVIEW)
+        Err(Msg::ConfirmAndPreview)
     );
     assert_eq!(export_gate(Some(&previewed(true, Some(SHA)))), Ok(SHA));
 }
@@ -269,12 +299,15 @@ fn only_an_exportable_preview_with_a_digest_can_be_exported() {
 fn a_preview_that_cannot_be_exported_is_never_sent() {
     let mut state = ExportState::default();
     assert_eq!(state.start(None), None);
-    assert_eq!(state.outcome, Some(ExportOutcome::Refused(PREVIEW_FIRST)));
+    assert_eq!(
+        state.outcome,
+        Some(ExportOutcome::Refused(Msg::PreviewFirst))
+    );
     assert!(state.attempt.is_clear());
     assert_eq!(state.start(Some(&shown(false, Some(SHA)))), None);
     assert_eq!(
         state.outcome,
-        Some(ExportOutcome::Refused(CONFIRM_AND_PREVIEW))
+        Some(ExportOutcome::Refused(Msg::ConfirmAndPreview))
     );
     assert!(state.attempt.is_clear());
 }
@@ -315,10 +348,8 @@ fn the_export_request_is_exactly_the_previewed_request_and_its_digest() {
 fn an_unknown_export_keeps_its_exact_request_through_reads_reloads_and_live_updates() {
     let (mut state, request) = unknown_export();
     assert!(state.attempt.unknown);
-    assert_eq!(
-        EXPORT_UNKNOWN,
-        "The export may or may not have been recorded."
-    );
+    // The execution area keeps it, with or without a preview.
+    assert!(crate::handoff_area::export_area_shown(false, &state));
     // A reload, a refetch, a live update and a failed read leave it alone.
     for read in [
         ReadState::Loading,
@@ -356,11 +387,11 @@ fn only_a_definite_answer_ends_the_command_and_the_next_one_has_a_new_id() {
     for (answer, outcome) in [
         (
             ServerFnError::new(HANDOFF_BUNDLE_CHANGED),
-            ExportOutcome::Refused(HANDOFF_BUNDLE_CHANGED),
+            ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED)),
         ),
         (
             ServerFnError::new(crate::command::CONFLICT),
-            ExportOutcome::Refused(EXPORT_CONFLICT),
+            ExportOutcome::Refused(Msg::ExportConflict),
         ),
     ] {
         let (mut state, request) = unknown_export();
@@ -447,7 +478,8 @@ fn lost_access_drops_the_request_the_bytes_and_any_late_answer() {
                 generation: 0,
                 ..Attempt::default()
             },
-            outcome: None
+            outcome: None,
+            edited: false,
         }
     );
     // The command itself finding the topic gone.
@@ -479,14 +511,14 @@ fn a_failed_read_leaves_only_the_record_number_and_keeps_the_retained_request() 
     assert!(unknown.attempt.unknown);
     // A refusal holds no protected text and stays.
     let mut refused = ExportState {
-        outcome: Some(ExportOutcome::Refused(HANDOFF_NOT_ALL_INCLUDED)),
+        outcome: Some(ExportOutcome::Refused(said(HANDOFF_NOT_ALL_INCLUDED))),
         ..ExportState::default()
     };
     assert!(!refused.affected_by(ReadState::Failed));
     refused.after_read(ReadState::Failed);
     assert_eq!(
         refused.outcome,
-        Some(ExportOutcome::Refused(HANDOFF_NOT_ALL_INCLUDED))
+        Some(ExportOutcome::Refused(said(HANDOFF_NOT_ALL_INCLUDED)))
     );
 }
 
@@ -500,12 +532,25 @@ fn export_failures_are_lost_refused_in_fixed_words_or_unknown() {
     );
     assert_eq!(
         export_failure(&ServerFnError::new(crate::command::CONFLICT)),
-        CommandFailure::Refused(EXPORT_CONFLICT)
+        CommandFailure::Refused(Msg::ExportConflict)
     );
-    for text in EXPORT_TEXTS.iter().chain(SERVER_TEXTS.iter()) {
+    let preview_refusals = [
+        HANDOFF_TARGET_MESSAGES[0],
+        HANDOFF_TARGET_MESSAGES[1],
+        HANDOFF_TARGET_MESSAGES[2],
+        HANDOFF_PURPOSE_MESSAGES[0],
+        HANDOFF_PURPOSE_MESSAGES[1],
+        HANDOFF_PURPOSE_MESSAGES[2],
+        HANDOFF_NO_ITEMS,
+        HANDOFF_TOO_MANY_ITEMS,
+        HANDOFF_DUPLICATE_ITEM,
+        HANDOFF_SELECTION_CHANGED,
+        HANDOFF_TOO_LARGE,
+    ];
+    for text in EXPORT_TEXTS.iter().chain(preview_refusals.iter()) {
         assert_eq!(
             export_failure(&ServerFnError::new(*text)),
-            CommandFailure::Refused(text),
+            CommandFailure::Refused(said(text)),
             "{text}"
         );
     }
@@ -523,7 +568,7 @@ fn export_failures_are_lost_refused_in_fixed_words_or_unknown() {
         "unavailable",
         "request failed",
         "Only a person can export a handoff bundle.",
-        EXPORT_CONFLICT,
+        "Not exported: the topic changed while exporting. Preview again.",
         HANDOFF_ALREADY_DELIVERED,
     ] {
         assert_eq!(
@@ -543,12 +588,12 @@ fn delivery_failures_are_lost_refused_in_fixed_words_or_unknown() {
     );
     assert_eq!(
         delivery_failure(&ServerFnError::new(crate::command::CONFLICT)),
-        CommandFailure::Refused(HANDOFF_EXPORT_CHANGED)
+        CommandFailure::Refused(said(HANDOFF_EXPORT_CHANGED))
     );
     for text in DELIVERY_TEXTS {
         assert_eq!(
             delivery_failure(&ServerFnError::new(text)),
-            CommandFailure::Refused(text),
+            CommandFailure::Refused(said(text)),
             "{text}"
         );
     }
@@ -571,25 +616,15 @@ fn delivery_failures_are_lost_refused_in_fixed_words_or_unknown() {
 
 #[test]
 fn a_failed_read_never_shows_the_last_records_or_an_empty_list() {
-    type Read = Result<u8, ServerFnError>;
-    assert_eq!(read_state::<u8>(false, None), ReadState::Loading);
-    assert_eq!(read_state(false, Some(&Read::Ok(1))), ReadState::Ready);
-    assert_eq!(
-        read_state(false, Some(&Read::Err(ServerFnError::new("not found")))),
-        ReadState::Denied
-    );
-    assert_eq!(
-        read_state(
-            false,
-            Some(&Read::Err(ServerFnError::new("request failed")))
-        ),
-        ReadState::Failed
-    );
-    assert_eq!(
-        read_state(false, Some(&Read::Err(transport()))),
-        ReadState::Failed
-    );
-    assert_eq!(read_state(true, Some(&Read::Ok(1))), ReadState::Denied);
+    // The frame's handoff read: nothing answered yet, an applied read, a
+    // failed one (whatever it held before), and the frame's refusal (the
+    // read's own coded refusal latches it), which wins over everything.
+    assert_eq!(read_state(false, false, false), ReadState::Loading);
+    assert_eq!(read_state(false, false, true), ReadState::Ready);
+    assert_eq!(read_state(true, true, false), ReadState::Denied);
+    assert_eq!(read_state(false, true, true), ReadState::Failed);
+    assert_eq!(read_state(false, true, false), ReadState::Failed);
+    assert_eq!(read_state(true, false, true), ReadState::Denied);
     let last = Some("records");
     assert_eq!(visible(ReadState::Failed, last), None);
     assert_eq!(visible(ReadState::Denied, last), None);
@@ -603,45 +638,103 @@ fn a_failed_read_never_shows_the_last_records_or_an_empty_list() {
 
 // ── Delivery statement ─────────────────────────────────────────────────────
 
+/// The problems of a statement, field by field, in the server's words.
+fn problems(issues: Issues<DeliveryField>) -> Vec<(DeliveryField, Msg)> {
+    issues
+        .into_vec()
+        .into_iter()
+        .map(|issue| (issue.field, issue.message))
+        .collect()
+}
+
+fn rule(text: &str) -> Msg {
+    crate::handoff_forms::rule_message(
+        [
+            HANDOFF_ENTER_DELIVERY_DATE,
+            HANDOFF_DELIVERED_IN_FUTURE,
+            HANDOFF_DELIVERED_BEFORE_EXPORT,
+            HANDOFF_CONFIRM_FILE,
+        ]
+        .into_iter()
+        .find(|rule| *rule == text)
+        .expect("a delivery rule"),
+    )
+}
+
 #[test]
 fn a_date_is_the_utc_midnight_of_the_chosen_calendar_day() {
-    assert_eq!(
-        delivery_precheck("2026-11-10", "2026-11-10", NOV_9_LATE, true),
-        Ok(NOV_10)
-    );
+    assert_eq!(delivery_day("2026-11-10"), Some(NOV_10));
+    assert!(delivery_issues("2026-11-10", "2026-11-10", NOV_9_LATE, true).is_empty());
     // The export's own day is allowed even though the export was late in it.
-    assert_eq!(
-        delivery_precheck("2026-11-09", "2026-11-10", NOV_9_LATE, true),
-        Ok(NOV_10 - 86_400_000_000)
-    );
+    assert_eq!(delivery_day("2026-11-09"), Some(NOV_10 - 86_400_000_000));
+    assert!(delivery_issues("2026-11-09", "2026-11-10", NOV_9_LATE, true).is_empty());
 }
 
 #[test]
 fn delivery_prechecks_come_in_order_with_the_servers_words() {
-    // No date first, whatever else is wrong.
+    use DeliveryField::{Confirm, Date};
+    // No date first, then the acknowledgement: both at once.
     assert_eq!(
-        delivery_precheck("", "2026-11-10", NOV_9_LATE, false),
-        Err(HANDOFF_ENTER_DELIVERY_DATE)
+        problems(delivery_issues("", "2026-11-10", NOV_9_LATE, false)),
+        [
+            (Date, rule(HANDOFF_ENTER_DELIVERY_DATE)),
+            (Confirm, rule(HANDOFF_CONFIRM_FILE)),
+        ]
     );
     assert_eq!(
-        delivery_precheck("not a date", "2026-11-10", NOV_9_LATE, true),
-        Err(HANDOFF_ENTER_DELIVERY_DATE)
+        problems(delivery_issues(
+            "not a date",
+            "2026-11-10",
+            NOV_9_LATE,
+            true
+        )),
+        [(Date, rule(HANDOFF_ENTER_DELIVERY_DATE))]
     );
-    // Then a day later than the browser's today.
+    // A day later than the browser's today.
     assert_eq!(
-        delivery_precheck("2026-11-11", "2026-11-10", NOV_9_LATE, false),
-        Err(HANDOFF_DELIVERED_IN_FUTURE)
+        problems(delivery_issues(
+            "2026-11-11",
+            "2026-11-10",
+            NOV_9_LATE,
+            false
+        )),
+        [
+            (Date, rule(HANDOFF_DELIVERED_IN_FUTURE)),
+            (Confirm, rule(HANDOFF_CONFIRM_FILE)),
+        ]
     );
-    // Then a day before the export's day.
+    // A day before the export's day.
     assert_eq!(
-        delivery_precheck("2026-11-08", "2026-11-10", NOV_9_LATE, false),
-        Err(HANDOFF_DELIVERED_BEFORE_EXPORT)
+        problems(delivery_issues(
+            "2026-11-08",
+            "2026-11-10",
+            NOV_9_LATE,
+            false
+        )),
+        [
+            (Date, rule(HANDOFF_DELIVERED_BEFORE_EXPORT)),
+            (Confirm, rule(HANDOFF_CONFIRM_FILE)),
+        ]
     );
-    // Then the acknowledgement.
+    // The acknowledgement alone.
     assert_eq!(
-        delivery_precheck("2026-11-10", "2026-11-10", NOV_9_LATE, false),
-        Err(HANDOFF_CONFIRM_FILE)
+        problems(delivery_issues(
+            "2026-11-10",
+            "2026-11-10",
+            NOV_9_LATE,
+            false
+        )),
+        [(Confirm, rule(HANDOFF_CONFIRM_FILE))]
     );
+    // The catalog's words are the server's.
+    for text in [
+        HANDOFF_ENTER_DELIVERY_DATE,
+        HANDOFF_DELIVERED_IN_FUTURE,
+        HANDOFF_DELIVERED_BEFORE_EXPORT,
+        HANDOFF_CONFIRM_FILE,
+    ] {
+        assert_eq!(en(rule(text)), text);
+    }
     assert_eq!(HANDOFF_ENTER_DELIVERY_DATE, "Enter the delivery date.");
     assert_eq!(
         HANDOFF_DELIVERED_IN_FUTURE,
@@ -689,7 +782,7 @@ fn an_unknown_delivery_keeps_its_exact_request_until_a_definite_answer() {
         ),
         Settled::Definite { refresh: true }
     );
-    assert_eq!(state.refusal, Some((2, HANDOFF_ALREADY_DELIVERED)));
+    assert_eq!(state.refusal, Some((2, said(HANDOFF_ALREADY_DELIVERED))));
     assert!(state.attempt.is_clear());
     let (next, generation) = state.start(topic(), 2, NOV_10).expect("a new command");
     assert_ne!(next.command_id, request.command_id);
@@ -738,16 +831,16 @@ fn lost_access_drops_a_retained_delivery_and_its_late_answer() {
 fn record_rows_read_as_the_plan_words_them() {
     let open = record(4, None);
     assert_eq!(
-        record_title(&open),
+        en(record_title(&open)),
         "Export 4 — Topic v12 — 3 items — exported by mina at 2026-11-09 23:59 UTC"
     );
     assert_eq!(
-        record_items(&open),
+        en(record_items(&open)),
         "Items: Official record v2, PRD draft v1, Concept 1 (2 meanings)"
     );
-    assert_eq!(record_status(&open), "Not recorded as delivered.");
+    assert_eq!(en(record_status(&open)), "Not recorded as delivered.");
     assert_eq!(
-        record_status(&record(4, Some(delivered(1)))),
+        en(record_status(&record(4, Some(delivered(1))))),
         "Delivered on 2026-11-10 (recorded by jun as delivery 1)."
     );
     assert_eq!(minute_utc(NOV_10), "2026-11-10 00:00 UTC");
@@ -755,11 +848,11 @@ fn record_rows_read_as_the_plan_words_them() {
     assert_eq!(more_note(20, 20), None);
     assert_eq!(more_note(0, 0), None);
     assert_eq!(
-        more_note(20, 21).as_deref(),
+        more_note(20, 21).map(en).as_deref(),
         Some("Showing the latest 20 of 21 exports.")
     );
     assert_eq!(
-        more_note(3, 21).as_deref(),
+        more_note(3, 21).map(en).as_deref(),
         Some("Showing the latest 3 of 21 exports."),
         "the note counts the rows actually shown"
     );
@@ -772,7 +865,23 @@ fn RecordsHarness(
     unavailable: bool,
     refusal: Option<(u64, &'static str)>,
 ) -> Element {
-    rsx! { RecordsSection { records, total, unavailable, busy: false, refusal, told: None, ondeliver: move |_| {}, onprepare: move |_| {} } }
+    let state = crate::handoff_forms::use_idle_handoff(topic().to_string());
+    use_hook(|| {
+        if let Some((export, text)) = refusal {
+            let mut delivery = state.delivery;
+            delivery.write().refusal = Some((export, said(text)));
+        }
+    });
+    let data = std::rc::Rc::new(HandoffCandidatesWire {
+        schema_version: 1,
+        topic_version: 12,
+        read_at_micros: 1,
+        items: Vec::new(),
+        records,
+        records_total: total,
+        records_unavailable: unavailable,
+    });
+    rsx! { RecordsSection { data, state, onprepare: move |_| {} } }
 }
 
 fn render_records_read(
@@ -811,7 +920,7 @@ fn records_render_as_rows_with_a_closed_delivery_form_for_undelivered_exports() 
     );
     let order = [
         "data-component=\"handoff-records\"",
-        ">Exports and deliveries</h2>",
+        ">Exports and deliveries</h3>",
         RECORDS_BOUNDARY,
         "id=\"handoff-record-2\"",
         "Export 2 — Topic v12 — 3 items — exported by mina at 2026-11-09 23:59 UTC",
@@ -820,7 +929,9 @@ fn records_render_as_rows_with_a_closed_delivery_form_for_undelivered_exports() 
         "Items: Official record v2, PRD draft v1, Concept 1 (2 meanings)",
         "SHA-256: 0123456789abcdef",
         "Not recorded as delivered.",
-        "<summary>Record the delivery of export 2</summary>",
+        "id=\"handoff-delivery-2-toggle\"",
+        ">Record the delivery<",
+        "id=\"handoff-delivery-2-form\"",
         "aria-label=\"Record the delivery of export 2\"",
         ">Delivered on</label>",
         "id=\"handoff-delivery-2-date\"",
@@ -845,6 +956,20 @@ fn records_render_as_rows_with_a_closed_delivery_form_for_undelivered_exports() 
     assert!(!html.contains("handoff-records-more"), "{html}");
     assert!(!html.contains("role=\"alert\""), "{html}");
     assert!(!has_uuid(&html), "{html}");
+    // The form is closed: its opener says so and its region is hidden.
+    let toggle = html
+        .split("<button")
+        .find(|tag| tag.contains("id=\"handoff-delivery-2-toggle\""))
+        .and_then(|tag| tag.split('>').next())
+        .expect("the opener");
+    assert!(toggle.contains("aria-expanded=\"false\""), "{toggle}");
+    let region = html
+        .split("<div")
+        .find(|tag| tag.contains("id=\"handoff-delivery-2-form\""))
+        .and_then(|tag| tag.split('>').next())
+        .expect("the region");
+    assert!(region.contains("hidden"), "{region}");
+    assert!(!html.contains("handoff-delivery-1-"), "{html}");
     // The date starts empty.
     let date = html
         .split("<input")
@@ -865,7 +990,7 @@ fn records_say_when_none_exist_and_when_more_exist_than_shown() {
     let rows: Vec<_> = (5..=24).rev().map(|n| record(n, None)).collect();
     let many = render_records(rows, 24, None);
     assert!(
-        many.contains("<p id=\"handoff-records-more\" class=\"mt-3\">Showing the latest 20 of 24 exports.</p>"),
+        many.contains("<p id=\"handoff-records-more\">Showing the latest 20 of 24 exports.</p>"),
         "{many}"
     );
     assert!(!many.contains(NO_EXPORTS), "{many}");
@@ -894,17 +1019,17 @@ fn a_definite_delivery_refusal_shows_on_its_own_row_outside_the_form() {
 // ── Export views ───────────────────────────────────────────────────────────
 
 #[component]
-fn AreaHarness(guidance: Option<&'static str>, pending: bool, blocked: bool) -> Element {
-    rsx! { ExportArea { guidance, pending, blocked, onexport: move |_| {} } }
+fn AreaHarness(guidance: Option<Msg>, pending: bool, status: Option<FormStatus>) -> Element {
+    rsx! { ExportArea { guidance, pending, status, onexport: move |_| {} } }
 }
 
-fn render_area(guidance: Option<&'static str>, pending: bool, blocked: bool) -> String {
+fn render_area(guidance: Option<Msg>, pending: bool, status: Option<FormStatus>) -> String {
     let mut dom = VirtualDom::new_with_props(
         AreaHarness,
         AreaHarnessProps {
             guidance,
             pending,
-            blocked,
+            status,
         },
     );
     dom.rebuild_in_place();
@@ -919,41 +1044,61 @@ fn button_tag(html: &str, id: &str) -> String {
         .to_owned()
 }
 
+/// The text from `from` up to the next `to`.
+fn between<'a>(html: &'a str, from: &str, to: &str) -> &'a str {
+    let start = html
+        .find(from)
+        .unwrap_or_else(|| panic!("{from} in {html}"));
+    let rest = &html[start..];
+    &rest[..rest.find(to).map_or(rest.len(), |end| end + to.len())]
+}
+
 #[test]
 fn the_export_button_explains_why_it_is_disabled() {
-    let ready = render_area(None, false, false);
+    let ready = render_area(None, false, None);
     assert!(ready.contains(EXPORT_NOTICE), "{ready}");
     assert!(ready.contains(&format!(">{EXPORT}</button>")), "{ready}");
-    assert!(
-        !button_tag(&ready, "handoff-export-button").contains("disabled"),
-        "{ready}"
-    );
-    assert!(!ready.contains("handoff-export-guidance"), "{ready}");
-    let unconfirmed = render_area(Some(CONFIRM_AND_PREVIEW), false, false);
-    assert!(button_tag(&unconfirmed, "handoff-export-button").contains("disabled"));
+    let tag = button_tag(&ready, "handoff-export-button");
+    assert!(!tag.contains("disabled"), "{tag}");
+    assert!(!ready.contains("handoff-export-button-reason"), "{ready}");
+    assert!(!ready.contains("handoff-export-status"), "{ready}");
+    // A preview that cannot be exported: the button stays focusable, says
+    // it cannot be used, and gives the reason beside it.
+    let unconfirmed = render_area(Some(Msg::ConfirmAndPreview), false, None);
+    let tag = button_tag(&unconfirmed, "handoff-export-button");
+    assert!(tag.contains("aria-disabled=\"true\""), "{tag}");
     assert!(
         unconfirmed.contains(&format!(
-            "<p id=\"handoff-export-guidance\" class=\"mt-2\">{CONFIRM_AND_PREVIEW}</p>"
+            "<p id=\"handoff-export-button-reason\" class=\"action-reason\">{CONFIRM_AND_PREVIEW}</p>"
         )),
         "{unconfirmed}"
     );
-    assert!(button_tag(&unconfirmed, "handoff-export-button")
-        .contains("aria-describedby=\"handoff-export-notice handoff-export-guidance\""));
-    let pending = render_area(None, true, false);
+    assert!(
+        tag.contains("aria-describedby=\"handoff-export-button-reason handoff-export-notice\""),
+        "{tag}"
+    );
+    let pending = render_area(None, true, None);
     assert!(button_tag(&pending, "handoff-export-button").contains("disabled"));
     assert!(
         pending.contains(&format!(">{EXPORTING}</button>")),
         "{pending}"
     );
-    let blocked = render_area(None, false, true);
-    assert!(button_tag(&blocked, "handoff-export-button").contains("disabled"));
+    // An unknown outcome: the same button sends the kept request again; the
+    // status line says the outcome is unknown.
+    let unknown = render_area(None, false, Some(FormStatus::Unknown));
+    let tag = button_tag(&unknown, "handoff-export-button");
+    assert!(!tag.contains("disabled"), "{tag}");
+    let status = between(&unknown, "id=\"handoff-export-status\"", "</p>");
+    assert!(status.contains("role=\"alert\""), "{unknown}");
+    assert!(
+        status.contains(&*Text::english().get(Msg::FormUnknown)),
+        "{unknown}"
+    );
 }
 
 fn render_outcome_of(outcome: ExportOutcome, delivered: bool) -> String {
-    let mut dom = VirtualDom::new_with_props(
-        ExportOutcomeView,
-        ExportOutcomeViewProps { outcome, delivered },
-    );
+    let mut dom =
+        VirtualDom::new_with_props(ExportResult, ExportResultProps { outcome, delivered });
     dom.rebuild_in_place();
     dioxus_ssr::render(&dom)
 }
@@ -972,7 +1117,7 @@ fn an_export_shows_its_number_digest_actions_and_bytes() {
     let summary = format!("Exported as export 3. Bundle SHA-256: {SHA}");
     let order = [
         "id=\"handoff-export-result\"",
-        ">Exported</h2>",
+        ">Exported</h3>",
         summary.as_str(),
         ">Download JSON</button>",
         ">Copy JSON</button>",
@@ -997,7 +1142,7 @@ fn an_export_shows_its_number_digest_actions_and_bytes() {
 #[test]
 fn a_replay_without_bytes_offers_nothing_to_download_or_copy() {
     let html = render_outcome(ExportOutcome::Recorded { export: 1 });
-    assert!(html.contains(">Exported</h2>"), "{html}");
+    assert!(html.contains(">Exported</h3>"), "{html}");
     assert!(html.contains(&recorded_line(1)), "{html}");
     for absent in [
         DOWNLOAD,
@@ -1008,78 +1153,28 @@ fn a_replay_without_bytes_offers_nothing_to_download_or_copy() {
     ] {
         assert!(!html.contains(absent), "{absent} in {html}");
     }
-    let refused = render_outcome(ExportOutcome::Refused(HANDOFF_BUNDLE_CHANGED));
-    assert!(
-        refused.contains(&format!(
-            "<p id=\"handoff-export-error\" role=\"alert\" class=\"mt-4\">{HANDOFF_BUNDLE_CHANGED}</p>"
-        )),
-        "{refused}"
-    );
-    for absent in [EXPORTED, DOWNLOAD, COPY, "handoff-export-json"] {
+    // A refusal draws no result: the execution area's status line says it.
+    let refused = render_outcome(ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED)));
+    for absent in [
+        EXPORTED,
+        DOWNLOAD,
+        COPY,
+        "handoff-export-json",
+        "handoff-export-result",
+    ] {
         assert!(!refused.contains(absent), "{absent} in {refused}");
     }
-}
-
-#[component]
-fn RecoveriesHarness(export_unknown: bool, delivery_unknown: bool, pending: bool) -> Element {
-    rsx! {
-        Recoveries {
-            export_unknown,
-            export_pending: pending,
-            delivery_unknown,
-            delivery_pending: pending,
-            onretry_export: move |_| {},
-            onretry_delivery: move |_| {},
-        }
-    }
-}
-
-fn render_recoveries(export_unknown: bool, delivery_unknown: bool, pending: bool) -> String {
-    let mut dom = VirtualDom::new_with_props(
-        RecoveriesHarness,
-        RecoveriesHarnessProps {
-            export_unknown,
-            delivery_unknown,
-            pending,
-        },
+    let area = render_area(
+        None,
+        false,
+        Some(FormStatus::Rejected(HANDOFF_BUNDLE_CHANGED.into())),
     );
-    dom.rebuild_in_place();
-    dioxus_ssr::render(&dom)
-}
-
-#[test]
-fn recoveries_stand_outside_every_form_and_disclosure() {
-    let html = render_recoveries(true, true, false);
+    let status = between(&area, "id=\"handoff-export-status\"", "</p>");
+    assert!(status.contains("role=\"alert\""), "{area}");
     assert!(
-        html.contains(&format!(
-            "<p id=\"handoff-export-recovery-unknown\" role=\"alert\">{EXPORT_UNKNOWN}</p>"
-        )),
-        "{html}"
+        status.contains(&*Text::english().get(Msg::FormRejected(HANDOFF_BUNDLE_CHANGED.into()))),
+        "{area}"
     );
-    assert!(
-        html.contains(&format!(">{RETRY_EXPORT}</button>")),
-        "{html}"
-    );
-    assert!(
-        html.contains(&format!(
-            "<p id=\"handoff-delivery-recovery-unknown\" role=\"alert\">{DELIVERY_UNKNOWN}</p>"
-        )),
-        "{html}"
-    );
-    assert!(
-        html.contains(&format!(">{RETRY_DELIVERY}</button>")),
-        "{html}"
-    );
-    assert!(
-        !html.contains("<form") && !html.contains("<details"),
-        "{html}"
-    );
-    assert!(!button_tag(&html, "handoff-export-recovery-retry").contains("disabled"));
-    let pending = render_recoveries(true, false, true);
-    assert!(button_tag(&pending, "handoff-export-recovery-retry").contains("disabled"));
-    assert!(!pending.contains(DELIVERY_UNKNOWN), "{pending}");
-    let none = render_recoveries(false, false, false);
-    assert!(!none.contains("handoff-"), "{none}");
 }
 
 // ── Review fixes ───────────────────────────────────────────────────────────
@@ -1088,16 +1183,16 @@ fn recoveries_stand_outside_every_form_and_disclosure() {
 fn new_fixed_wording() {
     assert_eq!(
         RECORDS_UNAVAILABLE,
-        "Records are unavailable. Reload the handoff."
+        "The handoff records could not be read."
     );
     assert_eq!(
         COPY_FAILED_UNSELECTED,
         "Copy failed. Select the JSON and copy it with your keyboard."
     );
-    assert_eq!(copy_status(true, false), COPIED);
-    assert_eq!(copy_status(false, true), COPY_FAILED);
+    assert_eq!(en(copy_status(true, false)), COPIED);
+    assert_eq!(en(copy_status(false, true)), COPY_FAILED);
     // "The JSON is selected" only when a selection was really made.
-    assert_eq!(copy_status(false, false), COPY_FAILED_UNSELECTED);
+    assert_eq!(en(copy_status(false, false)), COPY_FAILED_UNSELECTED);
     assert!(!COPY_FAILED_UNSELECTED.contains("is selected"));
 }
 
@@ -1117,13 +1212,13 @@ fn a_topic_change_replaces_the_exported_bytes_with_the_record_number() {
     }
     // A refusal stays as it is.
     let mut refused = ExportState {
-        outcome: Some(ExportOutcome::Refused(HANDOFF_BUNDLE_CHANGED)),
+        outcome: Some(ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED))),
         ..ExportState::default()
     };
     refused.topic_changed();
     assert_eq!(
         refused.outcome,
-        Some(ExportOutcome::Refused(HANDOFF_BUNDLE_CHANGED))
+        Some(ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED)))
     );
     // The retained unknown request is untouched by a topic change.
     let (mut unknown, request) = unknown_export();
@@ -1170,7 +1265,7 @@ fn records_keep_whatever_name_the_read_gives_the_exporter() {
             exported_by: name.into(),
             ..record(1, None)
         };
-        assert!(record_title(&row).contains(&format!("exported by {name} at ")));
+        assert!(en(record_title(&row)).contains(&format!("exported by {name} at ")));
     }
 }
 
@@ -1251,6 +1346,7 @@ fn a_request_on_its_way_when_the_screen_went_is_restored_as_unknown() {
     let mut screen = ExportState {
         attempt: back.export.clone(),
         outcome: None,
+        edited: false,
     };
     let (again, generation) = screen.recover().expect("recoverable");
     assert_eq!(again, request);

@@ -1056,7 +1056,7 @@ fn header_facts_need_the_listed_topic() {
         assert!(!other.contains(absent), "{absent}: {other}");
     }
     assert!(other.contains("Pilot evidence"), "{other}");
-    // Facts only apply to the topic's six screens.
+    // The artifacts address is a frame screen now: its facts show.
     let artifacts = render_header(
         "t1",
         Freshness::Current,
@@ -1064,7 +1064,16 @@ fn header_facts_need_the_listed_topic() {
         Area::Artifacts,
         UiLocale::En,
     );
-    assert!(!artifacts.contains("Ship the pilot"), "{artifacts}");
+    assert!(artifacts.contains("Ship the pilot"), "{artifacts}");
+    // Facts only apply to the topic's frame screens.
+    let relay = render_header(
+        "t1",
+        Freshness::Current,
+        ContentView::Exploration,
+        Area::ClientRelay,
+        UiLocale::En,
+    );
+    assert!(!relay.contains("Ship the pilot"), "{relay}");
 }
 
 #[test]

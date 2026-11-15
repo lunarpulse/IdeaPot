@@ -1112,7 +1112,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 76 spec files and 226 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 77 spec files and 230 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
@@ -1161,20 +1161,21 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `client-relay-acceptance.spec.ts` (three S-11 scenarios: every related member agreeing, officialization and a relay of official version 1 leaving **No client response recorded** with no `latest_client_review` and no acceptance anywhere; a member who is not related recording the client's explicit acceptance with topic-members evidence and the exact request, read and result keys, shown live in `li#client-review-1` and as **Client review: the client accepted official version 1 …** on S-11 and the S-02 official view, a line apart from the official heading, the S-08 status line and the topic version, which stay, with the same read for every member, content-free `client_relay` notifications and no identifier but the evidence candidate's; a marked client answer's reconsideration that the acceptance does not close, official version 2 turning it into **Client accepted past official version 1 … — the current official version 2 has not been reviewed by the client.**, the client's later conditional response to the past relay replacing it and a relay of version 2 keeping that past sentence; an unmarked non-acceptance changing nothing, a change request marking the decision opening reconsideration in the same commit and linking its S-09 row both ways, someone else's correction refused and the recorder's correction keeping the earlier response as replaced; replacement, relay, mark, condition, date and control-character refusals, an Only-me, another topic's and an unknown evidence material refused alike, a nonmember answered like an unknown topic and a removed member's original request answered `not found`, all writing nothing; and a lost response confirmed after a reload by sending the exact retained request again),
 `client-relay-attention.spec.ts` (three scenarios: live related-member context-change items and the question author's answer item with read marks and recheck clearing; the current official version's client-review response and reofficialization clearing; silence without reminders, identical private-safe summary counts for all members, nonmember and removed-member access denial, and the unchanged S-11 link moved inside the S-02 summary),
 `epic-client-relay.spec.ts` (the KF-1 relay-stage integration across five accounts in two scenarios: a kept, relayed, answered, corrected and later replaced client question with its viewer-scoped attention, team interpretation, reopened decision, halted execution and an acceptance bound to official version 2 while version 3 stays unreviewed; and silence, a stale relay, a recorded no response, agreement, officialization and a result relay that never become an answer, acceptance or reminder),
-`artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage live, PRD chosen explicitly, and the S-08 panel, official content and topic version unchanged; refusals without official content, for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response recovered by **Retry PRD generation to confirm** with the byte-identical request through live updates and Reload, one draft and the same receipt),
+`artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, the topic frame's artifacts area, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage (opened on demand) live, PRD chosen explicitly, and the S-08 panel, official content and topic version unchanged; refusals without official content (the opener blocked with its reason and nothing sent), for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response keeping the **Generate an artifact draft** form open with **Outcome unknown** through live updates and the header's **Read again**, confirmed by submitting the byte-identical request again with one draft and the same receipt),
 `artifact-impact.spec.ts` (artifact impact review on S-10 and S-09, three tests: a revised invariant a draft listed reaching only its **Premises and evidence** part live on both screens with the exact versions, apart from an imported artifact's recorded impact (**Recorded artifact impact**, **Affected part: undetermined**) and a later unrelated invariant that names no part; a corrected and twice superseded client statement a claim cited reaching only the part that cited it, each with its S-09 row, the follow-up causes of an already open reconsideration, and the halted irreversible and the reversible execution unchanged; and a draft from before any invariant showing **Affected part: undetermined** only, with private input, another topic, a withdrawn input, a removed member and a non-member never shown any impact),
-`artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related, an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response recovered by **Retry artifact update to confirm** with the byte-identical request after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response recovered once and a removed member's replay refused),
-`artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response recovered with the byte-identical request, each in one of the tests),
+`artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related (the mark's opener blocked with its reason and a replayed request refused), an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response kept in its open form and confirmed by submitting the byte-identical request again after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response kept in its form even after the read shows the version marked and confirmed once, and a removed member's replay refused),
+`artifact-templates.spec.ts` (the four new draft kinds on S-10, four tests, one kind each: **UX**, **Architecture**, **Epic** or **Story** generated only when explicitly selected beside the **PRD draft v1** of the same number (never another kind), read by two members with the official conditions and uncertainty, the public sources, the premise chain, the open points and the kind's own **Unconfirmed** purpose items, then **Update** of only that kind's part a new public objection reaches, every other byte, lineage and basis kept and the PRD of the same number still asking for review, and a related member's **Mark** of that kind alone leaving S-08, the official content and the topic version unchanged; a topic without official content, the Only-me input and a non-member's identical **not found**, a withdrawn source hiding every kind with no text, and a lost generation response kept in its open form and confirmed with the byte-identical request, each in one of the tests),
 `concept-meanings.spec.ts` (S-06 at `/topics/{topic}/concepts`, reached from the navigation's **Concepts** marked as the current location, three tests: two members recording independent **Concept** and **Meaning** records of the same spelling with their sources, authors and versions, one correcting the other's meaning with a **Correction reason** and a new source while **Previous versions** (opened on demand) and the unrelated meaning stay; an Only-me material chosen as an explicit source shown only to its owner while current, no placeholder, count, title or version in any other member's or a non-member's response or DOM, nothing after withdrawal, and the shared meaning apart from the private original; lost creation, add-meaning and correction responses keeping their forms open with the inputs and confirmed by submitting the byte-identical request again through live updates, the header's **Read again**, a move to another area and back and a changed candidate set, and a removed member's replay refused), `concept-relations.spec.ts` (S-06 relations and links, three tests: a conditional directed **Depends on** relation between two independent meanings, its reverse as a separate relation, a correction and a retraction with their reasons, and links to a claim, the decision wording, the official record and a client statement whose target moves on while the recorded version, state and text stay; an Only-me source seen only by its owner, hidden activity that moves nobody else's numbers, a non-member's and a removed member's `not found`; and a lost response to each of the six commands keeping its form open with the inputs and confirmed by submitting the byte-identical request again),
 `concept-correction.spec.ts` (S-06 correction impact, three tests: a meaning linked to the official premise, its premise-chain dependency and the official record corrected in one commit that advances the topic once, opens reconsideration 1 and halts the irreversible execution while the completed execution and another topic stay, shown as **Correction impact** on S-06 with each linked claim's **Claim state** and **Condition** at the linked version, the `concept_corrected` row with its **Concept correction** block on S-09, the S-08 cause, the S-02 claim lines and the contributor's attention items, both S-09 and S-02 opening the corrected meaning's `#meaning-{m}` on S-06, cleared by relinking and retracting (S-06 then drops **Review needed**) while the recorded change stays; links to a claim outside the premise chain and a client statement recording nothing beyond the concept stream (no topic advance, no S-09 row), with the claim's S-02 line and attention item, **Review needed** only on the S-10 part that names the claim, appearing live on an S-10 tab opened before the correction, a meaning without links reading **No recorded links reach claims or decisions; other dependence is not known.**, and a claim review clearing the need; and an Only-me link source seen only by its owner while every member reads the same identifier-free impact, a non-member's and a removed member's `not found`, and a lost reacting correction kept open in its form and confirmed by submitting the byte-identical request again with exactly one reaction),
 `relation-list.spec.ts` (the S-06 concepts screen as the topic frame's fifth screen with `tracer_owner` and `tracer_observer`, four tests: **Concepts** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again**, the summary first with its exact lines, a relation's ends leading to their meanings on the same screen, a linked claim drawn as a claim-record without an identifier, **Open claims in the topic** leading to the evidence and claims screen and the summary's **Review the impact** to the recorded change on S-09; **Create a concept**, **Record a relation**, **Link a meaning**, **Correct this meaning** and **Retract this relation** reporting every problem at once with the focus on the first and nothing sent (a meaning related to itself refused on **To meaning**), then landing on the new or changed record; a lost creation, relation and link retraction keeping the form open with its inputs through a move to another area and **Read again**, a changed input not sent, the same request confirmed once (the open link retraction staying until confirmed even after the read shows it retracted) and a correction confirmed after leaving the screen landing nowhere; and a conflicted correction kept until **Read again**, another member reading the same summary and records, and a removed member's frame refusal clearing every draft with the same screen on all five addresses),
 `impact-area.spec.ts` (the S-09 impact area as the topic frame's sixth screen with `tracer_owner`, `tracer_observer` and `tracer_consultant` after official version 1, a material revision and an execution, four tests: **Impact** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again** and no content view to choose, the summary first with **Needs your attention** (the consultant: **Nothing here needs your action.**) and the exact lines of what changed, the source an affected claim cites that the consultant cannot open counted in the summary and under the claim without its title and with no identifier but the topic's, the claim's and the public material's on the page, while the observer who can open it sees neither count beside the same row, the owner's server attention items that reach the area (the understanding check, the open reconsideration, the execution judgment) in the server's order with their exact needed-action lines, the execution on the same screen and the open reconsideration's link leading to the decision area itself (its entry point focused, no fragment), the floor and the `topic-impact` budget, and a claim's link under the Official view turning the exploration view on while a move through the impact area alone keeps the Official view; **Raise a participation objection**, **Judge this objection**, **Register an execution**, **State your judgment** and **Confirm that no change is needed** each reporting every problem at once with the focus on the first and nothing sent, the risk and conditions required for **Maintain** after their hint, every open form meeting the floor, and each confirmed form landing on its new or changed record, the registration under the Official view at once; a lost raise, execution judgment and closing no-change confirmation keeping their open forms, inputs and unknown lines through **Read again** and an area move even when the read already shows the objection open or the reconsideration closed, an edited input sending nothing and the same submission confirming the exact request once, and a progress note confirmed after leaving the area closing its form without pulling the focus; and a conflicted judgment draft kept until **Read again** on another area discards it, the same impact read and lines of what changed for all three members, and a removed member's open objection draft cleared behind the frame's one refusal screen on all six addresses, the topic read answering as for an unknown topic, and no draft left after admission),
 `attention-surfaces.spec.ts` (the one attention-list on the home, the overview and the impact area, three tests with `tracer_owner`, `tracer_observer` and `tracer_consultant` on a topic with official version 1: the same change reading alike on all three surfaces with the same item keys, the same lines and the same absolute destinations while the impact area gets the new items live with their announcement, a dispute listed on Home and the overview but not the impact area, and no item for a member who cannot see the topic; read marks and importance reading as text only, a mark made on the impact area showing as `Read` everywhere with the S-07 and S-08 texts unchanged, a failed request resent with the same command and a lost answer cleared by the next read; and the frame keeping the read and a mark answered after the overview was left, with no announcement again between areas and the attention floor on all three surfaces at 1440 and 390 wide without an exception),
-`handoff-preview.spec.ts` (S-10 external handoff at `/topics/{topic}/handoff`, three tests: choosing and confirming an official record, a PRD draft, two concepts and a relation with one item left unconfirmed, the included and excluded wording, the JSON states, the SHA-256 recomputed from the shown bytes, no UUID and no recorded change from previewing and a lost response recovered by previewing again; an Only-me meaning source kept out of every bundle while only its owner reads the reason, identical bytes for every other member, `not found` for a non-member, and a draft without its official record or with a withdrawn source left out; and only a stale banner after another member's meaning correction reopens the official record, the changed concept left out as stale with the reconsideration state kept, and a removed member's retained result dropped),
-`handoff-delivery.spec.ts` (S-10 handoff export and delivery, four tests: an exported official record, PRD draft, two concepts and relation whose downloaded file `ideapot-handoff-export-1.json`, copied text, shown bytes and SHA-256 are exactly the preview's, one export recorded without moving the topic and shown live to the other member as **Not recorded as delivered.**, and a lost export and a lost delivery statement each surviving an event-stream reconnect's access recheck and confirmed by the byte-identical retry with one record and identical rows for both members; refusals without a record for an unconfirmed item, a meaning correction that changed the bundle after the preview and a withdrawn source, impossible delivery dates refused in the browser without a request, and a source withdrawn after an export replacing the shown bytes with the record's number; a member removed while their export's outcome is unknown getting **Topic unavailable** from **Retry export** with no second record, while a removed member and a never-member see no record, target or purpose and the remaining member still does; and a successful copy, no stale banner from the member's own `delivery` notification, a racing delivery statement refused on its row, both unknown requests kept through failed reads that drop the exported bytes, and a lost export the topic no longer builds confirmed by its number alone),
-`handoff-redelivery.spec.ts` (S-10 changes since delivery and re-delivery, three tests: a delivered export showing a corrected meaning, a retracted relation, a newer PRD draft with its recorded cause and part and a reopened official record in the exact fixed rows for both members, with the copies notice and no new `delivery` notification, export, delivery or link; a re-delivery opened from the delivered head with its target locked and every confirmation cleared, previewed with **Compared with Export 1**, whose lost export response is confirmed by the byte-identical retry outside the form carrying the earlier export number, then linked both ways (**Re-delivers Export 1.** / **Re-delivered as Export 2.**) while Export 1's own lines stay unchanged and only the latest delivered export offers **Prepare a re-delivery**; and a source withdrawn after delivery showing the withdrawn-sources count and the retention notice with no title, a re-delivery preview leaving the unavailable PRD draft out, and a removed member getting **Topic unavailable**),
-`artifact-attention.spec.ts` (artifact and handoff attention, three tests: a revised invariant a draft listed making the PRD draft an item for the two related members live with the exact sentence, **Open the draft (S-10)** and **Review the impact (S-09)** links and no item for the member the topic does not relate, the batched setting leaving the item unannounced and a newer draft ending it live; an export pending for its exporter alone until a member who is not related records the delivery, a corrected meaning after delivery making one identical changed-delivery item for the related members, the exporter and the confirmer with its handoff-record link scrolled into view and no new notification kind, and a re-delivery pending with its own sentence until its confirmation ends both items; a withdrawn source leaving the draft without an item, the changed-delivery item naming only S-10's own item labels and no title, the S-01 link, and a removed member reading the same `not found` with no item),
+`handoff-preview.spec.ts` (S-10 external handoff at `/topics/{topic}/handoff`, the artifacts area's second address, three tests: **Choose the handoff** reporting the target, the purpose and the items at once without a request, choosing and confirming an official record, a PRD draft, two concepts and a relation with one item left unconfirmed, the included and excluded wording, the JSON states, the SHA-256 recomputed from the shown bytes, no UUID and no recorded change from previewing and a lost response recovered by previewing again; an Only-me meaning source kept out of every bundle while only its owner reads the reason, identical bytes for every other member, `not found` for a non-member, and a draft without its official record or with a withdrawn source left out; and only a stale banner after another member's meaning correction reopens the official record, the changed concept left out as stale with the reconsideration state kept, and a removed member's retained result dropped behind the frame's refusal screen),
+`handoff-delivery.spec.ts` (S-10 handoff export and delivery, four tests: an exported official record, PRD draft, two concepts and relation whose downloaded file `ideapot-handoff-export-1.json`, copied text, shown bytes and SHA-256 are exactly the preview's, one export recorded without moving the topic and shown live to the other member as **Not recorded as delivered.**, and a lost export (the export area's **Outcome unknown** with **Export bundle**) and a lost delivery statement (its row's form reopened with the date and confirmation) each surviving an event-stream reconnect's access recheck and confirmed by the same action with the byte-identical request, one record and identical rows for both members; refusals without a record for an unconfirmed item, a meaning correction that changed the bundle after the preview and a withdrawn source, impossible delivery dates refused in the browser on the delivery form with every problem at once and without a request, and a source withdrawn after an export replacing the shown bytes with the record's number; a member removed while their export's outcome is unknown getting the frame's refusal screen from **Export bundle** with no second record, while a removed member and a never-member see no record, target or purpose and the remaining member still does; and a successful copy, no stale banner from the member's own `delivery` notification, a racing delivery statement refused on its row, both unknown requests kept through failed reads that drop the exported bytes, and a lost export the topic no longer builds confirmed by its number alone),
+`handoff-redelivery.spec.ts` (S-10 changes since delivery and re-delivery, three tests: a delivered export showing a corrected meaning, a retracted relation, a newer PRD draft with its recorded cause and part and a reopened official record in the exact fixed rows for both members, with the copies notice and no new `delivery` notification, export, delivery or link; a re-delivery opened from the delivered head with its target locked and every confirmation cleared, previewed with **Compared with Export 1**, whose lost export response is confirmed by the export area's **Export bundle** with the byte-identical request carrying the earlier export number, then linked both ways (**Re-delivers Export 1.** / **Re-delivered as Export 2.**) while Export 1's own lines stay unchanged and only the latest delivered export offers **Prepare a re-delivery**; and a source withdrawn after delivery showing the withdrawn-sources count and the retention notice with no title, a re-delivery preview leaving the unavailable PRD draft out, and a removed member getting the frame's refusal screen),
+`artifact-attention.spec.ts` (artifact and handoff attention, three tests: a revised invariant a draft listed making the PRD draft an item for the two related members live with the exact sentence, **Open the draft (S-10)** and **Review the impact (S-09)** links and no item for the member the topic does not relate, the batched setting leaving the item unannounced and a newer draft ending it live; an export pending for its exporter alone until a member who is not related records the delivery, a corrected meaning after delivery making one identical changed-delivery item for the related members, the exporter and the confirmer with its handoff-record link moving inside the topic frame and scrolled into view and no new notification kind, and a re-delivery pending with its own sentence until its confirmation ends both items; a withdrawn source leaving the draft without an item, the changed-delivery item naming only S-10's own item labels and no title, the S-01 link, and a removed member reading the same `not found` with no item),
 `epic-artifacts-handoff.spec.ts` (the epic 7 integration across the three tracer accounts in three tests: the KF-1 8–10 and KF-3 journey from an officialized topic's selected PRD and UX drafts and a client's separate acceptance through an invariant revision, a re-agreement, a part-only update and an official mark, two authors' meanings of one term with a relation and links, a previewed, exported and delivered bundle, a later meaning correction shown as a change to the delivered version and a separate linked re-delivery; the KF-2 three meanings, conditional dispute, if premise and open objection kept apart in the Architecture draft and the bundle; and an Only-me material and private AI session absent for every other member, a withdrawn source stopping an export and a removed member's `not found`),
+`artifact-area.spec.ts` (the S-10 artifacts area and its external handoff as the topic frame's two artifacts addresses with `tracer_owner`, `tracer_observer` and `tracer_consultant` on an officialized topic whose PRD draft v1 a later invariant revision asks to review, four tests: **Artifacts** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again** and no content view to choose, the summary first with the exact **What needs your review** line (**PRD draft v1 needs review: 1 affected part — Premises and evidence.**), status lines and handoff line, a review line opening its draft in view, the draft text and lineage shown on demand, no identifier but the topic's on the page, the Official view kept through the area, the floor and the `topic-artifacts` budget; **Generate a draft**, **Update the affected parts** and **Mark this version as an official artifact** reporting every problem at once with the focus on the first and nothing sent, then landing on the new or marked draft under the Official view without deferring the focus, and the mark's opener blocked for the member who is not related with **Only related members can mark an artifact version as official.** and nothing sent; **Prepare an external handoff** leading to the handoff with **Artifacts** still the current location, **Choose what to hand off** reporting the target, the purpose and the items at once, no **Export bundle** before a preview, a preview with an unconfirmed item blocking the export, the preview focused with its permission-panel naming the entered recipient and purpose and what the bundle allows, an edit removing the result and the export area, an export by **Export bundle** alone with its result focused, the delivery recorded in its row's form after every problem at once and counted by the summary's handoff line, and the `topic-handoff` budget; and lost generation, mark, export and delivery answers keeping their forms or the export area through an area move, **Read again** and a reconnect and confirmed once with the byte-identical request (an edited generation sending nothing, an unconfirmed mark kept after the read shows it marked), a conflicted generation draft kept until **Read again**, and a removed member's S-10 drafts and kept export cleared behind the frame's one refusal screen on all eight addresses, the topic read answering as for an unknown topic, and nothing left after admission),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -1183,7 +1184,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 75 baseline specifications first;
+The `existing` Playwright project runs the 76 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1416,7 +1417,8 @@ the screen, and uses the current purpose after a revision.
 The purpose and each revised invariant show the latest change reason, author,
 and UTC timestamp; newly proposed invariants have no revision reason yet.
 The navigation's **Other areas** link to **Impact** (S-09, the topic's sixth
-screen), **Artifacts**, **Concepts** (S-06, the topic's fifth screen) and
+screen), **Artifacts** (S-10, the topic's seventh screen, with the external
+handoff as its second address), **Concepts** (S-06, the topic's fifth screen) and
 **Client relay**; **Sharing settings** is
 linked beside the related members.
 Below the header, **Client relay summary** links to **Client relay (S-11)** and shows
@@ -3108,12 +3110,49 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 
 ### S-10 artifacts
 
-**Artifacts** is a screen at `/topics/<topic-uuid>/artifacts`, linked as
-**Artifacts (S-10)** from the topic header after **Impact review (S-09)**; S-02
-gets only that link and no extra read. A current topic member, related or not,
+**Artifacts** is the topic frame's seventh screen at
+`/topics/<topic-uuid>/artifacts` (page title **Artifacts · {topic} · IdeaPot**),
+reached from the navigation's **Artifacts** (marked **Current location** there,
+also on the external handoff, the area's second address) and from the attention
+and S-09 links to a draft by a move inside the frame. The header keeps the
+topic's purpose, versions, freshness line, **Read again** and **Private
+questions**, and offers no content view: the area looks the same in the
+exploration and the Official view, and a confirmed form's focus is never
+deferred. The artifacts and handoff reads are the frame's: both start on the
+first visit of either address and then live with the frame, so drafts,
+unconfirmed requests and confirmations survive moving between areas, and the
+other screens make no S-10 read before that. A refused topic is the frame's one
+refusal screen (**Topic unavailable**), the same on all eight addresses and
+naming the topic nowhere; until the first read answers the area says **Loading
+artifacts…** (**Artifacts could not be loaded.** with **Read again** when that
+read fails), and a later failed read is the header's **Not current** line over
+the last read.
+
+The area is an artifact-panel that starts with a **summary**. **What needs your
+review** lists, in kind order and for each kind's newest draft only, a draft
+whose source is unavailable (**{Kind} draft v… cannot be displayed: a source is
+unavailable.**), one a recorded change reaches without naming a part (**{Kind}
+draft v…: a recorded change reaches it but names no part, so it cannot be
+updated or marked yet.**) and one that needs review, with its affected parts
+(**PRD draft v1 needs review: 1 affected part — Premises and evidence.**), each
+a link to that draft on the same screen; otherwise **No draft needs your
+review.** **Artifact status** gives the current official content (**Official
+version … · Decision wording v… is the current official content.**) and each
+kind's newest draft (**{Kind} draft v…: Draft.** or **{Kind} draft v…:
+Official-marked artifact by … at Topic v….**). **External handoff** counts what
+the handoff read holds (**… bundle(s) exported; … recorded as delivered.** or
+**No bundle has been exported yet.**, then each export not recorded as delivered
+and each delivered export that changed since, linked to its record, or **The
+handoff records could not be read.**; **Loading handoff…** until that read
+answers) and ends with **Prepare an external handoff**. Then come **Generate a
+draft**, the official content with **Open the official content** (the
+overview's official content) and **Drafts**, newest first.
+
+A current topic member, related or not,
 generates one draft from the topic's current official content by explicitly
 choosing exactly one of **PRD**, **UX**, **Architecture**, **Epic** or **Story**
-in the closed **Generate an artifact draft** form (there is no default choice and
+in the **Generate an artifact draft** form, opened in place by **Generate a
+draft** (there is no default choice and
 no other kind is generated); every member reads the same drafts, newest first,
 and anyone can generate the next one. A draft is identified by its kind and its
 number: the numbers count per kind, so **PRD draft v1** and **UX draft v1** are
@@ -3147,16 +3186,21 @@ Every draft is labelled **Draft — not official content** with **Based on
 official decision content** (official, wording and agreed topic versions and the
 topic version it was judged on) and **Generation is not agreement or fact
 verification.** The official wording, conditions and uncertainty are shown under
-their own labels, apart from the draft text, with a link to the official content
-on S-02. The draft is never the agreed decision and no artifact is officialized
-here. **Lineage** lists, per template section, each input by kind, its status at
+their own labels, apart from the draft text, with **Open the official content**
+(the overview's official content). The draft is never the agreed decision and no
+artifact is officialized here. Each draft is a record (`li#artifact-draft-…`)
+whose badges, standing, pending parts and **Before**/**After** comparison are in
+the default view, while its text (**Draft text (generated, not the official
+wording)**) and its **Lineage** are folded detail-disclosures opened on demand.
+**Lineage** lists, per template section, each input by kind, its status at
 generation, its version and, for people, the handle (or **a former member**);
 source, content, claim, material, member and statement ids stay on the server.
-Without official content the screen says **No official content yet** and the
-generate button is disabled with **Official content is required before
-generating an artifact draft.** (a direct request is refused in the chosen
-kind's words, for example **Official content is required before generating a UX
-draft.**); a topic with no draft says **No artifact drafts yet**.
+Without official content the area says **No official content yet** and **Generate
+a draft** is blocked with **Official content is required before generating an
+artifact draft.** (it does not open and nothing is sent; a direct request is
+refused in the chosen kind's words, for example **Official content is required
+before generating a UX draft.**); a topic with no draft says **No artifact
+drafts yet**.
 Reading re-judges every draft on the current facts: a changed source keeps the
 earlier draft and adds **Review needed — sources changed since generation.**,
 and a withdrawn input, lost access or an unreadable stored text hides the text
@@ -3187,7 +3231,7 @@ recorded reconsiderations, undetermined. Each impact reads **Review needed**
 (a person has not reviewed it), **Affected part: …**, **Cause: …**, an optional
 reconsideration number and status, **{kind} draft v… · based on official v… ·
 generated at Topic v… · current Topic v…** and, when the change has an S-09 row,
-**Open recorded change (S-09)**; a draft without one says **No recorded impacts
+**Open the recorded change**, a move to that row in the impact area; a draft without one says **No recorded impacts
 for this draft.** On S-09 each row that is such a change lists **Generated
 artifact drafts** with **{kind} draft v…** (PRD, UX, …), the same **Affected part**
 and **Cause**, and **Open the artifact draft**, which opens that kind's draft; the earlier **Linked artifacts**
@@ -3198,8 +3242,8 @@ in that chain after the draft is an impact. If the impacts of a draft cannot be
 assessed, S-10 says **Impact assessment is unavailable for this draft.** (S-09:
 **Impact assessment is unavailable for generated artifact drafts.**), never
 **No recorded impacts for this draft.** Impacts
-of a draft that is **Source unavailable** are hidden everywhere. Open S-10 and
-S-09 refresh after the existing 300 ms debounce, also for client relay changes.
+of a draft that is **Source unavailable** are hidden everywhere. The frame's
+artifacts read (once started) and S-09 refresh live, also for client relay changes.
 
 The request carries the topic, official stream and generated stream versions the
 member read and a `kind` of exactly `prd`, `ux`, `architecture`, `epic` or
@@ -3208,22 +3252,33 @@ or control-character kind is refused before anything is read or written, and a
 request without official content writes nothing. The generated stream's version
 is the count of its events, not a draft number, so another kind's write also
 makes a stale view a conflict while each kind's newest-draft rules stay apart.
-Success reads **{kind} draft v… generated.** The command's retained request lives
-in a stable component outside the form, so live updates and **Reload artifacts**
-never drop it: while a lost response leaves the outcome unknown the form is
-hidden and **Retry {kind} generation to confirm** resends the byte-identical
-request (its kind included) and returns the first receipt, with one draft; only a
-definite conflict lets a reload start a new command. Content-free `artifact` notifications (the existing four fields)
+In the form, an empty kind is refused in the browser with **Choose the draft
+kind.** on **Draft kind** and nothing is sent, and the server's kind sentences are
+shown on that field. Success closes the form, says **{kind} draft v… generated.**
+beside **Generate a draft** and moves the focus to the new draft
+(`#artifact-draft-…`) once the read holds it. The form's draft, problems and
+retained request are the topic frame's, so live updates, the header's **Read
+again** and area moves never drop them: while a lost response leaves the outcome
+unknown the form stays open with its kind and **Outcome unknown**, and the same
+submission resends the byte-identical request (its kind included) and returns
+the first receipt, with one draft, while a changed kind sends nothing until it is
+confirmed; a conflict keeps the kind with the shared conflict sentence until
+**Read again** discards it. Content-free `artifact` notifications (the existing four fields)
 go to current members only, and with topic, agreement, claim, material, share,
-client relay and concept notifications refresh an open S-10 after a 300 ms debounce; losing access removes
-the drafts at once.
+client relay and concept notifications refresh the frame's artifacts read once
+it started, also while the area is away; a coded refusal clears the drafts and
+every S-10 form behind the frame's refusal screen.
 
 **Update affected parts** and **Mark as official artifact** act on the newest
 draft of one kind (each request names its `kind` and number; the digest of a PRD
-request is unchanged and any other kind adds its own). One closed form lists a
-button per newest draft, each by kind and number (**Update UX draft v2**, **Mark
-Story draft v1 as an official artifact**), and the mark confirmation of one kind
-never confirms another's. When the current input reaches it, the newest draft lists **What
+request is unchanged and any other kind adds its own). Each kind's newest draft
+offers its own **Update the affected parts** (while the current input reaches it)
+and **Mark this version as an official artifact** (while it is a draft that can
+be shown), each opening its form in place on that draft and submitted by kind
+and number (**Update UX draft v2**, **Mark Story draft v1 as an official
+artifact**); the update form shows the draft and parts it was reviewed against
+(**Your request is for {kind} draft v… as you reviewed it.** with each part and
+its cause), and the mark confirmation of one kind never confirms another's. When the current input reaches it, the newest draft lists **What
 the current topic input asks of this draft**: each **Affected part: …** with its
 **Cause: …**, judged on the server from the parts' recorded lineage and the
 inputs each part of the template actually consumes (a new public objection, new
@@ -3238,12 +3293,18 @@ updated draft shows **Based on draft …** and, per part, **Changed** or
 **Comparison unavailable** when the base can no longer be shown), and every part
 says **Rendered in draft …, judged at topic version …**. A current related
 member may mark the newest version of a kind after ticking **I reviewed {kind}
-draft v… as shown and mark this exact version**; the click confirms that member's review of
-that version and does not prove an independent review. Each draft carries
+draft v… as shown and mark this exact version** (**Confirm review**; a submission
+without it reports **Confirm that you reviewed this exact version before marking
+it.** on the box and sends nothing); the click confirms that member's review of
+that version and does not prove an independent review. For a member the frame's
+agreement read shows as not related, **Mark this version as an official
+artifact** is blocked with **Only related members can mark an artifact version
+as official.** and does not open (while that read is missing, the server
+decides). Each draft carries
 independent badges: **Artifact status: Draft** or **Artifact status:
 Official-marked artifact**, **Artifact status: Superseded** once a newer draft
 exists, **Review needed** and **Affected part: undetermined**, always beside
-**Official-marked artifact is a member's artifact label, not an S-08 official
+**Official-marked artifact is a member's artifact label, not an official
 decision, agreement, or fact verification.** A mark records the member's handle
 and topic version (**Marked as an official artifact by … at Topic v….**) and is
 kept when the input changes again or a newer draft supersedes the version; the
@@ -3261,18 +3322,23 @@ generate a new {kind} draft instead.**), an update whose copied and new parts
 together would exceed the lineage limit (**The updated {kind} draft would exceed the
 lineage limit; generate a new {kind} draft instead.**) and a draft recorded before
 the impact lineage (its scope is always undetermined); a topic without a draft
-says **There is no artifact draft yet.** in both panels; an older version or stale
+says **There is no artifact draft yet.** for both commands; an older version or stale
 versions conflict, and nothing is written. A version of another kind with the
 same number is another draft: it is neither the newest, the marked nor the
 affected one.
 Marking never writes a decision, agreement, reconsideration, execution or fact
-state. Both commands keep their retained request, with the draft version and the
-parts the member reviewed, in the same stable component as generation: live
-updates, **Reload artifacts** and lost access never change or drop it, and while
-an outcome is unknown **Retry {kind} update to confirm** or **Retry {kind} official
-mark to confirm** resends the byte-identical request (its kind included) (a removed member
-is refused); only a definite conflict starts a new command against the newly
-read draft. Both use the existing content-free `artifact` notification.
+state. Both forms follow generation's: the first edit or submission pins the
+draft version and the parts the member reviewed, so a later read never moves
+them; success closes the form, says **{kind} draft v… created by the update.** or
+**{kind} draft v… marked as an official artifact.** beside its opener and moves
+the focus to the new or marked draft. Live updates, **Read again** and area
+moves never change or drop the retained request: while an outcome is unknown
+the form stays open with its opener, even when the read already shows the
+version marked, superseded or without parts (when the kind has no newest draft
+any more the form stays above the drafts), and the same submission resends the
+byte-identical request (its kind included) (a removed member is refused); a
+conflict keeps the form with the shared conflict sentence until **Read again**
+discards it. Both use the existing content-free `artifact` notification.
 
 `artifact-update.spec.ts` is a configured Playwright specification with four
 tests: a re-officialization, a new objection and new evidence on the conditional
@@ -3280,11 +3346,14 @@ premise each reach only their parts while every other part keeps its bytes, and
 a related member's mark leaves S-08 and the official content unchanged; an
 undetermined scope, a withdrawn input, a member who is not related, an older
 version, a second mark and another topic are refused or protected while a later
-change keeps the mark beside **Review needed** and **Superseded**; and two lost
-update responses, one whose reviewed parts live updates replace and one whose
-parts the reflected read clears, recovered with the byte-identical request into
-one draft, with a lost mark recovered once and a removed member's replay
-refused. Set all three tracer passwords:
+change keeps the mark beside **Review needed** and **Superseded** (the mark's
+opener blocked for the member who is not related, whose replay of a related
+member's request is refused too); and two lost update responses, one whose
+reviewed parts live updates replace and one whose parts the reflected read
+clears, kept in their open forms and confirmed with the byte-identical request
+into one draft, with a lost mark kept in its form after the read shows the
+version marked and confirmed once, and a removed member's replay refused. Set
+all three tracer passwords:
 
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
@@ -3304,8 +3373,9 @@ unchanged and is refused for an unrelated member, a second time and for the
 PRD that still needs review. The UX test also covers a topic without official
 content, the Architecture test the Only-me input and a non-member's identical
 `not found`, the Epic test a withdrawn source hiding every kind, and the Story
-test a lost generation response recovered by **Retry Story generation to
-confirm** with the byte-identical request. Set all three tracer passwords:
+test a lost generation response kept in its open form with **Outcome unknown**
+and confirmed by submitting the byte-identical request again. Set all three
+tracer passwords:
 
 ```bash
 npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
@@ -3336,8 +3406,9 @@ unrelated member with the same lineage and labels live and with the S-08 panel,
 the official content and the topic version unchanged; the second proves
 refusals without official content, for unsupported and control-character kinds
 and for non-members, no Only-me or private-session input behind a public
-fence, and a withdrawn input hiding the text; the third recovers a lost response
-with the byte-identical request through live updates and Reload. Set all three
+fence, and a withdrawn input hiding the text; the third confirms a lost response
+kept in its open form with the byte-identical request through live updates and
+the header's **Read again**. Set all three
 tracer passwords:
 
 ```bash
@@ -3345,12 +3416,29 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/artifact-prd.spec.ts --repeat-each=2
 ```
 
+`artifact-area.spec.ts` is a configured Playwright specification. Its four tests
+cover the artifacts area and the external handoff as screens of the topic frame
+(see the list above). Each seeds its own topic with `tracer_owner` and
+`tracer_observer` as related members and `tracer_consultant` as a member who is
+not related, takes it to official version 1 with a linked premise, generates
+**PRD draft v1** and revises an invariant it lists so that it needs review. Set
+all three tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/artifact-area.spec.ts --repeat-each=3
+```
+
 ### S-10 external handoff preview
 
-**External handoff (S-10)** is a screen at `/topics/<topic-uuid>/handoff`, linked
-as **Prepare an external handoff (S-10)** from the **Artifacts (S-10)** page
-beside **← Topic**, outside the artifacts section (whose text is unchanged). A
-current topic member, related or not, chooses an **External target** (one line,
+**External handoff** is the artifacts area's second address,
+`/topics/<topic-uuid>/handoff`, reached by **Prepare an external handoff** at the
+end of the artifacts summary (and by the attention links to a record) by a move
+inside the frame; the navigation keeps **Artifacts** marked as the current
+location and **Back to the artifact drafts** returns. It shows the same handoff
+lines as the artifacts summary, then **Choose what to hand off**, which opens the
+form **Choose the handoff** in place, the preview, the export area and the
+records. A current topic member, related or not, chooses an **External target** (one line,
 1–200 characters), a **Purpose** (1–2000 characters) and 1–32 items, confirms
 for each item that it and the lineage listed with it may be shared outside, and
 reads **Preview bundle**: which items the bundle would include, why every other
@@ -3426,23 +3514,34 @@ The preview takes one workbench snapshot and one light access recheck; the
 recheck also compares the ledger position, so a concept correction, a relation
 retraction or any other write landing meanwhile is **Not previewed**. Free text
 members wrote (meanings, claims, bodies) is carried as written: only structural
-identifiers are kept out of a bundle, not words. After a
+identifiers are kept out of a bundle, not words. A submission of **Choose the
+handoff** checks the target, the purpose and the items at once in the server's
+words and sends nothing while one fails (**Not submitted: N field(s) need
+attention.**, each problem on its field, the focus on the first); the server's
+refusal of a field is shown on that field. The result arrives in
+`section#handoff-result`, which takes the focus unless a field is being edited,
+and names in a permission-panel (**Who receives this and what it allows**) the
+**Recipient** and **Purpose** as entered, **What is included** (**Only the items
+you selected and confirmed**), **What it allows** (**Reading only; it grants no
+permission to write to or execute anything in IdeaPot**) and **Copies**
+(**Copies given outside cannot be recalled**). After a
 result, a relevant live change (topic, agreement, claim, material, share, client
 relay, artifact or concept) only shows **The topic changed after this preview.
-Preview again before relying on it.**; the candidates refresh (debounced) while
+Preview again before relying on it.**; the frame's handoff read refreshes the
+candidates (also while the area is away) while
 the selection survives by item identity: an item whose official, draft or
 relation version (or a concept's meanings) moved on stays chosen as it was
 chosen but loses its confirmation, so the next preview shows the server's
 **it changed after you chose it** row instead of the choice disappearing; an
 item gone from the candidates is dropped. Only a relevant change of this topic
 marks the result (a reconnect or access recheck does not), the confirm box is
-disabled until the item is chosen, **Preview bundle** is disabled and **Previewing
-the bundle…** shows while a preview is in flight, and any edit removes the
-result it no longer belongs to. A lost response is answered by pressing **Preview
+disabled until the item is chosen, **Previewing the bundle…** shows while a
+preview is in flight, and any edit removes the result and the export area it
+no longer belongs to. A lost response is answered by pressing **Preview
 bundle** again; a topic that advanced while preparing is **Not previewed: the
 topic changed while preparing the preview. Preview again.** Losing access drops
-the candidates, the selection and the result at once and shows **Topic
-unavailable**.
+the candidates, the selection and the result at once behind the frame's refusal
+screen (**Topic unavailable**).
 
 `handoff-preview.spec.ts` is a configured Playwright specification with three
 tests. Each seeds its own topic with `tracer_owner` and `tracer_observer` as
@@ -3459,7 +3558,8 @@ reads the reason and every other member gets the same bytes, a non-member gets
 is left out with its reason; the third shows only the stale banner after
 another member's meaning correction reopens the official record, leaves the
 changed concept out as stale on the next preview with the reconsideration state
-kept, and drops a removed member's retained result. Set all three tracer
+kept, and drops a removed member's retained result behind the frame's refusal
+screen. Set all three tracer
 passwords:
 
 ```bash
@@ -3469,10 +3569,11 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 
 ### S-10 handoff export and delivery
 
-Under a shown preview, **External handoff (S-10)** reads **Exporting records the
+Under a shown preview, the export area (`section#handoff-export`, absent before
+a preview and after an edit) reads **Exporting records the
 target, purpose, items and SHA-256 of this bundle for every topic member to see.
 IdeaPot never sends it anywhere; you give it to the recipient yourself.** and
-offers **Export bundle**. It is disabled with **Confirm every chosen item and
+offers **Export bundle**, the only way to export. It is blocked with **Confirm every chosen item and
 preview again before exporting.** while the shown preview leaves a chosen item
 out. Pressing it sends exactly the request the preview was made with plus the
 bundle SHA-256 shown, under a fresh command id. **The server judges the choice
@@ -3483,14 +3584,16 @@ exported: some chosen items can no longer be included. Preview again to see
 why.** (for example after a source was withdrawn), **Not exported: the bundle
 changed since your preview. Preview again before exporting.** (for example after
 another member corrected a meaning) or, when the topic moved while exporting,
-**Not exported: the topic changed while exporting. Preview again.**
+**Not exported: the topic changed while exporting. Preview again.**, each on the
+export area's status line.
 
 An export records one `Delivery` ledger event on the topic's own delivery stream:
 the export number, the topic version the bundle was judged on, the schema
 version, the bundle SHA-256, the target, the purpose and the bundle text, the
 carried items with their versions and the inputs they were built from. It does
 not move the topic version, and every current member's stream gets one
-content-free `delivery` notification. The answer shows **Exported**, **Exported
+content-free `delivery` notification. The answer (`section#handoff-export-result`,
+focused unless a field is being edited) shows **Exported**, **Exported
 as export {n}. Bundle SHA-256: {hex}**, the exported bytes and **Download JSON**
 (the exact bytes as `ideapot-handoff-export-{n}.json`, no byte-order mark or
 added line break) and **Copy JSON** (**Copied.**, or, without a usable
@@ -3501,16 +3604,16 @@ with your keyboard.** when the browser could not select it either).
 After you give this file to the recipient, record the delivery below.** until a
 delivery statement for that export is recorded. The bytes are shown only right
 after the answer: a later change of the topic that can alter what was judged
-(not a `delivery` notification), **Reload handoff** or a failed read replaces them with
+(not a `delivery` notification), the header's **Read again** or a failed read replaces them with
 **Recorded as export {n} earlier. The topic has changed since, so the bundle is
 not shown again. Preview again to export the current version.**
 
 **Exports and deliveries** lists the newest 20 exports first (**Showing the
-latest {shown} of {total} exports.** when there are more; **Records are
-unavailable. Reload the handoff.** instead of the empty state when the read
-could not read them) and **the records are
+latest {shown} of {total} exports.** when there are more; **The handoff records
+could not be read.** instead of the empty state when the read could not read
+them) and **the records are
 visible to every current topic member**, read on the same snapshot as the
-candidates and refreshed live (debounced) on `delivery` notifications, which
+candidates and refreshed live on `delivery` notifications, which
 never mark a preview stale. A row reads **Export {n} — Topic v{v} — {k} items —
 exported by {handle} at {YYYY-MM-DD HH:MM} UTC**, **Target:**, **Purpose:**,
 **Items:** (**Official record v{n}**, **{kind} draft v{n}**, **Concept {n} ({m}
@@ -3521,34 +3624,42 @@ execute anything in this product, and delivered copies cannot be recalled.** —
 **no permission and no recall**. A non-member, a removed member and a missing
 topic get the same `not found` and see no record, target or purpose.
 
-An undelivered export's closed **Record the delivery of export {n}** form takes
-**Delivered on** (a date) and **I gave exactly this exported file (SHA-256
+An undelivered export's row (`li#handoff-record-{n}`) offers **Record the
+delivery**, which opens the form **Record the delivery of export {n}** in place
+on that row: **Delivered on** (a date) and **I gave exactly this exported file (SHA-256
 {first 12 hex}…) to the recipient named in its target.**, with **IdeaPot
 records only what you state. It does not send, track or confirm delivery
-itself.** **The product neither sends the file nor confirms its delivery**: it
+itself.**, submitted by **Record delivery**. **The product neither sends the file nor confirms its delivery**: it
 records only the member's statement, as a second `Delivery` event with the day
 (UTC midnight) and who stated it, without judging the items again. The browser
-refuses before sending, in the server's words and comparing UTC days (today is
+refuses before sending, every problem at once on its field with the focus on
+the first, in the server's words and comparing UTC days (today is
 the UTC date of the browser's clock), **Enter the delivery date.**,
 **The delivery date cannot be later than today.**, **The delivery date cannot be
 earlier than the day of the export.** and **Confirm that you gave exactly this
 file to the recipient.**; the server checks the same and decides (today with one
-day of leeway). An export has at most one delivery statement: **This export is already
+day of leeway), and its refusals are shown on the form. An export has at most one delivery statement: **This export is already
 recorded as delivered.** **A recorded delivery cannot be corrected or
-revoked.**
+revoked.** A recorded statement closes the form, says **Delivery of export {n}
+recorded.** and moves the focus to the row, whose opener is then gone.
 
 Both commands keep their exact request until the server settles it. A lost
-response shows **The export may or may not have been recorded.** with **Retry
-export**, or **The delivery may or may not have been recorded.** with **Retry
-recording the delivery**, outside every form. **Reload handoff**, live updates
-and the access-recheck frame an event-stream reconnect starts with do not clear
-an unresolved request (it is also kept above the route's access reset); a full page reload does.
-The retry sends the byte-identical request and
-returns the original record. A retried export whose bytes today's topic no
+export leaves the export area with **Outcome unknown** on its status line and
+**Export bundle**, even when no preview is shown any more; a lost delivery
+statement keeps its row's form open with the date, the confirmation and
+**Outcome unknown** (also when the row is no longer among the shown records or
+already reads as delivered). The header's **Read again**, live updates, area
+moves and the access-recheck frame an event-stream reconnect starts with do not
+clear an unresolved request: both are kept in the application layout above the
+route's access reset, and after a reconnect the row's form opens again with the
+kept date and confirmation; a full page reload does clear them. The same
+**Export bundle** or **Record delivery** sends the byte-identical request and
+returns the original record, while an edited delivery form sends nothing until
+the earlier statement is confirmed. A retried export whose bytes today's topic no
 longer builds answers **Recorded as export {n} earlier. The topic has changed
 since, so the bundle is not shown again. Preview again to export the current
 version.** Losing access drops the retained requests, the exported bytes and the
-records at once and shows **Topic unavailable**.
+records at once behind the frame's refusal screen (**Topic unavailable**).
 
 `handoff-delivery.spec.ts` is a configured Playwright specification with four
 tests. The first two seed an officialized topic with `tracer_owner` and
@@ -3556,19 +3667,19 @@ tests. The first two seed an officialized topic with `tracer_owner` and
 not related; the last two seed a topic with `tracer_owner` and `tracer_observer`
 where `tracer_consultant` is no member. The first exports a previewed official
 record, PRD draft, two concepts and relation whose export response is lost,
-survives an event-stream reconnect's access recheck and is confirmed by
-**Retry export**, and checks that the downloaded file and its name, the copied
+survives an event-stream reconnect's access recheck and is confirmed by the
+export area's **Export bundle**, and checks that the downloaded file and its name, the copied
 text, the shown bytes and the SHA-256 (recomputed in the test) are the
 preview's, that one export is recorded without moving the topic and appears
 live on the other member's screen, and that a lost delivery statement, after
-another reconnect, is confirmed by **Retry recording the delivery** with the
+another reconnect, is confirmed by its row's reopened form with the
 byte-identical request and gives both members the same row; the second refuses
 an unconfirmed item, a bundle changed by another member's meaning correction and
 an item left out by a withdrawn source without any record, refuses impossible
-delivery dates in the browser without a request, and replaces the shown bytes
+delivery dates in the browser with every problem at once and without a request, and replaces the shown bytes
 with the record's number when a source is withdrawn after an export; the third
-removes the exporting member while the export's outcome is unknown, so **Retry
-export** reaches the server and gets **Topic unavailable** with no second
+removes the exporting member while the export's outcome is unknown, so **Export
+bundle** reaches the server and the frame's refusal screen follows with no second
 record, and shows the removed member and a never-member no record, target or
 purpose while the remaining member still reads them; the fourth copies through
 a clipboard that accepts (**Copied.** with the exact JSON), shows that the
@@ -3629,7 +3740,7 @@ sent, exported, delivered or linked because of a change, and a change sends no
 `delivery` notification.
 
 **Prepare a re-delivery** appears on the latest delivered export of a chain. It
-opens the handoff form as a re-delivery: the target is the earlier export's and
+opens **Choose the handoff** as a re-delivery: the target is the earlier export's and
 cannot be edited, the purpose is the earlier one and editable, and every earlier
 item that is still offered is chosen at its **current** version with **every
 confirmation cleared** (**Re-delivery of Export {n} to the same external
@@ -3656,7 +3767,7 @@ handoff.**); the other undelivered exports linked to that earlier export read
 and offer no delivery form. The link is shown as **Re-delivers Export {n}.**, **Re-delivered as
 Export {m}.** and **A re-delivery was exported as Export {m}; its delivery is not
 recorded yet.**, and the earlier export's own lines stay byte-identical. A lost
-export response is confirmed by **Retry export**, outside the form, with the
+export response is confirmed by the export area's same **Export bundle** with the
 byte-identical request (the earlier export number included) and records one link.
 
 `handoff-redelivery.spec.ts` is a configured Playwright specification with three
@@ -3671,14 +3782,15 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
 
 The attention list (S-01 and S-02, see **Attention list and personal
 notifications**) links into S-10 for three items: a draft that needs review
-(`/topics/<topic-uuid>/artifacts#artifact-draft-{n}`, scrolled into view after the
-first successful read), an export whose delivery is not recorded and a delivered
+(`/topics/<topic-uuid>/artifacts#artifact-draft-{n}`, scrolled into view once the
+frame's artifacts read first draws it), an export whose delivery is not recorded and a delivered
 version that changed (`/topics/<topic-uuid>/handoff#handoff-record-{n}`, the record's
 `li#handoff-record-{n}`, scrolled into view the same way; live re-reads never
-scroll). The attention items add no read, command, notification kind or
-persisted record to S-10, and S-10 itself shows nothing new: its standing,
-recorded impacts, delivery records and comparison are the facts the items are
-derived from.
+scroll). The links are moves inside the application (`InAppLink`), so from a
+topic screen they stay in the topic frame. The attention items add no read,
+command, notification kind or persisted record to S-10, and S-10 itself shows
+nothing new for them: its standing, recorded impacts, delivery records and
+comparison are the facts the items are derived from.
 
 `artifact-attention.spec.ts` is a configured Playwright specification with three
 tests (see the list above); set all three tracer passwords:

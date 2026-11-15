@@ -8,7 +8,32 @@ use super::export::*;
 use super::records::*;
 use super::redelivery::*;
 use super::*;
+use crate::handoff_area::{
+    ChoiceForm, PreviewResult, PreviewResultProps, RecordsSection, RedeliveryNotice,
+};
+use crate::handoff_forms::{preview_failure, preview_request, selections, PreviewFailure, Shown};
+use crate::i18n::{Msg, Text};
 use crate::test_support::has_uuid;
+use std::rc::Rc;
+
+/// The screen's sentences, as `the_fixed_sentences_are_the_plans` pins the
+/// catalog's English to them.
+const COMPARE_HEADING: &str = "Delivered version vs current";
+const COMPARE_SCOPE: &str = "Only recorded changes to the delivered items are compared.";
+const NO_CHANGE: &str = "No recorded change to the delivered items since export.";
+const CHANGED: &str = "Changed since delivery. The recipient still has the delivered version.";
+const COMPARE_UNAVAILABLE: &str =
+    "The comparison with the current topic is unavailable. Reload the handoff.";
+const NO_RECALL: &str = "IdeaPot did not notify anyone outside and cannot recall, change or delete copies already given outside. A re-delivery adds a new copy; it does not replace earlier ones.";
+const COPIES_KEPT: &str = "Withdrawing or deleting something here does not remove it from copies already given outside. How long records are kept and how they are deleted is not decided yet.";
+const PREPARE_REDELIVERY: &str = "Prepare a re-delivery";
+const CANCEL_REDELIVERY: &str = "Cancel re-delivery";
+const NOT_RECORDED_DELIVERED: &str = "Not recorded as delivered.";
+
+/// `message` in English.
+fn en(message: Msg) -> String {
+    Text::english().get(message).into_owned()
+}
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 /// 2026-11-10 00:00:00 UTC.
@@ -100,7 +125,23 @@ fn head(export: u64) -> HandoffExportRecordWire {
 #[component]
 fn RecordsHarness(records: Vec<HandoffExportRecordWire>, told: Option<(u64, String)>) -> Element {
     let total = records.len() as u64;
-    rsx! { RecordsSection { records, total, unavailable: false, busy: false, refusal: None, told, ondeliver: move |_| {}, onprepare: move |_| {} } }
+    let state = crate::handoff_forms::use_idle_handoff(topic().to_string());
+    use_hook(|| {
+        if let Some(told) = told {
+            let mut delivery = state.delivery;
+            delivery.write().told = Some(told);
+        }
+    });
+    let data = Rc::new(HandoffCandidatesWire {
+        schema_version: 1,
+        topic_version: 12,
+        read_at_micros: 1,
+        items: Vec::new(),
+        records,
+        records_total: total,
+        records_unavailable: false,
+    });
+    rsx! { RecordsSection { data, state, onprepare: move |_| {} } }
 }
 
 fn render_records(records: Vec<HandoffExportRecordWire>) -> String {
@@ -117,82 +158,78 @@ fn render_told(records: Vec<HandoffExportRecordWire>, told: Option<(u64, String)
 
 #[test]
 fn the_fixed_sentences_are_the_plans() {
-    assert_eq!(COMPARE_HEADING, "Delivered version vs current");
+    for (message, english) in [
+        (Msg::CompareHeading, COMPARE_HEADING),
+        (Msg::CompareScope, COMPARE_SCOPE),
+        (Msg::CompareNoChange, NO_CHANGE),
+        (Msg::CompareChanged, CHANGED),
+        (Msg::CompareUnavailable, COMPARE_UNAVAILABLE),
+        (Msg::NoRecall, NO_RECALL),
+        (Msg::CopiesKept, COPIES_KEPT),
+        (Msg::PrepareRedelivery, PREPARE_REDELIVERY),
+        (Msg::CancelRedelivery, CANCEL_REDELIVERY),
+        (Msg::NotRecordedDelivered, NOT_RECORDED_DELIVERED),
+    ] {
+        assert_eq!(en(message), english);
+    }
     assert_eq!(
-        COMPARE_SCOPE,
-        "Only recorded changes to the delivered items are compared."
-    );
-    assert_eq!(
-        NO_CHANGE,
-        "No recorded change to the delivered items since export."
-    );
-    assert_eq!(
-        CHANGED,
-        "Changed since delivery. The recipient still has the delivered version."
-    );
-    assert_eq!(
-        NO_RECALL,
-        "IdeaPot did not notify anyone outside and cannot recall, change or delete copies already given outside. A re-delivery adds a new copy; it does not replace earlier ones."
-    );
-    assert_eq!(
-        COPIES_KEPT,
-        "Withdrawing or deleting something here does not remove it from copies already given outside. How long records are kept and how they are deleted is not decided yet."
-    );
-    assert_eq!(PREPARE_REDELIVERY, "Prepare a re-delivery");
-    assert_eq!(CANCEL_REDELIVERY, "Cancel re-delivery");
-    assert_eq!(
-        redelivery_notice(1),
+        en(redelivery_notice(1)),
         "Re-delivery of Export 1 to the same external target. Choose and confirm every item again; nothing carries over from the earlier confirmation."
     );
     assert_eq!(
-        not_available_line("PRD draft v1"),
+        en(not_available_line(Text::english(), Some("PRD draft v1"))),
         "Delivered before but not available now: PRD draft v1"
     );
-    assert_eq!(compared_heading(1), "Compared with Export 1");
+    // An earlier item the export named no label for is "an item".
     assert_eq!(
-        identical_line(1),
+        en(not_available_line(Text::english(), None)),
+        "Delivered before but not available now: an item"
+    );
+    assert_eq!(en(compared_heading(1)), "Compared with Export 1");
+    assert_eq!(
+        en(identical_line(1)),
         "This bundle is identical to the one delivered as Export 1."
     );
-    assert_eq!(redelivers_line(1), "Re-delivers Export 1.");
+    assert_eq!(en(redelivers_line(1)), "Re-delivers Export 1.");
     assert_eq!(
-        redelivered_as_line(
+        en(redelivered_as_line(
             &HandoffSuccessorWire {
                 export: 2,
                 delivered: true
             },
             None
-        ),
+        )),
         "Re-delivered as Export 2."
     );
     assert_eq!(
-        redelivered_as_line(
+        en(redelivered_as_line(
             &HandoffSuccessorWire {
                 export: 3,
                 delivered: false
             },
             None
-        ),
+        )),
         "A re-delivery was exported as Export 3; its delivery is not recorded yet."
     );
     assert_eq!(
-        redelivered_as_line(
+        en(redelivered_as_line(
             &HandoffSuccessorWire {
                 export: 3,
                 delivered: false
             },
             Some(2)
-        ),
+        )),
         "A re-delivery was exported as Export 3; its delivery cannot be recorded because Export 2 was recorded as delivered."
     );
     assert_eq!(
-        blocked_line(2),
+        en(blocked_line(2)),
         "Its delivery cannot be recorded because Export 2 was recorded as delivered."
     );
     assert_eq!(
-        part_line("Official decision"),
+        en(part_line("Official decision")),
         "Affected part: Official decision"
     );
-    assert_eq!(part_line("undetermined"), "Affected part: undetermined");
+    assert_eq!(en(part_line("undetermined")), "Affected part: undetermined");
 }
 
 // ── The server's re-delivery refusals ──────────────────────────────────────
@@ -238,7 +275,7 @@ fn a_preview_shows_a_redelivery_refusal_and_nothing_else_the_server_says() {
     );
     assert_eq!(
         preview_failure(&ServerFnError::new("Export 1 vanished")),
-        PreviewFailure::Text(PREVIEW_FAILED)
+        PreviewFailure::Failed
     );
 }
 
@@ -283,13 +320,107 @@ fn preparing_chooses_the_earlier_items_at_their_current_versions_with_nothing_co
         .all(|selection| !selection.confirmed));
 }
 
+/// Where the test keeps the frame state its harness made.
+#[derive(Clone, Copy)]
+struct Kept(Signal<Option<crate::handoff_forms::HandoffState>>);
+
+/// The choice form on a frame state whose read holds export 1 delivered.
+#[component]
+fn PrepareHarness() -> Element {
+    let state = crate::handoff_forms::use_idle_handoff(topic().to_string());
+    let kept = use_context::<Kept>();
+    use_hook(|| {
+        let mut made = kept.0;
+        made.set(Some(state));
+    });
+    rsx! { ChoiceForm { state, data: Rc::new(prepared_read()) } }
+}
+
+fn prepared_read() -> HandoffCandidatesWire {
+    HandoffCandidatesWire {
+        items: vec![
+            candidate(official_ref(3), "Official record v3"),
+            candidate(prd_ref(2), "PRD draft v2"),
+        ],
+        records: vec![head(1)],
+        records_total: 1,
+        ..no_candidates()
+    }
+}
+
+#[test]
+fn a_redelivery_opens_the_choice_form_with_its_target_locked() {
+    let mut dom = VirtualDom::new(PrepareHarness);
+    let kept = dom.in_scope(ScopeId::ROOT, || Kept(Signal::new(None)));
+    dom.provide_root_context(kept);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    assert!(
+        tag_of(&html, "handoff-choose-toggle").contains("aria-expanded=\"false\""),
+        "{html}"
+    );
+    let state = dom.in_runtime(|| *kept.0.peek()).expect("made");
+    // "Prepare a re-delivery" of export 1: the choice opens with the earlier
+    // target locked, its purpose, the earlier items still offered chosen at
+    // their current versions and nothing confirmed.
+    dom.in_runtime(|| state.prepare(1, &prepared_read()));
+    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+    assert!(
+        tag_of(&html, "handoff-choose-toggle").contains("aria-expanded=\"true\""),
+        "{html}"
+    );
+    assert!(
+        !tag_of(&html, "handoff-choose-form").contains("hidden"),
+        "{html}"
+    );
+    let target = tag_of(&html, "handoff-choose-target");
+    assert!(target.contains("readonly"), "{target}");
+    assert!(
+        target.contains("value=\"Implementation agent\""),
+        "{target}"
+    );
+    assert!(html.contains("Plan the pilot"), "{html}");
+    assert!(html.contains(&en(redelivery_notice(1))), "{html}");
+    for slug in ["official-3", "prd-2"] {
+        let select = tag_of(&html, &format!("handoff-select-{slug}"));
+        assert!(select.contains("checked"), "{select}");
+        let confirm = tag_of(&html, &format!("handoff-confirm-{slug}"));
+        assert!(!confirm.contains("checked"), "{confirm}");
+    }
+    dom.in_runtime(|| {
+        assert_eq!(
+            state.redelivery.peek().as_ref().map(|mode| mode.previous),
+            Some(1)
+        );
+    });
+    // "Cancel re-delivery": nothing of it stays, the target can be typed
+    // again.
+    dom.in_runtime(|| state.cancel_redelivery());
+    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+    let target = tag_of(&html, "handoff-choose-target");
+    assert!(!target.contains("readonly"), "{target}");
+    assert!(!target.contains("Implementation agent"), "{target}");
+    assert!(!html.contains("id=\"handoff-redelivery\""), "{html}");
+    assert!(!html.contains(CANCEL_REDELIVERY), "{html}");
+    dom.in_runtime(|| {
+        assert!(state.redelivery.peek().is_none());
+        assert!(state.picks.peek().is_empty());
+        assert_eq!(*state.purpose.peek(), "");
+    });
+}
+
 #[test]
 fn an_earlier_item_that_is_no_candidate_any_more_is_named_not_chosen() {
     let candidates = [candidate(official_ref(2), "Official record v2")];
     let prepared = prepare(&head(1), &candidates).expect("prepared");
     assert_eq!(
         prepared.redelivery.missing(&candidates),
-        ["PRD draft v1", "Relation 1 v1"],
+        [
+            Some("PRD draft v1".to_owned()),
+            Some("Relation 1 v1".to_owned())
+        ],
         "the earlier labels, in the earlier order"
     );
     assert_eq!(prepared.picks.len(), 1);
@@ -333,7 +464,7 @@ fn the_chain_lines_say_what_a_record_re_delivers_and_how_it_was_re_delivered() {
         ..record(2, Some(delivered(2)))
     };
     assert_eq!(
-        chain_lines(&linked),
+        chain_lines(&linked).into_iter().map(en).collect::<Vec<_>>(),
         [
             "Re-delivers Export 1.",
             "A re-delivery was exported as Export 3; its delivery cannot be recorded because Export 4 was recorded as delivered.",
@@ -406,7 +537,7 @@ fn changes_are_a_list_with_their_part_and_the_retention_notice_only_with_a_withd
     assert!(html.contains(CHANGED), "{html}");
     assert!(!html.contains(NO_CHANGE), "{html}");
     assert!(
-        html.contains("<ul id=\"handoff-record-1-changes\">"),
+        html.contains("<ul id=\"handoff-record-1-changes\" class=\"stack-tight\">"),
         "{html}"
     );
     assert_eq!(
@@ -420,6 +551,13 @@ fn changes_are_a_list_with_their_part_and_the_retention_notice_only_with_a_withd
     );
     assert!(html.contains("Affected part: Official decision"), "{html}");
     assert!(html.contains("Affected part: undetermined"), "{html}");
+    // The change and its part read as two sentences, never run together.
+    assert!(
+        html.contains(
+            "<span>PRD draft v1 needs review: Invariant 1 was revised: version 1 → 2.</span> <span>Affected part: Official decision</span>"
+        ),
+        "{html}"
+    );
     assert!(
         html.contains(
             "Sources used by PRD draft v1 were withdrawn or can no longer be read here: 1."
@@ -539,19 +677,36 @@ fn the_chain_and_the_comparison_render_no_uuid_or_url() {
 
 // ── Re-delivery mode in the form and the result ────────────────────────────
 
+/// No candidate at all (the form's items are not what these tests look at).
+fn no_candidates() -> HandoffCandidatesWire {
+    HandoffCandidatesWire {
+        schema_version: 1,
+        topic_version: 9,
+        read_at_micros: 1,
+        items: Vec::new(),
+        records: Vec::new(),
+        records_total: 0,
+        records_unavailable: false,
+    }
+}
+
+/// The choice form on a frame state holding the earlier target and purpose,
+/// opened as a re-delivery when `redelivery` is given (as preparing one
+/// does).
 #[component]
 fn FormHarness(redelivery: Option<Redelivery>) -> Element {
-    let draft = Draft {
-        picks: use_signal(Picks::new),
-        target: use_signal(|| "Implementation agent".to_owned()),
-        purpose: use_signal(|| "Plan the pilot".to_owned()),
-        shown: use_signal(|| None::<Shown>),
-        error: use_signal(|| None::<String>),
-        sequence: use_signal(|| 0_u64),
-        pending: use_signal(|| false),
-        redelivery: use_signal(|| None::<Redelivery>),
-    };
-    rsx! { HandoffForm { draft, candidates: Vec::new(), redelivery, onpreview: move |()| {}, oncancel: move |()| {} } }
+    let state = crate::handoff_forms::use_idle_handoff(topic().to_string());
+    use_hook(|| {
+        let (mut target, mut purpose) = (state.target, state.purpose);
+        target.set("Implementation agent".to_owned());
+        purpose.set("Plan the pilot".to_owned());
+        if let Some(mode) = redelivery.clone() {
+            let (mut kept, mut choose) = (state.redelivery, state.choose);
+            kept.set(Some(mode));
+            choose.write().opened();
+        }
+    });
+    rsx! { ChoiceForm { state, data: Rc::new(no_candidates()) } }
 }
 
 fn render_form(redelivery: Option<Redelivery>) -> String {
@@ -560,11 +715,25 @@ fn render_form(redelivery: Option<Redelivery>) -> String {
     dioxus_ssr::render(&dom)
 }
 
+/// The tag `<{tag}` of the element `id`, up to its `>`.
+fn tag_of<'a>(html: &'a str, id: &str) -> &'a str {
+    let at = html
+        .find(&format!("id=\"{id}\""))
+        .unwrap_or_else(|| panic!("{id} in {html}"));
+    let start = html[..at].rfind('<').expect("an element");
+    let rest = &html[start..];
+    &rest[..rest.find('>').unwrap_or(rest.len())]
+}
+
 #[test]
 fn the_plain_form_is_closed_with_an_editable_target_and_has_no_redelivery_notice() {
     let html = render_form(None);
     assert!(
-        !html.contains("<details class=\"mt-4 rounded border border-rule p-4\" open"),
+        tag_of(&html, "handoff-choose-toggle").contains("aria-expanded=\"false\""),
+        "{html}"
+    );
+    assert!(
+        tag_of(&html, "handoff-choose-form").contains("hidden"),
         "{html}"
     );
     assert!(!html.contains("readonly"), "{html}");
@@ -576,13 +745,24 @@ fn the_plain_form_is_closed_with_an_editable_target_and_has_no_redelivery_notice
 fn a_redelivery_form_is_open_with_the_earlier_target_locked_and_a_way_out() {
     let html = render_form(Some(Redelivery {
         previous: 1,
-        earlier: vec![(prd_ref(1), "PRD draft v1".into())],
+        earlier: vec![(prd_ref(1), Some("PRD draft v1".into()))],
     }));
-    assert!(html.contains(" open"), "{html}");
-    assert!(html.contains("readonly"), "{html}");
-    assert!(html.contains("value=\"Implementation agent\""), "{html}");
+    assert!(
+        tag_of(&html, "handoff-choose-toggle").contains("aria-expanded=\"true\""),
+        "{html}"
+    );
+    assert!(
+        !tag_of(&html, "handoff-choose-form").contains("hidden"),
+        "{html}"
+    );
+    let target = tag_of(&html, "handoff-choose-target");
+    assert!(target.contains("readonly"), "{target}");
+    assert!(
+        target.contains("value=\"Implementation agent\""),
+        "{target}"
+    );
     assert!(html.contains("id=\"handoff-redelivery\""), "{html}");
-    assert!(html.contains(&redelivery_notice(1)), "{html}");
+    assert!(html.contains(&en(redelivery_notice(1))), "{html}");
     assert!(
         html.contains("Delivered before but not available now: PRD draft v1"),
         "{html}"
@@ -607,10 +787,18 @@ fn preview_of(redelivery: Option<HandoffRedeliveryPreviewWire>) -> HandoffPrevie
 }
 
 fn render_result(preview: HandoffPreviewWire) -> String {
+    let request = preview_request(
+        topic(),
+        "Implementation agent".into(),
+        "Plan the pilot".into(),
+        Vec::new(),
+        Some(1),
+    );
     let mut dom = VirtualDom::new_with_props(
-        ResultView,
-        ResultViewProps {
+        PreviewResult,
+        PreviewResultProps {
             preview,
+            request,
             stale: false,
         },
     );
@@ -714,7 +902,7 @@ fn a_lost_response_retries_the_exact_request_with_the_earlier_export() {
     state.after_read(ReadState::Ready);
     assert_eq!(state.attempt.retained.as_ref(), Some(&request));
     // A remount keeps it unknown with the same body and command id.
-    let mut entries = BTreeMap::new();
+    let mut entries = std::collections::BTreeMap::new();
     kept(
         &mut entries,
         topic(),
@@ -727,6 +915,7 @@ fn a_lost_response_retries_the_exact_request_with_the_earlier_export() {
     let mut screen = ExportState {
         attempt: back.export,
         outcome: None,
+        edited: false,
     };
     let (again, _) = screen.recover().expect("recoverable");
     assert_eq!(again, request);
@@ -795,24 +984,21 @@ fn a_branch_refusal_of_a_delivery_is_definite_and_names_its_export() {
 
 #[component]
 fn ForgetHarness() -> Element {
-    let draft = Draft {
-        picks: use_signal(Picks::new),
-        target: use_signal(|| "Implementation agent".to_owned()),
-        purpose: use_signal(|| "Plan the pilot".to_owned()),
-        shown: use_signal(|| None::<Shown>),
-        error: use_signal(|| None::<String>),
-        sequence: use_signal(|| 0_u64),
-        pending: use_signal(|| false),
-        redelivery: use_signal(|| {
-            Some(Redelivery {
-                previous: 1,
-                earlier: vec![(official_ref(2), "Official record v2".into())],
-            })
-        }),
-    };
-    // A failed read: the mode and everything it filled in go together.
-    draft.forget();
-    rsx! { HandoffForm { draft, candidates: Vec::new(), redelivery: (draft.redelivery)(), onpreview: move |()| {}, oncancel: move |()| {} } }
+    let state = crate::handoff_forms::use_idle_handoff(topic().to_string());
+    use_hook(|| {
+        let (mut target, mut purpose, mut redelivery, mut choose) =
+            (state.target, state.purpose, state.redelivery, state.choose);
+        target.set("Implementation agent".to_owned());
+        purpose.set("Plan the pilot".to_owned());
+        redelivery.set(Some(Redelivery {
+            previous: 1,
+            earlier: vec![(official_ref(2), Some("Official record v2".into()))],
+        }));
+        choose.write().opened();
+        // A failed read: the mode and everything it filled in go together.
+        state.forget_shown();
+    });
+    rsx! { ChoiceForm { state, data: Rc::new(no_candidates()) } }
 }
 
 #[test]
@@ -837,8 +1023,8 @@ fn the_missing_notice_follows_the_candidates_of_the_moment() {
     let mode = Redelivery {
         previous: 1,
         earlier: vec![
-            (official_ref(2), "Official record v2".into()),
-            (prd_ref(1), "PRD draft v1".into()),
+            (official_ref(2), Some("Official record v2".into())),
+            (prd_ref(1), Some("PRD draft v1".into())),
         ],
     };
     let both = [
@@ -847,8 +1033,14 @@ fn the_missing_notice_follows_the_candidates_of_the_moment() {
     ];
     assert!(mode.missing(&both).is_empty());
     // The PRD draft stops being offered after the form opened.
-    assert_eq!(mode.missing(&both[..1]), ["PRD draft v1"]);
-    assert_eq!(mode.missing(&[]), ["Official record v2", "PRD draft v1"]);
+    assert_eq!(mode.missing(&both[..1]), [Some("PRD draft v1".to_owned())]);
+    assert_eq!(
+        mode.missing(&[]),
+        [
+            Some("Official record v2".to_owned()),
+            Some("PRD draft v1".to_owned())
+        ]
+    );
     let html = {
         let mut dom = VirtualDom::new_with_props(
             NoticeHarness,
@@ -865,11 +1057,11 @@ fn the_missing_notice_follows_the_candidates_of_the_moment() {
         "{html}"
     );
     assert!(!html.contains("Official record v2"), "{html}");
-    assert!(!PREPARE_STALE.is_empty());
+    assert!(!en(Msg::PrepareStale).is_empty());
 }
 
 #[component]
-fn NoticeHarness(redelivery: Redelivery, missing: Vec<String>) -> Element {
+fn NoticeHarness(redelivery: Redelivery, missing: Vec<Option<String>>) -> Element {
     rsx! { RedeliveryNotice { redelivery, missing, oncancel: move |()| {} } }
 }
 
@@ -924,12 +1116,21 @@ fn a_sibling_of_a_delivered_re_delivery_says_it_cannot_be_delivered_and_offers_n
 
 #[test]
 fn a_refusal_and_a_server_sentence_never_share_one_dom_id() {
+    let sentence = "Export 1 was already re-delivered by another export. Reload the handoff.";
+    // The row's form is still offered: its one status line says it.
+    let html = render_told(vec![record(3, None)], Some((3, sentence.to_owned())));
+    assert_eq!(
+        html.matches("id=\"handoff-delivery-3-status\"").count(),
+        1,
+        "{html}"
+    );
+    assert_eq!(html.matches(sentence).count(), 1, "{html}");
+    assert!(!html.contains("handoff-record-3-delivery-error"), "{html}");
+    // The row shows a delivery meanwhile: no form is left, and the row's one
+    // alert says it.
     let html = render_told(
-        vec![record(3, None)],
-        Some((
-            3,
-            "Export 1 was already re-delivered by another export. Reload the handoff.".to_owned(),
-        )),
+        vec![record(3, Some(delivered(1)))],
+        Some((3, sentence.to_owned())),
     );
     assert_eq!(
         html.matches("id=\"handoff-record-3-delivery-error\"")
@@ -937,4 +1138,6 @@ fn a_refusal_and_a_server_sentence_never_share_one_dom_id() {
         1,
         "{html}"
     );
+    assert_eq!(html.matches(sentence).count(), 1, "{html}");
+    assert!(!html.contains("handoff-delivery-3-status"), "{html}");
 }

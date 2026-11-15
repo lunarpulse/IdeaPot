@@ -248,7 +248,9 @@ pub(crate) enum LinkPlace {
 /// a link to a record of the area they are on on the page, and move the
 /// router to the area that shows any other. Impact, client relay, generated
 /// artifact and handoff links open that topic's S-09 row, S-11 record, S-10
-/// draft or handoff record from every list.
+/// draft or handoff record from every list; the last two are the two screens
+/// of the artifacts area (no attention list is drawn there), so their
+/// addresses carry the screen's path and the link moves through the router.
 pub(crate) fn link_href(place: LinkPlace, topic_id: Uuid, link: &AttentionLinkWire) -> String {
     match link.screen {
         AttentionScreenWire::Impact => match place {

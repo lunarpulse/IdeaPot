@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  agreeOnWording, artifactDraft, artifactForm, artifactPanel, artifactsRead, ask, commandId, containsJsonString, decisionPanel, decisionPanelText, disclosure, events, form, freshCommand, kinds, live,
-  generatePrd, loseNextResponse, noLeaks, notificationKeys, officializeFrom, openArtifacts, openDecision, openOfficialView, openSession, probe, reflected, reloadArtifacts, replay,
-  routes, seedPremiseClaims, onlyIds, seedTopic, setupDecisionTopic, topicLine, workbench, workspaceNav,
+  agreeOnWording, artifactCommit, artifactDraft, artifactForm, artifactPanel, artifactSubmit, artifactsRead, ask, commandId, containsJsonString, countPosts, decisionPanel, decisionPanelText,
+  draftDetail, events, fillGenerate, formOpener, formOutcome, formUnknown, freshCommand, kinds, live, generatePrd, loseNextResponse, noLeaks, noOfficialReason, notificationKeys,
+  officializeFrom, openArtifacts, openDecision, openOfficialView, openSession, probe, reflected, refusedTopicRead, reloadArtifacts, replay, routes, seedPremiseClaims, onlyIds, seedTopic,
+  setupDecisionTopic, topicLine, withoutParagraphs, workbench, workspaceNav,
 } from "./support";
 import type { DecisionFixture, GenerateRequest, PremiseClaims } from "./support";
 
@@ -23,22 +24,18 @@ type ArtifactsRead = {
 };
 type OfficialContentRead = { current: unknown };
 
-// Exact S-10 strings (crates/web/src/artifacts.rs) and the template headings and lineage labels the application renders.
-const heading = "Artifacts (S-10)";
+// Exact S-10 strings (crates/web/src/{artifact_panel,artifact_forms}.rs) and the template headings and lineage labels the application renders.
+const heading = "Artifacts";
 const boundary = "Generation is not agreement or fact verification.";
 const notOfficial = "Draft — not official content";
 const basedOn = "Based on official decision content";
 const noOfficial = "No official content yet";
-const noOfficialReason = "Official content is required before generating an artifact draft.";
 // The server judges the kind it was sent, so its own refusal names it.
 const serverNoOfficial = "Official content is required before generating a PRD draft.";
 const noDrafts = "No artifact drafts yet";
 const unavailable = "Source unavailable; draft cannot be displayed.";
 const reviewNeeded = "Review needed — sources changed since generation.";
 const generated = (version: number) => `PRD draft v${version} generated.`;
-const unknown = "Outcome unknown. Retry PRD generation to confirm it before generating another draft.";
-const recoveryLabel = "Retry PRD generation to confirm";
-const recoveryReason = "Retry PRD generation to confirm sends your earlier request unchanged; it cannot generate a second draft.";
 const conditional = "Conditional assumption";
 const sectionHeadings = ["Official decision", "Conditions and uncertainty", "Premises and evidence", "Open dissent and unresolved points", "Unconfirmed"];
 // Fixed key sets: every optional field is serialized as null.
@@ -125,8 +122,10 @@ test("two current members read the same PRD draft and lineage of the official co
       await expect(panel.locator("#artifact-official-wording")).toHaveText(wording);
       await expect(panel.locator("#artifact-official-conditions")).toHaveText(conditions);
       await expect(panel.locator("#artifact-official-uncertainty")).toHaveText(uncertainty);
-      await expect(panel.getByRole("link", { name: "Open the official content (S-02)", exact: true })).toHaveAttribute("href", `/topic/${topic}#official-content-heading`);
-      await expect(disclosure(panel, artifactForm)).toHaveJSProperty("open", false);
+      await expect(panel.getByRole("link", { name: "Open the official content", exact: true })).toHaveAttribute("href", `/topic/${topic}#official-content-heading`);
+      await expect(panel.getByRole("link", { name: /\(S-\d+\)/ })).toHaveCount(0);
+      await expect(formOpener(panel, artifactForm)).toHaveAttribute("aria-expanded", "false");
+      await expect(panel.getByRole("form", { name: artifactForm, exact: true })).toHaveCount(0);
       await expect(panel.locator("article")).toHaveCount(0);
       await expect(panel.getByText(noOfficial, { exact: true })).toHaveCount(0);
     }
@@ -139,13 +138,13 @@ test("two current members read the same PRD draft and lineage of the official co
     expect(first.payload.request).toEqual({
       command_id: commandId, topic_id: topic, kind: "prd", topic_version: ownerRead.value.topic_version, official_version: ownerRead.value.official_stream_version, generated_version: 0,
     });
-    const result = await first.response.json() as { version: number; cursor: string };
-    expect(Object.keys(result).sort()).toEqual(["cursor", "version"]);
-    expect(result.version).toBe(1);
-    const line = artifactPanel(owner).locator("#artifact-generate-result");
+    expect(Object.keys(first.result).sort()).toEqual(["cursor", "version"]);
+    expect(first.result.version).toBe(1);
+    // The form closed and said so beside its opener; the focus is on the new draft (`generatePrd` waited for it).
+    const line = formOutcome(owner, "artifact-generate");
     await expect(line).toHaveText(generated(1));
     await expect(line).toHaveAttribute("role", "status");
-    await expect(line).toBeFocused();
+    await expect(artifactDraft(owner, 1)).toBeFocused();
     await Promise.all([ownerSees, consultantSees]);
 
     // Both members read one draft with identical text, lineage and labels, live.
@@ -174,8 +173,12 @@ test("two current members read the same PRD draft and lineage of the official co
     onlyIds(JSON.stringify(ownerAfter.drafts), fixture.unique, []);
     for (const secret of [seeded.privateTitle, seeded.privateBody]) expect(containsJsonString(ownerAfter, secret)).toBe(false);
 
+    // Both members read the same draft; only the unrelated member's mark opener says why it is blocked (positive control: the owner's does not).
+    const notRelated = "Only related members can mark an artifact version as official.";
+    await expect(artifactDraft(consultant, 1)).toContainText(notRelated);
     const ownerDraft = await artifactDraft(owner, 1).innerText();
-    expect(await artifactDraft(consultant, 1).innerText()).toBe(ownerDraft);
+    expect(ownerDraft).not.toContain(notRelated);
+    expect(withoutParagraphs(await artifactDraft(consultant, 1).innerText(), [notRelated])).toBe(ownerDraft);
     for (const page of [owner, consultant]) {
       const item = artifactDraft(page, 1);
       await expect(item).toHaveAttribute("data-draft-standing", "current");
@@ -183,7 +186,7 @@ test("two current members read the same PRD draft and lineage of the official co
       for (const marker of [notOfficial, basedOn, "Lineage", "Unconfirmed"]) await expect(item).toContainText(marker);
       await expect(item).not.toContainText(reviewNeeded);
       await expect(item).not.toContainText(unavailable);
-      await expect(item.locator("#artifact-draft-1-body")).toContainText("# PRD draft");
+      await expect(await draftDetail(page, "prd", 1, "text")).toContainText("# PRD draft");
       await expect(artifactPanel(page).locator("#artifact-drafts > li")).toHaveCount(1);
       await expect(artifactPanel(page).getByText(noDrafts, { exact: true })).toHaveCount(0);
       await expect(artifactPanel(page).locator("article")).toHaveCount(0);
@@ -228,15 +231,20 @@ test("generation is refused without official content, for unsupported and contro
       owner: handles[0], title: emptyTitle, purpose: "Keep a topic without official content", members: [handles[2]], related: [{ handle: handles[0], reason: `Owns the empty topic ${unique}` }],
     });
 
-    // No official content: the screen says so, the form says why it is disabled, and a direct request writes nothing.
+    // No official content: the screen says so, the generation's opener says why it is blocked and does not open, and a direct request writes nothing.
     const emptyRead = await openArtifacts<ArtifactsRead>(owner, empty);
     expect(emptyRead.value).toMatchObject({ official: null, official_stream_version: 0, generated_version: 0, drafts: [] });
     await expect(artifactPanel(owner).getByRole("heading", { name: noOfficial, exact: true })).toBeVisible();
     await expect(artifactPanel(owner).getByText(noOfficialReason, { exact: true }).first()).toBeVisible();
     await expect(artifactPanel(owner).getByText(noDrafts, { exact: true })).toBeVisible();
-    const disabledForm = await form(artifactPanel(owner), artifactForm);
-    await expect(disabledForm.getByRole("button", { name: "Generate draft", exact: true })).toBeDisabled();
-    await expect(artifactPanel(owner).locator("#artifact-generate-disabled")).toHaveText(noOfficialReason);
+    const generations = countPosts(owner, "generate_artifact");
+    const blocked = formOpener(artifactPanel(owner), artifactForm);
+    await expect(blocked).toHaveAttribute("aria-disabled", "true");
+    await expect(blocked).toHaveAccessibleDescription(noOfficialReason);
+    await blocked.click({ force: true });
+    await expect(blocked).toHaveAttribute("aria-expanded", "false");
+    await expect(artifactPanel(owner).getByRole("form", { name: artifactForm, exact: true })).toHaveCount(0);
+    expect(generations()).toBe(0);
     await expect(artifactPanel(owner).locator("article")).toHaveCount(0);
 
     // The owner generates the topic's first draft; its request is the template for the direct requests below.
@@ -244,7 +252,7 @@ test("generation is refused without official content, for unsupported and contro
     const template = await generatePrd(owner);
     expect(template.response.ok(), await template.response.text()).toBe(true);
     const sent = template.payload;
-    await expect(artifactPanel(owner).locator("#artifact-generate-result")).toHaveText(generated(1));
+    await expect(formOutcome(owner, "artifact-generate")).toHaveText(generated(1));
     const sameRead = await reloadArtifacts<ArtifactsRead>(owner);
     expect(sameRead.drafts).toHaveLength(1);
 
@@ -270,8 +278,11 @@ test("generation is refused without official content, for unsupported and contro
     expect([outsider.status, outsider.text]).toEqual([missing.status, missing.text]);
     expect(outsider.text).toContain("not found");
     expect(outsider.text).not.toContain(serverNoOfficial);
-    await observer.goto(routes.artifacts(empty));
-    await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
+    // The topic frame refuses the topic on its artifacts screen as on every other address: the same answer as for a topic that does not exist.
+    const refused = await refusedTopicRead(observer, routes.artifacts(empty), empty);
+    const nowhere = randomUUID();
+    expect(await refusedTopicRead(observer, routes.artifacts(nowhere), nowhere)).toBe(refused);
+    await refusedTopicRead(observer, routes.artifacts(empty), empty);
     await noLeaks(observer, [emptyTitle, noOfficialReason, serverNoOfficial]);
 
     // Nothing the refusals sent wrote a draft: still exactly one, read the same by the unrelated member.
@@ -286,7 +297,11 @@ test("generation is refused without official content, for unsupported and contro
     expect(draft.body).toContain(text.p);
     for (const page of [owner, consultant]) {
       await expect(artifactDraft(page, 1)).toContainText(text.material);
+      // The draft's text and lineage are on demand: opened, every part the member can read is in the panel's rendered text.
+      await draftDetail(page, "prd", 1, "text");
+      await draftDetail(page, "prd", 1, "sources");
       const rendered = await artifactPanel(page).innerText();
+      expect(rendered).toContain(text.material);
       for (const secret of [seeded.privateTitle, seeded.privateBody, privateQuestion]) expect(rendered).not.toContain(secret);
       await noLeaks(page, [seeded.privateTitle, seeded.privateBody, privateQuestion]);
     }
@@ -314,7 +329,7 @@ test("generation is refused without official content, for unsupported and contro
   }
 });
 
-test("a lost generation response is recovered with the byte-identical request through live updates and Reload, giving one draft and the same receipt", async ({ browser }) => {
+test("a lost generation response keeps the open form with its kind through live updates and Read again, and its same submission is the byte-identical request, giving one draft and the same receipt", async ({ browser }) => {
   test.setTimeout(300_000);
   const { fixture } = await officialized(browser, "artifact-prd-recovery");
   try {
@@ -324,14 +339,12 @@ test("a lost generation response is recovered with the byte-identical request th
     await openFromTopic(consultant, topic);
     const consultantSees = artifactsRead<ArtifactsRead>(consultant, value => value.drafts.length === 1);
 
-    // The generation commits but its response is lost.
+    // The generation commits but its response is lost: the form stays open with its kind and says the outcome is unknown.
     const lost = await loseNextResponse(owner, "generate_artifact");
-    const generating = await form(artifactPanel(owner), artifactForm);
-    await generating.getByRole("combobox", { name: "Draft kind", exact: true }).selectOption("prd");
+    const generating = await fillGenerate(owner, "prd");
     await generating.getByRole("button", { name: "Generate draft", exact: true }).click();
-    const error = artifactPanel(owner).locator("#artifact-generate-error");
-    await expect(error).toHaveText(unknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const error = generating.getByRole("alert");
+    await expect(error).toHaveText(formUnknown);
     const lostResponse = lost();
     const lostBody = JSON.parse(lostResponse.body) as { request: GenerateRequest };
     expect(lostBody.request).toEqual({
@@ -342,36 +355,33 @@ test("a lost generation response is recovered with the byte-identical request th
     expect(lostResult.version).toBe(1);
     await consultantSees;
 
-    // The live update shows the committed draft while the recovery stays, outside the form, which is gone while the outcome is unknown.
+    // The live update shows the committed draft while the form stays open, unconfirmed, with its kind: nothing outside it offers a retry.
     await expect(artifactDraft(owner, 1)).toBeVisible(live);
-    const recovery = artifactPanel(owner).getByRole("button", { name: recoveryLabel, exact: true });
-    await expect(recovery).toHaveAttribute("id", "artifact-generate-recovery");
-    await expect(recovery).toHaveAccessibleDescription(recoveryReason);
-    await expect(recovery).toBeEnabled();
-    await expect(disclosure(artifactPanel(owner), artifactForm)).toHaveCount(0);
-    await expect(error).toHaveText(unknown);
+    const opener = formOpener(artifactPanel(owner), artifactForm);
+    const expectKept = async () => {
+      await expect(opener).toHaveAttribute("aria-expanded", "true");
+      await expect(generating).toBeVisible();
+      await expect(generating.getByRole("combobox", { name: "Draft kind", exact: true })).toHaveValue("prd");
+      await expect(error).toHaveText(formUnknown);
+      await expect(artifactPanel(owner).getByRole("button", { name: /^Retry / })).toHaveCount(0);
+    };
+    await expectKept();
     const reloaded = await reloadArtifacts<ArtifactsRead>(owner);
     expect(reloaded.drafts.map(draft => draft.version)).toEqual([1]);
     expect(reloaded.generated_version).toBe(1);
-    await expect(recovery).toBeVisible();
-    await expect(error).toHaveText(unknown);
-    await expect(disclosure(artifactPanel(owner), artifactForm)).toHaveCount(0);
+    await expectKept();
 
-    // Retrying sends the exact retained request and returns the first receipt.
-    const [receipt] = await Promise.all([
-      owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("generate_artifact")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lostResponse.body);
-    expect(await receipt.json()).toEqual(lostResult);
-    const line = artifactPanel(owner).locator("#artifact-generate-result");
+    // The same submission sends the exact kept request and returns the first receipt: the form closes, says so and the focus lands on the draft.
+    const confirmed = await artifactSubmit<GenerateRequest>(owner, generating, artifactForm, artifactCommit("generate_artifact"));
+    expect(confirmed.request.postData()).toBe(lostResponse.body);
+    expect(confirmed.result).toEqual(lostResult);
+    const line = formOutcome(owner, "artifact-generate");
     await expect(line).toHaveText(generated(1));
     await expect(line).toHaveAttribute("role", "status");
-    await expect(line).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
-    await expect(disclosure(artifactPanel(owner), artifactForm)).toHaveCount(1);
+    await expect(artifactDraft(owner, 1)).toBeFocused();
+    await expect(artifactPanel(owner).getByText(formUnknown, { exact: true })).toHaveCount(0);
+    await expect(opener).toHaveCount(1);
+    await expect(opener).toHaveAttribute("aria-expanded", "false");
 
     // The original request still returns its receipt and writes nothing twice: one draft for everyone.
     const repeated = await replay(owner, lostResponse.request, lostBody);

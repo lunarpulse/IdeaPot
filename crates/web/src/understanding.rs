@@ -186,6 +186,8 @@ fn UnderstandingBody(
         concepts: None,
         impact: None,
         executions: None,
+        artifacts: None,
+        handoff: None,
     };
     let latest_check = data.my_checks.first().cloned();
     let latest_check_current = latest_check

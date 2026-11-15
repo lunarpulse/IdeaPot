@@ -90,7 +90,8 @@ fn shows_content_views(area: Area) -> bool {
     matches!(area, Area::Overview | Area::Evidence | Area::Decision)
 }
 
-/// Whether an area is one of the topic frame's six screens.
+/// Whether an area is one of the topic frame's screens (the artifacts area
+/// is its seventh).
 fn is_topic_screen(area: Area) -> bool {
     matches!(
         area,
@@ -100,6 +101,7 @@ fn is_topic_screen(area: Area) -> bool {
             | Area::Decision
             | Area::Concepts
             | Area::Impact
+            | Area::Artifacts
     )
 }
 
@@ -332,7 +334,7 @@ mod tests {
 
     #[test]
     fn the_header_offers_the_private_panel_only_on_an_accessible_topic_screen() {
-        // The six screens of the topic the frame read: one button, closed,
+        // The seven screens of the topic the frame read: one button, closed,
         // naming the panel it controls.
         for area in [
             Area::Overview,
@@ -341,6 +343,7 @@ mod tests {
             Area::Decision,
             Area::Concepts,
             Area::Impact,
+            Area::Artifacts,
         ] {
             let html = render_header(Some("t1"), area, false);
             assert_eq!(
@@ -361,9 +364,9 @@ mod tests {
         assert!(!render_header(None, Area::Evidence, false).contains("Private questions"));
         // The facts of another topic are not this topic's.
         assert!(!render_header(Some("t2"), Area::Evidence, false).contains("Private questions"));
-        // A screen that is not one of the six has no panel, whatever facts
-        // are still there.
-        for area in [Area::Artifacts, Area::ClientRelay, Area::SharingSettings] {
+        // A screen that is not one of the frame's has no panel, whatever
+        // facts are still there.
+        for area in [Area::ClientRelay, Area::SharingSettings] {
             let html = render_header(Some("t1"), area, false);
             assert!(!html.contains("Private questions"), "{area:?}: {html}");
         }
@@ -371,7 +374,7 @@ mod tests {
 
     #[test]
     fn the_concepts_and_impact_screens_have_the_topics_facts_and_read_again_but_no_content_views() {
-        for area in [Area::Concepts, Area::Impact] {
+        for area in [Area::Concepts, Area::Impact, Area::Artifacts] {
             let html = render_header(Some("t1"), area, false);
             for present in [
                 "id=\"context-purpose\"",
@@ -392,7 +395,7 @@ mod tests {
             "{decision}"
         );
         // Outside the frame's screens the header has no topic facts.
-        let artifacts = render_header(Some("t1"), Area::Artifacts, false);
-        assert!(!artifacts.contains("topic-read-again"), "{artifacts}");
+        let relay = render_header(Some("t1"), Area::ClientRelay, false);
+        assert!(!relay.contains("topic-read-again"), "{relay}");
     }
 }

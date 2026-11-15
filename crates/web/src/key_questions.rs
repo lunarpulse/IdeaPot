@@ -443,6 +443,8 @@ pub(crate) fn KeyQuestionProposals(
                     concepts: None,
                     impact: None,
                     executions: None,
+                    artifacts: None,
+                    handoff: None,
                 },
                 ReviewFormView {
                     base,

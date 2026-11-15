@@ -844,6 +844,8 @@ mod tests {
             concepts: None,
             impact: None,
             executions: None,
+            artifacts: None,
+            handoff: None,
         };
         rsx! {
             crate::reconsideration_records::ReconsiderationPanel { topic_version: 8, item: item.clone() }

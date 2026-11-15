@@ -1,9 +1,10 @@
 //! Where a link to a record of a topic goes. A topic is split into areas (the
 //! overview, evidence and claims, understanding and stance, decision,
-//! concepts, impact), and every in-app link to a claim, material, invariant,
-//! objection, relation, understanding, decision, concept, meaning, change,
-//! participation objection or execution record names its area here, so no
-//! surface builds a `#fragment` for a record that lives on another screen.
+//! concepts, impact, artifacts), and every in-app link to a claim, material,
+//! invariant, objection, relation, understanding, decision, concept, meaning,
+//! change, participation objection, execution, generated draft or export
+//! record names its area here, so no surface builds a `#fragment` for a
+//! record that lives on another screen.
 //!
 //! Inside the understanding and decision screens a claim or objection link
 //! stays on the same page: those screens show the same records in place, in
@@ -49,8 +50,18 @@ pub(crate) fn anchor_area(anchor: &str, current: Area) -> Area {
     if anchor.starts_with("impact-") || anchor.starts_with("execution-") {
         return Area::Impact;
     }
+    // The artifacts area's two screens: a generated draft (by its kind and
+    // number) on the artifacts screen, an export record (by its number) on
+    // the handoff screen (see [`screen_path`]).
+    if anchor.starts_with("artifact-draft-") || anchor.starts_with(HANDOFF_RECORD) {
+        return Area::Artifacts;
+    }
     Area::Overview
 }
+
+/// What the page calls the anchor of an export record: the handoff screen's,
+/// in the artifacts area.
+const HANDOFF_RECORD: &str = "handoff-record-";
 
 /// The path of an area of `topic_id` (the overview for an area outside the
 /// topic's screens).
@@ -61,8 +72,25 @@ pub(crate) fn area_path(topic_id: &str, area: Area) -> String {
         Area::Decision => format!("/topics/{topic_id}/decision"),
         Area::Concepts => format!("/topics/{topic_id}/concepts"),
         Area::Impact => format!("/topics/{topic_id}/impact"),
+        Area::Artifacts => format!("/topics/{topic_id}/artifacts"),
         _ => format!("/topic/{topic_id}"),
     }
+}
+
+/// Whether `anchor` of `area` is shown on the artifacts area's handoff
+/// screen (an export record) rather than on the area's own screen.
+pub(crate) fn on_handoff_screen(anchor: &str, area: Area) -> bool {
+    area == Area::Artifacts && anchor.starts_with(HANDOFF_RECORD)
+}
+
+/// The path of the screen of `area` that shows `anchor`: the area's own path,
+/// except an export record, which the artifacts area shows on its handoff
+/// screen.
+pub(crate) fn screen_path(topic_id: &str, anchor: &str, area: Area) -> String {
+    if on_handoff_screen(anchor, area) {
+        return crate::artifacts::handoff::handoff_href(topic_id);
+    }
+    area_path(topic_id, area)
 }
 
 /// The address for `anchor` of `topic_id` including its path, whatever screen
@@ -70,7 +98,7 @@ pub(crate) fn area_path(topic_id: &str, area: Area) -> String {
 /// list). A link that names an area itself (`understanding`, `decision`)
 /// carries no fragment.
 pub(crate) fn anchor_path(topic_id: &str, anchor: &str, current: Area) -> String {
-    let path = area_path(topic_id, anchor_area(anchor, current));
+    let path = screen_path(topic_id, anchor, anchor_area(anchor, current));
     if anchor == "understanding" || anchor == "decision" {
         return path;
     }
@@ -78,9 +106,13 @@ pub(crate) fn anchor_path(topic_id: &str, anchor: &str, current: Area) -> String
 }
 
 /// The `href` for `anchor` of `topic_id`, seen from `current`. The area's own
-/// screen gets the bare fragment (no router move).
+/// screen gets the bare fragment (no router move); an export record, on the
+/// artifacts area's second screen, always carries its path.
 pub(crate) fn anchor_href(topic_id: &str, anchor: &str, current: Area) -> String {
-    if anchor_area(anchor, current) == current && anchor != "understanding" && anchor != "decision"
+    if anchor_area(anchor, current) == current
+        && anchor != "understanding"
+        && anchor != "decision"
+        && !anchor.starts_with(HANDOFF_RECORD)
     {
         return format!("#{anchor}");
     }
@@ -88,7 +120,8 @@ pub(crate) fn anchor_href(topic_id: &str, anchor: &str, current: Area) -> String
 }
 
 /// The address of a record of `topic_id` for a link on a surface outside the
-/// topic's four screens (impact review, client relay, concepts, the lists).
+/// record's own screen (impact review, client relay, concepts, artifacts,
+/// the lists).
 pub(crate) fn record_href(
     topic_id: impl std::fmt::Display,
     anchor: impl std::fmt::Display,
@@ -368,6 +401,60 @@ mod tests {
             anchor_area("decision-impact-link", Area::Overview),
             Area::Decision
         );
+    }
+
+    #[test]
+    fn draft_and_export_anchors_name_the_artifacts_area_and_its_two_screens() {
+        // A generated draft (by its kind and number) is the artifacts
+        // screen's record, from everywhere.
+        for anchor in ["artifact-draft-2", "artifact-draft-ux-1"] {
+            for current in [Area::Overview, Area::Impact, Area::Concepts] {
+                assert_eq!(anchor_area(anchor, current), Area::Artifacts);
+            }
+        }
+        assert_eq!(
+            record_href(T, "artifact-draft-ux-1"),
+            "/topics/t1/artifacts#artifact-draft-ux-1"
+        );
+        assert_eq!(
+            anchor_href(T, "artifact-draft-2", Area::Impact),
+            "/topics/t1/artifacts#artifact-draft-2"
+        );
+        // On the artifacts screen itself the browser jumps in place.
+        assert_eq!(
+            anchor_href(T, "artifact-draft-2", Area::Artifacts),
+            "#artifact-draft-2"
+        );
+        assert_eq!(area_path(T, Area::Artifacts), "/topics/t1/artifacts");
+        // An export record is the same area's, shown on its handoff screen:
+        // its address carries that path, even from the artifacts screen.
+        assert_eq!(
+            anchor_area("handoff-record-1", Area::Overview),
+            Area::Artifacts
+        );
+        assert_eq!(
+            screen_path(T, "handoff-record-1", Area::Artifacts),
+            "/topics/t1/handoff"
+        );
+        assert_eq!(
+            record_href(T, "handoff-record-1"),
+            "/topics/t1/handoff#handoff-record-1"
+        );
+        assert_eq!(
+            anchor_href(T, "handoff-record-3", Area::Artifacts),
+            "/topics/t1/handoff#handoff-record-3"
+        );
+        // Positive control: another anchor of the area keeps the area's path.
+        assert_eq!(
+            screen_path(T, "artifact-draft-2", Area::Artifacts),
+            "/topics/t1/artifacts"
+        );
+        // The frame's move to a record on another screen takes the same
+        // decision: an export record is the handoff screen's, a draft or
+        // another area's anchor is not.
+        assert!(on_handoff_screen("handoff-record-1", Area::Artifacts));
+        assert!(!on_handoff_screen("artifact-draft-2", Area::Artifacts));
+        assert!(!on_handoff_screen("handoff-record-1", Area::Overview));
     }
 
     #[test]

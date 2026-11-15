@@ -1,13 +1,16 @@
-//! What the six screens of one topic (overview, evidence and claims,
-//! understanding and stance, decision, concepts, impact) share. The
+//! What the screens of one topic (overview, evidence and claims,
+//! understanding and stance, decision, concepts, impact, artifacts) share. The
 //! `TopicFrame` layout in `routes` reads the topic once and owns the
 //! workbench read, the private AI session and the sharing selection; moving
 //! between areas never reads them again and keeps the person's drafts,
 //! content view and selections. The concepts read starts the first time the
 //! concepts screen opens, the impact and executions reads the first time the
 //! impact screen opens, the attention list's read (with its read marks) the
-//! first time the overview or the impact screen opens; each then lives with
-//! the frame.
+//! first time the overview or the impact screen opens, the artifacts and
+//! handoff reads the first time either screen of the artifacts area (the
+//! artifacts or the handoff screen) opens; each then lives with the frame,
+//! and so does the external handoff's state (its choice, preview and kept
+//! requests).
 
 use std::future::Future;
 use std::rc::Rc;
@@ -15,7 +18,9 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::TopicAgreementWire;
+use ideapot_wire::artifact::ArtifactsWire;
 use ideapot_wire::concept::ConceptsWire;
+use ideapot_wire::delivery::HandoffCandidatesWire;
 use ideapot_wire::execution::ExecutionsWire;
 use ideapot_wire::impact::ImpactReviewWire;
 use ideapot_wire::understanding::TopicUnderstandingWire;
@@ -79,6 +84,8 @@ pub(crate) type AgreementSnapshot = PanelSnapshot<TopicAgreementWire>;
 pub(crate) type ConceptsSnapshot = PanelSnapshot<ConceptsWire>;
 pub(crate) type ImpactSnapshot = PanelSnapshot<ImpactReviewWire>;
 pub(crate) type ExecutionsSnapshot = PanelSnapshot<ExecutionsWire>;
+pub(crate) type ArtifactsSnapshot = PanelSnapshot<ArtifactsWire>;
+pub(crate) type HandoffSnapshot = PanelSnapshot<HandoffCandidatesWire>;
 
 /// The reads the frame makes, each with its own runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +98,8 @@ pub(crate) enum FrameRead {
     Impact,
     Executions,
     Attention,
+    Artifacts,
+    Handoff,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,17 +112,18 @@ struct Runs {
 
 /// One refusal for the whole frame. A coded refusal of ANY read (the topic,
 /// the workbench, the understanding, the agreement, the concepts, the impact,
-/// the executions or the attention read) latches it; while latched nothing
-/// protected is shown, whatever any resource still holds. It lifts only when
-/// every read has produced a successful result from a run that started after
-/// the refusal, so a cached pre-refusal result can never bring the frame
-/// back. A read that never ran (the concepts read before its screen first
-/// opened, the impact and executions reads before the impact screen first
-/// opened, the attention read before the overview or the impact area first
-/// opened) holds nothing back.
+/// the executions, the attention, the artifacts or the handoff read) latches
+/// it; while latched nothing protected is shown, whatever any resource still
+/// holds. It lifts only when every read has produced a successful result from
+/// a run that started after the refusal, so a cached pre-refusal result can
+/// never bring the frame back. A read that never ran (the concepts read
+/// before its screen first opened, the impact and executions reads before the
+/// impact screen first opened, the attention read before the overview or the
+/// impact area first opened, the artifacts and handoff reads before a screen
+/// of the artifacts area first opened) holds nothing back.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(crate) struct FrameLatch {
-    runs: [Runs; 8],
+    runs: [Runs; 10],
     refusal: Option<Refusal>,
 }
 
@@ -530,8 +540,92 @@ where
     )
 }
 
-/// The panels', the concepts screen's and the impact screen's reads and
-/// forms the frame owns.
+/// The frame's artifacts read: it starts the first time a screen of the
+/// artifacts area opens (`active`, set by the artifacts or the handoff
+/// screen) and then again with a confirmed S-10 draft command (`revision`),
+/// the header's Read again (`reload`) and every live change of the kinds that
+/// change the drafts; a failed refresh keeps the last applied read and a
+/// coded refusal (the bare `not found` included) drops it and latches the
+/// frame.
+pub(crate) fn use_artifacts_read(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+) -> PanelRead<ArtifactsSnapshot> {
+    use_artifacts_read_from(
+        topic_id,
+        triggers,
+        latch,
+        crate::artifacts::read_artifacts_reflected,
+    )
+}
+
+/// [`use_artifacts_read`] with the reflected read it makes (the tests stand
+/// in for the server's).
+pub(crate) fn use_artifacts_read_from<F, Fut>(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<ArtifactsSnapshot>
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<ArtifactsWire>, ServerFnError>>
+        + 'static,
+{
+    use_panel_read_while(
+        FrameRead::Artifacts,
+        crate::artifacts::WAKE_KINDS,
+        topic_id,
+        triggers,
+        latch,
+        fetch,
+    )
+}
+
+/// The frame's handoff read (the candidates and the export records): the
+/// artifacts area's second read, started with the artifacts read (the same
+/// `active` flag) and following its own triggers (`revision` is a settled
+/// export or delivery) with the handoff's live kinds, a delivery included.
+pub(crate) fn use_handoff_read(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+) -> PanelRead<HandoffSnapshot> {
+    use_handoff_read_from(
+        topic_id,
+        triggers,
+        latch,
+        crate::artifacts::read_handoff_candidates_reflected,
+    )
+}
+
+/// [`use_handoff_read`] with the reflected read it makes (the tests stand in
+/// for the server's).
+pub(crate) fn use_handoff_read_from<F, Fut>(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<HandoffSnapshot>
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<
+            Output = Result<ideapot_wire::ReflectedReadWire<HandoffCandidatesWire>, ServerFnError>,
+        > + 'static,
+{
+    use_panel_read_while(
+        FrameRead::Handoff,
+        crate::artifacts::handoff::REFRESH_KINDS,
+        topic_id,
+        triggers,
+        latch,
+        fetch,
+    )
+}
+
+/// The panels', the concepts screen's, the impact screen's and the artifacts
+/// area's reads and forms the frame owns.
 #[derive(Clone, Copy)]
 pub(crate) struct PanelFrame {
     pub(crate) understanding: PanelRead<UnderstandingSnapshot>,
@@ -541,10 +635,17 @@ pub(crate) struct PanelFrame {
     /// The impact and executions reads (they may not have started yet).
     pub(crate) impact: PanelRead<ImpactSnapshot>,
     pub(crate) executions: PanelRead<ExecutionsSnapshot>,
+    /// The artifacts and handoff reads (they may not have started yet).
+    pub(crate) artifacts: PanelRead<ArtifactsSnapshot>,
+    pub(crate) handoff_read: PanelRead<HandoffSnapshot>,
     pub(crate) understanding_forms: crate::understanding_forms::UnderstandingForms,
     pub(crate) agreement_forms: crate::agreement_forms::AgreementForms,
     pub(crate) concept_forms: crate::concept_forms::ConceptForms,
     pub(crate) impact_forms: crate::impact_forms::ImpactForms,
+    pub(crate) artifact_forms: crate::artifact_forms::ArtifactForms,
+    /// The external handoff's choice, preview and requests (and the app
+    /// layout's kept requests of the topic).
+    pub(crate) handoff: crate::handoff_forms::HandoffState,
     /// The attention list's read (it may not have started yet) and marks.
     pub(crate) attention: crate::attention::TopicAttention,
     /// The private AI panel's state, the sharing state and whether the panel
@@ -559,9 +660,11 @@ pub(crate) struct PanelFrame {
 
 /// The frame's one reaction to a coded refusal of any of its reads: the
 /// refusal latches the frame (see [`FrameLatch`]), every retained read (the
-/// concepts, impact, executions and attention reads' too, once started) is
-/// dropped, the attention list's read marks and announcements are cleared and
-/// the S-07, S-08, S-06 and S-09 drafts and requests are cleared. `earlier` is
+/// concepts, impact, executions, attention, artifacts and handoff reads' too,
+/// once started) is dropped, the attention list's read marks and
+/// announcements are cleared and the S-07, S-08, S-06, S-09 and S-10 drafts
+/// and requests are cleared, the handoff's kept requests of the topic in the
+/// app layout included. `earlier` is
 /// the fresh refusal of the topic and workbench reads (`purge_workbench` drops
 /// the workbench's retained read), `held` the workbench's refusal in force.
 /// Returns the refusal in force, the one the refusal screen shows.
@@ -578,10 +681,14 @@ pub(crate) fn use_frame_refusal(
         concepts,
         impact,
         executions,
+        artifacts,
+        handoff_read,
         understanding_forms,
         agreement_forms,
         concept_forms,
         impact_forms,
+        artifact_forms,
+        handoff,
         assistant,
         sharing,
         expert,
@@ -595,7 +702,9 @@ pub(crate) fn use_frame_refusal(
         .or(concepts.latest_refusal())
         .or(impact.latest_refusal())
         .or(executions.latest_refusal())
-        .or(attention.read.latest_refusal());
+        .or(attention.read.latest_refusal())
+        .or(artifacts.latest_refusal())
+        .or(handoff_read.latest_refusal());
     let in_force = fresh
         .or(held)
         .or(understanding.refusal())
@@ -603,7 +712,9 @@ pub(crate) fn use_frame_refusal(
         .or(concepts.refusal())
         .or(impact.refusal())
         .or(executions.refusal())
-        .or(attention.read.refusal());
+        .or(attention.read.refusal())
+        .or(artifacts.refusal())
+        .or(handoff_read.refusal());
     let mut latch = latch;
     use_effect(use_reactive!(|fresh| {
         if let Some(refusal) = fresh {
@@ -633,11 +744,21 @@ pub(crate) fn use_frame_refusal(
                     let mut retained = attention.read.state;
                     retained.write().purge(refusal);
                 }
+                if artifacts.started() {
+                    let mut retained = artifacts.state;
+                    retained.write().purge(refusal);
+                }
+                if handoff_read.started() {
+                    let mut retained = handoff_read.state;
+                    retained.write().purge(refusal);
+                }
                 attention.reset();
                 understanding_forms.reset();
                 agreement_forms.reset();
                 concept_forms.reset();
                 impact_forms.reset();
+                artifact_forms.reset();
+                handoff.reset();
                 assistant.reset();
                 sharing.reset();
                 expert.reset();
@@ -682,10 +803,10 @@ pub(crate) struct ReadStatus {
 }
 
 /// The header's one line of how current the screens are: a failed read of ANY
-/// of the frame's eight reads makes it "not current" (the last read stays on
+/// of the frame's ten reads makes it "not current" (the last read stays on
 /// screen), a read under way "updating" (a read that has not started is
 /// neither).
-pub(crate) fn frame_freshness(reads: [ReadStatus; 8]) -> crate::context_header::Freshness {
+pub(crate) fn frame_freshness(reads: [ReadStatus; 10]) -> crate::context_header::Freshness {
     use crate::context_header::Freshness;
     if reads.iter().any(|read| read.failed) {
         Freshness::NotCurrent
@@ -824,6 +945,21 @@ pub(crate) struct TopicFrameState {
     /// a later answer, live change, read again or refusal is seen after it is
     /// left.
     pub(crate) attention: crate::attention::TopicAttention,
+    /// The artifacts and handoff reads, started the first time a screen of
+    /// the artifacts area opens (`artifacts_active`, set by that screen and
+    /// never cleared while the frame lives): a later confirmation, read
+    /// again, live change or refusal is seen after the screen is left.
+    pub(crate) artifacts: PanelRead<ArtifactsSnapshot>,
+    pub(crate) handoff_read: PanelRead<HandoffSnapshot>,
+    pub(crate) artifacts_active: Signal<bool>,
+    /// The states of the S-10 draft forms (a generation, and each kind's
+    /// update and mark), kept beyond the artifacts screen; a confirmed one
+    /// starts the artifacts read again.
+    pub(crate) artifact_forms: crate::artifact_forms::ArtifactForms,
+    /// The external handoff's choice, preview, export and delivery
+    /// statements, kept beyond the handoff screen; a settled command starts
+    /// the handoff read again.
+    pub(crate) handoff: crate::handoff_forms::HandoffState,
     /// Opens the sharing preview for one material.
     pub(crate) share_material: Callback<Uuid>,
 }
@@ -874,7 +1010,7 @@ pub(crate) fn AreaPending() -> Element {
 mod tests {
     use super::*;
 
-    const READS: [FrameRead; 8] = [
+    const READS: [FrameRead; 10] = [
         FrameRead::Topic,
         FrameRead::Workbench,
         FrameRead::Understanding,
@@ -883,9 +1019,11 @@ mod tests {
         FrameRead::Impact,
         FrameRead::Executions,
         FrameRead::Attention,
+        FrameRead::Artifacts,
+        FrameRead::Handoff,
     ];
 
-    /// A frame whose eight reads each finished well once.
+    /// A frame whose ten reads each finished well once.
     fn every_read_ok() -> FrameLatch {
         let mut latch = FrameLatch::default();
         for read in READS {
@@ -950,8 +1088,8 @@ mod tests {
         ];
         // The four reads that always run finished well; the reads that wait
         // for their screen (the concepts read, the impact and executions
-        // reads, the attention read) have not started (their screen never
-        // opened).
+        // reads, the attention read, the artifacts and handoff reads) have
+        // not started (their screen never opened).
         let only_the_four = || {
             let mut latch = FrameLatch::default();
             for read in four {
@@ -979,6 +1117,8 @@ mod tests {
             FrameRead::Impact,
             FrameRead::Executions,
             FrameRead::Attention,
+            FrameRead::Artifacts,
+            FrameRead::Handoff,
         ] {
             // Positive control: once the read has started, the refusal waits
             // for it too.
@@ -1109,11 +1249,11 @@ mod tests {
         use crate::context_header::Freshness;
         let fine = status(false, false);
         // Positive control: nothing failing or under way is current.
-        assert_eq!(frame_freshness([fine; 8]), Freshness::Current);
-        // A failure of any one of the eight reads, the workbench read being
+        assert_eq!(frame_freshness([fine; 10]), Freshness::Current);
+        // A failure of any one of the ten reads, the workbench read being
         // fine, is not current.
-        for failing in 0..8 {
-            let mut reads = [fine; 8];
+        for failing in 0..10 {
+            let mut reads = [fine; 10];
             reads[failing] = status(true, false);
             assert_eq!(
                 frame_freshness(reads),
@@ -1122,15 +1262,15 @@ mod tests {
             );
         }
         // A read under way is updating, and a failure wins over it.
-        for updating in 0..8 {
-            let mut reads = [fine; 8];
+        for updating in 0..10 {
+            let mut reads = [fine; 10];
             reads[updating] = status(false, true);
             assert_eq!(
                 frame_freshness(reads),
                 Freshness::Updating,
                 "read {updating}"
             );
-            reads[(updating + 1) % 8] = status(true, false);
+            reads[(updating + 1) % 10] = status(true, false);
             assert_eq!(frame_freshness(reads), Freshness::NotCurrent);
         }
     }
@@ -1237,7 +1377,8 @@ mod tests {
         latch: Signal<FrameLatch>,
         /// 0: no read is refused, 1: the understanding read, 2: the agreement
         /// read, 3: the concepts read, 4: the impact read, 5: the executions
-        /// read.
+        /// read, 6: the attention read (7: it fails in passing), 8: the
+        /// artifacts read, 9: the handoff read (10: it fails in passing).
         refusing: Signal<u8>,
         /// Whether the concepts screen has opened (the concepts read runs).
         concepts_active: Signal<bool>,
@@ -1247,6 +1388,9 @@ mod tests {
         /// Whether the overview or the impact area has opened (the attention
         /// read runs).
         attention_active: Signal<bool>,
+        /// Whether a screen of the artifacts area has opened (the artifacts
+        /// and handoff reads run).
+        artifacts_active: Signal<bool>,
     }
 
     /// The frame's panel reads, forms and refusal reaction, with a draft in
@@ -1372,6 +1516,44 @@ mod tests {
                 }
             },
         );
+        let artifacts_triggers = ReadTriggers {
+            revision: use_signal(|| 0_u64),
+            reload: probe.reload,
+            active: Some(probe.artifacts_active),
+        };
+        let artifacts = use_artifacts_read_from(
+            "topic".into(),
+            artifacts_triggers,
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| async move {
+                if *refusing.peek() == 8 {
+                    Err(coded())
+                } else {
+                    Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: crate::form::tests::artifacts_read(),
+                        cursor: "c1".into(),
+                    })
+                }
+            },
+        );
+        let handoff_read = use_handoff_read_from(
+            "topic".into(),
+            artifacts_triggers,
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| async move {
+                if *refusing.peek() == 9 {
+                    // The bare message the service refuses with.
+                    Err(ServerFnError::new(crate::command::NOT_FOUND))
+                } else if *refusing.peek() == 10 {
+                    Err(ServerFnError::new("down"))
+                } else {
+                    Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: crate::form::tests::handoff_read(),
+                        cursor: "c1".into(),
+                    })
+                }
+            },
+        );
         let understanding_forms =
             crate::understanding_forms::use_understanding_forms(understanding_revision);
         let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
@@ -1465,10 +1647,14 @@ mod tests {
                 concepts,
                 impact,
                 executions,
+                artifacts,
+                handoff_read,
                 understanding_forms,
                 agreement_forms,
                 concept_forms,
                 impact_forms,
+                artifact_forms: crate::artifact_forms::use_artifact_forms(use_signal(|| 0_u64)),
+                handoff: crate::handoff_forms::use_idle_handoff("topic".into()),
                 assistant,
                 sharing,
                 expert,
@@ -1526,7 +1712,7 @@ mod tests {
         let announcement_line = attention.announcement.read().clone();
         rsx! {
             p {
-                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm} concepts={concepts.snapshot().is_some()} concept_term={concept_term} concept_add_open={concept_add_open} corrected={corrected} impact={impact.snapshot().is_some()} executions={executions.snapshot().is_some()} attention={attention.read.snapshot().is_some()} marks=[{marks_line}] seen={seen_line} announcement={announcement_line}"
+                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm} concepts={concepts.snapshot().is_some()} concept_term={concept_term} concept_add_open={concept_add_open} corrected={corrected} impact={impact.snapshot().is_some()} executions={executions.snapshot().is_some()} attention={attention.read.snapshot().is_some()} marks=[{marks_line}] seen={seen_line} announcement={announcement_line} artifacts={artifacts.snapshot().is_some()} handoff={handoff_read.snapshot().is_some()}"
             }
         }
     }
@@ -1556,6 +1742,7 @@ mod tests {
                 concepts_active: Signal::new(false),
                 impact_active: Signal::new(false),
                 attention_active: Signal::new(false),
+                artifacts_active: Signal::new(false),
             });
             dom.provide_root_context(probe);
             let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1600,6 +1787,7 @@ mod tests {
             concepts_active: Signal::new(true),
             impact_active: Signal::new(false),
             attention_active: Signal::new(false),
+            artifacts_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1641,6 +1829,7 @@ mod tests {
                 concepts_active: Signal::new(true),
                 impact_active: Signal::new(false),
                 attention_active: Signal::new(false),
+                artifacts_active: Signal::new(false),
             });
             dom.provide_root_context(probe);
             dom.provide_root_context(live);
@@ -1672,6 +1861,7 @@ mod tests {
                 concepts_active: Signal::new(concepts_active),
                 impact_active: Signal::new(false),
                 attention_active: Signal::new(false),
+                artifacts_active: Signal::new(false),
             });
             dom.provide_root_context(probe);
             let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1766,6 +1956,7 @@ mod tests {
             concepts_active: Signal::new(true),
             impact_active: Signal::new(false),
             attention_active: Signal::new(false),
+            artifacts_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, || crate::live_updates::LiveState {
@@ -1829,6 +2020,7 @@ mod tests {
             concepts_active: Signal::new(false),
             impact_active: Signal::new(impact_active),
             attention_active: Signal::new(false),
+            artifacts_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, live_state);
@@ -1934,6 +2126,7 @@ mod tests {
             concepts_active: Signal::new(false),
             impact_active: Signal::new(true),
             attention_active: Signal::new(false),
+            artifacts_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, live_state);
@@ -2031,6 +2224,8 @@ mod tests {
             fine,
             impact.status(),
             executions.status(),
+            fine,
+            fine,
             fine,
         ]);
         rsx! {
@@ -2150,8 +2345,18 @@ mod tests {
             failed: false,
             updating: false,
         };
-        let freshness =
-            frame_freshness([fine, fine, fine, fine, concepts.status(), fine, fine, fine]);
+        let freshness = frame_freshness([
+            fine,
+            fine,
+            fine,
+            fine,
+            concepts.status(),
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+        ]);
         rsx! {
             p { "freshness={freshness:?}" }
         }
@@ -2306,6 +2511,7 @@ mod tests {
             concepts_active: Signal::new(false),
             impact_active: Signal::new(false),
             attention_active: Signal::new(attention_active),
+            artifacts_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, live_state);
@@ -2409,6 +2615,7 @@ mod tests {
             concepts_active: Signal::new(false),
             impact_active: Signal::new(false),
             attention_active: Signal::new(true),
+            artifacts_active: Signal::new(false),
         });
         dom.provide_root_context(probe);
         let live = dom.in_scope(ScopeId::ROOT, live_state);
@@ -2503,6 +2710,8 @@ mod tests {
             fine,
             fine,
             attention.read.status(),
+            fine,
+            fine,
         ]);
         rsx! {
             p { "freshness={freshness:?}" }
@@ -2639,6 +2848,413 @@ mod tests {
             );
             expected += 1;
             assert_eq!(attention_runs(&mut dom, probe).0, expected, "{kind:?}");
+        }
+    }
+
+    // ── The artifacts and handoff reads ───────────────────────────────────
+
+    #[derive(Clone, Copy)]
+    struct ArtifactsProbe {
+        reload: Signal<u64>,
+        artifacts_revision: Signal<u64>,
+        handoff_revision: Signal<u64>,
+        active: Signal<bool>,
+        latch: Signal<FrameLatch>,
+        /// The requests each read made.
+        artifacts_calls: Signal<u64>,
+        handoff_calls: Signal<u64>,
+        live: crate::live_updates::LiveState,
+    }
+
+    /// The frame's artifacts and handoff reads the way the frame makes them,
+    /// with fetches that count their requests and fail at once, and the
+    /// header's line of how current the frame is with the other eight reads
+    /// fine.
+    #[component]
+    fn ArtifactsReadsHarness() -> Element {
+        let probe = use_context::<ArtifactsProbe>();
+        let (artifacts_calls, handoff_calls) = (probe.artifacts_calls, probe.handoff_calls);
+        let artifacts = use_artifacts_read_from(
+            concepts_topic().to_string(),
+            ReadTriggers {
+                revision: probe.artifacts_revision,
+                reload: probe.reload,
+                active: Some(probe.active),
+            },
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| {
+                let mut calls = artifacts_calls;
+                calls += 1;
+                async move {
+                    Err::<ideapot_wire::ReflectedReadWire<ArtifactsWire>, _>(ServerFnError::new(
+                        "down",
+                    ))
+                }
+            },
+        );
+        let handoff_read = use_handoff_read_from(
+            concepts_topic().to_string(),
+            ReadTriggers {
+                revision: probe.handoff_revision,
+                reload: probe.reload,
+                active: Some(probe.active),
+            },
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| {
+                let mut calls = handoff_calls;
+                calls += 1;
+                async move {
+                    Err::<ideapot_wire::ReflectedReadWire<HandoffCandidatesWire>, _>(
+                        ServerFnError::new("down"),
+                    )
+                }
+            },
+        );
+        let fine = ReadStatus {
+            failed: false,
+            updating: false,
+        };
+        let freshness = frame_freshness([
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            artifacts.status(),
+            handoff_read.status(),
+        ]);
+        rsx! {
+            p { "freshness={freshness:?}" }
+        }
+    }
+
+    fn artifacts_dom() -> (VirtualDom, ArtifactsProbe) {
+        let mut dom = VirtualDom::new(ArtifactsReadsHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || ArtifactsProbe {
+            reload: Signal::new(0),
+            artifacts_revision: Signal::new(0),
+            handoff_revision: Signal::new(0),
+            active: Signal::new(false),
+            latch: Signal::new(FrameLatch::default()),
+            artifacts_calls: Signal::new(0),
+            handoff_calls: Signal::new(0),
+            live: live_state(),
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(probe.live);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    /// The runs of the two reads in the latch and the requests they made.
+    fn artifacts_runs(dom: &mut VirtualDom, probe: ArtifactsProbe) -> (u64, u64, u64, u64) {
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dom.in_runtime(|| {
+            let latch = probe.latch.peek();
+            (
+                latch.runs[FrameRead::Artifacts as usize].started,
+                latch.runs[FrameRead::Handoff as usize].started,
+                *probe.artifacts_calls.peek(),
+                *probe.handoff_calls.peek(),
+            )
+        })
+    }
+
+    fn notify_artifacts(
+        dom: &mut VirtualDom,
+        probe: ArtifactsProbe,
+        kind: ideapot_wire::ChangeKind,
+        cursor: &str,
+    ) {
+        dom.in_runtime(|| {
+            let mut notification = probe.live.notification;
+            notification.set(Some(ideapot_wire::ChangeNotificationWire {
+                schema_version: 1,
+                kind,
+                topic_id: Some(concepts_topic()),
+                cursor: cursor.to_owned(),
+            }));
+        });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_artifact_reads_start_only_once_an_artifacts_screen_opened() {
+        use ideapot_wire::ChangeKind;
+        let (mut dom, probe) = artifacts_dom();
+        // Before a screen of the artifacts area opened: no request, no run in
+        // the latch, and the header's line is current (neither read is
+        // failing nor under way), whatever else happens: a read again, a
+        // confirmed command, a live change of the drafts or a delivery.
+        assert_eq!(artifacts_runs(&mut dom, probe), (0, 0, 0, 0));
+        dom.in_runtime(|| {
+            let (mut reload, mut artifacts, mut handoff) = (
+                probe.reload,
+                probe.artifacts_revision,
+                probe.handoff_revision,
+            );
+            reload += 1;
+            artifacts += 1;
+            handoff += 1;
+        });
+        notify_artifacts(&mut dom, probe, ChangeKind::Artifact, "before-1");
+        notify_artifacts(&mut dom, probe, ChangeKind::Delivery, "before-2");
+        assert!(
+            settled(&mut dom).await.contains("freshness=Current"),
+            "not started"
+        );
+        assert_eq!(artifacts_runs(&mut dom, probe), (0, 0, 0, 0));
+        // A screen of the area opens (the artifacts screen or the handoff
+        // screen set the same flag): both reads start and ask (and, failing
+        // here, say so).
+        dom.in_runtime(|| {
+            let mut active = probe.active;
+            active.set(true);
+        });
+        assert!(settled(&mut dom).await.contains("freshness=NotCurrent"));
+        let (artifacts, handoff, artifacts_calls, handoff_calls) = artifacts_runs(&mut dom, probe);
+        assert_eq!((artifacts, handoff), (1, 1));
+        assert!(artifacts_calls >= 1 && handoff_calls >= 1);
+        // The flag outlives the screen: each read keeps following its own
+        // triggers after it is left (a confirmed draft command reads the
+        // artifacts, a settled export or delivery the handoff, the header's
+        // Read again both).
+        dom.in_runtime(|| {
+            let mut revision = probe.artifacts_revision;
+            revision += 1;
+        });
+        assert_eq!(artifacts_runs(&mut dom, probe).0, 2);
+        assert_eq!(artifacts_runs(&mut dom, probe).1, 1);
+        dom.in_runtime(|| {
+            let mut revision = probe.handoff_revision;
+            revision += 1;
+        });
+        assert_eq!(artifacts_runs(&mut dom, probe).1, 2);
+        dom.in_runtime(|| {
+            let mut reload = probe.reload;
+            reload += 1;
+        });
+        let (artifacts, handoff, _, _) = artifacts_runs(&mut dom, probe);
+        assert_eq!((artifacts, handoff), (3, 3));
+    }
+
+    #[test]
+    fn the_artifact_reads_restart_on_their_own_live_kinds() {
+        use ideapot_wire::ChangeKind;
+        let (mut dom, probe) = artifacts_dom();
+        dom.in_runtime(|| {
+            let mut active = probe.active;
+            active.set(true);
+        });
+        assert_eq!(artifacts_runs(&mut dom, probe).0, 1);
+        assert_eq!(artifacts_runs(&mut dom, probe).1, 1);
+        // Negative controls: a change of a kind neither read follows, and one
+        // of the drafts in another topic, start nothing.
+        notify_artifacts(&mut dom, probe, ChangeKind::AiSession, "other-kind");
+        dom.in_runtime(|| {
+            let mut notification = probe.live.notification;
+            notification.set(Some(ideapot_wire::ChangeNotificationWire {
+                schema_version: 1,
+                kind: ChangeKind::Artifact,
+                topic_id: Some(Uuid::from_u128(8)),
+                cursor: "other-topic".to_owned(),
+            }));
+        });
+        let (artifacts, handoff, _, _) = artifacts_runs(&mut dom, probe);
+        assert_eq!((artifacts, handoff), (1, 1));
+        // A delivery changes only the records: the handoff read alone.
+        notify_artifacts(&mut dom, probe, ChangeKind::Delivery, "live-1");
+        let (artifacts, handoff, _, _) = artifacts_runs(&mut dom, probe);
+        assert_eq!((artifacts, handoff), (1, 2));
+        // A change of the drafts reads both.
+        notify_artifacts(&mut dom, probe, ChangeKind::Artifact, "live-2");
+        let (artifacts, handoff, _, _) = artifacts_runs(&mut dom, probe);
+        assert_eq!((artifacts, handoff), (2, 3));
+    }
+
+    /// Whether the stand-in of the artifacts screen is mounted.
+    #[derive(Clone, Copy)]
+    struct ScreenShown(Signal<bool>);
+
+    /// What the artifacts screen does to the frame's reads: its mount sets
+    /// the frame's flag (as `artifact_panel::ArtifactsArea` does).
+    #[component]
+    fn ArtifactsScreenStandIn() -> Element {
+        let probe = use_context::<ArtifactsProbe>();
+        let mut active = probe.active;
+        use_effect(move || {
+            if !*active.peek() {
+                active.set(true);
+            }
+        });
+        rsx! { p { "screen" } }
+    }
+
+    /// The frame's two S-10 reads with the artifacts screen mounted while
+    /// `ScreenShown` says so.
+    #[component]
+    fn ArtifactsScreenHarness() -> Element {
+        let shown = use_context::<ScreenShown>().0;
+        rsx! {
+            ArtifactsReadsHarness {}
+            if shown() {
+                ArtifactsScreenStandIn {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_live_change_reads_the_artifacts_again_after_the_screen_is_left() {
+        let mut dom = VirtualDom::new(ArtifactsScreenHarness);
+        let (probe, shown) = dom.in_scope(ScopeId::ROOT, || {
+            (
+                ArtifactsProbe {
+                    reload: Signal::new(0),
+                    artifacts_revision: Signal::new(0),
+                    handoff_revision: Signal::new(0),
+                    active: Signal::new(false),
+                    latch: Signal::new(FrameLatch::default()),
+                    artifacts_calls: Signal::new(0),
+                    handoff_calls: Signal::new(0),
+                    live: live_state(),
+                },
+                ScreenShown(Signal::new(true)),
+            )
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(probe.live);
+        dom.provide_root_context(shown);
+        dom.rebuild_in_place();
+        // The screen opened: both reads started.
+        let (artifacts, handoff, _, _) = artifacts_runs(&mut dom, probe);
+        assert_eq!((artifacts, handoff), (1, 1));
+        // The member leaves the screen (another area of the frame).
+        dom.in_runtime(|| {
+            let mut shown = shown.0;
+            shown.set(false);
+        });
+        let (artifacts, _, _, _) = artifacts_runs(&mut dom, probe);
+        assert_eq!(artifacts, 1);
+        assert!(dom.in_runtime(|| *probe.active.peek()), "the flag stays");
+        // Every kind that changes the drafts reads the artifacts again,
+        // with no screen to ask for it.
+        let mut runs = artifacts;
+        for (n, kind) in crate::artifacts::WAKE_KINDS.iter().enumerate() {
+            notify_artifacts(&mut dom, probe, kind.clone(), &format!("left-{n}"));
+            let (now, _, _, _) = artifacts_runs(&mut dom, probe);
+            assert!(now > runs, "{kind:?}: {now} after {runs}");
+            runs = now;
+        }
+    }
+
+    /// The refusal harness with a screen of the artifacts area opened or
+    /// not.
+    fn artifacts_refusal_dom(artifacts_active: bool) -> (VirtualDom, Refuse) {
+        let mut dom = VirtualDom::new(RefusalHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || Refuse {
+            reload: Signal::new(0),
+            latch: Signal::new(FrameLatch::default()),
+            refusing: Signal::new(0),
+            concepts_active: Signal::new(false),
+            impact_active: Signal::new(false),
+            attention_active: Signal::new(false),
+            artifacts_active: Signal::new(artifacts_active),
+        });
+        dom.provide_root_context(probe);
+        let live = dom.in_scope(ScopeId::ROOT, live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_artifacts_or_handoff_read_refuses_the_whole_frame() {
+        const CLEARED: &str = "refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false question= session=false selection=0 open=false composing=false notice=false outcome=false check_draft=0 adopting=0 suggestion=false confirm=false";
+        // 8: the artifacts read refused by code; 9: the handoff read refused
+        // with the bare message its service refuses with.
+        for refusing in [8_u8, 9_u8] {
+            let (mut dom, probe) = artifacts_refusal_dom(true);
+            // Positive control: every read applied (both S-10 reads too), the
+            // drafts are there, no refusal.
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true stance_open=true statement_open=true pending=true question=What matters? session=true")
+                    && before.contains("artifacts=true handoff=true"),
+                "refusing {refusing}: {before}"
+            );
+            // Negative control: a failure of the handoff read that is no
+            // refusal keeps everything.
+            refuse_with(&mut dom, probe, 10);
+            let transient = settled(&mut dom).await;
+            assert!(
+                transient.contains("refusal=None understanding=true agreement=true")
+                    && transient.contains("artifacts=true handoff=true"),
+                "{transient}"
+            );
+            // One S-10 read is refused: the frame's one refusal is in force,
+            // every read is dropped (the other S-10 read too) and every store
+            // the frame keeps is cleared.
+            refuse_with(&mut dom, probe, refusing);
+            let after = settled(&mut dom).await;
+            assert!(
+                after.contains(CLEARED) && after.contains("artifacts=false handoff=false"),
+                "refusing {refusing}: {after}"
+            );
+            assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());
+        }
+        // And a refusal of another read drops both S-10 reads with the rest.
+        let (mut dom, probe) = artifacts_refusal_dom(true);
+        assert!(settled(&mut dom)
+            .await
+            .contains("artifacts=true handoff=true"));
+        refuse_with(&mut dom, probe, 1);
+        let after = settled(&mut dom).await;
+        assert!(
+            after.contains("refusal=Some(TopicUnavailable)")
+                && after.contains("artifacts=false handoff=false"),
+            "{after}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_before_the_artifacts_screen_opened_lifts_without_its_reads() {
+        for artifacts_active in [false, true] {
+            let (mut dom, probe) = artifacts_refusal_dom(artifacts_active);
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true")
+                    && before.contains(&format!(
+                        "artifacts={artifacts_active} handoff={artifacts_active}"
+                    )),
+                "artifacts area opened {artifacts_active}: {before}"
+            );
+            // The member is removed: a read of the frame is refused, the
+            // frame shows its refusal.
+            refuse_with(&mut dom, probe, 1);
+            let refused = settled(&mut dom).await;
+            assert!(
+                refused
+                    .contains("refusal=Some(TopicUnavailable) understanding=false agreement=false"),
+                "artifacts area opened {artifacts_active}: {refused}"
+            );
+            // The member is admitted again: every read that runs answers
+            // again and the frame shows the topic, both S-10 reads too once
+            // their area had opened; S-10 reads that never started hold
+            // nothing back.
+            refuse_with(&mut dom, probe, 0);
+            let recovered = settled(&mut dom).await;
+            assert!(
+                recovered.contains("refusal=None understanding=true agreement=true")
+                    && recovered.contains(&format!(
+                        "artifacts={artifacts_active} handoff={artifacts_active}"
+                    )),
+                "artifacts area opened {artifacts_active}: {recovered}"
+            );
+            assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_none());
         }
     }
 }

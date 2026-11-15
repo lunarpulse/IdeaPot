@@ -2,16 +2,18 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  addMeaning, agreeOnWording, answerMarker, artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftOf, artifactImpacts, artifactPanel, artifactsRead, artifactStatus, ask, changedHead, compareHeading, noChange, noRecall, notRecorded, routes, topicUnavailable as unavailable,
+  addMeaning, agreeOnWording, answerMarker, areaRoot, artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftOf, artifactImpacts, artifactSummary, artifactsRead, artifactStatus,
+  ask, changedHead, compareHeading, exportStatus, formOutcome, formRejected, mainContent, markedDraft, noChange, noRecall, notRecorded, readAgainApplied, readyArtifacts, readyHandoff, refusedTopicRead,
+  routes, topicRefused as unavailable, updatedDraft,
   attentionRead, checkUnderstanding, choose, cliLive, closedByOfficial, commit, conceptMaterialChoice, conceptsDescription, conceptsPanel, conceptsRead, containsJsonString,
   correctMeaning, createConcept, decisionPanel, decisionText, deliveredChangedAction, deliveredChangedImpact, deliveredChangedReason, draftReviewAction, draftReviewImpact,
   draftReviewReason, draftSectionHeadings, endKey, events, expectTopicVersionOf, exportedHandoff, form, generatedDrafts, generateKind, generatePrd, goToArea, handoffChanges, handoffCompare,
-  handoffExport, handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecordPart, handoffRecords, impactChange, kinds, live, markBoundary, markDraft, markFact, noLeaks,
+  handoffExport, handoffPanel, handoffPreview, handoffRead, handoffRecord, handoffRecordPart, handoffRecords, impactChange, kinds, live, markBoundary, markFact, noLeaks,
   notified, officialContent, officializedWithPremise, officializeFrom, officialReview, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openDraft, openHandoff,
   openEvidence, openHeading, openImpactReview, openOfficialView, openResultPreview, openSession, openTopicAttention, openWorkbench, partsOf, pendingAction, pendingImpact, pendingReason,
   prepareButton, previewedHandoff, probe, qaArticle, reconsiderationPanel, recordClientReview, recordLink, recordRelation, recordResultRelay, register, relationsNote, relationsNoteLine, relationsPanel,
   reloadArtifacts, reloadConcepts, replay, reviewLine, reviewStatus, run, seedPremiseClaims, seedTopicAccounts, selectBox, setupDecisionTopic, shownTopicVersion, stateDecision, stateDelivery,
-  targetCandidate, topicLine, topicVersion, understanding, updateDraft, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
+  targetCandidate, topicLine, topicVersion, understanding, utcDay, uuid, withoutConceptsReadTime, withoutParagraphs, workbench, workspaceNav,
 } from "./support";
 import type { AttentionLink, PremiseClaims, ProbeEvent } from "./support";
 
@@ -60,7 +62,7 @@ type Bundle = {
 type AttentionItem = { item_key: string; reason: string; impact: string; action: string; links: AttentionLink[] };
 type AttentionList = { items: AttentionItem[] };
 
-// Exact strings (crates/web/src/artifacts/{,handoff/}*.rs and crates/wire/src/delivery.rs; the other epic-7 specs assert the same sentences).
+// Exact strings (crates/web/src/{artifact_panel,artifact_forms,handoff_area}.rs and crates/wire/src/delivery.rs; the other epic-7 specs assert the same sentences).
 const premisesPart = "Premises and evidence";
 const conditionsPart = "Conditions and uncertainty";
 const dissentPart = "Open dissent and unresolved points";
@@ -68,13 +70,14 @@ const unconfirmedPart = "Unconfirmed";
 const draftLabel = "Draft — not official content";
 const invariantRevised = "Invariant 1 was revised: version 1 → 2.";
 const reachedResult = "Meaning corrected. Linked decision context changed.";
-const linkName = "Prepare an external handoff (S-10)";
+const linkName = "Prepare an external handoff";
 const statesNotice = "Each item keeps its recorded state. Conditional assumptions, if premises and uncertainty are not facts; drafts are not official content; team agreement is not client acceptance.";
 const redeliveryNotice = (n: number) => `Re-delivery of Export ${n} to the same external target. Choose and confirm every item again; nothing carries over from the earlier confirmation.`;
 const notConfirmed = "Not included: external sharing was not confirmed for this item.";
 const needOfficial = "Not included: also select and confirm the official record it is based on.";
 const needConcepts = "Not included: also select and confirm both related concepts.";
 const notAllIncluded = "Not exported: some chosen items can no longer be included. Preview again to see why.";
+// The server's refusal of a selection that names an item the member cannot hand off (a server sentence, kept as the wire says it).
 const selectionChanged = "The selection changed. Reload the handoff and choose again.";
 const privateReason = (title: string) => `Not included: ${title} is not shared with every member so it is never shared externally.`;
 const deliveredLine = (date: string, by: string, n: number) => `Delivered on ${date} (recorded by ${by} as delivery ${n}).`;
@@ -269,7 +272,12 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       await expect(generatedDrafts(ow, reached.row)).toHaveCount(2);
       await expect(impactChange(ow, reached.row)).toBeVisible();
       for (const label of ["PRD draft v1", "UX draft v1"]) await expect(generatedDrafts(ow, reached.row).filter({ hasText: label })).toHaveCount(1);
-      await openArtifacts<ArtifactsRead>(ow, topic, () => generatedDrafts(ow, reached.row).first().getByRole("link", { name: openDraft, exact: true }).click());
+      // Back to the artifact drafts by the impact row's link: a router move inside the frame (the artifacts read runs since step 1's visit), which
+      // scrolls the draft into view.
+      await generatedDrafts(ow, reached.row).first().getByRole("link", { name: openDraft, exact: true }).click();
+      await expect(ow).toHaveURL(new RegExp(`/topics/${topic}/artifacts#artifact-draft-1$`));
+      await readyArtifacts(ow);
+      await expect(artifactDraft(ow, 1)).toBeInViewport();
       // Attention: the two related members each read one item per draft; the member the topic does not relate reads none (the S-10 standing is the fence).
       for (const { list } of [ownerList, observerList]) {
         expect(draftItems(list)).toHaveLength(2);
@@ -320,9 +328,10 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       await openTopicAttention<AttentionList>(observer, topic);
       const attention = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => draftItems(list).length === 1 && draftItems(list)[0].reason.startsWith("UX draft v1")));
       const reflected = artifactsRead<ArtifactsRead>(ow, value => value.drafts.some(draft => draft.kind === "PRD" && draft.version === 2));
-      const sent = await updateDraft(ow, 1, "prd");
+      const sent = await updatedDraft(ow, 1, "prd");
       expect(sent.response.ok(), await sent.response.text()).toBe(true);
-      await expect(artifactPanel(ow).locator("#artifact-update-result")).toHaveText("PRD draft v2 created by the update.");
+      await expect(formOutcome(ow, "artifact-update-prd")).toHaveText("PRD draft v2 created by the update.");
+      await expect(artifactDraft(ow, 2)).toBeFocused();
       updated.read = (await reflected).value;
       const base = draftOf(updated.read, "PRD", 1);
       updated.prd = draftOf(updated.read, "PRD", 2);
@@ -357,12 +366,13 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       const rRead = (await openArtifacts<ArtifactsRead>(rw, topic)).value;
       await probe(cw);
       const marked = artifactsRead<ArtifactsRead>(cw, value => draftOf(value, "PRD", 2).status === "official_marked");
-      const marking = await markDraft(rw, 2);
+      const marking = await markedDraft(rw, 2);
       expect(marking.response.ok(), await marking.response.text()).toBe(true);
-      await expect(artifactPanel(rw).locator("#artifact-mark-result")).toHaveText("PRD draft v2 marked as an official artifact.");
-      const markedDraft = draftOf((await marked).value, "PRD", 2);
-      expect(markedDraft).toMatchObject({ status: "official_marked", standing: "current", mark: { marked_by: OBSERVER, marked_topic_version: rRead.topic_version } });
-      expect(markedDraft.body).toBe(updated.prd.body);
+      await expect(formOutcome(rw, "artifact-mark-prd")).toHaveText("PRD draft v2 marked as an official artifact.");
+      await expect(artifactDraft(rw, 2)).toBeFocused();
+      const markedRead = draftOf((await marked).value, "PRD", 2);
+      expect(markedRead).toMatchObject({ status: "official_marked", standing: "current", mark: { marked_by: OBSERVER, marked_topic_version: rRead.topic_version } });
+      expect(markedRead.body).toBe(updated.prd.body);
       for (const page of [rw, cw]) {
         await expect(artifactBadgesOf(page, "prd", 2)).toHaveText([artifactStatus.marked], live);
         await expect(artifactDraftOf(page, "prd", 2).locator("#artifact-draft-2-mark")).toHaveText(markFact(OBSERVER, rRead.topic_version));
@@ -423,8 +433,17 @@ test("the official content becomes selected drafts, a client acceptance apart fr
     const target = `Implementation agent ${tag}`;
     const purpose = `Plan the pilot rollout ${tag}`;
     await test.step("7–8: a consultant previews and exports the official record, the marked PRD, the concepts and the relation; the other members read the record live", async () => {
+      // The consultant reaches the handoff screen from the artifact panel's summary: a router move inside the frame, whose handoff read the
+      // frame started on the artifacts area's first visit, so the header's Read again names the read shown.
       await openArtifacts<ArtifactsRead>(cw, topic);
-      const consultantRead = await openHandoff<Candidates>(cw, topic, () => cw.getByRole("link", { name: linkName, exact: true }).click());
+      const prepare = artifactSummary(cw).getByRole("link", { name: linkName, exact: true });
+      await expect(prepare).toHaveAttribute("href", `/topics/${topic}/handoff`);
+      await prepare.click();
+      await expect(cw).toHaveURL(new RegExp(`/topics/${topic}/handoff$`));
+      await readyHandoff(cw);
+      await expect(mainContent(cw)).toBeFocused();
+      await expect(workspaceNav(cw).getByRole("link", { name: "Artifacts", exact: true })).toHaveAttribute("aria-current", "page");
+      const consultantRead = await readAgainApplied<Candidates>(cw, handoffPanel(cw), "read_handoff_candidates_reflected");
       const ownerRead = await openHandoff<Candidates>(ow, topic);
       const observerRead = await openHandoff<Candidates>(rw, topic);
       expect(strip(ownerRead.value)).toEqual(strip(consultantRead.value));
@@ -893,7 +912,7 @@ test("an Only-me source and a private AI session reach no other member through d
     const exportChoiceItems = ["official-1", "prd-1", "concept-2"];
     const target = `Implementation agent ${tag}`;
     const purpose = `Plan the pilot rollout ${tag}`;
-    const bytes = {} as { json: string; sha: string; consultantHttp: Request; consultantRequest: PreviewRequest };
+    const bytes = {} as { json: string; sha: string; consultantHttp: Request; consultantRequest: PreviewRequest; candidatesHttp: Request };
     await test.step("4: the candidates are the same for everyone and the concept citing the notes is offered to nobody; only its owner is told why the notes are left out", async () => {
       const reads = await Promise.all([ow, rw, cw].map(page => openHandoff<Candidates>(page, topic)));
       for (const read of reads) expect(strip(read.value)).toEqual(strip(reads[0].value));
@@ -954,8 +973,15 @@ test("an Only-me source and a private AI session reach no other member through d
       for (const page of [ow, rw, cw]) await expect(handoffRecordPart(page, 1, "status")).toHaveText(deliveredLine(today, OBSERVER, 1), live);
       const normalize = (text: string) => text.replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/g, "<time> UTC");
       const rows = await Promise.all([ow, rw, cw].map(async page => normalize(await handoffRecord(page, 1).innerText())));
-      expect(rows[0]).toBe(rows[1]);
-      expect(rows[2]).toBe(rows[1]);
+      // Only the member who stated the delivery reads its success sentence on the row; apart from that paragraph every member's row reads the
+      // same, byte for byte.
+      const recordedSentence = "Delivery of export 1 recorded.";
+      await expect(handoffRecord(rw, 1).locator("#handoff-delivery-1-outcome")).toHaveText(recordedSentence);
+      for (const page of [ow, cw]) await expect(handoffRecord(page, 1).getByText(recordedSentence, { exact: true })).toHaveCount(0);
+      expect(rows[1].split("\n").filter(line => line === recordedSentence)).toHaveLength(1);
+      const shared = withoutParagraphs(rows[1], [recordedSentence]);
+      expect(rows[0]).toBe(shared);
+      expect(rows[2]).toBe(shared);
       expect(rows[1]).toContain("— 3 items —");
       expect(rows[1]).toContain("Items: Official record v1, PRD draft v1, Concept 2 (1 meanings)");
       for (const page of [ow, cw]) await expect(handoffRecord(page, 1)).not.toContainText(privateTitle);
@@ -982,12 +1008,14 @@ test("an Only-me source and a private AI session reach no other member through d
       const refused = await handoffExport<PreviewRequest>(rw);
       expect(refused.response.ok()).toBe(false);
       expect(refused.text).toContain(notAllIncluded);
-      await expect(handoffPanel(rw).locator("p#handoff-export-error")).toHaveText(notAllIncluded);
+      await expect(exportStatus(rw)).toHaveText(formRejected(notAllIncluded));
       await expect(handoffPanel(rw).locator("section#handoff-export-result")).toHaveCount(0);
       // Positive fence: the withdrawal reached the other member's stream; no export or delivery notification came with it.
       await expect.poll(() => kinds(ow), live).toContain("material");
       expect(await notified(ow, topic, "delivery")).toBe(0);
+      const candidatesRead = ow.waitForResponse(response => response.url().includes("read_handoff_candidates_reflected") && response.ok());
       const after = await openHandoff<Candidates>(ow, topic);
+      bytes.candidatesHttp = (await candidatesRead).request();
       expect(after.value.records_total).toBe(1);
       expect(after.value.items.find(candidate => candidate.title === `Concept 2: Brief ${tag}`)!.note).toBe("Source unavailable");
       expect(jsonHas(after.text, briefTitle)).toBe(false);
@@ -995,7 +1023,7 @@ test("an Only-me source and a private AI session reach no other member through d
       othersText.push(after.text);
     });
 
-    await test.step("7: a removed member gets the one not-found answer, with nothing of the topic on the screen or in the answer", async () => {
+    await test.step("7: a removed member gets the frame's one refusal and the one not-found answer, with nothing of the topic on the screen or in the answer", async () => {
       const outside = seedTopicAccounts(directory, `epic-kf-private-outside-${unique}`, {
         owner: OWNER, title: `Handoff outside ${unique}`, purpose: "Give the owner an account lookup", members: [CONSULTANT], related: [{ handle: OWNER, reason: `Owns the outside topic ${unique}` }],
       });
@@ -1005,6 +1033,7 @@ test("an Only-me source and a private AI session reach no other member through d
       await probe(ow);
       run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", CONSULTANT]);
       await expect(unavailable(cw)).toBeVisible(cliLive);
+      await expect(areaRoot(cw, "artifacts")).toHaveCount(0);
       for (const gone of ["section#handoff-records", "section#handoff-result", "pre#handoff-bundle-json", "#handoff-bundle-sha256", "ul#handoff-items"]) await expect(cw.locator(gone)).toHaveCount(0);
       const topicSecrets = [...secrets, target, purpose, bytes.sha, brief, briefTitle, claims.text.p];
       await noLeaks(cw, topicSecrets);
@@ -1017,17 +1046,23 @@ test("an Only-me source and a private AI session reach no other member through d
       const stays = await replay(ow, bytes.consultantHttp, { request: bytes.consultantRequest });
       expect(stays.ok, stays.text).toBe(true);
       expect((JSON.parse(stays.text) as Preview).bundle_json).not.toBeNull();
-      const [denied] = await Promise.all([cw.waitForResponse(candidate => candidate.url().includes("read_handoff_candidates_reflected")), cw.goto(routes.handoff(topic))]);
-      expect(denied.ok()).toBe(false);
-      const deniedText = await denied.text();
+      // Opening the handoff address again is the frame's one refusal, the same as for a topic that does not exist (its reads never start); the
+      // candidate read itself is the one `not found` for the removed member, the same as for an unknown topic, and still answers a member who stays.
+      const nowhere = randomUUID();
+      const refusedPage = await refusedTopicRead(cw, routes.handoff(topic), topic);
+      expect(refusedPage).toBe(await refusedTopicRead(cw, routes.handoff(nowhere), nowhere));
+      await refusedTopicRead(cw, routes.handoff(topic), topic);
+      const readBody = bytes.candidatesHttp.postDataJSON() as { topic_id: string };
+      const denied = await replay(cw, bytes.candidatesHttp, readBody);
+      expect(denied.ok).toBe(false);
+      const deniedText = denied.text;
       expect(deniedText).toContain("not found");
-      const readBody = denied.request().postDataJSON() as { topic_id: string };
-      const absent = await replay(cw, denied.request(), { ...readBody, topic_id: randomUUID() });
+      const absent = await replay(cw, bytes.candidatesHttp, { ...readBody, topic_id: randomUUID() });
       expect(absent).toMatchObject({ ok: false });
       expect(absent.text).toBe(deniedText);
-      const staysRead = await replay(ow, denied.request(), readBody);
+      const staysRead = await replay(ow, bytes.candidatesHttp, readBody);
       expect(staysRead.ok, staysRead.text).toBe(true);
-      for (const text of [preview.text, deniedText]) for (const secret of topicSecrets) expect(text).not.toContain(secret);
+      for (const text of [preview.text, deniedText, refusedPage]) for (const secret of topicSecrets) expect(text).not.toContain(secret);
       await expect(unavailable(cw)).toBeVisible(cliLive);
       await noLeaks(cw, topicSecrets);
       // No notification of the topic reaches the removed member's stream, though a later change reaches the member who stays.

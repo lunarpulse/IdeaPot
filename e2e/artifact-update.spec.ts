@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  artifactBadgeTexts, artifactBadges, artifactDraft, artifactMarkForm, artifactPanel, artifactsRead, artifactStatus, artifactUpdateForm, commandId, conflict, decisionPanel,
-  decisionText, disclosure, events, freshCommand, generatePrd, kinds, live, loseNextResponse, markBoundary, markDraft, markFact, noLeaks, notificationKeys, officialize, officializedWithPremise,
-  onlyIds, openArtifacts, openOfficialView, openPreview, openRefinement, openWorkbench, partsOf, probe, register, reloadArtifacts, replay, reviewedRequest, run, seedTopicAccounts,
-  routes, stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, updateDraft, workbench,
+  areaRoot, artifactBadgeTexts, artifactBadges, artifactCommit, artifactDraft, artifactMarkForm, artifactPanel, artifactSubmit, artifactsRead, artifactStatus, artifactUpdateForm,
+  artifactUpdateOpen, artifactMarkOpen, commandId, conflict, countPosts, decisionPanel, decisionText, draftDetail, events, fillUpdate, formOpener, formRejected, formUnknown,
+  freshCommand, generatePrd, kinds, live, loseNextResponse, markBoundary, markButton, markConfirm, markDraft, markedDraft, markFact, noLeaks, notificationKeys, officialize,
+  officializedWithPremise, onlyIds, openArtifacts, openOfficialView, openPreview, openRefinement, openWorkbench, partsOf, probe, refusedTopicRead, register, reloadArtifacts, replay,
+  reviewedRequest, run, seedTopicAccounts, routes, stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, topicRefused, updateButton, updateDraft,
+  withoutParagraphs, workbench,
 } from "./support";
 import type { DecisionFixture, MarkRequest, PremiseClaims, UpdateRequest } from "./support";
 
@@ -31,7 +33,7 @@ type ArtifactsRead = {
 type OfficialContentRead = { current: unknown };
 type Receipt = { version: number; cursor: string };
 
-// Exact S-10 strings (crates/web/src/artifacts.rs) and the server's refusals (crates/application/src/services/artifact_generated/revise.rs).
+// Exact S-10 strings (crates/web/src/{artifact_panel,artifact_forms}.rs) and the server's refusals (crates/application/src/services/artifact_generated/revise.rs).
 const officialPart = "Official decision";
 const premisesPart = "Premises and evidence";
 const dissentPart = "Open dissent and unresolved points";
@@ -45,12 +47,9 @@ const alreadyMarked = "This artifact version is already marked as an official ar
 const pendingUndetermined = "Affected part: undetermined. A recorded change reaches this draft but names no part, so it cannot be updated or marked as an official artifact until the affected part is known.";
 const updated = (version: number) => `PRD draft v${version} created by the update.`;
 const marked = (version: number) => `PRD draft v${version} marked as an official artifact.`;
-const updateUnknown = "Outcome unknown. Retry PRD update to confirm it before updating again.";
-const markUnknown = "Outcome unknown. Retry PRD official mark to confirm it before marking again.";
-const updateRecovery = "Retry PRD update to confirm";
-const updateRecoveryReason = "Retry PRD update to confirm sends your earlier request unchanged; it cannot create a second draft.";
-const markRecovery = "Retry PRD official mark to confirm";
-const markRecoveryReason = "Retry PRD official mark to confirm sends your earlier request unchanged; it cannot mark twice.";
+const noDrafts = "No artifact drafts yet";
+/** The S-10 forms' lines of a draft or an update request the member reviewed (the update form pins them). */
+const reviewedPart = (heading: string) => `Affected part: ${heading}`;
 
 const stripRead = (value: ArtifactsRead) => ({ ...value, read_at_micros: 0 });
 const versionsOf = (read: ArtifactsRead) => ({ topic_version: read.topic_version, official_version: read.official_stream_version, generated_version: read.generated_version });
@@ -122,13 +121,13 @@ async function expectComparison(page: Page, next: Draft) {
       await expect(row.locator("pre")).toHaveCount(0);
     }
   }
-  expect(await item.locator(`#artifact-draft-${next.version}-body`).textContent()).toBe(next.body);
+  expect(await (await draftDetail(page, "prd", next.version, "text")).textContent()).toBe(next.body);
   await expect(item.locator('[data-record-kind="section_basis"]')).toHaveText(next.sections.map(part => basisText(part.basis)));
 }
 
 /**
- * Updates the newest draft of `read` through the open S-10 of `page` after checking the parts and causes it lists, then checks the request, the
- * result line and the reflected comparison; returns the base, the new draft and the reflected read.
+ * Updates the newest draft of `read` through the open S-10 of `page` after checking the parts and causes it lists and the draft the form is pinned
+ * to, then checks the request, the form's success and landing and the reflected comparison; returns the base, the new draft and the reflected read.
  */
 async function updateFrom(page: Page, topic: string, read: ArtifactsRead): Promise<{ base: Draft; next: Draft; read: ArtifactsRead; request: Request }> {
   const base = read.drafts[0];
@@ -137,17 +136,18 @@ async function updateFrom(page: Page, topic: string, read: ArtifactsRead): Promi
   await expect(pending.locator('[data-record-kind="pending_part"]')).toHaveText(asked.map(heading => `Affected part: ${heading}`), live);
   await expect(pending.locator('[data-record-kind="pending_cause"]')).toHaveText(causesOf(base.pending!));
   await expect(artifactBadges(page, base.version)).toHaveText(artifactBadgeTexts(base));
+  const updating = await fillUpdate(page, base.version);
+  await expect(updating.getByText(reviewedRequest(base.version), { exact: true })).toBeVisible();
+  for (const heading of asked) await expect(updating.getByText(reviewedPart(heading), { exact: true })).toBeVisible();
   const reflected = artifactsRead<ArtifactsRead>(page, value => value.drafts[0]?.version === base.version + 1);
-  const sent = await updateDraft(page, base.version);
-  expect(sent.response.ok(), await sent.response.text()).toBe(true);
+  const sent = await artifactSubmit<UpdateRequest>(page, updating, artifactUpdateForm, artifactCommit("update_artifact", updateButton(base.version)));
   expect(sent.payload.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", base_version: base.version, ...versionsOf(read) });
-  const result = await sent.response.json() as Receipt;
+  const result = sent.result;
   expect(Object.keys(result).sort()).toEqual(["cursor", "version"]);
   expect(result.version).toBe(base.version + 1);
-  const line = artifactPanel(page).locator("#artifact-update-result");
-  await expect(line).toHaveText(updated(base.version + 1));
-  await expect(line).toHaveAttribute("role", "status");
-  await expect(line).toBeFocused();
+  // The form closed and its opener went (the new draft asks nothing); its status sentence is on the new newest draft, which has the focus.
+  await expect(artifactDraft(page, base.version + 1).getByRole("status").filter({ hasText: updated(base.version + 1) })).toHaveText(updated(base.version + 1));
+  await expect(artifactDraft(page, base.version + 1)).toBeFocused();
   const after = (await reflected).value;
   expect(after.generated_version).toBe(read.generated_version + 1);
   const next = after.drafts[0];
@@ -158,8 +158,7 @@ async function updateFrom(page: Page, topic: string, read: ArtifactsRead): Promi
   expectPartUpdate(base, next, asked);
   await expectComparison(page, next);
   for (const draft of after.drafts) await expect(artifactBadges(page, draft.version)).toHaveText(artifactBadgeTexts(draft));
-  await expect(artifactPanel(page).locator("#artifact-update-none")).toBeVisible();
-  await expect(disclosure(artifactPanel(page), artifactUpdateForm)).toHaveCount(0);
+  await expect(artifactPanel(page).getByRole("button", { name: artifactUpdateOpen, exact: true })).toHaveCount(0);
   return { base, next, read: after, request: sent.request };
 }
 
@@ -192,11 +191,12 @@ test("an update renders again only the parts a re-officialization, a new objecti
     const { topic, directory, unique } = fixture;
     await openArtifacts<ArtifactsRead>(owner, topic);
     await openArtifacts<ArtifactsRead>(consultant, topic);
-    // Before any draft the panels say there is none, never "the newest draft".
+    // Before any draft the panels say there is none and offer no update or mark (the generation is the one action; positive control).
     for (const page of [owner, consultant]) {
-      await expect(artifactPanel(page).locator("#artifact-update-no-draft")).toHaveText("There is no artifact draft yet.");
-      await expect(artifactPanel(page).locator("#artifact-mark-no-draft")).toHaveText("There is no artifact draft yet.");
-      await expect(artifactPanel(page).locator("#artifact-update-none, #artifact-mark-none")).toHaveCount(0);
+      await expect(artifactPanel(page).getByText(noDrafts, { exact: true })).toBeVisible();
+      await expect(artifactPanel(page).getByRole("button", { name: artifactUpdateOpen, exact: true })).toHaveCount(0);
+      await expect(artifactPanel(page).getByRole("button", { name: artifactMarkOpen, exact: true })).toHaveCount(0);
+      await expect(formOpener(artifactPanel(page), "Generate an artifact draft")).toHaveCount(1);
     }
     const sees = artifactsRead<ArtifactsRead>(consultant, value => value.drafts.length === 1);
     const generated = await generatePrd(owner);
@@ -217,10 +217,9 @@ test("an update renders again only the parts a re-officialization, a new objecti
       await expect(item.locator('[data-record-kind="section_basis"]')).toHaveText(first.sections.map(part => basisText(part.basis)));
       await expect(item.locator("#artifact-draft-1-update")).toHaveCount(0);
       await expect(item.locator("#artifact-draft-1-pending")).toHaveCount(0);
-      await expect(artifactPanel(page).locator("#artifact-update-none")).toBeVisible();
-      await expect(disclosure(artifactPanel(page), artifactUpdateForm)).toHaveCount(0);
-      await expect(disclosure(artifactPanel(page), artifactMarkForm)).toHaveJSProperty("open", false);
-      await expect(artifactPanel(page).locator("#artifact-mark-boundary")).toHaveText(markBoundary);
+      await expect(formOpener(artifactPanel(page), artifactUpdateForm)).toHaveCount(0);
+      await expect(formOpener(item, artifactMarkForm)).toHaveAttribute("aria-expanded", "false");
+      await expect(artifactPanel(page).getByRole("form", { name: artifactMarkForm, exact: true })).toHaveCount(0);
     }
 
     // Re-officialization: official version 2 reaches the Official decision part, never the template-only part.
@@ -253,7 +252,15 @@ test("an update renders again only the parts a re-officialization, a new objecti
     const thirdSeen = await reloadArtifacts<ArtifactsRead>(consultant);
     expect(stripRead(thirdSeen)).toEqual(stripRead(third.read));
     await expectComparison(consultant, third.next);
-    expect(await artifactDraft(consultant, 3).innerText()).toBe(await artifactDraft(owner, 3).innerText());
+    // The draft reads the same for both members apart from each one's own form lines: the owner's update sentence and the unrelated member's
+    // blocked mark reason (positive controls: each is on its own member's draft only).
+    await expect(artifactDraft(consultant, 3)).toContainText(notRelated);
+    const ownLines = (text: string) => withoutParagraphs(text, [notRelated, updated(3)]);
+    const [ownerThird, consultantThird] = [await artifactDraft(owner, 3).innerText(), await artifactDraft(consultant, 3).innerText()];
+    expect(ownerThird).toContain(updated(3));
+    expect(ownerThird).not.toContain(notRelated);
+    expect(consultantThird).not.toContain(updated(3));
+    expect(ownLines(consultantThird)).toBe(ownLines(ownerThird));
 
     // New evidence on the conditional premise P (same state and condition) reaches every part that consumes P, and no other.
     const lateTitle = `Late notes ${unique}`;
@@ -282,29 +289,28 @@ test("an update renders again only the parts a re-officialization, a new objecti
     await openArtifacts<ArtifactsRead>(consultant, topic);
     await probe(consultant);
     const consultantSees = artifactsRead<ArtifactsRead>(consultant, value => value.drafts[0]?.status === "official_marked");
-    const marking = await markDraft(observer, 4);
-    expect(marking.response.ok(), await marking.response.text()).toBe(true);
+    const marking = await markedDraft(observer, 4);
     expect(marking.payload.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", version: 4, ...versionsOf(observerRead.value) });
-    const receipt = await marking.response.json() as Receipt;
+    const receipt = marking.result;
     expect(Object.keys(receipt).sort()).toEqual(["cursor", "version"]);
     expect(receipt.version).toBe(4);
-    const line = artifactPanel(observer).locator("#artifact-mark-result");
-    await expect(line).toHaveText(marked(4));
-    await expect(line).toBeFocused();
+    // The form closed and its opener went; its status sentence is on the marked draft, which has the focus.
+    await expect(artifactDraft(observer, 4).getByRole("status").filter({ hasText: marked(4) })).toHaveText(marked(4));
+    await expect(artifactDraft(observer, 4)).toBeFocused();
     const markedRead = (await consultantSees).value;
-    const markedDraft = markedRead.drafts[0];
-    expect(markedDraft).toMatchObject({ version: 4, status: "official_marked", superseded: false, standing: "current", mark: { marked_by: OBSERVER, marked_topic_version: observerRead.value.topic_version } });
+    const markedOne = markedRead.drafts[0];
+    expect(markedOne).toMatchObject({ version: 4, status: "official_marked", superseded: false, standing: "current", mark: { marked_by: OBSERVER, marked_topic_version: observerRead.value.topic_version } });
     // The mark is no new draft and leaves the text as it was.
     expect(markedRead.drafts.map(draft => draft.version)).toEqual([4, 3, 2, 1]);
     expect(markedRead.generated_version).toBe(observerRead.value.generated_version + 1);
-    expect(markedDraft.body).toBe(fourth.next.body);
+    expect(markedOne.body).toBe(fourth.next.body);
     for (const page of [observer, consultant]) {
       await expect(artifactBadges(page, 4)).toHaveText([artifactStatus.marked], live);
       await expect(artifactDraft(page, 4).locator("#artifact-draft-4-mark")).toHaveText(markFact(OBSERVER, observerRead.value.topic_version));
       await expect(artifactDraft(page, 4).locator('[data-record-kind="mark_boundary"]')).toHaveText(markBoundary);
       await expect(artifactDraft(page, 3).locator("#artifact-draft-3-mark")).toHaveCount(0);
-      await expect(artifactPanel(page).locator("#artifact-mark-none")).toBeVisible();
-      await expect(disclosure(artifactPanel(page), artifactMarkForm)).toHaveCount(0);
+      await expect(artifactPanel(page).getByRole("button", { name: artifactMarkOpen, exact: true })).toHaveCount(0);
+      await expect(artifactPanel(page).getByRole("form", { name: artifactMarkForm, exact: true })).toHaveCount(0);
     }
     await expect.poll(() => kinds(consultant), live).toContain("artifact");
     for (const entry of (await events(consultant)).filter(candidate => candidate.notification.kind === "artifact")) {
@@ -341,19 +347,22 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     await sees;
     const generatedRead = await reloadArtifacts<ArtifactsRead>(consultant);
 
-    // A member who is not related can read and update but not mark: refused in the server's wording, with nothing written.
-    const refusedMark = await markDraft(consultant, 1);
-    expect(refusedMark.response.ok()).toBe(false);
-    expect(await refusedMark.response.text()).toContain(notRelated);
-    await expect(artifactPanel(consultant).locator("#artifact-mark-error")).toHaveText(notRelated);
+    // A member who is not related can read and update but not mark: the mark's opener says why, does not open and sends nothing.
+    const consultantMarks = countPosts(consultant, "mark_artifact");
+    const notRelatedOpener = formOpener(artifactDraft(consultant, 1), artifactMarkForm);
+    await expect(notRelatedOpener).toHaveAttribute("aria-disabled", "true");
+    await expect(notRelatedOpener).toHaveAccessibleDescription(notRelated);
+    await notRelatedOpener.click({ force: true });
+    await expect(notRelatedOpener).toHaveAttribute("aria-expanded", "false");
+    await expect(artifactPanel(consultant).getByRole("form", { name: artifactMarkForm, exact: true })).toHaveCount(0);
+    expect(consultantMarks()).toBe(0);
     expect((await reloadArtifacts<ArtifactsRead>(consultant)).generated_version).toBe(generatedRead.generated_version);
 
     // A related member marks version 1; the same command replays its receipt and a new command for the same version is a clear no-op refusal.
-    const marking = await markDraft(observer, 1);
-    expect(marking.response.ok(), await marking.response.text()).toBe(true);
-    const receipt = await marking.response.json() as Receipt;
+    const marking = await markedDraft(observer, 1);
+    const receipt = marking.result;
     expect(receipt.version).toBe(1);
-    await expect(artifactPanel(observer).locator("#artifact-mark-result")).toHaveText(marked(1));
+    await expect(artifactDraft(observer, 1).getByRole("status").filter({ hasText: marked(1) })).toHaveText(marked(1));
     const markedRead = await reloadArtifacts<ArtifactsRead>(owner);
     expect(markedRead.drafts[0]).toMatchObject({ status: "official_marked", mark: { marked_by: OBSERVER } });
     const t = markedRead.drafts[0].mark!.marked_topic_version;
@@ -363,6 +372,10 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     const second = await replay(owner, marking.request, freshCommand(marking.payload, versionsOf(markedRead)));
     expect(second.ok).toBe(false);
     expect(second.text).toContain(alreadyMarked);
+    // The server refuses the member who is not related in its own wording, whatever the version, and writes nothing.
+    const unrelated = await replay(consultant, marking.request, freshCommand(marking.payload, versionsOf(markedRead)));
+    expect(unrelated.ok).toBe(false);
+    expect(unrelated.text).toContain(notRelated);
     expect((await reloadArtifacts<ArtifactsRead>(owner)).generated_version).toBe(markedRead.generated_version);
 
     // The input changes after the mark: the mark stays beside Review needed, and the version is not marked again.
@@ -409,11 +422,16 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     const refusedUpdate = await updateDraft(owner, 2);
     expect(refusedUpdate.response.ok()).toBe(false);
     expect(await refusedUpdate.response.text()).toContain(updateUndetermined);
-    await expect(artifactPanel(owner).locator("#artifact-update-error")).toHaveText(updateUndetermined);
+    // The refusal names no field: the form stays open with its status line in the server's words.
+    const ownerUpdate = artifactPanel(owner).getByRole("form", { name: artifactUpdateForm, exact: true });
+    await expect(ownerUpdate.getByRole("alert")).toHaveText(formRejected(updateUndetermined));
+    await expect(formOpener(artifactDraft(owner, 2), artifactUpdateForm)).toHaveAttribute("aria-expanded", "true");
     await openArtifacts<ArtifactsRead>(observer, topic);
     const refusedUndetermined = await markDraft(observer, 2);
     expect(refusedUndetermined.response.ok()).toBe(false);
-    await expect(artifactPanel(observer).locator("#artifact-mark-error")).toHaveText(markUndetermined);
+    const observerMark = artifactPanel(observer).getByRole("form", { name: artifactMarkForm, exact: true });
+    await expect(observerMark.getByRole("alert")).toHaveText(formRejected(markUndetermined));
+    await expect(observerMark.getByRole("checkbox", { name: markConfirm(2), exact: true })).toBeChecked();
     const afterRefusals = await reloadArtifacts<ArtifactsRead>(owner);
     expect(afterRefusals.generated_version).toBe(update.read.generated_version);
     expect(afterRefusals.drafts.map(draft => [draft.version, draft.status])).toEqual([[2, "draft"], [1, "official_marked"]]);
@@ -433,8 +451,9 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
       await expect(artifactDraft(page, 2)).toContainText(unavailable);
       await expect(artifactDraft(page, 2).locator("#artifact-draft-2-update")).toHaveCount(0);
       await expect(artifactDraft(page, 1).locator("#artifact-draft-1-mark")).toHaveCount(0);
-      await expect(disclosure(artifactPanel(page), artifactUpdateForm)).toHaveCount(0);
-      await expect(disclosure(artifactPanel(page), artifactMarkForm)).toHaveCount(0);
+      await expect(artifactPanel(page).getByRole("button", { name: artifactUpdateOpen, exact: true })).toHaveCount(0);
+      await expect(artifactPanel(page).getByRole("button", { name: artifactMarkOpen, exact: true })).toHaveCount(0);
+      await expect(artifactPanel(page).getByRole("form")).toHaveCount(0);
       await noLeaks(page, [claims.text.q, claims.text.material, changedRead.drafts[0].pending!.parts[0].causes[0]]);
     }
     const blockedUpdate = await replay(owner, updateRequest, { request: { command_id: randomUUID(), topic_id: topic, kind: "prd", base_version: 2, ...versionsOf(hiddenRead) } });
@@ -458,9 +477,11 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     expect(outsiderMark.ok).toBe(false);
     expect([outsiderMark.status, outsiderMark.text]).toEqual([missingMark.status, missingMark.text]);
     expect(outsiderMark.text).toContain("not found");
-    await observer.goto(routes.artifacts(outside.topic));
-    await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
-    await expect(artifactPanel(observer).locator("#artifact-drafts")).toHaveCount(0);
+    // The topic frame refuses the outside topic on its artifacts screen: the same answer as for a topic that does not exist, and no drafts.
+    const nowhere = randomUUID();
+    expect(await refusedTopicRead(observer, routes.artifacts(outside.topic), outside.topic)).toBe(await refusedTopicRead(observer, routes.artifacts(nowhere), nowhere));
+    await refusedTopicRead(observer, routes.artifacts(outside.topic), outside.topic);
+    await expect(observer.locator("#artifact-drafts")).toHaveCount(0);
     await noLeaks(observer, [`Artifacts outside ${unique}`, markBoundary]);
     expect(stripRead((await openArtifacts<ArtifactsRead>(owner, outside.topic)).value)).toEqual(stripRead(outsideBefore));
   } finally {
@@ -468,7 +489,7 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
   }
 });
 
-test("a lost update response is recovered with the byte-identical request after live updates replace the reviewed parts and Reload, giving one draft and no second event", async ({ browser }) => {
+test("a lost update response keeps its open form pinned to the reviewed draft and parts after live updates replace them and Read again, and its same submission is the byte-identical request, giving one draft and no second event", async ({ browser }) => {
   test.setTimeout(480_000);
   const { fixture, claims } = await officializedWithPremise(browser, "artifact-update-replaced");
   try {
@@ -485,20 +506,20 @@ test("a lost update response is recovered with the byte-identical request after 
     expect(reviewed.parts.map(part => part.heading)).toEqual([dissentPart]);
     await probe(owner);
 
-    // The consultant's update commits but its response is lost.
+    // The consultant's update commits but its response is lost: the form stays open, pinned to the draft and parts it was reviewed against.
     const lost = await loseNextResponse(consultant, "update_artifact");
     await submitUpdate(consultant, 1);
-    const error = artifactPanel(consultant).locator("#artifact-update-error");
-    await expect(error).toHaveText(updateUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const updating = artifactPanel(consultant).getByRole("form", { name: artifactUpdateForm, exact: true });
+    const error = updating.getByRole("alert");
+    await expect(error).toHaveText(formUnknown);
     const lostResponse = lost();
     const lostBody = JSON.parse(lostResponse.body) as { request: UpdateRequest };
     expect(lostBody.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", base_version: 1, ...versionsOf(read) });
     const lostResult = JSON.parse(lostResponse.text) as Receipt;
     expect(lostResult.version).toBe(2);
 
-    // Another member's change lands: the live read replaces the newest draft and what the current input asks of it. The retained request keeps
-    // the draft and the parts its member reviewed, outside the form, which is gone while the outcome is unknown.
+    // Another member's change lands: the live read replaces the newest draft and what the current input asks of it. The open form keeps the draft
+    // and the parts its member reviewed and its same submission, on the kind's newest draft; nothing outside it offers a retry.
     const lateTitle = `Late notes ${unique}`;
     const replaced = artifactsRead<ArtifactsRead>(consultant, value => value.drafts[0]?.version === 2 && value.drafts[0].pending !== undefined);
     citeOnP(directory, topic, claims, lateTitle, unique);
@@ -506,17 +527,16 @@ test("a lost update response is recovered with the byte-identical request after 
     const now = replacedRead.drafts[0].pending!;
     expect(now.parts.map(part => part.heading)).toContain(premisesPart);
     expect(now).not.toEqual(reviewed);
-    const retained = artifactPanel(consultant).locator("#artifact-update-reviewed");
-    const recovery = artifactPanel(consultant).getByRole("button", { name: updateRecovery, exact: true });
+    const opener = formOpener(artifactDraft(consultant, 2), artifactUpdateForm);
     const expectRetained = async () => {
-      await expect(retained.locator('[data-record-kind="reviewed_version"]')).toHaveText(reviewedRequest(1));
-      await expect(retained.locator('[data-record-kind="reviewed_part"]')).toHaveText([`Affected part: ${dissentPart}`]);
-      await expect(retained.locator('[data-record-kind="reviewed_cause"]')).toHaveText(causesOf(reviewed));
-      await expect(recovery).toHaveAttribute("id", "artifact-update-recovery");
-      await expect(recovery).toHaveAccessibleDescription(updateRecoveryReason);
-      await expect(recovery).toBeEnabled();
-      await expect(error).toHaveText(updateUnknown);
-      await expect(disclosure(artifactPanel(consultant), artifactUpdateForm)).toHaveCount(0);
+      await expect(opener).toHaveAttribute("aria-expanded", "true");
+      await expect(updating).toBeVisible();
+      await expect(updating.getByText(reviewedRequest(1), { exact: true })).toBeVisible();
+      await expect(updating.getByText(/^Affected part: /)).toHaveText([reviewedPart(dissentPart)]);
+      await expect(updating.getByText(/^Cause: /)).toHaveText(causesOf(reviewed));
+      await expect(updating.getByRole("button", { name: updateButton(1), exact: true })).toBeEnabled();
+      await expect(error).toHaveText(formUnknown);
+      await expect(artifactPanel(consultant).getByRole("button", { name: /^Retry / })).toHaveCount(0);
       // The screen shows the replaced draft: its own comparison and what the input asks of it now.
       await expect(artifactDraft(consultant, 2).locator("#artifact-draft-2-pending").locator('[data-record-kind="pending_part"]')).toHaveText(now.parts.map(part => `Affected part: ${part.heading}`));
       await expect(artifactDraft(consultant, 1).locator("#artifact-draft-1-pending")).toHaveCount(0);
@@ -528,21 +548,16 @@ test("a lost update response is recovered with the byte-identical request after 
     expect(reloaded.generated_version).toBe(read.generated_version + 1);
     await expectRetained();
 
-    // Retrying sends the exact retained request and returns the first receipt; the form comes back for the current input.
-    const [confirmed] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("update_artifact")),
-      recovery.click(),
-    ]);
-    expect(confirmed.ok(), await confirmed.text()).toBe(true);
-    expect(confirmed.request().postData()).toBe(lostResponse.body);
-    expect(await confirmed.json()).toEqual(lostResult);
-    const line = artifactPanel(consultant).locator("#artifact-update-result");
-    await expect(line).toHaveText(updated(2));
-    await expect(line).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(retained).toHaveCount(0);
-    await expect(error).toHaveCount(0);
-    await expect(disclosure(artifactPanel(consultant), artifactUpdateForm)).toHaveCount(1);
+    // The same submission sends the exact kept request and returns the first receipt; the form closes and stays offered for the current input.
+    const confirmed = await artifactSubmit<UpdateRequest>(consultant, updating, artifactUpdateForm, { ...artifactCommit("update_artifact", updateButton(1)), opener: "kept" });
+    expect(confirmed.request.postData()).toBe(lostResponse.body);
+    expect(confirmed.result).toEqual(lostResult);
+    await expect(artifactDraft(consultant, 2).getByRole("status").filter({ hasText: updated(2) })).toHaveText(updated(2));
+    await expect(artifactDraft(consultant, 2)).toBeFocused();
+    await expect(artifactPanel(consultant).getByText(reviewedRequest(1), { exact: true })).toBeHidden();
+    await expect(artifactPanel(consultant).getByText(formUnknown, { exact: true })).toHaveCount(0);
+    await expect(opener).toHaveCount(1);
+    await expect(opener).toHaveAttribute("aria-expanded", "false");
 
     // The original request replays the same receipt; exactly one new draft and one artifact notification exist for everyone.
     const repeated = await replay(consultant, lostResponse.request, lostBody);
@@ -562,7 +577,7 @@ test("a lost update response is recovered with the byte-identical request after 
   }
 });
 
-test("a lost update response is recovered with the same request after the reflected read clears the parts it asked for, a lost mark is recovered once, and a removed member's replay is refused", async ({ browser }) => {
+test("a lost update response stays offered and pinned after the reflected read clears the parts it asked for and is confirmed by its same submission, a lost mark stays offered after the read shows it marked and is confirmed once, and a removed member's replay is refused", async ({ browser }) => {
   test.setTimeout(480_000);
   const { fixture, claims } = await officializedWithPremise(browser, "artifact-update-cleared");
   try {
@@ -583,79 +598,78 @@ test("a lost update response is recovered with the same request after the reflec
     await probe(consultant);
 
     // The owner's update commits but its response is lost; the committed draft arrives live and nothing is asked any more: the parts the
-    // owner reviewed are gone from every draft, while the retained request keeps them.
+    // owner reviewed are gone from every draft, while the open form (still offered: its outcome is unknown) keeps them.
     const cleared = artifactsRead<ArtifactsRead>(owner, value => value.drafts[0]?.version === 2);
     const lost = await loseNextResponse(owner, "update_artifact");
     await submitUpdate(owner, 1);
-    const error = artifactPanel(owner).locator("#artifact-update-error");
-    await expect(error).toHaveText(updateUnknown);
+    const updating = artifactPanel(owner).getByRole("form", { name: artifactUpdateForm, exact: true });
+    const error = updating.getByRole("alert");
+    await expect(error).toHaveText(formUnknown);
     const lostResponse = lost();
     const lostBody = JSON.parse(lostResponse.body) as { request: UpdateRequest };
     expect(lostBody.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", base_version: 1, ...versionsOf(read) });
     const lostResult = JSON.parse(lostResponse.text) as Receipt;
     const clearedRead = (await cleared).value;
     for (const draft of clearedRead.drafts) expect(Object.keys(draft)).not.toContain("pending");
-    const retained = artifactPanel(owner).locator("#artifact-update-reviewed");
-    const recovery = artifactPanel(owner).getByRole("button", { name: updateRecovery, exact: true });
+    const opener = formOpener(artifactDraft(owner, 2), artifactUpdateForm);
     const expectRetained = async () => {
       await expect(artifactPanel(owner).locator('[id$="-pending"]')).toHaveCount(0, live);
       await expect(artifactPanel(owner).locator('[data-record-kind="pending_part"]')).toHaveCount(0);
-      await expect(retained.locator('[data-record-kind="reviewed_version"]')).toHaveText(reviewedRequest(1));
-      await expect(retained.locator('[data-record-kind="reviewed_part"]')).toHaveText(reviewed.parts.map(part => `Affected part: ${part.heading}`));
-      await expect(retained.locator('[data-record-kind="reviewed_cause"]')).toHaveText(causesOf(reviewed));
-      await expect(recovery).toHaveAccessibleDescription(updateRecoveryReason);
-      await expect(error).toHaveText(updateUnknown);
-      await expect(disclosure(artifactPanel(owner), artifactUpdateForm)).toHaveCount(0);
-      await expect(artifactPanel(owner).locator("#artifact-update-none")).toHaveCount(0);
+      await expect(opener).toHaveAttribute("aria-expanded", "true");
+      await expect(updating.getByText(reviewedRequest(1), { exact: true })).toBeVisible();
+      await expect(updating.getByText(/^Affected part: /)).toHaveText(reviewed.parts.map(part => reviewedPart(part.heading)));
+      await expect(updating.getByText(/^Cause: /)).toHaveText(causesOf(reviewed));
+      await expect(updating.getByRole("button", { name: updateButton(1), exact: true })).toBeEnabled();
+      await expect(error).toHaveText(formUnknown);
+      await expect(artifactPanel(owner).getByRole("button", { name: /^Retry / })).toHaveCount(0);
     };
     await expectRetained();
     expect((await reloadArtifacts<ArtifactsRead>(owner)).drafts.map(draft => draft.version)).toEqual([2, 1]);
     await expectRetained();
-    const [confirmed] = await Promise.all([
-      owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("update_artifact")),
-      recovery.click(),
-    ]);
-    expect(confirmed.ok(), await confirmed.text()).toBe(true);
-    expect(confirmed.request().postData()).toBe(lostResponse.body);
-    expect(await confirmed.json()).toEqual(lostResult);
-    await expect(artifactPanel(owner).locator("#artifact-update-result")).toHaveText(updated(2));
-    await expect(retained).toHaveCount(0);
-    await expect(artifactPanel(owner).locator("#artifact-update-none")).toBeVisible();
+    // The same submission is the exact kept request with the first receipt; then nothing is asked, so the opener goes.
+    const confirmed = await artifactSubmit<UpdateRequest>(owner, updating, artifactUpdateForm, artifactCommit("update_artifact", updateButton(1)));
+    expect(confirmed.request.postData()).toBe(lostResponse.body);
+    expect(confirmed.result).toEqual(lostResult);
+    await expect(artifactDraft(owner, 2).getByRole("status").filter({ hasText: updated(2) })).toHaveText(updated(2));
+    await expect(artifactPanel(owner).getByText(reviewedRequest(1), { exact: true })).toHaveCount(0);
+    await expect(artifactPanel(owner).getByRole("button", { name: artifactUpdateOpen, exact: true })).toHaveCount(0);
     const afterUpdate = await reloadArtifacts<ArtifactsRead>(owner);
     expect(afterUpdate.drafts.map(draft => draft.version)).toEqual([2, 1]);
     expect(afterUpdate.generated_version).toBe(read.generated_version + 1);
 
-    // The observer's mark commits but its response is lost; it shows live, and only the exact retained request confirms it, once.
+    // The observer's mark commits but its response is lost; it shows live, yet the form stays open and offered with its confirmation, and only its
+    // same submission (the exact kept request) confirms it, once.
     const observerRead = await openArtifacts<ArtifactsRead>(observer, topic);
     const markShown = artifactsRead<ArtifactsRead>(observer, value => value.drafts[0]?.status === "official_marked");
     const lostMark = await loseNextResponse(observer, "mark_artifact");
     await submitMark(observer, 2);
-    const markError = artifactPanel(observer).locator("#artifact-mark-error");
-    await expect(markError).toHaveText(markUnknown);
+    const marking = artifactPanel(observer).getByRole("form", { name: artifactMarkForm, exact: true });
+    const markError = marking.getByRole("alert");
+    await expect(markError).toHaveText(formUnknown);
     const lostMarkResponse = lostMark();
     const lostMarkBody = JSON.parse(lostMarkResponse.body) as { request: MarkRequest };
     expect(lostMarkBody.request).toEqual({ command_id: commandId, topic_id: topic, kind: "prd", version: 2, ...versionsOf(observerRead.value) });
     const lostMarkResult = JSON.parse(lostMarkResponse.text) as Receipt;
     expect(lostMarkResult.version).toBe(2);
     await markShown;
-    const markRecoveryButton = artifactPanel(observer).getByRole("button", { name: markRecovery, exact: true });
-    await expect(artifactBadges(observer, 2)).toHaveText([artifactStatus.marked], live);
-    await expect(artifactPanel(observer).locator("#artifact-mark-reviewed [data-record-kind=\"reviewed_version\"]")).toHaveText(reviewedRequest(2));
-    await expect(markRecoveryButton).toHaveAccessibleDescription(markRecoveryReason);
-    await expect(disclosure(artifactPanel(observer), artifactMarkForm)).toHaveCount(0);
+    const markOpener = formOpener(artifactDraft(observer, 2), artifactMarkForm);
+    const expectMarkKept = async () => {
+      await expect(artifactBadges(observer, 2)).toHaveText([artifactStatus.marked], live);
+      await expect(markOpener).toHaveAttribute("aria-expanded", "true");
+      await expect(marking.getByRole("checkbox", { name: markConfirm(2), exact: true })).toBeChecked();
+      await expect(marking.getByRole("button", { name: markButton(2), exact: true })).toBeEnabled();
+      await expect(markError).toHaveText(formUnknown);
+      await expect(artifactPanel(observer).getByRole("button", { name: /^Retry / })).toHaveCount(0);
+    };
+    await expectMarkKept();
     const markReloaded = await reloadArtifacts<ArtifactsRead>(observer);
     expect(markReloaded.generated_version).toBe(afterUpdate.generated_version + 1);
-    await expect(markRecoveryButton).toBeEnabled();
-    await expect(markError).toHaveText(markUnknown);
-    const [markConfirmed] = await Promise.all([
-      observer.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("mark_artifact")),
-      markRecoveryButton.click(),
-    ]);
-    expect(markConfirmed.ok(), await markConfirmed.text()).toBe(true);
-    expect(markConfirmed.request().postData()).toBe(lostMarkResponse.body);
-    expect(await markConfirmed.json()).toEqual(lostMarkResult);
-    await expect(artifactPanel(observer).locator("#artifact-mark-result")).toHaveText(marked(2));
-    await expect(markRecoveryButton).toHaveCount(0);
+    await expectMarkKept();
+    const markConfirmed = await artifactSubmit<MarkRequest>(observer, marking, artifactMarkForm, artifactCommit("mark_artifact", markButton(2)));
+    expect(markConfirmed.request.postData()).toBe(lostMarkResponse.body);
+    expect(markConfirmed.result).toEqual(lostMarkResult);
+    await expect(artifactDraft(observer, 2).getByRole("status").filter({ hasText: marked(2) })).toHaveText(marked(2));
+    await expect(markOpener).toHaveCount(0);
     const markedRead = await reloadArtifacts<ArtifactsRead>(owner);
     expect(markedRead.generated_version).toBe(afterUpdate.generated_version + 1);
     expect(markedRead.drafts[0]).toMatchObject({ version: 2, status: "official_marked", mark: { marked_by: OBSERVER } });
@@ -663,8 +677,9 @@ test("a lost update response is recovered with the same request after the reflec
 
     // The observer is removed from the topic: the drafts leave the screen at once and the replay of the same request is refused.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", OBSERVER]);
-    await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible(live);
-    await expect(artifactPanel(observer).locator("#artifact-drafts")).toHaveCount(0);
+    await expect(topicRefused(observer)).toBeVisible(live);
+    await expect(observer.locator("#artifact-drafts")).toHaveCount(0);
+    await expect(areaRoot(observer, "artifacts")).toHaveCount(0);
     await noLeaks(observer, [claims.text.p, claims.text.u, markBoundary, causesOf(reviewed)[0].slice("Cause: ".length)]);
     const refused = await replay(observer, lostMarkResponse.request, lostMarkBody);
     expect(refused.ok).toBe(false);

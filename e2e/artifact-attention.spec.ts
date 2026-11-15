@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  artifactDraft, artifactsRead, attentionRead, attentionText, choose, cliLive, containsJsonString, correctMeaning, createConcept, deliveredChangedAction, deliveredChangedImpact,
+  artifactDraft, artifactDraftOf, artifactsRead, attentionRead, attentionText, choose, cliLive, containsJsonString, correctMeaning, createConcept, deliveredChangedAction, deliveredChangedImpact,
   deliveredChangedReason, draftReviewAction, draftReviewImpact, draftReviewReason, generateKind, generatePrd, handoffExport, handoffPreview,
   goToArea, handoffRead, handoffRecord, handoffRecordPart, itemByKey, kinds, knownKinds, live, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openSettings, prepareButton,
-  openTopicAttention, pendingAction, pendingImpact, pendingReason, probe, reloadArtifacts, replay, routes, run, saveSettings, seedTopicAccounts, stateDelivery, updateDraft, useSettings, utcDay, uuid, workbench,
+  openTopicAttention, pendingAction, pendingImpact, pendingReason, probe, readyArtifacts, readyHandoff, reloadArtifacts, replay, routes, run, saveSettings, seedTopicAccounts, stateDelivery,
+  topicRefused, updateDraft, useSettings, utcDay, uuid, workbench,
 } from "./support";
 import type { AttentionLink } from "./support";
 
@@ -140,15 +141,18 @@ test("a revised invariant a draft listed makes it an item for the related member
       await expect(itemByKey(page, item.item_key).getByRole("link", { name: "Review the impact (S-09)", exact: true })).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${row}`);
       await expect(itemByKey(page, uxItem.item_key).getByRole("link", { name: "Open the draft (S-10)", exact: true })).toHaveAttribute("href", `/topics/${topic}/artifacts#artifact-draft-ux-1`);
     }
-    // The links open the drafts on S-10 and scroll them into view (a PRD's fragment is its number; another kind's leads with its kind).
+    // The links open the drafts on S-10 by a router move inside the frame and scroll them into view (a PRD's fragment is its number; another kind's
+    // leads with its kind).
     const ownerHome = await secondPage(owner);
     await openTopicAttention<List>(ownerHome, topic);
     await itemByKey(ownerHome, uxItem.item_key).getByRole("link", { name: "Open the draft (S-10)", exact: true }).click();
     await expect(ownerHome).toHaveURL(new RegExp(`/topics/${topic}/artifacts#artifact-draft-ux-1$`));
-    await expect(ownerHome.locator("li#artifact-draft-ux-1").getByRole("heading", { name: "UX draft v1", exact: true })).toBeInViewport();
+    await readyArtifacts(ownerHome);
+    await expect(artifactDraftOf(ownerHome, "ux", 1).getByRole("heading", { name: "UX draft v1", exact: true })).toBeInViewport();
     await openTopicAttention<List>(ownerHome, topic);
     await itemByKey(ownerHome, item.item_key).getByRole("link", { name: "Open the draft (S-10)", exact: true }).click();
     await expect(ownerHome).toHaveURL(new RegExp(`/topics/${topic}/artifacts#artifact-draft-1$`));
+    await readyArtifacts(ownerHome);
     await expect(artifactDraft(ownerHome, 1).getByRole("heading", { name: "PRD draft v1", exact: true })).toBeInViewport();
 
     // Once a day is a setting of the person: the same items exist and are not announced; the setting is restored right after.
@@ -254,6 +258,7 @@ test("an export is pending for its exporter alone, a delivered version that chan
     await openTopicAttention<List>(home, topic);
     await itemByKey(home, changed.item_key).getByRole("link", { name: "Open the delivery record (S-10)", exact: true }).click();
     await expect(home).toHaveURL(new RegExp(`/topics/${topic}/handoff#handoff-record-1$`));
+    await readyHandoff(home);
     await expect(handoffRecord(home, 1)).toBeInViewport();
 
     // The observer re-delivers the current items: Export 2 is pending with its own sentence while Export 1 keeps its item; stating Export 2's
@@ -348,7 +353,7 @@ test("a withdrawn source leaves the draft without an item and the delivered item
     const { request } = await scoped;
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", CONSULTANT]);
     await consultant.reload();
-    await expect(consultant.getByText("Topic unavailable", { exact: true })).toBeVisible(cliLive);
+    await expect(topicRefused(consultant)).toBeVisible(cliLive);
     const body = request.postDataJSON();
     const denied = await replay(consultant, request, body);
     expect(denied.ok).toBe(false);

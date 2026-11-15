@@ -116,6 +116,10 @@ pub fn InputControl(
     #[props(default)] autocomplete: Option<&'static str>,
     #[props(default)] required: bool,
     #[props(default)] disabled: bool,
+    /// A single-line value the member may read but not change (it stays
+    /// focusable and is submitted).
+    #[props(default)]
+    readonly: bool,
     #[props(default)] hint: Option<String>,
     #[props(default)] error: Option<String>,
     #[props(default)] oninput: Option<EventHandler<FormEvent>>,
@@ -161,6 +165,7 @@ pub fn InputControl(
                     value,
                     required,
                     disabled,
+                    readonly,
                     autocomplete,
                     "aria-describedby": describedby,
                     "aria-invalid": if invalid { "true" },
@@ -287,7 +292,8 @@ pub fn ChoiceGroup(
 }
 
 /// One checkbox of a [`ChoiceGroup`]: the label wraps the input, so the whole
-/// row is the target.
+/// row is the target. A checkbox that is a field of its own (a confirmation)
+/// carries its own `error`: it is then `aria-invalid` and described by it.
 #[component]
 pub fn CheckOption(
     id: String,
@@ -298,8 +304,10 @@ pub fn CheckOption(
     #[props(default)]
     aria_label: Option<String>,
     #[props(default)] disabled: bool,
+    #[props(default)] error: Option<String>,
     #[props(default)] onchange: Option<EventHandler<FormEvent>>,
 ) -> Element {
+    let invalid = error.is_some();
     rsx! {
         label { class: "choice-group__option", r#for: "{id}",
             input {
@@ -307,6 +315,8 @@ pub fn CheckOption(
                 class: "choice-group__check",
                 r#type: "checkbox",
                 "aria-label": aria_label,
+                "aria-describedby": error.as_ref().map(|_| format!("{id}-error")),
+                "aria-invalid": if invalid { "true" },
                 disabled,
                 checked,
                 onchange: move |event| {
@@ -316,6 +326,9 @@ pub fn CheckOption(
                 },
             }
             "{label}"
+        }
+        if let Some(error) = &error {
+            p { id: "{id}-error", class: "input-control__error", "{error}" }
         }
     }
 }

@@ -1413,6 +1413,85 @@ pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         "An offline record takes no file; register the original separately",
         MATERIAL_INPUT,
     ),
+    // S-10 artifacts and handoff: the generation service's kind sentences
+    // and the wire's handoff and delivery sentences, tied to the field of the
+    // form that draws it (the generation; the choice of a handoff; the
+    // record of a delivery). The other S-10 refusals (not related, an
+    // undetermined scope, review needed, an earlier version, already marked
+    // or delivered, a changed export, the re-delivery branches, the export's
+    // own four) name no field.
+    (
+        "Choose the kind of artifact to generate.",
+        crate::artifacts::DRAFT_KIND,
+    ),
+    (
+        "Remove control characters from the artifact kind.",
+        crate::artifacts::DRAFT_KIND,
+    ),
+    (
+        "Choose PRD, UX, Architecture, Epic or Story.",
+        crate::artifacts::DRAFT_KIND,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[0],
+        crate::artifacts::handoff::TARGET_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[1],
+        crate::artifacts::handoff::TARGET_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[2],
+        crate::artifacts::handoff::TARGET_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[0],
+        crate::artifacts::handoff::PURPOSE_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[1],
+        crate::artifacts::handoff::PURPOSE_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[2],
+        crate::artifacts::handoff::PURPOSE_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_NO_ITEMS,
+        crate::artifacts::handoff::ITEMS_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_TOO_MANY_ITEMS,
+        crate::artifacts::handoff::ITEMS_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_DUPLICATE_ITEM,
+        crate::artifacts::handoff::ITEMS_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_SELECTION_CHANGED,
+        crate::artifacts::handoff::ITEMS_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_TOO_LARGE,
+        crate::artifacts::handoff::ITEMS_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_ENTER_DELIVERY_DATE,
+        crate::artifacts::handoff::DELIVERY_DATE_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_DELIVERED_IN_FUTURE,
+        crate::artifacts::handoff::DELIVERY_DATE_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_DELIVERED_BEFORE_EXPORT,
+        crate::artifacts::handoff::DELIVERY_DATE_FIELD,
+    ),
+    (
+        ideapot_wire::delivery::HANDOFF_CONFIRM_FILE,
+        crate::artifacts::handoff::DELIVERY_CONFIRM_FIELD,
+    ),
 ];
 
 /// Server messages naming a configured limit (`<prefix><N> characters`), linked
@@ -1487,7 +1566,10 @@ mod tests {
                 || crate::understanding_forms::tests::server_message_is_linked(message)
                 || crate::agreement_forms::tests::server_message_is_linked(message)
                 || crate::concept_forms::tests::server_message_is_linked(message)
-                || crate::impact_forms::tests::server_message_is_linked(message);
+                || crate::impact_forms::tests::server_message_is_linked(message)
+                || crate::artifact_forms::tests::server_message_is_linked(message)
+                || crate::handoff_forms::tests::server_message_is_linked(message)
+                || crate::handoff_forms::tests::delivery_message_is_linked(message);
             assert!(rendered, "unreachable field mapping: {message}");
         }
         // The rows this table gained for the relation and review forms are
@@ -1573,6 +1655,123 @@ mod tests {
             limit_error_field("The interpretation exceeds many characters", |_| true),
             None
         );
+    }
+
+    /// The S-10 forms, in [`s10_expected`]'s order (the generation, an
+    /// update, a mark, the choice of a handoff, a delivery's record), with
+    /// the field names each draws.
+    const S10_FORMS: [&[&str]; 5] = [
+        &[crate::artifacts::DRAFT_KIND],
+        &[],
+        &[],
+        &[
+            crate::artifacts::handoff::TARGET_FIELD,
+            crate::artifacts::handoff::PURPOSE_FIELD,
+            crate::artifacts::handoff::ITEMS_FIELD,
+        ],
+        &[
+            crate::artifacts::handoff::DELIVERY_DATE_FIELD,
+            crate::artifacts::handoff::DELIVERY_CONFIRM_FIELD,
+        ],
+    ];
+
+    /// Every S-10 server sentence a form ties to a field, written out form by
+    /// form (in [`S10_FORMS`]' order): the field it is shown on.
+    fn s10_expected() -> Vec<(&'static str, [Option<&'static str>; 5])> {
+        use crate::artifacts::handoff::{
+            DELIVERY_CONFIRM_FIELD, DELIVERY_DATE_FIELD, ITEMS_FIELD, PURPOSE_FIELD, TARGET_FIELD,
+        };
+        use ideapot_wire::delivery::*;
+        let generate = |field| [Some(field), None, None, None, None];
+        let choose = |field| [None, None, None, Some(field), None];
+        let delivery = |field| [None, None, None, None, Some(field)];
+        let kind = crate::artifacts::DRAFT_KIND;
+        vec![
+            ("Choose the kind of artifact to generate.", generate(kind)),
+            (
+                "Remove control characters from the artifact kind.",
+                generate(kind),
+            ),
+            (
+                "Choose PRD, UX, Architecture, Epic or Story.",
+                generate(kind),
+            ),
+            (HANDOFF_TARGET_MESSAGES[0], choose(TARGET_FIELD)),
+            (HANDOFF_TARGET_MESSAGES[1], choose(TARGET_FIELD)),
+            (HANDOFF_TARGET_MESSAGES[2], choose(TARGET_FIELD)),
+            (HANDOFF_PURPOSE_MESSAGES[0], choose(PURPOSE_FIELD)),
+            (HANDOFF_PURPOSE_MESSAGES[1], choose(PURPOSE_FIELD)),
+            (HANDOFF_PURPOSE_MESSAGES[2], choose(PURPOSE_FIELD)),
+            (HANDOFF_NO_ITEMS, choose(ITEMS_FIELD)),
+            (HANDOFF_TOO_MANY_ITEMS, choose(ITEMS_FIELD)),
+            (HANDOFF_DUPLICATE_ITEM, choose(ITEMS_FIELD)),
+            (HANDOFF_SELECTION_CHANGED, choose(ITEMS_FIELD)),
+            (HANDOFF_TOO_LARGE, choose(ITEMS_FIELD)),
+            (HANDOFF_ENTER_DELIVERY_DATE, delivery(DELIVERY_DATE_FIELD)),
+            (HANDOFF_DELIVERED_IN_FUTURE, delivery(DELIVERY_DATE_FIELD)),
+            (
+                HANDOFF_DELIVERED_BEFORE_EXPORT,
+                delivery(DELIVERY_DATE_FIELD),
+            ),
+            (HANDOFF_CONFIRM_FILE, delivery(DELIVERY_CONFIRM_FIELD)),
+        ]
+    }
+
+    #[test]
+    fn every_s10_server_sentence_has_its_explicit_form_and_field() {
+        let tied = |message: &str, form: &[&str]| {
+            server_field_name(message, |field| form.contains(&field))
+        };
+        for (message, expected) in s10_expected() {
+            for (index, form) in S10_FORMS.iter().enumerate() {
+                assert_eq!(
+                    tied(message, form),
+                    expected[index],
+                    "{message} on form {index}"
+                );
+            }
+        }
+        // The table holds exactly these S-10 rows: none more, none fewer.
+        let s10_fields: Vec<&str> = S10_FORMS
+            .iter()
+            .flat_map(|form| form.iter().copied())
+            .collect();
+        let mut rows: Vec<&str> = SERVER_FIELD_ERRORS
+            .iter()
+            .filter(|(_, field)| s10_fields.contains(field))
+            .map(|(message, _)| *message)
+            .collect();
+        let mut listed: Vec<&str> = s10_expected().iter().map(|(message, _)| *message).collect();
+        rows.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(rows, listed);
+        // The refusals that name no field reach no S-10 field: the form's
+        // status line says them.
+        for message in [
+            "Only related members can mark an artifact version as official.",
+            "Only the newest artifact version can be changed or marked.",
+            ideapot_wire::delivery::HANDOFF_PREVIEW_AGAIN,
+            ideapot_wire::delivery::HANDOFF_CONFIRM_EVERY_ITEM,
+            ideapot_wire::delivery::HANDOFF_NOT_ALL_INCLUDED,
+            ideapot_wire::delivery::HANDOFF_BUNDLE_CHANGED,
+            ideapot_wire::delivery::HANDOFF_ALREADY_DELIVERED,
+            ideapot_wire::delivery::HANDOFF_EXPORT_CHANGED,
+            "not found",
+        ] {
+            for (index, form) in S10_FORMS.iter().enumerate() {
+                assert_eq!(tied(message, form), None, "{message} on form {index}");
+            }
+        }
+        // The topic purpose form never takes a handoff purpose refusal, and
+        // the handoff never takes the topic purpose's.
+        assert_eq!(
+            tied(
+                ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[0],
+                &[PURPOSE]
+            ),
+            None
+        );
+        assert_eq!(tied("Purpose is required", S10_FORMS[3]), None);
     }
 
     #[test]

@@ -764,6 +764,8 @@ pub(crate) fn ExpertOpener(index: usize, turn: ideapot_wire::AiSessionTurnWire) 
             concepts: None,
             impact: None,
             executions: None,
+            artifacts: None,
+            handoff: None,
         },
     );
     let open = slot.on_demand.read().open

@@ -2,9 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Response } from "@playwright/test";
 import {
-  artifactPanel, artifactsRead, cliLive, conceptMaterialChoice, correctMeaning, createConcept, disclosure, endKey, form, generatePrd, handoffForm, handoffPanel, handoffPreview,
-  handoffRead, kinds, live, loseNextResponse, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openConcepts, openHandoff, probe, recordLink, recordRelation, register,
-  reloadConcepts, reloadReflected, replay, routes, run, seedTopicAccounts, targetCandidate, uuid, workbench,
+  areaRoot, artifactPanel, artifactSummary, artifactsRead, cliLive, conceptMaterialChoice, correctMeaning, countPosts, createConcept, endKey, escape, expectFieldProblems, form, formOpener, generatePrd,
+  handoffForm, handoffPanel, handoffPreview, handoffRead, kinds, live, loseNextResponse, noLeaks, notSubmitted, officializedWithPremise, onlyIds, openArtifacts, openConcepts, openHandoff, probe,
+  readAgainApplied, readyHandoff, recordLink, recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedTopicAccounts, targetCandidate, topicRefused,
+  uuid, workbench,
 } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -44,9 +45,9 @@ type Preview = {
 type ArtifactsRead = { topic_version: number; official: { wording: string; conditions: string | null; uncertainty: string | null } | null; drafts: { version: number; standing: string; body: string | null }[] };
 type Sent = { payload: { request: PreviewRequest }; response: Response; text: string };
 
-// Exact handoff strings (crates/web/src/artifacts/handoff.rs; the plan's fixed UI wording) and the bundle notices (crates/wire/src/delivery.rs).
-const linkName = "Prepare an external handoff (S-10)";
-const heading = "External handoff (S-10)";
+// Exact handoff strings (crates/web/src/{handoff_area,handoff_forms}.rs; the plan's fixed UI wording) and the bundle notices (crates/wire/src/delivery.rs).
+const linkName = "Prepare an external handoff";
+const heading = "External handoff";
 const scopeText = "Choose what an external agent receives for its planning, implementation or review. Only items you select and confirm are included. Being visible to topic members never makes anything shareable outside.";
 const boundaryText = "A handoff grants no permission to write to or execute anything in this product. Copies given outside cannot be recalled.";
 const previewOnly = "Preview only. Nothing is exported, sent or recorded.";
@@ -76,11 +77,11 @@ const bundleJson = (page: Page) => handoffPanel(page).locator("pre#handoff-bundl
 const shaLine = (page: Page) => handoffPanel(page).locator("#handoff-bundle-sha256");
 const contextLine = (page: Page) => handoffPanel(page).locator("#handoff-context-version");
 const banner = (page: Page) => handoffPanel(page).locator("#handoff-stale");
-const errorLine = (page: Page) => handoffPanel(page).locator("#handoff-error");
+/** The choice form's status line: the count of its problems, or a preview the server or the network did not answer. */
+const choiceStatus = (page: Page) => handoffPanel(page).getByRole("form", { name: handoffForm, exact: true }).getByRole("alert");
 const candidateItem = (page: Page, suffix: string) => handoffPanel(page).locator(`ul#handoff-items > li#handoff-item-${suffix}`);
 const selectBox = (page: Page, suffix: string) => handoffPanel(page).locator(`input#handoff-select-${suffix}`);
 const confirmBox = (page: Page, suffix: string) => handoffPanel(page).locator(`input#handoff-confirm-${suffix}`);
-const unavailable = (page: Page) => page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ });
 
 /** The public-handle suffix of a candidate's DOM ids: never a UUID. */
 function suffixOf(item: Item): string {
@@ -142,6 +143,8 @@ async function shown(page: Page, sent: Sent, ids: { topic: string; unique: strin
   expect(value.schema_version).toBe(1);
   onlyIds(sent.text, ids.unique, []);
   await expect(result(page)).toBeVisible();
+  // The result arrived while no field of the choice was being edited: it takes the focus.
+  await expect(result(page)).toBeFocused();
   await expect(contextLine(page)).toHaveText(`Context version: Topic v${value.topic_version}`);
   await expect(includedRows(page)).toHaveText(value.included.map(row => row.title));
   await expect(excludedRows(page)).toHaveCount(value.excluded.length);
@@ -172,7 +175,7 @@ async function shown(page: Page, sent: Sent, ids: { topic: string; unique: strin
   }
   if (value.excluded.length) await expect(result(page).getByRole("heading", { name: "Excluded and why", exact: true })).toBeVisible();
   await expect(banner(page)).toHaveCount(0);
-  await expect(errorLine(page)).toHaveCount(0);
+  await expect(choiceStatus(page)).toHaveCount(0);
   await noUuidIn(page, [ids.topic, ids.unique]);
   return value;
 }
@@ -218,21 +221,27 @@ test("a member chooses, confirms and previews an external handoff: only confirme
       official: "Official record v1", prd: "PRD draft v1", c1: `Concept 1: ${pilot}`, c2: `Concept 2: ${team}`, r1: "Relation 1: Concept 1 meaning 1 depends on Concept 2 meaning 2",
     };
 
-    // The one link outside the S-10 artifacts section opens the handoff screen.
+    // The artifact panel's summary has the one link to the handoff screen, a router move inside the frame: the handoff read the frame started on
+    // the area's first visit is read again through the header's Read again.
     await openArtifacts<ArtifactsRead>(owner, topic);
     const link = owner.getByRole("link", { name: linkName, exact: true });
     await expect(link).toHaveCount(1);
     await expect(link).toHaveAttribute("href", `/topics/${topic}/handoff`);
-    await expect(artifactPanel(owner).getByRole("link", { name: linkName, exact: true })).toHaveCount(0);
-    const first = await openHandoff<Candidates>(owner, topic, () => link.click());
+    await expect(artifactSummary(owner).getByRole("link", { name: linkName, exact: true })).toHaveCount(1);
+    await expect(artifactPanel(owner).getByRole("link", { name: /\(S-\d+\)/ })).toHaveCount(0);
+    await link.click();
     await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/handoff$`));
+    await readyHandoff(owner);
+    const first = await readAgainApplied<Candidates>(owner, handoffPanel(owner), "read_handoff_candidates_reflected");
     const panel = handoffPanel(owner);
     await expect(panel.getByRole("heading", { name: heading, level: 2, exact: true })).toBeVisible();
     await expect(panel.locator("p#handoff-scope")).toHaveText(scopeText);
     await expect(panel.locator("p#handoff-boundary")).toHaveText(boundaryText);
     await expect(panel.locator("p#handoff-preview-only")).toHaveText(previewOnly);
-    await expect(owner.getByRole("link", { name: "← Artifacts", exact: true })).toHaveAttribute("href", `/topics/${topic}/artifacts`);
-    await expect(disclosure(panel, handoffForm)).toHaveJSProperty("open", false);
+    await expect(panel.getByRole("link", { name: "Back to the artifact drafts", exact: true })).toHaveAttribute("href", `/topics/${topic}/artifacts`);
+    await expect(owner.getByRole("link", { name: /\(S-\d+\)|^← / })).toHaveCount(0);
+    await expect(formOpener(panel, handoffForm)).toHaveAttribute("aria-expanded", "false");
+    await expect(panel.getByRole("form", { name: handoffForm, exact: true })).toHaveCount(0);
     await expect(owner.getByRole("button", { name: /download|copy|send|export/i })).toHaveCount(0);
     await expect(panel.locator("article")).toHaveCount(0);
     await expect(result(owner)).toHaveCount(0);
@@ -275,28 +284,41 @@ test("a member chooses, confirms and previews an external handoff: only confirme
       await expect(confirmBox(owner, suffix)).toBeDisabled();
     }
 
-    // The browser refuses what the server would refuse, with the server's words, and sends nothing.
-    let previews = 0;
-    owner.on("request", request => { if (request.url().includes("preview_handoff")) previews += 1; });
+    // The browser refuses what the server would refuse, with the server's words, for every field at once (in field order, the first one focused),
+    // and sends nothing.
+    const previews = countPosts(owner, "preview_handoff");
     const target = `Implementation agent ${tag}`;
     const purpose = `Plan the pilot rollout ${tag}\nKeep every step reversible ${tag}`;
-    const refusals: [Choice, string][] = [
-      [{}, "Enter the external target."],
-      [{ target: "   " }, "Enter the external target."],
-      [{ target: `Implementation\u0007agent ${tag}` }, "The external target must be one line without control characters."],
-      [{ target: "x".repeat(201) }, "The external target is too long (200 characters at most)."],
-      [{ target }, "Enter the purpose."],
-      [{ purpose: `Plan\u0007the pilot ${tag}` }, "The purpose can't contain control characters."],
-      [{ purpose: "y".repeat(2001) }, "The purpose is too long (2000 characters at most)."],
-      [{ purpose }, "Choose at least one item."],
+    const choosing = panel.getByRole("form", { name: handoffForm, exact: true });
+    const fields = {
+      target: choosing.getByRole("textbox", { name: "External target", exact: true }),
+      purpose: choosing.getByRole("textbox", { name: "Purpose", exact: true }),
+      items: choosing.getByRole("group", { name: "Items", exact: true }),
+    };
+    // A group takes the focus at its first usable box.
+    const focusOf = { target: fields.target, purpose: fields.purpose, items: selectBox(owner, "official-1") };
+    const noItem = "Choose at least one item.";
+    const refusals: [Choice, [keyof typeof fields, string][]][] = [
+      [{}, [["target", "Enter the external target."], ["purpose", "Enter the purpose."], ["items", noItem]]],
+      [{ target: "   " }, [["target", "Enter the external target."], ["purpose", "Enter the purpose."], ["items", noItem]]],
+      [{ target: `Implementation\u0007agent ${tag}` }, [["target", "The external target must be one line without control characters."], ["purpose", "Enter the purpose."], ["items", noItem]]],
+      [{ target: "x".repeat(201) }, [["target", "The external target is too long (200 characters at most)."], ["purpose", "Enter the purpose."], ["items", noItem]]],
+      [{ target }, [["purpose", "Enter the purpose."], ["items", noItem]]],
+      [{ purpose: `Plan\u0007the pilot ${tag}` }, [["purpose", "The purpose can't contain control characters."], ["items", noItem]]],
+      [{ purpose: "y".repeat(2001) }, [["purpose", "The purpose is too long (2000 characters at most)."], ["items", noItem]]],
+      [{ purpose }, [["items", noItem]]],
     ];
-    for (const [choice, message] of refusals) {
+    for (const [choice, problems] of refusals) {
       await choose(owner, choice);
       await press(owner);
-      await expect(errorLine(owner)).toHaveText(message);
-      await expect(errorLine(owner)).toHaveAttribute("role", "alert");
+      await expect(choiceStatus(owner)).toHaveText(notSubmitted(problems.length));
+      await expectFieldProblems(problems.map(([field, message]) => [fields[field], message]));
+      for (const field of Object.keys(fields) as (keyof typeof fields)[]) {
+        if (!problems.some(([invalid]) => invalid === field)) await expect(fields[field]).not.toHaveAttribute("aria-invalid", "true");
+      }
+      await expect(focusOf[problems[0][0]]).toBeFocused();
     }
-    expect(previews).toBe(0);
+    expect(previews()).toBe(0);
     await expect(result(owner)).toHaveCount(0);
 
     // All five chosen, concept 2 left unconfirmed: the relation then lacks one of its concepts.
@@ -386,11 +408,12 @@ test("a member chooses, confirms and previews an external handoff: only confirme
     expect(changed.bundle!.handoff).toEqual({ target, purpose: purpose2 });
     expect({ ...changed.bundle!, handoff: full.bundle!.handoff }).toEqual(full.bundle);
 
-    // A lost answer: the preview is a read, so pressing "Preview bundle" again recovers the identical bytes and hash.
+    // A lost answer: the preview is a read, so pressing "Preview bundle" again recovers the identical bytes and hash. The choice form says why
+    // nothing was previewed, with every input kept.
     const lost = await loseNextResponse(owner, "preview_handoff");
     await press(owner);
-    await expect(errorLine(owner)).toHaveText(previewFailed);
-    await expect(errorLine(owner)).toHaveAttribute("role", "alert");
+    await expect(choiceStatus(owner)).toHaveText(new RegExp(escape(previewFailed)));
+    await expect(choosing.getByRole("textbox", { name: "Purpose", exact: true })).toHaveValue(purpose2);
     await expect(result(owner)).toHaveCount(0);
     const dropped = lost();
     expect(dropped.body).toBe(changedSent.response.request().postData());
@@ -400,8 +423,8 @@ test("a member chooses, confirms and previews an external handoff: only confirme
     expect((JSON.parse(dropped.text) as Preview).bundle_json).toBe(changed.bundle_json);
     expect([again.bundle_json, again.bundle_sha256]).toEqual([changed.bundle_json, changed.bundle_sha256]);
 
-    // Reloading the candidates keeps the result and the choice; the same request gives the same bytes, and the topic version never moved.
-    const reloaded = await reloadReflected<Candidates>(owner, panel, "Reload handoff", "read_handoff_candidates_reflected");
+    // Reading again keeps the result and the choice; the same request gives the same bytes, and the topic version never moved.
+    const reloaded = await reloadHandoff<Candidates>(owner);
     expect(stripRead(reloaded)).toEqual(stripRead(first.value));
     expect(await bundleJson(owner).textContent()).toBe(again.bundle_json);
     const afterReload = await shown(owner, await handoffPreview<PreviewRequest>(owner), ids);
@@ -410,7 +433,7 @@ test("a member chooses, confirms and previews an external handoff: only confirme
     expect((await kinds(consultant)).filter(kind => kind !== "resync")).toEqual([]);
 
     // Positive fence for the probe and the banner: a real change reaches the stream, and the open preview only says it is stale, keeping its bytes; nothing is previewed for the member.
-    const before = previews;
+    const before = previews();
     // A registered material is its own stream: the topic version stays, the candidates are simply read again.
     const refetched = handoffRead<Candidates>(owner, value => value.topic_version === first.value.topic_version);
     register(directory, topic, `Handoff fence ${tag}`);
@@ -420,7 +443,7 @@ test("a member chooses, confirms and previews an external handoff: only confirme
     await refetched;
     expect(await bundleJson(owner).textContent()).toBe(again.bundle_json);
     await expect(shaLine(owner)).toHaveText(`Bundle SHA-256: ${again.bundle_sha256}`);
-    expect(previews).toBe(before);
+    expect(previews()).toBe(before);
     for (const suffix of all) await expect(confirmBox(owner, suffix)).toBeChecked();
 
     // No UUID in any handoff answer or in either screen beyond the topic id of the back link and the test marker.
@@ -469,10 +492,12 @@ test("an Only-me meaning source is never handed off: only its owner sees why it 
     // Positive fence: the observer does see the private notes, by title, as a source of the meaning.
     await expect(reloadConcepts(observer).then(read => JSON.stringify(read.concepts))).resolves.toContain(privateTitle);
 
-    // The consultant is no longer a member: the screen is the one `not found`, with nothing of the topic.
+    // The consultant is no longer a member: the frame's one refusal on the handoff address, the same answer as for a topic that does not exist,
+    // with nothing of the topic.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", CONSULTANT]);
-    await consultant.goto(routes.handoff(topic));
-    await expect(unavailable(consultant)).toBeVisible(cliLive);
+    const nowhere = randomUUID();
+    expect(await refusedTopicRead(consultant, routes.handoff(topic), topic)).toBe(await refusedTopicRead(consultant, routes.handoff(nowhere), nowhere));
+    await refusedTopicRead(consultant, routes.handoff(topic), topic);
     await expect(consultant.locator("ul#handoff-items")).toHaveCount(0);
 
     // Every member reads the same candidates; the concept's lineage counts only what every member can see.
@@ -663,7 +688,8 @@ test("after a preview, another member's meaning correction that reopens the offi
     const wording = ownerFirst.bundle!.official_record!.wording;
     await expect(bundleJson(consultant)).toBeVisible();
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", CONSULTANT]);
-    await expect(unavailable(consultant)).toBeVisible(cliLive);
+    await expect(topicRefused(consultant)).toBeVisible(cliLive);
+    await expect(areaRoot(consultant, "artifacts")).toHaveCount(0);
     for (const gone of ["section#handoff-result", "pre#handoff-bundle-json", "#handoff-bundle-sha256", "ul#handoff-items", "#handoff-stale"]) await expect(consultant.locator(gone)).toHaveCount(0);
     await noLeaks(consultant, [wording, log, folder, logMeaning, folderMeaning, corrected, consultantFirst.bundle_sha256!]);
     const revoked = await replay(consultant, consultantSent.response.request(), consultantSent.payload);

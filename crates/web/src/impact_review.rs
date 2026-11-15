@@ -1057,8 +1057,9 @@ fn ClientReviewPart(topic_id: Uuid, id: String, review: ImpactClientReviewWire) 
 
 /// The generated draft parts a recorded change reaches, each with its draft,
 /// its part (or `Affected part: undetermined`), its cause and a link to the
-/// draft. Impact rows and concept correction impacts share it; `id` names the
-/// list (`{id}-generated-drafts`) and each part.
+/// draft on the artifacts screen (a move through the router). Impact rows
+/// and concept correction impacts share it; `id` names the list
+/// (`{id}-generated-drafts`) and each part.
 #[component]
 pub(crate) fn GeneratedDraftList(
     topic_id: Uuid,
@@ -1066,14 +1067,17 @@ pub(crate) fn GeneratedDraftList(
     drafts: Vec<ideapot_wire::ArtifactImpactWire>,
 ) -> Element {
     let t = use_text();
+    let topic = topic_id.to_string();
     rsx! {
         ul { id: "{id}-generated-drafts",
             for (index, draft) in drafts.iter().enumerate() {
                 li { key: "{index}", id: "{id}-generated-draft-{crate::artifacts::draft_slug(&draft.kind, draft.draft_version)}-{crate::artifacts::part_slug(draft.part.as_deref())}", "data-impact-part": if draft.part.is_some() { "determined" } else { "undetermined" },
                     p { {t.get(Msg::GeneratedDraftTitle { kind: draft.kind.clone(), version: draft.draft_version }).into_owned()} }
-                    p { "{crate::artifacts::impact_part_text(draft)}" }
-                    p { "{crate::artifacts::impact_cause_text(draft)}" }
-                    a { class: "link-control", href: "/topics/{topic_id}/artifacts#{crate::artifacts::draft_id(&draft.kind, draft.draft_version)}", "{t.get(Msg::OpenTheArtifactDraft)}" }
+                    p { {t.get(crate::artifact_panel::impact_part_text(draft)).into_owned()} }
+                    p { {t.get(crate::artifact_panel::impact_cause_text(draft)).into_owned()} }
+                    InAppLink { class: "link-control".to_owned(), href: crate::topic_links::record_href(&topic, crate::artifacts::draft_id(&draft.kind, draft.draft_version)),
+                        "{t.get(Msg::OpenTheArtifactDraft)}"
+                    }
                 }
             }
         }

@@ -2105,6 +2105,162 @@
     outline-offset: var(--ds-space-1);
   }
 
+  /* artifact-panel (DESIGN `artifact-panel`): the artifacts area. A summary
+   * first (what needs review, then the artifact status, then the external
+   * handoff), then each draft record with its status, its affected parts and
+   * the adjacent comparison; a line needing review is a symbol and a
+   * sentence, never colour alone. */
+  .artifact-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+    box-sizing: border-box;
+    padding: var(--ds-space-4);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border-radius: var(--ds-radius-md);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .artifact-panel__summary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .artifact-panel__summary h3,
+  .artifact-panel__summary p,
+  .artifact-panel__summary ul {
+    margin: 0;
+  }
+  .artifact-panel__review::before {
+    content: "▲" / "";
+    margin-inline-end: var(--ds-space-2);
+  }
+  .artifact-panel__status {
+    overflow-wrap: anywhere;
+  }
+  .draft-record,
+  .handoff__record {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+    overflow-wrap: anywhere;
+  }
+  .draft-record {
+    background-color: var(--ds-color-surface);
+  }
+  .handoff__record {
+    background-color: var(--ds-color-surface-raised);
+  }
+  .draft-record h3,
+  .draft-record h4,
+  .draft-record h5,
+  .draft-record p,
+  .handoff__record h3,
+  .handoff__record p {
+    margin: 0;
+  }
+  .draft-record__badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ds-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  /* Before and After side by side while both fit, one above the other on a
+   * narrow screen. */
+  .draft-record__compare {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ds-space-3);
+  }
+  .draft-record__compare > * {
+    flex: 1 1 0;
+    min-width: min(100%, var(--ds-space-navigation-width));
+    margin: 0;
+    white-space: pre-wrap;
+  }
+  .draft-record:focus,
+  .handoff__record:focus,
+  .handoff__result:focus {
+    outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
+    outline-offset: var(--ds-space-1);
+  }
+  /* The external handoff: the choice, the preview, the export and the
+   * records of one topic. A digest, a target or a title without spaces
+   * wraps inside the screen instead of widening it; the bundle JSON keeps
+   * its lines and scrolls inside its own box (`.handoff__json`). */
+  .handoff {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+    box-sizing: border-box;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ds-color-ink-primary);
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .handoff__result {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-3);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface-raised);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .handoff__result h3,
+  .handoff__result p,
+  .handoff__result ul {
+    margin: 0;
+  }
+  /* The bundle JSON keeps its lines: it scrolls sideways instead. */
+  .handoff__json {
+    box-sizing: border-box;
+    max-width: 100%;
+    margin: 0;
+    padding: var(--ds-space-3);
+    overflow-x: auto;
+    white-space: pre;
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+    font-family: monospace;
+    font-size: var(--ds-type-meta-size);
+    line-height: var(--ds-type-meta-line-height);
+  }
+  /* The lines of an export record that tests and readers find by their
+   * role: the re-delivery chain, the comparison's scope and the fixed
+   * statements about copies given outside. */
+  .handoff-chain,
+  .handoff-compare-scope,
+  .handoff-copies-kept,
+  .handoff-no-recall {
+    margin: 0;
+  }
+
   /* attention-list (DESIGN `attention-list`): one representation of the
    * viewer's attention items on the home, the overview and the impact area.
    * Read and unread, important and normal read as text only: the same

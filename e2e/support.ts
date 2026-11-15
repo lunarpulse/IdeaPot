@@ -19,18 +19,19 @@ declare global {
 }
 
 /**
- * The S-07 and S-08 panels carry the topic version of the read they show as `data-topic-version` on their root, the impact review (S-09) on the
- * root of the read it applied (`[data-reflected-cursor]`); every other reflected surface says it in its `Topic v… · Read at …` line.
+ * The S-07 and S-08 panels carry the topic version of the read they show as `data-topic-version` on their root, the impact review (S-09) and the
+ * two S-10 screens (the artifact panel and the external handoff) on the root of the read they applied (`[data-reflected-cursor]`); every other
+ * reflected surface says it in its `Topic v… · Read at …` line.
  */
 const versionPanels = '[data-component="alignment-record"], [data-component="consensus-panel"]';
-const versionReads = '[data-component="impact-review"]';
+const versionReads = '[data-component="impact-review"], [data-component="artifact-panel"], [data-component="handoff"]';
 /** The element whose `data-topic-version` names the topic version `surface` shows, or `null` when it says it in a `Topic v` line. */
 async function versionCarrier(surface: Locator): Promise<Locator | null> {
   const kind = await surface.evaluate((element, selectors) => element.matches(selectors.panels) ? "root" : element.matches(selectors.reads) ? "read" : "line", { panels: versionPanels, reads: versionReads });
   return kind === "root" ? surface : kind === "read" ? surface.locator("[data-reflected-cursor]") : null;
 }
 
-/** The topic version `surface` shows once a read is applied: an S-07, S-08 or S-09 `data-topic-version`, otherwise its `Topic v` line. */
+/** The topic version `surface` shows once a read is applied: an S-07, S-08, S-09 or S-10 `data-topic-version`, otherwise its `Topic v` line. */
 export async function shownTopicVersion(surface: Locator): Promise<number> {
   const carrier = await versionCarrier(surface);
   if (carrier) {
@@ -81,18 +82,25 @@ export const routes = {
 
 // Surface locators.
 const hydratedMarker = (page: Page) => page.locator('[data-hydrated="true"]');
-/** The six screens of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, decision, concepts and impact areas. */
-export type TopicArea = "overview" | "evidence" | "understanding" | "decision" | "concepts" | "impact";
+/**
+ * The seven areas of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, decision, concepts, impact and
+ * artifacts areas. The artifacts area has two screens (eight addresses in all): the artifact drafts (`/topics/{id}/artifacts`) and the external
+ * handoff (`/topics/{id}/handoff`); the navigation's `Artifacts` is the current location on both.
+ */
+export type TopicArea = "overview" | "evidence" | "understanding" | "decision" | "concepts" | "impact" | "artifacts";
 /** Each area's name in the navigation, the `main` landmark and the page title. */
 const areaNames: Record<TopicArea, string> = {
-  overview: "Overview", evidence: "Evidence and claims", understanding: "Understanding and stance", decision: "Decision", concepts: "Concepts", impact: "Impact",
+  overview: "Overview", evidence: "Evidence and claims", understanding: "Understanding and stance", decision: "Decision", concepts: "Concepts", impact: "Impact", artifacts: "Artifacts",
 };
 const areaPaths: Record<TopicArea, (topic: string) => string> = {
   overview: routes.topic, evidence: routes.evidence, understanding: routes.understanding, decision: routes.decision, concepts: routes.concepts, impact: routes.impact,
+  artifacts: routes.artifacts,
 };
-/** The root of one area screen; it exists once the topic frame has applied its first workbench read. */
+/** The root of one area screen (both screens of the artifacts area); it exists once the topic frame has applied its first workbench read. */
 export const areaRoot = (page: Page, area: TopicArea) => page.locator(`section[data-area="${area}"]`);
 const hydratedArea = (page: Page, area: TopicArea) => page.locator(`section[data-area="${area}"][data-hydrated="true"]`);
+/** One of the artifacts area's two screens, by the id of its root: the artifact drafts (`artifacts`) or the external handoff (`handoff`). */
+const artifactsScreen = (page: Page, screen: "artifacts" | "handoff") => page.locator(`section#${screen}[data-area="artifacts"]`);
 /** The evidence and claims area (the S-02 workbench content). */
 export const workbenchRoot = (page: Page) => areaRoot(page, "evidence");
 /** The context-summary of the current area (overview, evidence and claims, understanding, decision). */
@@ -260,24 +268,43 @@ export async function readyImpact(page: Page): Promise<void> {
   await reflected(executions(page));
 }
 
-/** Each area's readiness, as its `open…` helper waits for it. */
+/**
+ * The artifact drafts screen of the artifacts area is hydrated and visible, and its artifact panel is hydrated and has applied the frame's
+ * artifacts read (the frame starts the artifacts and handoff reads on the first visit to either screen of the area).
+ */
+export async function readyArtifacts(page: Page): Promise<void> {
+  await expect(artifactsScreen(page, "artifacts").and(hydratedMarker(page))).toBeVisible();
+  await hydrated(artifactPanel(page));
+  await reflected(artifactPanel(page));
+}
+
+/** The external handoff screen of the artifacts area is hydrated and visible and has applied the frame's handoff read. */
+export async function readyHandoff(page: Page): Promise<void> {
+  await expect(artifactsScreen(page, "handoff").and(hydratedMarker(page))).toBeVisible();
+  await hydrated(handoffPanel(page));
+  await reflected(handoffPanel(page));
+}
+
+/** Each area's readiness, as its `open…` helper waits for it; the artifacts area's is that of the screen `page` shows. */
 const areaReady: Record<TopicArea, (page: Page) => Promise<void>> = {
   overview: readyOverview, evidence: ready, understanding: readyUnderstanding, decision: readyDecision, concepts: readyConcepts, impact: readyImpact,
+  artifacts: page => (new URL(page.url()).pathname.endsWith("/handoff") ? readyHandoff(page) : readyArtifacts(page)),
 };
 
-/** The topic and area of the screen `page` shows, or `null` off a topic's six screens. */
+/** The topic and area of the screen `page` shows, or `null` off a topic's eight addresses (both screens of the artifacts area are its `artifacts`). */
 function topicAreaOf(page: Page): { topic: string; area: TopicArea } | null {
   const path = new URL(page.url()).pathname;
   const overview = /^\/topic\/([^/]+)$/.exec(path);
   if (overview) return { topic: overview[1], area: "overview" };
-  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision|concepts|impact)$/.exec(path);
-  return area ? { topic: area[1], area: area[2] as TopicArea } : null;
+  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision|concepts|impact|artifacts|handoff)$/.exec(path);
+  if (!area) return null;
+  return { topic: area[1], area: area[2] === "handoff" ? "artifacts" : area[2] as TopicArea };
 }
 
 /** The readiness of the area `page` shows. */
 async function readyCurrentArea(page: Page): Promise<void> {
   const here = topicAreaOf(page);
-  if (!here) throw new Error(`${page.url()} is not one of a topic's six screens`);
+  if (!here) throw new Error(`${page.url()} is not one of a topic's eight addresses`);
   await areaReady[here.area](page);
 }
 
@@ -349,12 +376,13 @@ export async function openDecision(page: Page, topic: string, settle: Settle = r
 /**
  * Moves the open topic screen to `area` through the navigation's area link (a router move: the frame, its private AI panel open or closed, the
  * sharing selection and the content view stay), opening the compact navigation first when it is collapsed, then waits for that
- * area's readiness. Already on `area`: no move, only the readiness wait.
+ * area's readiness. Already at the area's address (for the artifacts area: its artifact drafts screen): no move, only the readiness wait; from the
+ * external handoff the navigation's `Artifacts` (its current location) moves to the artifact drafts.
  */
 export async function goToArea(page: Page, area: TopicArea): Promise<void> {
   const here = topicAreaOf(page);
-  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's six screens`);
-  if (here.area !== area) {
+  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's eight addresses`);
+  if (new URL(page.url()).pathname !== areaPaths[area](here.topic)) {
     const link = workspaceNav(page).getByRole("link", { name: areaNames[area], exact: true });
     const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
     if (!(await link.isVisible()) && (await toggle.isVisible()) && (await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
@@ -660,38 +688,49 @@ export async function openDisclosure(scope: Scope, name: string): Promise<Locato
 /** One sent workbench action, keyed by its variant (`{ ReviewClaim: { claim_id, … } }`). */
 type SentAction = Record<string, Record<string, unknown>>;
 /**
- * An on-demand authoring form on the shared form conventions (S-02, S-05, S-06, S-07, S-08, S-09): its opener's name, its first field (a label,
- * or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on.
+ * An on-demand authoring form on the shared form conventions (S-02, S-05, S-06, S-07, S-08, S-09, S-10): its opener's name, its first field (a
+ * label, or a locator inside the form's region), the sentence beside the opener after a commit, and the id of the element the focus lands on.
  */
 type OnDemandForm = {
   opener: string;
-  /** The submit button's name when it differs from the form's name. */
+  /** The submit button's name when it differs from the form's name (`SubmitWait.submit` names one that carries the record, an S-10 update or mark). */
   submit?: string;
   first: string | ((region: Locator) => Locator);
   /** The form can open with no usable field (every box disabled, none to attach): then the opener keeps the focus. */
   mayOpenWithoutField?: true;
-  /** The success sentence, or (S-09) the one the server's answer decides. */
-  outcome: string | ((result: CommitResult) => string);
+  /** The success sentence, or (S-09, S-10) the one the server's answer and the sent request decide. */
+  outcome: string | ((result: CommitResult, sent: SentBody) => string);
   /**
    * `read` is the value of the ready read the refresh surface applied after the commit (`SubmitWait.refresh.applied`), when it waited for one;
    * `drafted` the link numbers of the read the form was drafted against (`fillChange` captures them for `Link meaning`).
    */
   landing: (action: SentAction, result: CommitResult, sent: SentBody, read: unknown, drafted: readonly number[] | undefined) => string;
-  /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution, a decided objection). */
+  /** The commit ends the target's need for this form, so its opener is no longer drawn (a finished resolution, a decided objection, a marked draft). */
   removesOpener?: (action: SentAction, result: CommitResult) => boolean;
 };
 /**
  * What a form's commit answered: a workbench command's target, (the private panel's insight and summary forms) the member's session, (S-06)
- * the public numbers and version of the concept, meaning or relation it recorded, or (S-09) the participation objection, execution or
- * reconsideration it recorded with what the commit decided.
+ * the public numbers and version of the concept, meaning or relation it recorded, (S-09) the participation objection, execution or
+ * reconsideration it recorded with what the commit decided, or (S-10) the number of the draft generated, updated or marked (`version`) or of
+ * the delivery statement recorded.
  */
 type CommitResult = {
   target_id?: string; insights?: { insight_id: string; body: string }[]; summaries?: { summary_id: string }[];
   concept?: number; meaning?: number; relation?: number; version?: number;
   objection?: number; outcome?: ScopeObjectionResult["outcome"]; number?: number; held?: ExecutionResult["held"]; reconsideration?: number; closed?: boolean;
+  delivery?: number;
 };
-/** The request body the browser sent: a command (`request.action`, or the S-06 request's own fields), or the private panel forms' named arguments (`body` of an insight). */
-type SentBody = { request?: { action?: SentAction; meaning?: number | MeaningEndRead; target?: TargetChoice; target_snapshot?: number; relation?: number; link?: number }; body?: string };
+/**
+ * The request body the browser sent: a command (`request.action`, or the S-06, S-09 and S-10 request's own fields: an S-10 draft's `kind`
+ * request text and the marked `version`, a delivery statement's `export`), or the private panel forms' named arguments (`body` of an insight).
+ */
+type SentBody = {
+  request?: {
+    action?: SentAction; meaning?: number | MeaningEndRead; target?: TargetChoice; target_snapshot?: number; relation?: number; link?: number;
+    kind?: string; version?: number; export?: number;
+  };
+  body?: string;
+};
 /** The element id a screen gives a record it must not name (S-07, the private AI panel and the expert requests): its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier. */
 export const recordAnchor = (
   kind: "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted",
@@ -764,8 +803,8 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
   "Correct link": { opener: "Correct this link", first: "From meaning", outcome: "Link corrected.", landing: (_, __, sent) => `link-${sent.request!.link}` },
   "Retract link": { opener: "Retract this link", first: "Change reason", outcome: "Link retracted.", landing: (_, __, sent) => `link-${sent.request!.link}`, removesOpener: () => true },
   // The S-09 forms (crates/web/src/impact_forms.rs): the commit answers with the public number of the participation objection, execution or
-  // reconsideration, and the focus lands on that record once the read that holds it is drawn. The judgment form of objection `n` is
-  // `IMPACT_JUDGMENT_FORM` below (its name carries the number).
+  // reconsideration, and the focus lands on that record once the read that holds it is drawn. The judgment form of objection `n` is in
+  // `NUMBERED_FORMS` below (its name carries the number).
   "Object to the participation scope": {
     opener: "Raise a participation objection", submit: "Submit objection", first: "How the decision affects you", outcome: result => scopeRaisedLine(result.objection!),
     landing: (_, result) => `impact-scope-objection-${result.objection}`, removesOpener: () => true,
@@ -788,20 +827,59 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     opener: "Confirm that no change is needed", first: "Why no change is needed", outcome: result => noChangeOutcome(result.reconsideration!, result.closed!),
     landing: (_, result) => result.closed ? "decision-reconsideration-closed" : "decision-reconsideration", removesOpener: () => true,
   },
-};
-
-/** The judgment form of participation objection `n` (`Judge objection {n}`); an accepted judgment's sentence names the objector, so its caller passes it as `SubmitWait.outcome`. */
-const IMPACT_JUDGMENT_FORM: { name: RegExp; form: OnDemandForm } = {
-  name: /^Judge objection \d+$/,
-  form: {
-    opener: "Judge this objection", submit: "Submit judgment", first: region => region.getByRole("group", { name: "Judgment", exact: true }).getByRole("radio").first(),
-    outcome: result => {
-      if (result.outcome === "accepted") throw new Error("Judge objection: an accepted judgment names the objector; pass it as SubmitWait.outcome");
-      return scopeJudgedLine(result.outcome ?? null, "");
-    },
-    landing: (_, result) => `impact-scope-objection-${result.objection}`, removesOpener: (_, result) => result.outcome !== null && result.outcome !== undefined,
+  // The S-10 forms (crates/web/src/{artifact_forms,handoff_area}.rs): a generation, update or mark answers with the number of the draft of the
+  // kind its request names, and the focus lands on that draft (`li#artifact-draft-{slug}{n}`) once the artifacts read that holds it is drawn. An
+  // update or a mark is drawn on its kind's newest draft and its submit button names the pinned version (passed as `SubmitWait.submit`); a
+  // confirmed update leaves the newest draft with nothing to update, a confirmed mark leaves it marked, so neither opener is drawn after it.
+  "Generate an artifact draft": {
+    opener: "Generate a draft", submit: "Generate draft", first: "Draft kind",
+    outcome: (result, sent) => `${artifactKinds[sent.request!.kind as ArtifactKind].label} draft v${result.version} generated.`,
+    landing: (_, result, sent) => artifactDraftId(sent.request!.kind as ArtifactKind, result.version!),
+  },
+  "Update affected parts": {
+    opener: "Update the affected parts", first: region => region.getByRole("button", { name: /^Update .+ draft v\d+$/ }),
+    outcome: (result, sent) => `${artifactKinds[sent.request!.kind as ArtifactKind].label} draft v${result.version} created by the update.`,
+    landing: (_, result, sent) => artifactDraftId(sent.request!.kind as ArtifactKind, result.version!), removesOpener: () => true,
+  },
+  "Mark as official artifact": {
+    opener: "Mark this version as an official artifact", first: region => region.getByRole("checkbox"),
+    outcome: (result, sent) => `${artifactKinds[sent.request!.kind as ArtifactKind].label} draft v${result.version} marked as an official artifact.`,
+    landing: (_, result, sent) => artifactDraftId(sent.request!.kind as ArtifactKind, result.version!), removesOpener: () => true,
+  },
+  // The external handoff's choice: its submit previews the bundle (a read, `handoffPreview`), never a commit, so it has no success sentence;
+  // the preview's result section takes the focus when it arrives.
+  "Choose the handoff": {
+    opener: "Choose what to hand off", submit: "Preview bundle", first: "External target",
+    outcome: () => { throw new Error("Choose the handoff: a preview is a read with no success sentence; preview with handoffPreview"); },
+    landing: () => "handoff-result",
   },
 };
+
+/**
+ * The on-demand forms whose name carries a number: the judgment form of participation objection `n` (`Judge objection {n}`; an accepted
+ * judgment's sentence names the objector, so its caller passes it as `SubmitWait.outcome`), and the delivery statement of export `n` on its
+ * record row (`Record the delivery of export {n}`; a recorded delivery ends the row's need for it).
+ */
+const NUMBERED_FORMS: { name: RegExp; form: OnDemandForm }[] = [
+  {
+    name: /^Judge objection \d+$/,
+    form: {
+      opener: "Judge this objection", submit: "Submit judgment", first: region => region.getByRole("group", { name: "Judgment", exact: true }).getByRole("radio").first(),
+      outcome: result => {
+        if (result.outcome === "accepted") throw new Error("Judge objection: an accepted judgment names the objector; pass it as SubmitWait.outcome");
+        return scopeJudgedLine(result.outcome ?? null, "");
+      },
+      landing: (_, result) => `impact-scope-objection-${result.objection}`, removesOpener: (_, result) => result.outcome !== null && result.outcome !== undefined,
+    },
+  },
+  {
+    name: /^Record the delivery of export \d+$/,
+    form: {
+      opener: "Record the delivery", submit: "Record delivery", first: "Delivered on", outcome: (_, sent) => `Delivery of export ${sent.request!.export} recorded.`,
+      landing: (_, __, sent) => `handoff-record-${sent.request!.export}`, removesOpener: () => true,
+    },
+  },
+];
 
 /**
  * Where a recorded link lands, by the product's rule (crates/web/src/form.rs `Landing::resolve`): a link's receipt carries no number (link
@@ -833,11 +911,11 @@ function recordedLink(sent: SentBody, read: unknown, drafted: readonly number[] 
 const draftedLinks = new WeakMap<Locator, readonly number[]>();
 
 /** The on-demand form named `name`. */
-const namedForm = (name: string): OnDemandForm | undefined => WORKBENCH_FORMS[name] ?? (IMPACT_JUDGMENT_FORM.name.test(name) ? IMPACT_JUDGMENT_FORM.form : undefined);
+const namedForm = (name: string): OnDemandForm | undefined => WORKBENCH_FORMS[name] ?? NUMBERED_FORMS.find(entry => entry.name.test(name))?.form;
 
 /** The on-demand form whose name or submit button is `name`. */
 const onDemandForm = (name: string): OnDemandForm | undefined =>
-  namedForm(name) ?? [...Object.values(WORKBENCH_FORMS), IMPACT_JUDGMENT_FORM.form].find(entry => entry.submit === name);
+  namedForm(name) ?? [...Object.values(WORKBENCH_FORMS), ...NUMBERED_FORMS.map(entry => entry.form)].find(entry => entry.submit === name);
 
 /** The opener of the on-demand form named `name` in `scope` (for asserting a blocked or open opener without opening it). */
 export function formOpener(scope: Scope, name: string): Locator {
@@ -884,7 +962,14 @@ export type SubmitWait = {
    * The success sentence when it depends on what the following read shows (an S-06 correction whose impact reached the decision says so), or on
    * the server's answer (an S-09 judgment that accepted an objection names its objector): then computed from the answer once it arrived.
    */
-  outcome?: string | ((result: unknown) => string);
+  outcome?: string | ((result: unknown, sent: SentBody) => string);
+  /** The submit button's name when it carries the record the form is pinned to (an S-10 update or mark: `Update PRD draft v2`). */
+  submit?: string;
+  /**
+   * Whether the opener stays after the commit when the form's own rule cannot tell from the answer: an S-10 update whose new draft is already
+   * asked again by a change recorded meanwhile keeps its opener (`kept`).
+   */
+  opener?: "kept" | "removed";
 };
 
 /**
@@ -904,7 +989,7 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
   try {
     const [response] = await Promise.all([
       page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post)),
-      target.getByRole("button", { name: onDemand.submit ?? name, exact: true }).click(),
+      target.getByRole("button", { name: wait.submit ?? onDemand.submit ?? name, exact: true }).click(),
     ]);
     expect(response.ok(), await response.text()).toBe(true);
     const submitted = response.request().timing();
@@ -917,13 +1002,13 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
     // The form closes on the server's confirmation, says so beside its opener, then moves the focus to the new or changed item once the read that holds it is applied.
     const toggle = page.locator(`#${base}-toggle`);
     const answer = result as CommitResult;
-    if (onDemand.removesOpener?.(action, answer)) await expect(toggle).toHaveCount(0);
+    if (wait.opener ? wait.opener === "removed" : onDemand.removesOpener?.(action, answer)) await expect(toggle).toHaveCount(0);
     else await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(target).toBeHidden();
     // The sentence is the shared form outcome (crates/web/src/form.rs `FormOutcome`: a success `FeedbackMessage`), announced as a status.
     const outcome = formOutcome(page, base);
     const sentence = wait.outcome ?? onDemand.outcome;
-    await expect(outcome).toHaveText(typeof sentence === "function" ? sentence(answer) : sentence);
+    await expect(outcome).toHaveText(typeof sentence === "function" ? sentence(answer, sent) : sentence);
     await expect(outcome).toHaveAttribute("role", "status");
     const refreshed = reads ? await reads.first(after) : undefined;
     if (refreshed) await refreshed.finished();
@@ -1029,6 +1114,17 @@ export const executionCommit = (endpoint: string): SubmitWait => ({
 export const noChangeCommit: SubmitWait = {
   post: "confirm_no_change_needed", refresh: { read: "read_topic_agreement_reflected", afterPost: true }, settle: readyDecision,
 };
+/**
+ * An S-10 artifact form (generation, update, mark) posting to `endpoint`: the frame's artifacts read issued after the POST response finishes (it
+ * holds the commit), then the artifact drafts screen is ready; `submit` names an update's or a mark's pinned version.
+ */
+export const artifactCommit = (endpoint: "generate_artifact" | "update_artifact" | "mark_artifact", submit?: string): SubmitWait => ({
+  post: endpoint, refresh: { read: "read_artifacts_reflected", afterPost: true }, settle: readyArtifacts, submit,
+});
+/** The delivery statement of an export: the frame's handoff read issued after the POST response finishes, then the external handoff screen is ready. */
+export const deliveryCommit: SubmitWait = {
+  post: "confirm_handoff_delivery", refresh: { read: "read_handoff_candidates_reflected", afterPost: true }, settle: readyHandoff,
+};
 
 /**
  * Submits the filled S-09 form `target` named `name` as `submitForm` does with `wait` (it closes, says so beside its opener and the focus lands
@@ -1104,7 +1200,7 @@ export async function replay(page: Page, request: Request, body: unknown) {
 /** No understanding check, stance or decision wording yet: the understanding area shows none, the decision area says so; then returns to the area it started on. */
 export async function noUnderstanding(page: Page) {
   const start = topicAreaOf(page)?.area;
-  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's six screens`);
+  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's eight addresses`);
   const noneShown = async () => {
     await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
     await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
@@ -1142,7 +1238,7 @@ export const remaining = (page: Page) => privatePanel(page).getByText(/^Remainin
 export const sessionStatus = (page: Page, sentence: string) => privatePanel(page).getByRole("status").filter({ hasText: new RegExp(`^${escape(sentence)}$`) });
 /** The panel's question form (always drawn, never closed): its status line says a refused, lost or unconfirmed-edited question. */
 export const askForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Ask the AI privately", exact: true });
-/** The context header's button that opens and closes the private AI panel (on the topic's six screens). */
+/** The context header's button that opens and closes the private AI panel (on the topic's eight addresses). */
 export const privatePanelToggle = (page: Page) => contextHeader(page).getByRole("button", { name: "Private questions", exact: true });
 
 /** Opens the private AI panel from the context header when it is closed (a page load or another topic starts it closed; an area move keeps it open), then requires it open and shown. */
@@ -1189,30 +1285,38 @@ export async function incomingRead<T>(page: Page, topic: string, accept: (items:
 
 /** Load a reflected read through its reload button and return the snapshot the surface applied: every ready read is remembered by cursor, and the surface's `data-reflected-cursor` picks which one was applied. */
 export async function reloadReflected<T>(page: Page, surface: Locator, button: string, endpoint: string): Promise<T> {
-  return appliedAfter<T>(page, surface, endpoint, () => surface.getByRole("button", { name: button, exact: true }).click());
+  return (await appliedAfter<T>(page, surface, endpoint, () => surface.getByRole("button", { name: button, exact: true }).click())).value;
 }
 
 /**
- * The S-07, S-08 and S-06 panels have no reload of their own: the topic frame reads them, and the context header's `Read again` reads every
- * read the frame has started again. Presses it and returns the `endpoint` snapshot the panel `surface` applied, as `reloadReflected` picks it
- * (`at: "root"`: the surface itself carries the cursor, as the concepts area does).
+ * The S-07, S-08, S-06, S-09 and S-10 panels have no reload of their own: the topic frame reads them, and the context header's `Read again`
+ * reads every read the frame has started again. Presses it and returns the `endpoint` snapshot the panel `surface` applied, as `reloadReflected`
+ * picks it (`at: "root"`: the surface itself carries the cursor, as the concepts area does).
  */
 export async function readAgainReflected<T>(page: Page, surface: Locator, endpoint: string, at: "inside" | "root" = "inside"): Promise<T> {
+  return (await readAgainApplied<T>(page, surface, endpoint, at)).value;
+}
+
+/**
+ * `readAgainReflected` with the applied read's JSON text and cursor: what a screen reached by a router move inside the frame shows after its
+ * reads were started on an earlier visit (the move itself starts no read, so `open…` helpers that wait for one do not apply).
+ */
+export async function readAgainApplied<T>(page: Page, surface: Locator, endpoint: string, at: "inside" | "root" = "inside"): Promise<AppliedRead<T>> {
   return appliedAfter<T>(page, surface, endpoint, () => readAgainButton(page).click(), at);
 }
 
-async function appliedAfter<T>(page: Page, surface: Locator, endpoint: string, reload: () => Promise<void>, at: "inside" | "root" = "inside"): Promise<T> {
-  const snapshots = new Map<string, T>();
+async function appliedAfter<T>(page: Page, surface: Locator, endpoint: string, reload: () => Promise<void>, at: "inside" | "root" = "inside"): Promise<AppliedRead<T>> {
+  const snapshots = new Map<string, AppliedRead<T>>();
   const remember = async (response: Response) => {
     if (!response.ok() || !response.url().includes(endpoint)) return;
     // A read still in flight when the page closes rejects; that must not fail the test.
     const dto = await response.json().catch(() => null);
-    if (dto?.status === "ready") snapshots.set(dto.cursor, dto.value);
+    if (dto?.status === "ready") snapshots.set(dto.cursor, { value: dto.value, text: JSON.stringify(dto), cursor: dto.cursor });
   };
   page.on("response", remember);
   try {
     await reload();
-    let applied: T | undefined;
+    let applied: AppliedRead<T> | undefined;
     await expect.poll(async () => {
       const cursor = await (at === "root" ? surface : surface.locator("[data-reflected-cursor]")).getAttribute("data-reflected-cursor");
       applied = cursor ? snapshots.get(cursor) : undefined;
@@ -2475,9 +2579,12 @@ export async function impactAt(page: Page, version: number, options?: { timeout:
   await expect(impactReview(page).locator("[data-reflected-cursor]")).toHaveAttribute("data-topic-version", String(version), options);
 }
 
+/** The heading of the frame's one refusal screen (`Topic unavailable`), the same on every address of a topic the member may not open. */
+export const topicRefused = (page: Page) => page.getByRole("main").getByRole("heading", { name: "Topic unavailable", exact: true });
+
 /**
  * Visits `path` of `topic` as a member who may not open it and returns the topic read's answer (`{status} {body}`): the frame's one refusal
- * screen (`Topic unavailable`), and no impact area (its reads never start in a refused frame).
+ * screen (`Topic unavailable`), and no impact area and no artifacts area screen (their reads never start in a refused frame).
  */
 export async function refusedTopicRead(page: Page, path: string, topic: string): Promise<string> {
   // The read of THIS topic that can still be read: the body is taken inside the predicate, before anything can navigate. A response of the
@@ -2494,8 +2601,9 @@ export async function refusedTopicRead(page: Page, path: string, topic: string):
   });
   await page.goto(path);
   const response = await read;
-  await expect(page.getByRole("main").getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
+  await expect(topicRefused(page)).toBeVisible();
   await expect(areaRoot(page, "impact")).toHaveCount(0);
+  await expect(areaRoot(page, "artifacts")).toHaveCount(0);
   return `${response.status()} ${body}`;
 }
 
@@ -2733,6 +2841,30 @@ export const formRegion = (page: Page, base: string) => page.locator(`[id="${bas
 export const onDemandUnit = (page: Page, base: string) => page.locator(`[id="${base}-toggle"]`).locator("xpath=../..");
 /** The success sentence beside the claim form's toggle after a confirmed record. */
 export const recordClaimOutcome = (page: Page) => formOutcome(page, "record-claim");
+/**
+ * What the on-demand form named `name` draws as one unit in `scope` (its opener, its success sentence and its region), found from its opener: the
+ * scope of the floor of a form whose ids carry a kind or a number (an S-10 update, mark or delivery statement).
+ */
+export const formUnit = (scope: Scope, name: string) => formOpener(scope, name).locator("xpath=../..");
+/** The status line of a form that sent nothing because `count` of its fields need attention (the shared batch validation). */
+export const notSubmitted = (count: number) => `Not submitted: ${count} ${count === 1 ? "field needs" : "fields need"} attention.`;
+/** A form's status line after the server refused its submission with `sentence` (no field to name): the inputs stay. */
+export const formRejected = (sentence: string) => `Not committed: ${sentence.replace(/\.$/, "")}. Your inputs are retained.`;
+/** Each control (a field, or a group of choices) is marked invalid and described by its problem (beside any hint it also carries). */
+export async function expectFieldProblems(problems: [Locator, string][]): Promise<void> {
+  for (const [control, problem] of problems) {
+    await expect(control).toHaveAttribute("aria-invalid", "true");
+    await expect(control).toHaveAccessibleDescription(new RegExp(escape(problem)));
+  }
+}
+/** Counts the POST requests `page` sends whose address contains `fragment`, from now on. */
+export function countPosts(page: Page, fragment: string): () => number {
+  let posts = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().includes(fragment)) posts++;
+  });
+  return () => posts;
+}
 
 /** The context header's line `Purpose v{p} · Topic v{t}`. */
 export const topicLine = (page: Page) => contextHeader(page).locator(":scope > p").filter({ hasText: /^Purpose v\d+ · Topic v\d+$/ });
@@ -3190,8 +3322,22 @@ export async function recordClientReview<P>(page: Page, k: number, input: Client
   return command;
 }
 
-// Artifacts (S-10).
-export const artifactPanel = (page: Page) => page.locator('section[data-component="artifacts"]');
+// Artifacts (S-10: the topic frame's artifacts area, its artifact drafts screen at `/topics/{topic}/artifacts`; crates/web/src/{artifact_panel,artifact_forms}.rs).
+/** The named artifact-panel component of the artifact drafts screen: its summary, the generation, the official content and the drafts. */
+export const artifactPanel = (page: Page) => page.locator('div#artifact-panel[data-component="artifact-panel"]');
+/** The artifact panel's summary, its first part: what needs the member's review, the artifact status and the external handoff lines. */
+export const artifactSummary = (page: Page) => artifactPanel(page).locator("section#artifacts-summary");
+/** The summary's lines of what needs review (each a link to its draft); absent when no draft needs review. */
+export const artifactReviewLines = (page: Page) => artifactSummary(page).locator("ul#artifacts-review > li");
+/** The summary's artifact status lines (the official content, then each kind's newest draft) and its external handoff lines. */
+export const artifactStatusLines = (page: Page) => artifactSummary(page).locator("ul#artifacts-status > li");
+export const artifactHandoffLines = (page: Page) => artifactSummary(page).locator("ul#artifacts-handoff > li");
+/** Whether the summary is the first part of the artifacts read the artifact panel applied. */
+export const summaryLeadsArtifactPanel = (page: Page) =>
+  artifactSummary(page).evaluate(summary => summary.parentElement?.matches("[data-reflected-cursor]") === true
+    && summary.parentElement.parentElement?.matches('[data-component="artifact-panel"]') === true && summary.parentElement.firstElementChild === summary);
+/** The artifacts area's on-demand forms whose landing waits for the official view to be left (none should: the area has no content view). */
+export const artifactsFocusDeferred = (page: Page) => areaRoot(page, "artifacts").locator("[data-focus-deferred]");
 /** One listed PRD draft of S-10, by its number (the PRD keeps its earlier anchors). */
 export const artifactDraft = (page: Page, number: number) => artifactPanel(page).locator(`ol#artifact-drafts > li#artifact-draft-${number}`);
 /** The five draft kinds: the request text, the label every draft shows and the anchor slug (the PRD keeps `artifact-draft-{n}`). */
@@ -3209,6 +3355,28 @@ export const artifactDraftId = (kind: ArtifactKind, number: number) => `artifact
 export const artifactDraftOf = (page: Page, kind: ArtifactKind, number: number) => artifactPanel(page).locator(`ol#artifact-drafts > li#${artifactDraftId(kind, number)}`);
 /** The status badges of draft `number` of `kind` on the open S-10, in order. */
 export const artifactBadgesOf = (page: Page, kind: ArtifactKind, number: number) => artifactDraftOf(page, kind, number).locator(`ul#${artifactDraftId(kind, number)}-status > li`);
+/** The summaries of a draft's two on-demand details: its generated text and its lineage. */
+export const draftDetailNames = { text: "Draft text (generated, not the official wording)", sources: "Lineage" } as const;
+/**
+ * Opens the detail-disclosure of draft `number` of `kind` that holds its generated text (`text`) or its lineage (`sources`) — both closed by
+ * default, their content mounted — and returns what it shows: the body `pre` or the lineage list.
+ */
+export async function draftDetail(page: Page, kind: ArtifactKind, number: number, part: keyof typeof draftDetailNames): Promise<Locator> {
+  const id = artifactDraftId(kind, number);
+  const details = artifactDraftOf(page, kind, number).locator(`details#${id}-${part}[data-component="detail-disclosure"]`);
+  await expect(summaryOf(details).locator(".detail-disclosure__text")).toHaveText(draftDetailNames[part]);
+  if (!(await isOpen(details))) await summaryOf(details).click();
+  await expect(details).toHaveJSProperty("open", true);
+  const shown = details.locator(part === "text" ? `pre#${id}-body` : `ul#${id}-lineage`);
+  await expect(shown).toBeVisible();
+  return shown;
+}
+/** The closed detail-disclosure of draft `number` of `kind` that holds its text or its lineage (its content mounted but not shown). */
+export const draftDetailClosed = async (page: Page, kind: ArtifactKind, number: number, part: keyof typeof draftDetailNames) => {
+  const id = artifactDraftId(kind, number);
+  await expect(artifactDraftOf(page, kind, number).locator(`details#${id}-${part}[data-component="detail-disclosure"]`)).toHaveJSProperty("open", false);
+  await expect(artifactDraftOf(page, kind, number).locator(part === "text" ? `pre#${id}-body` : `ul#${id}-lineage`)).toBeHidden();
+};
 /** The five template section headings of a generated draft, in order. */
 export const draftSectionHeadings = ["Official decision", "Conditions and uncertainty", "Premises and evidence", "Open dissent and unresolved points", "Unconfirmed"];
 
@@ -3235,12 +3403,19 @@ export async function decisionText(page: Page, topic: string) {
   return decisionPanelText(page);
 }
 
-/** The accessible name of the S-10 generation form and its disclosure. */
+/** The accessible name of the S-10 generation form, and the names of the openers of the S-10 forms (`WORKBENCH_FORMS`, the delivery's `NUMBERED_FORMS`). */
 export const artifactForm = "Generate an artifact draft";
+export const generateOpen = WORKBENCH_FORMS[artifactForm].opener;
+export const chooseOpen = WORKBENCH_FORMS["Choose the handoff"].opener;
+export const deliveryOpen = NUMBERED_FORMS[1].form.opener;
+/** The generation's reason while there is no official content: its opener is blocked with it and does not open. */
+export const noOfficialReason = "Official content is required before generating an artifact draft.";
 
 /**
- * Runs `navigate` (by default a visit to the topic's S-10) and returns the artifacts read the screen applied, picked by its
- * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
+ * Runs `navigate` (by default a visit to the topic's artifact drafts screen) and returns the artifacts read the screen applied, picked by its
+ * `data-reflected-cursor`. `navigate` may instead follow the navigation or a link to the screen, but it must start an artifacts read: the frame
+ * starts it on the first visit to either screen of the artifacts area and keeps it, so a later router move back applies no new read (use
+ * `readAgainApplied` then).
  */
 export async function openArtifacts<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.artifacts(topic))): Promise<AppliedRead<T>> {
   return openAppliedRead<T>(page, artifactPanel(page), "read_artifacts_reflected", topic, navigate);
@@ -3251,31 +3426,52 @@ export async function artifactsRead<T>(page: Page, accept: (value: T) => boolean
   return settledRead<T>(page, "read_artifacts_reflected", accept, timeout);
 }
 
-/** Reloads the open S-10 through its button and returns the read it applied. */
+/** Reads the open artifact drafts screen again through the context header's `Read again` and returns the artifacts read it applied. */
 export async function reloadArtifacts<T>(page: Page): Promise<T> {
-  return reloadReflected<T>(page, artifactPanel(page), "Reload artifacts", "read_artifacts_reflected");
+  return readAgainReflected<T>(page, artifactPanel(page), "read_artifacts_reflected");
 }
 
 /** The request body the S-10 generation form sends. */
 export type GenerateRequest = { command_id: string; topic_id: string; kind: string; topic_version: number; official_version: number; generated_version: number };
+/** The answer to a generation, an update or a mark: the number of the draft generated, created or marked. */
+export type ArtifactReceipt = { version: number; cursor: string };
+/** A confirmed S-10 command: the server's response, the request the browser sent, its body and the parsed answer. */
+export type ArtifactCommand<P> = { response: Response; request: Request; payload: { request: P }; result: ArtifactReceipt };
 
-/** Chooses `kind` explicitly in the closed form and presses Generate, without waiting for the response. */
-export async function submitGenerate(page: Page, kind: ArtifactKind) {
+/** Opens the generation form (when closed) and chooses `kind` explicitly, without submitting. */
+export async function fillGenerate(page: Page, kind: ArtifactKind): Promise<Locator> {
   const generating = await form(artifactPanel(page), artifactForm);
   await generating.getByRole("combobox", { name: "Draft kind", exact: true }).selectOption(artifactKinds[kind].request);
-  await generating.getByRole("button", { name: "Generate draft", exact: true }).click();
+  return generating;
 }
 
-/** Chooses `kind` in the closed form and presses Generate; returns the browser's request body and the server response. */
-export async function generateKind(page: Page, kind: ArtifactKind) {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("generate_artifact")),
-    submitGenerate(page, kind),
-  ]);
-  return { response, request: response.request(), payload: response.request().postDataJSON() as { request: GenerateRequest } };
+/** Chooses `kind` explicitly in the generation form and presses Generate, without waiting for the response. */
+export async function submitGenerate(page: Page, kind: ArtifactKind) {
+  await (await fillGenerate(page, kind)).getByRole("button", { name: "Generate draft", exact: true }).click();
 }
 
-/** Chooses PRD in the closed form and presses Generate; returns the browser's request body and the server response. */
+/**
+ * Submits the filled S-10 form `target` named `name` as `submitForm` does with `wait` (it closes, says so beside its opener and the focus lands
+ * on the generated, updated or marked draft) and returns the server's response with the request the browser sent (an unknown outcome's same
+ * submission is confirmed through it: its request is the kept one, byte for byte).
+ */
+export async function artifactSubmit<P>(page: Page, target: Locator, name: string, wait: SubmitWait): Promise<ArtifactCommand<P>> {
+  const posted = page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(wait.post));
+  const result = await submitForm<ArtifactReceipt>(page, target, name, wait);
+  const response = await posted;
+  return { response, request: response.request(), payload: response.request().postDataJSON() as { request: P }, result };
+}
+
+/**
+ * Generates a draft of `kind` through the generation form: it closes, says `{Kind} draft v{n} generated.` and the focus lands on the new draft
+ * once the artifacts read that holds it is drawn. Returns the response, the request the browser sent and its body.
+ */
+export async function generateKind(page: Page, kind: ArtifactKind): Promise<ArtifactCommand<GenerateRequest>> {
+  const generating = await fillGenerate(page, kind);
+  return artifactSubmit<GenerateRequest>(page, generating, artifactForm, artifactCommit("generate_artifact"));
+}
+
+/** Generates a PRD draft as `generateKind` does. */
 export const generatePrd = (page: Page) => generateKind(page, "prd");
 
 // Artifact impact review (S-10 and S-09, entry 2; crates/web/src/{artifacts,impact}.rs, crates/application/src/services/artifact_generated/impact.rs).
@@ -3299,7 +3495,8 @@ export const impactLines = (impact: ArtifactImpactRead) => ({
 });
 export const impactReviewHeading = "Artifact impact review";
 export const noDraftImpacts = "No recorded impacts for this draft.";
-export const openChange = "Open recorded change (S-09)";
+/** The link of an impact of a draft to the impact area's change row that records it. */
+export const openChange = "Open the recorded change";
 /** The link of a generated draft part on an impact row or a concept correction's impact to the draft on the artifacts screen. */
 export const openDraft = "Open the artifact draft";
 export const generatedDraftsHeading = "Generated artifact drafts";
@@ -3308,22 +3505,27 @@ export const affectedUndetermined = "Affected part: undetermined";
 /** The S-09 line of an import's recorded impact: its own number and version, and no part. */
 export const importedImpactText = (number: number, version: number) => `${recordedImpact} Linked artifact ${number}, version ${version}: marked affected by this change. The artifact itself is unchanged. ${affectedUndetermined}`;
 
-// Artifact update and official mark (S-10, entry 3; crates/web/src/artifacts.rs, crates/application/src/services/artifact_generated/revise.rs).
-/** The accessible names of the S-10 update and mark forms and their disclosures. */
+// Artifact update and official mark (S-10, entry 3; crates/web/src/artifact_forms.rs, crates/application/src/services/artifact_generated/revise.rs).
+/** The accessible names of the S-10 update and mark forms, and of their openers on each kind's newest draft. */
 export const artifactUpdateForm = "Update affected parts";
 export const artifactMarkForm = "Mark as official artifact";
+export const artifactUpdateOpen = WORKBENCH_FORMS[artifactUpdateForm].opener;
+export const artifactMarkOpen = WORKBENCH_FORMS[artifactMarkForm].opener;
 /** The independent status badges of a draft. */
 export const artifactStatus = {
   draft: "Artifact status: Draft", marked: "Artifact status: Official-marked artifact", superseded: "Artifact status: Superseded", reviewNeeded: "Review needed", undetermined: affectedUndetermined,
 } as const;
-/** The sentence beside every draft's status and above the mark form. */
-export const markBoundary = "Official-marked artifact is a member's artifact label, not an S-08 official decision, agreement, or fact verification.";
+/** The sentence beside every draft's status and above the mark form (it names no surface code: crates/web/src/i18n/en.rs `MarkBoundary`). */
+export const markBoundary = "Official-marked artifact is a member's artifact label, not an official decision, agreement, or fact verification.";
 /** The mark form's confirmation of the exact version on screen. */
 export const markConfirm = (version: number, label = "PRD") => `I reviewed ${label} draft v${version} as shown and mark this exact version`;
 /** The recorded mark of a draft. */
 export const markFact = (handle: string, topicVersion: number) => `Marked as an official artifact by ${handle} at Topic v${topicVersion}.`;
-/** The line of a retained update or mark request beside its recovery. */
-export const reviewedRequest = (version: number, label = "PRD") => `Your retained request is for ${label} draft v${version} as you reviewed it.`;
+/** The update form's line of the draft its request is pinned to (from the first touch on, whatever later reads show). */
+export const reviewedRequest = (version: number, label = "PRD") => `Your request is for ${label} draft v${version} as you reviewed it.`;
+/** The submit buttons of the update and mark forms: they name the pinned draft. */
+export const updateButton = (version: number, label = "PRD") => `Update ${label} draft v${version}`;
+export const markButton = (version: number, label = "PRD") => `Mark ${label} draft v${version} as an official artifact`;
 /** The request bodies the S-10 update and mark forms send. */
 export type UpdateRequest = { command_id: string; topic_id: string; kind: string; base_version: number; topic_version: number; official_version: number; generated_version: number };
 export type MarkRequest = { command_id: string; topic_id: string; kind: string; version: number; topic_version: number; official_version: number; generated_version: number };
@@ -3341,10 +3543,14 @@ export function artifactBadgeTexts(draft: ArtifactStatusRead): string[] {
   ];
 }
 
-/** Opens the closed update form and presses the update of newest draft `version` of `kind`, without waiting for the response. */
+/** Opens the update form on newest draft `version` of `kind` (when closed); it has no field, only the draft and parts it is pinned to. */
+export async function fillUpdate(page: Page, version: number, kind: ArtifactKind = "prd"): Promise<Locator> {
+  return form(artifactDraftOf(page, kind, version), artifactUpdateForm);
+}
+
+/** Opens the update form on newest draft `version` of `kind` and presses its update, without waiting for the response. */
 export async function submitUpdate(page: Page, version: number, kind: ArtifactKind = "prd") {
-  const updating = await form(artifactPanel(page), artifactUpdateForm);
-  await updating.getByRole("button", { name: `Update ${artifactKinds[kind].label} draft v${version}`, exact: true }).click();
+  await (await fillUpdate(page, version, kind)).getByRole("button", { name: updateButton(version, artifactKinds[kind].label), exact: true }).click();
 }
 
 /** Updates newest draft `version` of `kind` through S-10; returns the browser's request body and the server response, whatever it is. */
@@ -3356,12 +3562,25 @@ export async function updateDraft(page: Page, version: number, kind: ArtifactKin
   return { response, request: response.request(), payload: response.request().postDataJSON() as { request: UpdateRequest } };
 }
 
-/** Opens the closed mark form, confirms the review of `version` of `kind` and presses its mark, without waiting for the response. */
+/**
+ * Updates newest draft `version` of `kind` and requires the confirmation: the form closes, its opener goes (the new draft asks nothing), it says
+ * `{Kind} draft v{n} created by the update.` and the focus lands on the new draft once the artifacts read that holds it is drawn.
+ */
+export async function updatedDraft(page: Page, version: number, kind: ArtifactKind = "prd"): Promise<ArtifactCommand<UpdateRequest>> {
+  const updating = await fillUpdate(page, version, kind);
+  return artifactSubmit<UpdateRequest>(page, updating, artifactUpdateForm, artifactCommit("update_artifact", updateButton(version, artifactKinds[kind].label)));
+}
+
+/** Opens the mark form on newest draft `version` of `kind` (when closed) and confirms the review of exactly that version, without submitting. */
+export async function fillMark(page: Page, version: number, kind: ArtifactKind = "prd"): Promise<Locator> {
+  const marking = await form(artifactDraftOf(page, kind, version), artifactMarkForm);
+  await marking.getByRole("checkbox", { name: markConfirm(version, artifactKinds[kind].label), exact: true }).check();
+  return marking;
+}
+
+/** Confirms the review of newest draft `version` of `kind` in its mark form and presses its mark, without waiting for the response. */
 export async function submitMark(page: Page, version: number, kind: ArtifactKind = "prd") {
-  const marking = await form(artifactPanel(page), artifactMarkForm);
-  const { label } = artifactKinds[kind];
-  await marking.getByRole("checkbox", { name: markConfirm(version, label), exact: true }).check();
-  await marking.getByRole("button", { name: `Mark ${label} draft v${version} as an official artifact`, exact: true }).click();
+  await (await fillMark(page, version, kind)).getByRole("button", { name: markButton(version, artifactKinds[kind].label), exact: true }).click();
 }
 
 /** Marks newest draft `version` of `kind` through S-10; returns the browser's request body and the server response, whatever it is. */
@@ -3371,6 +3590,15 @@ export async function markDraft(page: Page, version: number, kind: ArtifactKind 
     submitMark(page, version, kind),
   ]);
   return { response, request: response.request(), payload: response.request().postDataJSON() as { request: MarkRequest } };
+}
+
+/**
+ * Marks newest draft `version` of `kind` and requires the confirmation: the form closes, its opener goes (the draft is marked), it says
+ * `{Kind} draft v{n} marked as an official artifact.` and the focus lands on the marked draft once the artifacts read that shows it is drawn.
+ */
+export async function markedDraft(page: Page, version: number, kind: ArtifactKind = "prd"): Promise<ArtifactCommand<MarkRequest>> {
+  const marking = await fillMark(page, version, kind);
+  return artifactSubmit<MarkRequest>(page, marking, artifactMarkForm, artifactCommit("mark_artifact", markButton(version, artifactKinds[kind].label)));
 }
 
 /**
@@ -3711,14 +3939,26 @@ export async function signInMembers(pages: Page[]) {
   }
 }
 
-// External handoff preview (S-10 sub-screen at `/topics/{topic}/handoff`; crates/web/src/artifacts/handoff.rs, crates/wire/src/delivery.rs).
+// External handoff (S-10: the artifacts area's external handoff screen at `/topics/{topic}/handoff`; crates/web/src/{handoff_area,handoff_forms}.rs,
+// crates/wire/src/delivery.rs).
 export const handoffPanel = (page: Page) => page.locator('section[data-component="handoff"]');
-/** The accessible name of the handoff form and the summary of its disclosure. */
+/** The handoff screen's summary, its first part: the same export and delivery lines as the artifact panel's summary. */
+export const handoffSummary = (page: Page) => handoffPanel(page).locator("section#handoff-summary");
+/** The accessible name of the on-demand choice form (`Choose what to hand off` opens it). */
 export const handoffForm = "Choose the handoff";
+/** The preview's result section (focused when it arrives while no field of the choice is being edited). */
+export const handoffResult = (page: Page) => handoffPanel(page).locator("section#handoff-result");
+/** The execution area after a shown preview, or while an export's outcome is unknown: its notice, `Export bundle` and its status line. */
+export const exportArea = (page: Page) => handoffPanel(page).locator("section#handoff-export");
+export const exportButton = (page: Page) => handoffPanel(page).locator("button#handoff-export-button");
+export const exportStatus = (page: Page) => handoffPanel(page).locator("#handoff-export-status");
+/** The answer of a confirmed export: its line, the bytes and their download and copy (focused when the export is confirmed). */
+export const exportResult = (page: Page) => handoffPanel(page).locator("section#handoff-export-result");
 
 /**
  * Runs `navigate` (by default a visit to the topic's handoff screen) and returns the candidate read the screen applied, picked by its
- * `data-reflected-cursor`. `navigate` may instead follow the S-10 link.
+ * `data-reflected-cursor`. `navigate` may instead follow a link to the screen, but it must start a handoff read: the frame starts it on the first
+ * visit to either screen of the artifacts area and keeps it, so a move from the artifact drafts applies no new read (use `readAgainApplied` then).
  */
 export async function openHandoff<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.handoff(topic))): Promise<AppliedRead<T>> {
   return openAppliedRead<T>(page, handoffPanel(page), "read_handoff_candidates_reflected", topic, navigate);
@@ -3729,7 +3969,12 @@ export async function handoffRead<T>(page: Page, accept: (value: T) => boolean, 
   return settledRead<T>(page, "read_handoff_candidates_reflected", accept, timeout);
 }
 
-/** Presses "Preview bundle" in the (opened) handoff form and returns the request body the browser sent and the server's answer, whatever it is. */
+/** Reads the open handoff screen again through the context header's `Read again` and returns the candidate read it applied. */
+export async function reloadHandoff<T>(page: Page): Promise<T> {
+  return readAgainReflected<T>(page, handoffPanel(page), "read_handoff_candidates_reflected");
+}
+
+/** Presses "Preview bundle" in the choice form (opened when closed) and returns the request body the browser sent and the server's answer, whatever it is. */
 export async function handoffPreview<P>(page: Page): Promise<{ payload: { request: P }; request: Request; response: Response; text: string }> {
   const choose = await form(handoffPanel(page), handoffForm);
   const [response] = await Promise.all([
@@ -3743,12 +3988,14 @@ export async function handoffPreview<P>(page: Page): Promise<{ payload: { reques
 export const handoffRecords = (page: Page) => handoffPanel(page).locator('section#handoff-records[data-component="handoff-records"]');
 /** Export `n` of the handoff screen's records (a delivered one also shows its comparison with the topic now and its re-delivery chain, 7.10). */
 export const handoffRecord = (page: Page, n: number) => handoffRecords(page).locator(`ol#handoff-records-list > li#handoff-record-${n}`);
+/** The delivery statement form of export `n` (on its row, or at the end of the records when an unconfirmed one's row is outside the window). */
+export const deliveryForm = (page: Page, n: number) => handoffRecords(page).getByRole("form", { name: `Record the delivery of export ${n}`, exact: true });
 
-/** Presses "Export bundle" under the shown preview and returns the request body the browser sent and the server's answer, whatever it is. */
+/** Presses "Export bundle" in the execution area and returns the request body the browser sent and the server's answer, whatever it is. */
 export async function handoffExport<P>(page: Page): Promise<{ payload: { request: P }; request: Request; response: Response; text: string }> {
   const [response] = await Promise.all([
     page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("export_handoff")),
-    handoffPanel(page).locator("button#handoff-export-button").click(),
+    exportButton(page).click(),
   ]);
   return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), response, text: await response.text() };
 }
@@ -3812,31 +4059,45 @@ export const confirmBox = (page: Page, suffix: string) => handoffPanel(page).loc
 export const handoffRecordPart = (page: Page, n: number, name: "title" | "target" | "purpose" | "items" | "sha256" | "status") => handoffRecord(page, n).locator(`#handoff-record-${n}-${name}`);
 export const prepareButton = (page: Page, n: number) => handoffRecord(page, n).getByRole("button", { name: "Prepare a re-delivery", exact: true });
 
-export type Choice = { target?: string; purpose?: string; select?: string[]; confirm?: string[] };
+export type Choice = { target?: string; purpose?: string; select?: string[]; unselect?: string[]; confirm?: string[]; unconfirm?: string[] };
 
-/** Opens the closed handoff form and changes what `choice` names, without previewing. */
+/** Opens the choice form (when closed) and changes what `choice` names, without previewing. */
 export async function choose(page: Page, choice: Choice) {
   const handoff = await form(handoffPanel(page), handoffForm);
   if (choice.target !== undefined) await handoff.getByRole("textbox", { name: "External target", exact: true }).fill(choice.target);
   if (choice.purpose !== undefined) await handoff.getByRole("textbox", { name: "Purpose", exact: true }).fill(choice.purpose);
+  for (const suffix of choice.unselect ?? []) await selectBox(page, suffix).uncheck();
   for (const suffix of choice.select ?? []) await selectBox(page, suffix).check();
+  for (const suffix of choice.unconfirm ?? []) await confirmBox(page, suffix).uncheck();
   for (const suffix of choice.confirm ?? []) await confirmBox(page, suffix).check();
 }
 
-/** Fills the closed delivery form of export `n` and presses "Record delivery". */
-export async function stateDelivery(page: Page, n: number, date: string): Promise<void> {
-  const statement = await form(handoffRecords(page), `Record the delivery of export ${n}`);
-  await statement.locator(`input#handoff-delivery-${n}-date`).fill(date);
-  await statement.locator(`input#handoff-delivery-${n}-ack`).check();
-  await statement.getByRole("button", { name: "Record delivery", exact: true }).click();
+/** Opens the delivery statement form of export `n` from its row (when closed) and fills its date and acknowledgement, without submitting. */
+export async function fillDelivery(page: Page, n: number, date: string, acknowledged = true): Promise<Locator> {
+  const statement = await form(handoffRecord(page, n), `Record the delivery of export ${n}`);
+  await statement.getByLabel("Delivered on", { exact: true }).fill(date);
+  await statement.getByRole("checkbox").setChecked(acknowledged);
+  return statement;
 }
 
-/** A successful preview whose shown bytes are exactly the answer's JSON and whose SHA-256 this helper computes over those bytes; returns the parsed answer and the request the browser sent. */
+/**
+ * States the delivery of export `n` on `date`: the form closes, its opener goes, it says `Delivery of export {n} recorded.` and the focus lands
+ * on the row once the handoff read that shows the delivery is drawn.
+ */
+export async function stateDelivery(page: Page, n: number, date: string): Promise<void> {
+  await submitForm(page, await fillDelivery(page, n, date), `Record the delivery of export ${n}`, deliveryCommit);
+}
+
+/**
+ * A successful preview whose shown bytes are exactly the answer's JSON and whose SHA-256 this helper computes over those bytes, its result
+ * focused (nothing in the choice was being edited); returns the parsed answer and the request the browser sent.
+ */
 export async function previewedHandoff<V extends { bundle_json: string | null; bundle_sha256: string | null }, R = object>(page: Page): Promise<{ value: V; request: R }> {
   const sent = await handoffPreview<R>(page);
   expect(sent.response.ok(), sent.text).toBe(true);
   const value = JSON.parse(sent.text) as V;
-  await expect(handoffPanel(page).locator("section#handoff-result")).toBeVisible();
+  await expect(handoffResult(page)).toBeVisible();
+  await expect(handoffResult(page)).toBeFocused();
   if (value.bundle_json !== null) {
     expect(await handoffPanel(page).locator("pre#handoff-bundle-json").textContent()).toBe(value.bundle_json);
     expect(value.bundle_sha256).toBe(createHash("sha256").update(value.bundle_json).digest("hex"));
@@ -3844,10 +4105,11 @@ export async function previewedHandoff<V extends { bundle_json: string | null; b
   return { value, request: sent.payload.request };
 }
 
-/** A successful export: the answer's receipt, after the browser sent the request. */
+/** A successful export: the answer's receipt, after the browser sent the request, with the export's result focused. */
 export async function exportedHandoff<P = object>(page: Page): Promise<{ receipt: { export: number; bundle_sha256: string; bundle_json: string | null }; request: P }> {
   const sent = await handoffExport<P>(page);
   expect(sent.response.ok(), sent.text).toBe(true);
+  await expect(exportResult(page)).toBeFocused();
   return { receipt: JSON.parse(sent.text) as { export: number; bundle_sha256: string; bundle_json: string | null }, request: sent.payload.request };
 }
 
@@ -3856,17 +4118,76 @@ export async function notified(page: Page, topic: string, kind: string): Promise
   return (await events(page)).filter(entry => entry.notification.kind === kind && entry.notification.topic_id === topic).length;
 }
 
+/**
+ * Before the page loads, keeps every `EventSource` the app opens in `window.liveSources`, so a test can deliver the frame a reconnect starts
+ * with. (The server side of the reconnect, `Last-Event-ID` -> first frame `access_recheck`, is proven by `live-updates.spec.ts`.)
+ */
+export async function captureSources(page: Page) {
+  await page.addInitScript(() => {
+    const Native = window.EventSource;
+    const sources: EventSource[] = [];
+    Reflect.set(window, "liveSources", sources);
+    function Captured(this: unknown, url: string | URL, init?: EventSourceInit) {
+      const source = new Native(url, init);
+      const types: string[] = [];
+      Reflect.set(window, "listenerTypes", types);
+      const add = source.addEventListener.bind(source) as (type: string, listener: EventListener) => void;
+      source.addEventListener = ((type: string, listener: EventListener) => { types.push(type); const wrapped: EventListener = event => { Reflect.set(window, "handled", ((Reflect.get(window, "handled") as number) ?? 0) + 1); listener(event); }; add(type, wrapped); }) as typeof source.addEventListener;
+      sources.push(source);
+      return source;
+    }
+    Captured.prototype = Native.prototype;
+    Object.assign(Captured, { CONNECTING: Native.CONNECTING, OPEN: Native.OPEN, CLOSED: Native.CLOSED });
+    Reflect.set(window, "EventSource", Captured);
+  });
+}
+
+/**
+ * The live connection's reconnect starts with an `access_recheck` frame, which resets the app's protected state (the protected area remounts;
+ * the app layout's kept handoff commands survive it). Delivers a frame the app cannot parse (the same reset) to every connection
+ * `captureSources` captured.
+ */
+export async function reconnect(page: Page) {
+  const delivered = await page.evaluate(() => {
+    const sources = Reflect.get(window, "liveSources") as EventSource[];
+    for (const source of sources) source.dispatchEvent(new MessageEvent("change", { data: "access recheck" }));
+    return sources.length;
+  });
+  expect(delivered).toBeGreaterThan(0);
+}
+
+/**
+ * `text` (an element's `innerText`) without the paragraphs that read exactly one of `sentences`, each with the blank line that separates it from
+ * what comes before it (a `p` is set apart by one blank line in `innerText`): what one member reads beside a shared record (its own success
+ * sentence, why it cannot use an action) taken out, the rest is compared byte for byte, blank lines included.
+ */
+export function withoutParagraphs(text: string, sentences: string[]): string {
+  const kept: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!sentences.includes(line)) {
+      kept.push(line);
+      continue;
+    }
+    expect(kept.at(-1), `a blank line before "${line}"`).toBe("");
+    kept.pop();
+  }
+  return kept.join("\n");
+}
+
 /** The comparison block of delivered export `n` (what changed since delivery) and its rows. */
 export const handoffCompare = (page: Page, n: number) => handoffRecord(page, n).locator(`#handoff-record-${n}-compare`);
 export const handoffChanges = (page: Page, n: number) => handoffRecord(page, n).locator(`ul#handoff-record-${n}-changes > li`);
-/** The fixed sentences of a delivered export's record and its comparison block (crates/web/src/artifacts/handoff/{compare,records}.rs). */
+/** The fixed sentences of a delivered export's record and its comparison block (crates/web/src/handoff_area.rs). */
 export const notRecorded = "Not recorded as delivered.";
 export const compareHeading = "Delivered version vs current";
 export const noChange = "No recorded change to the delivered items since export.";
 export const changedHead = "Changed since delivery. The recipient still has the delivered version.";
 export const noRecall = "IdeaPot did not notify anyone outside and cannot recall, change or delete copies already given outside. A re-delivery adds a new copy; it does not replace earlier ones.";
-/** The alert a removed member's screen shows instead of the topic. */
-export const topicUnavailable = (page: Page) => page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ });
+/** The execution area's blocked reasons: before a shown preview there is no area at all; a preview with an unconfirmed item blocks the export. */
+export const confirmAndPreview = "Confirm every chosen item and preview again before exporting.";
+/** The export's line once it is confirmed, and its line once the bytes can no longer be shown (only the record's number is). */
+export const exportedLine = (n: number, sha: string) => `Exported as export ${n}. Bundle SHA-256: ${sha}`;
+export const recordedLine = (n: number) => `Recorded as export ${n} earlier. The topic has changed since, so the bundle is not shown again. Preview again to export the current version.`;
 
 // Online material (S-05 "Online material" input; crates/web/src/online_material.rs, crates/wire/src/connector.rs) and the
 // test-kit fake source `connector-fake` (documents on 8090 behind the allowed origins, control API on 8091 for Playwright only).

@@ -2544,3 +2544,76 @@ fn every_summary_line_leads_to_its_part_of_the_screen() {
     assert_eq!(SummaryLine::People(2).target(), "#impact-changes");
     assert_eq!(SummaryLine::Objections(1).target(), "#impact-scope");
 }
+
+#[derive(Clone, PartialEq, Props)]
+struct DraftListProps {
+    text: Text,
+}
+
+/// The generated draft parts of one change row, in `text`'s locale.
+#[component]
+fn DraftListHarness(props: DraftListProps) -> Element {
+    use_context_provider(|| props.text.locale());
+    let reached = |part: Option<&str>| ideapot_wire::artifact::ArtifactImpactWire {
+        kind: "PRD".into(),
+        draft_version: 2,
+        official_version: 1,
+        generated_topic_version: 3,
+        current_topic_version: 4,
+        part: part.map(Into::into),
+        reconsideration: None,
+        cause: "Invariant 1 was revised: version 1 → 2.".into(),
+        change_topic_version: Some(4),
+    };
+    rsx! {
+        GeneratedDraftList {
+            topic_id: topic(),
+            id: "impact-change-v4".to_owned(),
+            drafts: vec![reached(Some("Premises and evidence")), reached(None)],
+        }
+    }
+}
+
+/// The generated draft parts of one change row in `text`'s locale (the
+/// Korean rendering is `locale_ssr_tests`'s).
+pub(crate) fn render_draft_list(text: Text) -> String {
+    let mut dom = VirtualDom::new_with_props(DraftListHarness, DraftListProps { text });
+    dom.rebuild_in_place();
+    dioxus_ssr::render(&dom)
+}
+
+#[test]
+fn generated_draft_lines_come_from_the_catalog() {
+    let html = render_draft_list(Text::english());
+    assert_in_order(
+        &html,
+        &[
+            "PRD draft v2",
+            "<p>Affected part: Premises and evidence</p>",
+            "<p>Cause: Invariant 1 was revised: version 1 → 2.</p>",
+            "href=\"/topics/00000000-0000-0000-0000-000000000007/artifacts#artifact-draft-2\"",
+            "Open the artifact draft</a>",
+            "PRD draft v2",
+            "<p>Affected part: undetermined</p>",
+        ],
+    );
+    // The link is the in-app link of the frame (its class and address kept).
+    assert!(
+        html.contains("<a class=\"link-control\" href=\"/topics/00000000-0000-0000-0000-000000000007/artifacts#artifact-draft-2\">"),
+        "{html}"
+    );
+    // Every line but the server's cause and the part's heading is the
+    // catalog's (the Korean list: `locale_ssr_tests`).
+    for line in [
+        en(Msg::AffectedPart {
+            part: Some("Premises and evidence".into()),
+        }),
+        en(Msg::ImpactCause {
+            cause: "Invariant 1 was revised: version 1 → 2.".into(),
+        }),
+        en(Msg::AffectedPart { part: None }),
+    ] {
+        assert!(html.contains(&format!("<p>{line}</p>")), "{line}: {html}");
+    }
+    assert!(html.contains(&en(Msg::OpenTheArtifactDraft)), "{html}");
+}

@@ -534,12 +534,26 @@ fn StoresHarness() -> Element {
         concepts,
         impact,
         executions,
+        artifacts: crate::topic_frame::use_artifacts_read_from(
+            "topic".into(),
+            triggers,
+            latch,
+            unanswered,
+        ),
+        handoff_read: crate::topic_frame::use_handoff_read_from(
+            "topic".into(),
+            triggers,
+            latch,
+            unanswered,
+        ),
         understanding_forms: crate::understanding_forms::use_understanding_forms(
             understanding_revision,
         ),
         agreement_forms: crate::agreement_forms::use_agreement_forms(agreement_revision),
         concept_forms: crate::concept_forms::use_concept_forms(probe.revision),
         impact_forms: forms,
+        artifact_forms: crate::artifact_forms::use_artifact_forms(probe.revision),
+        handoff: crate::handoff_forms::use_idle_handoff("topic".into()),
         assistant,
         sharing: crate::sharing_preview::use_sharing_state(assistant.session, use_signal(|| 0_u64)),
         expert: crate::expert_records::use_expert_state(assistant.session_revision),
@@ -2793,6 +2807,8 @@ fn decision_reads(read: TopicAgreementWire) -> LandingReads {
         concepts: None,
         impact: None,
         executions: None,
+        artifacts: None,
+        handoff: None,
     }
 }
 

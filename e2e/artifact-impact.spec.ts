@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
-  affectedUndetermined, artifactDraft, artifactImpactKeys, artifactImpacts, artifactPanel, artifactsRead, correctClientStatement, correctionRow, executionItem, executionRequest, goToArea,
-  generatedDrafts, generatedDraftsHeading, generatePrd, haltedOpen, haltedState, impactChange, impactLines, impactReview, impactReviewHeading, importArtifact, importedImpactText, importedImpacts,
-  linkArtifact, live, noDraftImpacts, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openDraft, openImpactReview, recordClientOpinion,
-  recordLaterStatement, refusedTopicRead, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, utcDay, workbench,
+  affectedUndetermined, areaRoot, artifactDraft, artifactImpactKeys, artifactImpacts, artifactPanel, artifactsRead, correctClientStatement, correctionRow, executionItem, executionRequest,
+  goToArea, generatedDrafts, generatedDraftsHeading, generatePrd, haltedOpen, haltedState, impactChange, impactLines, impactReview, impactReviewHeading, importArtifact, importedImpactText,
+  importedImpacts, linkArtifact, live, noDraftImpacts, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openDraft, openImpactReview, readAgainApplied,
+  readyArtifacts, readyImpact, recordClientOpinion, recordLaterStatement, refusedTopicRead, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, topicRefused, utcDay, workbench,
 } from "./support";
 import type { ArtifactImpactRead, ArtifactImport } from "./support";
 
@@ -127,8 +127,10 @@ test("a revised invariant a draft listed reaches only its part on S-10 and S-09 
     expect(review.text).not.toContain(imported!.artifact_id);
 
     // An invariant proposed and revised after the draft was never listed in it: no part is named, the first impact is unchanged.
-    await openArtifacts<ArtifactsRead>(owner, topic, () => generatedItems.first().getByRole("link", { name: openDraft, exact: true }).click());
+    // The link is a router move inside the frame back to the artifact drafts (their read is the frame's since the first visit).
+    await generatedItems.first().getByRole("link", { name: openDraft, exact: true }).click();
     await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/artifacts#artifact-draft-1$`));
+    await readyArtifacts(owner);
     // The deep link scrolls the draft's own heading into view.
     await expect(artifactDraft(owner, 1).getByRole("heading", { name: "PRD draft v1", exact: true })).toBeInViewport();
     const ownerNext = artifactsRead<ArtifactsRead>(owner, value => impactsOf(value.drafts[0]).length === 2);
@@ -155,7 +157,11 @@ test("a revised invariant a draft listed reaches only its part on S-10 and S-09 
       await expect(items.nth(1).locator('[data-record-kind="impact_part"]')).toHaveText(affectedUndetermined);
       await expect(items.nth(0).locator('[data-record-kind="impact_part"]')).toHaveText(impactLines(impact).part);
     }
-    const later09 = await openImpactReview<ImpactReviewRead>(owner, topic, () => artifactImpacts(owner, 1).nth(1).getByRole("link", { name: openChange, exact: true }).click());
+    // Back to the impact area by its link: the frame's impact read runs since the first visit, so the header's Read again names the read shown.
+    await artifactImpacts(owner, 1).nth(1).getByRole("link", { name: openChange, exact: true }).click();
+    await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-change-v${second.change_topic_version}$`));
+    await readyImpact(owner);
+    const later09 = await readAgainApplied<ImpactReviewRead>(owner, impactReview(owner), "read_impact_review_reflected");
     expect(later09.value.changes.find(candidate => candidate.topic_version === second.change_topic_version)!.generated_drafts).toEqual([second]);
     await expect(generatedDrafts(owner, second.change_topic_version!).first()).toContainText(affectedUndetermined);
     await expect(importedImpacts(owner, second.change_topic_version!)).toHaveCount(0);
@@ -355,9 +361,8 @@ test("a draft from before any invariant shows an undetermined impact only, priva
     }
     onlyIds(JSON.stringify(ownerLive.value.drafts), unique, []);
 
-    // The observer is not a member of the outside topic: the same "not found" on S-10 and S-09, and the topic reads as before.
-    await observer.goto(routes.artifacts(outside.topic));
-    await expect(observer.getByText("Topic unavailable", { exact: true })).toBeVisible();
+    // The observer is not a member of the outside topic: the same frame refusal and "not found" on S-10 and S-09, and the topic reads as before.
+    const refusedArtifacts = await refusedTopicRead(observer, routes.artifacts(outside.topic), outside.topic);
     await noLeaks(observer, [impact.cause, "Artifact impact review"]);
     // S-09 is the frame's: its one refusal screen, the same answer as for a topic that does not exist, and no impact area at all.
     const refused = await refusedTopicRead(observer, routes.impact(outside.topic), outside.topic);
@@ -366,6 +371,7 @@ test("a draft from before any invariant shows an undetermined impact only, priva
     expect(refused).not.toContain(outside.topic);
     const unknown = randomUUID();
     expect(await refusedTopicRead(observer, routes.impact(unknown), unknown)).toBe(refused);
+    expect(refusedArtifacts).toBe(refused);
     expect(stripRead((await openArtifacts<ArtifactsRead>(owner, outside.topic)).value)).toEqual(stripRead(outsideBefore));
 
     // A withdrawn input the draft cites blocks the draft and its protected impact on S-10 and on S-09.
@@ -392,8 +398,9 @@ test("a draft from before any invariant shows an undetermined impact only, priva
     // A removed member loses the drafts and their impacts at once.
     await openArtifacts<ArtifactsRead>(consultant, topic);
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", CONSULTANT]);
-    await expect(consultant.getByText("Topic unavailable", { exact: true })).toBeVisible(live);
-    await expect(artifactPanel(consultant).locator("#artifact-drafts")).toHaveCount(0);
+    await expect(topicRefused(consultant)).toBeVisible(live);
+    await expect(consultant.locator("#artifact-drafts")).toHaveCount(0);
+    await expect(areaRoot(consultant, "artifacts")).toHaveCount(0);
     await noLeaks(consultant, [impact.cause, impactReviewHeading, unavailable]);
   } finally {
     await fixture.close();

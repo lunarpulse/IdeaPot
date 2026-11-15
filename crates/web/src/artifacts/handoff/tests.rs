@@ -1,4 +1,8 @@
 use super::*;
+use crate::command::CONFLICT;
+use crate::handoff_area::{ItemChoices, PreviewResult, PreviewResultProps};
+use crate::handoff_forms::*;
+use crate::i18n::Msg;
 use crate::test_support::has_uuid;
 
 fn topic() -> Uuid {
@@ -93,65 +97,57 @@ fn selection(item: HandoffItemWire, confirmed: bool) -> HandoffSelectionWire {
 
 #[test]
 fn fixed_wording_is_the_plans() {
-    assert_eq!(HANDOFF_LINK, "Prepare an external handoff (S-10)");
-    assert_eq!(BACK, "← Artifacts");
-    assert_eq!(HEADING, "External handoff (S-10)");
-    assert_eq!(SCOPE, "Choose what an external agent receives for its planning, implementation or review. Only items you select and confirm are included. Being visible to topic members never makes anything shareable outside.");
-    assert_eq!(BOUNDARY, "A handoff grants no permission to write to or execute anything in this product. Copies given outside cannot be recalled.");
-    assert_eq!(
-        PREVIEW_ONLY,
-        "Preview only. Nothing is exported, sent or recorded."
-    );
-    assert_eq!(FORM, "Choose the handoff");
-    assert_eq!(TARGET, "External target");
-    assert_eq!(
-        TARGET_HELP,
-        "Who will receive the bundle, for example an implementation agent."
-    );
-    assert_eq!(PURPOSE, "Purpose");
-    assert_eq!(ITEMS, "Items");
-    assert_eq!(
-        CONFIRM,
-        "Allow external sharing of this item and the lineage listed with it"
-    );
-    assert_eq!(EMPTY, "No items can be handed off yet.");
-    assert_eq!(PREVIEW, "Preview bundle");
-    assert_eq!(RELOAD, "Reload handoff");
-    assert_eq!(RETRY, "Retry handoff");
-    assert_eq!(INCLUDED, "Included");
-    assert_eq!(EXCLUDED, "Excluded and why");
-    assert_eq!(BUNDLE_JSON, "Bundle JSON (schema version 1)");
-    assert_eq!(
-        NOTHING_INCLUDED,
-        "Nothing would be included. See the reasons below."
-    );
-    assert_eq!(
-        STALE,
-        "The topic changed after this preview. Preview again before relying on it."
-    );
-    assert_eq!(LOADING, "Loading handoff…");
-    assert_eq!(LOAD_FAILED, "The handoff could not be loaded.");
-    assert_eq!(UNAVAILABLE, "Topic unavailable");
-    assert_eq!(
-        CONFLICT_TEXT,
-        "Not previewed: the topic changed while preparing the preview. Preview again."
-    );
-    assert_eq!(
-        SERVER_TEXTS,
-        [
-            "Enter the external target.",
-            "The external target must be one line without control characters.",
-            "The external target is too long (200 characters at most).",
-            "Enter the purpose.",
-            "The purpose can't contain control characters.",
-            "The purpose is too long (2000 characters at most).",
-            "Choose at least one item.",
-            "Choose at most 32 items.",
-            "Each item can be chosen once.",
-            "The selection changed. Reload the handoff and choose again.",
-            "The bundle is too large. Choose fewer items.",
-        ]
-    );
+    // The screen's sentences are the catalog's (and name no surface).
+    let en = crate::i18n::Text::english();
+    for (message, english) in [
+        (Msg::PrepareHandoff, "Prepare an external handoff"),
+        (Msg::BackToDrafts, "Back to the artifact drafts"),
+        (Msg::HandoffHeading, "External handoff"),
+        (Msg::HandoffScope, "Choose what an external agent receives for its planning, implementation or review. Only items you select and confirm are included. Being visible to topic members never makes anything shareable outside."),
+        (Msg::HandoffBoundary, "A handoff grants no permission to write to or execute anything in this product. Copies given outside cannot be recalled."),
+        (Msg::HandoffPreviewOnly, "Preview only. Nothing is exported, sent or recorded."),
+        (Msg::ChooseFormName, "Choose the handoff"),
+        (Msg::TargetLabel, "External target"),
+        (Msg::TargetHelp, "Who will receive the bundle, for example an implementation agent."),
+        (Msg::HandoffPurposeLabel, "Purpose"),
+        (Msg::ItemsLabel, "Items"),
+        (Msg::ItemConfirm, "Allow external sharing of this item and the lineage listed with it"),
+        (Msg::NoCandidates, "No items can be handed off yet."),
+        (Msg::PreviewSubmit, "Preview bundle"),
+        (Msg::IncludedHeading, "Included"),
+        (Msg::ExcludedHeading, "Excluded and why"),
+        (Msg::BundleJsonHeading, "Bundle JSON (schema version 1)"),
+        (Msg::NothingIncluded, "Nothing would be included. See the reasons below."),
+        (Msg::PreviewStale, "The topic changed after this preview. Preview again before relying on it."),
+        (Msg::HandoffLoading, "Loading handoff…"),
+        (Msg::HandoffLoadFailed, "The handoff could not be loaded."),
+        (Msg::PreviewConflict, "Not previewed: the topic changed while preparing the preview. Preview again."),
+        (Msg::PreviewFailed, "Not previewed: the preview could not be completed. Preview again."),
+    ] {
+        assert_eq!(en.get(message), english);
+    }
+    // The server's refusals of the choice are the table's rows for its
+    // three fields: exactly these, in the server's words.
+    let mut refusals: Vec<&str> = crate::workbench::SERVER_FIELD_ERRORS
+        .iter()
+        .filter_map(|(text, _)| preview_refusal(text))
+        .collect();
+    refusals.sort_unstable();
+    let mut expected = vec![
+        "Enter the external target.",
+        "The external target must be one line without control characters.",
+        "The external target is too long (200 characters at most).",
+        "Enter the purpose.",
+        "The purpose can't contain control characters.",
+        "The purpose is too long (2000 characters at most).",
+        "Choose at least one item.",
+        "Choose at most 32 items.",
+        "Each item can be chosen once.",
+        "The selection changed. Reload the handoff and choose again.",
+        "The bundle is too large. Choose fewer items.",
+    ];
+    expected.sort_unstable();
+    assert_eq!(refusals, expected);
     assert_eq!(
         HANDOFF_KINDS,
         &[
@@ -237,15 +233,6 @@ fn items_are_one_to_thirty_two_each_once() {
         Err(HANDOFF_DUPLICATE_ITEM),
         "a draft is keyed by its kind, as the server keys it"
     );
-}
-
-#[test]
-fn precheck_reports_the_first_problem_in_the_servers_order() {
-    let items = [selection(official(2), true)];
-    assert_eq!(precheck("", "", &[]), Err(HANDOFF_TARGET_MESSAGES[0]));
-    assert_eq!(precheck("agent", "", &[]), Err(HANDOFF_PURPOSE_MESSAGES[0]));
-    assert_eq!(precheck("agent", "plan", &[]), Err(HANDOFF_NO_ITEMS));
-    assert_eq!(precheck("agent", "plan", &items), Ok(()));
 }
 
 #[test]
@@ -381,32 +368,51 @@ fn preview_failures_show_only_known_wording() {
     );
     assert_eq!(
         preview_failure(&ServerFnError::new(CONFLICT)),
-        PreviewFailure::Text(CONFLICT_TEXT)
+        PreviewFailure::Conflict
     );
-    for text in SERVER_TEXTS {
+    // The server's refusals of the choice, each on its own field.
+    for (text, field) in [
+        (HANDOFF_TARGET_MESSAGES[0], HandoffField::Target),
+        (HANDOFF_TARGET_MESSAGES[1], HandoffField::Target),
+        (HANDOFF_TARGET_MESSAGES[2], HandoffField::Target),
+        (HANDOFF_PURPOSE_MESSAGES[0], HandoffField::Purpose),
+        (HANDOFF_PURPOSE_MESSAGES[1], HandoffField::Purpose),
+        (HANDOFF_PURPOSE_MESSAGES[2], HandoffField::Purpose),
+        (HANDOFF_NO_ITEMS, HandoffField::Items),
+        (HANDOFF_TOO_MANY_ITEMS, HandoffField::Items),
+        (HANDOFF_DUPLICATE_ITEM, HandoffField::Items),
+        (HANDOFF_SELECTION_CHANGED, HandoffField::Items),
+        (HANDOFF_TOO_LARGE, HandoffField::Items),
+    ] {
         assert_eq!(
             preview_failure(&ServerFnError::new(text)),
-            PreviewFailure::Text(text)
+            PreviewFailure::Refused {
+                field,
+                text: text.to_owned()
+            },
+            "{text}"
         );
     }
     for other in [
         "Topic workbench unavailable",
         "unavailable",
         "request failed",
+        // Another form's refusal is no refusal of the choice.
+        HANDOFF_ENTER_DELIVERY_DATE,
+        "Enter the purpose",
     ] {
         assert_eq!(
             preview_failure(&ServerFnError::new(other)),
-            PreviewFailure::Text(PREVIEW_FAILED)
+            PreviewFailure::Failed,
+            "{other}"
         );
     }
     assert_eq!(
         preview_failure(&ServerFnError::Request(
             dioxus::fullstack::RequestError::Request("offline".into())
         )),
-        PreviewFailure::Text(PREVIEW_FAILED)
+        PreviewFailure::Failed
     );
-    assert!(read_denied(&ServerFnError::new("not found")));
-    assert!(!read_denied(&ServerFnError::new("request failed")));
 }
 
 // ── Rendering ──────────────────────────────────────────────────────────────
@@ -424,7 +430,21 @@ fn render_choices(candidates: Vec<HandoffCandidateWire>, picks: Picks) -> String
 }
 
 fn render_result(preview: HandoffPreviewWire, stale: bool) -> String {
-    let mut dom = VirtualDom::new_with_props(ResultView, ResultViewProps { preview, stale });
+    let request = preview_request(
+        topic(),
+        "Implementation agent".into(),
+        "Plan the pilot".into(),
+        Vec::new(),
+        None,
+    );
+    let mut dom = VirtualDom::new_with_props(
+        PreviewResult,
+        PreviewResultProps {
+            preview,
+            request,
+            stale,
+        },
+    );
     dom.rebuild_in_place();
     dioxus_ssr::render(&dom)
 }
@@ -555,6 +575,11 @@ fn preview(included: &[&str], excluded: &[(&str, &str)], bundle: bool) -> Handof
 }
 
 const NOT_CONFIRMED: &str = "Not included: external sharing was not confirmed for this item.";
+/// The screen's sentences as `fixed_wording_is_the_plans` pins them.
+const CONFIRM: &str = "Allow external sharing of this item and the lineage listed with it";
+const STALE: &str = "The topic changed after this preview. Preview again before relying on it.";
+const NOTHING_INCLUDED: &str = "Nothing would be included. See the reasons below.";
+const BUNDLE_JSON: &str = "Bundle JSON (schema version 1)";
 
 #[test]
 fn a_result_shows_included_excluded_and_the_bundle_in_order() {
@@ -570,14 +595,14 @@ fn a_result_shows_included_excluded_and_the_bundle_in_order() {
     let order: [&str; 12] = [
         "id=\"handoff-result\"",
         "Context version: Topic v9",
-        ">Included</h2>",
+        ">Included</h3>",
         "<li>Official record v2</li>",
         "<li>Concept 1: Pilot</li>",
-        ">Excluded and why</h2>",
+        ">Excluded and why</h3>",
         "Concept 2: Archive",
         NOT_CONFIRMED,
         sha.as_str(),
-        ">Bundle JSON (schema version 1)</h2>",
+        ">Bundle JSON (schema version 1)</h3>",
         "<pre id=\"handoff-bundle-json\"",
         "schema_version: 1",
     ];
@@ -590,6 +615,13 @@ fn a_result_shows_included_excluded_and_the_bundle_in_order() {
     }
     assert!(!html.contains(STALE), "{html}");
     assert!(!html.contains(NOTHING_INCLUDED), "{html}");
+    // The title and its reason are one row with a separator between them.
+    assert!(
+        html.contains(&format!(
+            "<span class=\"type-label\">Concept 2: Archive</span> — <span>{NOT_CONFIRMED}</span>"
+        )),
+        "{html}"
+    );
 }
 
 #[test]

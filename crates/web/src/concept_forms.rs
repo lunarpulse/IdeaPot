@@ -63,6 +63,8 @@ pub(crate) fn concept_reads(data: Rc<ConceptsWire>) -> LandingReads {
         concepts: Some(data),
         impact: None,
         executions: None,
+        artifacts: None,
+        handoff: None,
     }
 }
 
