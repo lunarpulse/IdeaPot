@@ -3,7 +3,7 @@ title: 'attention-list: S-01·S-02·S-09의 알림·재검토 표시를 하나�
 type: 'feature'
 ticket: '20'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: '4a464c103b4701b847b73984e730425dfee3e413'
 route: 'full'
 route_source: 'auto'
@@ -283,6 +283,6 @@ AttentionItem: li.attention-item[data-item-key][data-read][data-importance]
 - 리뷰: 4관점 리뷰 + 패치 검증 리뷰 2회. 지적(Q1–Q6, R1–R5, U1–U2, V1–V2, W1–W3)은 Review Triage Log에 기록.
 - 검증:
   - 전체 게이트(최종 트리 기준): fmt·clippy(3종)·workspace_test(3551, 실패 0)·local/s3 blob·extraction·pg_ignored·conformance·xtask verify·wasm build/clippy·license 통과. e2e는 PG·Turso 각 223 통과 / 2 실패(동일 2건: `attention-surfaces:501` 포커스, `impact-area:117` 항목 수 3→4).
-  - 실패 수정 후 전체 게이트는 재실행하지 않음. 표적 재실행: attention-surfaces·impact-area·attention-list·client-relay-attention·experience-tracer·topic-screen·`refusedTopicRead`를 쓰는 스펙 7개를 PG·Turso에서 통과(PG 7+13+…, Turso 20; 실패 0).
+  - 실패 수정 후 전체 게이트는 재실행하지 않음. 표적 재실행: attention-surfaces·impact-area·attention-list·client-relay-attention·experience-tracer·topic-screen·`refusedTopicRead`를 쓰는 스펙 7개를 PG·Turso에서 통과(PG 7+13 통과, Turso 20 통과; 실패 0).
   - e2e 목록: 226 tests / 76 files. experience-check 0/1182, `check:helpers` 0/76.
 - 한계: 수동 시각 확인(1440×900, 390×844, `ip_locale=ko`)은 수행하지 않음. `attention-surfaces:501`의 포커스 경합은 정적 분석으로 `focus_main_when_settled` 이중 포커스로 판단했고(스펙이 3 프레임 대기 후 main 포커스를 재확인하도록 수정), `impact-area:117`의 넷째 항목은 `State your position again…`(owner의 결정 진술) 항목으로 추정했으나 PG·Turso 재실행에서 정확 집합 단언이 통과했다.
