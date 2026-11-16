@@ -6,9 +6,9 @@ import {
   cliLive, containsJsonString, contextCause, decisionPanel, expectTopicVersion, events, goToArea, itemByKey, live, markedReviewImpact, noLeaks, noRelayRecords,
   notificationKeys, officialize, openClientRelay, openDecision, openPreview, openResultPreview, openTopicAttention, openUnderstanding, pastReview,
   poseClientQuestion, probe, readAnswer, readResponse, recheckAction, recordClientAnswer, recordClientNoResponse,
-  recordClientRelay, recordClientReview, recordResultRelay, relayCounts, relaySummary, relaySummaryRead, replay,
-  reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, run, seedTopicAccounts,
-  routes, setupDecisionTopic, stateDecision, statementChangedImpact, statusLine, understanding, utcDay, uuid,
+  recordClientRelay, recordClientReview, recordResultRelay, readyClientRelay, refusedTopicRead, relayCounts, relaySummary, relaySummaryCounts as counts,
+  relaySummaryRead, relaySummaryReview as review, replay, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, run, seedTopicAccounts,
+  routes, setupDecisionTopic, stateDecision, statementChangedImpact, statusLine, topicRevoked, understanding, utcDay, uuid,
 } from "./support";
 import { pin } from "./support";
 import type { AttentionLink } from "./support";
@@ -26,8 +26,6 @@ const byReason = (list: List, reason: string) => {
   expect(item, reason).toBeDefined();
   return item!;
 };
-const counts = (page: Page) => relaySummary(page).locator("#client-relay-summary-counts");
-const review = (page: Page) => relaySummary(page).locator("#client-relay-summary-review");
 const link = (label: string, anchor: string, screen: AttentionLink["screen"] = "client_relay"): AttentionLink => ({ label, anchor, screen });
 const readAll = (pages: Page[], topic: string) => pages.map(page => attentionRead<List>(page, topic, () => true));
 async function actorPage(page: Page, topic: string) {
@@ -91,12 +89,12 @@ test("a context-changing client answer reaches related members and its question 
     const [owner, observer, consultant] = pages;
     const flow = await agreeOnWording(fixture, "Agree");
     for (const page of pages) {
-      // The client relay summary stands on the overview.
+      // The client relay line stands in the overview's area status.
       await goToArea(page, "overview");
       await expect(counts(page)).toHaveText(noRelayRecords, live);
       await expect(review(page)).toHaveCount(0);
       await expect(relaySummary(page).locator("#client-relay-link")).toHaveAttribute("href", `/topics/${topic}/client-relay`);
-      await expect(page.getByRole("link", { name: "Client relay (S-11)", exact: true })).toHaveCount(1);
+      await expect(relaySummary(page).getByRole("link", { name: "Open Client relay", exact: true })).toHaveCount(1);
     }
     const baseline = await Promise.all(pages.map(page => openTopicAttention<List>(page, topic)));
     const ownerActor = await actorPage(owner, topic);
@@ -142,6 +140,7 @@ test("a context-changing client answer reaches related members and its question 
     await expect(statementLink).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
     await statementLink.click();
     await expect(owner).toHaveURL(new RegExp(`/client-relay#client-statement-1$`));
+    await readyClientRelay(owner);
     await expect(owner.locator("li#client-statement-1")).toBeInViewport();
     await openTopicAttention<List>(owner, topic);
     // The observer checks again in the understanding tab kept open since before the answer; its overview, open all along, reads the
@@ -395,8 +394,13 @@ test("silence only changes shared summary counts, hides outside topics and remov
     await expect(consultant.locator("main #client-relay-link")).toHaveCount(1);
     await expect(relaySummary(consultant).locator("#client-relay-link")).toHaveCount(1);
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId("tracer_owner"), "--member-handle", "tracer_consultant"]);
-    await expect(consultant.getByText("Topic unavailable", { exact: true })).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     await expect(relaySummary(consultant)).toHaveCount(0);
     expect((await replay(consultant, request, body)).text).toContain("not found");
+    // Every address of the topic is now the frame's one refusal, answered as for a topic that does not exist.
+    const refused = await refusedTopicRead(consultant, routes.clientRelay(topic), topic);
+    const nowhere = randomUUID();
+    expect(await refusedTopicRead(consultant, routes.clientRelay(nowhere), nowhere)).toBe(refused);
+    expect(refused).not.toContain(topic);
   } finally { await fixture.close(); }
 });

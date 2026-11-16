@@ -6,7 +6,7 @@ import {
   artifactUpdateOpen, artifactMarkOpen, commandId, conflict, countPosts, decisionPanel, decisionText, draftDetail, events, fillUpdate, formOpener, formRejected, formUnknown,
   freshCommand, generatePrd, kinds, live, loseNextResponse, markBoundary, markButton, markConfirm, markDraft, markedDraft, markFact, noLeaks, notificationKeys, officialize,
   officializedWithPremise, onlyIds, openArtifacts, openOfficialView, openPreview, openRefinement, openWorkbench, partsOf, probe, refusedTopicRead, register, reloadArtifacts, replay,
-  reviewedRequest, run, seedTopicAccounts, routes, stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, topicRefused, updateButton, updateDraft,
+  reviewedRequest, run, seedTopicAccounts, routes, stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, topicRevoked, updateButton, updateDraft,
   withoutParagraphs, workbench,
 } from "./support";
 import type { DecisionFixture, MarkRequest, PremiseClaims, UpdateRequest } from "./support";
@@ -677,7 +677,7 @@ test("a lost update response stays offered and pinned after the reflected read c
 
     // The observer is removed from the topic: the drafts leave the screen at once and the replay of the same request is refused.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", OBSERVER]);
-    await expect(topicRefused(observer)).toBeVisible(live);
+    await expect(topicRevoked(observer)).toBeVisible(live);
     await expect(observer.locator("#artifact-drafts")).toHaveCount(0);
     await expect(areaRoot(observer, "artifacts")).toHaveCount(0);
     await noLeaks(observer, [claims.text.p, claims.text.u, markBoundary, causesOf(reviewed)[0].slice("Cause: ".length)]);

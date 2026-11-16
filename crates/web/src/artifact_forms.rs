@@ -60,6 +60,9 @@ pub(crate) fn artifact_reads(data: Rc<ArtifactsWire>) -> LandingReads {
         executions: None,
         artifacts: Some(data),
         handoff: None,
+        client_relay: None,
+        sharing_policy: None,
+        notifications: None,
     }
 }
 

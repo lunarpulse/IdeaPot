@@ -994,7 +994,7 @@ fn the_only_identifiers_are_the_topic_claims_and_the_visible_material() {
 /// A client statement marked as changing claim 10 and the decision; it
 /// opened reconsideration 1. Claim 12 stands in for a second marked
 /// claim reviewed since.
-fn client_statement_row(topic_version: u64) -> ImpactChangeWire {
+pub(crate) fn client_statement_row(topic_version: u64) -> ImpactChangeWire {
     use ideapot_wire::client_relay::{
         ClientChannelWire, ClientContextTargetKindWire, ClientContextTargetWire,
         ClientStatementKindWire,
@@ -1287,7 +1287,7 @@ fn a_supersession_row_shows_what_the_client_said_earlier_and_links_both_statemen
 /// A change request recorded as client review response 2 to relay 1
 /// about official version 1, marked as changing claim 10 and the
 /// decision; it opened reconsideration 1.
-fn client_review_row(topic_version: u64) -> ImpactChangeWire {
+pub(crate) fn client_review_row(topic_version: u64) -> ImpactChangeWire {
     use ideapot_wire::client_relay::{
         ClientChannelWire, ClientContextTargetKindWire, ClientContextTargetWire,
         ClientReviewOutcomeWire,

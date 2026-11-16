@@ -7,7 +7,7 @@ import type { Locator, Page } from "@playwright/test";
 import {
   agreeOnWording, areaRoot, areaStatus, attention, attentionItems, commit, contextHeader, contextSummary, decisionPanel, expectExperienceFloor,
   expectPrimaryAction, form, formOpener, freshness, goToArea, isOpen, itemByKey, nextStep, noLeaks, officialContent, openDecision, openEvidence, openOfficialView, openTopic, openTopicAttention,
-  openUnderstanding, overviewTail, readAgainButton, ready, reliedEvidence, reloadWorkbench, reportDefaultViewBudget, routes, seedPremiseClaims, seedTopic, setupDecisionTopic,
+  openUnderstanding, readAgainButton, ready, relaySummary, reliedEvidence, reloadWorkbench, reportDefaultViewBudget, routes, seedPremiseClaims, seedTopic, setupDecisionTopic,
   openPrivatePanel, privatePanelToggle, questionInput, sharingPreview, signIn, summaryOf, topicFrameParts, topicLine, understanding, workbench, workbenchRoot, workspaceNav,
 } from "./support";
 import type { PremiseClaims } from "./support";
@@ -69,13 +69,17 @@ test("the overview leads with the next step and the current context", async ({ b
     await expect(attentionItems(page).and(itemByKey(page, second))).toHaveCount(1);
     await expect(attentionItems(page)).toHaveCount(1);
 
-    // Order: next step, current context, what else needs attention, areas; then the tail sections.
+    // Order: next step, current context, what else needs attention, areas; the client relay is the areas' last line, not a section of its own.
     const core = [nextStep(page), contextSummary(page), attention(page), areaStatus(page)];
-    expectTopToBottom(await tops([...core, overviewTail(page).first()]));
+    expectTopToBottom(await tops(core));
+    await expect(relaySummary(page)).toBeVisible();
     await expect(contextSummary(page).getByRole("heading", { level: 2, name: "Current context", exact: true })).toBeVisible();
     await expect(areaStatus(page).getByRole("heading", { level: 2, name: "Areas", exact: true })).toBeVisible();
     await expect(areaStatus(page)).toContainText("0 materials · 3 claims");
-    for (const [name, path] of [["Open Evidence and claims", routes.evidence(topic)], ["Open Understanding and stance", routes.understanding(topic)], ["Open Decision", routes.decision(topic)]]) {
+    for (const [name, path] of [
+      ["Open Evidence and claims", routes.evidence(topic)], ["Open Understanding and stance", routes.understanding(topic)], ["Open Decision", routes.decision(topic)],
+      ["Open Client relay", routes.clientRelay(topic)],
+    ]) {
       await expect(areaStatus(page).getByRole("link", { name, exact: true })).toHaveAttribute("href", path);
     }
     // No input or form in the core; positive control: the frame's private AI panel beside it (closed, so hidden and outside this floor) has one.
@@ -86,8 +90,9 @@ test("the overview leads with the next step and the current context", async ({ b
     const nextLink = itemByKey(page, first).getByRole("link", { name: "Open the disputing claim", exact: true });
     const openEvidenceLink = areaStatus(page).getByRole("link", { name: "Open Evidence and claims", exact: true });
     await expectPrimaryAction(nextLink);
-    // The attention item and the list are inside this screen's floor with their Mark as read; the tail sections are outside it; the frame's closed panel is hidden, so nothing of it is measured.
-    await expectExperienceFloor(page.locator("main"), { exclude: [overviewTail(page)], present: [nextLink, openEvidenceLink, itemByKey(page, first).getByRole("button", { name: "Mark as read", exact: true })] });
+    // The attention item, the list and the client relay line are inside this screen's floor with their Mark as read and the line's way in; the frame's closed panel is hidden, so nothing of it is measured.
+    const openRelayLink = relaySummary(page).getByRole("link", { name: "Open Client relay", exact: true });
+    await expectExperienceFloor(page.locator("main"), { present: [nextLink, openEvidenceLink, openRelayLink, itemByKey(page, first).getByRole("button", { name: "Mark as read", exact: true })] });
     await reportDefaultViewBudget(page, testInfo, "topic-overview", nextLink);
 
     // An attention link followed from the Official overview lands on a claim the reader can see: the link chooses the exploration view, which stays until the reader picks Official again.

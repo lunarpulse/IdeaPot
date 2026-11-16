@@ -19,12 +19,12 @@ declare global {
 }
 
 /**
- * The S-07 and S-08 panels carry the topic version of the read they show as `data-topic-version` on their root, the impact review (S-09) and the
- * two S-10 screens (the artifact panel and the external handoff) on the root of the read they applied (`[data-reflected-cursor]`); every other
- * reflected surface says it in its `Topic v… · Read at …` line.
+ * The S-07 and S-08 panels carry the topic version of the read they show as `data-topic-version` on their root, the impact review (S-09), the
+ * two S-10 screens (the artifact panel and the external handoff) and the client relay (S-11) on the root of the read they applied
+ * (`[data-reflected-cursor]`); every other reflected surface says it in its `Topic v… · Read at …` line.
  */
 const versionPanels = '[data-component="alignment-record"], [data-component="consensus-panel"]';
-const versionReads = '[data-component="impact-review"], [data-component="artifact-panel"], [data-component="handoff"]';
+const versionReads = '[data-component="impact-review"], [data-component="artifact-panel"], [data-component="handoff"], [data-component="client-relay"]';
 /** The element whose `data-topic-version` names the topic version `surface` shows, or `null` when it says it in a `Topic v` line. */
 async function versionCarrier(surface: Locator): Promise<Locator | null> {
   const kind = await surface.evaluate((element, selectors) => element.matches(selectors.panels) ? "root" : element.matches(selectors.reads) ? "read" : "line", { panels: versionPanels, reads: versionReads });
@@ -83,18 +83,20 @@ export const routes = {
 // Surface locators.
 const hydratedMarker = (page: Page) => page.locator('[data-hydrated="true"]');
 /**
- * The seven areas of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, decision, concepts, impact and
- * artifacts areas. The artifacts area has two screens (eight addresses in all): the artifact drafts (`/topics/{id}/artifacts`) and the external
- * handoff (`/topics/{id}/handoff`); the navigation's `Artifacts` is the current location on both.
+ * The areas of a topic: the overview (`/topic/{id}`) and the evidence and claims, understanding and stance, decision, concepts, impact,
+ * artifacts and client relay areas, and the settings (`/topics/{id}/sharing-settings`, the navigation's workspace group `Settings` while a topic
+ * is open). The artifacts area has two screens (ten addresses in all): the artifact drafts (`/topics/{id}/artifacts`) and the external handoff
+ * (`/topics/{id}/handoff`); the navigation's `Artifacts` is the current location on both.
  */
-export type TopicArea = "overview" | "evidence" | "understanding" | "decision" | "concepts" | "impact" | "artifacts";
+export type TopicArea = "overview" | "evidence" | "understanding" | "decision" | "concepts" | "impact" | "artifacts" | "client-relay" | "settings";
 /** Each area's name in the navigation, the `main` landmark and the page title. */
 const areaNames: Record<TopicArea, string> = {
   overview: "Overview", evidence: "Evidence and claims", understanding: "Understanding and stance", decision: "Decision", concepts: "Concepts", impact: "Impact", artifacts: "Artifacts",
+  "client-relay": "Client relay", settings: "Settings",
 };
 const areaPaths: Record<TopicArea, (topic: string) => string> = {
   overview: routes.topic, evidence: routes.evidence, understanding: routes.understanding, decision: routes.decision, concepts: routes.concepts, impact: routes.impact,
-  artifacts: routes.artifacts,
+  artifacts: routes.artifacts, "client-relay": routes.clientRelay, settings: routes.sharingSettings,
 };
 /** The root of one area screen (both screens of the artifacts area); it exists once the topic frame has applied its first workbench read. */
 export const areaRoot = (page: Page, area: TopicArea) => page.locator(`section[data-area="${area}"]`);
@@ -117,8 +119,6 @@ export const freshness = (page: Page) => page.locator("#topic-freshness");
 export const readAgainButton = (page: Page) => contextHeader(page).getByRole("button", { name: "Read again", exact: true });
 /** The topic frame's parts beside the area screen, on every area: the private AI panel (closed: hidden, never unmounted) and the sharing preview. */
 export const topicFrameParts = (page: Page) => page.locator('main [data-component="private-facilitator"], main [data-component="sharing-preview"]');
-/** The sections that still stand under the overview's core: the client relay summary (the executions moved to the impact area). */
-export const overviewTail = (page: Page) => areaRoot(page, "overview").locator('[data-component="client-relay-summary"]');
 /** The topic frame's main column: the sharing preview and its outcome line at its head, then the area screen. The private AI panel stands beside it (or after it, when the column cannot keep its width). */
 export const mainColumn = (page: Page) => page.locator("main .topic-workspace > .screen-column");
 /** A material record's state line (`State: Available`, `Withdrawn`, `Original location unavailable`, `Unconfirmed`). */
@@ -285,26 +285,41 @@ export async function readyHandoff(page: Page): Promise<void> {
   await reflected(handoffPanel(page));
 }
 
+/** The client relay area is hydrated and visible and has applied the frame's client relay read (which its first visit starts). */
+export async function readyClientRelay(page: Page): Promise<void> {
+  await expect(hydratedArea(page, "client-relay")).toBeVisible();
+  await reflected(hydratedArea(page, "client-relay"));
+}
+
+/** The settings screen is hydrated and visible and shows both of its permission panels: the sharing defaults and the person's notifications. */
+export async function readySettings(page: Page): Promise<void> {
+  await expect(hydratedArea(page, "settings")).toBeVisible();
+  await expect(sharingPanel(page)).toBeVisible();
+  await expect(notificationsRegion(page)).toBeVisible();
+}
+
 /** Each area's readiness, as its `open…` helper waits for it; the artifacts area's is that of the screen `page` shows. */
 const areaReady: Record<TopicArea, (page: Page) => Promise<void>> = {
   overview: readyOverview, evidence: ready, understanding: readyUnderstanding, decision: readyDecision, concepts: readyConcepts, impact: readyImpact,
   artifacts: page => (new URL(page.url()).pathname.endsWith("/handoff") ? readyHandoff(page) : readyArtifacts(page)),
+  "client-relay": readyClientRelay, settings: readySettings,
 };
 
-/** The topic and area of the screen `page` shows, or `null` off a topic's eight addresses (both screens of the artifacts area are its `artifacts`). */
+/** The topic and area of the screen `page` shows, or `null` off a topic's ten addresses (both screens of the artifacts area are its `artifacts`). */
 function topicAreaOf(page: Page): { topic: string; area: TopicArea } | null {
   const path = new URL(page.url()).pathname;
   const overview = /^\/topic\/([^/]+)$/.exec(path);
   if (overview) return { topic: overview[1], area: "overview" };
-  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision|concepts|impact|artifacts|handoff)$/.exec(path);
+  const area = /^\/topics\/([^/]+)\/(evidence|understanding|decision|concepts|impact|artifacts|handoff|client-relay|sharing-settings)$/.exec(path);
   if (!area) return null;
-  return { topic: area[1], area: area[2] === "handoff" ? "artifacts" : area[2] as TopicArea };
+  const screen = area[2];
+  return { topic: area[1], area: screen === "handoff" ? "artifacts" : screen === "sharing-settings" ? "settings" : screen as TopicArea };
 }
 
 /** The readiness of the area `page` shows. */
 async function readyCurrentArea(page: Page): Promise<void> {
   const here = topicAreaOf(page);
-  if (!here) throw new Error(`${page.url()} is not one of a topic's eight addresses`);
+  if (!here) throw new Error(`${page.url()} is not one of a topic's ten addresses`);
   await areaReady[here.area](page);
 }
 
@@ -375,13 +390,14 @@ export async function openDecision(page: Page, topic: string, settle: Settle = r
 
 /**
  * Moves the open topic screen to `area` through the navigation's area link (a router move: the frame, its private AI panel open or closed, the
- * sharing selection and the content view stay), opening the compact navigation first when it is collapsed, then waits for that
- * area's readiness. Already at the area's address (for the artifacts area: its artifact drafts screen): no move, only the readiness wait; from the
- * external handoff the navigation's `Artifacts` (its current location) moves to the artifact drafts.
+ * sharing selection and the content view stay; the settings link is the workspace group's `Settings`), opening the compact navigation first
+ * when it is collapsed, then waits for that area's readiness. Already at the area's address (for the artifacts area: its artifact drafts
+ * screen): no move, only the readiness wait; from the external handoff the navigation's `Artifacts` (its current location) moves to the
+ * artifact drafts.
  */
 export async function goToArea(page: Page, area: TopicArea): Promise<void> {
   const here = topicAreaOf(page);
-  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's eight addresses`);
+  if (!here) throw new Error(`goToArea: ${page.url()} is not one of a topic's ten addresses`);
   if (new URL(page.url()).pathname !== areaPaths[area](here.topic)) {
     const link = workspaceNav(page).getByRole("link", { name: areaNames[area], exact: true });
     const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
@@ -399,6 +415,39 @@ export async function reloadWorkbench(page: Page, settle: (page: Page) => Promis
   await (await refresh).finished();
   await settle(page);
 }
+
+// ---- Named components ---------------------------------------------------------------------------------------------------------
+/**
+ * The 19 named components of the experience contract (EXPERIENCE.md Component Patterns, in the table's order), each with the screen that shows
+ * it: a topic area, the private AI panel opened from the header (`private-panel`), the sharing preview of one asked question
+ * (`sharing-preview`), or the client relay's `Add a question` form submitted empty (`client-relay-invalid`: its opener, its input and its
+ * count of problems). `cargo xtask experience-check` (N2) requires these keys to be exactly the table's names.
+ */
+export const NAMED_COMPONENT_SCREENS = {
+  "workspace-nav": "overview",
+  "context-header": "overview",
+  "context-summary": "overview",
+  "context-views": "overview",
+  "claim-record": "evidence",
+  "relation-list": "concepts",
+  "source-record": "evidence",
+  "private-facilitator": "private-panel",
+  "sharing-preview": "sharing-preview",
+  "alignment-record": "understanding",
+  "consensus-panel": "decision",
+  "impact-review": "impact",
+  "artifact-panel": "artifacts",
+  "permission-panel": "settings",
+  "attention-list": "overview",
+  "feedback-message": "client-relay-invalid",
+  "action-control": "client-relay-invalid",
+  "input-control": "client-relay-invalid",
+  "detail-disclosure": "evidence",
+} as const;
+export type NamedComponent = keyof typeof NAMED_COMPONENT_SCREENS;
+export type NamedComponentScreen = (typeof NAMED_COMPONENT_SCREENS)[NamedComponent];
+/** The elements a screen draws as the named component `name` (the product's own `data-component` marker). */
+export const namedComponent = (page: Page, name: NamedComponent) => page.locator(`[data-component="${name}"]`);
 
 // ---- Experience contract ------------------------------------------------------------------------------------------------------
 // The floor every migrated screen meets (EXPERIENCE.md Accessibility Floor, DESIGN.md contrast and focus targets): visible, 44px
@@ -632,6 +681,91 @@ export async function reportDefaultViewBudget(page: Page, testInfo: TestInfo, sc
   }
 }
 
+/** The compact viewport of the I/O matrices: one column, the same focus order. */
+export const compactViewport = { width: 390, height: 844 };
+
+/** Nothing overflows sideways: neither the page nor `root` (an area screen), which stays inside the viewport's width. */
+export async function noHorizontalOverflow(root: Locator): Promise<void> {
+  const widths = await root.evaluate(area => {
+    const box = area.getBoundingClientRect();
+    return { page: document.documentElement.scrollWidth, viewport: document.documentElement.clientWidth, left: box.left, right: box.right, area: area.scrollWidth, areaClient: area.clientWidth };
+  });
+  expect(widths.page, "page width").toBeLessThanOrEqual(widths.viewport);
+  expect(widths.left, "area left edge").toBeGreaterThanOrEqual(0);
+  expect(widths.right, "area right edge").toBeLessThanOrEqual(widths.viewport + 0.5);
+  expect(widths.area, "area content width").toBeLessThanOrEqual(widths.areaClient);
+}
+
+/** Runs `check` at the context's default width and again at 390x844, each time with nothing overflowing `root` sideways; then restores the viewport. */
+export async function atBothWidths(page: Page, root: Locator, check: () => Promise<void>): Promise<void> {
+  const previous = page.viewportSize()!;
+  // Positive control: the default is the wide layout, so the second pass is the only compact one.
+  expect(previous.width).toBeGreaterThan(compactViewport.width);
+  await check();
+  await noHorizontalOverflow(root);
+  await page.setViewportSize(compactViewport);
+  try {
+    await check();
+    await noHorizontalOverflow(root);
+  } finally {
+    await page.setViewportSize(previous);
+  }
+}
+
+/**
+ * A router move focuses the main region twice: at once and again two animation frames after the area drew. Waits for the first, lets animation
+ * frames pass and sees the main region still focused, so the next focus is the test's own and not taken from it a moment later.
+ */
+export async function mainSettled(page: Page): Promise<void> {
+  await expect(mainContent(page)).toBeFocused();
+  await page.evaluate(() => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return promise;
+  });
+  await expect(mainContent(page)).toBeFocused();
+}
+
+/**
+ * The sequential focus order of the controls in `scope`: from its first tabbable control, `Tab` until the focus leaves it. (A scroll container
+ * the browser makes focusable when it overflows is no control, so only links, buttons, fields, summaries and tabbable elements are named.)
+ */
+export async function focusOrder(page: Page, scope: Locator): Promise<string[]> {
+  const controls = 'a[href], button, input, select, textarea, summary, [tabindex]';
+  await scope.evaluate((root, selector) => {
+    const first = Array.from(root.querySelectorAll<HTMLElement>(selector))
+      .find(element => element.tabIndex >= 0 && !(element as HTMLButtonElement).disabled && element.checkVisibility({ checkVisibilityCSS: true }));
+    first!.focus();
+  }, controls);
+  const order: string[] = [];
+  for (let step = 0; step < 200; step++) {
+    const here = await scope.evaluate((root, selector) => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !root.contains(active)) return null;
+      if (!active.matches(selector) || active.tabIndex < 0) return "";
+      const name = (active.getAttribute("aria-label") ?? active.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 80);
+      return `${active.tagName.toLowerCase()}#${active.id}|${name}`;
+    }, controls);
+    if (here === null) break;
+    if (here) order.push(here);
+    await page.keyboard.press("Tab");
+  }
+  expect(order.length, "controls in the focus order").toBeGreaterThan(1);
+  return order;
+}
+
+/** The focus order of the controls in `scope` at 390x844 is the one at the default width; then restores the viewport. */
+export async function sameFocusOrder(page: Page, scope: Locator): Promise<void> {
+  const previous = page.viewportSize()!;
+  const wide = await focusOrder(page, scope);
+  await page.setViewportSize(compactViewport);
+  try {
+    expect(await focusOrder(page, scope)).toEqual(wide);
+  } finally {
+    await page.setViewportSize(previous);
+  }
+}
+
 /** Opens the home's on-demand topic form (when closed) and checks that focus moved to its title input. */
 export async function openTopicForm(page: Page): Promise<void> {
   const toggle = page.getByRole("button", { name: "Open a topic", exact: true });
@@ -711,29 +845,36 @@ type OnDemandForm = {
 /**
  * What a form's commit answered: a workbench command's target, (the private panel's insight and summary forms) the member's session, (S-06)
  * the public numbers and version of the concept, meaning or relation it recorded, (S-09) the participation objection, execution or
- * reconsideration it recorded with what the commit decided, or (S-10) the number of the draft generated, updated or marked (`version`) or of
- * the delivery statement recorded.
+ * reconsideration it recorded with what the commit decided, (S-10) the number of the draft generated, updated or marked (`version`) or of
+ * the delivery statement recorded, (S-11) the numbers of the question, statement, relay, no response, result relay or client response it
+ * recorded (a correction's new wording `version`), or (S-12) the person's notification settings it saved (a sharing default answers nothing).
  */
 type CommitResult = {
   target_id?: string; insights?: { insight_id: string; body: string }[]; summaries?: { summary_id: string }[];
   concept?: number; meaning?: number; relation?: number; version?: number;
   objection?: number; outcome?: ScopeObjectionResult["outcome"]; number?: number; held?: ExecutionResult["held"]; reconsideration?: number; closed?: boolean;
   delivery?: number;
+  question?: number; statement?: number | null; supersedes?: number; relay?: number; no_response?: number; result_relay?: number; official_version?: number;
+  review?: number; context_topic_version?: number;
 };
 /**
- * The request body the browser sent: a command (`request.action`, or the S-06, S-09 and S-10 request's own fields: an S-10 draft's `kind`
- * request text and the marked `version`, a delivery statement's `export`), or the private panel forms' named arguments (`body` of an insight).
+ * The request body the browser sent: a command (`request.action`, or the S-06, S-09, S-10 and S-11 request's own fields: an S-10 draft's `kind`
+ * request text and the marked `version`, a delivery statement's `export`, an S-11 no response's `relay`), or the private panel forms' named
+ * arguments (`body` of an insight).
  */
 type SentBody = {
   request?: {
     action?: SentAction; meaning?: number | MeaningEndRead; target?: TargetChoice; target_snapshot?: number; relation?: number; link?: number;
-    kind?: string; version?: number; export?: number;
+    kind?: string; version?: number; export?: number; relay?: number;
   };
   body?: string;
 };
-/** The element id a screen gives a record it must not name (S-07, the private AI panel and the expert requests): its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier. */
+/**
+ * The element id a screen gives a record it must not name (S-07, the private AI panel, the expert requests and the S-11 evidence material
+ * choices): its kind and the random tail (the last 12 hex digits) of its id; the page carries no record identifier.
+ */
 export const recordAnchor = (
-  kind: "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted",
+  kind: "key-question" | "check" | "stance" | "qa" | "insight" | "summary" | "own-share" | "sent-request" | "incoming-request" | "breadth-depth-check" | "key-question-adopted" | "material",
   id: string,
 ) => `${kind}-${id.replace(/-/g, "").slice(-12)}`;
 
@@ -853,12 +994,56 @@ const WORKBENCH_FORMS: Record<string, OnDemandForm> = {
     outcome: () => { throw new Error("Choose the handoff: a preview is a read with no success sentence; preview with handoffPreview"); },
     landing: () => "handoff-result",
   },
+  // The S-11 forms (crates/web/src/{client_relay_area,client_relay_forms}.rs): each answers with the topic's own number of the question,
+  // statement, relay or response it recorded, and the focus lands on that record once the client relay read that holds it is drawn (a relay or
+  // no response record inside its question's closed `Relay records` history is shown first). The forms of question `n`, statement `s` and
+  // result relay `k` are in `NUMBERED_FORMS` below when their name carries the number. A later statement supersedes its statement, which then
+  // offers no later statement any more.
+  "Add a question for the client": {
+    opener: "Add a question", submit: "Save question", first: "Question for the client",
+    outcome: result => `Question ${result.question} saved. No client answer is recorded yet.`, landing: (_, result) => `client-question-${result.question}`,
+  },
+  "Record a client opinion": {
+    opener: "Record an opinion", submit: "Record opinion", first: "Client's words (verbatim)",
+    outcome: result => opinionResult(result.statement!, result.context_topic_version),
+    landing: (_, result) => `client-statement-${result.statement}`,
+  },
+  "Correct this record": {
+    opener: "Correct a transcription error", submit: "Correct record", first: "Client's words (verbatim)",
+    outcome: result => correctionResult(result.statement!, result.version!, result.context_topic_version), landing: (_, result) => `client-statement-${result.statement}`,
+  },
+  "Record what the client said later": {
+    opener: "Record a later statement", submit: "Record later statement", first: "Client's words (verbatim)",
+    outcome: result => laterResult(result.statement!, result.supersedes!, result.context_topic_version), landing: (_, result) => `client-statement-${result.statement}`,
+    removesOpener: () => true,
+  },
+  // The result relay is recorded from its preview, drawn in the region its opener (`Preview the result relay`) opens; a confirmed relay closes it.
+  // Opening it moves the focus to the preview region itself (its first field takes the focus only on a refused submit).
+  "Record that this result was relayed to the client": {
+    opener: "Preview the result relay", submit: "Record result relay", first: region => region.getByRole("region", { name: "Result relay preview", exact: true }),
+    outcome: result => `Relay ${result.result_relay} of official version ${result.official_version} recorded. No client response is recorded yet.`,
+    landing: (_, result) => `client-result-relay-${result.result_relay}`,
+  },
+  // The S-12 forms (crates/web/src/{settings_area,settings_forms}.rs): a sharing default is changed only by a designated administrator (no opener
+  // otherwise) and lands on its permission-panel once the policy read shows the saved value; the notification settings land on theirs.
+  "Workspace sharing default": {
+    opener: "Change the workspace default", submit: "Save workspace default", first: "Workspace audience", outcome: "Sharing default saved.", landing: () => "settings-sharing",
+  },
+  "Topic sharing default": {
+    opener: "Change the topic default", submit: "Save topic default", first: "Topic audience", outcome: "Sharing default saved.", landing: () => "settings-sharing",
+  },
+  "Your notification settings": {
+    opener: "Change your notification settings", submit: "Save notification settings",
+    first: region => region.getByRole("group", { name: "Expert requests", exact: true }).getByRole("radio", { checked: true }),
+    outcome: "Notification settings saved.", landing: () => "notification-settings",
+  },
 };
 
 /**
  * The on-demand forms whose name carries a number: the judgment form of participation objection `n` (`Judge objection {n}`; an accepted
- * judgment's sentence names the objector, so its caller passes it as `SubmitWait.outcome`), and the delivery statement of export `n` on its
- * record row (`Record the delivery of export {n}`; a recorded delivery ends the row's need for it).
+ * judgment's sentence names the objector, so its caller passes it as `SubmitWait.outcome`), the delivery statement of export `n` on its
+ * record row (`Record the delivery of export {n}`; a recorded delivery ends the row's need for it), and the S-11 forms of question `n` (its
+ * answer, relay and no response: a recorded no response ends the relayed stage that offers it) and of result relay `k` (the client's response).
  */
 const NUMBERED_FORMS: { name: RegExp; form: OnDemandForm }[] = [
   {
@@ -877,6 +1062,37 @@ const NUMBERED_FORMS: { name: RegExp; form: OnDemandForm }[] = [
     form: {
       opener: "Record the delivery", submit: "Record delivery", first: "Delivered on", outcome: (_, sent) => `Delivery of export ${sent.request!.export} recorded.`,
       landing: (_, __, sent) => `handoff-record-${sent.request!.export}`, removesOpener: () => true,
+    },
+  },
+  {
+    name: /^Record the client's answer to question \d+$/,
+    form: {
+      opener: "Record the client's answer", submit: "Record answer", first: "Client's words (verbatim)",
+      outcome: result => result.context_topic_version === undefined
+        ? `Client answer recorded for question ${result.question} as statement ${result.statement}.`
+        : contextResult(result.question!, result.statement!, result.context_topic_version),
+      landing: (_, result) => `client-statement-${result.statement}`,
+    },
+  },
+  {
+    name: /^Record that question \d+ was relayed to the client$/,
+    form: {
+      opener: "Record a relay", submit: "Record relay", first: "Channel", outcome: result => relayResult(result.question!, result.relay!),
+      landing: (_, result) => `client-question-relay-${result.relay}`,
+    },
+  },
+  {
+    name: /^Record that the client did not respond to question \d+$/,
+    form: {
+      opener: "Record no response", submit: "Record no response", first: "Checked on (UTC date)", outcome: (result, sent) => noResponseResult(result.question!, sent.request!.relay!),
+      landing: (_, result) => `client-question-no-response-${result.no_response}`, removesOpener: () => true,
+    },
+  },
+  {
+    name: /^Record the client's response to relay \d+$/,
+    form: {
+      opener: "Record the client's response", submit: "Record client response", first: "Client's response",
+      outcome: result => reviewResult(result.result_relay!, result.review!, result.context_topic_version), landing: (_, result) => `client-review-${result.review}`,
     },
   },
 ];
@@ -917,11 +1133,14 @@ const namedForm = (name: string): OnDemandForm | undefined => WORKBENCH_FORMS[na
 const onDemandForm = (name: string): OnDemandForm | undefined =>
   namedForm(name) ?? [...Object.values(WORKBENCH_FORMS), ...NUMBERED_FORMS.map(entry => entry.form)].find(entry => entry.submit === name);
 
-/** The opener of the on-demand form named `name` in `scope` (for asserting a blocked or open opener without opening it). */
+/**
+ * The opener of the on-demand form named `name` in `scope` (for asserting a blocked or open opener without opening it): the button of that name
+ * that controls the form's region (an S-11 no response's opener and submit button share their name).
+ */
 export function formOpener(scope: Scope, name: string): Locator {
   const onDemand = namedForm(name);
   if (!onDemand) throw new Error(`formOpener: ${name} is not an on-demand form`);
-  return scope.getByRole("button", { name: onDemand.opener, exact: true });
+  return scope.getByRole("button", { name: onDemand.opener, exact: true }).and(pageOf(scope).locator("[aria-controls]"));
 }
 
 /**
@@ -1006,10 +1225,8 @@ export async function submitForm<R = { target_id: string }>(page: Page, target: 
     else await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(target).toBeHidden();
     // The sentence is the shared form outcome (crates/web/src/form.rs `FormOutcome`: a success `FeedbackMessage`), announced as a status.
-    const outcome = formOutcome(page, base);
     const sentence = wait.outcome ?? onDemand.outcome;
-    await expect(outcome).toHaveText(typeof sentence === "function" ? sentence(answer, sent) : sentence);
-    await expect(outcome).toHaveAttribute("role", "status");
+    await expectFormOutcome(page, base, typeof sentence === "function" ? sentence(answer, sent) : sentence);
     const refreshed = reads ? await reads.first(after) : undefined;
     if (refreshed) await refreshed.finished();
     if (wait.settle) await wait.settle(page);
@@ -1125,6 +1342,11 @@ export const artifactCommit = (endpoint: "generate_artifact" | "update_artifact"
 export const deliveryCommit: SubmitWait = {
   post: "confirm_handoff_delivery", refresh: { read: "read_handoff_candidates_reflected", afterPost: true }, settle: readyHandoff,
 };
+/**
+ * An S-12 form posting to `endpoint` (`set_sharing_default` or `set_notification_settings`): the settings screen is ready; the landing waits for
+ * the read that shows the saved value.
+ */
+export const settingsCommit = (endpoint: "set_sharing_default" | "set_notification_settings"): SubmitWait => ({ post: endpoint, settle: readySettings });
 
 /**
  * Submits the filled S-09 form `target` named `name` as `submitForm` does with `wait` (it closes, says so beside its opener and the focus lands
@@ -1147,18 +1369,18 @@ export function submitTo(page: Page, target: Locator, name: string, kind: "under
 }
 
 /**
- * Captures topic text only after the independent sections of the current area settle (the overview's client relay summary; the decision
- * area's decision panel, wording suggestions and open reconsideration; the impact area's impact review and executions); keeps all
- * role-specific content unchanged.
+ * Captures topic text only after the independent sections of the current area settle (the overview's client relay line of its area status;
+ * the decision area's decision panel, wording suggestions and open reconsideration; the impact area's impact review and executions); keeps
+ * all role-specific content unchanged.
  */
 export async function settledTopicText(page: Page, scope: Locator = page.locator("main")): Promise<string> {
   const area = topicAreaOf(page)?.area;
   if (area === "overview") {
-    // The overview always draws the client relay summary; its own read settles after the overview's.
+    // The overview always draws the client relay line; the frame's summary read behind it settles after the overview's.
     const summary = relaySummary(page);
     await expect(summary).toBeVisible();
-    await expect(summary).toHaveAttribute("data-reflected-cursor", /.+/);
-    await expect(summary).not.toContainText("Loading client relay summary…");
+    await expect(relaySummaryCounts(page)).toBeVisible();
+    await expect(summary).not.toContainText(relayStatusLoading);
   }
   if (area === "impact") await readyImpact(page);
   if (area === "evidence") {
@@ -1200,7 +1422,7 @@ export async function replay(page: Page, request: Request, body: unknown) {
 /** No understanding check, stance or decision wording yet: the understanding area shows none, the decision area says so; then returns to the area it started on. */
 export async function noUnderstanding(page: Page) {
   const start = topicAreaOf(page)?.area;
-  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's eight addresses`);
+  if (!start) throw new Error(`noUnderstanding: ${page.url()} is not one of a topic's ten addresses`);
   const noneShown = async () => {
     await expect(page.getByText(/^Aligned at Topic/)).toHaveCount(0);
     await expect(page.getByText(/^Alignment held at Topic/)).toHaveCount(0);
@@ -1238,7 +1460,7 @@ export const remaining = (page: Page) => privatePanel(page).getByText(/^Remainin
 export const sessionStatus = (page: Page, sentence: string) => privatePanel(page).getByRole("status").filter({ hasText: new RegExp(`^${escape(sentence)}$`) });
 /** The panel's question form (always drawn, never closed): its status line says a refused, lost or unconfirmed-edited question. */
 export const askForm = (page: Page) => privatePanel(page).getByRole("form", { name: "Ask the AI privately", exact: true });
-/** The context header's button that opens and closes the private AI panel (on the topic's eight addresses). */
+/** The context header's button that opens and closes the private AI panel (on the topic's ten addresses). */
 export const privatePanelToggle = (page: Page) => contextHeader(page).getByRole("button", { name: "Private questions", exact: true });
 
 /** Opens the private AI panel from the context header when it is closed (a page load or another topic starts it closed; an area move keeps it open), then requires it open and shown. */
@@ -2581,10 +2803,12 @@ export async function impactAt(page: Page, version: number, options?: { timeout:
 
 /** The heading of the frame's one refusal screen (`Topic unavailable`), the same on every address of a topic the member may not open. */
 export const topicRefused = (page: Page) => page.getByRole("main").getByRole("heading", { name: "Topic unavailable", exact: true });
+/** The same heading announced: a live revocation replaces the shown topic with the refusal as one alert (an arrival is no alert). */
+export const topicRevoked = (page: Page) => page.getByRole("main").getByRole("alert").getByRole("heading", { name: "Topic unavailable", exact: true });
 
 /**
  * Visits `path` of `topic` as a member who may not open it and returns the topic read's answer (`{status} {body}`): the frame's one refusal
- * screen (`Topic unavailable`), and no impact area and no artifacts area screen (their reads never start in a refused frame).
+ * screen (`Topic unavailable`), and no impact, artifacts, client relay or settings screen (their reads never start in a refused frame).
  */
 export async function refusedTopicRead(page: Page, path: string, topic: string): Promise<string> {
   // The read of THIS topic that can still be read: the body is taken inside the predicate, before anything can navigate. A response of the
@@ -2602,8 +2826,11 @@ export async function refusedTopicRead(page: Page, path: string, topic: string):
   await page.goto(path);
   const response = await read;
   await expect(topicRefused(page)).toBeVisible();
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
   await expect(areaRoot(page, "impact")).toHaveCount(0);
   await expect(areaRoot(page, "artifacts")).toHaveCount(0);
+  await expect(areaRoot(page, "client-relay")).toHaveCount(0);
+  await expect(areaRoot(page, "settings")).toHaveCount(0);
   return `${response.status()} ${body}`;
 }
 
@@ -2665,14 +2892,35 @@ export type ClientAnswerInput = { quote: string; speaker: string; channel: "meet
 export type ClientRelayResult = { question: number; statement: number | null; cursor: string; context_topic_version?: number };
 export type ClientRelayCommand<P, R = ClientRelayResult> = { payload: { request: P }; request: Request; result: R };
 
-/** The failure line of a question or answer whose response was lost. */
-export const clientRelayUnknown = "Outcome unknown. Reload the client relay before trying again.";
-// S-02 client relay summary and attention (6.9).
-export const relaySummary = (page: Page) => page.locator('section[data-component="client-relay-summary"]');
+// The overview's client relay line (its area status's fourth line) and the client relay area's summary (6.9, 12.18).
+/** The overview's client relay line of its area status: the counts, the client review line (with official content) and `Open Client relay`. */
+export const relaySummary = (page: Page) => areaStatus(page).locator('li#client-relay-summary[data-component="client-relay-summary"]');
+/** The counts sentence of the overview's client relay line, and its client review line. */
+export const relaySummaryCounts = (page: Page) => relaySummary(page).locator("#client-relay-summary-counts");
+export const relaySummaryReview = (page: Page) => relaySummary(page).locator("#client-relay-summary-review");
+/** The overview's client relay line before the frame's summary read arrived. */
+export const relayStatusLoading = "Loading client relay status…";
 export async function relaySummaryRead<T>(page: Page, accept: (value: T) => boolean, timeout = 60_000): Promise<AppliedRead<T>> {
   return settledRead<T>(page, "read_client_relay_summary_reflected", accept, timeout);
 }
 export const noRelayRecords = "No client questions or client statements are recorded yet.";
+/** The client relay area's summary, the first part of the read it applied: the counts, what waits for the client, the source counts and the review line. */
+export const relayAreaSummary = (page: Page) => clientRelay(page).locator("section#relay-summary");
+export const relayAreaCounts = (page: Page) => relayAreaSummary(page).locator("p#relay-summary-counts");
+export const relaySources = (page: Page) => relayAreaSummary(page).locator("p#relay-summary-sources");
+export const relayAreaReview = (page: Page) => relayAreaSummary(page).locator("p#relay-summary-review");
+/** The summary's questions that wait for the client (each a link to its question), in list order; absent when none waits. */
+export const waitingLines = (page: Page) => relayAreaSummary(page).locator("ul#relay-waiting > li");
+export const nothingWaiting = "No question is waiting for the client.";
+/** The summary's line of question `n` that waits for the client, at stage `stage` (`stageRelayed`, …). */
+export const waitingLine = (n: number, stage: string) => `Question ${n}: ${stage}`;
+/** The summary's source counts: client statements in the client's own words, team interpretations apart from them, statements without one. */
+export const relaySourcesLine = (s: number, i: number, u: number) =>
+  `${s} client ${s === 1 ? "statement" : "statements"} in the client's own words; ${i} team ${i === 1 ? "interpretation" : "interpretations"} recorded apart from them; ${u} ${u === 1 ? "statement has" : "statements have"} no team interpretation.`;
+/** Whether the summary is the first part of the client relay read the area applied. */
+export const summaryLeadsClientRelay = (page: Page) =>
+  relayAreaSummary(page).evaluate(summary => summary.parentElement?.matches("[data-reflected-cursor]") === true
+    && summary.parentElement.closest('[data-area="client-relay"]') !== null && summary.parentElement.firstElementChild === summary);
 export const relayCounts = (q: number, u: number, r: number, s: number) =>
   `Client questions: ${q} kept · ${u} unconfirmed by client · ${r} with no response recorded (not an answer, agreement or acceptance). Client statements recorded: ${s}.`;
 export type AttentionLink = { label: string; anchor: string; screen?: "impact" | "client_relay" | "artifacts" | "handoff" };
@@ -2707,13 +2955,37 @@ export const unmarkedReviewImpact = "It is not marked as changing the existing c
 export const markedReviewImpact = (t: number) => `It changed the existing context at Topic v${t}. Understanding checks and decision statements from before it are no longer current.`;
 export const readResponse = "Read the client's response.";
 
-export const clientRelay = (page: Page) => page.locator('section[data-component="client-relay"]');
+/** The client relay area (S-11): its root, inside the topic frame. */
+export const clientRelay = (page: Page) => areaRoot(page, "client-relay");
 /** Client question `number` in the open S-11's question list. */
 export const clientQuestion = (page: Page, number: number) => clientRelay(page).locator(`ol#client-questions-list > li#client-question-${number}`);
 /** Client statement `statement` (a recorded answer or opinion) in the open S-11. */
 export const clientStatement = (page: Page, statement: number) => clientRelay(page).locator(`li#client-statement-${statement}`);
 /** The answer-form checkbox that marks one record the client's words change, by its exact accessible name (6.3). */
 export const clientContextBox = (scope: Page | Locator, name: string) => scope.getByRole("checkbox", { name, exact: true });
+/** The closed-by-default detail-disclosure of question `n`'s relay and no-response records (`Relay records (k)`); absent while it has none. */
+export const relayHistoryOf = (page: Page, n: number) => clientQuestion(page, n).locator(`details#client-question-${n}-history[data-component="detail-disclosure"]`);
+/** The closed-by-default detail-disclosure of statement `s`'s earlier wordings (`Earlier wordings (k)`); absent while it was never corrected. */
+export const earlierWordingsOf = (page: Page, s: number) => clientStatement(page, s).locator(`details#client-statement-${s}-earlier[data-component="detail-disclosure"]`);
+/** The summary text of a relay history or an earlier-wordings disclosure. */
+export const disclosureText = (details: Locator) => summaryOf(details).locator(".detail-disclosure__text");
+/**
+ * Opens question `n`'s relay history (a detail-disclosure, closed by default, its content mounted) when it is closed and returns it: its
+ * `ul#client-question-{n}-relays` and `ul#client-question-{n}-no-responses` are then shown.
+ */
+export async function relayHistory(page: Page, n: number): Promise<Locator> {
+  const details = relayHistoryOf(page, n);
+  if (!(await isOpen(details))) await summaryOf(details).click();
+  await expect(details).toHaveJSProperty("open", true);
+  return details;
+}
+/** Opens statement `s`'s earlier wordings (closed by default) when it is closed and returns its corrections, oldest first. */
+export async function earlierWordings(page: Page, s: number): Promise<Locator> {
+  const details = earlierWordingsOf(page, s);
+  if (!(await isOpen(details))) await summaryOf(details).click();
+  await expect(details).toHaveJSProperty("open", true);
+  return corrections(page, s);
+}
 
 // Client statements that change the existing context (6.3; crates/web/src/client_relay.rs, crates/domain/src/client_relay.rs,
 // crates/application/src/services/{context_reason,impact}.rs).
@@ -2735,14 +3007,15 @@ export const utcMidnight = (date: string) => Date.parse(`${date}T00:00:00Z`) * 1
 /** A new command with the same body except `change`. */
 export const freshCommand = <P extends object>(body: { request: P }, change: Partial<P> = {}) => ({ request: { ...body.request, command_id: randomUUID(), ...change } });
 
-/** The open S-11 shows `version` as its topic version. */
+/** The open S-11 shows `version` as the topic version of the client relay read it applied. */
 export async function clientRelayAt(page: Page, version: number, options?: { timeout: number }) {
-  await expect(clientRelay(page).locator("[data-reflected-cursor] > p").first()).toContainText(`Topic v${version} ·`, options);
+  await expect(clientRelay(page).locator("div.client-relay__body[data-reflected-cursor]")).toHaveAttribute("data-topic-version", String(version), options);
 }
 
 /**
  * Runs `navigate` (by default a visit to the topic's S-11) and returns the client relay read the screen applied, picked by its
- * `data-reflected-cursor`. `navigate` may instead follow the S-02 link.
+ * `data-reflected-cursor`. `navigate` may instead follow the navigation or a link to the screen, but it must start a client relay read: the frame
+ * starts it on the area's first visit and keeps it, so a later router move back applies no new read (use `reloadClientRelay` then).
  */
 export async function openClientRelay<T>(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.clientRelay(topic))): Promise<AppliedRead<T>> {
   return openAppliedRead<T>(page, clientRelay(page), "read_client_relay_reflected", topic, navigate);
@@ -2753,58 +3026,59 @@ export async function clientRelayRead<T>(page: Page, accept: (value: T) => boole
   return settledRead<T>(page, "read_client_relay_reflected", accept, timeout);
 }
 
-/** Reloads the open S-11 through its button and returns the read it applied. */
+/** Reads the open S-11 again through the context header's `Read again` and returns the client relay read it applied. */
 export async function reloadClientRelay<T>(page: Page): Promise<T> {
-  return reloadReflected<T>(page, clientRelay(page), "Reload client relay", "read_client_relay_reflected");
+  return readAgainReflected<T>(page, clientRelay(page), "read_client_relay_reflected");
 }
 
-/** Clicks `button` in `target`, waits for the `endpoint` command response and requires it to succeed. */
-async function clientRelayCommand<P, R = ClientRelayResult>(page: Page, target: Locator, button: string, endpoint: string): Promise<ClientRelayCommand<P, R>> {
-  const [response] = await Promise.all([
-    page.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes(endpoint)),
-    target.getByRole("button", { name: button, exact: true }).click(),
-  ]);
-  expect(response.ok(), await response.text()).toBe(true);
-  return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), result: await response.json() as R };
+/**
+ * An S-11 form posting to `endpoint`: the frame's client relay read issued after the POST response finishes (it holds the commit), then the
+ * client relay area is ready.
+ */
+export const relayCommit = (endpoint: string): SubmitWait => ({
+  post: endpoint, refresh: { read: "read_client_relay_reflected", afterPost: true }, settle: readyClientRelay,
+});
+
+/**
+ * Submits the filled S-11 form `target` named `name` as `submitForm` does (it closes, says so beside its opener and the focus lands on the new
+ * or changed record) and returns the request the browser sent with the server's answer.
+ */
+export async function relaySubmit<P, R>(page: Page, target: Locator, name: string, endpoint: string): Promise<ClientRelayCommand<P, R>> {
+  const { payload, request, result } = await impactSubmit<P, R>(page, target, name, relayCommit(endpoint));
+  return { payload, request, result };
 }
 
-/** Saves `question` through the S-11 question form and waits for its focused result line. */
-export async function poseClientQuestion<P>(page: Page, question: string): Promise<ClientRelayCommand<P>> {
-  const pose = await form(clientRelay(page), "Add a question for the client");
+/** The name of the S-11 question form (its opener is `Add a question`). */
+export const poseForm = "Add a question for the client";
+
+/** Opens the S-11 question form and fills `question`, without submitting. */
+export async function fillClientQuestion(page: Page, question: string): Promise<Locator> {
+  const pose = await form(clientRelay(page), poseForm);
   await pose.getByRole("textbox", { name: "Question for the client", exact: true }).fill(question);
-  const command = await clientRelayCommand<P, ClientRelayResult>(page, pose, "Save question", "pose_client_question");
-  const result = clientRelay(page).locator("#client-question-result");
-  await expect(result).toHaveText(`Question ${command.result.question} saved. No client answer is recorded yet.`);
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return pose;
+}
+
+/** Saves `question` through the S-11 question form: it closes, says so beside its opener and the focus lands on the new question. */
+export async function poseClientQuestion<P>(page: Page, question: string): Promise<ClientRelayCommand<P>> {
+  const pose = await fillClientQuestion(page, question);
+  return relaySubmit<P, ClientRelayResult>(page, pose, poseForm, "pose_client_question");
 }
 
 /** Opens the answer form of question `number` and fills it with `input`, without submitting. */
 export async function fillClientAnswer(page: Page, number: number, input: ClientAnswerInput): Promise<Locator> {
-  const answer = await form(clientQuestion(page, number), `Record the client's answer to question ${number}`);
+  const answer = await form(clientQuestion(page, number), clientAnswerFormName(number));
   await answer.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
   await answer.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
   await answer.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
   await answer.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
-  const changes = answer.locator(`fieldset#client-answer-${number}-changes`);
-  for (const mark of input.marks ?? []) await clientContextBox(changes, mark).check();
+  for (const mark of input.marks ?? []) await clientContextBox(answer, mark).check();
   return answer;
 }
 
-/** Records a client answer to question `number` through S-11 and waits for its focused result line. */
+/** Records a client answer to question `number` through S-11: the form closes, says so and the focus lands on the new statement. */
 export async function recordClientAnswer<P>(page: Page, number: number, input: ClientAnswerInput): Promise<ClientRelayCommand<P>> {
   const answer = await fillClientAnswer(page, number, input);
-  const command = await clientRelayCommand<P, ClientRelayResult>(page, answer, "Record answer", "record_client_answer");
-  const result = clientQuestion(page, number).locator(`#client-answer-${number}-result`);
-  const statement = command.result.statement!;
-  const context = command.result.context_topic_version;
-  await expect(result).toHaveText(context === undefined
-    ? `Client answer recorded for question ${number} as statement ${statement}.`
-    : contextResult(number, statement, context));
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return relaySubmit<P, ClientRelayResult>(page, answer, clientAnswerFormName(number), "record_client_answer");
 }
 
 // Client opinions and team interpretations (6.4; crates/web/src/{client_relay,workbench}.rs, crates/domain/src/client_relay.rs,
@@ -2835,6 +3109,27 @@ export const claimFocusDeferred = (page: Page, claim: string) => page.locator(`s
 export const formOutcome = (page: Page, base: string) => page.locator(`[id="${base}-outcome"]`);
 /** The status line of the on-demand form whose ids start with `base`: the count of problems, a refusal, a conflict or an unknown outcome. */
 export const formStatus = (page: Page, base: string) => page.locator(`[id="${base}-status"]`);
+/**
+ * The status line of the on-demand form `base` says `text` and is announced at once: every form status (the count of problems, a refusal, a
+ * conflict, an unknown or unconfirmed outcome) is an error or warning `FeedbackMessage` (crates/web/src/form.rs `FormStatusLine`), so
+ * `role="alert"`. Returns the line.
+ */
+export async function expectFormStatus(page: Page, base: string, text: string): Promise<Locator> {
+  const line = formStatus(page, base);
+  await expect(line).toHaveText(text);
+  await expect(line).toHaveAttribute("role", "alert");
+  return line;
+}
+/**
+ * The success sentence of the on-demand form `base` says `text` and is announced politely: a success `FeedbackMessage` (crates/web/src/form.rs
+ * `FormOutcome`), so `role="status"`. Returns the sentence.
+ */
+export async function expectFormOutcome(page: Page, base: string, text: string): Promise<Locator> {
+  const line = formOutcome(page, base);
+  await expect(line).toHaveText(text);
+  await expect(line).toHaveAttribute("role", "status");
+  return line;
+}
 /** The region the on-demand form whose ids start with `base` opens into (hidden while closed, never unmounted). */
 export const formRegion = (page: Page, base: string) => page.locator(`[id="${base}-form"]`);
 /** What an on-demand form draws as one unit: its opener beside its success sentence and the form's region, so the floor measures the opener too. */
@@ -2880,29 +3175,26 @@ export function statementChoice(statement: number, kind: "answer" | "opinion", q
   return `Client statement ${statement} — ${what} · said on ${date} · recorded by ${recorder}`;
 }
 
+/** The name of the S-11 opinion form (its opener is `Record an opinion`). */
+export const opinionForm = "Record a client opinion";
+/** The S-11 success sentence of opinion `s`, and the context it changed when it marked records. */
+export const opinionResult = (s: number, t?: number) => `Client opinion recorded as statement ${s}.${t === undefined ? "" : ` It changed the existing context at Topic v${t}.`}`;
+
 /** Opens the S-11 opinion form and fills it with `input`, without submitting. */
 export async function fillClientOpinion(page: Page, input: ClientAnswerInput): Promise<Locator> {
-  const opinion = await form(clientRelay(page), "Record a client opinion");
+  const opinion = await form(clientRelay(page), opinionForm);
   await opinion.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
   await opinion.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
   await opinion.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
   await opinion.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
-  const changes = opinion.locator("fieldset#client-opinion-changes");
-  for (const mark of input.marks ?? []) await clientContextBox(changes, mark).check();
+  for (const mark of input.marks ?? []) await clientContextBox(opinion, mark).check();
   return opinion;
 }
 
-/** Records a client opinion through S-11 and waits for its focused result line. */
+/** Records a client opinion through S-11: the form closes, says so and the focus lands on the new statement. */
 export async function recordClientOpinion<P>(page: Page, input: ClientAnswerInput): Promise<ClientOpinionCommand<P>> {
   const opinion = await fillClientOpinion(page, input);
-  const command = await clientRelayCommand<P, ClientOpinionResult>(page, opinion, "Record opinion", "record_client_opinion");
-  const result = clientRelay(page).locator("#client-opinion-result");
-  const recorded = `Client opinion recorded as statement ${command.result.statement}.`;
-  const context = command.result.context_topic_version;
-  await expect(result).toHaveText(context === undefined ? recorded : `${recorded} It changed the existing context at Topic v${context}.`);
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return relaySubmit<P, ClientOpinionResult>(page, opinion, opinionForm, "record_client_opinion");
 }
 
 /** Waits for the open S-02's next settled workbench read whose value satisfies `accept`; start it before the action that causes the read. */
@@ -2956,12 +3248,15 @@ export const correctionResult = (s: number, v: number, t?: number) => `Statement
 /** The S-11 result line of a later statement `n` that supersedes statement `s`. */
 export const laterResult = (n: number, s: number, t?: number) => `The client's later statement is recorded as statement ${n}; it supersedes statement ${s}.${advanced(t)}`;
 
-/** The corrections of statement `s` in the open S-11, oldest first. */
+/** The corrections of statement `s` in the open S-11, oldest first (inside its `Earlier wordings` disclosure: `earlierWordings` opens it). */
 export const corrections = (page: Page, s: number) => clientRelay(page).locator(`ol#client-statement-${s}-corrections > li`);
+/** The names of the S-11 correction and later-statement forms (their openers are `Correct a transcription error` and `Record a later statement`). */
+export const correctForm = "Correct this record";
+export const laterForm = "Record what the client said later";
 
 /** Opens the correction form of statement `s` and replaces its wording with `input`, without submitting. */
 export async function fillClientCorrection(page: Page, s: number, input: ClientCorrectionInput): Promise<Locator> {
-  const correct = await form(clientStatement(page, s), "Correct this record");
+  const correct = await form(clientStatement(page, s), correctForm);
   await correct.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
   await correct.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
   await correct.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
@@ -2970,38 +3265,30 @@ export async function fillClientCorrection(page: Page, s: number, input: ClientC
   return correct;
 }
 
-/** Corrects statement `s` through S-11 and waits for its focused result line. */
+/** Corrects statement `s` through S-11: the form closes, says so and the focus lands on the corrected statement. */
 export async function correctClientStatement<P>(page: Page, s: number, input: ClientCorrectionInput): Promise<ClientStatementCommand<P>> {
   const correct = await fillClientCorrection(page, s, input);
-  const command = await clientRelayCommand<P, ClientCorrectionResult>(page, correct, "Correct record", "correct_client_statement");
-  const result = clientStatement(page, s).locator(`#client-statement-${s}-correct-result`);
-  await expect(result).toHaveText(correctionResult(s, command.result.version, command.result.context_topic_version));
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return relaySubmit<P, ClientCorrectionResult>(page, correct, correctForm, "correct_client_statement");
 }
 
 /** Opens the later-statement form of statement `s` and fills it with `input`, without submitting. */
 export async function fillLaterStatement(page: Page, s: number, input: ClientAnswerInput): Promise<Locator> {
-  const later = await form(clientStatement(page, s), "Record what the client said later");
+  const later = await form(clientStatement(page, s), laterForm);
   await later.getByRole("textbox", { name: "Client's words (verbatim)", exact: true }).fill(input.quote);
   await later.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
   await later.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
   await later.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
-  const changes = later.locator(`fieldset#client-statement-${s}-later-changes`);
-  for (const mark of input.marks ?? []) await clientContextBox(changes, mark).check();
+  for (const mark of input.marks ?? []) await clientContextBox(later, mark).check();
   return later;
 }
 
-/** Records what the client said later than statement `s` through S-11 and waits for the focused result line. */
+/**
+ * Records what the client said later than statement `s` through S-11: the form closes, its opener goes (the statement is superseded), it says
+ * so and the focus lands on the new statement.
+ */
 export async function recordLaterStatement<P>(page: Page, s: number, input: ClientAnswerInput): Promise<ClientStatementCommand<P, ClientSupersessionResult>> {
   const later = await fillLaterStatement(page, s, input);
-  const command = await clientRelayCommand<P, ClientSupersessionResult>(page, later, "Record later statement", "supersede_client_statement");
-  const result = clientStatement(page, s).locator(`#client-statement-${s}-later-result`);
-  await expect(result).toHaveText(laterResult(command.result.statement, s, command.result.context_topic_version));
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return relaySubmit<P, ClientSupersessionResult>(page, later, laterForm, "supersede_client_statement");
 }
 
 // Question relays and recorded no responses (6.6; crates/web/src/client_relay.rs, crates/domain/src/client_relay.rs,
@@ -3027,7 +3314,9 @@ export const alreadyAnswered = "A client answer to this question is already reco
 export const noSuchRelay = "There is no such relay of this question.";
 export const noResponseTwice = "No response is already recorded for the latest relay of this question. Record a new relay first.";
 export const checkedBeforeRelay = "The date you checked for a response cannot be earlier than the date of the latest relay.";
-/** The summary and form names of the relay and no-response forms of question `n`. */
+/** The reason beside an opener of a record (a question, a statement, the result relays) while another of its forms waits for confirmation. */
+export const confirmEarlierFirst = "Confirm the earlier request on this record first.";
+/** The form names of the relay and no-response forms of question `n` (their openers are `Record a relay` and `Record no response`). */
 export const clientRelayForm = (n: number) => `Record that question ${n} was relayed to the client`;
 export const clientNoResponseForm = (n: number) => `Record that the client did not respond to question ${n}`;
 /** The S-11 result lines of relay `r` and of a no response after relay `r` of question `n`. */
@@ -3109,15 +3398,10 @@ export async function fillClientRelay(page: Page, n: number, input: ClientRelayI
   return relay;
 }
 
-/** Records that question `n` was relayed to the client through S-11 and waits for its focused result line. */
+/** Records that question `n` was relayed to the client through S-11: the form closes, says so and the focus lands on the new relay record. */
 export async function recordClientRelay<P>(page: Page, n: number, input: ClientRelayInput): Promise<ClientRelayCommand<P, ClientQuestionRelayedResult>> {
   const relay = await fillClientRelay(page, n, input);
-  const command = await clientRelayCommand<P, ClientQuestionRelayedResult>(page, relay, "Record relay", "record_client_question_relayed");
-  const result = clientQuestion(page, n).locator(`#client-question-${n}-relay-result`);
-  await expect(result).toHaveText(relayResult(n, command.result.relay));
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return relaySubmit<P, ClientQuestionRelayedResult>(page, relay, clientRelayForm(n), "record_client_question_relayed");
 }
 
 /** Opens the no-response form of question `n` and fills it with `input`, without submitting. */
@@ -3128,15 +3412,13 @@ export async function fillClientNoResponse(page: Page, n: number, input: ClientN
   return record;
 }
 
-/** Records that the client did not respond to the latest relay of question `n` through S-11 and waits for its focused result line. */
+/**
+ * Records that the client did not respond to the latest relay of question `n` through S-11: the form closes, its opener goes (the question is no
+ * longer at its relayed stage), it says so and the focus lands on the new no-response record.
+ */
 export async function recordClientNoResponse<P extends { relay: number }>(page: Page, n: number, input: ClientNoResponseInput): Promise<ClientRelayCommand<P, ClientNoResponseResult>> {
   const record = await fillClientNoResponse(page, n, input);
-  const command = await clientRelayCommand<P, ClientNoResponseResult>(page, record, "Record no response", "record_client_no_response");
-  const result = clientQuestion(page, n).locator(`#client-question-${n}-no-response-result`);
-  await expect(result).toHaveText(noResponseResult(n, command.payload.request.relay));
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return relaySubmit<P, ClientNoResponseResult>(page, record, clientNoResponseForm(n), "record_client_no_response");
 }
 
 // Result review relays (6.7; crates/web/src/{client_relay,official}.rs, crates/domain/src/client_relay.rs,
@@ -3179,14 +3461,19 @@ export const previewFirst = "Preview the current official version before recordi
 export const resultReview = (page: Page) => clientRelay(page).locator("section#client-result-review");
 /** Result relay `k` in the open S-11's result relay list (newest first). */
 export const resultRelay = (page: Page, k: number) => resultReview(page).locator(`ol#client-result-relays > li#client-result-relay-${k}`);
-/** The open result relay preview region; absent while it is closed. */
+/** The name of the result relay form, drawn under the preview its opener (`Preview the result relay`) opens. */
+export const resultRelayFormName = "Record that this result was relayed to the client";
+/** The open result relay preview region; not shown while it is closed. */
 export const resultPreview = (page: Page) => resultReview(page).getByRole("region", { name: "Result relay preview", exact: true });
 /** The preview's form, by its exact accessible name. */
-export const resultRelayForm = (page: Page) => resultPreview(page).getByRole("form", { name: "Record that this result was relayed to the client", exact: true });
+export const resultRelayForm = (page: Page) => resultReview(page).getByRole("form", { name: resultRelayFormName, exact: true });
 
-/** Opens the result relay preview of the open S-11 and returns its region once it has focus and shows the fixed sentence. */
+/**
+ * Opens the result relay preview of the open S-11 from its opener (`Preview the result relay`): the opener is expanded, the focus is on the
+ * preview region and the preview shows the fixed sentence; returns the preview region.
+ */
 export async function openResultPreview(page: Page): Promise<Locator> {
-  await resultReview(page).getByRole("button", { name: "Preview the result relay", exact: true }).click();
+  await form(resultReview(page), resultRelayFormName);
   const region = resultPreview(page);
   await expect(region).toBeFocused();
   await expect(region.locator("#client-result-preview-boundary")).toHaveText(resultBoundary);
@@ -3201,14 +3488,10 @@ export async function fillResultRelay(page: Page, input: ResultRelayInput): Prom
   return relay;
 }
 
-/** Records the open preview's result relay through S-11 and waits for its focused result line; the preview closes. */
+/** Records the open preview's result relay through S-11: the preview closes, it says so and the focus lands on the new result relay. */
 export async function recordResultRelay<P>(page: Page, input: ResultRelayInput): Promise<ClientRelayCommand<P, ResultRelayResult>> {
   const relay = await fillResultRelay(page, input);
-  const command = await clientRelayCommand<P, ResultRelayResult>(page, relay, "Record result relay", "record_result_review_relay");
-  const result = resultReview(page).locator("#client-result-relay-result");
-  await expect(result).toHaveText(`Relay ${command.result.result_relay} of official version ${command.result.official_version} recorded. No client response is recorded yet.`);
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
+  const command = await relaySubmit<P, ResultRelayResult>(page, relay, resultRelayFormName, "record_result_review_relay");
   await expect(resultPreview(page)).toHaveCount(0);
   return command;
 }
@@ -3287,12 +3570,16 @@ export const conditionsRequired = "Enter the conditions the client stated.";
 export const conditionsOnlyForConditional = "Conditions apply only to an acceptance with conditions.";
 export const saidBeforeRelay = "The date the client responded cannot be earlier than the day the result was relayed.";
 export const reviewDateFormat = "Enter the date the client responded as YYYY-MM-DD.";
-export const reviewRecoveryReason = "Record client response again to confirm sends your earlier request unchanged; it cannot record a second response.";
 /** The S-11 result line of response `n` to relay `k`. */
 export const reviewResult = (k: number, n: number, t?: number) =>
   `Client response recorded for relay ${k} as response ${n}.${t === undefined ? "" : ` It changed the existing context at Topic v${t}.`}`;
+/** The value of the response form's choice of evidence material `material` at version `version`: a pseudonym, never the material's id. */
+export const evidenceChoice = (material: string, version: number) => `${recordAnchor("material", material)}-v${version}`;
 
-/** Opens the response form of result relay `k` and fills it with `input`, without submitting. */
+/**
+ * Opens the response form of result relay `k` and fills it with `input`, without submitting: the response first (it decides which of the
+ * conditions, relation, correction reason and marks fields are shown), then each field `input` gives.
+ */
 export async function fillClientReview(page: Page, k: number, input: ClientReviewInput): Promise<Locator> {
   const review = await form(resultRelay(page, k), clientReviewForm(k));
   await review.getByRole("combobox", { name: "Client's response", exact: true }).selectOption(input.outcome);
@@ -3301,25 +3588,19 @@ export async function fillClientReview(page: Page, k: number, input: ClientRevie
   await review.getByRole("textbox", { name: "Who said it (client side)", exact: true }).fill(input.speaker);
   await review.getByRole("combobox", { name: "Channel", exact: true }).selectOption(input.channel);
   await review.getByRole("textbox", { name: "Said on (UTC date)", exact: true }).fill(input.date);
-  if (input.evidence) await review.getByRole("combobox", { name: "Evidence material (optional)", exact: true }).selectOption(`${input.evidence.material}:${input.evidence.version}`);
+  if (input.evidence) await review.getByRole("combobox", { name: "Evidence material (optional)", exact: true }).selectOption(evidenceChoice(input.evidence.material, input.evidence.version));
   if (input.replaces) {
     await review.getByRole("combobox", { name: `How this response relates to response ${input.replaces.review}`, exact: true }).selectOption(input.replaces.kind);
     if (input.replaces.reason !== undefined) await review.getByRole("textbox", { name: "Why the record is corrected", exact: true }).fill(input.replaces.reason);
   }
-  const changes = review.locator(`fieldset#client-result-relay-${k}-review-changes`);
-  for (const mark of input.marks ?? []) await clientContextBox(changes, mark).check();
+  for (const mark of input.marks ?? []) await clientContextBox(review, mark).check();
   return review;
 }
 
-/** Records a client review response to result relay `k` through S-11 and waits for its focused result line. */
+/** Records a client review response to result relay `k` through S-11: the form closes, says so and the focus lands on the new response. */
 export async function recordClientReview<P>(page: Page, k: number, input: ClientReviewInput): Promise<ClientRelayCommand<P, ClientReviewResult>> {
   const review = await fillClientReview(page, k, input);
-  const command = await clientRelayCommand<P, ClientReviewResult>(page, review, "Record client response", "record_client_review");
-  const result = resultRelay(page, k).locator(`#client-result-relay-${k}-review-result`);
-  await expect(result).toHaveText(reviewResult(k, command.result.review, command.result.context_topic_version));
-  await expect(result).toHaveAttribute("role", "status");
-  await expect(result).toBeFocused();
-  return command;
+  return relaySubmit<P, ClientReviewResult>(page, review, clientReviewForm(k), "record_client_review");
 }
 
 // Artifacts (S-10: the topic frame's artifacts area, its artifact drafts screen at `/topics/{topic}/artifacts`; crates/web/src/{artifact_panel,artifact_forms}.rs).
@@ -4000,30 +4281,54 @@ export async function handoffExport<P>(page: Page): Promise<{ payload: { request
   return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), response, text: await response.text() };
 }
 
-// Personal notification settings (S-12; crates/web/src/sharing_settings.rs).
+// Settings (S-12 inside the topic frame at `/topics/{topic}/sharing-settings`, the navigation's workspace group `Settings` while a topic is open;
+// crates/web/src/{settings_area,settings_forms}.rs): two permission-panels, the sharing defaults and the person's own notifications, each with
+// its on-demand forms beside it.
 export type Delivery = "immediate" | "daily_summary";
 export type Settings = { expert_requests: Delivery; changes_affecting_me: Delivery };
-const deliveryChoice: Record<Delivery, string> = { immediate: "Immediately", daily_summary: "Once a day, as a one-line summary" };
+/** What each delivery is called: the notification panel's row value and the form's radio. */
+export const deliveryChoice: Record<Delivery, string> = { immediate: "Immediately", daily_summary: "Once a day, as a one-line summary" };
 const settingGroups = [["Expert requests", "expert_requests"], ["Changes that affect you", "changes_affecting_me"]] as const;
 const settingKeys = ["changes_affecting_me", "expert_requests"];
+/** The sharing defaults permission-panel: who can change them, the default and its source, the workspace and topic values and past content. */
+export const sharingPanel = (page: Page) => page.locator('section#settings-sharing[data-component="permission-panel"]');
+/** The person's notifications permission-panel (`Your notifications`): the two categories' delivery and the dissent line no one can turn off. */
 export const notificationsRegion = (page: Page) => page.getByRole("region", { name: "Your notifications", exact: true });
-export const settingsForm = (page: Page) => notificationsRegion(page).getByRole("form", { name: "Your notification settings", exact: true });
+/** The names of the S-12 forms: the notification settings and the two sharing defaults (a designated administrator's only). */
+export const notificationForm = "Your notification settings";
+export const sharingDefaultForm = (scope: "Workspace" | "Topic") => `${scope} sharing default`;
+export const settingsForm = (page: Page) => notificationsRegion(page).getByRole("form", { name: notificationForm, exact: true });
 const choice = (page: Page, legend: string, delivery: Delivery) =>
   settingsForm(page).getByRole("group", { name: legend, exact: true }).getByRole("radio", { name: deliveryChoice[delivery], exact: true });
+/** The sharing panel's `Who can change them` values: for a designated administrator, and for every other member. */
+export const canEditDefaults = "You can edit sharing defaults. Administrator designation is managed only through the CLI.";
+export const onlyAdminsCanEdit = "Only designated sharing administrators can change defaults.";
+/** The notification panel's fixed row: dissent and conditional premises are always shown at once. */
+export const dissentRow = "Always shown immediately; this cannot be turned off.";
 
-/** Opens S-12 directly and returns the person's settings read, checking the shown selection matches. */
-export async function openSettings(page: Page, topic: string): Promise<Settings> {
-  const read = page.waitForResponse(response => response.url().includes("read_notification_settings"));
-  await page.goto(routes.sharingSettings(topic));
-  const response = await read;
-  expect(response.ok()).toBe(true);
-  const settings = await response.json() as Settings;
-  expect(Object.keys(settings).sort()).toEqual(settingKeys);
-  await expectSelection(page, settings);
-  return settings;
+/**
+ * Runs `navigate` (by default a visit to the topic's settings) and returns the person's settings read it started (its body read as it arrives),
+ * once the screen is ready and its notification panel shows them.
+ */
+export async function openSettings(page: Page, topic: string, navigate: () => Promise<unknown> = () => page.goto(routes.sharingSettings(topic))): Promise<Settings> {
+  let settings: Settings | undefined;
+  const read = page.waitForResponse(async response => {
+    if (!response.url().includes("read_notification_settings") || !response.ok()) return false;
+    settings = await response.json().catch(() => undefined) as Settings | undefined;
+    return settings !== undefined;
+  });
+  await navigate();
+  await read;
+  expect(Object.keys(settings!).sort()).toEqual(settingKeys);
+  await readySettings(page);
+  await expectSelection(page, settings!);
+  return settings!;
 }
 
+/** The notification panel's rows show `settings`; while its form is open, its radios are chosen alike. */
 export async function expectSelection(page: Page, settings: Settings) {
+  for (const [legend, field] of settingGroups) await expect(permissionRow(notificationsRegion(page), legend)).toHaveText(deliveryChoice[settings[field]]);
+  if ((await formOpener(notificationsRegion(page), notificationForm).getAttribute("aria-expanded")) !== "true") return;
   for (const [legend, field] of settingGroups) {
     for (const delivery of ["immediate", "daily_summary"] as const) {
       if (delivery === settings[field]) await expect(choice(page, legend, delivery)).toBeChecked();
@@ -4032,18 +4337,17 @@ export async function expectSelection(page: Page, settings: Settings) {
   }
 }
 
+/**
+ * Opens the notification form from `Change your notification settings`, chooses `wanted` and saves it: the exact request, the saved settings
+ * as the answer, the form closes, says so and the focus lands on the notification panel, whose rows show `wanted`.
+ */
 export async function saveSettings(page: Page, wanted: Settings) {
+  const settings = await form(notificationsRegion(page), notificationForm);
   for (const [legend, field] of settingGroups) await choice(page, legend, wanted[field]).check();
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("set_notification_settings")),
-    settingsForm(page).getByRole("button", { name: "Save notification settings", exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  expect(response.request().postDataJSON()).toEqual({ request: { command_id: commandId, ...wanted } });
-  const saved = await response.json() as Settings;
-  expect(Object.keys(saved).sort()).toEqual(settingKeys);
-  expect(saved).toEqual(wanted);
-  await expect(notificationsRegion(page).getByRole("status")).toHaveText("Notification settings saved.");
+  const saved = await impactSubmit<Settings & { command_id: string }, Settings>(page, settings, notificationForm, settingsCommit("set_notification_settings"));
+  expect(saved.payload).toEqual({ request: { command_id: commandId, ...wanted } });
+  expect(Object.keys(saved.result).sort()).toEqual(settingKeys);
+  expect(saved.result).toEqual(wanted);
   await expectSelection(page, wanted);
 }
 

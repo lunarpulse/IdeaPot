@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  clientOpinionKind, clientOpinions, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientRelayUnknown, clientStatement, cliLive, commandId,
-  commitWorkbench, conflict, disclosure, duplicateStatement, events, fillClientOpinion, form, goToArea, impactChange, impactReview, interpretations, live, noInterpretation,
-  noLeaks, noSuchStatement, notificationKeys, onlyIds, openClientRelay, openEvidence, openImpactReview, poseClientQuestion, probe, readAgainButton, readyOverview, recordClientAnswer,
-  recordClientOpinion, reloadClientRelay, reloadWorkbench, replay, routes, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation,
-  tooManyStatements, topicLine, utcDay,
+  clientOpinionKind, clientOpinions, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientStatement, cliLive, commandId,
+  commitWorkbench, conflict, duplicateStatement, events, expectFormOutcome, expectFormStatus, fillClientOpinion, form, formOpener, formRegion, goToArea, impactChange, impactReview,
+  interpretations, live, noInterpretation, noLeaks, noSuchStatement, notificationKeys, onlyIds, openClientRelay, openEvidence, openImpactReview,
+  poseClientQuestion, probe, readAgainButton, readyClientRelay, recordClientAnswer, recordClientOpinion, relaySubmit, relaySummary, reloadClientRelay, reloadWorkbench, replay,
+  routes, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation, tooManyStatements, topicLine, topicRevoked, utcDay,
   utcMidnight, uuid, workbenchRead,
   formUnknown, recordCitationHelp, register,
 } from "./support";
@@ -44,12 +44,11 @@ type WorkbenchView = { claims: ClaimRead[]; client_statements?: Candidate[] } & 
 type ImpactReviewRead = { topic_version: number; changes: ({ topic_version: number; causes: string[]; client_statement?: Record<string, unknown> } & Record<string, unknown>)[] };
 type Lost = { request: Request; body: string; ok: boolean; text: string };
 
-// Exact S-11, S-02 and S-09 strings (crates/web/src/{client_relay,workbench,impact}.rs, crates/domain/src/client_relay.rs).
+// Exact S-11, S-02 and S-09 strings (crates/web/src/i18n/en.rs, crates/web/src/workbench.rs, crates/domain/src/client_relay.rs).
 const conditional = "Conditional assumption";
 const answerKind = "Client answer (client statement, verbatim)";
 const reviewCitationHelp = "Current citations start selected. Unchecking removes a citation; the client statement itself does not change.";
 const claimInterpretation = `${teamInterpretation} of:`;
-const opinionRecoveryReason = "Record opinion again to confirm sends your earlier request unchanged; it cannot record a second opinion.";
 const noEvidence = "Not committed: verified facts require at least one readable evidence item. Your inputs are retained.";
 const formerMember = "a former member";
 const opinionKeys = ["channel", "command_id", "quote", "source_time_micros", "speaker", "topic_id"];
@@ -71,19 +70,23 @@ const citedBy = (view: ClientRelayView, statement: number) => statements(view).f
 const bare = (view: ClientRelayView) => statements(view)
   .map(item => Object.fromEntries(Object.entries(item).filter(([key]) => key !== "interpretations" && key !== "context_change")))
   .sort((left, right) => Number(left.statement) - Number(right.statement));
-const toTopic = (page: Page) => page.getByRole("link", { name: "← Topic", exact: true });
-/** The overview's client relay summary link; the topic's other areas do not show the summary. */
-const toRelay = (page: Page) => page.getByRole("link", { name: "Client relay (S-11)", exact: true });
-/** Follows S-11's link back to the topic (its overview) and moves on to the evidence and claims area. */
+/**
+ * Moves the open topic screen to the evidence and claims area through the navigation (a router move inside the frame) and reads the topic
+ * again there, so the area shows a workbench read issued now (as the document load of the earlier `← Topic` link did).
+ */
 async function backToEvidence(page: Page) {
-  await toTopic(page).click();
-  await readyOverview(page);
   await goToArea(page, "evidence");
+  await reloadWorkbench(page);
 }
-/** Opens S-11 from the overview's client relay summary link. */
-async function relayFromOverview<T>(page: Page, topic: string) {
+/**
+ * Moves to S-11 from the overview's client relay line (`Open Client relay`, a router move inside the frame): the area is ready once the frame's
+ * client relay read, started on the area's first visit and kept live since, is applied.
+ */
+async function relayFromOverview(page: Page, topic: string) {
   await goToArea(page, "overview");
-  return openClientRelay<T>(page, topic, () => toRelay(page).click());
+  await relaySummary(page).getByRole("link", { name: "Open Client relay", exact: true }).click();
+  await page.waitForURL(url => url.pathname === routes.clientRelay(topic));
+  await readyClientRelay(page);
 }
 
 /** Interpretation `index` (from 1) under statement `statement` of the open S-11: its label, the claim text, the state line and the S-02 link. */
@@ -96,7 +99,7 @@ async function expectInterpretation(page: Page, topic: string, statement: number
   await expect(item.locator(`#${id}-text`)).toHaveText(claim.text);
   await expect(item.locator(`#${id}-by`)).toHaveText(claim.by);
   const link = item.locator(`a#${id}-claim`);
-  await expect(link).toHaveText("Open the claim (S-02)");
+  await expect(link).toHaveText("Open claim");
   await expect(link).toHaveAttribute("href", `${routes.evidence(topic)}#claim-${claim.id}`);
 }
 
@@ -128,7 +131,7 @@ test("a member who is not related records a client answer and an opinion, two re
     await expect(statementCitations(empty)).toHaveCount(0);
 
     // The consultant opens S-11 from the overview's link, the observer directly; the consultant records question 1 and the client's answer (statement 1).
-    await relayFromOverview<ClientRelayView>(consultant, topic);
+    await relayFromOverview(consultant, topic);
     await openClientRelay<ClientRelayView>(observer, topic);
     await expect(clientRelay(consultant).locator("#client-opinions-none")).toHaveText("No client opinions in this topic yet.");
     await probe(consultant);
@@ -147,7 +150,8 @@ test("a member who is not related records a client answer and an opinion, two re
     });
     expect(Object.keys(opinion.result).sort()).toEqual(opinionResultKeys);
     expect(opinion.result).toMatchObject({ statement: 2 });
-    await expect(clientRelay(consultant).locator("#client-opinion-result")).toHaveText("Client opinion recorded as statement 2.");
+    await expectFormOutcome(consultant, "client-opinion", "Client opinion recorded as statement 2.");
+    await expect(clientStatement(consultant, 2)).toBeFocused();
     await observerSeesOpinion;
 
     // Both S-11 show the opinion apart from the answer, each with its own label and no team interpretation, at the same topic version.
@@ -271,7 +275,7 @@ test("a member who is not related records a client answer and an opinion, two re
     await expect(qLinks).toHaveText(["Client statement 1 (client answer to question 1)", "Client statement 2 (client opinion)"]);
     await expect(qLinks.nth(0)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
     await expect(qLinks.nth(1)).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-2`);
-    await relayFromOverview<ClientRelayView>(consultant, topic);
+    await relayFromOverview(consultant, topic);
 
     // The owner reviews P without touching its citation: the action has no `interprets`, and only the interpretation line changes.
     const observerSeesReview = clientRelayRead<ClientRelayView>(observer, value => citedBy(value, 1)[0]?.version === 2);
@@ -329,7 +333,7 @@ test("a member who is not related records a client answer and an opinion, two re
     expect(factPosts).toBe(0);
     await expect(consultant.locator("section[aria-labelledby=claims-heading] > ul.claim-list > li.claim-record")).toHaveCount(2);
     await expect(consultant.getByRole("heading", { name: text.verified, exact: true })).toHaveCount(0);
-    await relayFromOverview<ClientRelayView>(consultant, topic);
+    await relayFromOverview(consultant, topic);
     const settled = await reloadClientRelay<ClientRelayView>(consultant);
     expect(citedBy(settled, 1).map(item => item.claim_id)).toEqual([P, Q]);
     await expect(interpretations(consultant, 1)).toHaveCount(2);
@@ -473,7 +477,7 @@ test("citations are checked against this topic's client relay: another topic's n
 
     // Replay is authorized first: once the consultant is removed, R itself is `not found`, not its receipt.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.ownerId, "--member-handle", CONSULTANT]);
-    await expect(consultant.getByRole("heading", { name: "Topic unavailable", exact: true }).first()).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     const revoked = await replay(consultant, R.request, R.payload);
     expect(revoked.ok).toBe(false);
     expect(revoked.text).toContain("not found");
@@ -490,7 +494,7 @@ test("citations are checked against this topic's client relay: another topic's n
   } finally { await fixture.close(); }
 });
 
-test("a client opinion and a citing claim whose responses are lost are confirmed by resending their exact requests after Reload, recording each once, and a marked opinion changes the context as a client opinion", async ({ browser }) => {
+test("a client opinion and a citing claim whose responses are lost are confirmed by resending their exact requests after Read again, recording each once, and a marked opinion changes the context as a client opinion", async ({ browser }) => {
   test.setTimeout(240_000);
   const fixture = await setupDecisionTopic(browser, "client-interpretation-lost", () => {});
   try {
@@ -512,11 +516,9 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
       lost = { request: route.request(), body: route.request().postData() ?? "", ok: response.ok(), text: await response.text() };
       await route.abort("failed");
     }, { times: 1 });
-    const opinionForm = await fillClientOpinion(consultant, said);
-    await opinionForm.getByRole("button", { name: "Record opinion", exact: true }).click();
-    const error = clientRelay(consultant).locator("#client-opinion-error");
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const drafted = await fillClientOpinion(consultant, said);
+    await drafted.getByRole("button", { name: "Record opinion", exact: true }).click();
+    const status = await expectFormStatus(consultant, "client-opinion", formUnknown);
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
     const lostBody = JSON.parse(lost!.body) as { request: OpinionRequest };
@@ -527,33 +529,30 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
     const lostResult = JSON.parse(lost!.text) as ClientOpinionResult;
     expect(lostResult).toMatchObject({ statement: 1 });
 
-    // The owner's S-11 shows it live.
+    // The owner's S-11 shows it live, before anything is read again.
     await expect(clientRelay(owner).locator('li#client-statement-1[data-record-kind="client_opinion"]')).toBeVisible(live);
 
-    // After Reload the recovery outside the hidden form resends the exact retained request and returns the original receipt.
+    // The form stays open with its inputs and the unknown outcome through Read again; the same submission resends the exact retained request
+    // and returns the original receipt.
+    const opinionKept = async () => {
+      await expect(formOpener(clientRelay(consultant), "Record a client opinion")).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(consultant, "client-opinion")).toBeVisible();
+      await expectFormStatus(consultant, "client-opinion", formUnknown);
+      await expect(drafted.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(said.quote);
+      await expect(drafted.getByRole("textbox", { name: "Who said it (client side)", exact: true })).toHaveValue(said.speaker);
+    };
+    await opinionKept();
     const reloaded = await reloadClientRelay<ClientRelayView>(consultant);
     expect((reloaded.opinions ?? []).map(item => item.statement)).toEqual([1]);
-    const recovery = clientRelay(consultant).getByRole("button", { name: "Record opinion again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "client-opinion-recovery");
-    await expect(recovery).toHaveAccessibleDescription(opinionRecoveryReason);
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(disclosure(clientRelay(consultant), "Record a client opinion")).toHaveCount(0);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_opinion")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost!.body);
-    const confirmed = await receipt.json() as ClientOpinionResult;
+    await opinionKept();
+    const posted = consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_opinion"));
+    const confirmed = (await relaySubmit<OpinionRequest, ClientOpinionResult>(consultant, drafted, "Record a client opinion", "record_client_opinion")).result;
+    expect((await posted).request().postData()).toBe(lost!.body);
     expect(Object.keys(confirmed).sort()).toEqual(opinionResultKeys);
     expect(confirmed.statement).toBe(lostResult.statement);
-    const result = clientRelay(consultant).locator("#client-opinion-result");
-    await expect(result).toHaveText("Client opinion recorded as statement 1.");
-    await expect(result).toHaveAttribute("role", "status");
-    await expect(result).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
+    await expectFormOutcome(consultant, "client-opinion", "Client opinion recorded as statement 1.");
+    await expect(clientStatement(consultant, 1)).toBeFocused();
+    await expect(status).toHaveCount(0);
     await expect(clientOpinions(consultant).locator(":scope > li")).toHaveCount(1);
     const repeated = await replay(consultant, lost!.request, lostBody);
     expect(repeated.ok, repeated.text).toBe(true);
@@ -606,7 +605,7 @@ test("a client opinion and a citing claim whose responses are lost are confirmed
     await expect(interpretations(owner, 1)).toHaveCount(1);
 
     // A marked opinion changes the existing context once, and S-09 names it a client opinion.
-    await relayFromOverview<ClientRelayView>(consultant, topic);
+    await relayFromOverview(consultant, topic);
     const marked = await recordClientOpinion<OpinionRequest>(consultant, {
       quote: `Finance alone is no longer enough ${unique}.`, speaker: said.speaker, channel: "call", date, marks: [`Claim: “${text.p}” (${conditional})`],
     });

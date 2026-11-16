@@ -176,7 +176,8 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `key_questions`, `relation_list`, `concept_forms`, `impact_review`,
   `participation_scope`, `execution_records`, `reconsideration_records`,
   `impact_forms`, `artifact_panel`, `artifact_forms`, `handoff_area`,
-  `handoff_forms`, the items `TopicFrame`, `TopicScope` and `FrameTopic` of `routes`,
+  `handoff_forms`, `client_relay_area`, `client_relay_forms`, `settings_area`,
+  `settings_forms`, the items `TopicFrame`, `TopicScope` and `FrameTopic` of `routes`,
   `topic_links`, `workspace_nav`, the catalog files, the attention-list items
   and the evidence-and-claims items of `workbench` (`EvidenceArea`,
   `EvidenceBody`, the relations and invariants sections,
@@ -195,7 +196,16 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   which is transport only. The S-10 server functions, tokens, kept command
   states and pure judgements stay in `artifacts` and `artifacts::handoff` (with
   its `attempt`, `export`, `records`, `compare` and `redelivery`), which draw
-  nothing and are outside the scope.
+  nothing and are outside the scope; so do the S-11 server functions, wire
+  conversions, channel and outcome tokens and addresses in `client_relay`, and
+  the S-12 policy server functions in `sharing_policy` (the notification
+  settings' in `attention`).
+- The same check matches the experience contract's named components: each of the
+  19 names in the first column of EXPERIENCE.md's Component Patterns table is a
+  `data-component` value of a scoped module (N1), and the keys of
+  `NAMED_COMPONENT_SCREENS` in `e2e/support.ts` are exactly those names (N2), so
+  the e2e opens every named component on the screen that uses it. A new named
+  component in the contract therefore needs its marker and its e2e screen.
 
 ## App shell
 
@@ -228,8 +238,8 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   names them; signed-out pages and API/asset responses are left alone.
 - A screen that stands in for a topic surface (refusal, load or render failure)
   uses `StandInHeading`: the page's one `h1` unless the context header, which
-  already is, is shown (then an `h2`). Area screens with no heading of their own
-  get the shell's `AreaHeading` while no context header is shown.
+  already is, is shown (then an `h2`). Every topic address is inside the topic
+  frame, so no area screen draws a heading of its own for the shell.
 - `<html data-client-ready="true">` is the application's only client marker
   (`client_ready.rs`, set by a client-only effect at the app root after
   hydration; server rendering never sets it). Tests wait for it before asserting
@@ -237,17 +247,24 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 
 ## Topic screen
 
-- A topic is eight addresses in one frame: the overview (`/topic/:id`), evidence
+- A topic is ten addresses in one frame: the overview (`/topic/:id`), evidence
   and claims (`/topics/:id/evidence`), understanding and stance
   (`/topics/:id/understanding`), decision (`/topics/:id/decision`), concepts
   (`/topics/:id/concepts`, S-06, a relation-list: `relation_list.rs`), impact
   (`/topics/:id/impact`, S-09, an impact-review: `impact_review.rs`, with the
   participation scope, the executions and the reconsiderations in
   `participation_scope.rs`, `execution_records.rs` and
-  `reconsideration_records.rs`) and the artifacts area at two addresses
+  `reconsideration_records.rs`), the artifacts area at two addresses
   (S-10: the artifacts `/topics/:id/artifacts`, an artifact-panel:
   `artifact_panel.rs`, and the external handoff `/topics/:id/handoff`:
-  `handoff_area.rs`; the navigation's `Artifacts` is current on both). They are
+  `handoff_area.rs`; the navigation's `Artifacts` is current on both), the
+  client relay (`/topics/:id/client-relay`, S-11: `client_relay_area.rs` with
+  its forms in `client_relay_forms.rs`) and settings
+  (`/topics/:id/sharing-settings`, S-12, two permission-panels:
+  `settings_area.rs` with its forms in `settings_forms.rs`). Settings is the
+  workspace-nav's workspace-group item `Settings`, drawn only while a topic is
+  open (the policy is read through a topic; there is no workspace-level read),
+  and marks its place there, not in the topic's area list. They are
   the routes under the `TopicFrame` layout (`routes.rs`), which reads the topic,
   the workbench (`use_workbench_read`), the private AI session and the sharing
   selection once, so a move between them keeps what the frame owns: the reads,
@@ -279,7 +296,19 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   handoff state (`HandoffState`, `handoff_forms.rs`: the choice, the shown
   preview, the export and the delivery forms) are the frame's in the same way:
   both reads start the first time either S-10 address opens
-  (`TopicFrameState.artifacts_active`) and then live with the frame.
+  (`TopicFrameState.artifacts_active`) and then live with the frame. The
+  client relay read and the client relay summary read
+  (`topic_frame::use_client_relay_read`, `use_relay_summary_read`), the sharing
+  policy read (`use_sharing_policy_read`) and the person's notification
+  settings read, with the nine S-11 form states and the result preview
+  (`ClientRelayForms`, `client_relay_forms.rs`) and the three S-12 form states
+  (`SettingsForms`, `settings_forms.rs`), are the frame's in the same way: the
+  client relay read starts the first time the client relay screen opens
+  (`client_relay_active`), the summary read the first time the overview opens
+  (`relay_summary_active`, for the overview's client relay line) and the policy
+  and notification reads the first time settings opens (`settings_active`). The
+  notification settings are the person's, not the topic's: their read is outside
+  the frame's latch and refusal, and its failure is said in its panel.
   Each screen is one
   `main.screen[aria-label]` with one area root `section[data-area]`.
 - The private AI panel and the sharing preview are the frame's: the panel opens
@@ -294,8 +323,9 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - The overview leads with the next step (the first attention item, shown once;
   the list skips it), then the context-summary, the rest of what needs
   attention and the state of each area. Its core (up to the area states) has no
-  forms; the client relay summary and incoming expert requests stand under it
-  until their screens take them over (the executions are the impact screen's).
+  forms; the area states end with the client relay line
+  (`client_relay_area::AreaStatusRelayLine`, from the summary read), and the
+  incoming expert requests stand under them (the executions are the impact screen's).
   The attention list is one component (`attention::AttentionSection`,
   `AttentionItems`, `AttentionItem`; the DESIGN `attention-list`) on the home,
   the overview (`AttentionPart::{NextStep, List}`) and the impact area
@@ -326,7 +356,11 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   records (`concept-{n}`, `meaning-{m}`) are on the concepts screen, change
   rows, participation objections and executions (`impact-…`, `execution-{n}`)
   on the impact screen, artifact drafts (`artifact-draft-…`) on the artifacts
-  screen and handoff records (`handoff-record-{n}`) on the external handoff,
+  screen, handoff records (`handoff-record-{n}`) on the external handoff,
+  client questions, statements, result relays and responses
+  (`client-question-{n}`, `client-statement-{s}`, `client-result-relay-{k}`,
+  `client-review-{r}`) on the client relay screen and the settings panels
+  (`settings-…`, `notification-settings…`) on settings,
   everything else is the overview. No surface builds a `/topic/:id#fragment` for a record that lives on
   another screen. A link to what only the exploration view draws turns that
   view on as it moves (the frame's `detail_request` for a record link; an
@@ -342,15 +376,22 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   `Updating…`, `Not current: …`) and one `Read again`; the frame makes four
   reads (the topic, the workbench, the understanding and the agreement) and,
   once their screens have opened, the concepts read, the impact and
-  executions reads, the attention read and the artifacts and handoff reads, a
-  transient failure of any of them keeps the last applied
-  read and the drafts, a coded refusal of any of them
+  executions reads, the attention read, the artifacts and handoff reads, the
+  client relay and client relay summary reads, the sharing policy read and the
+  notification settings read; a transient failure of any of them keeps the last applied
+  read and the drafts, a coded refusal of any of them except the notification
+  settings read
   (`topic_frame::panel_read_refused` for the panel reads) clears them and shows
-  the same refusal screen on all eight addresses, and `Read again` reads every
+  the same refusal screen on all ten addresses, and `Read again` reads every
   started read again. The refusal lifts once every started read has succeeded
   again; a read that never started (the concepts, impact, executions,
-  attention, artifacts or handoff read before its screen opened) neither holds
-  it nor keeps a refusal of its own.
+  attention, artifacts, handoff, client relay, client relay summary or sharing
+  policy read before its screen opened) neither holds it nor keeps a refusal of
+  its own. A refusal that replaces the topic on screen (a live revocation,
+  where the focused control goes with the content) is an alert: the heading
+  and its sentences are one `role="alert"` region until the refusal lifts
+  (`refusal::use_refusal_announced`); a refusal met on arrival is the page's
+  first content and no alert.
 
 ## Form conventions
 
@@ -389,10 +430,21 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   delivery commands also keep their exact requests in the application layout
   (`HandoffCommands`, provided by `AppLayout` above the route's access reset),
   so an unknown outcome survives an event-stream reconnect and reopens its
-  export area or delivery form. Every authoring form of S-02, S-05, S-06, S-09
-  (with its executions and the no-change confirmation) and S-10 is on these
-  conventions, and a form of another surface outside them (S-11 and the like)
-  keeps its own `Controller` and `Recovery` until its entry. So are the S-07 forms (a key
+  export area or delivery form. The nine S-11 forms are on them too
+  (`client_relay_forms.rs`: add a question, record the client's answer, an
+  opinion, a correction, a later statement, a relay, a no response, a result
+  relay from its preview and the client's response; the openers of a record's
+  forms are drawn by `client_relay_area.rs`), with their states and the result
+  preview in the frame (`ClientRelayForms`: one store per form and question,
+  statement or result relay number; the success sentence from the form's own
+  confirmed answer in `ClientRelayForms.receipts`), and so are the three S-12
+  forms (`settings_forms.rs`: the workspace default, the topic default and the
+  person's notifications, in `SettingsForms`); a member who cannot change
+  sharing defaults gets no opener at all, the permission-panel row saying why.
+  Every authoring form of S-02, S-05, S-06, S-09
+  (with its executions and the no-change confirmation), S-10, S-11 and S-12 is
+  on these conventions; `command::Controller` remains only for the online
+  material's import again (`online_material.rs`). So are the S-07 forms (a key
   question, an understanding check and a stance: `understanding_forms.rs`) and
   the S-08 forms (a decision wording, its revision and a statement:
   `agreement_forms.rs`), which keep their states in the frame
@@ -428,11 +480,22 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
 - A conditional field is drawn only for its condition, and one predicate per
   form (`ClaimField::shown` and the like) decides drawing, checking and sending: a hidden field
   keeps its value but is neither checked nor sent. The control that sets the
-  condition says in advance what each state needs.
+  condition says in advance what each state needs. The S-11 client response
+  draws **Conditions the client stated** only for an acceptance with
+  conditions, **Why the record is corrected** only for a correction and its
+  marks only for a non-acceptance or a change request.
+- One record takes one request at a time: while a form of a record (a client
+  question's answer, relay and no-response; a client statement's correction and
+  later statement; the result relay and the responses to it) is in flight or
+  unconfirmed, the record's other openers stay drawn with the adjacent reason
+  `Confirm the earlier request on this record first.` and do not open; other
+  records are not held, because their commands and kept requests are separate.
+  A form's own blocked reason (a correction by a member who did not record the
+  statement) is drawn the same way.
 - The form's state (`form::FormModel<S: FormSpec>` — `ClaimFormModel` is the
   record-claim spec's: draft, problems, status line, retained request,
   generation; `OnDemand`) belongs to the topic frame (`ClaimFormState` and
-  `WorkbenchForms`, `MaterialForms`, `ConceptForms`, `ImpactForms` and `ArtifactForms`, one entry per form and target, created with the frame, all
+  `WorkbenchForms`, `MaterialForms`, `ConceptForms`, `ImpactForms`, `ArtifactForms`, `ClientRelayForms` and `SettingsForms`, one entry per form and target, created with the frame, all
   cleared by a coded refusal of the topic read; a coded refusal of a submission
   keeps them), not to the screen's component, and the frame sends the request: a
   move to another screen keeps the draft and the retained command id, and an
@@ -498,7 +561,15 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   snapshot it came from; a read of that snapshot without such a row is from
   before the commit and is waited for — and on the `#link-list` itself when
   the read is after the commit but no single row in force is surely its own,
-  e.g. another member retracted it first) and are
+  e.g. another member retracted it first); the S-11 question, statement,
+  correction, relay, no-response, result relay and response land on the
+  numbered row (`client-question-{n}`, `client-statement-{s}`,
+  `client-question-relay-{r}`, `client-question-no-response-{k}`,
+  `client-result-relay-{k}`, `client-review-{r}`) once `LandingReads.client_relay`
+  holds it, a row form's landing waiting in the screen (`RelayLandings`) so it
+  survives its opener disappearing, and the S-12 saves on their panel
+  (`#settings-sharing`, `#notification-settings`) once the read shows the saved
+  value) and are
   never deferred by the official view; `tabindex="-1"`) once the read that holds it is on the
   screen (`form::use_landing`: deferred while the official view hides it,
   `data-focus-deferred`; ended when the screen is left), and opens again empty,

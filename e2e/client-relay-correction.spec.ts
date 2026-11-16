@@ -2,14 +2,15 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
 import {
-  agreeOnWording, alreadySuperseded, checkUnderstanding, claimBox, clientQuestion, clientRelay, clientRelayAt, clientRelayRead, clientRelayUnknown,
-  clientStatement, cliLive, commandId, commitWorkbench, conflict, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections,
-  decisionPanel, disclosure, escape, events, executionItem, executionsRead, fillClientCorrection, fillLaterStatement, form, formUnknown, freshCommand, goToArea, impactAt,
-  impactChange, impactReview, interpretations, laterResult, live, noLeaks, noSuchClientStatement, nothingToCorrect, notificationKeys, notRecorder,
-  officialize, onlyIds, openClientRelay, opened, openImpactReview, openPreview, openTopic, openTopicAttention, openUnderstanding, poseClientQuestion, probe, readyDecision, readyUnderstanding,
-  reasonControl, reconsiderationPanel, recordClientAnswer, recordClientOpinion, recordLaterStatement, registerExecution, reloadClientRelay, reloadWorkbench, replay, run,
-  loseNextResponse as loseNext, seedTopicAccounts, setupDecisionTopic, statementChanged, statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause,
-  supersedeRow, topicLine, topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead,
+  agreeOnWording, alreadySuperseded, checkUnderstanding, claimBox, clientQuestion, clientRelay, clientRelayAt, clientRelayRead,
+  clientStatement, cliLive, commandId, commitWorkbench, conflict, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, countPosts,
+  decisionPanel, disclosureText, earlierWordings, earlierWordingsOf, escape, events, executionItem, executionsRead, expectFieldProblems, expectFormOutcome, expectFormStatus,
+  fillClientCorrection, fillLaterStatement, form, formOpener, formRegion, formUnknown, freshCommand, goToArea, impactAt, impactChange, impactReview, interpretations, isOpen, laterResult, live,
+  noLeaks, noSuchClientStatement, notSubmitted, nothingToCorrect, notificationKeys, notRecorder, officialize, onlyIds, openClientRelay, opened, openImpactReview, openPreview,
+  openTopic, openTopicAttention, openUnderstanding, poseClientQuestion, probe, readyDecision, readyUnderstanding, reasonControl, reconsiderationPanel, recordClientAnswer,
+  recordClientOpinion, recordLaterStatement, registerExecution, relaySubmit, reloadClientRelay, reloadWorkbench, replay, run, loseNextResponse as loseNext, seedTopicAccounts,
+  setupDecisionTopic, statementChanged, statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause, supersedeRow, topicLine, topicRevoked,
+  topicVersion, understanding, utcDay, utcMidnight, uuid, workbench, workbenchRead,
 } from "./support";
 import type { ClientCorrectionResult, ClientSupersessionResult } from "./support";
 
@@ -60,7 +61,7 @@ type AttentionItem = { reason: string; impact: string; action: string; links: { 
 type AttentionList = { items: AttentionItem[] };
 type ExecutionsRead = { executions: { number: number; state: string }[] } & Record<string, unknown>;
 
-// Exact S-11, S-02 and S-09 strings (crates/web/src/{client_relay,workbench,impact}.rs, crates/domain/src/client_relay.rs,
+// Exact S-11, S-02 and S-09 strings (crates/web/src/i18n/en.rs, crates/web/src/workbench.rs, crates/domain/src/client_relay.rs,
 // crates/application/src/services/{client_relay,context_reason,impact,attention/items}.rs).
 const conditional = "Conditional assumption";
 const correctForm = "Correct this record";
@@ -70,8 +71,6 @@ const speakerBox = "Who said it (client side)";
 const dateBox = "Said on (UTC date)";
 const reasonBox = "Reason for the correction";
 const quoteControl = "Remove control characters from the client's words.";
-const correctRecoveryReason = "Correct record again to confirm sends your earlier request unchanged; it cannot record a second correction.";
-const laterRecoveryReason = "Record later statement again to confirm sends your earlier request unchanged; it cannot record a second later statement.";
 const correctedLine = (v: number) => `Corrected record: wording v${v} is current. Earlier wording is kept below.`;
 const supersededLine = (n: number) => `Superseded: the client later said something different (statement ${n}). This record is kept as what the client said earlier.`;
 const supersedesLine = (n: number) => `Supersedes statement ${n}: the client later said this instead.`;
@@ -132,9 +131,9 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     const versionLine = await topicLine(owner).innerText();
     expect(versionLine).toMatch(new RegExp(`Topic v${a}$`));
 
-    // The consultant opens S-11 from the overview's client relay link, keeps question 1 and records the client's answer (statement 1, unmarked).
+    // The consultant reaches S-11 from the overview through the navigation, keeps question 1 and records the client's answer (statement 1, unmarked).
     await goToArea(consultant, "overview");
-    await openClientRelay<ClientRelayView>(consultant, topic, () => consultant.getByRole("link", { name: "Client relay (S-11)", exact: true }).click());
+    await openClientRelay<ClientRelayView>(consultant, topic, () => goToArea(consultant, "client-relay"));
     const posed = await poseClientQuestion<PoseRequest>(consultant, text.question);
     expect(posed.result).toMatchObject({ question: 1, statement: null });
     const answered = await recordClientAnswer<AnswerRequest>(consultant, 1, { quote: text.w1, speaker: text.speaker, channel: "email", date });
@@ -160,23 +159,20 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     const [P, Q] = claimIds;
     await expect(topicLine(owner)).toHaveText(versionLine);
 
-    // The owner sees the correction form on statement 1, which names the recorder; the server refuses the owner's correction.
+    // The owner did not record statement 1: its correction opener says why beside it (the server's own sentence), does not open and sends
+    // nothing; the recorder's opener (below) opens.
     await openClientRelay<ClientRelayView>(owner, topic);
     await openClientRelay<ClientRelayView>(observer, topic);
-    await expect(disclosure(clientStatement(owner, 1), correctForm)).toHaveCount(1);
-    const ownerCorrection = await fillClientCorrection(owner, 1, { quote: text.ownerAttempt, speaker: text.speaker, channel: "email", date, reason: `Owner thinks it reads better ${unique}` });
-    await expect(clientStatement(owner, 1).locator("#client-statement-1-correct-help")).toHaveText(correctHelp(CONSULTANT));
-    const [refused] = await Promise.all([
-      owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("correct_client_statement")),
-      ownerCorrection.getByRole("button", { name: "Correct record", exact: true }).click(),
-    ]);
-    const refusedText = await refused.text();
-    expect(refused.ok()).toBe(false);
-    expect(refusedText).toContain(notRecorder);
-    expect(refusedText).not.toMatch(uuid);
-    const refusal = clientStatement(owner, 1).locator("#client-statement-1-correct-error");
-    await expect(refusal).toContainText(notRecorder);
-    await expect(refusal).toHaveAttribute("role", "alert");
+    const ownerCorrects = countPosts(owner, "correct_client_statement");
+    const blocked = formOpener(clientStatement(owner, 1), correctForm);
+    await expect(blocked).toHaveCount(1);
+    await expect(blocked).toHaveAttribute("aria-disabled", "true");
+    await expect(blocked).toHaveAccessibleDescription(notRecorder);
+    await expect(clientStatement(owner, 1).getByText(notRecorder, { exact: true })).toBeVisible();
+    await blocked.click({ force: true });
+    await expect(blocked).toHaveAttribute("aria-expanded", "false");
+    await expect(formRegion(owner, "client-statement-1-correct")).toBeHidden();
+    expect(ownerCorrects()).toBe(0);
     const unchanged = await reloadClientRelay<ClientRelayView>(owner);
     expect(statementOf(unchanged, 1)?.quote).toBe(text.w1);
     expect(statementOf(unchanged, 1)?.corrections).toBeUndefined();
@@ -184,10 +180,13 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     await expect(clientStatement(owner, 1).locator("#client-statement-1-corrected")).toHaveCount(0);
     await clientRelayAt(owner, a);
 
-    // The recorder corrects statement 1 at wording v1 with a reason, while every page records its own notifications.
+    // The recorder's form names the recorder; the recorder corrects statement 1 at wording v1 with a reason, while every page records its own
+    // notifications.
     for (const page of fixture.pages) await probe(page);
     const othersSee = [owner, observer].map(page => clientRelayRead<ClientRelayView>(page, value => (statementOf(value, 1)?.corrections ?? []).length === 1));
-    const corrected = await correctClientStatement<CorrectRequest>(consultant, 1, { quote: text.w2, speaker: text.speaker, channel: "email", date, reason: text.reason });
+    const correcting = await fillClientCorrection(consultant, 1, { quote: text.w2, speaker: text.speaker, channel: "email", date, reason: text.reason });
+    await expect(formRegion(consultant, "client-statement-1-correct").locator("#client-statement-1-correct-note")).toHaveText(correctHelp(CONSULTANT));
+    const corrected = await relaySubmit<CorrectRequest, ClientCorrectionResult>(consultant, correcting, correctForm, "correct_client_statement");
     expect(Object.keys(corrected.payload.request).sort()).toEqual(correctKeys);
     expect(corrected.payload.request).toEqual({
       command_id: commandId, topic_id: topic, statement: 1, version: 1, quote: text.w2, speaker: text.speaker, channel: "email", source_time_micros: utcMidnight(date),
@@ -195,10 +194,16 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     });
     expect(Object.keys(corrected.result).sort()).toEqual(advancedCorrectionResultKeys);
     expect(corrected.result).toMatchObject({ statement: 1, version: 2, context_topic_version: t });
-    await expect(clientStatement(consultant, 1).locator("#client-statement-1-correct-result")).toHaveText(correctionResult(1, 2, t));
+    await expectFormOutcome(consultant, "client-statement-1-correct", correctionResult(1, 2, t));
+    await expect(clientStatement(consultant, 1)).toBeFocused();
     await Promise.all(othersSee);
+    // The server stays the authority: the owner's own correction request is refused in the server's words, without an identifier.
+    const forged = await replay(owner, corrected.request, freshCommand(corrected.payload, { version: 2, quote: text.ownerAttempt, reason: `Owner thinks it reads better ${unique}` }));
+    expect(forged.ok).toBe(false);
+    expect(forged.text).toContain(notRecorder);
+    expect(forged.text).not.toMatch(uuid);
 
-    // Every S-11 shows live the current wording v2, the corrected marker and the earlier wording with its reason and corrector.
+    // Every S-11 shows live the current wording v2 and the corrected marker; the earlier wording with its reason and corrector is on demand.
     const correctedBy = new RegExp(`^${escape(`Wording v2 replaced v1 · corrected by ${CONSULTANT} · `)}.+ UTC$`);
     for (const page of fixture.pages) {
       const statement = clientStatement(page, 1);
@@ -208,8 +213,12 @@ test("the recorder corrects a client answer two interpretations cite: one commit
       const marker = statement.locator("#client-statement-1-corrected");
       await expect(marker).toHaveText(correctedLine(2));
       await expect(marker).toHaveAttribute("data-record-kind", "corrected_client_statement");
-      await expect(statement.locator("h4#client-statement-1-corrections-heading")).toHaveText("Corrections");
-      const items = corrections(page, 1);
+      const earlier = earlierWordingsOf(page, 1);
+      await expect(disclosureText(earlier)).toHaveText("Earlier wordings (1)");
+      expect(await isOpen(earlier)).toBe(false);
+      await expect(corrections(page, 1)).toBeHidden();
+      const items = await earlierWordings(page, 1);
+      await expect(statement.locator("h5#client-statement-1-corrections-heading")).toHaveText("Corrections");
       await expect(items).toHaveCount(1);
       await expect(items).toHaveAttribute("id", "client-statement-1-correction-2");
       await expect(items.locator("#client-statement-1-correction-2-by")).toHaveText(correctedBy);
@@ -468,7 +477,7 @@ test("any member records what the client said later against a marked answer and 
     await openClientRelay<ClientRelayView>(observer, topic);
     const othersSee = [owner, consultant].map(page => clientRelayRead<ClientRelayView>(page, value => statementOf(value, 1)?.superseded_by === 3));
     await form(clientStatement(observer, 1), laterForm);
-    await expect(clientStatement(observer, 1).locator("#client-statement-1-later-help")).toHaveText(laterHelp(1));
+    await expect(formRegion(observer, "client-statement-1-later").locator("#client-statement-1-later-note")).toHaveText(laterHelp(1));
     const S = await recordLaterStatement<SupersedeRequest>(observer, 1, { quote: said.w3, speaker, channel: "meeting", date });
     expect(Object.keys(S.payload.request).sort()).toEqual(supersedeKeys);
     expect(S.payload.request).toEqual({
@@ -498,12 +507,12 @@ test("any member records what the client said later against a marked answer and 
       await expect(latest.locator("a#client-statement-3-supersedes-link")).toHaveText("Go to statement 1");
       await expect(latest.locator("a#client-statement-3-supersedes-link")).toHaveAttribute("href", "#client-statement-1");
       await expect(latest.locator("#client-statement-3-supersedes-context")).toHaveText(`Recording it advanced the existing context at Topic v${t1 + 1}.`);
-      await expect(latest.locator("a#client-statement-3-supersedes-impact")).toHaveText("Review the impact (S-09)");
+      await expect(latest.locator("a#client-statement-3-supersedes-impact")).toHaveText("Review the impact");
       await expect(latest.locator("a#client-statement-3-supersedes-impact")).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t1 + 1}`);
-      // Only the latest statement takes a later statement (positive first); both keep the correction form.
-      await expect(disclosure(latest, laterForm)).toHaveCount(1);
-      await expect(disclosure(old, laterForm)).toHaveCount(0);
-      await expect(disclosure(old, correctForm)).toHaveCount(1);
+      // Only the latest statement offers a later statement (positive first); both keep the correction's opener.
+      await expect(formOpener(latest, laterForm)).toHaveCount(1);
+      await expect(formOpener(old, laterForm)).toHaveCount(0);
+      await expect(formOpener(old, correctForm)).toHaveCount(1);
       await clientRelayAt(page, t1 + 1, live);
     }
     const relayReads = [await reloadClientRelay<ClientRelayView>(owner), await reloadClientRelay<ClientRelayView>(observer)];
@@ -581,7 +590,7 @@ test("any member records what the client said later against a marked answer and 
 
     // Replay is authorized first: once the recorder is removed, R itself is `not found`, not its receipt, and the correction stays.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.ownerId, "--member-handle", CONSULTANT]);
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     const revoked = await replay(consultant, R.request, R.payload);
     expect(revoked.ok).toBe(false);
     expect(revoked.text).toContain("not found");
@@ -592,7 +601,7 @@ test("any member records what the client said later against a marked answer and 
   } finally { await fixture.close(); }
 });
 
-test("a correction and a later statement whose responses are lost are confirmed by resending their exact requests after a live update and Reload, recording each once, while the topic stays as it was", async ({ browser }) => {
+test("a correction and a later statement whose responses are lost are confirmed by resending their exact requests after a live update and Read again, recording each once, while the topic stays as it was", async ({ browser }) => {
   test.setTimeout(240_000);
   const fixture = await setupDecisionTopic(browser, "client-correction-lost", () => {});
   try {
@@ -616,9 +625,10 @@ test("a correction and a later statement whose responses are lost are confirmed 
     await openClientRelay<ClientRelayView>(owner, topic);
     await expect(clientStatement(owner, 1)).toHaveAttribute("data-statement-version", "1");
 
-    // The correction form starts with the current wording; submitting it unchanged is refused in the browser without a request.
+    // The correction form starts with the current wording; submitting it unchanged reports it on the quote at once, focuses it and sends nothing.
     const correct = await form(clientStatement(consultant, 1), correctForm);
-    await expect(correct.getByRole("textbox", { name: quoteBox, exact: true })).toHaveValue(said.quote);
+    const quote = correct.getByRole("textbox", { name: quoteBox, exact: true });
+    await expect(quote).toHaveValue(said.quote);
     await expect(correct.getByRole("textbox", { name: speakerBox, exact: true })).toHaveValue(said.speaker);
     await expect(correct.getByRole("textbox", { name: dateBox, exact: true })).toHaveValue(date);
     await correct.getByRole("textbox", { name: reasonBox, exact: true }).fill(text.reason);
@@ -626,8 +636,9 @@ test("a correction and a later statement whose responses are lost are confirmed 
     const count = (request: Request) => { if (request.url().includes("correct_client_statement")) sent.push(request.url()); };
     consultant.on("request", count);
     await correct.getByRole("button", { name: "Correct record", exact: true }).click();
-    const error = clientStatement(consultant, 1).locator("#client-statement-1-correct-error");
-    await expect(error).toHaveText(nothingToCorrect);
+    const status = await expectFormStatus(consultant, "client-statement-1-correct", notSubmitted(1));
+    await expectFieldProblems([[quote, nothingToCorrect]]);
+    await expect(quote).toBeFocused();
     consultant.off("request", count);
     expect(sent).toEqual([]);
 
@@ -635,8 +646,7 @@ test("a correction and a later statement whose responses are lost are confirmed 
     const lostCorrection = await loseNext(consultant, "correct_client_statement");
     const filled = await fillClientCorrection(consultant, 1, { ...said, quote: text.w2, reason: text.reason });
     await filled.getByRole("button", { name: "Correct record", exact: true }).click();
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    await expectFormStatus(consultant, "client-statement-1-correct", formUnknown);
     const lost = lostCorrection();
     const lostBody = JSON.parse(lost.body) as { request: CorrectRequest };
     expect(lostBody.request).toEqual({
@@ -647,31 +657,28 @@ test("a correction and a later statement whose responses are lost are confirmed 
     expect(Object.keys(lostResult).sort()).toEqual(correctionResultKeys);
     expect(lostResult).toMatchObject({ statement: 1, version: 2 });
 
-    // The owner's S-11 shows it live; after Reload the recovery outside the hidden form resends the exact retained request.
+    // The owner's S-11 shows it live; through Read again the form stays open with the corrected wording and the unknown outcome, and the same
+    // submission resends the exact retained request (the form's baseline stays wording v1 though the read moved to v2).
     await expect(clientStatement(owner, 1)).toHaveAttribute("data-statement-version", "2", live);
+    const correctionKept = async () => {
+      await expect(formOpener(clientStatement(consultant, 1), correctForm)).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(consultant, "client-statement-1-correct")).toBeVisible();
+      await expectFormStatus(consultant, "client-statement-1-correct", formUnknown);
+      await expect(filled.getByRole("textbox", { name: quoteBox, exact: true })).toHaveValue(text.w2);
+      await expect(filled.getByRole("textbox", { name: reasonBox, exact: true })).toHaveValue(text.reason);
+    };
+    await correctionKept();
     const reloaded = await reloadClientRelay<ClientRelayView>(consultant);
     expect(statementOf(reloaded, 1)?.corrections?.map(item => item.version)).toEqual([2]);
     await expect(clientStatement(consultant, 1)).toHaveAttribute("data-statement-version", "2");
-    const recovery = clientStatement(consultant, 1).getByRole("button", { name: "Correct record again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "client-statement-1-correct-recovery");
-    await expect(recovery).toHaveAccessibleDescription(correctRecoveryReason);
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(disclosure(clientStatement(consultant, 1), correctForm)).toHaveCount(0);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("correct_client_statement")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost.body);
-    const confirmed = await receipt.json() as ClientCorrectionResult;
+    await correctionKept();
+    const posted = consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("correct_client_statement"));
+    const confirmed = (await relaySubmit<CorrectRequest, ClientCorrectionResult>(consultant, filled, correctForm, "correct_client_statement")).result;
+    expect((await posted).request().postData()).toBe(lost.body);
     expect(confirmed).toMatchObject({ statement: lostResult.statement, version: lostResult.version });
-    const result = clientStatement(consultant, 1).locator("#client-statement-1-correct-result");
-    await expect(result).toHaveText(correctionResult(1, 2));
-    await expect(result).toHaveAttribute("role", "status");
-    await expect(result).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
+    await expectFormOutcome(consultant, "client-statement-1-correct", correctionResult(1, 2));
+    await expect(clientStatement(consultant, 1)).toBeFocused();
+    await expect(status).toHaveCount(0);
     await expect(corrections(consultant, 1)).toHaveCount(1);
     const repeated = await replay(consultant, lost.request, lostBody);
     expect(repeated.ok, repeated.text).toBe(true);
@@ -682,9 +689,7 @@ test("a correction and a later statement whose responses are lost are confirmed 
     const lostLater = await loseNext(consultant, "supersede_client_statement");
     const laterFilled = await fillLaterStatement(consultant, 1, { quote: text.w3, speaker: said.speaker, channel: "call", date });
     await laterFilled.getByRole("button", { name: "Record later statement", exact: true }).click();
-    const laterError = clientStatement(consultant, 1).locator("#client-statement-1-later-error");
-    await expect(laterError).toHaveText(clientRelayUnknown);
-    await expect(laterError).toHaveAttribute("role", "alert");
+    const laterStatus = await expectFormStatus(consultant, "client-statement-1-later", formUnknown);
     const lostSupersede = lostLater();
     const lostSupersedeBody = JSON.parse(lostSupersede.body) as { request: SupersedeRequest };
     expect(Object.keys(lostSupersedeBody.request).sort()).toEqual(supersedeKeys);
@@ -695,30 +700,26 @@ test("a correction and a later statement whose responses are lost are confirmed 
     expect(Object.keys(lostSupersession).sort()).toEqual(supersessionResultKeys);
     expect(lostSupersession).toMatchObject({ statement: 2, supersedes: 1 });
 
-    // The owner sees statement 1 superseded live; after Reload statement 1 offers no later-statement form, yet its recovery stays.
+    // The owner sees statement 1 superseded live; after Read again statement 1 is superseded, yet its unconfirmed later statement keeps its
+    // opener, form, inputs and unknown outcome, and the same submission confirms it once; only then does the opener go.
     await expect(clientStatement(owner, 1)).toHaveAttribute("data-statement-state", "superseded", live);
     const afterLater = await reloadClientRelay<ClientRelayView>(consultant);
     expect(numbersOf(afterLater)).toEqual([1, 2]);
     await expect(clientStatement(consultant, 1)).toHaveAttribute("data-statement-state", "superseded");
-    await expect(disclosure(clientStatement(consultant, 1), laterForm)).toHaveCount(0);
-    const laterRecovery = clientStatement(consultant, 1).getByRole("button", { name: "Record later statement again to confirm", exact: true });
-    await expect(laterRecovery).toHaveAttribute("id", "client-statement-1-later-recovery");
-    await expect(laterRecovery).toHaveAccessibleDescription(laterRecoveryReason);
-    await expect(laterError).toHaveText(clientRelayUnknown);
-    await expect(laterRecovery).toBeEnabled();
-    const [laterReceipt] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("supersede_client_statement")),
-      laterRecovery.click(),
-    ]);
-    expect(laterReceipt.ok(), await laterReceipt.text()).toBe(true);
-    expect(laterReceipt.request().postData()).toBe(lostSupersede.body);
-    expect(await laterReceipt.json()).toMatchObject({ statement: 2, supersedes: 1 });
-    const laterLine = clientStatement(consultant, 1).locator("#client-statement-1-later-result");
-    await expect(laterLine).toHaveText(laterResult(2, 1));
-    await expect(laterLine).toHaveAttribute("role", "status");
-    await expect(laterLine).toBeFocused();
-    await expect(laterRecovery).toHaveCount(0);
-    await expect(laterError).toHaveCount(0);
+    const laterOpener = formOpener(clientStatement(consultant, 1), laterForm);
+    await expect(laterOpener).toHaveAttribute("aria-expanded", "true");
+    await expect(formRegion(consultant, "client-statement-1-later")).toBeVisible();
+    await expectFormStatus(consultant, "client-statement-1-later", formUnknown);
+    await expect(laterFilled.getByRole("textbox", { name: quoteBox, exact: true })).toHaveValue(text.w3);
+    await expect(laterFilled.getByRole("button", { name: "Record later statement", exact: true })).toBeEnabled();
+    const laterPosted = consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("supersede_client_statement"));
+    const laterConfirmed = (await relaySubmit<SupersedeRequest, ClientSupersessionResult>(consultant, laterFilled, laterForm, "supersede_client_statement")).result;
+    expect((await laterPosted).request().postData()).toBe(lostSupersede.body);
+    expect(laterConfirmed).toMatchObject({ statement: 2, supersedes: 1 });
+    await expectFormOutcome(consultant, "client-statement-1-later", laterResult(2, 1));
+    await expect(clientStatement(consultant, 2)).toBeFocused();
+    await expect(laterOpener).toHaveCount(0);
+    await expect(laterStatus).toHaveCount(0);
     expect(await clientQuestion(consultant, 1).locator("ul#client-question-1-answers > li").evaluateAll(items => items.map(item => item.id)))
       .toEqual(["client-statement-1", "client-statement-2"]);
     const repeatedLater = await replay(consultant, lostSupersede.request, lostSupersedeBody);

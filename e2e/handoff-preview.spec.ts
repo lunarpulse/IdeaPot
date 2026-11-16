@@ -4,7 +4,7 @@ import type { Page, Response } from "@playwright/test";
 import {
   areaRoot, artifactPanel, artifactSummary, artifactsRead, cliLive, conceptMaterialChoice, correctMeaning, countPosts, createConcept, endKey, escape, expectFieldProblems, form, formOpener, generatePrd,
   handoffForm, handoffPanel, handoffPreview, handoffRead, kinds, live, loseNextResponse, noLeaks, notSubmitted, officializedWithPremise, onlyIds, openArtifacts, openConcepts, openHandoff, probe,
-  readAgainApplied, readyHandoff, recordLink, recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedTopicAccounts, targetCandidate, topicRefused,
+  readAgainApplied, readyHandoff, recordLink, recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedTopicAccounts, targetCandidate, topicRevoked,
   uuid, workbench,
 } from "./support";
 
@@ -688,7 +688,7 @@ test("after a preview, another member's meaning correction that reopens the offi
     const wording = ownerFirst.bundle!.official_record!.wording;
     await expect(bundleJson(consultant)).toBeVisible();
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", CONSULTANT]);
-    await expect(topicRefused(consultant)).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     await expect(areaRoot(consultant, "artifacts")).toHaveCount(0);
     for (const gone of ["section#handoff-result", "pre#handoff-bundle-json", "#handoff-bundle-sha256", "ul#handoff-items", "#handoff-stale"]) await expect(consultant.locator(gone)).toHaveCount(0);
     await noLeaks(consultant, [wording, log, folder, logMeaning, folderMeaning, corrected, consultantFirst.bundle_sha256!]);

@@ -91,7 +91,7 @@ fn shows_content_views(area: Area) -> bool {
 }
 
 /// Whether an area is one of the topic frame's screens (the artifacts area
-/// is its seventh).
+/// is its seventh, client relay its eighth, settings its ninth).
 fn is_topic_screen(area: Area) -> bool {
     matches!(
         area,
@@ -102,6 +102,8 @@ fn is_topic_screen(area: Area) -> bool {
             | Area::Concepts
             | Area::Impact
             | Area::Artifacts
+            | Area::ClientRelay
+            | Area::SharingSettings
     )
 }
 
@@ -215,17 +217,6 @@ fn ContextViews(context: TopicContext) -> Element {
     }
 }
 
-/// The page's one level-one heading on an area screen the shell may not give a
-/// context header: the area's name only, never a topic title or id.
-#[component]
-pub(crate) fn AreaHeading(area: Msg) -> Element {
-    let t = use_text();
-    let area = t.get(area);
-    rsx! {
-        h1 { class: "type-heading area-heading", "{area}" }
-    }
-}
-
 /// Whether the shell currently shows the context header (whose title is the
 /// page's `h1`). The shell provides it; a screen reads it through
 /// [`StandInHeading`].
@@ -334,7 +325,7 @@ mod tests {
 
     #[test]
     fn the_header_offers_the_private_panel_only_on_an_accessible_topic_screen() {
-        // The seven screens of the topic the frame read: one button, closed,
+        // The nine screens of the topic the frame read: one button, closed,
         // naming the panel it controls.
         for area in [
             Area::Overview,
@@ -344,6 +335,8 @@ mod tests {
             Area::Concepts,
             Area::Impact,
             Area::Artifacts,
+            Area::ClientRelay,
+            Area::SharingSettings,
         ] {
             let html = render_header(Some("t1"), area, false);
             assert_eq!(
@@ -364,17 +357,23 @@ mod tests {
         assert!(!render_header(None, Area::Evidence, false).contains("Private questions"));
         // The facts of another topic are not this topic's.
         assert!(!render_header(Some("t2"), Area::Evidence, false).contains("Private questions"));
-        // A screen that is not one of the frame's has no panel, whatever
-        // facts are still there.
-        for area in [Area::ClientRelay, Area::SharingSettings] {
-            let html = render_header(Some("t1"), area, false);
-            assert!(!html.contains("Private questions"), "{area:?}: {html}");
-        }
+        // Every topic screen is one of the frame's: the settings screen has
+        // the panel too, and so does it lose it with the facts.
+        assert!(!render_header(None, Area::SharingSettings, false).contains("Private questions"));
+        assert!(
+            !render_header(Some("t2"), Area::SharingSettings, false).contains("Private questions")
+        );
     }
 
     #[test]
     fn the_concepts_and_impact_screens_have_the_topics_facts_and_read_again_but_no_content_views() {
-        for area in [Area::Concepts, Area::Impact, Area::Artifacts] {
+        for area in [
+            Area::Concepts,
+            Area::Impact,
+            Area::Artifacts,
+            Area::ClientRelay,
+            Area::SharingSettings,
+        ] {
             let html = render_header(Some("t1"), area, false);
             for present in [
                 "id=\"context-purpose\"",
@@ -394,8 +393,5 @@ mod tests {
             decision.contains("data-component=\"context-views\""),
             "{decision}"
         );
-        // Outside the frame's screens the header has no topic facts.
-        let relay = render_header(Some("t1"), Area::ClientRelay, false);
-        assert!(!relay.contains("topic-read-again"), "{relay}");
     }
 }

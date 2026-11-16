@@ -16,6 +16,12 @@
 //!   (`S-01`..`S-12`) in a scoped item or catalog value.
 //! * L1 the locale vocabulary appears only in the locale files; L2 those web
 //!   files declare no server function (the locale never reaches one).
+//! * N1 every named component of EXPERIENCE.md (the first column of the
+//!   `## Component Patterns` table — the contract names exactly 19) is a
+//!   `data-component` literal (or `data_component` prop value) of a scoped
+//!   item; N2 the keys of `export const NAMED_COMPONENT_SCREENS = { … }` in
+//!   `e2e/support.ts` are exactly those names, so the e2e opens every named
+//!   component on the screen that uses it.
 //!
 //! `--self-test` runs the same checkers over planted fixtures and demands
 //! exactly the planted (rule, line) pairs, so a checker that cannot fail is
@@ -30,6 +36,13 @@ use quote::ToTokens;
 
 const DESIGN_PATH: &str =
     "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md";
+const EXPERIENCE_PATH: &str =
+    "_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md";
+/// The e2e helper module that maps each named component to its screen (N2).
+const NAMED_SCREENS_PATH: &str = "e2e/support.ts";
+const NAMED_SCREENS: &str = "NAMED_COMPONENT_SCREENS";
+/// EXPERIENCE Component Patterns: "아래 19개가 유일한 명명 컴포넌트다".
+const NAMED_COMPONENTS: usize = 19;
 const CSS_PATH: &str = "style/tailwind.css";
 const WEB_SRC: &str = "crates/web/src";
 const SERVER_SRC: &str = "crates/server/src";
@@ -373,6 +386,26 @@ const SCOPE: &[ScopeEntry] = &[
         checks: Checks::Both,
     },
     ScopeEntry {
+        path: "crates/web/src/client_relay_area.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/client_relay_forms.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/settings_area.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
+        path: "crates/web/src/settings_forms.rs",
+        items: None,
+        checks: Checks::Both,
+    },
+    ScopeEntry {
         path: "crates/web/src/routes.rs",
         items: Some(&["TopicFrame", "TopicScope", "FrameTopic"]),
         checks: Checks::Both,
@@ -558,6 +591,10 @@ struct Config<'a> {
     css: &'a str,
     scope: &'a [ScopeEntry],
     locale_roots: &'a [LocaleRoot],
+    experience: &'a str,
+    named_screens: &'a str,
+    /// How many named components the experience contract lists.
+    named_components: usize,
 }
 
 fn check_workspace() -> Result<Report, String> {
@@ -568,6 +605,9 @@ fn check_workspace() -> Result<Report, String> {
             css: CSS_PATH,
             scope: SCOPE,
             locale_roots: LOCALE_ROOTS,
+            experience: EXPERIENCE_PATH,
+            named_screens: NAMED_SCREENS_PATH,
+            named_components: NAMED_COMPONENTS,
         },
     )
 }
@@ -575,9 +615,13 @@ fn check_workspace() -> Result<Report, String> {
 fn check_workspace_at(root: &Path, config: &Config<'_>) -> Result<Report, String> {
     let design = read(root, config.design)?;
     let css = read(root, config.css)?;
+    let experience = read(root, config.experience)?;
+    let named = named_components(&experience, config.named_components)
+        .map_err(|error| format!("{}: {error}", config.experience))?;
     let stylesheet = check_stylesheet(config.css, &css, config.design, &design)?;
     let mut hits = stylesheet.hits;
     let mut scoped_items = 0;
+    let mut components = BTreeSet::new();
     for entry in config.scope {
         let source = read(root, entry.path)?;
         let (entry_hits, count) = check_source(
@@ -586,10 +630,14 @@ fn check_workspace_at(root: &Path, config: &Config<'_>) -> Result<Report, String
             entry.items,
             entry.checks,
             &stylesheet.classes,
+            &mut components,
         )?;
         hits.extend(entry_hits);
         scoped_items += count;
     }
+    hits.extend(check_component_use(config.experience, &named, &components));
+    let support = read(root, config.named_screens)?;
+    hits.extend(check_named_screens(config.named_screens, &support, &named)?);
     hits.extend(check_locale_isolation(root, config.locale_roots)?);
     hits.sort_by(|a, b| (&a.path, a.line, a.rule).cmp(&(&b.path, b.line, b.rule)));
     Ok(Report { hits, scoped_items })
@@ -912,13 +960,15 @@ fn production_items<'a>(items: &'a [syn::Item], out: &mut Vec<&'a syn::Item>) {
     }
 }
 
-/// `Some(count)` of scoped items; hits are appended to `hits`.
+/// `Some(count)` of scoped items; hits are appended to `hits`, and the
+/// `data-component` literals of the scoped items to `components` (N1).
 fn check_source(
     path: &str,
     source: &str,
     items: Option<&[&str]>,
     checks: Checks,
     classes: &BTreeSet<String>,
+    components: &mut BTreeSet<String>,
 ) -> Result<(Vec<Hit>, usize), String> {
     let file = syn::parse_file(source).map_err(|error| format!("{path}: {error}"))?;
     let mut hits = Vec::new();
@@ -950,6 +1000,7 @@ fn check_source(
             checks,
             classes,
             hits: &mut hits,
+            components: &mut *components,
         };
         walker.walk_expr(item.to_token_stream());
     }
@@ -973,6 +1024,8 @@ struct Walker<'a> {
     checks: Checks,
     classes: &'a BTreeSet<String>,
     hits: &'a mut Vec<Hit>,
+    /// Named component markers seen (N1): `data-component` / `data_component`.
+    components: &'a mut BTreeSet<String>,
 }
 
 /// A string literal's value (normal and raw strings); `None` for other literals.
@@ -1155,6 +1208,9 @@ impl Walker<'_> {
         collect_attribute_literals(value, &mut literals, self);
         for (literal, text) in literals {
             self.surface_code_hit(&literal, &text);
+            if matches!(name, "data-component" | "data_component") && !text.contains('{') {
+                self.components.insert(text.clone());
+            }
             if name == "class" {
                 if self.checks.classes() {
                     if text.contains('{') {
@@ -1434,6 +1490,361 @@ fn locale_token_lines(
 }
 
 // ---------------------------------------------------------------------------
+// Named components (N1, N2)
+// ---------------------------------------------------------------------------
+
+/// The named components of the experience contract with their lines: the
+/// first column of the first table under `## Component Patterns`. A count
+/// other than `expected` is an error, not a hit — the contract's list itself
+/// changed and the e2e map and this rule must follow it.
+fn named_components(markdown: &str, expected: usize) -> Result<Vec<(String, usize)>, String> {
+    let mut in_section = false;
+    let mut in_table = false;
+    let mut names: Vec<(String, usize)> = Vec::new();
+    for (index, raw) in markdown.lines().enumerate() {
+        let line = raw.trim();
+        if line.starts_with("## ") {
+            if in_section {
+                break;
+            }
+            in_section = line == "## Component Patterns";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some(row) = line.strip_prefix('|') else {
+            if in_table {
+                break;
+            }
+            continue;
+        };
+        in_table = true;
+        let cell = row
+            .split('|')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('`');
+        let separator = !cell.is_empty() && cell.chars().all(|c| matches!(c, '-' | ':' | ' '));
+        if cell == "Component" || separator {
+            continue;
+        }
+        if cell.is_empty() || !cell.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+            return Err(format!(
+                "line {}: `{cell}` is not a component name",
+                index + 1
+            ));
+        }
+        if names.iter().any(|(name, _)| name == cell) {
+            return Err(format!("line {}: `{cell}` is listed twice", index + 1));
+        }
+        names.push((cell.to_owned(), index + 1));
+    }
+    if !in_table {
+        return Err("no `## Component Patterns` table".into());
+    }
+    if names.len() != expected {
+        return Err(format!(
+            "`## Component Patterns` lists {} components, expected {expected}",
+            names.len()
+        ));
+    }
+    Ok(names)
+}
+
+/// N1: a named component no scoped item marks with `data-component`.
+fn check_component_use(path: &str, named: &[(String, usize)], used: &BTreeSet<String>) -> Vec<Hit> {
+    named
+        .iter()
+        .filter(|(name, _)| !used.contains(name))
+        .map(|(name, line)| Hit::new(path, *line, "N1", name))
+        .collect()
+}
+
+/// N2: the keys of the e2e map differ from the named components. A missing
+/// name is reported at the declaration, an unknown or repeated key at itself,
+/// a missing declaration at line 1.
+fn check_named_screens(
+    path: &str,
+    source: &str,
+    named: &[(String, usize)],
+) -> Result<Vec<Hit>, String> {
+    let Some((line, keys)) =
+        named_screen_keys(source).map_err(|error| format!("{path}: {error}"))?
+    else {
+        return Ok(vec![Hit::new(
+            path,
+            1,
+            "N2",
+            &format!("{NAMED_SCREENS} is not declared"),
+        )]);
+    };
+    let mut hits = Vec::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (key, key_line) in &keys {
+        let known = named.iter().any(|(name, _)| name == key);
+        if !seen.insert(key.as_str()) || !known {
+            hits.push(Hit::new(path, *key_line, "N2", key));
+        }
+    }
+    for (name, _) in named {
+        if !seen.contains(name.as_str()) {
+            hits.push(Hit::new(path, line, "N2", name));
+        }
+    }
+    Ok(hits)
+}
+
+/// The declaration line of the e2e map and its keys, each with its line.
+type ScreenKeys = (usize, Vec<(String, usize)>);
+
+/// The declaration line and the keys (with their lines) of
+/// `export const NAMED_COMPONENT_SCREENS = { … }`; `None` when not declared.
+fn named_screen_keys(source: &str) -> Result<Option<ScreenKeys>, String> {
+    let declaration = format!("export const {NAMED_SCREENS}");
+    let Some(at) = source.find(&declaration) else {
+        return Ok(None);
+    };
+    let line = source[..at].matches('\n').count() + 1;
+    let rest = source[at + declaration.len()..]
+        .trim_start()
+        .strip_prefix('=')
+        .map(str::trim_start)
+        .filter(|rest| rest.starts_with('{'))
+        .ok_or_else(|| {
+            format!("line {line}: `{declaration}` is not `= {{ … }}` (an object literal)")
+        })?;
+    let open = source.len() - rest.len();
+    let mut scanner = TsScanner {
+        bytes: source.as_bytes(),
+        pos: open + 1,
+        line: source[..open].matches('\n').count() + 1,
+    };
+    let mut keys = Vec::new();
+    loop {
+        scanner.skip_trivia();
+        let key_line = scanner.line;
+        let key = match scanner.peek().ok_or_else(|| scanner.eof())? {
+            b'}' => return Ok(Some((line, keys))),
+            b'"' | b'\'' => String::from_utf8(scanner.string()?)
+                .map_err(|error| format!("line {key_line}: {error}"))?,
+            byte if byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$') => {
+                String::from_utf8_lossy(scanner.word()).into_owned()
+            }
+            other => {
+                return Err(format!(
+                    "line {key_line}: a {NAMED_SCREENS} key must be a literal name, found `{}`",
+                    char::from(other)
+                ))
+            }
+        };
+        keys.push((key, key_line));
+        scanner.skip_trivia();
+        match scanner.peek() {
+            Some(b':') => {
+                scanner.bump();
+            }
+            // Method or shorthand property: the value starts here or is absent.
+            Some(b'(' | b',' | b'}') => {}
+            _ => return Err(format!("line {}: expected `:` after a key", scanner.line)),
+        }
+        match scanner.code(true)? {
+            b',' => {
+                scanner.bump();
+            }
+            b'}' => {}
+            other => {
+                return Err(format!(
+                    "line {}: unbalanced `{}` in {NAMED_SCREENS}",
+                    scanner.line,
+                    char::from(other)
+                ))
+            }
+        }
+    }
+}
+
+/// Words after which a `/` starts a regular expression rather than dividing.
+const REGEX_KEYWORDS: &[&[u8]] = &[
+    b"return", b"typeof", b"case", b"in", b"of", b"new", b"delete", b"void", b"throw", b"await",
+    b"yield",
+];
+
+/// Just enough of a TypeScript lexer to read the keys of one object literal:
+/// strings, template literals, comments and regular expressions are skipped,
+/// so a brace or comma inside them is not structure.
+struct TsScanner<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    line: usize,
+}
+
+impl<'a> TsScanner<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn peek_second(&self) -> Option<u8> {
+        self.bytes.get(self.pos + 1).copied()
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.pos += 1;
+        if byte == b'\n' {
+            self.line += 1;
+        }
+        Some(byte)
+    }
+
+    fn eof(&self) -> String {
+        format!(
+            "{NAMED_SCREENS} ends before its object closes (line {})",
+            self.line
+        )
+    }
+
+    fn skip_trivia(&mut self) {
+        loop {
+            match (self.peek(), self.peek_second()) {
+                (Some(byte), _) if byte.is_ascii_whitespace() => {
+                    self.bump();
+                }
+                (Some(b'/'), Some(b'/')) => {
+                    while self.peek().is_some_and(|byte| byte != b'\n') {
+                        self.bump();
+                    }
+                }
+                (Some(b'/'), Some(b'*')) => {
+                    self.bump();
+                    self.bump();
+                    while !(self.peek() == Some(b'*') && self.peek_second() == Some(b'/')) {
+                        if self.bump().is_none() {
+                            return;
+                        }
+                    }
+                    self.bump();
+                    self.bump();
+                }
+                _ => return,
+            }
+        }
+    }
+
+    /// An identifier-like word (also a number) from the current byte.
+    fn word(&mut self) -> &'a [u8] {
+        let start = self.pos;
+        while self.peek().is_some_and(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
+        }) {
+            self.bump();
+        }
+        let bytes = self.bytes;
+        &bytes[start..self.pos]
+    }
+
+    /// A quoted or template string from its opening quote; an escape keeps the
+    /// escaped byte (enough for keys), a template's `${ … }` is skipped as code.
+    fn string(&mut self) -> Result<Vec<u8>, String> {
+        let quote = self.bump().ok_or_else(|| self.eof())?;
+        let mut value = Vec::new();
+        loop {
+            let byte = self.bump().ok_or_else(|| self.eof())?;
+            match byte {
+                b'\\' => value.push(self.bump().ok_or_else(|| self.eof())?),
+                b'$' if quote == b'`' && self.peek() == Some(b'{') => {
+                    self.bump();
+                    if self.code(false)? != b'}' {
+                        return Err(format!(
+                            "line {}: unbalanced template expression",
+                            self.line
+                        ));
+                    }
+                    self.bump();
+                }
+                b'\n' if quote != b'`' => {
+                    return Err(format!("line {}: unterminated string", self.line - 1));
+                }
+                _ if byte == quote => return Ok(value),
+                _ => value.push(byte),
+            }
+        }
+    }
+
+    /// A regular expression literal from its opening `/`, flags included.
+    fn regex(&mut self) -> Result<(), String> {
+        self.bump();
+        let mut class = false;
+        loop {
+            match self.bump().ok_or_else(|| self.eof())? {
+                b'\\' => {
+                    self.bump();
+                }
+                b'[' => class = true,
+                b']' => class = false,
+                b'/' if !class => break,
+                b'\n' => {
+                    return Err(format!(
+                        "line {}: unterminated regular expression",
+                        self.line - 1
+                    ))
+                }
+                _ => {}
+            }
+        }
+        self.word();
+        Ok(())
+    }
+
+    /// Skips code up to an unmatched closing bracket (or, with
+    /// `stop_at_comma`, a top-level `,`) and returns it without consuming it.
+    fn code(&mut self, stop_at_comma: bool) -> Result<u8, String> {
+        let mut depth = 0usize;
+        // The previous token ends an operand, so a `/` divides.
+        let mut operand = false;
+        loop {
+            self.skip_trivia();
+            let byte = self.peek().ok_or_else(|| self.eof())?;
+            match byte {
+                b'(' | b'[' | b'{' => {
+                    depth += 1;
+                    operand = false;
+                    self.bump();
+                }
+                b')' | b']' | b'}' => {
+                    if depth == 0 {
+                        return Ok(byte);
+                    }
+                    depth -= 1;
+                    operand = true;
+                    self.bump();
+                }
+                b',' if depth == 0 && stop_at_comma => return Ok(byte),
+                b'"' | b'\'' | b'`' => {
+                    self.string()?;
+                    operand = true;
+                }
+                b'/' if !operand => {
+                    self.regex()?;
+                    operand = true;
+                }
+                _ if byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'_' | b'$')
+                    || byte >= 0x80 =>
+                {
+                    operand = !REGEX_KEYWORDS.contains(&self.word());
+                }
+                _ => {
+                    operand = false;
+                    self.bump();
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Self-test: planted violations and negative fixtures
 // ---------------------------------------------------------------------------
 
@@ -1468,12 +1879,15 @@ fn Planted() -> Element {
             div { custom: "free-text" }
             p { class: match tone { Tone::A => "stack", Tone::B => "action-control" } }
             p { onclick: move |_| rsx! { span { "Nested English" } } } // expect:T1
+            p { "data-component": "action-control" }
+            InputControl { data_component: "input-control", id: "field" }
+            p { "data-component": "{kind}" }
         }
     }
 }
 
 fn Unscoped() -> Element {
-    rsx! { p { "English outside the scoped items" } }
+    rsx! { p { "English outside the scoped items" } p { "data-component": "unused-panel" } }
 }
 
 #[cfg(test)]
@@ -1481,11 +1895,63 @@ mod tests {
     fn fixture() -> &'static str {
         "Test only English text"
     }
+    fn rendered() -> Element {
+        rsx! { p { "data-component": "unused-panel" } }
+    }
 }
 "##;
 
 const FIXTURE_UI_SCOPED_ITEMS: &[&str] = &["Planted"];
 const FIXTURE_UI_CLASSES: &[&str] = &["stack", "action-control"];
+
+/// The scoped `Planted` item marks `action-control` and `input-control`; only
+/// the unscoped item and a test item mark `unused-panel` (N1 at its row).
+const FIXTURE_EXPERIENCE: &str = r##"# Fixture experience
+
+## Component Patterns
+
+Three named components; the text before the table is no row.
+
+| Component | Use | Behavioral rules |
+|---|---|---|
+| action-control | actions | rules |
+| `input-control` | fields | rules |
+| unused-panel | nowhere | rules |
+
+| not-a-component | a later table | is not read |
+
+## Next section
+
+| Component | Use |
+|---|---|
+| also-not-read | here |
+"##;
+
+const FIXTURE_NAMED_COMPONENTS: usize = 3;
+
+/// `input-control` is missing (N2 at the declaration), `planted-extra` is no
+/// named component and `action-control` is repeated (N2 at each key). Braces,
+/// commas and quotes inside strings, templates, regular expressions and
+/// comments are not structure; keys of other objects are not read.
+const FIXTURE_SCREENS: &str = r##"import { type Page } from "@playwright/test";
+
+// "input-control": a comment is no key, nor is a key of another object.
+const BEFORE = { "input-control": 1 };
+
+export const NAMED_COMPONENT_SCREENS = { // expect:N2
+  "action-control": async (page: Page) => {
+    await page.getByRole("button", { name: /client's {Add}, "question"/i }).click();
+    const label = `Topic ${{ a: "}" }.a}, ${'{'}`;
+    return label.length / 2 > 1 ? [1, 2] : { done: true };
+  },
+  /* "input-control", is missing */
+  'unused-panel': "settings",
+  "planted-extra": (page: Page) => page.goto("/"), // expect:N2
+  "action-control": "repeated", // expect:N2
+} as const;
+
+export const AFTER = { "input-control": 1 };
+"##;
 
 const FIXTURE_CATALOG: &str = r##"
 pub(super) fn text() -> &'static str {
@@ -1667,8 +2133,10 @@ fn planted_style(css_path: &str, design_path: &str) -> Vec<(String, usize, &'sta
 /// is proved through the traversal and allowlists the real run uses.
 fn workspace_self_test() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("experience-check-{}", std::process::id()));
-    let files: [(&str, &str); 9] = [
+    let files: [(&str, &str); 11] = [
         ("DESIGN.md", FIXTURE_DESIGN),
+        ("EXPERIENCE.md", FIXTURE_EXPERIENCE),
+        ("e2e/support.ts", FIXTURE_SCREENS),
         ("style/tailwind.css", FIXTURE_CSS),
         ("src/scoped.rs", FIXTURE_UI),
         ("src/nested.rs", FIXTURE_NESTED),
@@ -1693,6 +2161,9 @@ fn workspace_self_test() -> Result<(), String> {
                 css: "style/tailwind.css",
                 scope: SELF_TEST_SCOPE,
                 locale_roots: SELF_TEST_ROOTS,
+                experience: "EXPERIENCE.md",
+                named_screens: "e2e/support.ts",
+                named_components: FIXTURE_NAMED_COMPONENTS,
             },
         )
     })();
@@ -1705,12 +2176,18 @@ fn workspace_self_test() -> Result<(), String> {
         .collect();
     found.sort();
     let mut expected = planted_style("style/tailwind.css", "DESIGN.md");
+    expected.push((
+        "EXPERIENCE.md".to_owned(),
+        line_of(FIXTURE_EXPERIENCE, "| unused-panel |"),
+        "N1",
+    ));
     for (path, source) in [
         ("src/scoped.rs", FIXTURE_UI),
         ("src/nested.rs", FIXTURE_NESTED),
         ("web/ok.rs", FIXTURE_LOCALE_FILE),
         ("web/bad.rs", FIXTURE_LOCALE_ISOLATION),
         ("core/leak.rs", FIXTURE_WIDENED),
+        ("e2e/support.ts", FIXTURE_SCREENS),
     ] {
         expected.extend(
             planted(source)
@@ -1733,7 +2210,7 @@ fn workspace_self_test() -> Result<(), String> {
 
 fn planted(source: &str) -> Vec<(usize, &'static str)> {
     const RULES: &[&str] = &[
-        "C1", "C2", "C3", "C4", "C5", "T1", "T2", "T3", "T4", "L1", "L2", "L3",
+        "C1", "C2", "C3", "C4", "C5", "T1", "T2", "T3", "T4", "L1", "L2", "L3", "N1", "N2",
     ];
     let mut expected = Vec::new();
     for (index, line) in source.lines().enumerate() {
@@ -1776,13 +2253,15 @@ fn self_test() -> Result<String, String> {
         .collect();
 
     // C1, C2, T1, T2, T3, T4 over a scoped item list (items outside it and test
-    // items are negatives).
+    // items are negatives); the scoped item's component markers feed N1 below.
+    let mut used = BTreeSet::new();
     let (hits, scoped) = check_source(
         "fixture-ui.rs",
         FIXTURE_UI,
         Some(FIXTURE_UI_SCOPED_ITEMS),
         Checks::Both,
         &classes,
+        &mut used,
     )?;
     if scoped != 1 {
         return Err(format!("fixture-ui: {scoped} scoped items, expected 1"));
@@ -1802,6 +2281,7 @@ fn self_test() -> Result<String, String> {
         None,
         Checks::SurfaceCodes,
         &classes,
+        &mut BTreeSet::new(),
     )?;
     let expected = planted(FIXTURE_CATALOG);
     compare(
@@ -1818,10 +2298,55 @@ fn self_test() -> Result<String, String> {
         Some(&["Planted", "Gone"]),
         Checks::Classes,
         &classes,
+        &mut BTreeSet::new(),
     )?;
     if !hits.iter().any(|hit| hit.rule == "SCOPE") {
         return Err("a missing scoped item was not reported".into());
     }
+
+    // N1: only scoped items mark a named component (the unscoped and the test
+    // item marking `unused-panel` do not count; an interpolated value is none).
+    let named = named_components(FIXTURE_EXPERIENCE, FIXTURE_NAMED_COMPONENTS)?;
+    let names: Vec<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
+    if names != ["action-control", "input-control", "unused-panel"] {
+        return Err(format!("fixture-experience: read {names:?}"));
+    }
+    if named_components(FIXTURE_EXPERIENCE, NAMED_COMPONENTS).is_ok() {
+        return Err("fixture-experience: a component count other than expected passed".into());
+    }
+    if used.contains("{kind}") {
+        return Err("fixture-ui: an interpolated component marker was collected".into());
+    }
+    compare(
+        "fixture-experience",
+        check_component_use("fixture-experience.md", &named, &used)
+            .iter()
+            .map(|hit| (hit.line, hit.rule))
+            .collect(),
+        vec![(line_of(FIXTURE_EXPERIENCE, "| unused-panel |"), "N1")],
+    )?;
+    rules_proved.insert("N1");
+
+    // N2: the e2e map's keys against the named components; no map at all is
+    // one hit at line 1.
+    let hits = check_named_screens("fixture-support.ts", FIXTURE_SCREENS, &named)?;
+    let expected = planted(FIXTURE_SCREENS);
+    compare(
+        "fixture-screens",
+        hits.iter().map(|hit| (hit.line, hit.rule)).collect(),
+        expected.clone(),
+    )?;
+    rules_proved.extend(expected.iter().map(|(_, rule)| *rule));
+    let hits = check_named_screens(
+        "fixture-absent.ts",
+        "export const OTHER = { \"action-control\": 1 };\n",
+        &named,
+    )?;
+    compare(
+        "fixture-absent",
+        hits.iter().map(|hit| (hit.line, hit.rule)).collect(),
+        vec![(1, "N2")],
+    )?;
 
     // L1, L2.
     let hits = locale_hits(
@@ -1927,6 +2452,7 @@ fn self_test() -> Result<String, String> {
         None,
         Checks::Both,
         &classes,
+        &mut BTreeSet::new(),
     )?;
     let expected = planted(FIXTURE_NESTED);
     compare(
@@ -1945,7 +2471,7 @@ fn self_test() -> Result<String, String> {
     workspace_self_test()?;
 
     for rule in [
-        "C1", "C2", "C3", "C4", "C5", "T1", "T2", "T3", "T4", "L1", "L2", "L3",
+        "C1", "C2", "C3", "C4", "C5", "T1", "T2", "T3", "T4", "L1", "L2", "L3", "N1", "N2",
     ] {
         if !rules_proved.contains(rule) {
             return Err(format!("no planted violation proves rule {rule}"));
@@ -1955,4 +2481,43 @@ fn self_test() -> Result<String, String> {
         "{} rules each found at their planted line, negative fixtures clean",
         rules_proved.len()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn experience_check_self_test_finds_every_planted_violation() {
+        let summary = self_test().expect("self-test");
+        assert!(summary.starts_with("14 rules"), "{summary}");
+    }
+
+    #[test]
+    fn experience_contract_names_nineteen_components_from_its_table() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let markdown = read(&root, EXPERIENCE_PATH).expect("EXPERIENCE.md");
+        let named = named_components(&markdown, NAMED_COMPONENTS).expect("19 components");
+        let names: Vec<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names.first(), Some(&"workspace-nav"));
+        assert_eq!(names.last(), Some(&"detail-disclosure"));
+        assert!(names.contains(&"permission-panel"));
+    }
+
+    #[test]
+    fn experience_named_screens_reads_only_the_declared_object_keys() {
+        let source = "const A = { \"x\": 1 };\nexport const NAMED_COMPONENT_SCREENS = {\n  \"workspace-nav\": \"overview\",\n  shorthand,\n  method() { return /}/; },\n} as const;\n";
+        let (line, keys) = named_screen_keys(source)
+            .expect("parsed")
+            .expect("declared");
+        assert_eq!(line, 2);
+        assert_eq!(
+            keys,
+            [
+                ("workspace-nav".to_owned(), 3),
+                ("shorthand".to_owned(), 4),
+                ("method".to_owned(), 5),
+            ]
+        );
+    }
 }

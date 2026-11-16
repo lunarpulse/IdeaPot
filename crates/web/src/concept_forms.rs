@@ -65,6 +65,9 @@ pub(crate) fn concept_reads(data: Rc<ConceptsWire>) -> LandingReads {
         executions: None,
         artifacts: None,
         handoff: None,
+        client_relay: None,
+        sharing_policy: None,
+        notifications: None,
     }
 }
 

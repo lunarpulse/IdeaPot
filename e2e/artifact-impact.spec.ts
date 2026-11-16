@@ -4,7 +4,7 @@ import {
   affectedUndetermined, areaRoot, artifactDraft, artifactImpactKeys, artifactImpacts, artifactPanel, artifactsRead, correctClientStatement, correctionRow, executionItem, executionRequest,
   goToArea, generatedDrafts, generatedDraftsHeading, generatePrd, haltedOpen, haltedState, impactChange, impactLines, impactReview, impactReviewHeading, importArtifact, importedImpactText,
   importedImpacts, linkArtifact, live, noDraftImpacts, noLeaks, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openDraft, openImpactReview, readAgainApplied,
-  readyArtifacts, readyImpact, recordClientOpinion, recordLaterStatement, refusedTopicRead, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, topicRefused, utcDay, workbench,
+  readyArtifacts, readyImpact, recordClientOpinion, recordLaterStatement, refusedTopicRead, registerExecution, reloadArtifacts, routes, run, seedTopicAccounts, topicRevoked, utcDay, workbench,
 } from "./support";
 import type { ArtifactImpactRead, ArtifactImport } from "./support";
 
@@ -398,7 +398,7 @@ test("a draft from before any invariant shows an undetermined impact only, priva
     // A removed member loses the drafts and their impacts at once.
     await openArtifacts<ArtifactsRead>(consultant, topic);
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", CONSULTANT]);
-    await expect(topicRefused(consultant)).toBeVisible(live);
+    await expect(topicRevoked(consultant)).toBeVisible(live);
     await expect(consultant.locator("#artifact-drafts")).toHaveCount(0);
     await expect(areaRoot(consultant, "artifacts")).toHaveCount(0);
     await noLeaks(consultant, [impact.cause, impactReviewHeading, unavailable]);

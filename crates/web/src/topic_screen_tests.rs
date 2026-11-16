@@ -336,7 +336,7 @@ fn the_overview_summary_adds_the_related_members_and_their_links_only_there() {
             && html.contains(">Participation scope and objections</a>"),
         "{html}"
     );
-    assert!(html.contains(">Sharing settings</a>"), "{html}");
+    assert!(html.contains(">Settings</a>"), "{html}");
     // The surface code no longer shows.
     assert!(!html.contains("(S-0"), "{html}");
     // Positive control: the evidence screen's summary has none of it.
@@ -1065,15 +1065,19 @@ fn header_facts_need_the_listed_topic() {
         UiLocale::En,
     );
     assert!(artifacts.contains("Ship the pilot"), "{artifacts}");
-    // Facts only apply to the topic's frame screens.
-    let relay = render_header(
-        "t1",
-        Freshness::Current,
-        ContentView::Exploration,
-        Area::ClientRelay,
-        UiLocale::En,
-    );
-    assert!(!relay.contains("Ship the pilot"), "{relay}");
+    // The client relay and settings addresses are frame screens now too (no
+    // topic address is outside the frame any more): their facts show.
+    for area in [Area::ClientRelay, Area::SharingSettings] {
+        let html = render_header(
+            "t1",
+            Freshness::Current,
+            ContentView::Exploration,
+            area,
+            UiLocale::En,
+        );
+        assert!(html.contains("Ship the pilot"), "{area:?}: {html}");
+        assert!(html.contains("Read again"), "{area:?}: {html}");
+    }
 }
 
 #[test]
@@ -1305,6 +1309,18 @@ fn overview_orders_next_step_summary_attention_and_area_status() {
         core.contains(&format!("href=\"/topics/{}/decision\"", topic())),
         "{core}"
     );
+    // And the client relay line with its own way in.
+    let relay = &core[at(
+        core,
+        "<li id=\"client-relay-summary\" data-component=\"client-relay-summary\"",
+    )..];
+    let relay = &relay[..at(relay, "</li>")];
+    for part in [
+        "id=\"client-relay-link\"".to_owned(),
+        format!("href=\"/topics/{}/client-relay\"", topic()),
+    ] {
+        assert!(relay.contains(&part), "{part}: {relay}");
+    }
     assert!(
         core.contains("2 cited evidence item(s)") || core.contains("materials · 4 claims"),
         "{core}"
@@ -1440,7 +1456,7 @@ fn the_overview_in_korean_uses_catalog_sentences_only() {
         "영역별 상태",
         "관련 구성원",
         "참여 범위와 이의",
-        "공유 설정",
+        ">설정</a>",
         "근거와 주장 열기",
         "이해와 입장 열기",
         "결정 열기",
@@ -1453,7 +1469,7 @@ fn the_overview_in_korean_uses_catalog_sentences_only() {
         "Current context",
         "Related members",
         "Participation scope and objections",
-        "Sharing settings",
+        ">Settings</a>",
         "Open Evidence and claims",
         "guidance, not an order",
     ] {

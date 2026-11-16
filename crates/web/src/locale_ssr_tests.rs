@@ -3085,3 +3085,465 @@ fn s10_english_left(korean: &str, server: &[&str]) -> Vec<String> {
         .filter(|value| !server.contains(&value.as_str()))
         .collect()
 }
+
+/// The seven S-11 question and statement forms open in their error state in
+/// Korean (a question, an opinion, an answer, a relay, a no response, a
+/// correction and a later statement, two of them saying why they wait): the
+/// opening buttons, form names, labels, problems, counts, submits, notes and
+/// reasons are Korean and none of their English values is left; the
+/// member's words stay as they came. The English render is the control.
+#[test]
+fn the_seven_s11_forms_open_with_problems_render_korean() {
+    use crate::client_relay_forms::tests::render_open_forms_in;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = render_open_forms_in(ko);
+    let english = render_open_forms_in(en);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::AskOpen,
+            Msg::OpinionOpen,
+            Msg::RelayOpen,
+            Msg::NoResponseOpen,
+            Msg::CorrectOpen,
+            Msg::LaterOpen,
+            Msg::PoseFormName,
+            Msg::OpinionFormName,
+            Msg::RelayFormName { question: 1 },
+            Msg::NoResponseFormName { question: 1 },
+            Msg::CorrectFormName,
+            Msg::LaterFormName,
+            Msg::FormInvalid(1),
+            Msg::FormInvalid(2),
+            Msg::FormInvalid(4),
+            Msg::ClientQuestionEmpty,
+            Msg::SpeakerEmpty,
+            Msg::ChooseChannel,
+            Msg::SaidOnFormat,
+            Msg::RelayDateFormat,
+            Msg::CheckDateFormat,
+            Msg::NoResponseReasonEmpty,
+            Msg::CorrectionReasonEmpty,
+            Msg::SaveQuestion,
+            Msg::RecordAnswer,
+            Msg::RecordOpinion,
+            Msg::RecordRelay,
+            Msg::RecordNoResponse,
+            Msg::CorrectRecord,
+            Msg::RecordLater,
+            Msg::PoseHelp,
+            Msg::RelayHelp,
+            Msg::NoResponseHelp { relay: 1 },
+            Msg::LaterHelp { statement: 1 },
+            Msg::ConfirmEarlierFirst,
+            Msg::ClientNotRecorder,
+            Msg::NoMarkCandidates,
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::ClientQuestionField,
+            Msg::SpeakerField,
+            Msg::ChannelField,
+            Msg::SaidOnField,
+            Msg::RelayedOnField,
+            Msg::CheckedOnField,
+            Msg::NoResponseReasonField,
+            Msg::CorrectionReasonField,
+        ],
+    );
+    // The values with an apostrophe are compared as the renderer escapes them.
+    for msg in [
+        Msg::AnswerOpen,
+        Msg::QuoteField,
+        Msg::QuoteEmpty,
+        Msg::ChangesLegend,
+        Msg::ClientAnswerHelp,
+        Msg::NothingToCorrect,
+    ] {
+        let english_value = en.get(msg.clone()).replace('\'', "&#39;");
+        assert!(english.contains(&english_value), "English control: {msg:?}");
+        assert!(
+            korean.contains(ko.get(msg.clone()).as_ref()),
+            "{msg:?}: {korean}"
+        );
+        assert!(
+            !korean.contains(&english_value),
+            "English left: {msg:?}: {korean}"
+        );
+    }
+    // The member's words stay as typed (the correction starts from them).
+    assert!(korean.contains("Yes."), "{korean}");
+    for code in ["(S-0", "(S-1"] {
+        assert!(!korean.contains(code), "{code}: {korean}");
+    }
+}
+
+/// The result relay preview (open and invalid) with its form and the client
+/// response form (every conditional field shown) open in their error state
+/// in Korean: the opening buttons, preview headings and sentences, form
+/// names, labels, choices, problems, counts, submits, notes and the wait
+/// reason are Korean and none of their English values is left; the official
+/// wording and the material title stay as they came. The English render is
+/// the control.
+#[test]
+fn the_result_relay_and_client_response_forms_open_with_problems_render_korean() {
+    use crate::client_relay_forms::tests::render_open_result_forms_in;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = render_open_result_forms_in(ko);
+    let english = render_open_result_forms_in(en);
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::ResultPreviewOpen,
+            Msg::ResultPreviewHeading {
+                official_version: 1,
+            },
+            Msg::PreviewWordingHeading,
+            Msg::ConditionsHeading,
+            Msg::UncertaintyHeading,
+            Msg::PreviewCurrent,
+            Msg::ResultBoundary,
+            Msg::ResultExcluded,
+            Msg::ResultPreviewInvalid,
+            Msg::ClosePreview,
+            Msg::RecordResultRelay,
+            Msg::FormInvalid(2),
+            Msg::FormInvalid(6),
+            Msg::ChooseChannel,
+            Msg::ResultDateFormat,
+            Msg::ConfirmEarlierFirst,
+            Msg::ClientConditionsEmpty,
+            Msg::SaidBeforeRelay,
+            Msg::ChooseRelation { review: 2 },
+            Msg::ReviewReasonEmpty,
+            Msg::RecordClientResponse,
+            Msg::ReviewBindingPast {
+                official_version: 1,
+                relay: 1,
+                current: 2,
+            },
+            Msg::ReviewBinding {
+                official_version: 1,
+                relay: 2,
+            },
+            Msg::OutcomeOptionAccepted,
+            Msg::OutcomeOptionConditionallyAccepted,
+            Msg::OutcomeOptionNotAccepted,
+            Msg::OutcomeOptionChangeRequested,
+            Msg::NoEvidenceOption,
+            Msg::NoEvidenceCandidates,
+            Msg::RelationLater,
+            Msg::RelationCorrection { review: 2 },
+            Msg::NoMarkCandidates,
+        ],
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::ChannelField,
+            Msg::RelayedOnField,
+            Msg::ConditionsField,
+            Msg::SpeakerField,
+            Msg::SaidOnField,
+            Msg::EvidenceField,
+            Msg::RelationField { review: 2 },
+            Msg::ReviewReasonField,
+        ],
+    );
+    // The values with an apostrophe are compared as the renderer escapes them.
+    for msg in [
+        Msg::ReviewOpen,
+        Msg::ResultRelayFormName,
+        Msg::ClientReviewFormName { relay: 1 },
+        Msg::OutcomeField,
+        Msg::ChooseOutcome,
+        Msg::NoSuchEvidence,
+        Msg::QuoteField,
+        Msg::ReviewHelp,
+        Msg::ReviewChangesLegend,
+        Msg::ReviewChangesHelp,
+    ] {
+        let english_value = en.get(msg.clone()).replace('\'', "&#39;");
+        assert!(english.contains(&english_value), "English control: {msg:?}");
+        assert!(
+            korean.contains(ko.get(msg.clone()).as_ref()),
+            "{msg:?}: {korean}"
+        );
+        assert!(
+            !korean.contains(&english_value),
+            "English left: {msg:?}: {korean}"
+        );
+    }
+    // The official wording and the material's title stay as they came.
+    assert!(
+        korean.contains("Archive every folder monthly (v1)."),
+        "{korean}"
+    );
+    assert!(korean.contains("“Client mail” v2"), "{korean}");
+    for code in ["(S-0", "(S-1"] {
+        assert!(!korean.contains(code), "{code}: {korean}");
+    }
+}
+
+/// The settings screen (both panels, a member who can edit, the topic's
+/// default overriding the workspace's) and its three forms open in their
+/// error state, in Korean: the headings, rows, values, notes, opening
+/// buttons, form names, labels, choices, problems, counts and submits are
+/// Korean and none of their English values is left. The English render is
+/// the control.
+#[test]
+fn the_settings_screen_and_its_three_open_forms_render_korean() {
+    use crate::settings_area::tests::render_screen_in;
+    use crate::settings_forms::tests::render_open_forms_in;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = format!("{}{}", render_screen_in(ko), render_open_forms_in(ko));
+    let english = format!("{}{}", render_screen_in(en), render_open_forms_in(en));
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::SettingsScope,
+            Msg::SharingDefaultsHeading,
+            Msg::CanEditDefaults,
+            Msg::PastContentValue,
+            Msg::ScopeNote,
+            Msg::WorkspaceDefaultOpen,
+            Msg::TopicDefaultOpen,
+            Msg::NotificationsHeading,
+            Msg::NotificationsNote,
+            Msg::NotificationsOpen,
+            Msg::DissentValue,
+            Msg::WorkspaceDefaultFormName,
+            Msg::TopicDefaultFormName,
+            Msg::NotificationsFormName,
+            Msg::FormInvalid(1),
+            Msg::ChooseSharingAudience,
+            Msg::SaveWorkspaceDefault,
+            Msg::SaveTopicDefault,
+            Msg::SaveNotificationSettings,
+            Msg::NotificationsDissentLine,
+        ],
+    );
+    // The value with its source, as each catalog composes it.
+    let english_default = en.get(Msg::DefaultWithSource {
+        audience: en.get(Msg::AudienceTopicMembers).into_owned(),
+        source: en.get(Msg::SourceTopicDefault).into_owned(),
+    });
+    assert!(english.contains(english_default.as_ref()), "{english}");
+    assert!(!korean.contains(english_default.as_ref()), "{korean}");
+    assert!(
+        korean.contains(
+            ko.get(Msg::DefaultWithSource {
+                audience: ko.get(Msg::AudienceTopicMembers).into_owned(),
+                source: ko.get(Msg::SourceTopicDefault).into_owned(),
+            })
+            .as_ref()
+        ),
+        "{korean}"
+    );
+    assert_korean_labels(
+        &korean,
+        &english,
+        vec![
+            Msg::SettingsHeading,
+            Msg::WhoCanChange,
+            Msg::PermissionDefault,
+            Msg::WorkspaceDefaultRow,
+            Msg::TopicDefaultRow,
+            Msg::PastContentRow,
+            Msg::ExpertRequestsRow,
+            Msg::ChangesAffectingMeRow,
+            Msg::DissentRow,
+            Msg::AttentionDeliveryImmediate,
+            Msg::DeliveryDailyLong,
+            Msg::WorkspaceAudienceField,
+            Msg::TopicAudienceField,
+            Msg::AudienceOnlyMe,
+            Msg::AudienceTopicMembers,
+        ],
+    );
+    // No other English value of the catalog is left on the screen.
+    assert_eq!(
+        english_values_missing_from(&visible_text(&korean)),
+        Vec::<String>::new()
+    );
+    for code in ["(S-0", "(S-1"] {
+        assert!(!korean.contains(code), "{code}: {korean}");
+    }
+}
+
+/// The client relay screen in Korean: its heading, scope, summary (counts,
+/// waiting questions, sources, review line), record labels, sections and
+/// opening buttons are Korean and none of their English values is left;
+/// the client's words, speakers and handles stay as they came. The English
+/// render is the control.
+#[test]
+fn the_client_relay_screen_renders_korean() {
+    use crate::client_relay_area::tests::render_area_in;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let (korean, english) = (render_area_in(ko), render_area_in(en));
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::ClientRelayScope,
+            Msg::RelaySummaryHeading,
+            Msg::WaitingHeading,
+            Msg::TeamQuestionLabel,
+            Msg::QuestionsHeading,
+            Msg::AskOpen,
+            Msg::OpinionOpen,
+        ],
+    );
+    // A sentence with an apostrophe is escaped in the markup: its Korean
+    // value is there, its English value's head is not.
+    assert!(
+        korean.contains(ko.get(Msg::ClientRelayBoundary).as_ref()),
+        "{korean}"
+    );
+    assert!(
+        !korean.contains("A client statement is what the client said"),
+        "{korean}"
+    );
+    assert!(
+        english.contains("A client statement is what the client said"),
+        "{english}"
+    );
+    for kept in ["Yes, folder one.", "Ms. Han"] {
+        assert!(korean.contains(kept), "{kept}: {korean}");
+    }
+    for code in ["(S-0", "(S-1"] {
+        assert!(!korean.contains(code), "{code}: {korean}");
+    }
+}
+
+/// The overview's client relay line in Korean: the counts and the review
+/// line are Korean and their English values are not left. The English
+/// render is the control.
+#[test]
+fn the_overview_client_relay_line_renders_korean() {
+    use crate::client_relay_area::tests::render_line_in;
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let (korean, english) = (render_line_in(ko), render_line_in(en));
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::RelayCounts {
+                questions: 2,
+                unconfirmed: 2,
+                no_response: 1,
+                statements: 3,
+            },
+            Msg::ReviewLineNotRelayed {
+                official_version: 1,
+            },
+        ],
+    );
+}
+
+/// The impact area's client statement and client response blocks (S-09) in
+/// Korean: the statement's label, who said it and how, who recorded it,
+/// what it marks, the response's outcome and the ways to the client relay
+/// are Korean and none of their English values is left; the client's words,
+/// the speaker and the handles stay as they came. The English render is the
+/// control.
+#[test]
+fn the_impact_client_statement_block_renders_korean() {
+    use crate::impact_review::tests::{
+        client_review_row, client_statement_row, current, render_area_in, review,
+    };
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let read = || {
+        review(
+            Some(current(true)),
+            vec![client_statement_row(6), client_review_row(7)],
+        )
+    };
+    let (korean, english) = (
+        render_area_in(ko, Some(read()), None),
+        render_area_in(en, Some(read()), None),
+    );
+    let said = |t: Text| Msg::ClientSaidBy {
+        speaker: "Ms. Han, client PM".into(),
+        channel: t.get(Msg::ChannelMeeting).into_owned(),
+        date: crate::workbench::utc_date(86_400_000_000),
+    };
+    assert!(korean.contains(ko.get(said(ko)).as_ref()), "{korean}");
+    assert!(english.contains(en.get(said(en)).as_ref()), "{english}");
+    assert!(!korean.contains(en.get(said(en)).as_ref()), "{korean}");
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::ClientAnswerLabel,
+            Msg::ClientRecordedBy {
+                recorder: "consultant".into(),
+                topic_version: 5,
+                at: crate::workbench::utc(3_000_000),
+            },
+            Msg::MarkedAsChangedHeading,
+            Msg::TargetClaimLine {
+                text: "Claim 10".into(),
+                version: 1,
+            },
+            Msg::OpenTheClientStatement,
+            Msg::OutcomeChangeRequested {
+                official_version: 1,
+            },
+            Msg::OpenTheClientResponse,
+        ],
+    );
+    // A sentence with an apostrophe is escaped in the markup (and the
+    // server's cause sentences name the response in English): its Korean
+    // value is there.
+    assert!(
+        korean.contains(ko.get(Msg::ClientReviewResponse).as_ref()),
+        "{korean}"
+    );
+    for kept in ["Ms. Han, client PM", "consultant"] {
+        assert!(korean.contains(kept), "{kept}: {korean}");
+    }
+}
+
+/// The retained requests of the client relay screen and of the settings
+/// screen without their reads, in Korean: the block's heading and help, the
+/// retained form's unknown status line and its submit are Korean and none
+/// of their English values is left. The English render is the control.
+#[test]
+fn the_retained_request_blocks_render_korean() {
+    let (ko, en) = (Text::new(UiLocale::Ko), Text::new(UiLocale::En));
+    let korean = format!(
+        "{}{}",
+        crate::client_relay_forms::tests::render_retained_in(ko),
+        crate::settings_area::tests::render_retained_in(ko)
+    );
+    let english = format!(
+        "{}{}",
+        crate::client_relay_forms::tests::render_retained_in(en),
+        crate::settings_area::tests::render_retained_in(en)
+    );
+    for id in [
+        "id=\"client-relay-retained-heading\"",
+        "id=\"settings-retained-heading\"",
+    ] {
+        assert!(korean.contains(id), "{id}: {korean}");
+    }
+    assert_korean(
+        &korean,
+        &english,
+        vec![
+            Msg::RetainedRequestsHeading,
+            Msg::RetainedRequestsHelp,
+            Msg::FormUnknown,
+            Msg::SaveQuestion,
+            Msg::SaveTopicDefault,
+        ],
+    );
+}

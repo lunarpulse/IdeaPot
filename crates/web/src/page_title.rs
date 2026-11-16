@@ -132,8 +132,8 @@ mod tests {
                 Route::SharingSettings {
                     topic_id: id.clone(),
                 },
-                "Sharing settings",
-                "공유 설정",
+                "Settings",
+                "설정",
             ),
         ];
         for (route, english, korean) in areas {

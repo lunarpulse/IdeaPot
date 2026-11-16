@@ -514,7 +514,7 @@ const MAIN_FLOW: [&str; 4] = [
 const OTHER_AREAS: [&str; 4] = ["Impact", "Artifacts", "Concepts", "Client relay"];
 /// The routes the topic frame wraps: its own refusal and loading screens
 /// stand in for them, so the shell adds no area heading.
-const FRAME_PATTERNS: [&str; 8] = [
+const FRAME_PATTERNS: [&str; 10] = [
     "/topic/{}",
     "/topics/{}/evidence",
     "/topics/{}/understanding",
@@ -523,6 +523,8 @@ const FRAME_PATTERNS: [&str; 8] = [
     "/topics/{}/impact",
     "/topics/{}/artifacts",
     "/topics/{}/handoff",
+    "/topics/{}/client-relay",
+    "/topics/{}/sharing-settings",
 ];
 
 #[test]
@@ -580,6 +582,9 @@ fn a11y_shell_keyflow_the_frames_routes_show_one_and_the_same_unavailable_screen
     // naming neither the topic nor the id.
     assert!(bodies[0].contains("Topic unavailable"), "{}", bodies[0]);
     assert!(!bodies[0].contains("Pilot evidence") && !bodies[0].contains(&someone_elses));
+    // Met on arrival the refusal is the page's first content, no alert: only
+    // a refusal replacing the shown topic is (`refusal::use_refusal_announced`).
+    assert!(!bodies[0].contains("role=\"alert\""), "{}", bodies[0]);
     for body in &bodies[1..] {
         assert_eq!(body, &bodies[0]);
     }
@@ -669,7 +674,7 @@ fn a11y_shell_keyflow_accessible_topic_names_area_title_and_header() {
         (format!("/topics/{id}/handoff"), "Artifacts"),
         (format!("/topics/{id}/concepts"), "Concepts"),
         (format!("/topics/{id}/client-relay"), "Client relay"),
-        (format!("/topics/{id}/sharing-settings"), "Sharing settings"),
+        (format!("/topics/{id}/sharing-settings"), "Settings"),
     ];
     for (path, area) in &surfaces {
         let html = shell_at(path, &topics);
@@ -704,10 +709,14 @@ fn a11y_shell_keyflow_accessible_topic_names_area_title_and_header() {
     assert_eq!(occurrences(nav, "Current location"), 1, "{nav}");
     let artifacts_tag = between(nav, &format!("href=\"/topics/{id}/artifacts\""), ">");
     assert!(artifacts_tag.contains("aria-current=\"page\""), "{nav}");
-    // The sharing settings are no nav area: nothing in the navigation is current.
+    // The settings are the workspace group's one place: the only current
+    // link, in text and in `aria-current`, is the settings address.
     let sharing = shell_at(&format!("/topics/{id}/sharing-settings"), &topics);
-    assert!(!nav_of(&sharing).contains("aria-current"), "{sharing}");
-    assert!(!nav_of(&sharing).contains("Current location"), "{sharing}");
+    let nav = nav_of(&sharing);
+    assert_eq!(occurrences(nav, "aria-current=\"page\""), 1, "{nav}");
+    assert_eq!(occurrences(nav, "Current location"), 1, "{nav}");
+    let settings_tag = between(nav, &format!("href=\"/topics/{id}/sharing-settings\""), ">");
+    assert!(settings_tag.contains("aria-current=\"page\""), "{nav}");
 }
 
 #[test]
@@ -720,18 +729,7 @@ fn a11y_shell_keyflow_unlisted_topics_get_one_and_the_same_shell() {
 
     let someone_elses = Uuid::from_u128(0xdef).to_string();
     let missing = Uuid::from_u128(0x123).to_string();
-    for pattern in [
-        "/topic/{}",
-        "/topics/{}/evidence",
-        "/topics/{}/understanding",
-        "/topics/{}/decision",
-        "/topics/{}/impact",
-        "/topics/{}/artifacts",
-        "/topics/{}/handoff",
-        "/topics/{}/concepts",
-        "/topics/{}/client-relay",
-        "/topics/{}/sharing-settings",
-    ] {
+    for pattern in FRAME_PATTERNS {
         let shells: Vec<String> = [&someone_elses, &missing, "not-a-topic"]
             .into_iter()
             .map(|id| shell_at(&pattern.replace("{}", id), &topics))
@@ -754,29 +752,6 @@ fn a11y_shell_keyflow_unlisted_topics_get_one_and_the_same_shell() {
         // The three navigations are the same markup.
         assert_eq!(nav_of(&shells[0]), nav_of(&shells[1]), "{pattern}");
         assert_eq!(nav_of(&shells[0]), nav_of(&shells[2]), "{pattern}");
-        if !FRAME_PATTERNS.contains(&pattern) {
-            // An area screen has no heading of its own here, so the shell gives
-            // the page its one h1: the area's name, the same for every address.
-            let headings: Vec<&str> = shells
-                .iter()
-                .map(|html| between(html, "<h1", "</h1>"))
-                .collect();
-            for (html, id) in shells.iter().zip([&someone_elses, &missing, "not-a-topic"]) {
-                assert_eq!(occurrences(html, "<h1"), 1, "{pattern}");
-                assert!(!headings[0].contains(id) && !headings[0].contains("Pilot"));
-            }
-            assert_eq!(headings[0], headings[1], "{pattern}");
-            assert_eq!(headings[0], headings[2], "{pattern}");
-            // The same fallback when the list read produced nothing for an
-            // address the viewer may open (loading or failed).
-            let unread = render_at(
-                &pattern.replace("{}", &mine.to_string()),
-                UiLocale::En,
-                owner(),
-            );
-            assert_eq!(between(&unread, "<h1", "</h1>"), headings[0], "{pattern}");
-            assert_eq!(occurrences(&unread, "<h1"), 1, "{pattern}");
-        }
     }
     // No list at all (loading, failed or never read) is the same shell again.
     let loading = render_at(&format!("/topic/{mine}"), UiLocale::En, owner());

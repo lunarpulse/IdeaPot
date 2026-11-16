@@ -445,6 +445,9 @@ pub(crate) fn KeyQuestionProposals(
                     executions: None,
                     artifacts: None,
                     handoff: None,
+                    client_relay: None,
+                    sharing_policy: None,
+                    notifications: None,
                 },
                 ReviewFormView {
                     base,

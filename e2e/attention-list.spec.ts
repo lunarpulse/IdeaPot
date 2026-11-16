@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { announced, answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, attentionText, composer, expectSelection, goToArea, incoming, incomingState, itemByKey, markRead, memberSections, nextStep, noLeaks, notificationsRegion, openHome, openSession, openSettings, openTopic, openUnderstanding, privatePanel, recordAnchor, recordAnnouncements, replay, requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, useSettings } from "./support";
+import {
+  announced, answerPreview, ask as askPrivately, attention, attentionItems, attentionRead as readAttention, attentionText, composer, dissentRow, expectSelection, form, goToArea,
+  incoming, incomingState, itemByKey, mainSettled, markRead, memberSections, nextStep, noLeaks, notificationForm, notificationsRegion, openHome, openSession, openSettings, openTopic,
+  openUnderstanding, permissionRow, privatePanel, readySettings, recordAnchor, recordAnnouncements, refusedTopicRead, replay, requestPreview, routes, run, saveSettings, sentList,
+  settingsForm, signIn, useSettings,
+} from "./support";
 import type { Delivery, Settings } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -89,7 +94,7 @@ test("the related expert's batched request item and everyone's unresolved dissen
     const onHome = itemByKey(observer, request.item_key);
     await expect(onHome.locator("p")).toHaveText([requestLines[0], `Topic: ${fixture.title}`, ...requestLines.slice(1)]);
     await expect(onHome.getByRole("link", { name: "Open the request", exact: true })).toHaveAttribute("href", `/topic/${fixture.topic}#${recordAnchor("incoming-request", sent.request_id)}`);
-    await expect(attention(observer).getByText("Change them under Sharing settings in any of your topics.", { exact: true })).toBeVisible();
+    await expect(attention(observer).getByText("Change them under Settings in any of your topics.", { exact: true })).toBeVisible();
     for (const secret of secrets) expect(home.text).not.toContain(secret);
     await noLeaks(observer, secrets);
     await topicAttention(observer, fixture.topic, list => list.items.some(item => item.item_key === request.item_key));
@@ -259,21 +264,38 @@ test("S-12 personal notification settings persist, never change the list, and do
     await useSettings(consultant, fixture.topic, IMMEDIATE);
     const before = await topicAttention(consultant, fixture.topic, list => list.items.some(item => item.reason === reasons.dispute));
     expect(before.list.settings).toEqual(IMMEDIATE);
-    await expect(attention(consultant).getByRole("link", { name: "Notification settings", exact: true })).toHaveAttribute("href", `/topics/${fixture.topic}/sharing-settings#notification-settings-heading`);
+    const settingsLink = attention(consultant).getByRole("link", { name: "Notification settings", exact: true });
+    await expect(settingsLink).toHaveAttribute("href", `/topics/${fixture.topic}/sharing-settings#notification-settings-heading`);
 
-    const initialRead = consultant.waitForResponse(response => response.url().includes("read_notification_settings"));
-    await consultant.getByRole("link", { name: "Sharing settings", exact: true }).click();
-    await expect(consultant).toHaveURL(new RegExp(`/topics/${fixture.topic}/sharing-settings$`));
-    const initial = await initialRead;
-    expect(initial.ok()).toBe(true);
-    expect(await initial.json()).toEqual(IMMEDIATE);
+    // The attention list's settings link moves to the settings screen inside the frame (whose first visit starts the person's settings read)
+    // and lands on the notification panel; the body of the read is taken as it arrives.
+    let initial: Settings | undefined;
+    const initialRead = consultant.waitForResponse(async response => {
+      if (!response.url().includes("read_notification_settings") || !response.ok()) return false;
+      initial = await response.json().catch(() => undefined) as Settings | undefined;
+      return initial !== undefined;
+    });
+    await settingsLink.click();
+    await expect(consultant).toHaveURL(new RegExp(`/topics/${fixture.topic}/sharing-settings#notification-settings-heading$`));
+    await initialRead;
+    expect(initial).toEqual(IMMEDIATE);
+    await mainSettled(consultant);
+    await readySettings(consultant);
     const region = notificationsRegion(consultant);
-    await expect(region.getByRole("heading", { name: "Your notifications", exact: true })).toBeVisible();
+    await expect(region.getByRole("heading", { name: "Your notifications", exact: true })).toBeInViewport();
     await expect(region.getByText("These settings are yours and apply to all your topics. They only change how new items are announced: your attention list always shows every item you can act on, and no setting widens what you can see.", { exact: true })).toBeVisible();
     await expectSelection(consultant, IMMEDIATE);
+    await expect(permissionRow(region, "Dissent and conditional premises")).toHaveText(dissentRow);
+    // The categories are changed on demand: the form offers the two groups of two choices and the fixed dissent line.
+    await form(region, notificationForm);
     await expect(settingsForm(consultant).getByText("Dissent and conditional premises: always shown immediately. This cannot be turned off.", { exact: true })).toBeVisible();
-    await expect(settingsForm(consultant).getByRole("group")).toHaveCount(2);
+    // The form's own field set is an unnamed group; the two choices are the named ones, two radios each.
+    for (const legend of ["Expert requests", "Changes that affect you"]) {
+      await expect(settingsForm(consultant).getByRole("group", { name: legend, exact: true }).getByRole("radio")).toHaveCount(2);
+    }
+    await expect(settingsForm(consultant).locator("fieldset.choice-group")).toHaveCount(2);
     await expect(settingsForm(consultant).getByRole("radio")).toHaveCount(4);
+    await expectSelection(consultant, IMMEDIATE);
 
     const changesDaily: Settings = { expert_requests: "immediate", changes_affecting_me: "daily_summary" };
     await saveSettings(consultant, changesDaily);
@@ -284,17 +306,13 @@ test("S-12 personal notification settings persist, never change the list, and do
     await expect(attention(consultant).getByText(settingsLine(changesDaily), { exact: true })).toBeVisible();
     expect(after.list.items.map(item => item.item_key).sort()).toEqual(before.list.items.map(item => item.item_key).sort());
 
-    // B's nonmember topic is indistinguishable from an absent one, without a personal section.
+    // B's nonmember topic is indistinguishable from an absent one: the frame's one refusal, without a personal section.
     const pages = [];
     for (const id of [fixture.other, randomUUID()]) {
-      const response = consultant.waitForResponse(response => response.url().includes("/api/read_sharing_policy"));
-      await consultant.goto(routes.sharingSettings(id));
-      await expect(consultant.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
-      const denied = await response;
-      expect(denied.ok()).toBe(false);
+      const refused = await refusedTopicRead(consultant, routes.sharingSettings(id), id);
       await expect(notificationsRegion(consultant)).toHaveCount(0);
       await expect(consultant.getByRole("form")).toHaveCount(0);
-      pages.push({ text: await consultant.locator("body").innerText(), aria: await consultant.locator("body").ariaSnapshot(), title: await consultant.title(), status: denied.status(), dto: await denied.text() });
+      pages.push({ text: await consultant.locator("body").innerText(), aria: await consultant.locator("body").ariaSnapshot(), title: await consultant.title(), read: refused.split(id).join("") });
     }
     expect(pages[0]).toEqual(pages[1]);
     const reads = [];

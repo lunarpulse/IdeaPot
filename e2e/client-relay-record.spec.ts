@@ -3,11 +3,12 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
   agreeOnWording, alreadyAnswered, checkedBeforeRelay, clientAnswerFormName as answerForm, clientNoResponseForm, clientQuestion, clientRelay, clientRelayAt, clientRelayForm, clientRelayRead,
-  clientRelayUnknown, clientUnconfirmed, cliLive, commandId, conflict, containsJsonString, disclosure, escape, events, fillClientNoResponse, fillClientRelay,
-  form, freshCommand, live, loseNextResponse, noLeaks, noResponseKind, noResponseResult, noResponseTwice, noSuchRelay, notificationKeys, notRelayed,
-  officialContent, officialize, openClientRelay, openOfficialView, openPreview, openTopic, openWorkbench, poseClientQuestion, probe, readyDecision, reasonControl,
-  recordClientAnswer, recordClientNoResponse, recordClientRelay, relayedKind, relayResult, reloadClientRelay, replay, run, seedTopicAccounts,
-  setupDecisionTopic, stageKept, stageNoResponse, stageRelayed, statusLine, topicLine, utcDay, utcMidnight, uuid,
+  clientUnconfirmed, cliLive, commandId, confirmEarlierFirst, conflict, containsJsonString, countPosts, disclosureText, escape, events, fillClientNoResponse, fillClientRelay,
+  expectFormOutcome, expectFormStatus, form, formOpener, formRegion, formRejected, formUnknown, freshCommand, live, loseNextResponse, noLeaks, noResponseKind, noResponseResult,
+  noResponseTwice, noSuchRelay, notificationKeys, notRelayed, notSubmitted, officialContent, officialize, openClientRelay, openOfficialView, openPreview, openTopic, openWorkbench,
+  poseClientQuestion, probe, readyDecision, reasonControl, recordClientAnswer, recordClientNoResponse, recordClientRelay, relayedKind, relayHistory, relayHistoryOf, relayResult,
+  relaySubmit, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, stageKept, stageNoResponse, stageRelayed, statusLine, topicLine, topicRevoked, utcDay,
+  utcMidnight, uuid,
 } from "./support";
 import type { ClientNoResponseResult, ClientQuestionRelayedResult } from "./support";
 
@@ -31,14 +32,12 @@ type ClientQuestionRead = {
 };
 type ClientRelayView = { schema_version: number; topic_version: number; read_at_micros: number; questions: ClientQuestionRead[] } & Record<string, unknown>;
 
-// Exact S-11 strings (crates/web/src/client_relay.rs, crates/domain/src/client_relay.rs, crates/application/src/services/client_relay.rs).
+// Exact S-11 strings (crates/web/src/i18n/en.rs, crates/domain/src/client_relay.rs, crates/application/src/services/client_relay.rs).
 const noAnswer = "No client answer recorded";
 const unconfirmedHelp = "A question stays unconfirmed by client until a client answer is recorded for it. Relaying it, a recorded no response, time passing, team agreement and officialization never confirm it.";
 const relayHelp = "Record only that a topic member passed this question to the client, how and on which day. Nothing is sent from here. Relaying is not an answer: the question stays unconfirmed by client until a client answer is recorded. Your handle is shown as the member who relayed it.";
 const noResponseHelp = (r: number) =>
   `Record only that the client has not responded to the latest relay of this question (relay ${r}). Nothing records this on its own: no deadline or elapsed time does. A recorded no response is not an answer, an agreement or an acceptance, and a later client answer can still be recorded. Your handle is shown as the recorder, and the record is visible to every topic member.`;
-const relayRecoveryReason = "Record relay again to confirm sends your earlier request unchanged; it cannot record a second relay.";
-const noResponseRecoveryReason = "Record no response again to confirm sends your earlier request unchanged; it cannot record a second no response.";
 const relayDate = "Enter the date the question was relayed as YYYY-MM-DD.";
 const checkedDate = "Enter the date you checked for a response as YYYY-MM-DD.";
 const relayedLater = "The date the question was relayed cannot be later than today.";
@@ -107,17 +106,18 @@ test("members relay questions and record a no response, a 400-day-old relay stay
 
     // The owner records that question 2 was relayed by email 400 days ago, with the exact request and result.
     await form(clientQuestion(owner, 2), clientRelayForm(2));
-    await expect(clientQuestion(owner, 2).locator("#client-question-2-relay-help")).toHaveText(relayHelp);
+    await expect(formRegion(owner, "client-question-2-relay").locator("#client-question-2-relay-note")).toHaveText(relayHelp);
     const othersSeeRelay = [observer, consultant].map(page => clientRelayRead<ClientRelayView>(page, value => questionOf(value, 2)?.status === "relayed"));
     const relayed = await recordClientRelay<RelayRequest>(owner, 2, { channel: "email", date: old });
     expect(Object.keys(relayed.payload.request).sort()).toEqual(relayKeys);
     expect(relayed.payload.request).toEqual({ command_id: commandId, topic_id: topic, question: 2, channel: "email", relayed_on_micros: utcMidnight(old) });
     expect(Object.keys(relayed.result).sort()).toEqual(relayResultKeys);
     expect(relayed.result).toMatchObject({ question: 2, relay: 1 });
-    await expect(clientQuestion(owner, 2).locator("#client-question-2-relay-result")).toHaveText("Relay 1 recorded for question 2.");
+    await expectFormOutcome(owner, "client-question-2-relay", "Relay 1 recorded for question 2.");
+    await expect(clientQuestion(owner, 2).locator("li#client-question-relay-1")).toBeFocused();
     await Promise.all(othersSeeRelay);
 
-    // All three screens: question 2 is relayed and still unconfirmed by client; question 3 is kept and was never relayed.
+    // All three screens: question 2 is relayed and still unconfirmed by client, its relay record on demand; question 3 is kept and was never relayed.
     for (const page of fixture.pages) {
       const q2 = clientQuestion(page, 2);
       await expect(q2).toHaveAttribute("data-question-status", "relayed", live);
@@ -126,6 +126,8 @@ test("members relay questions and record a no response, a 400-day-old relay stay
       await expect(q2.locator("#client-question-2-unconfirmed")).toHaveText(clientUnconfirmed);
       await expect(q2.locator("#client-question-2-unconfirmed")).toHaveAttribute("data-record-kind", "client_unconfirmed");
       await expect(q2.locator("#client-question-2-stage")).toHaveText(stageRelayed);
+      await expect(disclosureText(relayHistoryOf(page, 2))).toHaveText("Relay records (1)");
+      await relayHistory(page, 2);
       const relays = q2.locator("ul#client-question-2-relays > li");
       await expect(relays).toHaveCount(1);
       await expect(relays).toHaveAttribute("id", "client-question-relay-1");
@@ -138,8 +140,9 @@ test("members relay questions and record a no response, a 400-day-old relay stay
       await expect(q3.locator("#client-question-3-status")).toHaveText(noAnswer);
       await expect(q3.locator("#client-question-3-unconfirmed")).toHaveText(clientUnconfirmed);
       await expect(q3.locator("#client-question-3-stage")).toHaveText(stageKept);
-      // Positive control first: question 2 lists its relay; question 3 has no relay list.
+      // Positive control first: question 2 has its relay history; question 3 has no relay list and no history at all.
       await expect(q3.locator("#client-question-3-relays")).toHaveCount(0);
+      await expect(relayHistoryOf(page, 3)).toHaveCount(0);
       await clientRelayAt(page, a0);
     }
 
@@ -151,7 +154,7 @@ test("members relay questions and record a no response, a 400-day-old relay stay
     await observerSeesRelay2;
     await expect(clientQuestion(observer, 1)).toHaveAttribute("data-question-status", "relayed", live);
     await form(clientQuestion(observer, 1), clientNoResponseForm(1));
-    await expect(clientQuestion(observer, 1).locator("#client-question-1-no-response-help")).toHaveText(noResponseHelp(2));
+    await expect(formRegion(observer, "client-question-1-no-response").locator("#client-question-1-no-response-note")).toHaveText(noResponseHelp(2));
     const othersSeeNoResponse = [owner, consultant].map(page => clientRelayRead<ClientRelayView>(page, value => questionOf(value, 1)?.status === "no_response_recorded"));
     const recorded = await recordClientNoResponse<NoResponseRequest>(observer, 1, { reason: text.reason, date: today });
     expect(Object.keys(recorded.payload.request).sort()).toEqual(noResponseKeys);
@@ -160,17 +163,19 @@ test("members relay questions and record a no response, a 400-day-old relay stay
     });
     expect(Object.keys(recorded.result).sort()).toEqual(noResponseResultKeys);
     expect(recorded.result).toMatchObject({ question: 1, no_response: 1 });
-    await expect(clientQuestion(observer, 1).locator("#client-question-1-no-response-result"))
-      .toHaveText("No response recorded for question 1 after relay 2. It is not an answer, an agreement or an acceptance.");
+    await expectFormOutcome(observer, "client-question-1-no-response", "No response recorded for question 1 after relay 2. It is not an answer, an agreement or an acceptance.");
+    await expect(clientQuestion(observer, 1).locator("li#client-question-no-response-1")).toBeFocused();
     await Promise.all(othersSeeNoResponse);
 
-    // All three screens: question 1 has a recorded no response for relay 2 and stays unconfirmed by client.
+    // All three screens: question 1 has a recorded no response for relay 2 and stays unconfirmed by client; both records are on demand.
     for (const page of fixture.pages) {
       const q1 = clientQuestion(page, 1);
       await expect(q1).toHaveAttribute("data-question-status", "no_response_recorded", live);
       await expect(q1.locator("#client-question-1-status")).toHaveText(noAnswer);
       await expect(q1.locator("#client-question-1-unconfirmed")).toHaveText(clientUnconfirmed);
       await expect(q1.locator("#client-question-1-stage")).toHaveText(stageNoResponse);
+      await expect(disclosureText(relayHistoryOf(page, 1))).toHaveText("Relay records (2)");
+      await relayHistory(page, 1);
       const relays = q1.locator("ul#client-question-1-relays > li");
       await expect(relays).toHaveCount(1);
       await expect(relays).toHaveAttribute("id", "client-question-relay-2");
@@ -182,10 +187,10 @@ test("members relay questions and record a no response, a 400-day-old relay stay
       await expect(noResponses.locator("#client-question-no-response-1-kind")).toHaveText(noResponseKind);
       await expect(noResponses.locator("p#client-question-no-response-1-reason")).toHaveText(text.reason);
       await expect(noResponses.locator("#client-question-no-response-1-source")).toHaveText(checkedLine(today, 2, OBSERVER, a0));
-      // Positive control first: question 2 (relayed) offers the no-response form; question 1 (no response recorded) does not, but still offers a relay.
-      await expect(disclosure(clientQuestion(page, 2), clientNoResponseForm(2))).toHaveCount(1);
-      await expect(disclosure(q1, clientNoResponseForm(1))).toHaveCount(0);
-      await expect(disclosure(q1, clientRelayForm(1))).toHaveCount(1);
+      // Positive control first: question 2 (relayed) offers the no-response opener; question 1 (no response recorded) does not, but still offers a relay.
+      await expect(formOpener(clientQuestion(page, 2), clientNoResponseForm(2))).toHaveCount(1);
+      await expect(formOpener(q1, clientNoResponseForm(1))).toHaveCount(0);
+      await expect(formOpener(q1, clientRelayForm(1))).toHaveCount(1);
       await clientRelayAt(page, a0);
     }
 
@@ -283,6 +288,7 @@ test("members relay questions and record a no response, a 400-day-old relay stay
       const q1 = clientQuestion(page, 1);
       await expect(q1).toHaveAttribute("data-question-status", "answer_recorded", live);
       await expect(q1.locator("ul#client-question-1-answers > li")).toHaveCount(1);
+      await relayHistory(page, 1);
       const noResponses = q1.locator("ul#client-question-1-no-responses > li");
       await expect(noResponses).toHaveCount(1);
       await expect(noResponses.locator("#client-question-no-response-1-kind")).toHaveText(noResponseKind);
@@ -350,7 +356,8 @@ test("refused relays and no responses write nothing, a no response needs the lat
       await ownerSees;
     }
 
-    // The relay form refuses a missing channel and a malformed date in the browser, without a request.
+    // The relay form reports a missing channel, then a malformed date, in the browser, at once with the count of problems and the focus on the
+    // field, without a request.
     const counter = countRelayCommands([owner, consultant]);
     try {
       const relay = await form(clientQuestion(owner, 1), clientRelayForm(1));
@@ -358,14 +365,18 @@ test("refused relays and no responses write nothing, a no response needs the lat
       const relayedOn = relay.getByRole("textbox", { name: "Relayed on (UTC date)", exact: true });
       await relayedOn.fill(yesterday);
       await relay.getByRole("button", { name: "Record relay", exact: true }).click();
+      await expectFormStatus(owner, "client-question-1-relay", notSubmitted(1));
       await expect(channel).toHaveAccessibleDescription("Choose the channel.");
       await expect(channel).toHaveAttribute("aria-invalid", "true");
+      await expect(channel).toBeFocused();
       expect(counter.sent()).toBe(0);
       await channel.selectOption("call");
       await relayedOn.fill("2025-1-3");
       await relay.getByRole("button", { name: "Record relay", exact: true }).click();
+      await expectFormStatus(owner, "client-question-1-relay", notSubmitted(1));
       await expect(relayedOn).toHaveAccessibleDescription(relayDate);
       await expect(relayedOn).toHaveAttribute("aria-invalid", "true");
+      await expect(relayedOn).toBeFocused();
       await expect(channel).not.toHaveAttribute("aria-invalid");
       expect(counter.sent()).toBe(0);
     } finally { counter.stop(); }
@@ -376,19 +387,22 @@ test("refused relays and no responses write nothing, a no response needs the lat
     expect(relayReq.payload.request).toEqual({ command_id: commandId, topic_id: topic, question: 1, channel: "call", relayed_on_micros: utcMidnight(yesterday) });
     expect(relayReq.result).toMatchObject({ question: 1, relay: 1 });
     await consultantSeesRelay;
-    // Positive control first: the relayed question 1 offers the no-response form; question 2, never relayed, does not.
-    await expect(disclosure(clientQuestion(consultant, 1), clientNoResponseForm(1))).toHaveCount(1, live);
-    await expect(disclosure(clientQuestion(consultant, 2), clientNoResponseForm(2))).toHaveCount(0);
+    // Positive control first: the relayed question 1 offers the no-response opener; question 2, never relayed, does not.
+    await expect(formOpener(clientQuestion(consultant, 1), clientNoResponseForm(1))).toHaveCount(1, live);
+    await expect(formOpener(clientQuestion(consultant, 2), clientNoResponseForm(2))).toHaveCount(0);
 
-    // The no-response form refuses a leading TAB and a blank reason in the browser, without a request.
+    // The no-response form reports a leading TAB and a blank reason in the browser, with the count of problems and the focus on the reason,
+    // without a request.
     const noResponseCounter = countRelayCommands([owner, consultant]);
     try {
       for (const [input, message] of [["\tNo reply", reasonControl], ["   ", noReason]] as const) {
         const record = await fillClientNoResponse(consultant, 1, { reason: input, date: today });
         await record.getByRole("button", { name: "Record no response", exact: true }).click();
         const box = record.getByRole("textbox", { name: "Reason for recording no response", exact: true });
+        await expectFormStatus(consultant, "client-question-1-no-response", notSubmitted(1));
         await expect(box).toHaveAccessibleDescription(message);
         await expect(box).toHaveAttribute("aria-invalid", "true");
+        await expect(box).toBeFocused();
         expect(noResponseCounter.sent()).toBe(0);
       }
     } finally { noResponseCounter.stop(); }
@@ -438,12 +452,14 @@ test("refused relays and no responses write nothing, a no response needs the lat
       const q1 = clientQuestion(page, 1);
       await expect(q1).toHaveAttribute("data-question-status", "relayed", live);
       await expect(q1.locator("#client-question-1-stage")).toHaveText(stageRelayed);
+      await expect(disclosureText(relayHistoryOf(page, 1))).toHaveText("Relay records (3)", live);
+      await relayHistory(page, 1);
       await expect(q1.locator("ul#client-question-1-relays > li")).toHaveCount(2);
       await expect(q1.locator("ul#client-question-1-no-responses > li")).toHaveCount(1);
       await expect(q1.locator("#client-question-no-response-1-source")).toHaveText(checkedLine(today, 1, CONSULTANT, a));
     }
     await form(clientQuestion(consultant, 1), clientNoResponseForm(1));
-    await expect(clientQuestion(consultant, 1).locator("#client-question-1-no-response-help")).toHaveText(noResponseHelp(2));
+    await expect(formRegion(consultant, "client-question-1-no-response").locator("#client-question-1-no-response-note")).toHaveText(noResponseHelp(2));
 
     // A no response for the earlier relay 1 conflicts; one checked before relay 2 is refused; neither writes.
     const stale = await refuseNoResponse({ relay: 1 });
@@ -462,8 +478,8 @@ test("refused relays and no responses write nothing, a no response needs the lat
     for (const page of [owner, consultant]) {
       const q1 = clientQuestion(page, 1);
       await expect(q1).toHaveAttribute("data-question-status", "answer_recorded", live);
-      await expect(disclosure(q1, clientRelayForm(1))).toHaveCount(1);
-      await expect(disclosure(q1, clientNoResponseForm(1))).toHaveCount(0);
+      await expect(formOpener(q1, clientRelayForm(1))).toHaveCount(1);
+      await expect(formOpener(q1, clientNoResponseForm(1))).toHaveCount(0);
     }
     const afterAnswer = await refuseNoResponse({ relay: 2, checked_on_micros: utcMidnight(today) });
     expect(afterAnswer.ok).toBe(false);
@@ -485,13 +501,14 @@ test("refused relays and no responses write nothing, a no response needs the lat
 
     // Replay is authorized first: once the consultant is removed, their original no-response request is `not found`, not its receipt.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.ownerId, "--member-handle", CONSULTANT]);
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     await expect(consultant.locator("section#client-questions")).toHaveCount(0);
     await noLeaks(consultant, [reason]);
     const revoked = await replay(consultant, noResponseReq.request, noResponseReq.payload);
     expect(revoked.ok).toBe(false);
     expect(revoked.text).toContain("not found");
     expect(revoked).toEqual(unknownNoResponse);
+    await relayHistory(owner, 1);
     await expect(clientQuestion(owner, 1).locator("#client-question-no-response-1-source")).toHaveText(/recorded by a former member at Topic v\d+ · .+ UTC$/, cliLive);
     const final = await reloadClientRelay<ClientRelayView>(owner);
     expect(questionOf(final, 1)!.no_responses?.map(item => [item.no_response, item.recorder])).toEqual([[1, formerMember]]);
@@ -499,7 +516,7 @@ test("refused relays and no responses write nothing, a no response needs the lat
   } finally { await fixture.close(); }
 });
 
-test("a relay and a no response whose responses are lost are confirmed by resending their exact requests after a live update and Reload, recording each once, even after the no-response form is gone", async ({ browser }) => {
+test("a relay and a no response whose responses are lost are confirmed by resending their exact requests after a live update and Read again, recording each once, while the question's other forms wait and even after the no-response stage is over", async ({ browser }) => {
   test.setTimeout(240_000);
   const fixture = await setupDecisionTopic(browser, "client-record-lost", () => {});
   try {
@@ -524,9 +541,7 @@ test("a relay and a no response whose responses are lost are confirmed by resend
     const consultantSeesRelay = clientRelayRead<ClientRelayView>(consultant, value => questionOf(value, 1)?.relays?.length === 1);
     const relay = await fillClientRelay(owner, 1, { channel: "email", date: yesterday });
     await relay.getByRole("button", { name: "Record relay", exact: true }).click();
-    const relayError = clientQuestion(owner, 1).locator("#client-question-1-relay-error");
-    await expect(relayError).toHaveText(clientRelayUnknown);
-    await expect(relayError).toHaveAttribute("role", "alert");
+    const relayStatus = await expectFormStatus(owner, "client-question-1-relay", formUnknown);
     const lost = lostRelay();
     const lostBody = JSON.parse(lost.body) as { request: RelayRequest };
     expect(lostBody.request).toEqual({ command_id: commandId, topic_id: topic, question: 1, channel: "email", relayed_on_micros: utcMidnight(yesterday) });
@@ -535,33 +550,51 @@ test("a relay and a no response whose responses are lost are confirmed by resend
     expect(lostResult).toMatchObject({ question: 1, relay: 1 });
     await consultantSeesRelay;
 
-    // Both screens show relay 1 live. The consultant's question 1 offers all three forms; the owner's offers none, only the recovery.
-    for (const page of [owner, consultant]) await expect(clientQuestion(page, 1).locator("ul#client-question-1-relays > li#client-question-relay-1")).toBeVisible(live);
-    for (const name of [clientRelayForm(1), clientNoResponseForm(1), answerForm(1)]) await expect(disclosure(clientQuestion(consultant, 1), name)).toHaveCount(1, live);
-    const relayRecovery = clientQuestion(owner, 1).getByRole("button", { name: "Record relay again to confirm", exact: true });
-    await expect(relayRecovery).toHaveAttribute("id", "client-question-1-relay-recovery");
-    await expect(clientQuestion(owner, 1).locator("#client-question-1-relay-recovery-reason")).toHaveText(relayRecoveryReason);
-    await expect(relayRecovery).toHaveAccessibleDescription(relayRecoveryReason);
-    await expect(relayError).toHaveText(clientRelayUnknown);
-    for (const name of [clientRelayForm(1), clientNoResponseForm(1), answerForm(1)]) await expect(disclosure(clientQuestion(owner, 1), name)).toHaveCount(0);
+    // Both screens show relay 1 live (in the question's relay history). The consultant's question 1 offers all three forms; the owner's keeps its
+    // relay form open with the unknown outcome, and its answer and no-response openers wait with their reason beside them, open nothing and send
+    // nothing.
+    for (const page of [owner, consultant]) {
+      await expect(relayHistoryOf(page, 1)).toHaveCount(1, live);
+      await relayHistory(page, 1);
+      await expect(clientQuestion(page, 1).locator("ul#client-question-1-relays > li#client-question-relay-1")).toBeVisible();
+    }
+    for (const name of [clientRelayForm(1), clientNoResponseForm(1), answerForm(1)]) {
+      const opener = formOpener(clientQuestion(consultant, 1), name);
+      await expect(opener).toHaveCount(1, live);
+      await expect(opener).not.toHaveAttribute("aria-disabled", "true");
+    }
+    const relayKept = async () => {
+      await expect(formOpener(clientQuestion(owner, 1), clientRelayForm(1))).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(owner, "client-question-1-relay")).toBeVisible();
+      await expectFormStatus(owner, "client-question-1-relay", formUnknown);
+      await expect(relay.getByRole("textbox", { name: "Relayed on (UTC date)", exact: true })).toHaveValue(yesterday);
+    };
+    await relayKept();
+    const waiting = { answers: countPosts(owner, "record_client_answer"), noResponses: countPosts(owner, "record_client_no_response") };
+    for (const [name, base] of [[answerForm(1), "client-answer-1"], [clientNoResponseForm(1), "client-question-1-no-response"]] as const) {
+      const opener = formOpener(clientQuestion(owner, 1), name);
+      await expect(opener).toHaveAttribute("aria-disabled", "true");
+      await expect(opener).toHaveAccessibleDescription(confirmEarlierFirst);
+      await opener.click({ force: true });
+      await expect(opener).toHaveAttribute("aria-expanded", "false");
+      await expect(formRegion(owner, base)).toBeHidden();
+    }
+    await expect(clientQuestion(owner, 1).getByText(confirmEarlierFirst, { exact: true })).toHaveCount(2);
+    expect([waiting.answers(), waiting.noResponses()]).toEqual([0, 0]);
 
-    // Reload keeps the retained request; the recovery resends it unchanged and gets the original receipt.
+    // Read again keeps the retained request; the same submission resends it unchanged and gets the original receipt, and the other openers
+    // no longer wait.
     expect(questionOf(await reloadClientRelay<ClientRelayView>(owner), 1)!.relays?.map(item => item.relay)).toEqual([1]);
-    await expect(relayRecovery).toBeEnabled();
-    const [relayReceipt] = await Promise.all([
-      owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_question_relayed")),
-      relayRecovery.click(),
-    ]);
-    expect(relayReceipt.ok(), await relayReceipt.text()).toBe(true);
-    expect(relayReceipt.request().postData()).toBe(lost.body);
-    const confirmed = await relayReceipt.json() as ClientQuestionRelayedResult;
+    await relayKept();
+    const relayPosted = owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_question_relayed"));
+    const confirmed = (await relaySubmit<RelayRequest, ClientQuestionRelayedResult>(owner, relay, clientRelayForm(1), "record_client_question_relayed")).result;
+    expect((await relayPosted).request().postData()).toBe(lost.body);
     expect({ question: confirmed.question, relay: confirmed.relay }).toEqual({ question: lostResult.question, relay: lostResult.relay });
-    const relayLine = clientQuestion(owner, 1).locator("#client-question-1-relay-result");
-    await expect(relayLine).toHaveText(relayResult(1, 1));
-    await expect(relayLine).toHaveAttribute("role", "status");
-    await expect(relayLine).toBeFocused();
-    await expect(relayRecovery).toHaveCount(0);
-    await expect(relayError).toHaveCount(0);
+    await expectFormOutcome(owner, "client-question-1-relay", relayResult(1, 1));
+    await expect(clientQuestion(owner, 1).locator("li#client-question-relay-1")).toBeFocused();
+    await expect(relayStatus).toHaveCount(0);
+    for (const name of [answerForm(1), clientNoResponseForm(1)]) await expect(formOpener(clientQuestion(owner, 1), name)).not.toHaveAttribute("aria-disabled", "true");
+    await expect(clientQuestion(owner, 1).getByText(confirmEarlierFirst, { exact: true })).toHaveCount(0);
     expect(questionOf(await reloadClientRelay<ClientRelayView>(owner), 1)!.relays?.map(item => item.relay)).toEqual([1]);
     await expect(clientQuestion(owner, 1).locator("ul#client-question-1-relays > li")).toHaveCount(1);
 
@@ -570,9 +603,7 @@ test("a relay and a no response whose responses are lost are confirmed by resend
     const ownerSeesNoResponse = clientRelayRead<ClientRelayView>(owner, value => questionOf(value, 1)?.status === "no_response_recorded");
     const record = await fillClientNoResponse(consultant, 1, { reason, date: today });
     await record.getByRole("button", { name: "Record no response", exact: true }).click();
-    const noResponseError = clientQuestion(consultant, 1).locator("#client-question-1-no-response-error");
-    await expect(noResponseError).toHaveText(clientRelayUnknown);
-    await expect(noResponseError).toHaveAttribute("role", "alert");
+    const noResponseStatus = await expectFormStatus(consultant, "client-question-1-no-response", formUnknown);
     const lostRecord = lostNoResponse();
     const lostRecordBody = JSON.parse(lostRecord.body) as { request: NoResponseRequest };
     expect(lostRecordBody.request).toEqual({ command_id: commandId, topic_id: topic, question: 1, relay: 1, checked_on_micros: utcMidnight(today), reason });
@@ -581,32 +612,30 @@ test("a relay and a no response whose responses are lost are confirmed by resend
     expect(lostRecordResult).toMatchObject({ question: 1, no_response: 1 });
     await ownerSeesNoResponse;
 
-    // The live update makes question 1 `no_response_recorded`, so its no-response form is gone, yet the recovery stays, also after Reload.
+    // The live update makes question 1 `no_response_recorded`, which offers no no-response form, yet the unconfirmed one keeps its opener, form,
+    // inputs and unknown outcome, also after Read again.
+    await relayHistory(owner, 1);
     await expect(clientQuestion(owner, 1).locator("li#client-question-no-response-1")).toBeVisible(live);
     await expect(clientQuestion(consultant, 1)).toHaveAttribute("data-question-status", "no_response_recorded", live);
-    const noResponseRecovery = clientQuestion(consultant, 1).getByRole("button", { name: "Record no response again to confirm", exact: true });
-    await expect(noResponseRecovery).toHaveAttribute("id", "client-question-1-no-response-recovery");
-    await expect(noResponseRecovery).toHaveAccessibleDescription(noResponseRecoveryReason);
-    await expect(disclosure(clientQuestion(consultant, 1), clientNoResponseForm(1))).toHaveCount(0);
+    const noResponseKept = async () => {
+      await expect(formOpener(clientQuestion(consultant, 1), clientNoResponseForm(1))).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(consultant, "client-question-1-no-response")).toBeVisible();
+      await expectFormStatus(consultant, "client-question-1-no-response", formUnknown);
+      await expect(record.getByRole("textbox", { name: "Reason for recording no response", exact: true })).toHaveValue(reason);
+      await expect(record.getByRole("button", { name: "Record no response", exact: true })).toBeEnabled();
+    };
+    await noResponseKept();
     expect(questionOf(await reloadClientRelay<ClientRelayView>(consultant), 1)!.no_responses?.map(item => item.no_response)).toEqual([1]);
     await expect(clientQuestion(consultant, 1)).toHaveAttribute("data-question-status", "no_response_recorded");
-    await expect(noResponseRecovery).toBeVisible();
-    await expect(noResponseError).toHaveText(clientRelayUnknown);
-    await expect(noResponseRecovery).toBeEnabled();
-    const [noResponseReceipt] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_no_response")),
-      noResponseRecovery.click(),
-    ]);
-    expect(noResponseReceipt.ok(), await noResponseReceipt.text()).toBe(true);
-    expect(noResponseReceipt.request().postData()).toBe(lostRecord.body);
-    const confirmedRecord = await noResponseReceipt.json() as ClientNoResponseResult;
+    await noResponseKept();
+    const noResponsePosted = consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_no_response"));
+    const confirmedRecord = (await relaySubmit<NoResponseRequest, ClientNoResponseResult>(consultant, record, clientNoResponseForm(1), "record_client_no_response")).result;
+    expect((await noResponsePosted).request().postData()).toBe(lostRecord.body);
     expect({ question: confirmedRecord.question, no_response: confirmedRecord.no_response }).toEqual({ question: 1, no_response: 1 });
-    const noResponseLine = clientQuestion(consultant, 1).locator("#client-question-1-no-response-result");
-    await expect(noResponseLine).toHaveText(noResponseResult(1, 1));
-    await expect(noResponseLine).toHaveAttribute("role", "status");
-    await expect(noResponseLine).toBeFocused();
-    await expect(noResponseRecovery).toHaveCount(0);
-    await expect(noResponseError).toHaveCount(0);
+    await expectFormOutcome(consultant, "client-question-1-no-response", noResponseResult(1, 1));
+    await expect(clientQuestion(consultant, 1).locator("li#client-question-no-response-1")).toBeFocused();
+    await expect(formOpener(clientQuestion(consultant, 1), clientNoResponseForm(1))).toHaveCount(0);
+    await expect(noResponseStatus).toHaveCount(0);
     expect(questionOf(await reloadClientRelay<ClientRelayView>(consultant), 1)!.no_responses?.map(item => item.no_response)).toEqual([1]);
     await expect(clientQuestion(consultant, 1).locator("ul#client-question-1-no-responses > li")).toHaveCount(1);
 
@@ -622,8 +651,8 @@ test("a relay and a no response whose responses are lost are confirmed by resend
     expect(questionOf(final, 1)!.no_responses?.map(item => item.no_response)).toEqual([1]);
     expect(questionOf(final, 1)!.status).toBe("no_response_recorded");
 
-    // A reason drafted for relay 2 stays bound to it even if relay 3 arrives
-    // live before the first submit; Reload alone must not replace that baseline.
+    // A reason drafted for relay 2 stays bound to it even if relay 3 arrives live before the first submit; Read again alone must not replace
+    // that baseline. The conflict keeps the inputs until Read again discards the draft; the next draft is pinned to relay 3.
     const seesSecondRelay = clientRelayRead<ClientRelayView>(consultant, value => questionOf(value, 1)?.relays?.at(-1)?.relay === 2);
     await recordClientRelay<RelayRequest>(owner, 1, { channel: "email", date: today });
     await seesSecondRelay;
@@ -634,7 +663,8 @@ test("a relay and a no response whose responses are lost are confirmed by resend
     await seesThirdRelay;
     await reloadClientRelay<ClientRelayView>(consultant);
     const staleForm = await form(clientQuestion(consultant, 1), clientNoResponseForm(1));
-    await expect(staleForm.getByRole("textbox", { name: "Reason for recording no response", exact: true })).toHaveValue(staleReason);
+    const staleBox = staleForm.getByRole("textbox", { name: "Reason for recording no response", exact: true });
+    await expect(staleBox).toHaveValue(staleReason);
     const [staleResponse] = await Promise.all([
       consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_no_response")),
       staleForm.getByRole("button", { name: "Record no response", exact: true }).click(),
@@ -643,10 +673,10 @@ test("a relay and a no response whose responses are lost are confirmed by resend
     expect(await staleResponse.text()).toContain(conflict);
     const staleRequest = staleResponse.request().postDataJSON() as { request: NoResponseRequest };
     expect(staleRequest.request.relay).toBe(2);
-    await expect(clientQuestion(consultant, 1).locator("#client-question-1-no-response-error")).toHaveText(
-      "Not recorded: the topic or the client relay changed. Reload the client relay and try again.",
-    );
+    await expectFormStatus(consultant, "client-question-1-no-response", formRejected(conflict));
+    await expect(staleBox).toHaveValue(staleReason);
     expect(questionOf(await reloadClientRelay<ClientRelayView>(consultant), 1)!.no_responses?.map(item => item.no_response)).toEqual([1]);
+    await expect(noResponseStatus).toHaveCount(0);
     const latestRecord = await recordClientNoResponse<NoResponseRequest>(consultant, 1, { reason: staleReason, date: today });
     expect(latestRecord.payload.request.relay).toBe(3);
     expect(latestRecord.payload.request.command_id).not.toBe(staleRequest.request.command_id);

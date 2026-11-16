@@ -1,8 +1,21 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! S-12: member-visible sharing defaults, with server-authoritative administrator writes.
+//! S-12's sharing policy server functions: the member-visible sharing
+//! defaults and the server-authoritative administrator writes (the screen
+//! is `settings_area`, its forms `settings_forms`), and the default a new
+//! material or stance preselects.
 use dioxus::prelude::*;
+#[cfg(any(feature = "server", test))]
 use ideapot_kernel::Uuid;
 use ideapot_wire::{SetSharingDefaultWire, SharingPolicyWire};
+
+/// The field names `SERVER_FIELD_ERRORS` ties the sharing default's refusal
+/// to (none of them is another form's name).
+pub(crate) const WORKSPACE_AUDIENCE_FIELD: &str = "Workspace audience";
+pub(crate) const TOPIC_AUDIENCE_FIELD: &str = "Topic audience";
+
+/// The server's scope tokens of a sharing default save.
+pub(crate) const SCOPE_WORKSPACE: &str = "Workspace";
+pub(crate) const SCOPE_TOPIC: &str = "Topic";
 
 #[cfg(feature = "server")]
 fn policy_error(
@@ -95,159 +108,6 @@ pub async fn set_sharing_default(request: SetSharingDefaultWire) -> Result<(), S
     .map_err(policy_error)
 }
 
-/// Workspace is intentionally one deployment-wide scope, not a tenant entity.
-#[component]
-pub fn SharingSettings(topic_id: String) -> Element {
-    let mut revision = use_signal(|| 0_u64);
-    let mut saved = use_signal(|| false);
-    let mut policy = use_resource(use_reactive!(|topic_id| {
-        let _ = revision();
-        async move {
-            let id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
-            read_sharing_policy(topic_id)
-                .await
-                .map(|policy| (id, policy))
-        }
-    }));
-    rsx! {
-        main { class: "mx-auto w-full max-w-4xl px-4 py-8", "data-component": "sharing-settings",
-            match &*policy.read() {
-                Some(Ok((id, data))) => rsx! {
-                    Link { to: crate::Route::Topic { id: id.to_string() }, class: "underline", "← Topic" }
-                    h2 { class: "mt-4 text-display", "Sharing settings" }
-                    PolicyContent { topic_id: *id, policy: data.clone(), revision: revision(), oncommitted: move |_| { saved.set(true); revision += 1; } }
-                    button { r#type: "button", class: "mt-3 underline", onclick: move |_| { revision += 1; policy.restart(); }, "Reload sharing settings" }
-                    if saved() { p { role: "status", "Sharing default saved." } }
-                    crate::attention::NotificationSettings {}
-                },
-                Some(Err(error)) => rsx! {
-                    SharingUnavailable { gone: error.to_string().contains("not found") }
-                },
-                None => rsx! { p { role: "status", "Loading sharing settings…" } },
-            }
-        }
-    }
-}
-
-/// The settled error state. Its heading is an `h2`: the page's one `h1` is the
-/// shell's (context header, or the area heading when it names no topic).
-#[component]
-fn SharingUnavailable(gone: bool) -> Element {
-    rsx! {
-        section { role: "alert",
-            h2 { if gone { "Topic unavailable" } else { "Sharing settings unavailable" } }
-            p { "Sharing settings could not be loaded." }
-        }
-    }
-}
-
-#[component]
-fn PolicyContent(
-    topic_id: Uuid,
-    policy: SharingPolicyWire,
-    revision: u64,
-    oncommitted: EventHandler<()>,
-) -> Element {
-    rsx! {
-        PolicyDetails { policy: policy.clone() }
-        if policy.can_edit {
-            {rsx! { SharingDefaultForm { key: "workspace-{revision}", topic_id, scope: "Workspace", initial: policy.workspace_default, oncommitted } }}
-            {rsx! { SharingDefaultForm { key: "topic-{revision}", topic_id, scope: "Topic", initial: policy.topic_default, oncommitted } }}
-        }
-    }
-}
-
-#[component]
-fn PolicyDetails(policy: SharingPolicyWire) -> Element {
-    rsx! {
-        p { class: "mt-3", "Workspace means this entire deployment: one shared default, not separate workspaces or tenants." }
-        p { "Topic defaults override the workspace default. Defaults only preselect visibility for new materials and stances; you can change that selection before submitting." }
-        p { "Changing defaults does not change existing materials, stances, shares, or AI conversations. AI conversations, summaries, and session insights still start private and require explicit sharing." }
-        dl { class: "mt-4",
-            dt { "Effective default" } dd { "{policy.effective_default.as_deref().unwrap_or(\"Not set\")}" }
-            dt { "Source" } dd { "{policy.source.as_deref().unwrap_or(\"Not set\")}" }
-            dt { "Workspace default" } dd { "{policy.workspace_default.as_deref().unwrap_or(\"Not set\")}" }
-            dt { "Topic default" } dd { "{policy.topic_default.as_deref().unwrap_or(\"Not set\")}" }
-        }
-        if policy.can_edit {
-            p { "You can edit sharing defaults. Administrator designation is managed only through the CLI." }
-        } else {
-            p { "Only designated sharing administrators can change defaults." }
-        }
-    }
-}
-
-#[component]
-fn SharingDefaultForm(
-    topic_id: Uuid,
-    scope: &'static str,
-    initial: Option<String>,
-    oncommitted: EventHandler<()>,
-) -> Element {
-    let mut audience = use_signal(|| initial.unwrap_or_default());
-    let mut retry = use_signal(|| None::<SetSharingDefaultWire>);
-    let mut pending = use_signal(|| false);
-    let mut message = use_signal(|| None::<String>);
-    let workspace = scope == "Workspace";
-    let form_label = if workspace {
-        "Workspace sharing default"
-    } else {
-        "Topic sharing default"
-    };
-    let audience_label = if workspace {
-        "Workspace audience"
-    } else {
-        "Topic audience"
-    };
-    let button_label = if workspace {
-        "Save workspace default"
-    } else {
-        "Save topic default"
-    };
-    rsx! {
-        form { "aria-label": form_label, class: "mt-5 rounded border border-rule p-4",
-            onsubmit: move |event| {
-                event.prevent_default();
-                if pending() { return; }
-                if audience().is_empty() { message.set(Some("Choose Only me or Topic members.".into())); return; }
-                let selected = audience();
-                let request = retry().filter(|request| request.audience == selected).unwrap_or_else(|| SetSharingDefaultWire {
-                    command_id: Uuid::now_v7(), topic_id, scope: scope.into(), audience: selected,
-                });
-                retry.set(Some(request.clone()));
-                pending.set(true);
-                message.set(None);
-                spawn(async move {
-                    match set_sharing_default(request).await {
-                        Ok(()) => { retry.set(None); message.set(Some("Sharing default saved.".into())); oncommitted.call(()); }
-                        Err(error) => {
-                            let text = if error.to_string().contains("conflict") {
-                                "Sharing settings changed. Reload sharing settings before trying again.".into()
-                            } else if error.to_string().contains("denied") || error.to_string().contains("not found") {
-                                "Sharing default was not saved. Access or administrator permission is required.".into()
-                            } else { format!("Sharing default was not saved: {error}") };
-                            message.set(Some(text));
-                        }
-                    }
-                    pending.set(false);
-                });
-            },
-            fieldset { disabled: pending(),
-                legend { "{form_label}" }
-                label { class: "flex flex-col gap-1", "{audience_label}"
-                    select { value: "{audience}", onchange: move |event| { audience.set(event.value()); message.set(None); },
-                        option { value: "", "Choose explicitly" }
-                        option { value: "Only me", "Only me" }
-                        option { value: "Topic members", "Topic members" }
-                    }
-                }
-                button { r#type: "submit", class: "mt-3 rounded border border-rule px-4 py-3", if pending() { "Saving…" } else { "{button_label}" } }
-            }
-            if let Some(text) = message() { p { role: "status", "{text}" } }
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum RegistrationKind {
     Material,
@@ -262,31 +122,6 @@ impl RegistrationKind {
             (Self::Stance, Some("Only me")) => Some("Holder"),
             (Self::Stance, Some("Topic members")) => Some("TopicMembers"),
             _ => None,
-        }
-    }
-}
-
-#[cfg(test)]
-mod unavailable_tests {
-    use super::*;
-
-    #[test]
-    fn the_settled_error_state_adds_no_level_one_heading() {
-        for gone in [true, false] {
-            let mut vdom =
-                VirtualDom::new_with_props(SharingUnavailable, SharingUnavailableProps { gone });
-            vdom.rebuild_in_place();
-            let html = dioxus_ssr::render(&vdom);
-            assert!(!html.contains("<h1"), "{html}");
-            assert!(html.contains("<h2"), "{html}");
-            assert!(
-                html.contains(if gone {
-                    "Topic unavailable"
-                } else {
-                    "Sharing settings unavailable"
-                }),
-                "{html}"
-            );
         }
     }
 }
@@ -330,32 +165,6 @@ mod tests {
         for kind in [RegistrationKind::Material, RegistrationKind::Stance] {
             assert_eq!(kind.audience(&unknown), None);
         }
-    }
-
-    #[test]
-    fn member_details_show_values_and_deployment_scope_without_roster_or_editor() {
-        let mut policy = policy(Some("Only me"), Some("Workspace default"));
-        policy.topic_default = Some("Topic members".into());
-        policy.effective_default = Some("Topic members".into());
-        policy.source = Some("Topic default".into());
-        let mut vdom = VirtualDom::new_with_props(PolicyDetails, PolicyDetailsProps { policy });
-        vdom.rebuild_in_place();
-        let html = dioxus_ssr::render(&vdom);
-        for text in [
-            "Effective default",
-            "Source",
-            "Workspace default",
-            "Topic default",
-            "Only me",
-            "Topic members",
-            "entire deployment",
-            "does not change existing materials",
-            "Only designated sharing administrators can change defaults.",
-        ] {
-            assert!(html.contains(text), "{text}: {html}");
-        }
-        assert!(!html.contains("<form"));
-        assert!(!html.contains("<select"));
     }
 
     #[cfg(feature = "server")]
@@ -402,35 +211,6 @@ mod tests {
             policy_error(SharingPolicyError::Unauthenticated).to_string(),
             policy_error(SharingPolicyError::NotFound).to_string()
         );
-    }
-
-    #[component]
-    fn PolicyHarness(policy: SharingPolicyWire) -> Element {
-        rsx! { PolicyContent { topic_id: Uuid::from_u128(2), policy, revision: 0, oncommitted: move |_| {} } }
-    }
-
-    #[test]
-    fn only_administrator_policy_renders_both_scoped_editors() {
-        for can_edit in [false, true] {
-            let mut policy = policy(Some("Only me"), Some("Workspace default"));
-            policy.can_edit = can_edit;
-            let mut vdom = VirtualDom::new_with_props(PolicyHarness, PolicyHarnessProps { policy });
-            vdom.rebuild_in_place();
-            let html = dioxus_ssr::render(&vdom);
-            for text in [
-                "Workspace sharing default",
-                "Topic sharing default",
-                "Workspace audience",
-                "Topic audience",
-                "Save workspace default",
-                "Save topic default",
-            ] {
-                assert_eq!(html.contains(text), can_edit, "{text}: {html}");
-            }
-            assert_eq!(html.contains("<select"), can_edit);
-            assert_eq!(html.contains("<form"), can_edit);
-            assert!(!html.contains("Designate administrator"));
-        }
     }
 
     #[test]

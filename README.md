@@ -400,7 +400,7 @@ cargo xtask verify
 cargo xtask conformance
 
 # Static experience checks of the migrated screens (catalog text, DESIGN classes,
-# DESIGN tokens, locale isolation); --self-test proves each rule fires on a planted violation
+# DESIGN tokens, locale isolation, named components); --self-test proves each rule fires on a planted violation
 cargo xtask experience-check
 cargo xtask experience-check --self-test
 ```
@@ -425,7 +425,10 @@ Rules: C1–C5 (classes defined, no dynamic class, tokens declared and equal to
 DESIGN.md), T1–T4 (no literal user-visible text, no surface code `S-01`..`S-12`)
 and L1–L3 (the locale vocabulary stays in the locale files, which declare no
 `#[server]` function; no other tree under `crates/` carries a locale or language
-under another name). `cargo xtask verify` runs it and a positive control; its
+under another name), and N1–N2 (each of the 19 named components of EXPERIENCE.md's
+Component Patterns is a `data-component` of a scoped module, and the keys of
+`NAMED_COMPONENT_SCREENS` in `e2e/support.ts` are exactly those names, so the
+e2e opens each on its screen). `cargo xtask verify` runs it and a positive control; its
 accessibility gate also requires the DESIGN focus rule over the shell's and the
 controls' classes and rejects any OS colour-scheme media query.
 
@@ -999,10 +1002,13 @@ belong to the topic frame on a topic's screens: leaving the overview before the
 answer settles it all the same, and the same keys are sent again with the same
 command id after a failure or a lost answer, which the next read confirms.
 
-Settings live under **Sharing settings** in the S-12 section **Your notifications**
+Settings live under **Settings**, in the navigation's workspace group while a
+topic is open, in the panel **Your notifications**
 (`/topics/<topic-uuid>/sharing-settings#notification-settings-heading`, linked as
-**Notification settings** from the S-02 list). They are yours and apply to all
-your topics, whichever topic's S-12 you save them from.
+**Notification settings** from the topic's list, a move inside the topic frame;
+the hint says **Change them under Settings in any of your topics.**). They are
+yours and apply to all your topics, whichever topic's Settings you save them
+from.
 
 Nothing here discloses records you cannot see. Item keys are SHA-256 digests,
 and items carry no session, request, claim, event or person IDs beyond the S-02
@@ -1022,10 +1028,49 @@ The server functions are `read_attention_reflected`, `read_notification_settings
 
 Sharing defaults have one **deployment-wide workspace scope**, not multiple
 workspace entities or tenant isolation. A topic override takes precedence over
-the workspace default. Topic members can inspect the effective value, its source
-(`Topic default` / `Workspace default`) and their own edit capability at
-`/topics/<topic-uuid>/sharing-settings`, linked as **Sharing settings** from the
-topic. Nonmembers cannot read that policy, and no administrator roster is exposed.
+the workspace default. Nonmembers cannot read that policy, and no administrator
+roster is exposed.
+
+**Settings** is the topic frame's tenth address,
+`/topics/<topic-uuid>/sharing-settings` (page title **Settings · {topic} ·
+IdeaPot**), reached from **Settings** in the navigation's workspace group —
+shown, and marked **Current location** there, only while a topic is open, since
+the policy is read through a topic (the home has no Settings link) — and from
+the **Settings** link beside the related members and the attention list's
+**Notification settings**, each a move inside the frame. The header keeps the
+topic's purpose, versions, freshness line, **Read again** and **Private
+questions**, with no content view to choose. The sharing policy read and your
+notification settings read start on the first visit and then live with the
+frame; neither has a live update, so another administrator's or another
+device's change shows after **Read again**. A refused topic is the frame's one
+refusal screen, the same on all ten addresses. Until the first read answers the
+screen says **Loading settings…** (**Settings could not be loaded.** with
+**Read again** when it fails); a later failed policy read keeps the last values
+under **Settings could not be read again; the values shown are from the last
+read.** and the header's **Not current** line.
+
+The screen leads with two permission-panels. **Sharing defaults**
+(`#settings-sharing`) says **Who can change them** (**You can edit sharing
+defaults. Administrator designation is managed only through the CLI.** or **Only
+designated sharing administrators can change defaults.**), the effective
+**Default** with its source (**Topic members (Topic default)**, **Only me
+(Workspace default)**; **No sharing default is set. Choose explicitly.** without
+a policy), the **Workspace default** and **Topic default** values (**Not set**
+when absent) and **Past content** (no retroactivity, below), with a note on the
+workspace scope and precedence. Only a designated administrator gets **Change
+the workspace default** and **Change the topic default**, on-demand forms
+(**Workspace sharing default** and **Topic sharing default**, saved with **Save
+workspace default** / **Save topic default**) that need an explicit audience:
+submitting without one says **Choose Only me or Topic members.** on the choice
+with the focus there and sends nothing. A member who cannot change defaults has
+no change control at all; the panel's first row says why. A save closes the form
+with **Sharing default saved.** and moves the focus to the sharing panel once the
+read shows the saved value; a save by an administrator whose designation was
+revoked says **Not saved: only designated sharing administrators can change
+defaults.** and keeps the input. A lost answer keeps the form open with
+**Outcome unknown** and its input, also after an area move and **Read again**,
+and the same submit confirms it with the same command, even when the next read
+no longer lets the member edit.
 
 The trusted native CLI is the **only administrator-designation boundary**.
 Both `--as` and `--account` resolve existing Human login-account handles; UUIDs,
@@ -1073,13 +1118,18 @@ materials, stances, shares, AI conversations, summaries or session insights.
 Private AI content starts private even when the default is `Topic members`,
 and requires explicit S-04 sharing. No affected-item counts are displayed.
 
-The same page ends with **Your notifications**, the signed-in person's own
-settings for how new attention-list items are announced: **Immediately** or
-**Once a day, as a one-line summary** for **Expert requests** and for **Changes
-that affect you**; dissent and conditional premises are always shown
-immediately. These personal settings apply to all of that person's topics, are
-not sharing defaults and need no administrator designation; they never widen
-what anyone can see (see
+The second panel, **Your notifications** (`#notification-settings`), holds the
+signed-in person's own settings for how new attention-list items are announced:
+**Expert requests** and **Changes that affect you**, each **Immediately** or
+**Once a day, as a one-line summary**, and **Dissent and conditional premises**,
+**Always shown immediately; this cannot be turned off.** **Change your
+notification settings** opens **Your notification settings**; **Save notification
+settings** closes it with **Notification settings saved.**, updates the rows and
+moves the focus to the panel. When this read fails the panel says
+**Notification settings could not be read.**; the settings are the person's, not
+the topic's, so a failure never refuses the topic. These personal settings apply
+to all of that person's topics, are not sharing defaults and need no
+administrator designation; they never widen what anyone can see (see
 [Attention list and personal notifications](#attention-list-and-personal-notifications)).
 
 
@@ -1112,7 +1162,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 77 spec files and 230 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 78 spec files and 236 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
@@ -1152,15 +1202,16 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `execution-freeze.spec.ts` (a **Topic members** material revision opening reconsideration 1 and, in the same commit, halting the linked irreversible and unclassified executions with their request lines, **Stop** and **Resume** as the only judgments and no progress forms, while the reversible execution keeps its state and progress with a judgment-needed line, the completed execution, the read's key set and another topic's execution stay as they were; a retained progress request refused with the halted reason, request items for the two required judges only, content-free `execution`, `agreement` and `topic` notifications, the S-09 request lines and no execution wording in S-08 or the official view; an earlier **Maintain** that no longer counts and conflicts when retried, one **Resume** and different judgments leaving it halted, every related member's no-change confirmation closing the reconsideration while the execution stays halted with the closed request line, and a joint **Resume** whose lost response keeps its open form through **Read again** and is confirmed by the same submission with the exact request, allowing progress again and ending both items; an irreversible execution registered while reconsideration 1 is open starting halted, its exact replay returning the first receipt without a second execution or request, reofficialization keeping it halted, a new reconsideration of official version 2 requesting only the execution linked to it, and a joint **Stop** keeping the 5.3 stopped refusal),
 `scope-objection.spec.ts` (S-09's participation scope section: the related members with their reasons, no objections and the objection form only for the member who is not related; that member's objection counting as their own Accept with the exact request and result keys, shown live to every member with its required parties and no topic-version change, a content-free `participation_scope` notification and judgment items for the owner and the observer that open the objection; one Accept leaving it unresolved with **2 of 3** stated, a Reject making the judgments differ with unresolved items for all three and S-02, the official view and the execution unchanged, and the last Accept accepting it in one commit that relates the objector with their participation reason, adds the caused S-09 row without a changer, opens reconsideration 1 of official version 1 with the participation-scope cause and halts the irreversible execution, tells the objector, and lets all three related members agree and officialize version 2 while the execution stays halted; a raise whose lost response keeps its open form through a live refresh and **Read again** and is confirmed by the same submission with the exact request, the objector's own Reject rejecting it with the topic and scope unchanged, the original request returning its first receipt, a new objection 2 listed first, and retries refused as already open, already related, already decided and stale, with the nonmember answer equal to an unknown topic's; a removed party's Reject no longer counting so the objection is unresolved because the parties changed, the S-02 link to the section, the owner's repeated Accept whose lost response is confirmed with the same request accepting it without official content, reconsideration or execution lines, and readmitting the observer leaving the decided record as it was),
 `epic-officialization.spec.ts` (the epic's KF-3 integration across five accounts: officialization after explicit consensus on a wording with a linked premise, a related expert's new Topic members evidence and S-02 claim review reopening official version 1 and halting the irreversible execution in the same commit, the S-09 row with its cause, premise chain, past agreement, official version, execution requests and affected people, a linked artifact's impact fact from an invariant revision that joins the open reconsideration, a participation objection from S-09 accepted by every required party that also joins it and adds a third required judge, joint Stop, Maintain and Resume judgments that leave consensus untouched, a private AI wording suggestion and a preview refinement submitted as wording v2 that all three related members agree to and that is officialized as official version 2 with the past version kept, statement reasons and private content visible only to the right members, an unrelated member without action items, an outsider who cannot tell the topic from a random one and another topic left unchanged; and an unresolved objection, a hold and silent judges that settle nothing while officializing again leaves an unclassified execution halted; requires `DEMO_MINSEO_PASSWORD` and `DEMO_JIMIN_PASSWORD`),
-`client-relay.spec.ts` (S-11 opened from the S-02 link: a member who is not related keeping two client questions with the exact request and result keys, shown live to the owner newest first as **Team question (written by the team)** with **No client answer recorded** and the writer's handle; the owner recording the client's verbatim answer to question 1 with the exact request, shown live to both as **Client answer (client statement, verbatim)** with who said it, the channel, the date and the recorder while question 2 stays unanswered, the same handle-only read with a fixed key set and no identifiers for both members, content-free `client_relay` notifications only, and the S-02 topic version and S-08 panel unchanged; a blank question refused in the browser without a request, a control character, blank client's words, a line break in who said it, an unknown question and a date after today refused by the server with nothing recorded, an answer whose lost response is confirmed by resending the exact request through a live refresh and Reload, the original request returning its first receipt, the nonmember answer equal to an unknown topic's for both commands and the screen, and a removed member's original question request answered `not found` while the record stays, written by **a former member**),
-`client-relay-context.spec.ts` (a member who is not related recording a client answer on S-11 that marks one claim and the decision wording out of the exact candidates every member reads alike — the topic's claims in record order, its invariant and the current wording, with an Only-me material neither a candidate nor shown — with the exact request and result keys, the same commit advancing the topic once, opening reconsideration 1 of official version 1 and halting the irreversible execution, the statement's marked records and its S-09 link shown live on all three S-11, the S-09 row with the verbatim answer, who said it, the channel, the date, the recorder and the marked records linking back to S-11 and listing only the marked claim, the S-07 and S-08 reasons, the official view's opened reconsideration and the owner's understanding item naming the statement, content-free `client_relay`, `topic`, `agreement` and `execution` notifications, and the claim's own state unchanged; an unmarked answer leaving the topic version, S-09, official content and notifications (`client_relay` only) as they were, nine marks, a repeated mark, an unknown id, another topic's claim, an Only-me material, an invariant marked as a claim and version 0 refused with nothing written and the last four answered exactly like the unknown id, a mark of a reviewed claim's earlier version and a different mark under the same command conflicting, and a removed recorder's original marked request answered `not found`; and a marked answer without official content whose lost response is confirmed by resending the exact request after a live update and Reload, advancing the topic once with one S-09 row and no reconsideration),
-`client-relay-interpretation.spec.ts` (a member who is not related recording a client answer and, without a question, a client opinion with the exact request and result keys, shown live on two S-11 apart from the answer as **Client opinion (client statement, verbatim)** with who said it, the channel, the date and the recorder and **No team interpretation recorded** under both statements; the owner's open S-02 offering both statements to cite by number, kind, date and recorder handle only, without reloading, with the exact candidate keys and no client words; two related members each recording a claim that interprets them, sent as ascending `{statement, version}` citations, shown live under each cited statement as **Team interpretation (written by the team, not a client statement)** with the claim text, its state, author and version and an S-02 link, the same for every member with only the two claim ids, and S-02 marking each claim as the team's interpretation with links to the cited statements; a review that keeps the citation (no `interprets` key) and one that removes a citation changing only the interpretation lines while every statement stays as recorded; a verified fact citing only a client statement refused with the existing evidence wording; content-free `claim` and `client_relay` notifications only and the topic version unchanged; another topic's statement number, an unknown number and version 0 refused with one identical answer, a later version and the same command with another citation conflicting, nine and repeated citations refused, all with nothing written; a nonmember's claim answered like an unknown topic and a removed member's original claim request answered `not found` while the interpretation stays, written by **a former member**; and a client opinion and a citing claim whose lost responses are confirmed by resending their exact requests after Reload, recording each once, then a marked client opinion advancing the topic once with the S-09 cause **Client statement 2 (a client opinion) changes the existing context.**),
-`client-relay-correction.spec.ts` (the recorder correcting, with a reason, a client answer that two related members' claims interpret on a topic with official version 1 and an irreversible execution, with the exact request and result keys, after the owner's correction was refused with **Only the member who recorded this client statement can correct it.** and nothing written; the same commit advancing the topic once, opening reconsideration 1 and halting the execution, every S-11 showing live wording v2 as current with **Corrected record**, the correction (earlier wording, reason, corrector, its topic version and S-09 link) and each interpretation's cited wording, the same handle-only read for all three with only the two claim ids, content-free notifications without any wording or reason, the S-09 row with the current and earlier wording, the reason and both claims **Interprets the changed client statement. Review needed.**, the S-07 and S-08 cause **Client statement 1 corrected by … to wording v2 changed the existing context at Topic v…**, the S-02 **Not current** line with its S-11 link and an attention item for each claim's author only; the owner's claim review citing the current wording whose lost response is confirmed after a live update and Reload with the identical request, clearing only that claim's line, item and stale note; an unrelated correction with the receipt keys `cursor, statement, version`, no topic change, no new S-09 row and `client_relay` notifications only; a member who did not record it recording what the client said later than a marked answer, shown on every S-11 under the same question with **Superseded** and **Supersedes** markers linking both ways, the later-statement form gone from the superseded statement, the topic advanced once with the S-09 row **Client statement 3 (an answer to question 1) supersedes client statement 1.** and the S-07 cause naming the later statement, and S-02 offering the superseded statement with `superseded_by`; a second later statement refused as already superseded, an earlier wording version conflicting, an unknown number, 0 and another topic's number refused with one identical answer, control characters refused, a nonmember answered like an unknown topic and a removed recorder's original correction answered `not found` while the correction stays; and a correction refused in the browser when nothing changed, then a correction and a later statement whose lost responses are confirmed by **Correct record again to confirm** and **Record later statement again to confirm** after Reload, resending their exact requests — the later-statement recovery staying after its form is gone — recording each once with the topic unchanged),
-`client-relay-record.spec.ts` (three S-11 scenarios: kept, relayed and explicitly recorded no-response questions remain **Unconfirmed by client**, including a relay dated 400 days ago with no time-driven notification; team agreement and officialization leave their histories unchanged, while a later client answer changes only the question's answer status; invalid dates, raw control characters, duplicate or stale relay numbers, nonmembers and removed-member replays write nothing; lost relay and no-response responses recover byte-identical requests even after live updates and Reload hide the original form),
-`client-relay-result-review.spec.ts` (three S-11 scenarios: a member who is not related previewing only official version 1's wording, conditions, uncertainty, versions and standing with **Internal agreement and client acceptance are separate.** and recording its relay with the exact request and result keys, shown live on S-11 and the S-02 official view as relayed with **No client response recorded** while the topic version and the team agreement lines stay; a client answer marking the decision invalidating the open preview, marking the relay as recorded before reconsideration 1 and conflicting its stale request, a second relay recorded as under reconsideration, and after official version 2 both relays reading **Relayed official version v1; current is v2.**; a topic without official content offering no preview, browser and server refusals of channel, dates, stale or forged previews and changed retries writing nothing, nonmembers answered like an unknown topic and a removed member's replay `not found`; a lost relay response recovered with its byte-identical request after a live update and Reload),
-`client-relay-acceptance.spec.ts` (three S-11 scenarios: every related member agreeing, officialization and a relay of official version 1 leaving **No client response recorded** with no `latest_client_review` and no acceptance anywhere; a member who is not related recording the client's explicit acceptance with topic-members evidence and the exact request, read and result keys, shown live in `li#client-review-1` and as **Client review: the client accepted official version 1 …** on S-11 and the S-02 official view, a line apart from the official heading, the S-08 status line and the topic version, which stay, with the same read for every member, content-free `client_relay` notifications and no identifier but the evidence candidate's; a marked client answer's reconsideration that the acceptance does not close, official version 2 turning it into **Client accepted past official version 1 … — the current official version 2 has not been reviewed by the client.**, the client's later conditional response to the past relay replacing it and a relay of version 2 keeping that past sentence; an unmarked non-acceptance changing nothing, a change request marking the decision opening reconsideration in the same commit and linking its S-09 row both ways, someone else's correction refused and the recorder's correction keeping the earlier response as replaced; replacement, relay, mark, condition, date and control-character refusals, an Only-me, another topic's and an unknown evidence material refused alike, a nonmember answered like an unknown topic and a removed member's original request answered `not found`, all writing nothing; and a lost response confirmed after a reload by sending the exact retained request again),
-`client-relay-attention.spec.ts` (three scenarios: live related-member context-change items and the question author's answer item with read marks and recheck clearing; the current official version's client-review response and reofficialization clearing; silence without reminders, identical private-safe summary counts for all members, nonmember and removed-member access denial, and the unchanged S-11 link moved inside the S-02 summary),
+`client-relay.spec.ts` (S-11 reached from the topic's navigation: a member who is not related keeping two client questions with the exact request and result keys, shown live to the owner newest first as **Team question (written by the team)** with **No client answer recorded** and the writer's handle; the owner recording the client's verbatim answer to question 1 with the exact request, shown live to both as **Client answer (client statement, verbatim)** with who said it, the channel, the date and the recorder while question 2 stays unanswered, the same handle-only read with a fixed key set and no identifiers for both members, content-free `client_relay` notifications only, and the S-02 topic version and S-08 panel unchanged; a blank question refused in the browser without a request, a control character, blank client's words, a line break in who said it, an unknown question and a date after today refused by the server with nothing recorded, an answer whose lost response keeps its form open and is confirmed by resending the exact request through a live refresh and **Read again**, the original request returning its first receipt, the nonmember answer equal to an unknown topic's for both commands and the screen, and a removed member's original question request answered `not found` while the record stays, written by **a former member**),
+`client-relay-context.spec.ts` (a member who is not related recording a client answer on S-11 that marks one claim and the decision wording out of the exact candidates every member reads alike — the topic's claims in record order, its invariant and the current wording, with an Only-me material neither a candidate nor shown — with the exact request and result keys, the same commit advancing the topic once, opening reconsideration 1 of official version 1 and halting the irreversible execution, the statement's marked records and its S-09 link shown live on all three S-11, the S-09 row with the verbatim answer, who said it, the channel, the date, the recorder and the marked records linking back to S-11 and listing only the marked claim, the S-07 and S-08 reasons, the official view's opened reconsideration and the owner's understanding item naming the statement, content-free `client_relay`, `topic`, `agreement` and `execution` notifications, and the claim's own state unchanged; an unmarked answer leaving the topic version, S-09, official content and notifications (`client_relay` only) as they were, nine marks, a repeated mark, an unknown id, another topic's claim, an Only-me material, an invariant marked as a claim and version 0 refused with nothing written and the last four answered exactly like the unknown id, a mark of a reviewed claim's earlier version and a different mark under the same command conflicting, and a removed recorder's original marked request answered `not found`; and a marked answer without official content whose lost response is confirmed by resending the exact request after a live update and **Read again**, advancing the topic once with one S-09 row and no reconsideration),
+`client-relay-interpretation.spec.ts` (a member who is not related recording a client answer and, without a question, a client opinion with the exact request and result keys, shown live on two S-11 apart from the answer as **Client opinion (client statement, verbatim)** with who said it, the channel, the date and the recorder and **No team interpretation recorded** under both statements; the owner's open S-02 offering both statements to cite by number, kind, date and recorder handle only, without reloading, with the exact candidate keys and no client words; two related members each recording a claim that interprets them, sent as ascending `{statement, version}` citations, shown live under each cited statement as **Team interpretation (written by the team, not a client statement)** with the claim text, its state, author and version and an **Open claim** link, the same for every member with only the two claim ids, and S-02 marking each claim as the team's interpretation with links to the cited statements; a review that keeps the citation (no `interprets` key) and one that removes a citation changing only the interpretation lines while every statement stays as recorded; a verified fact citing only a client statement refused with the existing evidence wording; content-free `claim` and `client_relay` notifications only and the topic version unchanged; another topic's statement number, an unknown number and version 0 refused with one identical answer, a later version and the same command with another citation conflicting, nine and repeated citations refused, all with nothing written; a nonmember's claim answered like an unknown topic and a removed member's original claim request answered `not found` while the interpretation stays, written by **a former member**; and a client opinion and a citing claim whose lost responses are confirmed by resending their exact requests after **Read again**, recording each once, then a marked client opinion advancing the topic once with the S-09 cause **Client statement 2 (a client opinion) changes the existing context.**),
+`client-relay-correction.spec.ts` (the recorder correcting, with a reason, a client answer that two related members' claims interpret on a topic with official version 1 and an irreversible execution, with the exact request and result keys, after the owner was refused with **Only the member who recorded this client statement can correct it.** and nothing written; the same commit advancing the topic once, opening reconsideration 1 and halting the execution, every S-11 showing live wording v2 as current with **Corrected record**, the correction (earlier wording, reason, corrector, its topic version and S-09 link, under **Earlier wordings**) and each interpretation's cited wording, the same handle-only read for all three with only the two claim ids, content-free notifications without any wording or reason, the S-09 row with the current and earlier wording, the reason and both claims **Interprets the changed client statement. Review needed.**, the S-07 and S-08 cause **Client statement 1 corrected by … to wording v2 changed the existing context at Topic v…**, the S-02 **Not current** line with its S-11 link and an attention item for each claim's author only; the owner's claim review citing the current wording whose lost response is confirmed after a live update and **Read again** with the identical request, clearing only that claim's line, item and stale note; an unrelated correction with the receipt keys `cursor, statement, version`, no topic change, no new S-09 row and `client_relay` notifications only; a member who did not record it recording what the client said later than a marked answer, shown on every S-11 under the same question with **Superseded** and **Supersedes** markers linking both ways, the later-statement opener gone from the superseded statement, the topic advanced once with the S-09 row **Client statement 3 (an answer to question 1) supersedes client statement 1.** and the S-07 cause naming the later statement, and S-02 offering the superseded statement with `superseded_by`; a second later statement refused as already superseded, an earlier wording version conflicting, an unknown number, 0 and another topic's number refused with one identical answer, control characters refused, a nonmember answered like an unknown topic and a removed recorder's original correction answered `not found` while the correction stays; and a correction refused in the browser when nothing changed, then a correction and a later statement whose lost responses keep their forms open and are confirmed by the same **Correct record** and **Record later statement** after **Read again**, resending their exact requests — the unconfirmed later statement's form staying after its statement reads superseded, and the statement's other form held with **Confirm the earlier request on this record first.** meanwhile — recording each once with the topic unchanged),
+`client-relay-record.spec.ts` (three S-11 scenarios: kept, relayed and explicitly recorded no-response questions remain **Unconfirmed by client**, including a relay dated 400 days ago with no time-driven notification, with the relay records under **Relay records**; team agreement and officialization leave their histories unchanged, while a later client answer changes only the question's answer status; invalid dates, raw control characters, duplicate or stale relay numbers, nonmembers and removed-member replays write nothing; lost relay and no-response responses keep their forms open, hold the question's other forms with **Confirm the earlier request on this record first.** and confirm byte-identical requests through live updates and **Read again**, even after the stage moved on),
+`client-relay-result-review.spec.ts` (three S-11 scenarios: a member who is not related previewing only official version 1's wording, conditions, uncertainty, versions and standing with **Internal agreement and client acceptance are separate.** and recording its relay with the exact request and result keys, shown live on S-11 and the S-02 official view as relayed with **No client response recorded** while the topic version and the team agreement lines stay; a client answer marking the decision invalidating the open preview, marking the relay as recorded before reconsideration 1 and conflicting its stale request, a second relay recorded as under reconsideration, and after official version 2 both relays reading **Relayed official version v1; current is v2.**; a topic without official content offering no preview, browser and server refusals of channel, dates, stale or forged previews and changed retries writing nothing, the response's conditions and marks drawn only when they apply, nonmembers answered like an unknown topic and a removed member's replay `not found`; a lost relay response kept with its form and confirmed with its byte-identical request after a live update and **Read again**, also once the preview is no longer valid),
+`client-relay-acceptance.spec.ts` (three S-11 scenarios: every related member agreeing, officialization and a relay of official version 1 leaving **No client response recorded** with no `latest_client_review` and no acceptance anywhere; a member who is not related recording the client's explicit acceptance with topic-members evidence and the exact request, read and result keys, shown live in `li#client-review-1` and as **Client review: the client accepted official version 1 …** on S-11 and the S-02 official view, a line apart from the official heading, the S-08 status line and the topic version, which stay, with the same read for every member, content-free `client_relay` notifications and no identifier but the evidence candidate's; a marked client answer's reconsideration that the acceptance does not close, official version 2 turning it into **Client accepted past official version 1 … — the current official version 2 has not been reviewed by the client.**, the client's later conditional response to the past relay replacing it and a relay of version 2 keeping that past sentence; an unmarked non-acceptance changing nothing, a change request marking the decision opening reconsideration in the same commit and linking its S-09 row both ways, someone else's correction refused and the recorder's correction keeping the earlier response as replaced; replacement, relay, mark, condition, date and control-character refusals (conditions and marks are drawn and sent only when they apply), an Only-me, another topic's and an unknown evidence material refused alike, a nonmember answered like an unknown topic and a removed member's original request answered `not found`, all writing nothing; and a lost response confirmed after **Read again** by sending the exact retained request again),
+`client-relay-attention.spec.ts` (three scenarios: live related-member context-change items and the question author's answer item with read marks and recheck clearing; the current official version's client-review response and reofficialization clearing; silence without reminders, identical private-safe summary counts for all members, nonmember and removed-member access denial, and the client relay line in the overview's area status),
 `epic-client-relay.spec.ts` (the KF-1 relay-stage integration across five accounts in two scenarios: a kept, relayed, answered, corrected and later replaced client question with its viewer-scoped attention, team interpretation, reopened decision, halted execution and an acceptance bound to official version 2 while version 3 stays unreviewed; and silence, a stale relay, a recorded no response, agreement, officialization and a result relay that never become an answer, acceptance or reminder),
+`client-relay-settings.spec.ts` (the client relay and Settings as screens of the topic frame, five tests: the client relay reached from the navigation with its place marked, the summary first, relay records and earlier wordings on demand and the client's words apart from team interpretations under the Official view; the forms' problems at once, conditional fields, landings, a correction blocked for a member who did not record it and one request per record; lost answers kept through an area move and **Read again** and confirmed once, a superseded statement's unconfirmed later statement kept, a conflicted correction discarded by **Read again** and a refusal clearing every draft; Settings reached from the workspace navigation with the sharing and notification panels, no change control for a member who cannot change defaults and a notification save with its landing; and every named component of the experience contract visible on its screen),
 `artifact-prd.spec.ts` (S-10 at `/topics/{topic}/artifacts`, the topic frame's artifacts area, three tests: two current members, one not related, reading the same **PRD draft** of an officialized topic's conditional premise chain, **If premise** claim, public versioned evidence and unresolved objection as **Draft — not official content** with identical lineage (opened on demand) live, PRD chosen explicitly, and the S-08 panel, official content and topic version unchanged; refusals without official content (the opener blocked with its reason and nothing sent), for unsupported and control-character kinds and for non-members, no Only-me or private-session input behind a public fence, and a withdrawn input leaving **Source unavailable; draft cannot be displayed.**; and a lost response keeping the **Generate an artifact draft** form open with **Outcome unknown** through live updates and the header's **Read again**, confirmed by submitting the byte-identical request again with one draft and the same receipt),
 `artifact-impact.spec.ts` (artifact impact review on S-10 and S-09, three tests: a revised invariant a draft listed reaching only its **Premises and evidence** part live on both screens with the exact versions, apart from an imported artifact's recorded impact (**Recorded artifact impact**, **Affected part: undetermined**) and a later unrelated invariant that names no part; a corrected and twice superseded client statement a claim cited reaching only the part that cited it, each with its S-09 row, the follow-up causes of an already open reconsideration, and the halted irreversible and the reversible execution unchanged; and a draft from before any invariant showing **Affected part: undetermined** only, with private input, another topic, a withdrawn input, a removed member and a non-member never shown any impact),
 `artifact-update.spec.ts` (updating and officially marking S-10 PRD drafts, four tests: a re-officialization, a new public objection and new evidence on the conditional premise each rendering again only the parts they reach as a new draft with **Based on draft …**, **Changed**/**Unchanged**, the exact **Before**/**After** text and causes while every other part keeps its bytes, lineage and basis, and a related member's **Mark as official artifact** of the newest version leaving S-08, the official content and the topic version unchanged; **Affected part: undetermined**, a withdrawn input, a member who is not related (the mark's opener blocked with its reason and a replayed request refused), an older version, a second mark, a later change keeping **Artifact status: Official-marked artifact** beside **Review needed** and **Artifact status: Superseded**, and another topic refused or protected; and a lost update response kept in its open form and confirmed by submitting the byte-identical request again after live updates replaced, or the reflected read cleared, the parts it reviewed, a lost mark response kept in its form even after the read shows the version marked and confirmed once, and a removed member's replay refused),
@@ -1176,7 +1227,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `artifact-attention.spec.ts` (artifact and handoff attention, three tests: a revised invariant a draft listed making the PRD draft an item for the two related members live with the exact sentence, **Open the draft (S-10)** and **Review the impact (S-09)** links and no item for the member the topic does not relate, the batched setting leaving the item unannounced and a newer draft ending it live; an export pending for its exporter alone until a member who is not related records the delivery, a corrected meaning after delivery making one identical changed-delivery item for the related members, the exporter and the confirmer with its handoff-record link moving inside the topic frame and scrolled into view and no new notification kind, and a re-delivery pending with its own sentence until its confirmation ends both items; a withdrawn source leaving the draft without an item, the changed-delivery item naming only S-10's own item labels and no title, the S-01 link, and a removed member reading the same `not found` with no item),
 `epic-artifacts-handoff.spec.ts` (the epic 7 integration across the three tracer accounts in three tests: the KF-1 8–10 and KF-3 journey from an officialized topic's selected PRD and UX drafts and a client's separate acceptance through an invariant revision, a re-agreement, a part-only update and an official mark, two authors' meanings of one term with a relation and links, a previewed, exported and delivered bundle, a later meaning correction shown as a change to the delivered version and a separate linked re-delivery; the KF-2 three meanings, conditional dispute, if premise and open objection kept apart in the Architecture draft and the bundle; and an Only-me material and private AI session absent for every other member, a withdrawn source stopping an export and a removed member's `not found`),
 `artifact-area.spec.ts` (the S-10 artifacts area and its external handoff as the topic frame's two artifacts addresses with `tracer_owner`, `tracer_observer` and `tracer_consultant` on an officialized topic whose PRD draft v1 a later invariant revision asks to review, four tests: **Artifacts** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again** and no content view to choose, the summary first with the exact **What needs your review** line (**PRD draft v1 needs review: 1 affected part — Premises and evidence.**), status lines and handoff line, a review line opening its draft in view, the draft text and lineage shown on demand, no identifier but the topic's on the page, the Official view kept through the area, the floor and the `topic-artifacts` budget; **Generate a draft**, **Update the affected parts** and **Mark this version as an official artifact** reporting every problem at once with the focus on the first and nothing sent, then landing on the new or marked draft under the Official view without deferring the focus, and the mark's opener blocked for the member who is not related with **Only related members can mark an artifact version as official.** and nothing sent; **Prepare an external handoff** leading to the handoff with **Artifacts** still the current location, **Choose what to hand off** reporting the target, the purpose and the items at once, no **Export bundle** before a preview, a preview with an unconfirmed item blocking the export, the preview focused with its permission-panel naming the entered recipient and purpose and what the bundle allows, an edit removing the result and the export area, an export by **Export bundle** alone with its result focused, the delivery recorded in its row's form after every problem at once and counted by the summary's handoff line, and the `topic-handoff` budget; and lost generation, mark, export and delivery answers keeping their forms or the export area through an area move, **Read again** and a reconnect and confirmed once with the byte-identical request (an edited generation sending nothing, an unconfirmed mark kept after the read shows it marked), a conflicted generation draft kept until **Read again**, and a removed member's S-10 drafts and kept export cleared behind the frame's one refusal screen on all eight addresses, the topic read answering as for an unknown topic, and nothing left after admission),
-`sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember S-12 access, owner/nonadministrator denial and unchanged private material/stance/AI content). app-e2e, seed and
+`sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember access to Settings with no change control for a nonadministrator, owner/nonadministrator denial and unchanged private material/stance/AI content, and an administrator changing a default from Settings with every problem at once, a landing on the sharing panel and a lost save confirmed with the same command). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
 server read the same originals.
@@ -1184,7 +1235,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 76 baseline specifications first;
+The `existing` Playwright project runs the 77 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1419,15 +1470,17 @@ and UTC timestamp; newly proposed invariants have no revision reason yet.
 The navigation's **Other areas** link to **Impact** (S-09, the topic's sixth
 screen), **Artifacts** (S-10, the topic's seventh screen, with the external
 handoff as its second address), **Concepts** (S-06, the topic's fifth screen) and
-**Client relay**; **Sharing settings** is
-linked beside the related members.
-Below the header, **Client relay summary** links to **Client relay (S-11)** and shows
-the kept questions, questions unconfirmed by the client, explicit no-response
-records and current client statements. When official content exists, a separate
-client-review line uses the same wording as the official view; internal agreement
-and client acceptance remain separate. Every current member sees the same
-summary, without client words or member identifiers. Its read takes one snapshot
-and one access recheck, without fetching content; content-free `client_relay` and
+**Client relay** (S-11, the frame's ninth address); **Settings** (S-12, the
+tenth address) is the navigation's workspace-group item while a topic is open
+and is also linked beside the related members.
+The overview's area status ends with the client relay line: the kept questions,
+questions unconfirmed by the client, explicit no-response records and current
+client statements and, when official content exists, a separate client-review
+line in the same wording as the official view (internal agreement and client
+acceptance remain separate), with **Open Client relay**. Every current member
+sees the same line, without client words or member identifiers. Its read is the
+frame's and starts when the overview first opens; it takes one snapshot and one
+access recheck, without fetching content, and content-free `client_relay` and
 `agreement` updates refresh it after a 300 ms debounce.
 
 Members can revise the purpose with a reason, propose/revise invariants,
@@ -2503,7 +2556,8 @@ A marked client answer's row (`client_statement_recorded`) says **Client
 statement … (an answer to question …) changes the existing context.** and
 shows the client's words verbatim, who said it, the channel and the date, the
 recorder with the topic version and time it was recorded at, the records marked
-as changed and **Open the client statement**. No one is named as the
+as changed and **Open the client statement**, a move inside the topic frame to
+the statement on the client relay screen. No one is named as the
 changer and no reason is shown; only the marked claims are listed (**Marked as
 changed by the client statement.**, with their review state), and the decision
 impact stays **Undetermined**.
@@ -2530,8 +2584,9 @@ verbatim)** block (`#impact-change-v…-client-review`): the outcome line (**Cli
 requested changes to official version …**), the client's words, who said it,
 the channel and the date, the recorder with the topic version and time it was
 recorded at, **Marked as changed** with the marked records, and **Open the client
-response**, which opens `li#client-review-…` on S-11; the response links
-back to the row with **Review the impact (S-09)**. Claims the response marked are
+response**, which opens `li#client-review-…` on the client relay screen (also a
+move inside the frame); the response links
+back to the row with **Review the impact**. Claims the response marked are
 listed with **Marked as changed by the client's review response.**
 
 A concept meaning correction (S-06) has a row (`concept_corrected`, cause kind
@@ -2758,11 +2813,17 @@ creates `jimin`, `junho` and `minseo`. Existing accounts are left unchanged.
 
 ### S-11 client relay
 
-**Client relay** is a screen at `/topics/<topic-uuid>/client-relay`, linked as
-**Client relay (S-11)** from the topic's **Client relay summary** section. Any
+**Client relay** is the topic frame's ninth address,
+`/topics/<topic-uuid>/client-relay` (page title **Client relay · {topic} ·
+IdeaPot**), reached from **Client relay** among the navigation's other areas
+(marked **Current location** there), from the overview's client relay line
+(**Open Client relay**) and from the S-02, S-09 and attention links to a
+statement or response, each a move inside the frame that scrolls to the record
+once it is drawn. Any
 current topic member, related or not, keeps a question the team wants to
-confirm with the client (**Add a question for the client**) and records what
-the client said in answer to any question (**Record the client's answer to
+confirm with the client (**Add a question** opens **Add a question for the
+client**) and records what the client said in answer to any question (**Record
+the client's answer** on a question opens **Record the client's answer to
 question …**): the client's words verbatim, who said it on the client side
 (display text: the client has no account, no login and no screen here), the
 channel (**Meeting**, **Phone or video call**, **Email**, **Chat or message** or
@@ -2776,32 +2837,87 @@ answer, agreement or acceptance. Every line names its writer or recorder by
 handle (removed people are **a former member**) and the topic version it was
 recorded at.
 
-Before each question's answer form, **Record that question … was relayed to the
-client** records a member's already-completed relay: the explicit channel and
-**Relayed on (UTC date)**, with the recording member's handle as the relayer.
-Nothing is sent from here. Each relay has its own immutable topic-wide relay
-number, independent of question and statement numbers. While an unanswered
-question's latest relay has no no-response record, **Record that the client did
-not respond to question …** records the required **Reason for recording no
-response** and **Checked on (UTC date)** for that exact relay number. The check
-date cannot precede its relay date; only one no-response record is allowed per
-relay. A newer relay makes an old form conflict instead of silently attaching
-its no-response record to the unseen relay. Relaying again is always allowed,
-including after an answer.
+The header keeps the topic's purpose, versions, freshness line, **Read again**
+and **Private questions**, and offers no content view: the screen looks the same
+in the exploration and the Official view, and a confirmed form's focus is never
+deferred. The client relay read is the frame's: it starts on the first visit
+and then lives with the frame, so drafts, unconfirmed requests and an open
+result preview survive moving between areas, and the other screens make no
+client relay read before that (the overview's line has its own summary read). A
+refused topic is the frame's one refusal screen (**Topic unavailable**), the
+same on all ten addresses and naming the topic nowhere; until the first read
+answers the screen says **Loading client relay…** (**Client relay could not be
+loaded.** with **Read again** when that read fails), and a later failed read is
+the header's **Not current** line over the last read. Links carry no surface
+code.
+
+The screen starts with a **summary**, **Where the client relay stands**: the
+counts line (**Client questions: … kept · … unconfirmed by client · … with no
+response recorded (not an answer, agreement or acceptance). Client statements
+recorded: ….**, or **No client questions or client statements are recorded
+yet.**), **Waiting for the client** with one line per question without a client
+answer and its stage (**Question 1: Relayed to the client; no client answer
+recorded yet.**, a link to that question on the same screen; **No question is
+waiting for the client.** otherwise), the source line (**… client statements in
+the client's own words; … team interpretations recorded apart from them; …
+statements have no team interpretation.**), the client review line of the
+official result and the boundary sentence. Then come **Add a question** and
+**Record an opinion**, the questions, the opinions and the client review of the
+official result. The client's words and the team's interpretations stay in the
+default view; a question's relay and no-response records are under **Relay
+records (…)** and a statement's earlier wordings under **Earlier wordings (…)**,
+both opened on demand.
+
+Every form opens on demand in place and follows the shared form conventions:
+submitting reports every problem at once (**Not submitted: … fields need
+attention.**, each sentence on its field) with the focus on the first and nothing
+sent, and the server's `Ok` closes the form with its result sentence beside its
+button (**Question 3 saved. No client answer is recorded yet.**) and moves the
+focus to the new or changed record once the read holds it (the question, the
+statement, the relay, the no-response record, the result relay or the client
+response); after leaving the screen only the sentence remains. A record takes
+one request at a time: while a question's answer, relay or no-response request,
+a statement's correction or later statement, or the result relay or a response
+to it is in flight or unconfirmed, the record's other openers stay visible but
+do not open, with **Confirm the earlier request on this record first.** beside
+them; other records are not held. A lost answer keeps the form open with
+**Outcome unknown** and its input through live updates, **Read again** and a move
+to another area: the same submit resends the byte-identical request with the
+same command id, while a changed input sends nothing and says the earlier
+request is still unconfirmed. An unconfirmed form stays offered even when the
+next read no longer offers its action (a later statement after the statement
+reads superseded, a no-response record after the stage moved on, a result relay
+after its preview became invalid). A conflict keeps the input with the shared
+conflict sentence until **Read again** discards the draft.
+
+**Record a relay** on a question opens **Record that question … was relayed to
+the client**, which records a member's already-completed relay: the explicit
+channel and **Relayed on (UTC date)**, with the recording member's handle as
+the relayer. Nothing is sent from here. Each relay has its own immutable
+topic-wide relay number, independent of question and statement numbers. While
+an unanswered question's latest relay has no no-response record, **Record no
+response** opens **Record that the client did not respond to question …**, which
+records the required **Reason for recording no response** and **Checked on (UTC
+date)** for the relay that was latest when the member first touched the form
+(a later read does not move it). The check date cannot precede its relay date;
+only one no-response record is allowed per relay. A newer relay makes an old
+form conflict instead of silently attaching its no-response record to the
+unseen relay. Relaying again is always allowed, including after an answer.
 
 Unanswered questions show **Unconfirmed by client** and one of **Not relayed to
 the client yet.**, **Relayed to the client; no client answer recorded yet.**, or
 **No response recorded for the latest relay. A recorded no response is not an
-answer, an agreement or an acceptance.** Relay and no-response histories remain
-visible after a later client answer; that answer removes the unconfirmed and
-stage lines, without claiming client confirmation, agreement or acceptance.
+answer, an agreement or an acceptance.** Relay and no-response records remain
+under **Relay records (…)** after a later client answer; that answer removes the
+unconfirmed and stage lines, without claiming client confirmation, agreement or
+acceptance.
 No deadline, elapsed time, read receipt, team agreement or officialization
 changes this state. These records never advance the topic context, create an
 attention item or reminder, or enter AI context.
 
 What the client said on their own, not in answer to a kept question, is a
-**client opinion**: **Record a client opinion** in the **Client opinions**
-section (after the questions) takes the same verbatim words, who said it, the
+**client opinion**: **Record an opinion** at the head of the screen opens
+**Record a client opinion**, which takes the same verbatim words, who said it, the
 channel and the date. Opinions share the topic's statement numbers with answers,
 are listed newest first labelled **Client opinion (client statement,
 verbatim)** with the same source and recorder lines (**No client opinions in
@@ -2812,7 +2928,8 @@ Under every answer and opinion, **Team interpretations** lists the claims that
 currently cite it on S-02 (see the topic workbench above), in claim record order,
 each labelled **Team interpretation (written by the team, not a client
 statement)** with the claim text, **{state} · Written by {handle} · claim v{n}**
-and **Open the claim (S-02)**; a statement no claim cites says **No team
+and **Open claim**, a move inside the frame to the claim on the evidence and
+claims screen (turning the exploration view on); a statement no claim cites says **No team
 interpretation recorded**. An interpretation is the team's claim, not the
 client's words or acceptance: recording, reviewing or removing a citation
 changes only these lines, never the statement, and recording a statement
@@ -2838,30 +2955,33 @@ is not this topic's claim, invariant or decision (another topic's claim, a
 material, an unknown id or version 0) gets one answer, **Choose what the client's
 words change from this topic's claims, invariants and decision.**, after the
 membership check. Each statement says **Not marked as changing the existing
-context.** or lists what it marked with **Review the impact (S-09)**; S-09 names a
+context.** or lists what it marked with **Review the impact**; S-09 names a
 marked opinion **Client statement … (a client opinion) changes the existing
 context.** An unmarked answer keeps the earlier request, receipt and event bytes,
 and marks cannot be added after recording.
 
 Nothing is deleted or overwritten. A transcription error is fixed with
-**Correct this record** inside the statement: the form starts with the current
-words, who said it, the channel and the date, and takes **Reason for the
-correction** (required, up to 1000 characters). Only the member who recorded the
-statement can correct it while they are a topic member (the form says who:
-**Only the member who recorded it (…) can correct it.**); anyone else gets **Only
-the member who recorded this client statement can correct it.**, and a removed
-recorder gets `not found`. A correction is a new wording version of the same
-statement (**Statement … corrected to wording v….**): the statement shows the
-current wording with **Corrected record: wording v… is current. Earlier wording
-is kept below.** and an always-visible **Corrections** list, oldest first, with
-**Wording v… replaced v… · corrected by … · …**, the reason and the earlier
-wording. Its kind, question and marks never change, and a correction that
-changes nothing is refused in the browser (**Nothing to correct: change the
-client's words, who said it, the channel or the date.**). The request carries
-the wording version shown on screen, so a correction made meanwhile conflicts.
+**Correct a transcription error** on the statement, which opens **Correct this
+record**: the form starts with the current words, who said it, the channel and
+the date, and takes **Reason for the correction** (required, up to 1000
+characters). Only the member who recorded the statement can correct it while
+they are a topic member: for anyone else the opener is blocked with **Only the
+member who recorded this client statement can correct it.** beside it and
+opens nothing (when the page names no signed-in handle the server decides, with
+the same sentence), and a removed recorder gets `not found`. A correction is a
+new wording version of the same statement (**Statement … corrected to wording
+v….**): the statement shows the current wording with **Corrected record: wording
+v… is current. Earlier wording is kept below.** and, under **Earlier wordings
+(…)** opened on demand, the **Corrections** list, oldest first, with **Wording
+v… replaced v… · corrected by … · …**, the reason and the earlier wording. Its
+kind, question and marks never change, and a correction that changes nothing is
+refused in the browser (**Nothing to correct: change the client's words, who
+said it, the channel or the date.**), compared with the wording the form started
+from. The request carries that wording version, pinned at the first touch, so a
+correction made meanwhile conflicts.
 What the client said later that differs is not a correction but a new statement:
-**Record what the client said later** (any current member, on a statement not
-yet superseded) records it under the same question or among the opinions, with
+**Record a later statement** (any current member, on a statement not yet
+superseded) opens **Record what the client said later**, which records it under the same question or among the opinions, with
 optional marks as above (**The client's later statement is recorded as
 statement …; it supersedes statement ….**). The earlier statement stays, marked
 **Superseded: the client later said something different (statement …). This
@@ -2881,7 +3001,7 @@ changed the existing context at Topic v….** or **Client statement … recorded
 v….**), with the same S-09 row, reconsideration and execution halt as a marked
 statement, and the statement links that row (**This correction advanced the
 existing context at Topic v….** or **Recording it advanced the existing context
-at Topic v….** with **Review the impact (S-09)**). An interpretation citing an
+at Topic v….** with **Review the impact**). An interpretation citing an
 earlier wording says **This interpretation cites wording v…; the statement is
 now at wording v….**, and the claim's author is asked to review it on S-02.
 Corrections and later statements review no claim and change no invariant or
@@ -2904,8 +3024,9 @@ part of it. Any current member, related or not, records from the preview only
 the explicit channel and **Relayed on (UTC date)**, from the day the version was
 officialized to today, with their own handle as the relayer (**Relay … of
 official version … recorded. No client response is recorded yet.**). The request
-carries the official version and standing the preview showed: if either changed
-meanwhile, the open preview says it is no longer valid and the server answers a
+carries the official version and standing the preview showed when it was
+opened: if either changed meanwhile, the open preview says it is no longer valid
+(an unconfirmed relay keeps its status line and the same submit) and the server answers a
 conflict, never recording a version or standing the member did not see. Result
 relays have their own topic-wide numbers, are listed newest first as **Official
 result relayed to the client (recorded by the team)** with the version, the
@@ -2922,18 +3043,20 @@ Each result relay lists the client's recorded responses to it oldest first
 (`ol#client-result-relay-{k}-reviews`, `li#client-review-{n}`) and its current one
 in `#client-result-relay-{k}-response` (**Current client response: Client accepted
 official version … (response …, said on … UTC).**). Any current member records
-what the client explicitly said with **Record the client's response to relay
-{k}**: the client's response (**accepted**, **accepted with conditions**, **did not
-accept**, **requested changes**; no default), the conditions the client stated
-(only for an acceptance with conditions), the client's words verbatim, who said
+what the client explicitly said with **Record the client's response** on a
+relay, which opens **Record the client's response to relay {k}**: the client's
+response (**accepted**, **accepted with conditions**, **did not accept**,
+**requested changes**; no default), the conditions the client stated (shown only
+for an acceptance with conditions), the client's words verbatim, who said
 it, the channel, the date (from the relay's day to today), an optional
 **Topic members** material of this topic as evidence at its current version, and
-for a non-acceptance or change request optional marks of what it changes (as
-for client answers: the same commit advances the topic, opens reconsideration
-and adds the S-09 row). A relay that already has a response asks **How this
+for a non-acceptance or change request optional marks of what it changes (shown
+only then; as for client answers: the same commit advances the topic, opens
+reconsideration and adds the S-09 row). A field that does not apply keeps its
+draft value but is neither checked nor sent. A relay that already has a response asks **How this
 response relates to response {p}**: **The client responded again** (a later
 response) or **Correct the record of response {p}** with **Why the record is
-corrected**; only the member who recorded response {p} can correct it (anyone
+corrected** (shown only for a correction); only the member who recorded response {p} can correct it (anyone
 else gets **Only the member who recorded a client response can correct it. If
 the client said something new, record it as the client's later response.**). A
 response is about the relay's official version only: it says **About official
@@ -2955,7 +3078,9 @@ conflict.
 Every current member reads the same records (`read_client_relay_reflected`: one
 workbench snapshot and one access check, each interpreting claim's text read
 once; the only identifiers are the candidate claims' and invariants' ids and the
-interpreting claims' ids that S-02 and S-08 already show); a nonmember, an
+interpreting claims' ids that S-02 and S-08 already show, and the page carries
+no identifier but the topic's and the claim links' — an evidence choice's value
+is a pseudonym, not the material id); a nonmember, an
 unknown topic and an unparsable id get the same `not found`. The commands
 (`pose_client_question`, `record_client_answer`, `record_client_opinion`,
 `correct_client_statement`, `supersede_client_statement`,
@@ -2965,23 +3090,19 @@ replaying (a correction also checks the recorder first; wording-version and
 already-superseded checks come after the replay, so a retry of a success gets its
 receipt), carry no identifiers but the topic's, the command's and the marked
 claims' and invariants', and a lost response keeps its exact request, marks
-included: **Save question again to confirm**, **Record answer again to
-confirm**, **Record opinion again to confirm**, **Correct record again to
-confirm** or **Record later statement again to confirm** resends it after live
-updates and Reload, even once a later statement hid its form. **Record relay
-again to confirm** and **Record no response again to confirm** likewise resend
-their exact retained requests, **Record result relay again to confirm** its
-exact retained request even after the official version changed, and **Record
-client response again to confirm** its exact retained request. While any question command's outcome is unknown,
-all its forms are hidden and its recovery remains on the stable question item,
-even when the new state removes the no-response form. Content-free `client_relay` notifications go to current
-members only and, with topic, claim and agreement notifications, refresh an open
-S-11 (batched for 300 ms); a first visit with a statement anchor scrolls to it
-once. S-02 reads client statements as numbered citation candidates (number,
+included, in its open form (above): the same submit resends it after live
+updates and **Read again**, even once a later statement made its statement
+superseded, the stage moved past a no-response form or the official version
+changed under a result relay. Only the server's definite refusal releases a kept
+request. Content-free `client_relay` notifications go to current
+members only and, once the frame started the read, they and topic, claim,
+material and agreement notifications refresh it (batched for 300 ms) while the
+screen is open or away. S-02 reads client statements as numbered citation candidates (number,
 current wording version, kind, question number, date, recorder and the statement
-that superseded it), plus the content-free client-relay summary. Attention links
+that superseded it), and the overview's area status reads the content-free
+client-relay summary as its client relay line. Attention links
 to the context-changing statement, the current official version's client review,
-or the answer to your question on S-11, never exposing their words.
+or the answer to your question here, never exposing their words.
 
 `client-relay.spec.ts` is a configured Playwright specification. Each of its two
 scenarios seeds its own topic with `tracer_owner` (the topic owner, related) and
@@ -3108,6 +3229,36 @@ npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
   e2e/epic-client-relay.spec.ts --repeat-each=2
 ```
 
+`client-relay-settings.spec.ts` is a configured Playwright specification (the
+`existing` project) for the client relay and Settings as screens of the topic
+frame, five tests with `tracer_owner`, `tracer_observer` and
+`tracer_consultant`: the client relay reached from the navigation with its place
+marked, the summary first (what waits for the client, the source counts and the
+client review line), relay records and earlier wordings on demand and the
+client's words apart from the team's interpretations, also under the Official
+view with a landing that is not deferred; the forms reporting every problem at
+once with the focus on the first and nothing sent, the response's conditional
+fields, landings on the new record, a correction blocked for a member who did
+not record the statement and a record's other forms held while one request is
+unconfirmed; lost answers kept through an area move and **Read again** and
+confirmed once by the same request, an unconfirmed later statement kept after
+its statement reads superseded, a conflicted correction discarded by **Read
+again** and a refusal clearing every draft; Settings reached from the
+navigation's workspace group with the sharing panel, the effective default and
+the person's notifications, no control to change defaults for a member who
+cannot, and a notification save with its landing; and every one of the
+experience contract's named components visible on the screen that uses it
+(`NAMED_COMPONENT_SCREENS` in `e2e/support.ts`, whose keys `cargo xtask
+experience-check` compares with the contract, rule N2). Every open state meets
+the experience floor at the default width and at 390×844, and the run prints
+`[budget] topic-client-relay` and `[budget] topic-settings`. Set all three
+tracer passwords:
+
+```bash
+npx --prefix e2e playwright test --config=e2e/playwright.config.ts \
+  e2e/client-relay-settings.spec.ts --repeat-each=2
+```
+
 ### S-10 artifacts
 
 **Artifacts** is the topic frame's seventh screen at
@@ -3122,7 +3273,7 @@ deferred. The artifacts and handoff reads are the frame's: both start on the
 first visit of either address and then live with the frame, so drafts,
 unconfirmed requests and confirmations survive moving between areas, and the
 other screens make no S-10 read before that. A refused topic is the frame's one
-refusal screen (**Topic unavailable**), the same on all eight addresses and
+refusal screen (**Topic unavailable**), the same on all ten addresses and
 naming the topic nowhere; until the first read answers the area says **Loading
 artifacts…** (**Artifacts could not be loaded.** with **Read again** when that
 read fails), and a later failed read is the header's **Not current** line over

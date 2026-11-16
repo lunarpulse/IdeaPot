@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
-  agreeOnWording, checkUnderstanding, clientRelay, clientRelayUnknown, clientReview, clientReviewForm, cliLive, commandId, conditionsOnlyForConditional,
-  conditionsRequired, conflict, containsJsonString, decisionPanel, events, expectTopicVersion, fillClientReview, form, freshCommand, goToArea, impactChange, impactReviewCause, live,
-  loseNextResponse, marksNotAllowed, noLeaks, noSuchEvidence, noSuchResultRelay, noSuchReview, notificationKeys, notMarked, notTheRecorder, officialContent,
-  officializeFrom, officialReview, openClientRelay, opened, openHeading, openOfficialView, openResultPreview, openWorkbench, outcomeLabel, pastReview,
-  poseClientQuestion, probe, reasonControl, reconsiderationPanel, recordClientAnswer, recordClientReview, recordResultRelay, register, reloadClientRelay,
-  reloadReflected, replay, resultRelay, resultReview, reviewBinding, reviewBoundary, reviewCause, reviewDateFormat, reviewLine, reviewNotRelayed,
-  reviewNotRelayedSince, reviewRecoveryReason, reviewRelayed, reviewResult, reviewStatus, run, saidBeforeRelay, seedTopicAccounts, setupDecisionTopic,
-  stateDecision, statusLine, understanding, utcDay, utcMidnight, uuid, workbench,
+  agreeOnWording, checkUnderstanding, clientRelay, clientReview, clientReviewForm, cliLive, commandId, conditionsOnlyForConditional,
+  conditionsRequired, conflict, containsJsonString, decisionPanel, events, expectFormOutcome, expectFormStatus, expectTopicVersion, fillClientReview, form, formOpener, formRegion, formRejected,
+  formUnknown, freshCommand, goToArea, impactChange, impactReviewCause, live, loseNextResponse, marksNotAllowed, noLeaks, noSuchEvidence, noSuchResultRelay, noSuchReview,
+  notificationKeys, notMarked, notTheRecorder, officialContent, officializeFrom, officialReview, openClientRelay, opened, openHeading, openOfficialView, openResultPreview,
+  openWorkbench, outcomeLabel, pastReview, poseClientQuestion, probe, reasonControl, reconsiderationPanel, recordClientAnswer, recordClientReview, recordResultRelay, register,
+  relaySubmit, reloadClientRelay, reloadReflected, replay, resultRelay, resultReview, reviewBinding, reviewBoundary, reviewCause, reviewDateFormat, reviewLine, reviewNotRelayed,
+  reviewNotRelayedSince, reviewRelayed, reviewResult, reviewStatus, run, saidBeforeRelay, seedTopicAccounts, setupDecisionTopic, stateDecision, statusLine, topicRevoked,
+  understanding, utcDay, utcMidnight, uuid, workbench,
 } from "./support";
 import type { ClientReviewResult } from "./support";
 
@@ -36,7 +36,7 @@ type ClientRelayView = {
 } & Record<string, unknown>;
 type OfficialView = { latest_client_review?: LatestReview } & Record<string, unknown>;
 
-// Exact S-11, S-02 and server strings (crates/web/src/{client_relay,official}.rs, crates/domain/src/client_relay.rs,
+// Exact S-11, S-02 and server strings (crates/web/src/i18n/en.rs, crates/web/src/official.rs, crates/domain/src/client_relay.rs,
 // crates/application/src/services/client_relay.rs).
 const noResponse = "No client response recorded";
 const consensusOn = "Consensus — all 2 related members agree to wording v1.";
@@ -44,7 +44,6 @@ const saidLater = "The date the client said it cannot be later than today.";
 const quoteControl = "Remove control characters from the client's words.";
 const speakerControl = "Remove control characters and line breaks from who said it.";
 const conditionsControl = "Remove control characters from the conditions.";
-const reviewConflict = "Not recorded: the client relay, the topic or the cited material changed. Reload the client relay and record the response again.";
 /** The name of the response form's replacement choice for current response `n`. */
 const relates = (n: number) => `How this response relates to response ${n}`;
 const requestKeys = ["channel", "command_id", "conditions", "evidence", "outcome", "quote", "replaces", "result_relay", "source_time_micros", "speaker", "topic_id"];
@@ -115,7 +114,7 @@ test("silence, agreement, officialization and a relay are never acceptance; a re
       const response = resultRelay(page, 1).locator("#client-result-relay-1-response");
       await expect(response).toHaveText(noResponse, live);
       await expect(response).toHaveAttribute("data-record-kind", "no_client_response");
-      await expect(resultRelay(page, 1).getByText(clientReviewForm(1), { exact: true })).toBeVisible();
+      await expect(formOpener(resultRelay(page, 1), clientReviewForm(1))).toBeVisible();
       await expect(reviewStatus(page)).toHaveText(reviewRelayed(1, today, 1), live);
     }
     await expect(officialReview(owner)).toHaveText(reviewRelayed(1, today, 1), cliLive);
@@ -140,7 +139,8 @@ test("silence, agreement, officialization and a relay are never acceptance; a re
     });
     expect(Object.keys(review1.result).sort()).toEqual(resultKeys);
     expect(review1.result).toMatchObject({ review: 1, result_relay: 1, official_version: 1 });
-    await expect(resultRelay(consultant, 1).locator("#client-result-relay-1-review-result")).toHaveText("Client response recorded for relay 1 as response 1.");
+    await expectFormOutcome(consultant, "client-result-relay-1-review", "Client response recorded for relay 1 as response 1.");
+    await expect(clientReview(consultant, 1)).toBeFocused();
 
     // Live on S-11 for the observer.
     const review = clientReview(observer, 1);
@@ -348,7 +348,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     const second = clientReview(consultant, 2);
     await expect(second.locator("#client-review-2-context")).toHaveText(`Changed the existing context at Topic v${a + 1}. Marked as changed:`);
     await expect(second.locator("#client-review-2-targets > li")).toHaveCount(1);
-    await expect(second.locator("#client-review-2-impact")).toHaveText("Review the impact (S-09)");
+    await expect(second.locator("#client-review-2-impact")).toHaveText("Review the impact");
     await expect(clientReview(consultant, 1).locator("#client-review-1-replaced")).toHaveText("Replaced by response 2: the client responded again.");
     await expect(reviewStatus(consultant)).toHaveText(reviewLine("change_requested", 1, 2, 1, today, { r: 1, s: a + 1 }));
 
@@ -361,14 +361,16 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     await row.getByRole("link", { name: "Open the client response", exact: true }).click();
     await expect(clientReview(consultant, 2)).toBeInViewport(live);
 
-    // Someone else's correction is refused and writes nothing.
+    // Someone else's correction is refused by the server in its own words on the form's status line, the inputs kept, and writes nothing.
     const reason = `I misheard the date ${unique}`;
     const corrected = `${quote}, by Friday`;
     const correction = await fillClientReview(observer, 1, {
       outcome: "change_requested", quote: corrected, speaker: "Ms. Han", channel: "email", date: today, replaces: { review: 2, kind: "correction", reason },
     });
-    await correction.getByRole("button", { name: "Record client response", exact: true }).click();
-    await expect(resultRelay(observer, 1).locator("#client-result-relay-1-review-error")).toHaveText(notTheRecorder);
+    const notRecorded = await reviewPosted(observer, correction.getByRole("button", { name: "Record client response", exact: true }));
+    expect(notRecorded.ok()).toBe(false);
+    await expectFormStatus(observer, "client-result-relay-1-review", formRejected(notTheRecorder));
+    await expect(correction.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(corrected);
     await expect(resultRelay(observer, 1).locator("ol#client-result-relay-1-reviews > li")).toHaveCount(2);
 
     // Its recorder corrects it: the topic stays, the reconsideration stays open.
@@ -454,7 +456,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
 
     // Replay is authorized first: once the consultant is removed, their original request is `not found`, not its receipt.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.ownerId, "--member-handle", CONSULTANT]);
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     const revoked = await replay(consultant, review3.request, review3.payload);
     expect(revoked.ok).toBe(false);
     expect(revoked.text).toContain("not found");
@@ -464,7 +466,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
   } finally { await fixture.close(); }
 });
 
-test("a response whose reply was lost is confirmed by sending the exact request again after a reload; a draft keeps the response it was started against through live updates and Reload until a conflict and a Reload, and a lost later response is confirmed the same way", async ({ browser }) => {
+test("a response whose reply was lost is confirmed by sending the exact request again after Read again; a draft keeps the response it was started against through live updates and Read again until a conflict and a Read again, and a lost later response is confirmed the same way", async ({ browser }) => {
   test.setTimeout(240_000);
   const fixture = await setupDecisionTopic(browser, "client-acceptance-recovery", () => {});
   try {
@@ -478,7 +480,7 @@ test("a response whose reply was lost is confirmed by sending the exact request 
     await recordResultRelay(consultant, { channel: "email", date: today });
 
     // The observer starts a draft while relay 1 has no response: its first edit pins the draft to "no response yet".
-    await expect(resultRelay(observer, 1).getByText(clientReviewForm(1), { exact: true })).toBeVisible(live);
+    await expect(formOpener(resultRelay(observer, 1), clientReviewForm(1))).toBeVisible(live);
     const firstQuote = `We accept it as relayed ${unique}`;
     const firstDraft = await fillClientReview(observer, 1, { outcome: "accepted", quote: firstQuote, speaker: "Mr. Lee", channel: "call", date: today });
     await expect(firstDraft.getByRole("combobox", { name: relates(1), exact: true })).toHaveCount(0);
@@ -488,9 +490,7 @@ test("a response whose reply was lost is confirmed by sending the exact request 
     const quote = `We accept ${unique}`;
     const review = await fillClientReview(consultant, 1, { outcome: "accepted", quote, speaker: "Ms. Han", channel: "meeting", date: today });
     await review.getByRole("button", { name: "Record client response", exact: true }).click();
-    const error = resultRelay(consultant, 1).locator("#client-result-relay-1-review-error");
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const status = await expectFormStatus(consultant, "client-result-relay-1-review", formUnknown);
     const original = lost();
     const sent = JSON.parse(original.body) as { request: ReviewRequest };
     expect(Object.keys(sent.request).sort()).toEqual(requestKeys);
@@ -502,38 +502,34 @@ test("a response whose reply was lost is confirmed by sending the exact request 
     expect(Object.keys(committed).sort()).toEqual(resultKeys);
     expect(committed).toMatchObject({ review: 1, result_relay: 1, official_version: 1 });
 
-    // Both screens show the response; the consultant keeps the error and only the recovery.
+    // Both screens show the response live; the consultant's form stays open with its inputs, the unknown outcome and the same submission,
+    // also after Read again.
     for (const page of [observer, consultant]) await expect(clientReview(page, 1)).toBeVisible(live);
-    const recovery = resultRelay(consultant, 1).locator("#client-result-relay-1-review-recovery");
-    await expect(recovery).toHaveText("Record client response again to confirm");
-    await expect(resultRelay(consultant, 1)).toContainText(reviewRecoveryReason);
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(resultRelay(consultant, 1).getByText(clientReviewForm(1), { exact: true })).toHaveCount(0);
-
-    // Reload keeps the retained request.
+    const reviewKept = async () => {
+      await expect(formOpener(resultRelay(consultant, 1), clientReviewForm(1))).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(consultant, "client-result-relay-1-review")).toBeVisible();
+      await expectFormStatus(consultant, "client-result-relay-1-review", formUnknown);
+      await expect(review.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(quote);
+      await expect(review.getByRole("combobox", { name: "Client's response", exact: true })).toHaveValue("accepted");
+      await expect(review.getByRole("button", { name: "Record client response", exact: true })).toBeEnabled();
+    };
+    await reviewKept();
     expect((await reloadClientRelay<ClientRelayView>(consultant)).result_relays?.[0].reviews).toHaveLength(1);
-    await expect(recovery).toBeVisible();
+    await reviewKept();
     await expect(resultRelay(consultant, 1).locator("ol#client-result-relay-1-reviews > li")).toHaveCount(1);
 
-    // The recovery resends the exact request and gets the original receipt.
-    const [receipt] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_review")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(original.body);
-    const confirmed = await receipt.json() as ClientReviewResult;
+    // The same submission resends the exact request and gets the original receipt; the focus lands on response 1.
+    const posted = consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_review"));
+    const confirmed = (await relaySubmit<ReviewRequest, ClientReviewResult>(consultant, review, clientReviewForm(1), "record_client_review")).result;
+    expect((await posted).request().postData()).toBe(original.body);
     expect({ review: confirmed.review, result_relay: confirmed.result_relay, official_version: confirmed.official_version })
       .toEqual({ review: committed.review, result_relay: committed.result_relay, official_version: committed.official_version });
-    const result = resultRelay(consultant, 1).locator("#client-result-relay-1-review-result");
-    await expect(result).toHaveText(reviewResult(1, 1));
-    await expect(result).toHaveAttribute("role", "status");
-    await expect(result).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
+    await expectFormOutcome(consultant, "client-result-relay-1-review", reviewResult(1, 1));
+    await expect(clientReview(consultant, 1)).toBeFocused();
+    await expect(status).toHaveCount(0);
     await expect(resultRelay(consultant, 1).locator("ol#client-result-relay-1-reviews > li")).toHaveCount(1);
     // The form is offered again, now with the replacement choice for response 1.
-    await expect(resultRelay(consultant, 1).getByText(clientReviewForm(1), { exact: true })).toBeVisible();
+    await expect(formOpener(resultRelay(consultant, 1), clientReviewForm(1))).toHaveAttribute("aria-expanded", "false");
     const again = await form(resultRelay(consultant, 1), clientReviewForm(1));
     await expect(again.getByRole("combobox", { name: "How this response relates to response 1", exact: true })).toBeVisible();
 
@@ -543,8 +539,8 @@ test("a response whose reply was lost is confirmed by sending the exact request 
     expect(JSON.parse(repeated.text)).toMatchObject({ review: 1, result_relay: 1, official_version: 1 });
     expect((await reloadClientRelay<ClientRelayView>(observer)).result_relays?.[0].reviews?.map(item => item.review)).toEqual([1]);
 
-    // The observer's draft stayed pinned to "no response yet" while response 1 arrived live and through the Reload above: it offers no
-    // replacement choice, sends no replacement and is refused as stale instead of silently relating to response 1.
+    // The observer's draft stayed pinned to "no response yet" while response 1 arrived live: it offers no replacement choice, sends no
+    // replacement and is refused as stale (the shared conflict, the inputs kept) instead of silently relating to response 1.
     const pinnedNone = await form(resultRelay(observer, 1), clientReviewForm(1));
     await expect(pinnedNone.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(firstQuote);
     await expect(pinnedNone.getByRole("combobox", { name: relates(1), exact: true })).toHaveCount(0);
@@ -559,17 +555,17 @@ test("a response whose reply was lost is confirmed by sending the exact request 
       command_id: commandId, topic_id: topic, result_relay: 1, outcome: "accepted", conditions: null, quote: firstQuote, speaker: "Mr. Lee", channel: "call",
       source_time_micros: utcMidnight(today), evidence: null, replaces: null,
     });
-    const observerError = resultRelay(observer, 1).locator("#client-result-relay-1-review-error");
-    await expect(observerError).toHaveText(reviewConflict);
-    await expect(observerError).toHaveAttribute("role", "alert");
+    const observerStatus = await expectFormStatus(observer, "client-result-relay-1-review", formRejected(conflict));
+    await expect(pinnedNone.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(firstQuote);
     expect((await reloadClientRelay<ClientRelayView>(observer)).result_relays?.[0].reviews?.map(item => item.review)).toEqual([1]);
+    await expect(observerStatus).toHaveCount(0);
 
-    // After that conflict and a Reload, a new draft relates to response 1, the current one; its first edit pins response 1.
+    // Read again discarded the conflicted draft: a new draft relates to response 1, the current one; its first edit pins response 1.
     const staleQuote = `We cannot accept it yet ${unique}`;
     const staleInput = { outcome: "not_accepted", quote: staleQuote, speaker: "Mr. Lee", channel: "call", date: today } as const;
     await fillClientReview(observer, 1, { ...staleInput, replaces: { review: 1, kind: "later_response" } });
 
-    // Meanwhile the consultant records a competing later response 2; it reaches the observer live, and the observer reloads.
+    // Meanwhile the consultant records a competing later response 2; it reaches the observer live, and the observer reads again.
     const competing = await recordClientReview<ReviewRequest>(consultant, 1, {
       outcome: "conditionally_accepted", conditions: `Only after legal signs off ${unique}`, quote: `We accept once legal signs off ${unique}`,
       speaker: "Ms. Han", channel: "email", date: today, replaces: { review: 1, kind: "later_response" },
@@ -597,17 +593,17 @@ test("a response whose reply was lost is confirmed by sending the exact request 
       source_time_micros: utcMidnight(today), evidence: null, replaces: { later_response: { review: 1 } },
     });
     expect(staleSent.request.command_id).not.toBe(noneSent.request.command_id);
-    await expect(observerError).toHaveText(reviewConflict);
+    await expectFormStatus(observer, "client-result-relay-1-review", formRejected(conflict));
     expect((await reloadClientRelay<ClientRelayView>(observer)).result_relays?.[0].reviews?.map(item => item.review)).toEqual([1, 2]);
 
-    // After that conflict and a Reload the draft relates to response 2. The observer's later response 3 commits but its reply is lost.
+    // After that conflict and Read again the draft relates to response 2. The observer's later response 3 commits but its reply is lost.
     const relatesToSecond = await form(resultRelay(observer, 1), clientReviewForm(1));
     await expect(relatesToSecond.getByRole("combobox", { name: relates(2), exact: true })).toBeVisible();
     await expect(relatesToSecond.getByRole("combobox", { name: relates(1), exact: true })).toHaveCount(0);
     const lostLater = await loseNextResponse(observer, "record_client_review");
     const replacement = await fillClientReview(observer, 1, { ...staleInput, replaces: { review: 2, kind: "later_response" } });
     await replacement.getByRole("button", { name: "Record client response", exact: true }).click();
-    await expect(observerError).toHaveText(clientRelayUnknown);
+    await expectFormStatus(observer, "client-result-relay-1-review", formUnknown);
     const lostReplacement = lostLater();
     const replacementSent = JSON.parse(lostReplacement.body) as { request: ReviewRequest };
     expect(Object.keys(replacementSent.request).sort()).toEqual(requestKeys);
@@ -620,28 +616,30 @@ test("a response whose reply was lost is confirmed by sending the exact request 
     expect(Object.keys(replaced).sort()).toEqual(resultKeys);
     expect(replaced).toMatchObject({ review: 3, result_relay: 1, official_version: 1 });
 
-    // Response 3 reaches both screens live; the observer keeps the error and only the recovery, also after Reload.
+    // Response 3 reaches both screens live; the observer's form stays open, pinned to response 2, with the unknown outcome and the same
+    // submission, also after Read again.
     for (const page of [consultant, observer]) await expect(clientReview(page, 3)).toHaveAttribute("data-review-current", "true", live);
-    const observerRecovery = resultRelay(observer, 1).locator("#client-result-relay-1-review-recovery");
-    await expect(observerRecovery).toHaveText("Record client response again to confirm");
-    await expect(observerError).toHaveText(clientRelayUnknown);
-    await expect(resultRelay(observer, 1).getByText(clientReviewForm(1), { exact: true })).toHaveCount(0);
+    const replacementKept = async () => {
+      await expect(formOpener(resultRelay(observer, 1), clientReviewForm(1))).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(observer, "client-result-relay-1-review")).toBeVisible();
+      await expectFormStatus(observer, "client-result-relay-1-review", formUnknown);
+      await expect(replacement.getByRole("combobox", { name: relates(2), exact: true })).toHaveValue("later_response");
+      await expect(replacement.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(staleQuote);
+    };
+    await replacementKept();
     expect((await reloadClientRelay<ClientRelayView>(observer)).result_relays?.[0].reviews?.map(item => item.review)).toEqual([1, 2, 3]);
-    await expect(observerRecovery).toBeVisible();
+    await replacementKept();
 
-    // The recovery resends the exact request, still replacing response 2 although response 3 is now current, and gets the original receipt.
-    const replacementReceipt = await reviewPosted(observer, observerRecovery);
-    expect(replacementReceipt.ok(), await replacementReceipt.text()).toBe(true);
-    expect(replacementReceipt.request().postData()).toBe(lostReplacement.body);
-    const reconfirmed = await replacementReceipt.json() as ClientReviewResult;
+    // The same submission resends the exact request, still replacing response 2 although response 3 is now current, and gets the original
+    // receipt; the focus lands on response 3.
+    const replacementPosted = observer.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_review"));
+    const reconfirmed = (await relaySubmit<ReviewRequest, ClientReviewResult>(observer, replacement, clientReviewForm(1), "record_client_review")).result;
+    expect((await replacementPosted).request().postData()).toBe(lostReplacement.body);
     expect({ review: reconfirmed.review, result_relay: reconfirmed.result_relay, official_version: reconfirmed.official_version })
       .toEqual({ review: replaced.review, result_relay: replaced.result_relay, official_version: replaced.official_version });
-    const observerResult = resultRelay(observer, 1).locator("#client-result-relay-1-review-result");
-    await expect(observerResult).toHaveText(reviewResult(1, 3));
-    await expect(observerResult).toHaveAttribute("role", "status");
-    await expect(observerResult).toBeFocused();
-    await expect(observerRecovery).toHaveCount(0);
-    await expect(observerError).toHaveCount(0);
+    await expectFormOutcome(observer, "client-result-relay-1-review", reviewResult(1, 3));
+    await expect(clientReview(observer, 3)).toBeFocused();
+    await expect(observerStatus).toHaveCount(0);
     await expect(resultRelay(observer, 1).locator("ol#client-result-relay-1-reviews > li")).toHaveCount(3);
     await expect(clientReview(observer, 2).locator("#client-review-2-replaced")).toHaveText("Replaced by response 3: the client responded again.");
     await expect(clientReview(observer, 3).locator("#client-review-3-replaces")).toHaveText("The client's later response; it replaces response 2.");

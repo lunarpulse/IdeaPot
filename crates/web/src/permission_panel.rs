@@ -35,22 +35,26 @@ impl PanelRow {
 }
 
 /// The panel: a heading, the rows (the audience and what the effect really
-/// is), an optional note and the actions that belong beside them.
+/// is), an optional note and the actions that belong beside them. A
+/// `focusable` panel takes the focus a confirmed change lands on
+/// (`tabindex=-1`) and shows the landing ring (`focus-target`).
 #[component]
 pub(crate) fn PermissionPanel(
     id: String,
     heading: Msg,
     rows: Vec<PanelRow>,
     #[props(default)] note: Option<Msg>,
+    #[props(default)] focusable: bool,
     children: Element,
 ) -> Element {
     let t = use_text();
     rsx! {
         section {
             id: "{id}",
-            class: "permission-panel",
+            class: if focusable { "permission-panel focus-target" } else { "permission-panel" },
             "data-component": "permission-panel",
             "aria-labelledby": "{id}-heading",
+            tabindex: focusable.then_some("-1"),
             h4 { id: "{id}-heading", class: "type-label", "{t.get(heading.clone())}" }
             dl { class: "permission-panel__rows",
                 for (index , row) in rows.iter().enumerate() {
@@ -283,5 +287,46 @@ mod tests {
                 "{html}"
             );
         }
+    }
+
+    #[component]
+    fn Landed(focusable: bool) -> Element {
+        rsx! {
+            PermissionPanel {
+                id: "settings-sharing",
+                heading: Msg::PermissionHeading,
+                rows: vec![],
+                focusable,
+            }
+        }
+    }
+
+    #[test]
+    fn a_focusable_panel_can_take_the_focus_and_a_plain_one_cannot() {
+        let render = |focusable| {
+            let mut vdom = VirtualDom::new_with_props(Landed, LandedProps { focusable });
+            vdom.rebuild_in_place();
+            dioxus_ssr::render(&vdom)
+        };
+        let landed = render(true);
+        assert!(
+            landed.contains("aria-labelledby=\"settings-sharing-heading\" tabindex=\"-1\""),
+            "{landed}"
+        );
+        // It shows the landing ring of every focus target.
+        assert!(
+            landed.contains(
+                "<section id=\"settings-sharing\" class=\"permission-panel focus-target\""
+            ),
+            "{landed}"
+        );
+        // Positive control: the default panel is no focus target.
+        let plain = render(false);
+        assert!(
+            plain.contains("<section id=\"settings-sharing\" class=\"permission-panel\""),
+            "{plain}"
+        );
+        assert!(!plain.contains("tabindex"), "{plain}");
+        assert!(!plain.contains("focus-target"), "{plain}");
     }
 }

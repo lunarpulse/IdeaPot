@@ -4,7 +4,7 @@ import type { Page, Request } from "@playwright/test";
 import {
   addMeaning, agreeOnWording, answerMarker, areaRoot, artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftOf, artifactImpacts, artifactSummary, artifactsRead, artifactStatus,
   ask, changedHead, compareHeading, exportStatus, formOutcome, formRejected, mainContent, markedDraft, noChange, noRecall, notRecorded, readAgainApplied, readyArtifacts, readyHandoff, refusedTopicRead,
-  routes, topicRefused as unavailable, updatedDraft,
+  routes, topicRefused as unavailable, topicRevoked, updatedDraft,
   attentionRead, checkUnderstanding, choose, cliLive, closedByOfficial, commit, conceptMaterialChoice, conceptsDescription, conceptsPanel, conceptsRead, containsJsonString,
   correctMeaning, createConcept, decisionPanel, decisionText, deliveredChangedAction, deliveredChangedImpact, deliveredChangedReason, draftReviewAction, draftReviewImpact,
   draftReviewReason, draftSectionHeadings, endKey, events, expectTopicVersionOf, exportedHandoff, form, generatedDrafts, generateKind, generatePrd, goToArea, handoffChanges, handoffCompare,
@@ -1032,7 +1032,7 @@ test("an Only-me source and a private AI session reach no other member through d
       await probe(consultant);
       await probe(ow);
       run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId(OWNER), "--member-handle", CONSULTANT]);
-      await expect(unavailable(cw)).toBeVisible(cliLive);
+      await expect(topicRevoked(cw)).toBeVisible(cliLive);
       await expect(areaRoot(cw, "artifacts")).toHaveCount(0);
       for (const gone of ["section#handoff-records", "section#handoff-result", "pre#handoff-bundle-json", "#handoff-bundle-sha256", "ul#handoff-items"]) await expect(cw.locator(gone)).toHaveCount(0);
       const topicSecrets = [...secrets, target, purpose, bytes.sha, brief, briefTitle, claims.text.p];

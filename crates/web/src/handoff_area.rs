@@ -78,6 +78,9 @@ pub(crate) fn handoff_reads(data: Option<Rc<HandoffCandidatesWire>>) -> LandingR
         executions: None,
         artifacts: None,
         handoff: data,
+        client_relay: None,
+        sharing_policy: None,
+        notifications: None,
     }
 }
 

@@ -258,6 +258,9 @@ fn AgreementBody(
         executions: None,
         artifacts: None,
         handoff: None,
+        client_relay: None,
+        sharing_policy: None,
+        notifications: None,
     };
     let mut preview = use_signal(|| None::<Preview>);
     let mut refinement_restore_focus = use_signal(|| false);

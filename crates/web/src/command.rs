@@ -1,7 +1,6 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
-//! Shared web command machinery: how a submission failed, client text checks
-//! in the server's limits and wording, and the retained request that keeps
-//! its command id until the server settles it.
+//! Shared web command machinery: how a submission failed and the retained
+//! request that keeps its command id until the server settles it.
 use crate::workbench::Fields;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -57,77 +56,6 @@ pub(crate) fn failure(error: &ServerFnError) -> Failure {
     }
 }
 
-// ── Client validation: the server's limits and wording ─────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TextProblem {
-    Empty,
-    Control,
-    TooLong,
-}
-
-/// Trims and checks emptiness, control characters (a block keeps `\n`) and
-/// the character count, in the server's order.
-fn checked(text: &str, max_chars: usize, block: bool) -> Result<String, TextProblem> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err(TextProblem::Empty);
-    }
-    if text
-        .chars()
-        .any(|c| c.is_control() && !(block && c == '\n'))
-    {
-        return Err(TextProblem::Control);
-    }
-    if text.chars().count() > max_chars {
-        return Err(TextProblem::TooLong);
-    }
-    Ok(text.to_owned())
-}
-
-/// Messages for `Empty`, `Control` and `TooLong`.
-pub(crate) type Wording = [&'static str; 3];
-
-pub(crate) fn check(
-    errors: &mut Fields,
-    field: &'static str,
-    text: &str,
-    max_chars: usize,
-    block: bool,
-    wording: Wording,
-) -> Option<String> {
-    match checked(text, max_chars, block) {
-        Ok(text) => Some(text),
-        Err(problem) => {
-            let message = match problem {
-                TextProblem::Empty => wording[0],
-                TextProblem::Control => wording[1],
-                TextProblem::TooLong => wording[2],
-            };
-            errors.insert(field.into(), message.into());
-            None
-        }
-    }
-}
-
-/// [`check`] for a text whose control characters are refused in what was
-/// typed, before the shared check trims it (the server's raw-text order);
-/// the other refusals are the shared check's.
-pub(crate) fn check_original(
-    errors: &mut Fields,
-    field: &'static str,
-    text: &str,
-    max_chars: usize,
-    block: bool,
-    wording: Wording,
-) -> Option<String> {
-    if ideapot_wire::client_text_has_controls(text, block) {
-        errors.insert(field.into(), wording[1].into());
-        return None;
-    }
-    check(errors, field, text, max_chars, block, wording)
-}
-
 // ── Command retry: a request keeps its command id until it is settled ─────
 
 pub(crate) trait Command: Clone + PartialEq {
@@ -168,11 +96,6 @@ impl<T: Command> Retry<T> {
             unknown: false,
             conflicted: false,
         }
-    }
-
-    /// The first edit pins the version the input is drafted against.
-    pub(crate) fn drafting(&mut self, version: u64) {
-        self.draft = Some(self.draft.unwrap_or(version));
     }
 
     /// A submission of the new-command form: none while a request is in
@@ -266,13 +189,6 @@ pub(crate) fn use_retry<T: Command + 'static>(reload_generation: u64) -> Signal<
     retry
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RecoveryWording {
-    pub(crate) reason: &'static str,
-    pub(crate) label: &'static str,
-    pub(crate) busy: &'static str,
-}
-
 /// One command's state: its retained request, its form input and its last
 /// result. Created by a component that stays mounted while the form comes
 /// and goes.
@@ -364,40 +280,6 @@ impl<T: Command + 'static> Controller<T> {
                 None
             }
         }
-    }
-}
-
-/// Shown while a request's outcome is unknown, outside the form (which is
-/// hidden meanwhile), so live changes cannot discard the unconfirmed request
-/// or replace it with a different one.
-#[component]
-pub(crate) fn Recovery(
-    id: String,
-    wording: RecoveryWording,
-    unknown: &'static str,
-    pending: bool,
-    onretry: EventHandler<MouseEvent>,
-) -> Element {
-    let reason = format!("{id}-recovery-reason");
-    rsx! {
-        p { id: "{id}-error", role: "alert", class: "mt-4", "{unknown}" }
-        p { id: "{reason}", "{wording.reason}" }
-        button { id: "{id}-recovery", r#type: "button", class: "mt-2 rounded border border-rule px-4 py-3", "aria-describedby": "{reason}", disabled: pending, onclick: move |event| onretry.call(event),
-            if pending { "{wording.busy}" } else { "{wording.label}" }
-        }
-    }
-}
-
-/// A page read that failed: the alert and the button that reads again.
-#[component]
-pub(crate) fn LoadFailure(
-    text: &'static str,
-    retry: &'static str,
-    onretry: EventHandler<MouseEvent>,
-) -> Element {
-    rsx! {
-        p { role: "alert", "{text}" }
-        button { r#type: "button", onclick: move |event| onretry.call(event), "{retry}" }
     }
 }
 

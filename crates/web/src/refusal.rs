@@ -46,35 +46,53 @@ pub(crate) fn topic_read_refusal(error: &ServerFnError) -> Option<Refusal> {
     }
 }
 
+/// Whether the refusal screen announces itself: only a refusal that replaced
+/// the topic the frame showed (`shown`: a live revocation, where the focused
+/// control vanishes with the content) is announced, and it stays announced
+/// while the refusal is in force, after the frame dropped what it showed.
+/// A refusal met on arrival (a direct address, the server's render, a move
+/// to a refused topic) is the screen's first content, read as the page
+/// itself; an alert there would say it twice.
+pub(crate) fn use_refusal_announced(refused: bool, shown: bool) -> bool {
+    let mut revoked = use_signal(|| false);
+    let announced = refused && (shown || *revoked.peek());
+    if *revoked.peek() != announced {
+        revoked.set(announced);
+    }
+    announced
+}
+
 /// The topic screen when the read failed: a refusal (no retry) or a transient
-/// failure (retry).
+/// failure (retry). `announce` makes the heading and its sentences an alert
+/// (see [`use_refusal_announced`]).
 #[component]
-pub(crate) fn TopicReadProblem(refusal: Option<Refusal>, onretry: EventHandler<()>) -> Element {
+pub(crate) fn TopicReadProblem(
+    refusal: Option<Refusal>,
+    #[props(default)] announce: bool,
+    onretry: EventHandler<()>,
+) -> Element {
     let t = use_text();
     rsx! {
         main { class: "screen",
             div { class: "screen-column",
-                crate::context_header::StandInHeading { "{t.get(Msg::TopicUnavailableHeading)}" }
-                match refusal {
-                    Some(Refusal::Unrecognized) => rsx! {
+                div { role: if announce { "alert" },
+                    crate::context_header::StandInHeading { "{t.get(Msg::TopicUnavailableHeading)}" }
+                    if refusal == Some(Refusal::Unrecognized) {
                         p { "{t.get(Msg::RefusalGeneric)}" }
-                    },
-                    Some(Refusal::TopicUnavailable) => rsx! {
+                    } else {
                         p { "{t.get(Msg::TopicUnavailableBody)}" }
                         p { "{t.get(Msg::TopicAccessHint)}" }
-                    },
-                    None => rsx! {
-                        p { "{t.get(Msg::TopicUnavailableBody)}" }
-                        p { "{t.get(Msg::TopicAccessHint)}" }
-                        div { class: "action-row",
-                            ActionControl {
-                                id: "topic-refresh-retry",
-                                label: t.get(Msg::TopicRefreshRetry).into_owned(),
-                                kind: ActionKind::Secondary,
-                                onclick: move |_| onretry.call(()),
-                            }
+                    }
+                }
+                if refusal.is_none() {
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "topic-refresh-retry",
+                            label: t.get(Msg::TopicRefreshRetry).into_owned(),
+                            kind: ActionKind::Secondary,
+                            onclick: move |_| onretry.call(()),
                         }
-                    },
+                    }
                 }
             }
         }
@@ -165,5 +183,104 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    /// What the topic frame tells the refusal screen: whether its read is
+    /// refused and whether it shows the topic.
+    #[derive(Clone, Copy)]
+    struct Frame {
+        refused: Signal<bool>,
+        shown: Signal<bool>,
+    }
+
+    /// The topic frame's part in it (`routes::FrameTopic`): the render that
+    /// first sees the refusal also drops the topic it showed.
+    #[component]
+    fn FrameStandIn() -> Element {
+        let frame = use_context::<Frame>();
+        let refused = (frame.refused)();
+        let shown = (frame.shown)();
+        let announce = use_refusal_announced(refused, shown);
+        if refused && shown {
+            let mut dropped = frame.shown;
+            dropped.set(false);
+        }
+        rsx! {
+            if refused {
+                TopicReadProblem { refusal: Some(Refusal::TopicUnavailable), announce, onretry: |_| {} }
+            } else {
+                p { "the topic" }
+            }
+        }
+    }
+
+    fn frame_dom(refused: bool, shown: bool) -> (VirtualDom, Frame) {
+        let mut dom = VirtualDom::new(FrameStandIn);
+        let frame = dom.in_scope(ScopeId::ROOT, || Frame {
+            refused: Signal::new(refused),
+            shown: Signal::new(shown),
+        });
+        dom.provide_root_context(frame);
+        dom.rebuild_in_place();
+        (dom, frame)
+    }
+
+    fn rendered(dom: &mut VirtualDom) -> String {
+        for _ in 0..4 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dioxus_ssr::render(dom)
+    }
+
+    fn set(dom: &VirtualDom, signal: Signal<bool>, value: bool) {
+        dom.in_runtime(|| {
+            let mut signal = signal;
+            signal.set(value);
+        });
+    }
+
+    #[test]
+    fn a_refusal_that_replaces_the_shown_topic_is_an_alert_until_it_lifts() {
+        let (mut dom, frame) = frame_dom(false, true);
+        let before = rendered(&mut dom);
+        assert!(
+            before.contains("the topic") && !before.contains("role=\"alert\""),
+            "{before}"
+        );
+        // Access is revoked while the topic is on screen: the refusal says
+        // itself, heading and sentences in the one alert.
+        set(&dom, frame.refused, true);
+        let revoked = rendered(&mut dom);
+        assert!(
+            revoked.contains("<div role=\"alert\"><h1")
+                && revoked.contains("Topic unavailable</h1><p>This topic could not be loaded.</p>"),
+            "{revoked}"
+        );
+        assert_eq!(revoked.matches("role=\"alert\"").count(), 1, "{revoked}");
+        // The frame dropped the topic in that render; the alert stays.
+        assert!(dom.in_runtime(|| !*frame.shown.peek()));
+        assert!(rendered(&mut dom).contains("<div role=\"alert\">"));
+        // The refusal lifts and the topic shows again; a second revocation
+        // is announced again.
+        set(&dom, frame.refused, false);
+        set(&dom, frame.shown, true);
+        let lifted = rendered(&mut dom);
+        assert!(
+            lifted.contains("the topic") && !lifted.contains("role=\"alert\""),
+            "{lifted}"
+        );
+        set(&dom, frame.refused, true);
+        assert!(rendered(&mut dom).contains("<div role=\"alert\">"));
+    }
+
+    #[test]
+    fn a_refusal_met_on_arrival_is_no_alert() {
+        // A direct address (and the server's render): the refusal is the
+        // frame's first content, never an alert, however often it renders.
+        let (mut dom, _frame) = frame_dom(true, false);
+        let html = rendered(&mut dom);
+        assert!(html.contains("Topic unavailable"), "{html}");
+        assert!(!html.contains("role=\"alert\""), "{html}");
+        assert!(!rendered(&mut dom).contains("role"));
     }
 }

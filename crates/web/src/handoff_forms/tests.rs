@@ -1105,6 +1105,7 @@ fn RefusalFrame() -> Element {
         kept.set(Some(handoff));
     });
     let assistant = crate::private_facilitator::use_assistant_state();
+    let unstarted = crate::topic_frame::use_unstarted_reads(latch);
     let panels = PanelFrame {
         understanding,
         agreement,
@@ -1113,11 +1114,16 @@ fn RefusalFrame() -> Element {
         executions,
         artifacts,
         handoff_read,
+        client_relay: unstarted.client_relay,
+        client_relay_summary: unstarted.client_relay_summary,
+        sharing_policy: unstarted.sharing_policy,
         understanding_forms: crate::understanding_forms::use_understanding_forms(revision),
         agreement_forms: crate::agreement_forms::use_agreement_forms(revision),
         concept_forms: crate::concept_forms::use_concept_forms(revision),
         impact_forms: crate::impact_forms::use_impact_forms(revision, revision),
         artifact_forms: crate::artifact_forms::use_artifact_forms(revision),
+        client_relay_forms: crate::client_relay_forms::use_client_relay_forms(revision),
+        settings_forms: crate::settings_forms::use_settings_forms(revision),
         handoff,
         assistant,
         sharing: crate::sharing_preview::use_sharing_state(assistant.session, revision),

@@ -7,12 +7,24 @@ import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy as readPolicy } from "./sharing-policy";
 import type { Policy } from "./sharing-policy";
-import { endpointCommit, form, goToArea, openEvidence, openSession, openUnderstanding, readyWithUnderstanding, replay, routes, run, signIn, submitForm } from "./support";
+import {
+  areaRoot, atBothWidths, canEditDefaults, countPosts, endpointCommit, expectExperienceFloor, expectFieldProblems, expectFormStatus, form, formOpener, formRegion, formUnknown, goToArea,
+  impactSubmit,
+  loseNextResponse, notSubmitted, onDemandUnit, onlyAdminsCanEdit, openEvidence, openSession, openTopic, openUnderstanding, permissionRow, readySettings, readyWithUnderstanding,
+  refusedTopicRead, replay, routes, run, seedTopicAccounts, settingsCommit, sharingDefaultForm, sharingPanel, signIn, submitForm,
+} from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"];
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
 if (!cli || passwords.some(value => !value)) throw new Error("Set IDEAPOT_CLI and all three TRACER account passwords");
+
+// The settings' sharing panel sentences (crates/web/src/i18n/en.rs): its note, its past content row, its default row without a default and the
+// one field rule of both sharing default forms.
+const scopeNote = "Workspace means this entire deployment: one shared default, not separate workspaces or tenants. Topic defaults override the workspace default. Defaults only preselect visibility for new materials and stances; you can change that selection before submitting.";
+const pastContent = "Changing defaults does not change existing materials, stances, shares, or AI conversations. AI conversations, summaries, and session insights still start private and require explicit sharing.";
+const noDefault = "No sharing default is set. Choose explicitly.";
+const chooseAudience = "Choose Only me or Topic members.";
 
 const snapshotRequests = new WeakMap<Page, Request[]>();
 
@@ -105,17 +117,23 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     expect(getPolicy(handles[1])).toEqual({ ...baseline, can_edit: true });
     fails(["admin", "sharing", "default", "get", "--as", handles[0]]);
 
-    // S-12 reads expose precisely the policy DTO, never an administrator roster.
-    // The Sharing settings link is in the overview's summary.
+    // S-12 reads expose precisely the policy DTO, never an administrator roster. Settings is the navigation's workspace group entry while a
+    // topic is open; its first visit in the frame starts the policy read (its body taken as it arrives).
     await goToArea(admin, "overview");
-    const initialRead = admin.waitForResponse(response => response.url().includes("/api/read_sharing_policy") && response.ok());
-    await admin.getByRole("link", { name: "Sharing settings", exact: true }).click();
+    let initialPolicy: Policy | undefined;
+    const initialRead = admin.waitForResponse(async response => {
+      if (!response.url().includes("/api/read_sharing_policy") || !response.ok()) return false;
+      initialPolicy = await response.json().catch(() => undefined) as Policy | undefined;
+      return initialPolicy !== undefined;
+    });
+    await goToArea(admin, "settings");
     await expect(admin).toHaveURL(new RegExp(`/topics/${topic}/sharing-settings$`));
-    expect(await (await initialRead).json()).toEqual({ ...baseline, can_edit: true });
-    await expect(admin.getByRole("heading", { name: "Sharing settings", exact: true })).toBeVisible();
-    await expect(admin.getByText("Workspace means this entire deployment: one shared default, not separate workspaces or tenants.", { exact: true })).toBeVisible();
-    const workspaceForm = admin.getByRole("form", { name: "Workspace sharing default", exact: true });
-    await expect(workspaceForm).toBeVisible();
+    const policyRead = (await initialRead).request();
+    expect(initialPolicy).toEqual({ ...baseline, can_edit: true });
+    await expect(areaRoot(admin, "settings").getByRole("heading", { level: 2, name: "Settings", exact: true })).toBeVisible();
+    await expect(sharingPanel(admin).getByText(scopeNote, { exact: true })).toBeVisible();
+    await expectPanel(admin, { ...baseline, can_edit: true });
+    await expect(formOpener(sharingPanel(admin), sharingDefaultForm("Workspace"))).toBeVisible();
     const firstWorkspace = initialWorkspace.workspace_default === "Only me" ? "Topic members" : "Only me";
     const write = await savePolicy(admin, "Workspace", firstWorkspace);
     expect(JSON.parse(write.postData()!).request).toEqual({ command_id: expect.stringMatching(/^[0-9a-f-]{36}$/), topic_id: topic, scope: "Workspace", audience: firstWorkspace });
@@ -126,7 +144,7 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     // This second transition is needed only when the first real flip was public.
     if (firstWorkspace === "Topic members") {
       await admin.goto(routes.sharingSettings(topic));
-      await expect(admin.getByRole("form", { name: "Workspace sharing default", exact: true })).toBeVisible();
+      await expect(formOpener(sharingPanel(admin), sharingDefaultForm("Workspace"))).toBeVisible();
       await savePolicy(admin, "Workspace", "Only me");
       expect(getPolicy(handles[1])).toEqual({ workspace_default: "Only me", topic_default: null, effective_default: "Only me", source: "Workspace default", can_edit: true });
       await preselection(owner, topic, "Only me", "Workspace default");
@@ -140,14 +158,16 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     const broaderDto = await snapshots(admin, other);
     expect(broaderDto.workbench.materials.find((value: { material_id: string }) => value.material_id === broader.target_id).audience).toBe("Topic members");
     await admin.goto(routes.sharingSettings(topic));
-    await expect(admin.getByRole("form", { name: "Topic sharing default", exact: true })).toBeVisible();
+    await expect(formOpener(sharingPanel(admin), sharingDefaultForm("Topic"))).toBeVisible();
 
-    // An ordinary member and the topic owner cannot forge a policy write,
-    // even if a submitted body claims the persisted administrator's identity.
+    // An ordinary member and the topic owner have no control to change a default (the panel says who can), and cannot forge a policy
+    // write, even if a submitted body claims the persisted administrator's identity.
     for (const [page, handle] of [[owner, handles[0]], [member, handles[2]]] as const) {
       const before = getPolicy(handles[1], topic);
       await page.goto(routes.sharingSettings(topic));
-      await expect(page.getByText("Only designated sharing administrators can change defaults.", { exact: true })).toBeVisible();
+      await readySettings(page);
+      await expect(permissionRow(sharingPanel(page), "Who can change them")).toHaveText(onlyAdminsCanEdit);
+      for (const scope of ["Workspace", "Topic"] as const) await expect(formOpener(sharingPanel(page), sharingDefaultForm(scope))).toHaveCount(0);
       await expect(page.getByRole("form", { name: /sharing default/ })).toHaveCount(0);
       const result = await replay(page, write, { request: { command_id: randomUUID(), topic_id: topic, scope: "Topic", audience: "Topic members" }, principal: { actor: { kind: "Human", id: adminId } } });
       expect(result.ok).toBe(false);
@@ -163,9 +183,9 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     await savePolicy(admin, "Topic", "Topic members");
     expect(getPolicy(handles[1], topic)).toEqual({ workspace_default: "Only me", topic_default: "Topic members", effective_default: "Topic members", source: "Topic default", can_edit: true });
     expect(getPolicy(handles[1], other)).toEqual({ workspace_default: "Only me", topic_default: null, effective_default: "Only me", source: "Workspace default", can_edit: true });
-    await expect(admin.locator("dt").filter({ hasText: /^Effective default$/ }).locator("+ dd")).toHaveText("Topic members");
-    await expect(admin.locator("dt").filter({ hasText: /^Source$/ }).locator("+ dd")).toHaveText("Topic default");
-    await expect(admin.locator("dt").filter({ hasText: /^Workspace default$/ }).locator("+ dd")).toHaveText("Only me");
+    await expectPanel(admin, getPolicy(handles[1], topic));
+    await expect(permissionRow(sharingPanel(admin), "Default")).toHaveText("Topic members (Topic default)");
+    await expect(permissionRow(sharingPanel(admin), "Workspace default")).toHaveText("Only me");
     await preselection(owner, topic, "Topic members", "Topic default");
     const newMaterial = await form(owner, "Register material");
     await newMaterial.getByLabel("Material title").fill(`Editable private choice ${unique}`);
@@ -228,16 +248,17 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     await noLeaks(owner, [newQuestion, newInsight, currentMember.ai[3].session_id, currentMember.ai[3].summaries[0].summary_id], await snapshots(owner, topic));
     await noLeaks(admin, [newQuestion, newInsight, currentMember.ai[3].session_id, currentMember.ai[3].summaries[0].summary_id], await snapshots(admin, topic));
 
-    // The policy for a nonmember's real topic is indistinguishable from an
-    // absent topic, in S-12's UI, title/accessibility and read RPC response.
+    // The policy for a nonmember's real topic is indistinguishable from an absent topic: S-12's address is the frame's one refusal in the UI,
+    // the title and the accessibility tree, the topic read answers alike, and so does the policy read RPC itself.
     const unavailable = [];
     for (const id of [other, randomUUID()]) {
-      const response = member.waitForResponse(response => response.url().includes("/api/read_sharing_policy"));
-      await member.goto(routes.sharingSettings(id));
-      await expect(member.getByRole("heading", { name: "Topic unavailable", exact: true })).toBeVisible();
-      const denied = await response;
-      expect(denied.ok()).toBe(false);
-      unavailable.push({ text: await member.locator("body").innerText(), aria: await member.locator("body").ariaSnapshot(), title: await member.title(), status: denied.status(), dto: await denied.text() });
+      const refused = await refusedTopicRead(member, routes.sharingSettings(id), id);
+      const denied = await replay(member, policyRead, { ...policyRead.postDataJSON(), topic_id: id });
+      expect(denied.ok).toBe(false);
+      unavailable.push({
+        text: await member.locator("body").innerText(), aria: await member.locator("body").ariaSnapshot(), title: await member.title(), refused: refused.split(id).join(""),
+        status: denied.status, dto: denied.text,
+      });
       await expect(member.getByRole("form")).toHaveCount(0);
     }
     expect(unavailable[0]).toEqual(unavailable[1]);
@@ -250,7 +271,9 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
     fails(["admin", "sharing", "default", "set", "--as", handles[1], "--topic", topic, "--audience", "Only me"]);
     expect(getPolicy(handles[1], topic)).toEqual(afterRevoke);
     await admin.goto(routes.sharingSettings(topic));
-    await expect(admin.getByText("Only designated sharing administrators can change defaults.", { exact: true })).toBeVisible();
+    await readySettings(admin);
+    await expect(permissionRow(sharingPanel(admin), "Who can change them")).toHaveText(onlyAdminsCanEdit);
+    for (const scope of ["Workspace", "Topic"] as const) await expect(formOpener(sharingPanel(admin), sharingDefaultForm(scope))).toHaveCount(0);
     await expect(admin.getByRole("form", { name: /sharing default/ })).toHaveCount(0);
   } finally {
     for (const [handle, wasDesignated] of originalDesignations) {
@@ -259,6 +282,96 @@ test("S-12 CLI designation, editable defaults, authorization and non-retroactive
       }
     }
     await Promise.all(contexts.map(context => context.close()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("an administrator changes a default from Settings with every problem at once, lands on the sharing panel and confirms a lost save with the same command", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-sharing-settings-"));
+  const context = await browser.newContext();
+  const adminHandle = handles[1];
+  let topic: string | undefined;
+  let wasDesignated: boolean | undefined;
+  let originalWorkspace: Policy["workspace_default"] | undefined;
+  try {
+    const unique = randomUUID();
+    topic = seedTopicAccounts(directory, `sharing-settings-${unique}`, {
+      owner: handles[0], title: `Sharing settings ${unique}`, purpose: "Change a sharing default from Settings", members: [adminHandle], related: [],
+    }).topic;
+    // Persisted deployment state first: the observer becomes a designated administrator only for this test.
+    wasDesignated = getPolicy(adminHandle, topic).can_edit;
+    if (!wasDesignated) run(["admin", "sharing", "admin", "add", "--as", handles[0], "--account", adminHandle]);
+    const before = getPolicy(adminHandle, topic);
+    originalWorkspace = before.workspace_default;
+    expect(before).toMatchObject({ topic_default: null, can_edit: true });
+    const admin = await context.newPage();
+    await signIn(admin, adminHandle, passwords[1]!);
+    await openTopic(admin, topic);
+    await goToArea(admin, "settings");
+    await expectPanel(admin, before);
+
+    // An empty topic default reports its one problem, focuses the audience and sends nothing; the open form meets the floor at both widths.
+    const saves = countPosts(admin, "set_sharing_default");
+    const topicForm = await form(sharingPanel(admin), sharingDefaultForm("Topic"));
+    const topicAudience = topicForm.getByRole("combobox", { name: "Topic audience", exact: true });
+    await expect(topicAudience).toHaveValue("");
+    await topicForm.getByRole("button", { name: "Save topic default", exact: true }).click();
+    await expectFormStatus(admin, "settings-topic-default", notSubmitted(1));
+    await expectFieldProblems([[topicAudience, chooseAudience]]);
+    await expect(topicAudience).toBeFocused();
+    expect(saves()).toBe(0);
+    await atBothWidths(admin, areaRoot(admin, "settings"), () => expectExperienceFloor(onDemandUnit(admin, "settings-topic-default"), {
+      present: [formOpener(sharingPanel(admin), sharingDefaultForm("Topic")), formRegion(admin, "settings-topic-default")],
+    }));
+
+    // Saved: the form closes, says so and the focus lands on the sharing panel once its read shows the topic default.
+    await topicAudience.selectOption({ label: "Only me" });
+    const saved = await impactSubmit<{ command_id: string; topic_id: string; scope: string; audience: string }, unknown>(
+      admin, topicForm, sharingDefaultForm("Topic"), settingsCommit("set_sharing_default"),
+    );
+    expect(saved.payload.request).toEqual({ command_id: expect.stringMatching(/^[0-9a-f-]{36}$/), topic_id: topic, scope: "Topic", audience: "Only me" });
+    expect(saves()).toBe(1);
+    const afterTopic = getPolicy(adminHandle, topic);
+    expect(afterTopic).toMatchObject({ topic_default: "Only me", effective_default: "Only me", source: "Topic default", can_edit: true });
+    await expectPanel(admin, afterTopic);
+
+    // A workspace default save commits but its answer is lost: the form stays open with its choice and the unknown outcome through an area move,
+    // and the same submission sends the same command once; the policy holds the value once.
+    const wanted = originalWorkspace === "Only me" ? "Topic members" : "Only me";
+    const lostSave = await loseNextResponse(admin, "set_sharing_default");
+    const workspaceForm = await form(sharingPanel(admin), sharingDefaultForm("Workspace"));
+    const workspaceAudience = workspaceForm.getByRole("combobox", { name: "Workspace audience", exact: true });
+    await workspaceAudience.selectOption({ label: wanted });
+    await workspaceForm.getByRole("button", { name: "Save workspace default", exact: true }).click();
+    const status = await expectFormStatus(admin, "settings-workspace-default", formUnknown);
+    const lost = lostSave();
+    expect(JSON.parse(lost.body).request).toMatchObject({ topic_id: topic, scope: "Workspace", audience: wanted });
+    expect(getPolicy(adminHandle).workspace_default).toBe(wanted);
+    await goToArea(admin, "overview");
+    await goToArea(admin, "settings");
+    await expect(formOpener(sharingPanel(admin), sharingDefaultForm("Workspace"))).toHaveAttribute("aria-expanded", "true");
+    await expect(formRegion(admin, "settings-workspace-default")).toBeVisible();
+    await expectFormStatus(admin, "settings-workspace-default", formUnknown);
+    await expect(workspaceAudience.locator("option:checked")).toHaveText(wanted);
+    await atBothWidths(admin, areaRoot(admin, "settings"), () => expectExperienceFloor(onDemandUnit(admin, "settings-workspace-default"), {
+      present: [formOpener(sharingPanel(admin), sharingDefaultForm("Workspace")), formRegion(admin, "settings-workspace-default")],
+    }));
+    const posted = admin.waitForResponse(response => response.request().method() === "POST" && response.url().includes("set_sharing_default"));
+    await impactSubmit(admin, workspaceForm, sharingDefaultForm("Workspace"), settingsCommit("set_sharing_default"));
+    expect((await posted).request().postData()).toBe(lost.body);
+    expect(saves()).toBe(3);
+    await expect(status).toHaveCount(0);
+    const afterWorkspace = getPolicy(adminHandle, topic);
+    expect(afterWorkspace).toMatchObject({ workspace_default: wanted, topic_default: "Only me", effective_default: "Only me", source: "Topic default", can_edit: true });
+    await expectPanel(admin, afterWorkspace);
+  } finally {
+    // Restore the deployment's workspace default (when it had one) and the observer's designation.
+    if (originalWorkspace) run(["admin", "sharing", "default", "set", "--as", adminHandle, "--audience", originalWorkspace]);
+    if (topic !== undefined && wasDesignated === false && getPolicy(adminHandle, topic).can_edit) {
+      run(["admin", "sharing", "admin", "remove", "--as", handles[0], "--account", adminHandle]);
+    }
+    await context.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -282,18 +395,26 @@ async function preselection(page: Page, topic: string, audience: string, source:
   await goToArea(page, "evidence");
   await expectSharingSelection(await form(page, "Register material"), "Audience", policy);
 }
+/**
+ * Opens the settings' `{scope} sharing default` form from its opener (a designated administrator's only), chooses `audience` and saves it: the
+ * form closes, says so and the focus lands on the sharing panel once the policy read shows the value. Returns the request the browser sent.
+ */
 async function savePolicy(page: Page, scope: "Workspace" | "Topic", audience: string): Promise<Request> {
-  const target = page.getByRole("form", { name: `${scope} sharing default`, exact: true });
+  const target = await form(sharingPanel(page), sharingDefaultForm(scope));
   const current = getPolicy(handles[1], new URL(page.url()).pathname.split("/")[2]);
   expect(scope === "Workspace" ? current.workspace_default : current.topic_default).not.toBe(audience);
   await target.getByRole("combobox", { name: `${scope} audience`, exact: true }).selectOption({ label: audience });
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.url().includes("/api/set_sharing_default") && response.request().method() === "POST"),
-    target.getByRole("button", { name: `Save ${scope.toLowerCase()} default`, exact: true }).click(),
-  ]);
-  expect(response.ok()).toBe(true);
-  await expect(page.getByRole("status").filter({ hasText: /^Sharing default saved\.$/ }).first()).toBeVisible();
-  return response.request();
+  const { request } = await impactSubmit(page, target, sharingDefaultForm(scope), settingsCommit("set_sharing_default"));
+  return request;
+}
+/** The sharing panel's rows say who can change the defaults, the default and its source, both values and that past content does not change. */
+async function expectPanel(page: Page, policy: Policy) {
+  const panel = sharingPanel(page);
+  await expect(permissionRow(panel, "Who can change them")).toHaveText(policy.can_edit ? canEditDefaults : onlyAdminsCanEdit);
+  await expect(permissionRow(panel, "Default")).toHaveText(policy.effective_default === null ? noDefault : `${policy.effective_default} (${policy.source})`);
+  await expect(permissionRow(panel, "Workspace default")).toHaveText(policy.workspace_default ?? "Not set");
+  await expect(permissionRow(panel, "Topic default")).toHaveText(policy.topic_default ?? "Not set");
+  await expect(permissionRow(panel, "Past content")).toHaveText(pastContent);
 }
 async function privateAi(page: Page, question: string, insight: string) {
   await openSession(page, "always");

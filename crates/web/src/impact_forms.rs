@@ -86,6 +86,9 @@ pub(crate) fn impact_reads(
         executions,
         artifacts: None,
         handoff: None,
+        client_relay: None,
+        sharing_policy: None,
+        notifications: None,
     }
 }
 
@@ -107,6 +110,9 @@ pub(crate) fn execution_reads(
         executions: Some(executions),
         artifacts: None,
         handoff: None,
+        client_relay: None,
+        sharing_policy: None,
+        notifications: None,
     }
 }
 

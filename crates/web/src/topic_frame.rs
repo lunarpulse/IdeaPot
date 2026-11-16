@@ -1,16 +1,19 @@
 //! What the screens of one topic (overview, evidence and claims,
-//! understanding and stance, decision, concepts, impact, artifacts) share. The
-//! `TopicFrame` layout in `routes` reads the topic once and owns the
-//! workbench read, the private AI session and the sharing selection; moving
-//! between areas never reads them again and keeps the person's drafts,
-//! content view and selections. The concepts read starts the first time the
-//! concepts screen opens, the impact and executions reads the first time the
-//! impact screen opens, the attention list's read (with its read marks) the
-//! first time the overview or the impact screen opens, the artifacts and
-//! handoff reads the first time either screen of the artifacts area (the
-//! artifacts or the handoff screen) opens; each then lives with the frame,
-//! and so does the external handoff's state (its choice, preview and kept
-//! requests).
+//! understanding and stance, decision, concepts, impact, artifacts, client
+//! relay, settings) share. The `TopicFrame` layout in `routes` reads the
+//! topic once and owns the workbench read, the private AI session and the
+//! sharing selection; moving between areas never reads them again and keeps
+//! the person's drafts, content view and selections. The concepts read
+//! starts the first time the concepts screen opens, the impact and
+//! executions reads the first time the impact screen opens, the attention
+//! list's read (with its read marks) the first time the overview or the
+//! impact screen opens, the artifacts and handoff reads the first time
+//! either screen of the artifacts area (the artifacts or the handoff screen)
+//! opens, the client relay read the first time the client relay screen
+//! opens, the client relay summary read the first time the overview opens,
+//! and the sharing policy and notification settings reads the first time
+//! the settings screen opens; each then lives with the frame, and so does
+//! the external handoff's state (its choice, preview and kept requests).
 
 use std::future::Future;
 use std::rc::Rc;
@@ -19,12 +22,14 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::TopicAgreementWire;
 use ideapot_wire::artifact::ArtifactsWire;
+use ideapot_wire::client_relay::{ClientRelaySummaryWire, ClientRelayWire};
 use ideapot_wire::concept::ConceptsWire;
 use ideapot_wire::delivery::HandoffCandidatesWire;
 use ideapot_wire::execution::ExecutionsWire;
 use ideapot_wire::impact::ImpactReviewWire;
 use ideapot_wire::understanding::TopicUnderstandingWire;
 use ideapot_wire::workbench::TopicWorkbenchWire;
+use ideapot_wire::{NotificationSettingsWire, SharingPolicyWire};
 
 use crate::context_header::{RefusedTopic, TopicContext};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
@@ -86,6 +91,19 @@ pub(crate) type ImpactSnapshot = PanelSnapshot<ImpactReviewWire>;
 pub(crate) type ExecutionsSnapshot = PanelSnapshot<ExecutionsWire>;
 pub(crate) type ArtifactsSnapshot = PanelSnapshot<ArtifactsWire>;
 pub(crate) type HandoffSnapshot = PanelSnapshot<HandoffCandidatesWire>;
+pub(crate) type ClientRelaySnapshot = PanelSnapshot<ClientRelayWire>;
+pub(crate) type RelaySummarySnapshot = PanelSnapshot<ClientRelaySummaryWire>;
+
+/// One applied read of a read that is not reflected (it has no cursor and
+/// no live update): the wire value and the reload generation it was made
+/// under.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PlainSnapshot<W> {
+    pub(crate) data: Rc<W>,
+    pub(crate) reload: u64,
+}
+
+pub(crate) type SharingPolicySnapshot = PlainSnapshot<SharingPolicyWire>;
 
 /// The reads the frame makes, each with its own runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +118,9 @@ pub(crate) enum FrameRead {
     Attention,
     Artifacts,
     Handoff,
+    ClientRelay,
+    ClientRelaySummary,
+    SharingPolicy,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,19 +133,36 @@ struct Runs {
 
 /// One refusal for the whole frame. A coded refusal of ANY read (the topic,
 /// the workbench, the understanding, the agreement, the concepts, the impact,
-/// the executions, the attention, the artifacts or the handoff read) latches
-/// it; while latched nothing protected is shown, whatever any resource still
+/// the executions, the attention, the artifacts, the handoff, the client
+/// relay, the client relay summary or the sharing policy read) latches it;
+/// while latched nothing protected is shown, whatever any resource still
 /// holds. It lifts only when every read has produced a successful result from
 /// a run that started after the refusal, so a cached pre-refusal result can
 /// never bring the frame back. A read that never ran (the concepts read
 /// before its screen first opened, the impact and executions reads before the
 /// impact screen first opened, the attention read before the overview or the
 /// impact area first opened, the artifacts and handoff reads before a screen
-/// of the artifacts area first opened) holds nothing back.
+/// of the artifacts area first opened, the client relay read before its
+/// screen first opened, the summary read before the overview first opened,
+/// the sharing policy read before the settings screen first opened) holds
+/// nothing back. The person's notification settings are no read of the
+/// topic and never latch it. A `Topic` change (a member admitted again is
+/// told by one) starts every started read again while the frame is refused:
+/// the reads that follow no `Topic` change by recovery; a refusal that lands
+/// after such a change from a run that started before it starts the panel
+/// reads again once by recovery too (see [`Recovery`]).
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(crate) struct FrameLatch {
-    runs: [Runs; 10],
+    runs: [Runs; 13],
     refusal: Option<Refusal>,
+    /// How many refusals have latched the frame: the refusal in force is the
+    /// latest of them.
+    refusals: u64,
+    /// The latest `Topic` change (its cursor) that the refusal in force is
+    /// older than: a read's refused run started before it, so access may
+    /// have come back since and every started read runs once again for it
+    /// (see [`Recovery`]).
+    recovering: Option<String>,
 }
 
 impl FrameLatch {
@@ -162,9 +200,15 @@ impl FrameLatch {
     /// A coded refusal was seen: results of runs started so far cannot lift it.
     pub(crate) fn refuse(&mut self, refusal: Refusal) {
         self.refusal = Some(refusal);
+        self.refusals += 1;
+        self.recovering = None;
         for runs in &mut self.runs {
             runs.need = runs.started;
         }
+    }
+    /// The refusal in force (its number among the refusals), if any.
+    fn episode(&self) -> Option<u64> {
+        self.in_force().map(|_| self.refusals)
     }
     /// The refusal in force, if it has not been lifted by fresh reads of all.
     pub(crate) fn in_force(&self) -> Option<Refusal> {
@@ -387,6 +431,152 @@ pub(crate) struct ReadTriggers {
     pub(crate) active: Option<Signal<bool>>,
 }
 
+/// The kinds of change after which access to the topic may have come back:
+/// a member admitted again is told by a `Topic` change (and the global ones
+/// the live connection sends to every read).
+const RECOVERY_KINDS: &[ideapot_wire::ChangeKind] = &[ideapot_wire::ChangeKind::Topic];
+
+/// What starts a read again when access to its topic may have come back
+/// though its own triggers would not start it (the client relay summary
+/// read follows no `Topic` change, the sharing policy read no live change at
+/// all): a refusal must lift once each started read succeeds again after it,
+/// and the refusal screen has no Read again. Recovery only: such a change
+/// starts the read again only while the frame is refused or the read's
+/// latest run failed, never a healthy read.
+///
+/// A refusal can also land after the change that lifts it: a run that
+/// started before the change (one started again by the removal) answers
+/// `not found` after it. Recovery therefore looks again at the latest
+/// change whenever the frame's refusal or the read's failure changes, not
+/// only when a change arrives. Once the frame is refused, the read whose
+/// refused run is older than the change marks it in the latch
+/// ([`FrameLatch::recovering`]) and every started read runs once again for
+/// it, those that followed the change too: their runs started before the
+/// refusal. A change starts at most one recovery run of a read while the
+/// frame is not refused and at most one more while a refusal older than it
+/// is in force (a run started before that refusal cannot lift it).
+#[derive(Clone, Copy)]
+struct Recovery {
+    /// The latest change of [`RECOVERY_KINDS`] of the topic (its cursor).
+    change: Memo<Option<String>>,
+    /// Counts the recovery runs: the read's resource follows it.
+    runs: Signal<u64>,
+    /// What the read's recovery keeps of the changes and of its runs.
+    marks: CopyValue<RecoveryMarks>,
+}
+
+/// What a read's recovery keeps of the `Topic` changes and of its runs (no
+/// render follows it). A refusal is named by its number in the latch
+/// ([`FrameLatch::episode`]; `None`: the frame was not refused).
+#[derive(Default)]
+struct RecoveryMarks {
+    /// The change in force when the read's latest run started: a failure of
+    /// that run is not older than it.
+    reflected: Option<String>,
+    /// The latest change seen and the refusal in force then (that refusal
+    /// is older than the change).
+    arrived: Option<(String, Option<u64>)>,
+    /// The latest change that started a recovery run, and the refusal in
+    /// force then: the two start no other.
+    consumed: Option<(String, Option<u64>)>,
+}
+
+fn use_recovery(topic_id: &str) -> Recovery {
+    Recovery {
+        change: crate::live_updates::use_minimum(Some(topic_id.to_owned()), RECOVERY_KINDS),
+        runs: use_signal(|| 0_u64),
+        marks: use_hook(|| CopyValue::new(RecoveryMarks::default())),
+    }
+}
+
+impl Recovery {
+    /// A run of the read starts: it reflects the change in force.
+    fn run_started(self) {
+        let mut marks = self.marks;
+        marks.write().reflected = self.change.peek().clone();
+    }
+}
+
+/// Starts a recovery run of `resource` (see [`Recovery`]) for the latest
+/// change of `recovery.change`, looked at again whenever the change, the
+/// frame's refusal or the read's failure changes, if the read has started
+/// and either its latest run failed and started before the change, or the
+/// frame's refusal is older than the change (it was refused when the change
+/// arrived, or a read's refused run started before it). A change the read's
+/// own kinds follow (`own` is the read's own minimum, `None` for a read with
+/// no live kinds) starts it anyway: no recovery run then, unless the refusal
+/// landed after that run started. `refused` tells a refusal of the read.
+fn use_recovery_runs<T: 'static>(
+    recovery: Recovery,
+    own: Option<Memo<Option<String>>>,
+    active: Option<Signal<bool>>,
+    mut latch: Signal<FrameLatch>,
+    resource: Resource<ReadResult<T>>,
+    refused: Refused,
+) {
+    let Recovery {
+        change,
+        mut runs,
+        mut marks,
+    } = recovery;
+    // The effect follows the frame's refusal and the read's failure too, so a
+    // refusal that lands after the change is looked at again.
+    let frame_state = use_memo(move || {
+        let latch = latch.read();
+        (latch.episode(), latch.recovering.clone())
+    });
+    // `None`: the latest run answered (or none has); else whether its
+    // failure is a refusal.
+    let latest_failure = use_memo(move || match &*resource.read() {
+        Some(Err(error)) => Some(refused(error).is_some()),
+        _ => None,
+    });
+    use_effect(move || {
+        let Some(cursor) = change() else {
+            return;
+        };
+        let (episode, recovering) = frame_state();
+        let failure = latest_failure();
+        let frame_refused = episode.is_some();
+        let refused_before = {
+            let mut marks = marks.write();
+            let arrived = match &marks.arrived {
+                Some((seen, refusal)) if *seen == cursor => *refusal,
+                _ => {
+                    marks.arrived = Some((cursor.clone(), episode));
+                    episode
+                }
+            };
+            frame_refused && arrived == episode
+        };
+        let started = active.is_none_or(|active| *active.peek());
+        let key = (cursor, episode);
+        if !started || marks.peek().consumed.as_ref() == Some(&key) {
+            return;
+        }
+        let cursor = &key.0;
+        let followed = own.is_some_and(|own| own.peek().as_ref() == Some(cursor));
+        // The read's latest run failed and started before the change.
+        let stale =
+            failure.is_some() && !followed && marks.peek().reflected.as_ref() != Some(cursor);
+        let refusal = failure == Some(true);
+        if stale && refusal && frame_refused && recovering.as_ref() != Some(cursor) {
+            latch.write().recovering = Some(cursor.clone());
+        }
+        // A read that saw the change while refused and follows it ran
+        // again after the refusal by its own kinds.
+        let lifting = frame_refused
+            && (refused_before || recovering.as_ref() == Some(cursor))
+            && !(followed && refused_before);
+        // A refused run waits for the frame to latch: a run started before
+        // the refusal cannot lift it.
+        if (stale && (frame_refused || !refusal)) || lifting {
+            marks.write().consumed = Some(key);
+            runs += 1;
+        }
+    });
+}
+
 /// [`use_panel_read`] for a read that may start only once `active` is set
 /// (its screen opened) and then follows the same triggers. Before that no
 /// request is made and no run counts in the latch.
@@ -410,12 +600,25 @@ where
     } = triggers;
     let mut live = use_context::<crate::live_updates::LiveState>();
     let minimum = crate::live_updates::use_minimum(Some(topic_id.clone()), kinds);
+    let recovery = use_recovery(&topic_id);
+    let recovered = use_hook(|| Rc::new(std::cell::Cell::new(0_u64)));
     let resource = use_resource(use_reactive!(|topic_id| {
         let started = active.is_none_or(|active| active());
         let _revision = revision();
         let reload = reload();
         let minimum = minimum();
-        let run = started.then(|| latch.write().start(read));
+        // A recovery run reflects the change after which access may have
+        // come back.
+        let recovering = (recovery.runs)();
+        let minimum = if recovered.replace(recovering) == recovering {
+            minimum
+        } else {
+            recovery.change.peek().clone()
+        };
+        let run = started.then(|| {
+            recovery.run_started();
+            latch.write().start(read)
+        });
         async move {
             // Not started: no request, and no answer until the screen opens
             // (the next run replaces this one).
@@ -451,6 +654,14 @@ where
             state.set(next);
         }
     });
+    use_recovery_runs(
+        recovery,
+        Some(minimum),
+        active,
+        latch,
+        resource,
+        panel_read_refused,
+    );
     PanelRead {
         resource,
         state,
@@ -624,8 +835,339 @@ where
     )
 }
 
-/// The panels', the concepts screen's, the impact screen's and the artifacts
-/// area's reads and forms the frame owns.
+/// The frame's client relay read: it starts the first time the client relay
+/// screen opens (`active`) and then again with a confirmed S-11 command
+/// (`revision`), the header's Read again (`reload`) and every live change
+/// of the client relay's kinds; a failed refresh keeps the last applied read
+/// and a coded refusal (the bare `not found` included) drops it and latches
+/// the frame.
+pub(crate) fn use_client_relay_read(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+) -> PanelRead<ClientRelaySnapshot> {
+    use_client_relay_read_from(
+        topic_id,
+        triggers,
+        latch,
+        crate::client_relay::read_client_relay_reflected,
+    )
+}
+
+/// [`use_client_relay_read`] with the reflected read it makes (the tests
+/// stand in for the server's).
+pub(crate) fn use_client_relay_read_from<F, Fut>(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<ClientRelaySnapshot>
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<ideapot_wire::ReflectedReadWire<ClientRelayWire>, ServerFnError>>
+        + 'static,
+{
+    use_panel_read_while(
+        FrameRead::ClientRelay,
+        crate::client_relay::CLIENT_RELAY_KINDS,
+        topic_id,
+        triggers,
+        latch,
+        fetch,
+    )
+}
+
+/// The frame's client relay summary read (the overview's line): it starts
+/// the first time the overview opens (`active`) and then again with a
+/// confirmed S-11 command, the header's Read again and every live change of
+/// the summary's kinds; a `Topic` change starts it again only while the
+/// frame is refused or the read failed (see [`Recovery`]).
+pub(crate) fn use_relay_summary_read(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+) -> PanelRead<RelaySummarySnapshot> {
+    use_relay_summary_read_from(
+        topic_id,
+        triggers,
+        latch,
+        crate::client_relay::read_client_relay_summary_reflected,
+    )
+}
+
+/// [`use_relay_summary_read`] with the reflected read it makes (the tests
+/// stand in for the server's).
+pub(crate) fn use_relay_summary_read_from<F, Fut>(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<RelaySummarySnapshot>
+where
+    F: Fn(String, Option<String>) -> Fut + Copy + 'static,
+    Fut: Future<
+            Output = Result<ideapot_wire::ReflectedReadWire<ClientRelaySummaryWire>, ServerFnError>,
+        > + 'static,
+{
+    use_panel_read_while(
+        FrameRead::ClientRelaySummary,
+        crate::client_relay::CLIENT_RELAY_SUMMARY_KINDS,
+        topic_id,
+        triggers,
+        latch,
+        fetch,
+    )
+}
+
+/// One of the frame's reads that is not reflected (`fetch` answers the wire
+/// value alone): the same lazy start as [`use_panel_read_while`] (nothing is
+/// requested and no run counts in the latch before `active` is set), the
+/// same latch, refusal and retained read, started again by `revision` and
+/// `reload`; there is no live update to follow, but a `Topic` change starts
+/// a refused or failed read again (see [`Recovery`]).
+pub(crate) fn use_plain_panel_read_while<W, F, Fut>(
+    read: FrameRead,
+    topic_id: String,
+    triggers: ReadTriggers,
+    mut latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<PlainSnapshot<W>>
+where
+    W: PartialEq + 'static,
+    F: Fn(String) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<W, ServerFnError>> + 'static,
+{
+    let ReadTriggers {
+        revision,
+        reload,
+        active,
+    } = triggers;
+    let recovery = use_recovery(&topic_id);
+    let resource = use_resource(use_reactive!(|topic_id| {
+        let started = active.is_none_or(|active| active());
+        let _revision = revision();
+        let reload = reload();
+        let _recovery = (recovery.runs)();
+        let run = started.then(|| {
+            recovery.run_started();
+            latch.write().start(read)
+        });
+        async move {
+            // Not started: no request, and no answer until the screen opens
+            // (the next run replaces this one).
+            let Some(run) = run else {
+                return std::future::pending().await;
+            };
+            let result = fetch(topic_id.clone()).await.map(|data| {
+                Rc::new(PlainSnapshot {
+                    data: Rc::new(data),
+                    reload,
+                })
+            });
+            latch.write().done(read, run, result.is_ok());
+            result
+        }
+    }));
+    let mut state = use_signal(ReadState::default);
+    use_effect(move || {
+        let response = resource.read();
+        let Some(result) = &*response else {
+            return;
+        };
+        let mut next = state.peek().clone();
+        next.apply(result, panel_read_refused);
+        if *state.peek() != next {
+            state.set(next);
+        }
+    });
+    use_recovery_runs(recovery, None, active, latch, resource, panel_read_refused);
+    PanelRead {
+        resource,
+        state,
+        latch,
+        refused: panel_read_refused,
+        active,
+    }
+}
+
+/// The frame's sharing policy read (the settings screen's sharing
+/// defaults): it starts the first time the settings screen opens (`active`)
+/// and then again with a confirmed save (`revision`) and the header's Read
+/// again (`reload`); the server sends no live change of it, but a `Topic`
+/// change starts it again while the frame is refused or the read failed
+/// (see [`Recovery`]). A coded refusal (the bare `not found` included) drops
+/// it and latches the frame; `denied` and `unavailable` are transient
+/// failures that keep the last read.
+pub(crate) fn use_sharing_policy_read(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+) -> PanelRead<SharingPolicySnapshot> {
+    use_sharing_policy_read_from(
+        topic_id,
+        triggers,
+        latch,
+        crate::sharing_policy::read_sharing_policy,
+    )
+}
+
+/// [`use_sharing_policy_read`] with the read it makes (the tests stand in
+/// for the server's).
+pub(crate) fn use_sharing_policy_read_from<F, Fut>(
+    topic_id: String,
+    triggers: ReadTriggers,
+    latch: Signal<FrameLatch>,
+    fetch: F,
+) -> PanelRead<SharingPolicySnapshot>
+where
+    F: Fn(String) -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<SharingPolicyWire, ServerFnError>> + 'static,
+{
+    use_plain_panel_read_while(FrameRead::SharingPolicy, topic_id, triggers, latch, fetch)
+}
+
+/// The person's own notification settings, read for the settings screen.
+/// They belong to the person, not to the topic: the read is outside the
+/// frame's latch and refusal (a failure is said in its panel and makes the
+/// header's line not current, nothing more). It starts the first time the
+/// settings screen opens (`active`) and then again with a confirmed save
+/// (`revision`) and the header's Read again (`reload`). The last
+/// successful read stays shown through a failed one (see [`ReadState`]).
+#[derive(Clone, Copy)]
+pub(crate) struct NotificationRead {
+    pub(crate) resource: Resource<ReadResult<NotificationSettingsWire>>,
+    pub(crate) state: Signal<ReadState<NotificationSettingsWire>>,
+    pub(crate) active: Signal<bool>,
+}
+
+/// No failure of the person's notification read is a refusal of the topic.
+fn never_refused(_: &ServerFnError) -> Option<Refusal> {
+    None
+}
+
+impl NotificationRead {
+    /// The settings of the last successful read, through a failed read
+    /// again; none before one answered or while the first one failed (the
+    /// panel then says the settings could not be read).
+    pub(crate) fn settings(&self) -> Option<NotificationSettingsWire> {
+        self.state
+            .read()
+            .view(self.resource.read_unchecked().as_ref(), never_refused)
+            .map(|settings| *settings)
+    }
+
+    /// Whether the latest read failed.
+    pub(crate) fn failed(&self) -> bool {
+        matches!(&*self.resource.read_unchecked(), Some(Err(_)))
+    }
+
+    /// Whether this read failed and whether one is under way; a read that
+    /// has not started is neither.
+    pub(crate) fn status(&self) -> ReadStatus {
+        let started = (self.active)();
+        ReadStatus {
+            failed: started && self.failed(),
+            updating: started && !self.resource.finished(),
+        }
+    }
+}
+
+/// The person's notification settings read (see [`NotificationRead`]):
+/// started by `active`, then again by `revision` and `reload`.
+pub(crate) fn use_notification_read(
+    revision: Signal<u64>,
+    reload: Signal<u64>,
+    active: Signal<bool>,
+) -> NotificationRead {
+    use_notification_read_from(
+        revision,
+        reload,
+        active,
+        crate::attention::read_notification_settings,
+    )
+}
+
+/// [`use_notification_read`] with the read it makes (the tests stand in
+/// for the server's).
+pub(crate) fn use_notification_read_from<F, Fut>(
+    revision: Signal<u64>,
+    reload: Signal<u64>,
+    active: Signal<bool>,
+    fetch: F,
+) -> NotificationRead
+where
+    F: Fn() -> Fut + Copy + 'static,
+    Fut: Future<Output = Result<NotificationSettingsWire, ServerFnError>> + 'static,
+{
+    let resource = use_resource(move || {
+        let started = active();
+        let _revision = revision();
+        let _reload = reload();
+        async move {
+            // Not started: no request until the settings screen opens.
+            if !started {
+                return std::future::pending().await;
+            }
+            fetch().await.map(Rc::new)
+        }
+    });
+    let mut state = use_signal(ReadState::default);
+    use_effect(move || {
+        let response = resource.read();
+        let Some(result) = &*response else {
+            return;
+        };
+        let mut next = state.peek().clone();
+        next.apply(result, never_refused);
+        if *state.peek() != next {
+            state.set(next);
+        }
+    });
+    NotificationRead {
+        resource,
+        state,
+        active,
+    }
+}
+
+/// The client relay, summary and sharing policy reads of a test frame whose
+/// screens never opened: they never start (and so never answer).
+#[cfg(test)]
+pub(crate) struct UnstartedReads {
+    pub(crate) client_relay: PanelRead<ClientRelaySnapshot>,
+    pub(crate) client_relay_summary: PanelRead<RelaySummarySnapshot>,
+    pub(crate) sharing_policy: PanelRead<SharingPolicySnapshot>,
+}
+
+/// [`UnstartedReads`] in `latch`, made the way the frame makes them.
+#[cfg(test)]
+pub(crate) fn use_unstarted_reads(latch: Signal<FrameLatch>) -> UnstartedReads {
+    async fn never<W>(
+        _topic: String,
+        _minimum: Option<String>,
+    ) -> Result<ideapot_wire::ReflectedReadWire<W>, ServerFnError> {
+        std::future::pending().await
+    }
+    let triggers = ReadTriggers {
+        revision: use_signal(|| 0_u64),
+        reload: use_signal(|| 0_u64),
+        active: Some(use_signal(|| false)),
+    };
+    UnstartedReads {
+        client_relay: use_client_relay_read_from("topic".into(), triggers, latch, never),
+        client_relay_summary: use_relay_summary_read_from("topic".into(), triggers, latch, never),
+        sharing_policy: use_sharing_policy_read_from(
+            "topic".into(),
+            triggers,
+            latch,
+            |_topic: String| std::future::pending(),
+        ),
+    }
+}
+
+/// The panels', the concepts screen's, the impact screen's, the artifacts
+/// area's, the client relay screen's and the settings screen's reads and
+/// forms the frame owns.
 #[derive(Clone, Copy)]
 pub(crate) struct PanelFrame {
     pub(crate) understanding: PanelRead<UnderstandingSnapshot>,
@@ -638,11 +1180,20 @@ pub(crate) struct PanelFrame {
     /// The artifacts and handoff reads (they may not have started yet).
     pub(crate) artifacts: PanelRead<ArtifactsSnapshot>,
     pub(crate) handoff_read: PanelRead<HandoffSnapshot>,
+    /// The client relay and client relay summary reads and the sharing
+    /// policy read (they may not have started yet).
+    pub(crate) client_relay: PanelRead<ClientRelaySnapshot>,
+    pub(crate) client_relay_summary: PanelRead<RelaySummarySnapshot>,
+    pub(crate) sharing_policy: PanelRead<SharingPolicySnapshot>,
     pub(crate) understanding_forms: crate::understanding_forms::UnderstandingForms,
     pub(crate) agreement_forms: crate::agreement_forms::AgreementForms,
     pub(crate) concept_forms: crate::concept_forms::ConceptForms,
     pub(crate) impact_forms: crate::impact_forms::ImpactForms,
     pub(crate) artifact_forms: crate::artifact_forms::ArtifactForms,
+    /// The S-11 forms, the result preview and the receipts.
+    pub(crate) client_relay_forms: crate::client_relay_forms::ClientRelayForms,
+    /// The S-12 forms (the two sharing defaults and the notifications).
+    pub(crate) settings_forms: crate::settings_forms::SettingsForms,
     /// The external handoff's choice, preview and requests (and the app
     /// layout's kept requests of the topic).
     pub(crate) handoff: crate::handoff_forms::HandoffState,
@@ -660,14 +1211,16 @@ pub(crate) struct PanelFrame {
 
 /// The frame's one reaction to a coded refusal of any of its reads: the
 /// refusal latches the frame (see [`FrameLatch`]), every retained read (the
-/// concepts, impact, executions, attention, artifacts and handoff reads' too,
-/// once started) is dropped, the attention list's read marks and
-/// announcements are cleared and the S-07, S-08, S-06, S-09 and S-10 drafts
-/// and requests are cleared, the handoff's kept requests of the topic in the
-/// app layout included. `earlier` is
-/// the fresh refusal of the topic and workbench reads (`purge_workbench` drops
-/// the workbench's retained read), `held` the workbench's refusal in force.
-/// Returns the refusal in force, the one the refusal screen shows.
+/// concepts, impact, executions, attention, artifacts, handoff, client relay,
+/// client relay summary and sharing policy reads' too, once started) is
+/// dropped, the attention list's read marks and announcements are cleared
+/// and the S-07, S-08, S-06, S-09, S-10 and S-11 drafts and requests (and
+/// the S-11 result preview) are cleared, the handoff's kept requests of the
+/// topic in the app layout included.
+/// `earlier` is the fresh refusal of the topic and workbench reads
+/// (`purge_workbench` drops the workbench's retained read), `held` the
+/// workbench's refusal in force. Returns the refusal in force, the one the
+/// refusal screen shows.
 pub(crate) fn use_frame_refusal(
     earlier: Option<Refusal>,
     held: Option<Refusal>,
@@ -683,11 +1236,16 @@ pub(crate) fn use_frame_refusal(
         executions,
         artifacts,
         handoff_read,
+        client_relay,
+        client_relay_summary,
+        sharing_policy,
         understanding_forms,
         agreement_forms,
         concept_forms,
         impact_forms,
         artifact_forms,
+        client_relay_forms,
+        settings_forms,
         handoff,
         assistant,
         sharing,
@@ -704,7 +1262,10 @@ pub(crate) fn use_frame_refusal(
         .or(executions.latest_refusal())
         .or(attention.read.latest_refusal())
         .or(artifacts.latest_refusal())
-        .or(handoff_read.latest_refusal());
+        .or(handoff_read.latest_refusal())
+        .or(client_relay.latest_refusal())
+        .or(client_relay_summary.latest_refusal())
+        .or(sharing_policy.latest_refusal());
     let in_force = fresh
         .or(held)
         .or(understanding.refusal())
@@ -714,7 +1275,10 @@ pub(crate) fn use_frame_refusal(
         .or(executions.refusal())
         .or(attention.read.refusal())
         .or(artifacts.refusal())
-        .or(handoff_read.refusal());
+        .or(handoff_read.refusal())
+        .or(client_relay.refusal())
+        .or(client_relay_summary.refusal())
+        .or(sharing_policy.refusal());
     let mut latch = latch;
     use_effect(use_reactive!(|fresh| {
         if let Some(refusal) = fresh {
@@ -752,12 +1316,26 @@ pub(crate) fn use_frame_refusal(
                     let mut retained = handoff_read.state;
                     retained.write().purge(refusal);
                 }
+                if client_relay.started() {
+                    let mut retained = client_relay.state;
+                    retained.write().purge(refusal);
+                }
+                if client_relay_summary.started() {
+                    let mut retained = client_relay_summary.state;
+                    retained.write().purge(refusal);
+                }
+                if sharing_policy.started() {
+                    let mut retained = sharing_policy.state;
+                    retained.write().purge(refusal);
+                }
                 attention.reset();
                 understanding_forms.reset();
                 agreement_forms.reset();
                 concept_forms.reset();
                 impact_forms.reset();
                 artifact_forms.reset();
+                client_relay_forms.reset();
+                settings_forms.reset();
                 handoff.reset();
                 assistant.reset();
                 sharing.reset();
@@ -803,10 +1381,10 @@ pub(crate) struct ReadStatus {
 }
 
 /// The header's one line of how current the screens are: a failed read of ANY
-/// of the frame's ten reads makes it "not current" (the last read stays on
-/// screen), a read under way "updating" (a read that has not started is
-/// neither).
-pub(crate) fn frame_freshness(reads: [ReadStatus; 10]) -> crate::context_header::Freshness {
+/// of the frame's thirteen reads or of the person's notification settings
+/// makes it "not current" (the last read stays on screen), a read under way
+/// "updating" (a read that has not started is neither).
+pub(crate) fn frame_freshness(reads: [ReadStatus; 14]) -> crate::context_header::Freshness {
     use crate::context_header::Freshness;
     if reads.iter().any(|read| read.failed) {
         Freshness::NotCurrent
@@ -960,6 +1538,33 @@ pub(crate) struct TopicFrameState {
     /// statements, kept beyond the handoff screen; a settled command starts
     /// the handoff read again.
     pub(crate) handoff: crate::handoff_forms::HandoffState,
+    /// The client relay read, started the first time the client relay
+    /// screen opens (`client_relay_active`, set by that screen and never
+    /// cleared while the frame lives): a later confirmation, read again,
+    /// live change or refusal is seen after the screen is left. A confirmed
+    /// S-11 command reads it and the summary again (`client_relay_revision`).
+    pub(crate) client_relay: PanelRead<ClientRelaySnapshot>,
+    pub(crate) client_relay_active: Signal<bool>,
+    /// The states of the S-11 forms (the question, the opinion, and each
+    /// question's answer, relay and no response and each statement's
+    /// correction and later statement), the result preview and the last
+    /// receipt of each form, kept beyond the client relay screen; a
+    /// confirmed one reads the client relay and its summary again.
+    pub(crate) client_relay_forms: crate::client_relay_forms::ClientRelayForms,
+    /// The client relay summary read (the overview's line), started the
+    /// first time the overview opens (`relay_summary_active`).
+    pub(crate) client_relay_summary: PanelRead<RelaySummarySnapshot>,
+    pub(crate) relay_summary_active: Signal<bool>,
+    /// The sharing policy read and the person's notification settings read,
+    /// started the first time the settings screen opens (`settings_active`);
+    /// a confirmed save reads both again (`settings_revision`).
+    pub(crate) sharing_policy: PanelRead<SharingPolicySnapshot>,
+    pub(crate) notifications: NotificationRead,
+    pub(crate) settings_active: Signal<bool>,
+    /// The S-12 forms: the drafts, retained requests and open forms of the
+    /// two sharing defaults and the notification settings, kept beyond the
+    /// settings screen; a confirmed save reads the settings again.
+    pub(crate) settings_forms: crate::settings_forms::SettingsForms,
     /// Opens the sharing preview for one material.
     pub(crate) share_material: Callback<Uuid>,
 }
@@ -1010,7 +1615,7 @@ pub(crate) fn AreaPending() -> Element {
 mod tests {
     use super::*;
 
-    const READS: [FrameRead; 10] = [
+    const READS: [FrameRead; 13] = [
         FrameRead::Topic,
         FrameRead::Workbench,
         FrameRead::Understanding,
@@ -1021,9 +1626,12 @@ mod tests {
         FrameRead::Attention,
         FrameRead::Artifacts,
         FrameRead::Handoff,
+        FrameRead::ClientRelay,
+        FrameRead::ClientRelaySummary,
+        FrameRead::SharingPolicy,
     ];
 
-    /// A frame whose ten reads each finished well once.
+    /// A frame whose thirteen reads each finished well once.
     fn every_read_ok() -> FrameLatch {
         let mut latch = FrameLatch::default();
         for read in READS {
@@ -1119,6 +1727,9 @@ mod tests {
             FrameRead::Attention,
             FrameRead::Artifacts,
             FrameRead::Handoff,
+            FrameRead::ClientRelay,
+            FrameRead::ClientRelaySummary,
+            FrameRead::SharingPolicy,
         ] {
             // Positive control: once the read has started, the refusal waits
             // for it too.
@@ -1249,11 +1860,11 @@ mod tests {
         use crate::context_header::Freshness;
         let fine = status(false, false);
         // Positive control: nothing failing or under way is current.
-        assert_eq!(frame_freshness([fine; 10]), Freshness::Current);
-        // A failure of any one of the ten reads, the workbench read being
-        // fine, is not current.
-        for failing in 0..10 {
-            let mut reads = [fine; 10];
+        assert_eq!(frame_freshness([fine; 14]), Freshness::Current);
+        // A failure of any one of the fourteen reads, the workbench read
+        // being fine, is not current.
+        for failing in 0..14 {
+            let mut reads = [fine; 14];
             reads[failing] = status(true, false);
             assert_eq!(
                 frame_freshness(reads),
@@ -1262,15 +1873,15 @@ mod tests {
             );
         }
         // A read under way is updating, and a failure wins over it.
-        for updating in 0..10 {
-            let mut reads = [fine; 10];
+        for updating in 0..14 {
+            let mut reads = [fine; 14];
             reads[updating] = status(false, true);
             assert_eq!(
                 frame_freshness(reads),
                 Freshness::Updating,
                 "read {updating}"
             );
-            reads[(updating + 1) % 10] = status(true, false);
+            reads[(updating + 1) % 14] = status(true, false);
             assert_eq!(frame_freshness(reads), Freshness::NotCurrent);
         }
     }
@@ -1378,7 +1989,10 @@ mod tests {
         /// 0: no read is refused, 1: the understanding read, 2: the agreement
         /// read, 3: the concepts read, 4: the impact read, 5: the executions
         /// read, 6: the attention read (7: it fails in passing), 8: the
-        /// artifacts read, 9: the handoff read (10: it fails in passing).
+        /// artifacts read, 9: the handoff read (10: it fails in passing), 11:
+        /// the client relay read, 12: the client relay summary read, 13: the
+        /// sharing policy read (14: it fails in passing, `denied`), 15: the
+        /// client relay read fails in passing.
         refusing: Signal<u8>,
         /// Whether the concepts screen has opened (the concepts read runs).
         concepts_active: Signal<bool>,
@@ -1393,6 +2007,59 @@ mod tests {
         artifacts_active: Signal<bool>,
     }
 
+    /// Which of the S-11 and S-12 screens have opened (their reads run);
+    /// none unless a test provides it.
+    #[derive(Clone, Copy)]
+    struct RelayOpened {
+        client_relay: Signal<bool>,
+        relay_summary: Signal<bool>,
+        settings: Signal<bool>,
+    }
+
+    fn relay_opened(client_relay: bool, relay_summary: bool, settings: bool) -> RelayOpened {
+        RelayOpened {
+            client_relay: Signal::new(client_relay),
+            relay_summary: Signal::new(relay_summary),
+            settings: Signal::new(settings),
+        }
+    }
+
+    thread_local! {
+        /// Whether the summary and policy reads of [`RefusalHarness`] hold
+        /// their answers back, and the wakers of the answers held.
+        static HELD: std::cell::RefCell<(bool, Vec<std::task::Waker>)> =
+            const { std::cell::RefCell::new((false, Vec::new())) };
+    }
+
+    /// Holds the answers of the summary and policy reads started from now on
+    /// (`true`) until it is called with `false`.
+    fn hold_answers(hold: bool) {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            held.0 = hold;
+            if !hold {
+                held.1.drain(..).for_each(std::task::Waker::wake);
+            }
+        });
+    }
+
+    /// Waits while the answers are held (see [`hold_answers`]), if they were
+    /// when the read started.
+    fn held_answer() -> impl Future<Output = ()> {
+        let held = HELD.with(|held| held.borrow().0);
+        std::future::poll_fn(move |cx| {
+            HELD.with(|state| {
+                let mut state = state.borrow_mut();
+                if held && state.0 {
+                    state.1.push(cx.waker().clone());
+                    std::task::Poll::Pending
+                } else {
+                    std::task::Poll::Ready(())
+                }
+            })
+        })
+    }
+
     /// The frame's panel reads, forms and refusal reaction, with a draft in
     /// each store, drawn as the facts the tests read.
     #[component]
@@ -1401,10 +2068,12 @@ mod tests {
         let understanding_revision = use_signal(|| 0_u64);
         let agreement_revision = use_signal(|| 0_u64);
         let refusing = probe.refusing;
+        // A topic id the live changes can name.
+        let topic = concepts_topic().to_string();
         let understanding = use_panel_read(
             FrameRead::Understanding,
             KINDS,
-            "topic".into(),
+            topic.clone(),
             understanding_revision,
             probe.reload,
             probe.latch,
@@ -1422,7 +2091,7 @@ mod tests {
         let agreement = use_panel_read(
             FrameRead::Agreement,
             KINDS,
-            "topic".into(),
+            topic.clone(),
             agreement_revision,
             probe.reload,
             probe.latch,
@@ -1438,7 +2107,7 @@ mod tests {
             },
         );
         let concepts = crate::relation_list::use_concepts_read_from(
-            "topic".into(),
+            topic.clone(),
             use_signal(|| 0_u64),
             probe.reload,
             probe.latch,
@@ -1460,7 +2129,7 @@ mod tests {
             active: Some(probe.impact_active),
         };
         let impact = use_impact_read_from(
-            "topic".into(),
+            topic.clone(),
             impact_triggers,
             probe.latch,
             move |_topic: String, _minimum: Option<String>| async move {
@@ -1475,7 +2144,7 @@ mod tests {
             },
         );
         let executions = use_executions_read_from(
-            "topic".into(),
+            topic.clone(),
             impact_triggers,
             probe.latch,
             move |_topic: String, _minimum: Option<String>| async move {
@@ -1491,7 +2160,7 @@ mod tests {
             },
         );
         let attention = crate::attention::use_topic_attention_from(
-            "topic".into(),
+            topic.clone(),
             probe.reload,
             probe.latch,
             probe.attention_active,
@@ -1522,7 +2191,7 @@ mod tests {
             active: Some(probe.artifacts_active),
         };
         let artifacts = use_artifacts_read_from(
-            "topic".into(),
+            topic.clone(),
             artifacts_triggers,
             probe.latch,
             move |_topic: String, _minimum: Option<String>| async move {
@@ -1537,7 +2206,7 @@ mod tests {
             },
         );
         let handoff_read = use_handoff_read_from(
-            "topic".into(),
+            topic.clone(),
             artifacts_triggers,
             probe.latch,
             move |_topic: String, _minimum: Option<String>| async move {
@@ -1551,6 +2220,75 @@ mod tests {
                         value: crate::form::tests::handoff_read(),
                         cursor: "c1".into(),
                     })
+                }
+            },
+        );
+        let provided = try_use_context::<RelayOpened>();
+        let opened = use_hook(|| provided.unwrap_or_else(|| relay_opened(false, false, false)));
+        let client_relay = use_client_relay_read_from(
+            topic.clone(),
+            ReadTriggers {
+                revision: use_signal(|| 0_u64),
+                reload: probe.reload,
+                active: Some(opened.client_relay),
+            },
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| async move {
+                match *refusing.peek() {
+                    11 => Err(coded()),
+                    15 => Err(ServerFnError::new("down")),
+                    _ => Ok(ideapot_wire::ReflectedReadWire::Ready {
+                        value: crate::form::tests::client_relay_read(),
+                        cursor: "c1".into(),
+                    }),
+                }
+            },
+        );
+        let client_relay_summary = use_relay_summary_read_from(
+            topic.clone(),
+            ReadTriggers {
+                revision: use_signal(|| 0_u64),
+                reload: probe.reload,
+                active: Some(opened.relay_summary),
+            },
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| {
+                // The answer is the one due when the read started.
+                let refused = *refusing.peek() == 12;
+                let held = held_answer();
+                async move {
+                    held.await;
+                    if refused {
+                        // The bare message the service refuses with.
+                        Err(ServerFnError::new(crate::command::NOT_FOUND))
+                    } else {
+                        Ok(ideapot_wire::ReflectedReadWire::Ready {
+                            value: relay_summary_read(),
+                            cursor: "c1".into(),
+                        })
+                    }
+                }
+            },
+        );
+        let sharing_policy = use_sharing_policy_read_from(
+            topic,
+            ReadTriggers {
+                revision: use_signal(|| 0_u64),
+                reload: probe.reload,
+                active: Some(opened.settings),
+            },
+            probe.latch,
+            move |_topic: String| {
+                let answer = *refusing.peek();
+                let held = held_answer();
+                async move {
+                    held.await;
+                    match answer {
+                        // The bare message the server refuses a non-member with.
+                        13 => Err(ServerFnError::new(crate::command::NOT_FOUND)),
+                        14 => Err(ServerFnError::new("denied")),
+                        _ => Ok(crate::form::tests::sharing_policy_read()),
+                    }
                 }
             },
         );
@@ -1649,11 +2387,18 @@ mod tests {
                 executions,
                 artifacts,
                 handoff_read,
+                client_relay,
+                client_relay_summary,
+                sharing_policy,
                 understanding_forms,
                 agreement_forms,
                 concept_forms,
                 impact_forms,
                 artifact_forms: crate::artifact_forms::use_artifact_forms(use_signal(|| 0_u64)),
+                client_relay_forms: crate::client_relay_forms::use_client_relay_forms(use_signal(
+                    || 0_u64,
+                )),
+                settings_forms: crate::settings_forms::use_settings_forms(use_signal(|| 0_u64)),
                 handoff: crate::handoff_forms::use_idle_handoff("topic".into()),
                 assistant,
                 sharing,
@@ -1712,7 +2457,7 @@ mod tests {
         let announcement_line = attention.announcement.read().clone();
         rsx! {
             p {
-                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm} concepts={concepts.snapshot().is_some()} concept_term={concept_term} concept_add_open={concept_add_open} corrected={corrected} impact={impact.snapshot().is_some()} executions={executions.snapshot().is_some()} attention={attention.read.snapshot().is_some()} marks=[{marks_line}] seen={seen_line} announcement={announcement_line} artifacts={artifacts.snapshot().is_some()} handoff={handoff_read.snapshot().is_some()}"
+                "refusal={refusal:?} understanding={understanding.snapshot().is_some()} agreement={agreement.snapshot().is_some()} stance_open={stance_open} statement_open={statement_open} pending={pending} question={question} session={session} selection={selection} open={open} composing={composing} notice={notice} outcome={outcome} check_draft={check_draft} adopting={adopting} suggestion={suggestion} confirm={confirm} concepts={concepts.snapshot().is_some()} concept_term={concept_term} concept_add_open={concept_add_open} corrected={corrected} impact={impact.snapshot().is_some()} executions={executions.snapshot().is_some()} attention={attention.read.snapshot().is_some()} marks=[{marks_line}] seen={seen_line} announcement={announcement_line} artifacts={artifacts.snapshot().is_some()} handoff={handoff_read.snapshot().is_some()} client_relay={client_relay.snapshot().is_some()} relay_summary={client_relay_summary.snapshot().is_some()} sharing_policy={sharing_policy.snapshot().is_some()}"
             }
         }
     }
@@ -2227,6 +2972,10 @@ mod tests {
             fine,
             fine,
             fine,
+            fine,
+            fine,
+            fine,
+            fine,
         ]);
         rsx! {
             p { "freshness={freshness:?}" }
@@ -2351,6 +3100,10 @@ mod tests {
             fine,
             fine,
             concepts.status(),
+            fine,
+            fine,
+            fine,
+            fine,
             fine,
             fine,
             fine,
@@ -2712,6 +3465,10 @@ mod tests {
             attention.read.status(),
             fine,
             fine,
+            fine,
+            fine,
+            fine,
+            fine,
         ]);
         rsx! {
             p { "freshness={freshness:?}" }
@@ -2925,6 +3682,10 @@ mod tests {
             fine,
             artifacts.status(),
             handoff_read.status(),
+            fine,
+            fine,
+            fine,
+            fine,
         ]);
         rsx! {
             p { "freshness={freshness:?}" }
@@ -3256,5 +4017,1010 @@ mod tests {
             );
             assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_none());
         }
+    }
+
+    // ── The client relay, summary, sharing policy and notification reads ──
+
+    fn relay_summary_read() -> ClientRelaySummaryWire {
+        ClientRelaySummaryWire {
+            schema_version: 1,
+            topic_version: 6,
+            read_at_micros: 0,
+            questions: 1,
+            unconfirmed_questions: 0,
+            no_response_questions: 0,
+            statements: 2,
+            official: None,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct RelayProbe {
+        reload: Signal<u64>,
+        relay_revision: Signal<u64>,
+        settings_revision: Signal<u64>,
+        opened: RelayOpened,
+        latch: Signal<FrameLatch>,
+        /// The requests each read made.
+        relay_calls: Signal<u64>,
+        summary_calls: Signal<u64>,
+        policy_calls: Signal<u64>,
+        notification_calls: Signal<u64>,
+        /// The policy read fails in passing from now on.
+        policy_failing: Signal<bool>,
+        live: crate::live_updates::LiveState,
+    }
+
+    /// The frame's S-11 and S-12 reads the way the frame makes them, with
+    /// fetches that count their requests (the client relay and summary reads
+    /// fail at once, the policy read answers until `policy_failing`, the
+    /// notification read answers), and the header's line of how current the
+    /// frame is with the other ten reads fine.
+    #[component]
+    fn RelayReadsHarness() -> Element {
+        let probe = use_context::<RelayProbe>();
+        let (relay_calls, summary_calls, policy_calls, notification_calls) = (
+            probe.relay_calls,
+            probe.summary_calls,
+            probe.policy_calls,
+            probe.notification_calls,
+        );
+        let policy_failing = probe.policy_failing;
+        let relay = use_client_relay_read_from(
+            concepts_topic().to_string(),
+            ReadTriggers {
+                revision: probe.relay_revision,
+                reload: probe.reload,
+                active: Some(probe.opened.client_relay),
+            },
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| {
+                let mut calls = relay_calls;
+                calls += 1;
+                async move {
+                    Err::<ideapot_wire::ReflectedReadWire<ClientRelayWire>, _>(ServerFnError::new(
+                        "down",
+                    ))
+                }
+            },
+        );
+        let summary = use_relay_summary_read_from(
+            concepts_topic().to_string(),
+            ReadTriggers {
+                revision: probe.relay_revision,
+                reload: probe.reload,
+                active: Some(probe.opened.relay_summary),
+            },
+            probe.latch,
+            move |_topic: String, _minimum: Option<String>| {
+                let mut calls = summary_calls;
+                calls += 1;
+                async move {
+                    Err::<ideapot_wire::ReflectedReadWire<ClientRelaySummaryWire>, _>(
+                        ServerFnError::new("down"),
+                    )
+                }
+            },
+        );
+        let policy = use_sharing_policy_read_from(
+            concepts_topic().to_string(),
+            ReadTriggers {
+                revision: probe.settings_revision,
+                reload: probe.reload,
+                active: Some(probe.opened.settings),
+            },
+            probe.latch,
+            move |_topic: String| {
+                let mut calls = policy_calls;
+                calls += 1;
+                let failing = *policy_failing.peek();
+                async move {
+                    if failing {
+                        Err(ServerFnError::new("unavailable"))
+                    } else {
+                        Ok(crate::form::tests::sharing_policy_read())
+                    }
+                }
+            },
+        );
+        let notifications = use_notification_read_from(
+            probe.settings_revision,
+            probe.reload,
+            probe.opened.settings,
+            move || {
+                let mut calls = notification_calls;
+                calls += 1;
+                async move { Ok(crate::form::tests::notifications_read()) }
+            },
+        );
+        let fine = ReadStatus {
+            failed: false,
+            updating: false,
+        };
+        let freshness = frame_freshness([
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            fine,
+            relay.status(),
+            summary.status(),
+            policy.status(),
+            notifications.status(),
+        ]);
+        let shown = policy
+            .snapshot()
+            .and_then(|snapshot| snapshot.data.topic_default.clone())
+            .unwrap_or_else(|| "none".to_owned());
+        rsx! {
+            p { "freshness={freshness:?} policy={shown} policy_failed={policy.failed()} notifications={notifications.settings().is_some()}" }
+        }
+    }
+
+    fn relay_dom() -> (VirtualDom, RelayProbe) {
+        let mut dom = VirtualDom::new(RelayReadsHarness);
+        let probe = dom.in_scope(ScopeId::ROOT, || RelayProbe {
+            reload: Signal::new(0),
+            relay_revision: Signal::new(0),
+            settings_revision: Signal::new(0),
+            opened: relay_opened(false, false, false),
+            latch: Signal::new(FrameLatch::default()),
+            relay_calls: Signal::new(0),
+            summary_calls: Signal::new(0),
+            policy_calls: Signal::new(0),
+            notification_calls: Signal::new(0),
+            policy_failing: Signal::new(false),
+            live: live_state(),
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(probe.live);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    /// The runs of the client relay, summary and policy reads in the latch,
+    /// and the requests of the notification read (it is outside the latch).
+    fn relay_runs(dom: &mut VirtualDom, probe: RelayProbe) -> (u64, u64, u64, u64) {
+        for _ in 0..8 {
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+        dom.in_runtime(|| {
+            let latch = probe.latch.peek();
+            (
+                latch.runs[FrameRead::ClientRelay as usize].started,
+                latch.runs[FrameRead::ClientRelaySummary as usize].started,
+                latch.runs[FrameRead::SharingPolicy as usize].started,
+                *probe.notification_calls.peek(),
+            )
+        })
+    }
+
+    fn open(flag: Signal<bool>) {
+        let mut flag = flag;
+        flag.set(true);
+    }
+
+    fn bump(counter: Signal<u64>) {
+        let mut counter = counter;
+        counter += 1;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_client_relay_reads_start_only_once_their_screens_opened() {
+        use ideapot_wire::ChangeKind;
+        let (mut dom, probe) = relay_dom();
+        // Before any of their screens opened: no request, no run in the
+        // latch, and the header's line is current, whatever else happens.
+        assert_eq!(relay_runs(&mut dom, probe), (0, 0, 0, 0));
+        dom.in_runtime(|| {
+            bump(probe.reload);
+            bump(probe.relay_revision);
+            bump(probe.settings_revision);
+        });
+        notify_relay(&mut dom, probe, ChangeKind::ClientRelay, "before-1");
+        assert!(
+            settled(&mut dom).await.contains("freshness=Current"),
+            "not started"
+        );
+        assert_eq!(relay_runs(&mut dom, probe), (0, 0, 0, 0));
+        let calls = |dom: &mut VirtualDom| {
+            dom.in_runtime(|| {
+                (
+                    *probe.relay_calls.peek(),
+                    *probe.summary_calls.peek(),
+                    *probe.policy_calls.peek(),
+                )
+            })
+        };
+        assert_eq!(calls(&mut dom), (0, 0, 0));
+        // The client relay screen opens: its read alone starts (and,
+        // failing here, says so).
+        dom.in_runtime(|| open(probe.opened.client_relay));
+        assert!(settled(&mut dom).await.contains("freshness=NotCurrent"));
+        assert_eq!(relay_runs(&mut dom, probe), (1, 0, 0, 0));
+        // The overview opens: the summary read starts.
+        dom.in_runtime(|| open(probe.opened.relay_summary));
+        assert_eq!(relay_runs(&mut dom, probe), (1, 1, 0, 0));
+        // The settings screen opens: the policy and the notification reads
+        // start.
+        dom.in_runtime(|| open(probe.opened.settings));
+        settled(&mut dom).await;
+        let (relay, summary, policy, notifications) = relay_runs(&mut dom, probe);
+        assert_eq!((relay, summary, policy), (1, 1, 1));
+        assert!(notifications >= 1);
+        let (relay_calls, summary_calls, policy_calls) = calls(&mut dom);
+        assert!(relay_calls >= 1 && summary_calls >= 1 && policy_calls >= 1);
+        // The flags outlive their screens: each read keeps following its own
+        // triggers after they are left (a confirmed S-11 command reads both
+        // client relay reads, a confirmed save both settings reads, the
+        // header's Read again all four).
+        dom.in_runtime(|| bump(probe.relay_revision));
+        let (relay, summary, policy, _) = relay_runs(&mut dom, probe);
+        assert_eq!((relay, summary, policy), (2, 2, 1));
+        let before = relay_runs(&mut dom, probe).3;
+        dom.in_runtime(|| bump(probe.settings_revision));
+        settled(&mut dom).await;
+        let (relay, summary, policy, notifications) = relay_runs(&mut dom, probe);
+        assert_eq!((relay, summary, policy), (2, 2, 2));
+        assert!(notifications > before, "{notifications} after {before}");
+        dom.in_runtime(|| bump(probe.reload));
+        let (relay, summary, policy, _) = relay_runs(&mut dom, probe);
+        assert_eq!((relay, summary, policy), (3, 3, 3));
+    }
+
+    fn notify_relay(
+        dom: &mut VirtualDom,
+        probe: RelayProbe,
+        kind: ideapot_wire::ChangeKind,
+        cursor: &str,
+    ) {
+        dom.in_runtime(|| {
+            let mut notification = probe.live.notification;
+            notification.set(Some(ideapot_wire::ChangeNotificationWire {
+                schema_version: 1,
+                kind,
+                topic_id: Some(concepts_topic()),
+                cursor: cursor.to_owned(),
+            }));
+        });
+    }
+
+    #[test]
+    fn the_client_relay_read_restarts_on_its_live_kinds_read_again_and_a_confirmed_command() {
+        use ideapot_wire::ChangeKind;
+        let (mut dom, probe) = relay_dom();
+        dom.in_runtime(|| open(probe.opened.client_relay));
+        assert_eq!(relay_runs(&mut dom, probe).0, 1);
+        // The header's Read again, and a confirmed S-11 command.
+        dom.in_runtime(|| bump(probe.reload));
+        assert_eq!(relay_runs(&mut dom, probe).0, 2);
+        dom.in_runtime(|| bump(probe.relay_revision));
+        assert_eq!(relay_runs(&mut dom, probe).0, 3);
+        // Negative controls: a change of a kind the read does not follow,
+        // and one of a followed kind in another topic, start nothing.
+        notify_relay(&mut dom, probe, ChangeKind::AiSession, "other-kind");
+        assert_eq!(relay_runs(&mut dom, probe).0, 3);
+        dom.in_runtime(|| {
+            let mut notification = probe.live.notification;
+            notification.set(Some(ideapot_wire::ChangeNotificationWire {
+                schema_version: 1,
+                kind: ChangeKind::ClientRelay,
+                topic_id: Some(Uuid::from_u128(8)),
+                cursor: "other-topic".to_owned(),
+            }));
+        });
+        assert_eq!(relay_runs(&mut dom, probe).0, 3);
+        // Every live change of the five kinds that change what the screen
+        // shows (the topic version and members, the records, the claims and
+        // the decision a recorder can mark, the official content, the
+        // materials a response may cite) reads it again, each on a frame of
+        // its own (no earlier change can stand in for it).
+        for kind in [
+            ChangeKind::Topic,
+            ChangeKind::ClientRelay,
+            ChangeKind::Claim,
+            ChangeKind::Agreement,
+            ChangeKind::Material,
+        ] {
+            let (mut dom, probe) = relay_dom();
+            dom.in_runtime(|| open(probe.opened.client_relay));
+            assert_eq!(relay_runs(&mut dom, probe).0, 1, "{kind:?}");
+            notify_relay(&mut dom, probe, kind.clone(), "live");
+            assert_eq!(relay_runs(&mut dom, probe).0, 2, "{kind:?}");
+        }
+        // The summary follows its own two kinds once the overview opened: a
+        // change of the records and of the official content (not one of the
+        // materials), each on a frame of its own. A `Topic` change is no kind
+        // of it, but its read fails here, and a failed (or refused) read is
+        // read again by a `Topic` change: access may have come back. A
+        // healthy summary is left (see
+        // `a_topic_change_lifts_a_refusal_through_every_started_read`).
+        for (kind, restarts) in [
+            (ChangeKind::Material, false),
+            (ChangeKind::Topic, true),
+            (ChangeKind::ClientRelay, true),
+            (ChangeKind::Agreement, true),
+        ] {
+            let (mut dom, probe) = relay_dom();
+            dom.in_runtime(|| open(probe.opened.relay_summary));
+            assert_eq!(relay_runs(&mut dom, probe).1, 1, "{kind:?}");
+            notify_relay(&mut dom, probe, kind.clone(), "summary");
+            let expected = if restarts { 2 } else { 1 };
+            assert_eq!(relay_runs(&mut dom, probe).1, expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_policy_read_restarts_on_read_again_and_a_confirmed_save() {
+        use ideapot_wire::ChangeKind;
+        let (mut dom, probe) = relay_dom();
+        dom.in_runtime(|| open(probe.opened.settings));
+        assert_eq!(relay_runs(&mut dom, probe).2, 1);
+        // The header's Read again and a confirmed save.
+        dom.in_runtime(|| bump(probe.reload));
+        assert_eq!(relay_runs(&mut dom, probe).2, 2);
+        dom.in_runtime(|| bump(probe.settings_revision));
+        assert_eq!(relay_runs(&mut dom, probe).2, 3);
+        // The server sends no live change of it: no live change reads it
+        // while the frame is not refused and its read answered (it does
+        // here); a `Topic` change reads it again only to recover (see
+        // `a_topic_change_reads_a_failed_summary_or_policy_read_again` and
+        // `a_topic_change_lifts_a_refusal_through_every_started_read`).
+        for (n, kind) in [
+            ChangeKind::Topic,
+            ChangeKind::ClientRelay,
+            ChangeKind::Share,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            notify_relay(&mut dom, probe, kind.clone(), &format!("live-{n}"));
+            assert_eq!(relay_runs(&mut dom, probe).2, 3, "{kind:?}");
+        }
+        // A confirmed S-11 command is no save.
+        dom.in_runtime(|| bump(probe.relay_revision));
+        assert_eq!(relay_runs(&mut dom, probe).2, 3);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_topic_change_reads_a_failed_summary_or_policy_read_again() {
+        use ideapot_wire::ChangeKind;
+        let (mut dom, probe) = relay_dom();
+        // The summary read fails here: a change of a kind it does not follow
+        // leaves it, a `Topic` change (access may have come back) reads it
+        // again.
+        dom.in_runtime(|| open(probe.opened.relay_summary));
+        settled(&mut dom).await;
+        assert_eq!(relay_runs(&mut dom, probe).1, 1);
+        notify_relay(&mut dom, probe, ChangeKind::Material, "material");
+        settled(&mut dom).await;
+        assert_eq!(relay_runs(&mut dom, probe).1, 1);
+        notify_relay(&mut dom, probe, ChangeKind::Topic, "topic-1");
+        settled(&mut dom).await;
+        assert_eq!(relay_runs(&mut dom, probe).1, 2);
+        // The policy read answered: a `Topic` change leaves it (recovery
+        // only, no refetch of a healthy read).
+        dom.in_runtime(|| open(probe.opened.settings));
+        assert!(settled(&mut dom).await.contains("policy_failed=false"));
+        let healthy = relay_runs(&mut dom, probe).2;
+        notify_relay(&mut dom, probe, ChangeKind::Topic, "topic-2");
+        settled(&mut dom).await;
+        assert_eq!(relay_runs(&mut dom, probe).2, healthy);
+        // It fails in passing: a `Topic` change reads it again, and it
+        // answers again.
+        dom.in_runtime(|| {
+            let mut failing = probe.policy_failing;
+            failing.set(true);
+            bump(probe.reload);
+        });
+        assert!(settled(&mut dom).await.contains("policy_failed=true"));
+        let failed = relay_runs(&mut dom, probe).2;
+        dom.in_runtime(|| {
+            let mut failing = probe.policy_failing;
+            failing.set(false);
+        });
+        notify_relay(&mut dom, probe, ChangeKind::Topic, "topic-3");
+        let again = settled(&mut dom).await;
+        assert_eq!(relay_runs(&mut dom, probe).2, failed + 1);
+        assert!(again.contains("policy_failed=false"), "{again}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_policy_read_shows_no_retained_value_as_current() {
+        let (mut dom, probe) = relay_dom();
+        dom.in_runtime(|| open(probe.opened.settings));
+        let read = settled(&mut dom).await;
+        // Positive control: the read answered, nothing failed.
+        assert!(
+            read.contains(
+                "freshness=Current policy=Topic members policy_failed=false notifications=true"
+            ),
+            "{read}"
+        );
+        // A refresh fails in passing: the last read stays (the screen keeps
+        // its rows) but is never current: the read says it failed, so the
+        // screen says the values are from the last read, and the header
+        // says not current.
+        dom.in_runtime(|| {
+            let mut failing = probe.policy_failing;
+            failing.set(true);
+            bump(probe.reload);
+        });
+        let failed = settled(&mut dom).await;
+        assert!(
+            failed.contains("freshness=NotCurrent policy=Topic members policy_failed=true"),
+            "{failed}"
+        );
+        // A later read that answers is current again.
+        dom.in_runtime(|| {
+            let mut failing = probe.policy_failing;
+            failing.set(false);
+            bump(probe.reload);
+        });
+        let again = settled(&mut dom).await;
+        assert!(again.contains("policy_failed=false"), "{again}");
+        assert!(!again.contains("freshness=NotCurrent"), "{again}");
+    }
+
+    /// The refusal harness with the client relay screen, the overview and
+    /// the settings screen opened or not.
+    fn relay_refusal_dom(opened: bool) -> (VirtualDom, Refuse) {
+        let mut dom = VirtualDom::new(RefusalHarness);
+        let (probe, relay) = dom.in_scope(ScopeId::ROOT, || {
+            (
+                Refuse {
+                    reload: Signal::new(0),
+                    latch: Signal::new(FrameLatch::default()),
+                    refusing: Signal::new(0),
+                    concepts_active: Signal::new(false),
+                    impact_active: Signal::new(false),
+                    attention_active: Signal::new(false),
+                    artifacts_active: Signal::new(false),
+                },
+                relay_opened(opened, opened, opened),
+            )
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(relay);
+        let live = dom.in_scope(ScopeId::ROOT, live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        (dom, probe)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_client_relay_summary_or_policy_read_refuses_the_whole_frame() {
+        const CLEARED: &str = "refusal=Some(TopicUnavailable) understanding=false agreement=false stance_open=false statement_open=false pending=false question= session=false selection=0 open=false composing=false notice=false outcome=false check_draft=0 adopting=0 suggestion=false confirm=false";
+        const ALL_THREE: &str = "client_relay=true relay_summary=true sharing_policy=true";
+        // 11: the client relay read refused by code; 12: the summary read
+        // and 13: the policy read refused with the bare message their
+        // services refuse with.
+        for refusing in [11_u8, 12_u8, 13_u8] {
+            let (mut dom, probe) = relay_refusal_dom(true);
+            // Positive control: every read applied (the three too), the
+            // drafts are there, no refusal.
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true stance_open=true")
+                    && before.contains(ALL_THREE),
+                "refusing {refusing}: {before}"
+            );
+            // Negative controls: a failure of the policy read that is no
+            // refusal (`denied`), and one of the client relay read, keep
+            // everything.
+            for transient in [14_u8, 15_u8] {
+                refuse_with(&mut dom, probe, transient);
+                let kept = settled(&mut dom).await;
+                assert!(
+                    kept.contains("refusal=None understanding=true agreement=true")
+                        && kept.contains(ALL_THREE),
+                    "transient {transient}: {kept}"
+                );
+            }
+            // One of the three is refused: the frame's one refusal is in
+            // force, every read is dropped and every store is cleared.
+            refuse_with(&mut dom, probe, refusing);
+            let after = settled(&mut dom).await;
+            assert!(
+                after.contains(CLEARED)
+                    && after
+                        .contains("client_relay=false relay_summary=false sharing_policy=false"),
+                "refusing {refusing}: {after}"
+            );
+            assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_some());
+        }
+        // And a refusal of another read drops the three with the rest.
+        let (mut dom, probe) = relay_refusal_dom(true);
+        assert!(settled(&mut dom).await.contains(ALL_THREE));
+        refuse_with(&mut dom, probe, 1);
+        let after = settled(&mut dom).await;
+        assert!(
+            after.contains("refusal=Some(TopicUnavailable)")
+                && after.contains("client_relay=false relay_summary=false sharing_policy=false"),
+            "{after}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_lifts_though_the_client_relay_reads_never_started() {
+        for opened in [false, true] {
+            let (mut dom, probe) = relay_refusal_dom(opened);
+            let shown =
+                format!("client_relay={opened} relay_summary={opened} sharing_policy={opened}");
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true")
+                    && before.contains(&shown),
+                "opened {opened}: {before}"
+            );
+            // The member is removed: another read of the frame is refused.
+            refuse_with(&mut dom, probe, 1);
+            let refused = settled(&mut dom).await;
+            assert!(
+                refused
+                    .contains("refusal=Some(TopicUnavailable) understanding=false agreement=false"),
+                "opened {opened}: {refused}"
+            );
+            // Admitted again: every read that runs answers again and the
+            // refusal lifts; the three reads that never started hold nothing
+            // back (a refusal marked on them would never clear).
+            refuse_with(&mut dom, probe, 0);
+            let recovered = settled(&mut dom).await;
+            assert!(
+                recovered.contains("refusal=None understanding=true agreement=true")
+                    && recovered.contains(&shown),
+                "opened {opened}: {recovered}"
+            );
+            assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_none());
+        }
+        // The shell names the refused topic nowhere, and names it again once
+        // the refusal lifts, though the three reads never started.
+        let mut dom = VirtualDom::new_with_props(ShellHarness, ShellHarnessProps { impact: false });
+        let (probe, relay) = dom.in_scope(ScopeId::ROOT, || {
+            (
+                Refuse {
+                    reload: Signal::new(0),
+                    latch: Signal::new(FrameLatch::default()),
+                    refusing: Signal::new(0),
+                    concepts_active: Signal::new(false),
+                    impact_active: Signal::new(false),
+                    attention_active: Signal::new(false),
+                    artifacts_active: Signal::new(false),
+                },
+                relay_opened(false, false, false),
+            )
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(relay);
+        let live = dom.in_scope(ScopeId::ROOT, live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        let before = settled(&mut dom).await;
+        assert!(before.contains("title=Pilot evidence"), "{before}");
+        refuse_with(&mut dom, probe, 1);
+        let refused = settled(&mut dom).await;
+        assert!(
+            refused.contains("<p>title=</p>")
+                && !refused.contains("Pilot evidence")
+                && !refused.contains(&concepts_topic().to_string()),
+            "{refused}"
+        );
+        refuse_with(&mut dom, probe, 0);
+        let recovered = settled(&mut dom).await;
+        assert!(
+            recovered.contains("title=Pilot evidence") && recovered.contains("refusal=None"),
+            "{recovered}"
+        );
+    }
+
+    /// The refusal harness with only the screen of `read` opened (the
+    /// understanding and agreement reads always run), and its live state.
+    fn recovery_dom(read: FrameRead) -> (VirtualDom, Refuse, crate::live_updates::LiveState) {
+        let mut dom = VirtualDom::new(RefusalHarness);
+        let (probe, relay, live) = dom.in_scope(ScopeId::ROOT, || {
+            (
+                Refuse {
+                    reload: Signal::new(0),
+                    latch: Signal::new(FrameLatch::default()),
+                    refusing: Signal::new(0),
+                    concepts_active: Signal::new(read == FrameRead::Concepts),
+                    impact_active: Signal::new(matches!(
+                        read,
+                        FrameRead::Impact | FrameRead::Executions
+                    )),
+                    attention_active: Signal::new(read == FrameRead::Attention),
+                    artifacts_active: Signal::new(matches!(
+                        read,
+                        FrameRead::Artifacts | FrameRead::Handoff
+                    )),
+                },
+                relay_opened(
+                    read == FrameRead::ClientRelay,
+                    read == FrameRead::ClientRelaySummary,
+                    read == FrameRead::SharingPolicy,
+                ),
+                live_state(),
+            )
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(relay);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        (dom, probe, live)
+    }
+
+    fn notify_topic(dom: &mut VirtualDom, live: crate::live_updates::LiveState, cursor: &str) {
+        dom.in_runtime(|| {
+            let mut notification = live.notification;
+            notification.set(Some(ideapot_wire::ChangeNotificationWire {
+                schema_version: 1,
+                kind: ideapot_wire::ChangeKind::Topic,
+                topic_id: Some(concepts_topic()),
+                cursor: cursor.to_owned(),
+            }));
+        });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_topic_change_lifts_a_refusal_through_every_started_read() {
+        // Each read that waits for its screen, started alone; whether its own
+        // kinds include `Topic` (the summary and policy reads' do not).
+        for (read, follows_topic) in [
+            (FrameRead::Concepts, true),
+            (FrameRead::Impact, true),
+            (FrameRead::Executions, true),
+            (FrameRead::Attention, true),
+            (FrameRead::Artifacts, true),
+            (FrameRead::Handoff, true),
+            (FrameRead::ClientRelay, true),
+            (FrameRead::ClientRelaySummary, false),
+            (FrameRead::SharingPolicy, false),
+        ] {
+            let (mut dom, probe, live) = recovery_dom(read);
+            let runs = |dom: &mut VirtualDom| {
+                dom.in_runtime(|| probe.latch.peek().runs[read as usize].started)
+            };
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true"),
+                "{read:?}: {before}"
+            );
+            assert_eq!(runs(&mut dom), 1, "{read:?}");
+            // Recovery only: a `Topic` change of a frame that is not refused
+            // reads again only the reads that follow it.
+            notify_topic(&mut dom, live, "healthy");
+            settled(&mut dom).await;
+            let healthy = runs(&mut dom);
+            assert_eq!(healthy, if follows_topic { 2 } else { 1 }, "{read:?}");
+            // The member is removed: another read of the frame is refused.
+            refuse_with(&mut dom, probe, 1);
+            let refused = settled(&mut dom).await;
+            assert!(
+                refused.contains("refusal=Some(TopicUnavailable)"),
+                "{read:?}: {refused}"
+            );
+            let at_refusal = runs(&mut dom);
+            // Admitted again, told by a `Topic` change alone (the refusal
+            // screen has no Read again): the read runs again, answers, and
+            // the refusal lifts.
+            dom.in_runtime(|| {
+                let mut refusing = probe.refusing;
+                refusing.set(0);
+            });
+            notify_topic(&mut dom, live, "admitted");
+            let recovered = settled(&mut dom).await;
+            assert!(runs(&mut dom) > at_refusal, "{read:?}");
+            assert!(
+                recovered.contains("refusal=None understanding=true agreement=true"),
+                "{read:?}: {recovered}"
+            );
+            assert!(
+                dom.in_runtime(|| probe.latch.peek().in_force()).is_none(),
+                "{read:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_that_lands_after_the_admission_lifts_by_one_recovery_run() {
+        // The summary and policy reads follow no `Topic` change; the
+        // understanding and agreement reads (always started) do.
+        for (read, refusing) in [
+            (FrameRead::ClientRelaySummary, 12_u8),
+            (FrameRead::SharingPolicy, 13_u8),
+        ] {
+            let (mut dom, probe, live) = recovery_dom(read);
+            let runs = |dom: &mut VirtualDom, read: FrameRead| {
+                dom.in_runtime(|| probe.latch.peek().runs[read as usize].started)
+            };
+            let before = settled(&mut dom).await;
+            assert!(
+                before.contains("refusal=None understanding=true agreement=true"),
+                "{read:?}: {before}"
+            );
+            // The member is removed: the read starts again and its answer, a
+            // refusal, is still on its way.
+            hold_answers(true);
+            refuse_with(&mut dom, probe, refusing);
+            settled(&mut dom).await;
+            // Admitted again, told by a `Topic` change while that answer is
+            // on its way: nothing is refused yet, so nothing recovers.
+            dom.in_runtime(|| {
+                let mut refusing = probe.refusing;
+                refusing.set(0);
+            });
+            notify_topic(&mut dom, live, "admitted");
+            let admitted = settled(&mut dom).await;
+            assert!(admitted.contains("refusal=None"), "{read:?}: {admitted}");
+            assert!(
+                dom.in_runtime(|| probe.latch.peek().refusal).is_none(),
+                "{read:?}"
+            );
+            let at_admission = runs(&mut dom, read);
+            let understanding = runs(&mut dom, FrameRead::Understanding);
+            // The late refusal lands and latches the frame. Recovery looks
+            // again at the admission: the read runs once more, and so does
+            // every other started read (its run for the admission started
+            // before the refusal); the refusal lifts.
+            hold_answers(false);
+            let recovered = settled(&mut dom).await;
+            assert!(
+                dom.in_runtime(|| probe.latch.peek().refusal).is_some(),
+                "{read:?}: the late refusal latched the frame"
+            );
+            assert_eq!(runs(&mut dom, read), at_admission + 1, "{read:?}");
+            assert_eq!(
+                runs(&mut dom, FrameRead::Understanding),
+                understanding + 1,
+                "{read:?}"
+            );
+            assert!(
+                recovered.contains("refusal=None understanding=true agreement=true"),
+                "{read:?}: {recovered}"
+            );
+            assert!(
+                dom.in_runtime(|| probe.latch.peek().in_force()).is_none(),
+                "{read:?}"
+            );
+            // Nothing more for the same change.
+            settled(&mut dom).await;
+            assert_eq!(runs(&mut dom, read), at_admission + 1, "{read:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_read_runs_again_once_per_topic_change() {
+        let read = FrameRead::SharingPolicy;
+        let (mut dom, probe, live) = recovery_dom(read);
+        let runs = |dom: &mut VirtualDom| {
+            dom.in_runtime(|| probe.latch.peek().runs[read as usize].started)
+        };
+        settled(&mut dom).await;
+        // The policy read fails in passing (`denied`, no refusal).
+        refuse_with(&mut dom, probe, 14);
+        let failed = settled(&mut dom).await;
+        assert!(failed.contains("refusal=None"), "{failed}");
+        let mut expected = runs(&mut dom);
+        // Each `Topic` change reads it again once, however long it settles.
+        for cursor in ["t1", "t2", "t3"] {
+            notify_topic(&mut dom, live, cursor);
+            settled(&mut dom).await;
+            expected += 1;
+            assert_eq!(runs(&mut dom), expected, "{cursor}");
+            settled(&mut dom).await;
+            assert_eq!(runs(&mut dom), expected, "{cursor}");
+        }
+        // The frame is refused, by a refusal no older than `t3` (no read
+        // marks it): recovery looks again and the same change starts nothing.
+        dom.in_runtime(|| {
+            let mut latch = probe.latch;
+            latch.write().refuse(Refusal::TopicUnavailable);
+        });
+        let refused = settled(&mut dom).await;
+        assert!(
+            refused.contains("refusal=Some(TopicUnavailable)"),
+            "{refused}"
+        );
+        assert_eq!(runs(&mut dom), expected);
+        // A refusal older than `t3` (a read's refused run started before
+        // it): one run after that refusal (only such a run counts toward
+        // lifting it), and no other though the read's answer changes (it
+        // reads well now) while the refusal is in force (the understanding
+        // read keeps the frame refused).
+        dom.in_runtime(|| {
+            let (mut refusing, mut latch) = (probe.refusing, probe.latch);
+            refusing.set(1);
+            let mut latch = latch.write();
+            latch.refuse(Refusal::TopicUnavailable);
+            latch.recovering = Some("t3".into());
+        });
+        let refused = settled(&mut dom).await;
+        expected += 1;
+        assert_eq!(runs(&mut dom), expected);
+        assert!(
+            refused.contains("refusal=Some(TopicUnavailable)"),
+            "{refused}"
+        );
+        settled(&mut dom).await;
+        assert_eq!(runs(&mut dom), expected);
+    }
+
+    /// The person's notification read beside the frame's reads, failing
+    /// with what would be a refusal of a topic read.
+    #[component]
+    fn NotificationLine() -> Element {
+        let probe = use_context::<Refuse>();
+        let opened = use_context::<RelayOpened>();
+        let notifications = use_notification_read_from(
+            use_signal(|| 0_u64),
+            probe.reload,
+            opened.settings,
+            || async { Err(coded()) },
+        );
+        let fine = ReadStatus {
+            failed: false,
+            updating: false,
+        };
+        let mut reads = [fine; 14];
+        reads[13] = notifications.status();
+        let freshness = frame_freshness(reads);
+        rsx! {
+            p { "notifications_failed={notifications.failed()} settings={notifications.settings().is_some()} freshness={freshness:?}" }
+        }
+    }
+
+    #[component]
+    fn NotificationHarness() -> Element {
+        rsx! {
+            RefusalHarness {}
+            NotificationLine {}
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_notification_read_does_not_refuse_the_frame() {
+        let mut dom = VirtualDom::new(NotificationHarness);
+        let (probe, relay) = dom.in_scope(ScopeId::ROOT, || {
+            (
+                Refuse {
+                    reload: Signal::new(0),
+                    latch: Signal::new(FrameLatch::default()),
+                    refusing: Signal::new(0),
+                    concepts_active: Signal::new(false),
+                    impact_active: Signal::new(false),
+                    attention_active: Signal::new(false),
+                    artifacts_active: Signal::new(false),
+                },
+                relay_opened(false, false, true),
+            )
+        });
+        dom.provide_root_context(probe);
+        dom.provide_root_context(relay);
+        let live = dom.in_scope(ScopeId::ROOT, live_state);
+        dom.provide_root_context(live);
+        dom.rebuild_in_place();
+        // The settings are the person's: their read fails (with a coded
+        // refusal, even) and says so in its panel and in the header's line,
+        // but the frame shows the topic, its reads and its drafts.
+        let html = settled(&mut dom).await;
+        assert!(
+            html.contains("notifications_failed=true settings=false freshness=NotCurrent"),
+            "{html}"
+        );
+        assert!(
+            html.contains("refusal=None understanding=true agreement=true stance_open=true")
+                && html.contains("sharing_policy=true"),
+            "{html}"
+        );
+        assert!(dom.in_runtime(|| probe.latch.peek().in_force()).is_none());
+        // A read again changes nothing about that.
+        refuse_with(&mut dom, probe, 0);
+        let again = settled(&mut dom).await;
+        assert!(again.contains("refusal=None"), "{again}");
+        // Positive control: the same refusal on the topic's policy read
+        // refuses the frame.
+        refuse_with(&mut dom, probe, 13);
+        let refused = settled(&mut dom).await;
+        assert!(
+            refused.contains("refusal=Some(TopicUnavailable)"),
+            "{refused}"
+        );
+    }
+
+    thread_local! {
+        /// Whether the stand-in notification read fails.
+        static NOTIFICATIONS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The header's Read again of [`NotificationRetained`].
+    #[derive(Clone, Copy)]
+    struct NotificationReload(Signal<u64>);
+
+    /// The person's notification read, answering per [`NOTIFICATIONS_FAIL`].
+    #[component]
+    fn NotificationRetained() -> Element {
+        let NotificationReload(reload) = use_context::<NotificationReload>();
+        let notifications = use_notification_read_from(
+            use_signal(|| 0_u64),
+            reload,
+            use_signal(|| true),
+            || async {
+                if NOTIFICATIONS_FAIL.with(std::cell::Cell::get) {
+                    Err(ServerFnError::new("offline"))
+                } else {
+                    Ok(NotificationSettingsWire {
+                        expert_requests: ideapot_wire::NotificationDeliveryWire::DailySummary,
+                        changes_affecting_me: ideapot_wire::NotificationDeliveryWire::Immediate,
+                    })
+                }
+            },
+        );
+        let fine = ReadStatus {
+            failed: false,
+            updating: false,
+        };
+        let mut reads = [fine; 14];
+        reads[13] = notifications.status();
+        let freshness = frame_freshness(reads);
+        let shown = notifications
+            .settings()
+            .map(|settings| settings.expert_requests);
+        rsx! {
+            p { "failed={notifications.failed()} settings={shown:?} freshness={freshness:?}" }
+        }
+    }
+
+    fn notification_dom(fail: bool) -> (VirtualDom, NotificationReload) {
+        NOTIFICATIONS_FAIL.with(|failing| failing.set(fail));
+        let mut dom = VirtualDom::new(NotificationRetained);
+        let reload = dom.in_scope(ScopeId::ROOT, || NotificationReload(Signal::new(0)));
+        dom.provide_root_context(reload);
+        dom.rebuild_in_place();
+        (dom, reload)
+    }
+
+    fn read_notifications_again(dom: &mut VirtualDom, reload: NotificationReload, fail: bool) {
+        NOTIFICATIONS_FAIL.with(|failing| failing.set(fail));
+        dom.in_runtime(|| {
+            let NotificationReload(mut reload) = reload;
+            reload += 1;
+        });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_notification_read_again_keeps_the_last_successful_settings() {
+        let (mut dom, reload) = notification_dom(false);
+        let read = settled(&mut dom).await;
+        assert!(
+            read.contains("failed=false settings=Some(DailySummary) freshness=Current"),
+            "{read}"
+        );
+        // A read again fails: the last successful settings stay, the read
+        // says it failed and the header's line is not current.
+        read_notifications_again(&mut dom, reload, true);
+        let failed = settled(&mut dom).await;
+        assert!(
+            failed.contains("failed=true settings=Some(DailySummary) freshness=NotCurrent"),
+            "{failed}"
+        );
+        // A read again that succeeds is current again.
+        read_notifications_again(&mut dom, reload, false);
+        let again = settled(&mut dom).await;
+        assert!(
+            again.contains("failed=false settings=Some(DailySummary) freshness=Current"),
+            "{again}"
+        );
+        // A first read that fails has nothing to keep.
+        let (mut dom, _) = notification_dom(true);
+        let first = settled(&mut dom).await;
+        assert!(
+            first.contains("failed=true settings=None freshness=NotCurrent"),
+            "{first}"
+        );
     }
 }

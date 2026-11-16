@@ -1,9 +1,8 @@
 //! The topic overview (`/topic/:id`): the next step first, then the current
 //! context, the rest of what needs the person's attention, and the state of
-//! each area. Its one place for forms is the requests an expert is asked, which
-//! the recipient answers where they are listed; client relay still stands
-//! under it until its screen takes it over. The executions are the impact
-//! area's.
+//! each area (the client relay's from the frame's summary read). Its one
+//! place for forms is the requests an expert is asked, which the recipient
+//! answers where they are listed. The executions are the impact area's.
 
 use std::rc::Rc;
 
@@ -40,6 +39,13 @@ pub(crate) fn Overview(id: String) -> Element {
             attention_active.set(true);
         }
     });
+    // So does the client relay summary read (the area status's line).
+    let mut relay_summary_active = state.relay_summary_active;
+    use_effect(move || {
+        if !*relay_summary_active.peek() {
+            relay_summary_active.set(true);
+        }
+    });
     let read_again = context.read_again;
     // A document load or a router move to an address with a fragment.
     use_effect(crate::section_scroll::scroll_to_location_hash_when_drawn);
@@ -62,6 +68,8 @@ pub(crate) fn Overview(id: String) -> Element {
             detail_request: state.detail_request,
             understanding: state.understanding.snapshot().map(|read| read.data.clone()),
             agreement: state.agreement.snapshot().map(|read| read.data.clone()),
+            relay_summary: state.client_relay_summary.snapshot().map(|read| read.data.clone()),
+            relay_failed: state.client_relay_summary.failed(),
         }
     }
 }
@@ -85,6 +93,11 @@ pub(crate) fn OverviewView(
     #[props(default)]
     understanding: Option<Rc<TopicUnderstandingWire>>,
     #[props(default)] agreement: Option<Rc<TopicAgreementWire>>,
+    /// The frame's client relay summary read, once applied, and whether its
+    /// latest read failed.
+    #[props(default)]
+    relay_summary: Option<Rc<ideapot_wire::client_relay::ClientRelaySummaryWire>>,
+    #[props(default)] relay_failed: bool,
 ) -> Element {
     let id = topic_id;
     rsx! {
@@ -112,8 +125,7 @@ pub(crate) fn OverviewView(
                 onretry,
                 skip_first: true,
             }
-            AreaStatus { data, understanding, agreement }
-            crate::client_relay::ClientRelaySummary { key: "client-relay-summary-{id}", topic_id: id.clone() }
+            AreaStatus { data, understanding, agreement, relay_summary, relay_failed }
             crate::expert_records::IncomingExpertRequests { key: "incoming-expert-requests-{id}", topic_id: id.clone() }
         }
     }
@@ -232,6 +244,8 @@ fn AreaStatus(
     data: Rc<TopicWorkbenchWire>,
     understanding: Option<Rc<TopicUnderstandingWire>>,
     agreement: Option<Rc<TopicAgreementWire>>,
+    #[props(default)] relay_summary: Option<Rc<ideapot_wire::client_relay::ClientRelaySummaryWire>>,
+    #[props(default)] relay_failed: bool,
 ) -> Element {
     let t = use_text();
     let topic = data.topic_id.to_string();
@@ -259,7 +273,10 @@ fn AreaStatus(
                 }
                 li {
                     span { "{decision_text}" }
-                    AreaOpenLink { topic_id: topic, area: Area::Decision }
+                    AreaOpenLink { topic_id: topic.clone(), area: Area::Decision }
+                }
+                crate::client_relay_area::AreaStatusRelayLine { summary: relay_summary, failed: relay_failed,
+                    AreaOpenLink { topic_id: topic, area: Area::ClientRelay, id: "client-relay-link" }
                 }
             }
         }
@@ -270,16 +287,22 @@ fn AreaStatus(
 /// modified click keeps the browser's behavior) and focus goes to the screen
 /// after the move, as for the navigation's links.
 #[component]
-fn AreaOpenLink(topic_id: String, area: Area) -> Element {
+fn AreaOpenLink(
+    topic_id: String,
+    area: Area,
+    #[props(default)] id: Option<&'static str>,
+) -> Element {
     let t = use_text();
     let to = match area {
         Area::Evidence => Route::Evidence { topic_id },
         Area::Understanding => Route::Understanding { topic_id },
+        Area::ClientRelay => Route::ClientRelay { topic_id },
         _ => Route::Decision { topic_id },
     };
     let href = to.to_string();
     rsx! {
         a {
+            id,
             class: "link-control",
             href: "{href}",
             onclick: move |event: MouseEvent| {

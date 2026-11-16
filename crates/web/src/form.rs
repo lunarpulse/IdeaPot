@@ -15,6 +15,7 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::{AgreementActionWire, ReconsiderationStatusWire, TopicAgreementWire};
 use ideapot_wire::artifact::{ArtifactStatusWire, ArtifactsWire};
+use ideapot_wire::client_relay::ClientRelayWire;
 use ideapot_wire::concept::{
     ConceptsWire, LinkTargetChoiceWire, LinkTargetKindWire, MeaningEndWire,
 };
@@ -25,7 +26,10 @@ use ideapot_wire::understanding::{TopicUnderstandingWire, UnderstandingActionWir
 use ideapot_wire::workbench::{
     MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
-use ideapot_wire::{AiSessionWire, ExpertRequestWire, IncomingExpertRequestWire};
+use ideapot_wire::{
+    AiSessionWire, ExpertRequestWire, IncomingExpertRequestWire, NotificationDeliveryWire,
+    NotificationSettingsWire, SharingPolicyWire,
+};
 
 use crate::command::{failure, Command, Edited, Failure, Retry, CONFLICT, UNAVAILABLE};
 use crate::context_header::{ContentView, TopicContext};
@@ -107,6 +111,10 @@ pub(crate) enum FormStatus {
     Invalid(usize),
     /// The server refused it, in its own wording.
     Rejected(String),
+    /// The server refused it with a token the form says in the catalog's
+    /// words (an S-12 sharing default denied to a member who is no
+    /// designated sharing administrator).
+    Refused(Msg),
     /// The topic or the target changed; an explicit reload discards the draft.
     Conflict(String),
     /// The server may or may not have recorded it.
@@ -138,6 +146,7 @@ impl FormStatus {
             FormStatus::Unknown => Msg::FormUnknown,
             FormStatus::UploadUnavailable => Msg::FormUploadUnavailable,
             FormStatus::UnconfirmedEdited => Msg::FormUnconfirmedEdited,
+            FormStatus::Refused(message) => message.clone(),
             FormStatus::TopicUnavailable => Msg::FormTopicUnavailable,
         }
     }
@@ -173,7 +182,9 @@ pub(crate) fn FormStatusLine(id: String, status: Option<FormStatus>) -> Element 
 /// S-02 and S-05 records, the understanding and agreement reads for the S-07
 /// and S-08 ones, the concepts read for the S-06 ones, the impact and
 /// executions reads for the S-09 ones, the artifacts and handoff reads for
-/// the S-10 ones. A read that is not there holds nothing.
+/// the S-10 ones, the client relay read for the S-11 ones and the sharing
+/// policy and notification settings reads for the S-12 ones. A read that is
+/// not there holds nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LandingReads {
     pub(crate) workbench: Option<Rc<TopicWorkbenchWire>>,
@@ -197,6 +208,13 @@ pub(crate) struct LandingReads {
     pub(crate) artifacts: Option<Rc<ArtifactsWire>>,
     /// The handoff read (a delivery recorded on an export).
     pub(crate) handoff: Option<Rc<HandoffCandidatesWire>>,
+    /// The client relay read (a question, a statement, a correction, a
+    /// relay, a no response, a result relay or a client response).
+    pub(crate) client_relay: Option<Rc<ClientRelayWire>>,
+    /// The sharing policy read (a sharing default saved).
+    pub(crate) sharing_policy: Option<Rc<SharingPolicyWire>>,
+    /// The person's notification settings read (the settings saved).
+    pub(crate) notifications: Option<NotificationSettingsWire>,
 }
 
 impl LandingReads {
@@ -214,6 +232,9 @@ impl LandingReads {
             executions: None,
             artifacts: None,
             handoff: None,
+            client_relay: None,
+            sharing_policy: None,
+            notifications: None,
         }
     }
 }
@@ -402,6 +423,75 @@ pub(crate) enum Landing {
     HandoffDelivered {
         export: u64,
     },
+    /// An S-11 question, by the number the server answered with (numbers are
+    /// the topic's own and never renumbered by a read).
+    ClientQuestion {
+        question: u64,
+    },
+    /// An S-11 client statement just recorded: an answer, an opinion or a
+    /// later statement (a new statement of its own number).
+    ClientStatement {
+        statement: u64,
+    },
+    /// An S-11 statement corrected: the read holds it once the statement is
+    /// at least at the corrected wording version.
+    ClientCorrected {
+        statement: u64,
+        version: u64,
+    },
+    /// An S-11 relay of a question, a no response, a result relay and a
+    /// client response, by their numbers.
+    ClientRelayed {
+        relay: u64,
+    },
+    ClientNoResponse {
+        no_response: u64,
+    },
+    ClientResultRelay {
+        result_relay: u64,
+    },
+    ClientReview {
+        review: u64,
+    },
+    /// An S-12 sharing default saved (the save has no receipt: what was
+    /// asked for): the policy read holds it once that scope's value is the
+    /// saved audience.
+    SettingsSharing {
+        scope: SharingScopeKey,
+        audience: String,
+    },
+    /// The person's S-12 notification settings saved: the settings read
+    /// holds them once both categories are the saved ones.
+    SettingsNotifications {
+        expert_requests: NotificationDeliveryWire,
+        changes_affecting_me: NotificationDeliveryWire,
+    },
+}
+
+/// Which sharing default a save changed: the deployment's (`Workspace`) or
+/// the topic's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharingScopeKey {
+    Workspace,
+    Topic,
+}
+
+impl SharingScopeKey {
+    /// The server's scope token of a save.
+    pub(crate) fn token(self) -> &'static str {
+        match self {
+            SharingScopeKey::Workspace => crate::sharing_policy::SCOPE_WORKSPACE,
+            SharingScopeKey::Topic => crate::sharing_policy::SCOPE_TOPIC,
+        }
+    }
+
+    /// The value of this scope a policy read holds.
+    pub(crate) fn value(self, policy: &SharingPolicyWire) -> Option<&str> {
+        match self {
+            SharingScopeKey::Workspace => policy.workspace_default.as_deref(),
+            SharingScopeKey::Topic => policy.topic_default.as_deref(),
+        }
+    }
 }
 
 /// The element id of an S-07 record: the kind and the random tail of its id.
@@ -429,9 +519,9 @@ impl Landing {
     /// Whether the Official content view hides what the focus is to go to:
     /// the workbench records and the materials (their sections are not drawn
     /// there), not the S-07 and S-08 panels, which the view never hides, nor
-    /// the S-06, S-09 and S-10 records (the concepts, impact and artifacts
-    /// screens have no content views; the decision's reconsideration panel is
-    /// never hidden).
+    /// the S-06, S-09, S-10, S-11 and S-12 records (the concepts, impact,
+    /// artifacts, client relay and settings screens have no content views;
+    /// the decision's reconsideration panel is never hidden).
     pub(crate) fn hidden_by_official_view(&self) -> bool {
         match self {
             Landing::Claim { .. }
@@ -468,7 +558,16 @@ impl Landing {
             | Landing::NoChange { .. }
             | Landing::ArtifactDraft { .. }
             | Landing::ArtifactMarked { .. }
-            | Landing::HandoffDelivered { .. } => false,
+            | Landing::HandoffDelivered { .. }
+            | Landing::ClientQuestion { .. }
+            | Landing::ClientStatement { .. }
+            | Landing::ClientCorrected { .. }
+            | Landing::ClientRelayed { .. }
+            | Landing::ClientNoResponse { .. }
+            | Landing::ClientResultRelay { .. }
+            | Landing::ClientReview { .. }
+            | Landing::SettingsSharing { .. }
+            | Landing::SettingsNotifications { .. } => false,
         }
     }
 
@@ -528,6 +627,20 @@ impl Landing {
                 crate::artifacts::draft_id(kind, *version)
             }
             Landing::HandoffDelivered { export } => format!("handoff-record-{export}"),
+            Landing::ClientQuestion { question } => format!("client-question-{question}"),
+            Landing::ClientStatement { statement } | Landing::ClientCorrected { statement, .. } => {
+                format!("client-statement-{statement}")
+            }
+            Landing::ClientRelayed { relay } => format!("client-question-relay-{relay}"),
+            Landing::ClientNoResponse { no_response } => {
+                format!("client-question-no-response-{no_response}")
+            }
+            Landing::ClientResultRelay { result_relay } => {
+                format!("client-result-relay-{result_relay}")
+            }
+            Landing::ClientReview { review } => format!("client-review-{review}"),
+            Landing::SettingsSharing { .. } => "settings-sharing".to_owned(),
+            Landing::SettingsNotifications { .. } => "notification-settings".to_owned(),
         }
     }
 
@@ -760,6 +873,27 @@ impl Landing {
                     .iter()
                     .any(|record| record.export == *export && record.delivery.is_some())
             }),
+            Landing::ClientQuestion { .. }
+            | Landing::ClientStatement { .. }
+            | Landing::ClientCorrected { .. }
+            | Landing::ClientRelayed { .. }
+            | Landing::ClientNoResponse { .. }
+            | Landing::ClientResultRelay { .. }
+            | Landing::ClientReview { .. } => reads
+                .client_relay
+                .as_deref()
+                .is_some_and(|data| self.drawn_in_client_relay(data)),
+            Landing::SettingsSharing { scope, audience } => reads
+                .sharing_policy
+                .as_deref()
+                .is_some_and(|policy| scope.value(policy) == Some(audience.as_str())),
+            Landing::SettingsNotifications {
+                expert_requests,
+                changes_affecting_me,
+            } => reads.notifications.as_ref().is_some_and(|settings| {
+                settings.expert_requests == *expert_requests
+                    && settings.changes_affecting_me == *changes_affecting_me
+            }),
             Landing::Concept { .. }
             | Landing::Meaning { .. }
             | Landing::ConceptRelation { .. }
@@ -810,6 +944,56 @@ impl Landing {
             Landing::LinkRetracted { link: number } => {
                 link(*number).is_some_and(|link| link.retracted.is_some())
             }
+            _ => false,
+        }
+    }
+
+    /// Whether the client relay read holds the commit of an S-11 record: the
+    /// numbered record is there (a corrected statement at least at the
+    /// confirmed wording version). Numbers are the topic's own: a read never
+    /// renumbers them.
+    fn drawn_in_client_relay(&self, data: &ClientRelayWire) -> bool {
+        // Every statement with its current wording version, answers and
+        // opinions alike.
+        let mut statements = data
+            .questions
+            .iter()
+            .flat_map(|question| question.answers.iter())
+            .map(|said| (said.statement, said.version()))
+            .chain(
+                data.opinions
+                    .iter()
+                    .map(|said| (said.statement, said.version())),
+            );
+        match self {
+            Landing::ClientQuestion { question } => {
+                data.questions.iter().any(|held| held.question == *question)
+            }
+            Landing::ClientStatement { statement } => {
+                statements.any(|(held, _)| held == *statement)
+            }
+            Landing::ClientCorrected { statement, version } => {
+                statements.any(|(held, current)| held == *statement && current >= *version)
+            }
+            Landing::ClientRelayed { relay } => data
+                .questions
+                .iter()
+                .flat_map(|question| question.relays.iter())
+                .any(|held| held.relay == *relay),
+            Landing::ClientNoResponse { no_response } => data
+                .questions
+                .iter()
+                .flat_map(|question| question.no_responses.iter())
+                .any(|held| held.no_response == *no_response),
+            Landing::ClientResultRelay { result_relay } => data
+                .result_relays
+                .iter()
+                .any(|held| held.result_relay == *result_relay),
+            Landing::ClientReview { review } => data
+                .result_relays
+                .iter()
+                .flat_map(|relayed| relayed.reviews.iter())
+                .any(|held| held.review == *review),
             _ => false,
         }
     }
@@ -883,7 +1067,16 @@ impl Landing {
             | Landing::NoChange { .. }
             | Landing::ArtifactDraft { .. }
             | Landing::ArtifactMarked { .. }
-            | Landing::HandoffDelivered { .. } => false,
+            | Landing::HandoffDelivered { .. }
+            | Landing::ClientQuestion { .. }
+            | Landing::ClientStatement { .. }
+            | Landing::ClientCorrected { .. }
+            | Landing::ClientRelayed { .. }
+            | Landing::ClientNoResponse { .. }
+            | Landing::ClientResultRelay { .. }
+            | Landing::ClientReview { .. }
+            | Landing::SettingsSharing { .. }
+            | Landing::SettingsNotifications { .. } => false,
         }
     }
 }
@@ -1137,10 +1330,19 @@ pub(crate) fn FormOutcome(base: String, text: Msg) -> Element {
     }
 }
 
+/// The id of the reason drawn beside the opening button of form `base`
+/// while it is blocked ([`FormToggle`]'s `blocked_reason`): the form's own
+/// submit button names it with [`FormShell`]'s `blocked_by` instead of
+/// saying it a second time.
+pub(crate) fn opener_reason_id(base: &str) -> String {
+    format!("{base}-toggle-reason")
+}
+
 /// The button that opens a form in place (`{base}-toggle`, controlling
 /// `{base}-form`) and, beside it, the success sentence of the last confirmed
 /// record. A form that is no longer offered keeps the sentence and loses the
-/// button.
+/// button. Opening the form focuses its first field, or the element
+/// `open_focus` names (a region the form opens with, read before its fields).
 #[component]
 pub(crate) fn FormToggle(
     base: String,
@@ -1149,6 +1351,7 @@ pub(crate) fn FormToggle(
     on_demand: Signal<OnDemand>,
     offered: bool,
     #[props(default)] blocked_reason: Option<Msg>,
+    #[props(default)] open_focus: Option<String>,
 ) -> Element {
     let t = use_text();
     let mut on_demand = on_demand;
@@ -1173,9 +1376,12 @@ pub(crate) fn FormToggle(
                             ));
                         } else {
                             on_demand.write().opened();
-                            crate::section_scroll::focus_first_field_when_shown(&format!(
-                                "{base}-form"
-                            ));
+                            match &open_focus {
+                                Some(id) => crate::section_scroll::focus_element_when_settled(id),
+                                None => crate::section_scroll::focus_first_field_when_shown(
+                                    &format!("{base}-form"),
+                                ),
+                            }
                         }
                     }
                 },
@@ -1228,6 +1434,9 @@ pub(crate) fn FormDisclosure(
     /// drawn beside it and the form does not open.
     #[props(default)]
     blocked_reason: Option<Msg>,
+    /// What opening the form focuses instead of its first field.
+    #[props(default)]
+    open_focus: Option<String>,
     #[props(into)] data: LandingReads,
     children: Element,
 ) -> Element {
@@ -1240,6 +1449,7 @@ pub(crate) fn FormDisclosure(
             offered,
             on_demand,
             blocked_reason,
+            open_focus,
             deferred: deferred(),
             {children}
         }
@@ -1260,6 +1470,7 @@ pub(crate) fn FormDisclosureView(
     offered: bool,
     on_demand: Signal<OnDemand>,
     #[props(default)] blocked_reason: Option<Msg>,
+    #[props(default)] open_focus: Option<String>,
     #[props(default)] deferred: Option<Landing>,
     children: Element,
 ) -> Element {
@@ -1275,6 +1486,7 @@ pub(crate) fn FormDisclosureView(
                     on_demand,
                     offered,
                     blocked_reason,
+                    open_focus,
                 }
             }
             if offered {
@@ -1310,17 +1522,50 @@ pub(crate) fn FormShell(
     /// reason beside it and sends nothing.
     #[props(default)]
     blocked_reason: Option<String>,
+    /// The id of the sentence outside the form that already says why the
+    /// submit button cannot be used now (the reason beside the form's
+    /// opening button): the button is blocked and described by it, and no
+    /// second sentence is drawn.
+    #[props(default)]
+    blocked_by: Option<String>,
     /// What submitting makes visible and to whom, drawn just before the
     /// submit button and describing it.
     #[props(default)]
     submit_note: Option<String>,
+    /// A sentence outside the form that also describes it (the result
+    /// relay's boundary sentence), named before the status line.
+    #[props(default)]
+    described_by: Option<String>,
     children: Element,
 ) -> Element {
+    let described = match (described_by, status.is_some()) {
+        (Some(mut outside), true) => {
+            outside.push(' ');
+            outside.push_str(&base);
+            outside.push_str("-status");
+            Some(outside)
+        }
+        (Some(outside), false) => Some(outside),
+        (None, true) => Some(format!("{base}-status")),
+        (None, false) => None,
+    };
+    let submit_blocked = blocked_by.is_some();
+    let submit_described = match (blocked_by, submit_note.is_some()) {
+        (Some(mut reason), true) => {
+            reason.push(' ');
+            reason.push_str(&base);
+            reason.push_str("-note");
+            Some(reason)
+        }
+        (Some(reason), false) => Some(reason),
+        (None, true) => Some(format!("{base}-note")),
+        (None, false) => None,
+    };
     rsx! {
         form {
             id: "{base}-form-element",
             "aria-label": name,
-            "aria-describedby": status.as_ref().map(|_| format!("{base}-status")),
+            "aria-describedby": described,
             novalidate: true,
             onsubmit: move |event| {
                 event.prevent_default();
@@ -1339,8 +1584,9 @@ pub(crate) fn FormShell(
                         submit: true,
                         busy,
                         busy_label: working,
+                        blocked: submit_blocked,
                         blocked_reason,
-                        described_by: submit_note.as_ref().map(|_| format!("{base}-note")),
+                        described_by: submit_described,
                     }
                 }
             }
@@ -3028,6 +3274,9 @@ pub(crate) mod tests {
             executions: None,
             artifacts: None,
             handoff: None,
+            client_relay: None,
+            sharing_policy: None,
+            notifications: None,
         }
     }
 
@@ -3195,6 +3444,33 @@ pub(crate) mod tests {
                 false,
             ),
             (Landing::HandoffDelivered { export: 1 }, false),
+            (Landing::ClientQuestion { question: 1 }, false),
+            (Landing::ClientStatement { statement: 2 }, false),
+            (
+                Landing::ClientCorrected {
+                    statement: 2,
+                    version: 2,
+                },
+                false,
+            ),
+            (Landing::ClientRelayed { relay: 1 }, false),
+            (Landing::ClientNoResponse { no_response: 1 }, false),
+            (Landing::ClientResultRelay { result_relay: 1 }, false),
+            (Landing::ClientReview { review: 1 }, false),
+            (
+                Landing::SettingsSharing {
+                    scope: SharingScopeKey::Topic,
+                    audience: "Topic members".into(),
+                },
+                false,
+            ),
+            (
+                Landing::SettingsNotifications {
+                    expert_requests: NotificationDeliveryWire::Immediate,
+                    changes_affecting_me: NotificationDeliveryWire::DailySummary,
+                },
+                false,
+            ),
         ]
     }
 
@@ -4272,6 +4548,445 @@ pub(crate) mod tests {
         }
     }
 
+    // ── The S-11 and S-12 landings ──
+
+    fn client_wording(version: u64) -> ideapot_wire::client_relay::ClientWordingWire {
+        ideapot_wire::client_relay::ClientWordingWire {
+            version,
+            quote: format!("Wording v{version}"),
+            speaker: "Ms. Han".into(),
+            channel: ideapot_wire::client_relay::ClientChannelWire::Email,
+            source_time_micros: 0,
+        }
+    }
+
+    /// A client relay read: question 1 relayed once (relay 1) with a no
+    /// response (1) and an answer (statement 2) corrected to wording v2,
+    /// opinion statement 3, and result relay 1 with client response 1.
+    pub(crate) fn client_relay_read() -> ClientRelayWire {
+        use ideapot_wire::client_relay::*;
+        let answer = ClientAnswerWire {
+            statement: 2,
+            quote: "Wording v2".into(),
+            speaker: "Ms. Han".into(),
+            channel: ClientChannelWire::Email,
+            source_time_micros: 0,
+            recorder: "tracer_owner".into(),
+            topic_version: 4,
+            recorded_at_micros: 0,
+            context_change: None,
+            interpretations: vec![],
+            corrections: vec![ClientCorrectionWire {
+                version: 2,
+                reason: "Typo".into(),
+                corrected_by: "tracer_owner".into(),
+                corrected_at_micros: 0,
+                context_topic_version: None,
+                previous: client_wording(1),
+            }],
+            superseded_by: None,
+            supersedes: None,
+        };
+        let opinion = ClientOpinionWire {
+            statement: 3,
+            quote: "Weekly is too slow".into(),
+            speaker: "Mr. Lee".into(),
+            channel: ClientChannelWire::Meeting,
+            source_time_micros: 0,
+            recorder: "tracer_owner".into(),
+            topic_version: 4,
+            recorded_at_micros: 0,
+            context_change: None,
+            interpretations: vec![],
+            corrections: vec![],
+            superseded_by: None,
+            supersedes: None,
+        };
+        ClientRelayWire {
+            schema_version: 1,
+            topic_version: 6,
+            read_at_micros: 0,
+            questions: vec![ClientQuestionWire {
+                question: 1,
+                text: "Does the pilot include folder 1?".into(),
+                author: "tracer_owner".into(),
+                topic_version: 3,
+                posed_at_micros: 0,
+                status: ClientQuestionStatusWire::AnswerRecorded,
+                answers: vec![answer],
+                relays: vec![ClientQuestionRelayWire {
+                    relay: 1,
+                    channel: ClientChannelWire::Email,
+                    relayed_on_micros: 0,
+                    relayer: "tracer_owner".into(),
+                    topic_version: 3,
+                    recorded_at_micros: 0,
+                }],
+                no_responses: vec![ClientNoResponseWire {
+                    no_response: 1,
+                    relay: 1,
+                    checked_on_micros: 0,
+                    reason: "No reply".into(),
+                    recorder: "tracer_owner".into(),
+                    topic_version: 3,
+                    recorded_at_micros: 0,
+                }],
+            }],
+            context_targets: ClientContextCandidatesWire::default(),
+            opinions: vec![opinion],
+            official: None,
+            result_relays: vec![ResultRelayWire {
+                result_relay: 1,
+                official_version: 1,
+                wording_version: 1,
+                official_topic_version: 5,
+                agreement: None,
+                currency: ResultRelayCurrencyWire::Current,
+                wording: "Archive every folder".into(),
+                conditions: None,
+                uncertainty: None,
+                channel: ClientChannelWire::Email,
+                relayed_on_micros: 0,
+                relayer: "tracer_owner".into(),
+                topic_version: 5,
+                recorded_at_micros: 0,
+                reviews: vec![ClientReviewWire {
+                    review: 1,
+                    outcome: ClientReviewOutcomeWire::Accepted,
+                    conditions: None,
+                    quote: "Fine".into(),
+                    speaker: "Ms. Han".into(),
+                    channel: ClientChannelWire::Email,
+                    source_time_micros: 0,
+                    recorder: "tracer_owner".into(),
+                    topic_version: 6,
+                    recorded_at_micros: 0,
+                    evidence: None,
+                    replaces: None,
+                    replaced_by: None,
+                    context_change: None,
+                }],
+            }],
+            latest_client_review: None,
+            review_evidence_candidates: vec![],
+        }
+    }
+
+    /// A sharing policy read: no workspace default, the topic's `Topic
+    /// members`.
+    pub(crate) fn sharing_policy_read() -> SharingPolicyWire {
+        SharingPolicyWire {
+            workspace_default: None,
+            topic_default: Some("Topic members".into()),
+            effective_default: Some("Topic members".into()),
+            source: Some("Topic default".into()),
+            can_edit: true,
+        }
+    }
+
+    pub(crate) fn notifications_read() -> NotificationSettingsWire {
+        NotificationSettingsWire {
+            expert_requests: NotificationDeliveryWire::Immediate,
+            changes_affecting_me: NotificationDeliveryWire::DailySummary,
+        }
+    }
+
+    fn with_s11_s12(
+        client_relay: Option<ClientRelayWire>,
+        sharing_policy: Option<SharingPolicyWire>,
+        notifications: Option<NotificationSettingsWire>,
+    ) -> LandingReads {
+        LandingReads {
+            client_relay: client_relay.map(Rc::new),
+            sharing_policy: sharing_policy.map(Rc::new),
+            notifications,
+            ..reads(None, None)
+        }
+    }
+
+    #[test]
+    fn client_relay_landings_are_resolved_only_when_the_read_holds_the_record() {
+        let held = with_s11_s12(Some(client_relay_read()), None, None);
+        // The read holds the numbered record (a correction at least at its
+        // version): its element, by number.
+        for (landing, element) in [
+            (Landing::ClientQuestion { question: 1 }, "client-question-1"),
+            (
+                Landing::ClientStatement { statement: 2 },
+                "client-statement-2",
+            ),
+            (
+                Landing::ClientStatement { statement: 3 },
+                "client-statement-3",
+            ),
+            (
+                Landing::ClientCorrected {
+                    statement: 2,
+                    version: 2,
+                },
+                "client-statement-2",
+            ),
+            (
+                Landing::ClientCorrected {
+                    statement: 2,
+                    version: 1,
+                },
+                "client-statement-2",
+            ),
+            (
+                Landing::ClientRelayed { relay: 1 },
+                "client-question-relay-1",
+            ),
+            (
+                Landing::ClientNoResponse { no_response: 1 },
+                "client-question-no-response-1",
+            ),
+            (
+                Landing::ClientResultRelay { result_relay: 1 },
+                "client-result-relay-1",
+            ),
+            (Landing::ClientReview { review: 1 }, "client-review-1"),
+        ] {
+            assert_eq!(
+                landing.resolve(&held).as_deref(),
+                Some(element),
+                "{landing:?}"
+            );
+            assert!(landing.drawn(&held), "{landing:?}");
+        }
+        // A read from before the commit holds nothing: the number is not
+        // there yet, or the statement is not yet at the corrected version
+        // (the statement itself is there: only the version decides).
+        let before = [
+            Landing::ClientQuestion { question: 2 },
+            Landing::ClientStatement { statement: 4 },
+            Landing::ClientCorrected {
+                statement: 2,
+                version: 3,
+            },
+            Landing::ClientCorrected {
+                statement: 3,
+                version: 2,
+            },
+            Landing::ClientRelayed { relay: 2 },
+            Landing::ClientNoResponse { no_response: 2 },
+            Landing::ClientResultRelay { result_relay: 2 },
+            Landing::ClientReview { review: 2 },
+        ];
+        for landing in before.iter().chain(&[Landing::ClientCorrected {
+            statement: 4,
+            version: 1,
+        }]) {
+            assert_eq!(landing.resolve(&held), None, "{landing:?}");
+            assert!(!landing.drawn(&held), "{landing:?}");
+        }
+        // The number is the topic's own, never relative to a read: a read
+        // that lists other records first still resolves the same element.
+        let mut reordered = client_relay_read();
+        let mut later = reordered.questions[0].clone();
+        later.question = 5;
+        later.answers.clear();
+        later.relays.clear();
+        later.no_responses.clear();
+        reordered.questions.insert(0, later);
+        let reordered = with_s11_s12(Some(reordered), None, None);
+        assert_eq!(
+            Landing::ClientQuestion { question: 1 }
+                .resolve(&reordered)
+                .as_deref(),
+            Some("client-question-1")
+        );
+        // Without the client relay read nothing is drawn, whatever the other
+        // reads say.
+        let others = with_s11_s12(
+            None,
+            Some(sharing_policy_read()),
+            Some(notifications_read()),
+        );
+        for landing in [
+            Landing::ClientQuestion { question: 1 },
+            Landing::ClientStatement { statement: 2 },
+            Landing::ClientCorrected {
+                statement: 2,
+                version: 2,
+            },
+            Landing::ClientRelayed { relay: 1 },
+            Landing::ClientNoResponse { no_response: 1 },
+            Landing::ClientResultRelay { result_relay: 1 },
+            Landing::ClientReview { review: 1 },
+        ] {
+            assert_eq!(landing.resolve(&others), None, "{landing:?}");
+            assert_eq!(landing.resolve(&reads(None, None)), None, "{landing:?}");
+        }
+    }
+
+    #[test]
+    fn settings_landings_are_resolved_only_when_the_read_shows_the_saved_value() {
+        let held = with_s11_s12(
+            None,
+            Some(sharing_policy_read()),
+            Some(notifications_read()),
+        );
+        let topic = |audience: &str| Landing::SettingsSharing {
+            scope: SharingScopeKey::Topic,
+            audience: audience.into(),
+        };
+        let workspace = |audience: &str| Landing::SettingsSharing {
+            scope: SharingScopeKey::Workspace,
+            audience: audience.into(),
+        };
+        let saved = Landing::SettingsNotifications {
+            expert_requests: NotificationDeliveryWire::Immediate,
+            changes_affecting_me: NotificationDeliveryWire::DailySummary,
+        };
+        // The read shows the saved value: the panel.
+        assert_eq!(
+            topic("Topic members").resolve(&held).as_deref(),
+            Some("settings-sharing")
+        );
+        assert_eq!(
+            saved.resolve(&held).as_deref(),
+            Some("notification-settings")
+        );
+        // Not yet: another value of the scope, the other scope's (unset)
+        // value, one category still at its old value.
+        for landing in [
+            topic("Only me"),
+            workspace("Topic members"),
+            Landing::SettingsNotifications {
+                expert_requests: NotificationDeliveryWire::DailySummary,
+                changes_affecting_me: NotificationDeliveryWire::DailySummary,
+            },
+        ] {
+            assert_eq!(landing.resolve(&held), None, "{landing:?}");
+            assert!(!landing.drawn(&held), "{landing:?}");
+        }
+        // Once the workspace value is saved, that scope resolves.
+        let mut policy = sharing_policy_read();
+        policy.workspace_default = Some("Only me".into());
+        let saved_workspace = with_s11_s12(None, Some(policy), None);
+        assert_eq!(
+            workspace("Only me").resolve(&saved_workspace).as_deref(),
+            Some("settings-sharing")
+        );
+        // Without its read nothing is drawn.
+        let none = with_s11_s12(Some(client_relay_read()), None, None);
+        assert_eq!(topic("Topic members").resolve(&none), None);
+        assert_eq!(saved.resolve(&none), None);
+        assert_eq!(saved.resolve(&saved_workspace), None);
+    }
+
+    #[test]
+    fn client_relay_and_settings_landings_are_never_deferred_by_the_official_view() {
+        let s11_s12 = [
+            Landing::ClientQuestion { question: 1 },
+            Landing::ClientStatement { statement: 2 },
+            Landing::ClientCorrected {
+                statement: 2,
+                version: 2,
+            },
+            Landing::ClientRelayed { relay: 1 },
+            Landing::ClientNoResponse { no_response: 1 },
+            Landing::ClientResultRelay { result_relay: 1 },
+            Landing::ClientReview { review: 1 },
+            Landing::SettingsSharing {
+                scope: SharingScopeKey::Topic,
+                audience: "Topic members".into(),
+            },
+            Landing::SettingsNotifications {
+                expert_requests: NotificationDeliveryWire::Immediate,
+                changes_affecting_me: NotificationDeliveryWire::DailySummary,
+            },
+        ];
+        // Positive control: a claim of the evidence area, which the view
+        // hides, waits in the same harness under the same view.
+        let mut cases = vec![(
+            Landing::Claim {
+                id: id(1),
+                past: None,
+            },
+            true,
+        )];
+        for landing in s11_s12 {
+            assert!(!landing.hidden_by_official_view(), "{landing:?}");
+            assert!(!landing.waits_for_exploration(true), "{landing:?}");
+            cases.push((landing, false));
+        }
+        for (landing, hidden) in cases {
+            let mut dom = VirtualDom::new_with_props(
+                OfficialLanding,
+                OfficialLandingProps {
+                    pending: PendingLanding {
+                        landing: landing.clone(),
+                    },
+                },
+            );
+            dom.rebuild_in_place();
+            for _ in 0..4 {
+                dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            }
+            let html = dioxus_ssr::render(&dom);
+            // Held by the harness's reads (a landing nobody holds would not
+            // wait either, which would prove nothing).
+            assert!(html.contains("resolved=true"), "{landing:?}: {html}");
+            assert!(
+                html.contains(&format!("deferred={hidden}")),
+                "{landing:?}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_relay_landing_ids_carry_numbers_only() {
+        for (landing, element) in [
+            (Landing::ClientQuestion { question: 3 }, "client-question-3"),
+            (
+                Landing::ClientStatement { statement: 4 },
+                "client-statement-4",
+            ),
+            (
+                Landing::ClientCorrected {
+                    statement: 4,
+                    version: 2,
+                },
+                "client-statement-4",
+            ),
+            (
+                Landing::ClientRelayed { relay: 5 },
+                "client-question-relay-5",
+            ),
+            (
+                Landing::ClientNoResponse { no_response: 6 },
+                "client-question-no-response-6",
+            ),
+            (
+                Landing::ClientResultRelay { result_relay: 7 },
+                "client-result-relay-7",
+            ),
+            (Landing::ClientReview { review: 8 }, "client-review-8"),
+            (
+                Landing::SettingsSharing {
+                    scope: SharingScopeKey::Workspace,
+                    audience: "Only me".into(),
+                },
+                "settings-sharing",
+            ),
+            (
+                Landing::SettingsNotifications {
+                    expert_requests: NotificationDeliveryWire::Immediate,
+                    changes_affecting_me: NotificationDeliveryWire::Immediate,
+                },
+                "notification-settings",
+            ),
+        ] {
+            assert_eq!(landing.element_id(), element, "{landing:?}");
+            // The deferred marker is the same: no identifier.
+            assert_eq!(landing.marker(), element, "{landing:?}");
+            let hex: usize = element.chars().filter(char::is_ascii_hexdigit).count();
+            assert!(hex < 32, "{element} carries no uuid");
+        }
+    }
+
     #[test]
     fn number_keys_never_collide_between_progress_and_completion() {
         // One store keeps the progress form of execution n under 2n and its
@@ -4342,6 +5057,9 @@ pub(crate) mod tests {
             executions: Some(Rc::new(executions_read())),
             artifacts: Some(Rc::new(artifacts_read())),
             handoff: Some(Rc::new(handoff_read())),
+            client_relay: Some(Rc::new(client_relay_read())),
+            sharing_policy: Some(Rc::new(sharing_policy_read())),
+            notifications: Some(notifications_read()),
         };
         let resolved = pending.landing.resolve(&reads).is_some();
         let deferred = use_landing(on_demand, reads);

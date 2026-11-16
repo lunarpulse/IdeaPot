@@ -3,14 +3,14 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
   artifactCommit, artifactDraft, artifactDraftOf, artifactForm, artifactHandoffLines, artifactMarkForm, artifactPanel, artifactReviewLines, artifactsFocusDeferred, artifactsRead,
-  artifactStatus, artifactStatusLines, artifactSubmit, artifactSummary, artifactUpdateForm, areaRoot, artifactBadgesOf, captureSources, choose, cliLive, confirmAndPreview, conflict,
-  contextHeader, countPosts, deliveryCommit, deliveryForm, draftDetail, draftDetailClosed, expectExperienceFloor, expectFieldProblems, exportArea, exportButton, exportedHandoff,
-  exportedLine, exportResult, exportStatus, fillDelivery, fillGenerate, fillUpdate, form, formOpener, formOutcome, formRegion, formRejected, formStatus, formUnconfirmedEdited, formUnknown,
-  generateKind, generatePrd, goToArea, handoffExport, handoffForm, handoffPanel, handoffRead, handoffRecord, handoffRecordPart, handoffRecords, handoffResult, homeReady, live,
-  loseNextResponse, mainContent, markButton, markConfirm, markDocument, markedDraft, noLeaks, notSubmitted, officializedWithPremise, onDemandUnit, onlyIds, openArtifacts, openHandoff,
-  openOfficialView, openTopic, permissionPanel, permissionRow, previewedHandoff, privatePanelToggle, readAgainButton, readyArtifacts, readyHandoff, readyOverview, reconnect,
-  refusedTopicRead, reloadArtifacts, reportDefaultViewBudget, reviewedRequest, routes, run, seedTopicAccounts, stateDelivery, submitForm, summaryLeadsArtifactPanel,
-  surfacesOf, updateButton, utcDay, workbench, workspaceNav, escape,
+  artifactStatus, artifactStatusLines, artifactSubmit, artifactSummary, artifactUpdateForm, areaRoot, artifactBadgesOf, atBothWidths, captureSources, choose, cliLive, compactViewport,
+  confirmAndPreview, conflict, contextHeader, countPosts, deliveryCommit, deliveryForm, draftDetail, draftDetailClosed, expectExperienceFloor, expectFieldProblems, exportArea, exportButton,
+  exportedHandoff, exportedLine, exportResult, exportStatus, fillDelivery, fillGenerate, fillUpdate, form, formOpener, formOutcome, formRegion, formRejected, formStatus,
+  formUnconfirmedEdited, formUnknown, generateKind, generatePrd, goToArea, handoffExport, handoffForm, handoffPanel, handoffRead, handoffRecord, handoffRecordPart, handoffRecords,
+  handoffResult, homeReady, live, loseNextResponse, mainSettled, markButton, markConfirm, markDocument, markedDraft, noHorizontalOverflow, noLeaks, notSubmitted, officializedWithPremise,
+  onDemandUnit, onlyIds, openArtifacts, openHandoff, openOfficialView, openTopic, permissionPanel, permissionRow, previewedHandoff, privatePanelToggle, readAgainButton, readyArtifacts,
+  readyHandoff, readyOverview, reconnect, refusedTopicRead, reloadArtifacts, reportDefaultViewBudget, reviewedRequest, routes, run, sameFocusOrder, seedTopicAccounts, stateDelivery,
+  submitForm, summaryLeadsArtifactPanel, surfacesOf, updateButton, utcDay, workbench, workspaceNav, escape,
 } from "./support";
 import type { GenerateRequest, MarkRequest, UpdateRequest } from "./support";
 
@@ -58,80 +58,9 @@ const titleOf = (label: string, unique: string) => `Officialization ${label} ${u
 const invariant = (unique: string, tag: string) => ({ statement: `${tag} rollback path ${unique}`, source: `Safety review ${unique}`, applicability: `Every pilot run ${unique}` });
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** The compact row of the I/O matrix: one column, `Before` above `After`, the same focus order. */
-const compact = { width: 390, height: 844 };
-
-/** Nothing overflows sideways: neither the page nor the artifacts area screen, which stays inside the viewport's width. */
-async function noHorizontalOverflow(page: Page) {
-  const widths = await areaRoot(page, "artifacts").evaluate(area => {
-    const box = area.getBoundingClientRect();
-    return { page: document.documentElement.scrollWidth, viewport: document.documentElement.clientWidth, left: box.left, right: box.right, area: area.scrollWidth, areaClient: area.clientWidth };
-  });
-  expect(widths.page, "page width").toBeLessThanOrEqual(widths.viewport);
-  expect(widths.left, "area left edge").toBeGreaterThanOrEqual(0);
-  expect(widths.right, "area right edge").toBeLessThanOrEqual(widths.viewport + 0.5);
-  expect(widths.area, "area content width").toBeLessThanOrEqual(widths.areaClient);
-}
-
-/** Runs `check` at the context's default width and again at 390x844, each time with nothing overflowing sideways; then restores the viewport. */
-async function atBothWidths(page: Page, check: () => Promise<void>) {
-  const previous = page.viewportSize()!;
-  // Positive control: the default is the wide layout, so the second pass is the only compact one.
-  expect(previous.width).toBeGreaterThan(compact.width);
-  await check();
-  await noHorizontalOverflow(page);
-  await page.setViewportSize(compact);
-  try {
-    await check();
-    await noHorizontalOverflow(page);
-  } finally {
-    await page.setViewportSize(previous);
-  }
-}
-
 /** The open form `base` meets the floor together with its opener, and both are shown, at the default width and at 390x844. */
 async function formFloor(page: Page, scope: Locator, name: string, base: string) {
-  await atBothWidths(page, () => expectExperienceFloor(onDemandUnit(page, base), { present: [formOpener(scope, name), formRegion(page, base)] }));
-}
-
-/**
- * The sequential focus order of the controls in `scope`: from its first tabbable control, `Tab` until the focus leaves it. (A scroll container
- * the browser makes focusable when it overflows is no control, so only links, buttons, fields, summaries and tabbable elements are named.)
- */
-async function focusOrder(page: Page, scope: Locator): Promise<string[]> {
-  const controls = 'a[href], button, input, select, textarea, summary, [tabindex]';
-  await scope.evaluate((root, selector) => {
-    const first = Array.from(root.querySelectorAll<HTMLElement>(selector))
-      .find(element => element.tabIndex >= 0 && !(element as HTMLButtonElement).disabled && element.checkVisibility({ checkVisibilityCSS: true }));
-    first!.focus();
-  }, controls);
-  const order: string[] = [];
-  for (let step = 0; step < 200; step++) {
-    const here = await scope.evaluate((root, selector) => {
-      const active = document.activeElement as HTMLElement | null;
-      if (!active || !root.contains(active)) return null;
-      if (!active.matches(selector) || active.tabIndex < 0) return "";
-      const name = (active.getAttribute("aria-label") ?? active.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 80);
-      return `${active.tagName.toLowerCase()}#${active.id}|${name}`;
-    }, controls);
-    if (here === null) break;
-    if (here) order.push(here);
-    await page.keyboard.press("Tab");
-  }
-  expect(order.length, "controls in the focus order").toBeGreaterThan(1);
-  return order;
-}
-
-/** The focus order of the controls in `scope` at 390x844 is the one at the default width; then restores the viewport. */
-async function sameFocusOrder(page: Page, scope: Locator) {
-  const previous = page.viewportSize()!;
-  const wide = await focusOrder(page, scope);
-  await page.setViewportSize(compact);
-  try {
-    expect(await focusOrder(page, scope)).toEqual(wide);
-  } finally {
-    await page.setViewportSize(previous);
-  }
+  await atBothWidths(page, areaRoot(page, "artifacts"), () => expectExperienceFloor(onDemandUnit(page, base), { present: [formOpener(scope, name), formRegion(page, base)] }));
 }
 
 /**
@@ -151,30 +80,16 @@ async function comparisonStacks(page: Page, draft: Locator) {
   expect(Math.abs(wide.after.y - wide.before.y), "Before and After on one line").toBeLessThanOrEqual(1);
   expect(wide.after.x, "After beside Before").toBeGreaterThanOrEqual(wide.before.x + wide.before.width);
   const previous = page.viewportSize()!;
-  await page.setViewportSize(compact);
+  await page.setViewportSize(compactViewport);
   try {
     await expect.poll(async () => {
       const { before, after } = await sides();
-      return after.y >= before.y + before.height && Math.abs(after.x - before.x) <= 1 && after.x + after.width <= compact.width;
+      return after.y >= before.y + before.height && Math.abs(after.x - before.x) <= 1 && after.x + after.width <= compactViewport.width;
     }, { message: "After below Before in one column" }).toBe(true);
-    await noHorizontalOverflow(page);
+    await noHorizontalOverflow(areaRoot(page, "artifacts"));
   } finally {
     await page.setViewportSize(previous);
   }
-}
-
-/**
- * A router move focuses the main region twice: at once and again two animation frames after the area drew. Waits for the first, lets animation
- * frames pass and sees the main region still focused, so the next focus is the test's own and not taken from it a moment later.
- */
-async function mainSettled(page: Page) {
-  await expect(mainContent(page)).toBeFocused();
-  await page.evaluate(() => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    return promise;
-  });
-  await expect(mainContent(page)).toBeFocused();
 }
 
 /** Follows the artifact panel's summary link to the external handoff screen: a router move inside the frame, the navigation's place kept. */
@@ -255,7 +170,7 @@ test("the artifacts area is reached from the navigation with its place marked, l
     // The default state meets the floor at the default width and at 390x844 (one column, nothing sideways), with the same focus order at both;
     // its length, actions and tab stops are reported against the budget.
     const generateOpener = formOpener(artifactPanel(consultant), artifactForm);
-    await atBothWidths(consultant, () => expectExperienceFloor(areaRoot(consultant, "artifacts"), { present: [generateOpener, reviewLink] }));
+    await atBothWidths(consultant, areaRoot(consultant, "artifacts"), () => expectExperienceFloor(areaRoot(consultant, "artifacts"), { present: [generateOpener, reviewLink] }));
     await sameFocusOrder(consultant, areaRoot(consultant, "artifacts"));
     await reportDefaultViewBudget(consultant, testInfo, "topic-artifacts", generateOpener);
 
@@ -412,7 +327,7 @@ test("a handoff is chosen with every problem reported at once, exported only by 
     // Nothing is previewed: there is no execution area and no Export bundle at all.
     await expect(exportArea(owner)).toHaveCount(0);
     await expect(panel.getByRole("button", { name: "Export bundle", exact: true })).toHaveCount(0);
-    await atBothWidths(owner, () => expectExperienceFloor(areaRoot(owner, "artifacts"), { present: [chooseOpener, panel.getByRole("link", { name: "Back to the artifact drafts", exact: true })] }));
+    await atBothWidths(owner, areaRoot(owner, "artifacts"), () => expectExperienceFloor(areaRoot(owner, "artifacts"), { present: [chooseOpener, panel.getByRole("link", { name: "Back to the artifact drafts", exact: true })] }));
     await sameFocusOrder(owner, areaRoot(owner, "artifacts"));
     await reportDefaultViewBudget(owner, testInfo, "topic-handoff", chooseOpener);
 
@@ -463,7 +378,7 @@ test("a handoff is chosen with every problem reported at once, exported only by 
     await expect(exportButton(owner)).toBeEnabled();
     // The result and the execution area hold the floor at the default width and at 390x844, where the shown bundle JSON scrolls inside its own
     // box and nothing overflows the page sideways.
-    await atBothWidths(owner, async () => {
+    await atBothWidths(owner, areaRoot(owner, "artifacts"), async () => {
       await expectExperienceFloor(handoffResult(owner), { present: [permission] });
       await expectExperienceFloor(exportArea(owner), { present: [exportButton(owner)] });
     });

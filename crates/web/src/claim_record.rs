@@ -108,9 +108,9 @@ pub(crate) fn client_statement_review(
         ul { id: "{id}-client-statement-changes", class: "claim-record__row",
             for (statement , text) in client_statement_changes(t, data, claim) {
                 li { key: "{statement}",
-                    a {
-                        class: "link-control",
-                        href: "{crate::client_relay::client_statement_href(data.topic_id, statement)}",
+                    crate::topic_links::InAppLink {
+                        class: "link-control".to_owned(),
+                        href: crate::client_relay::client_statement_href(data.topic_id, statement),
                         "{text}"
                     }
                 }
@@ -190,9 +190,9 @@ pub(crate) fn claim_interpretation(
         ul { id: "{id}-interprets", class: "claim-record__row",
             for citation in claim.interprets.iter() {
                 li { key: "{citation.statement}",
-                    a {
-                        class: "link-control",
-                        href: "{crate::client_relay::client_statement_href(topic_id, citation.statement)}",
+                    crate::topic_links::InAppLink {
+                        class: "link-control".to_owned(),
+                        href: crate::client_relay::client_statement_href(topic_id, citation.statement),
                         "{cited_statement_text(t, citation.statement, statements)}"
                     }
                 }

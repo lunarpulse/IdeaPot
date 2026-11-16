@@ -5,9 +5,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  clientQuestion, clientRelay, clientRelayRead, clientRelayUnknown, cliLive, commandId, decisionPanel, decisionPanelText, disclosure, escape, events, fillClientAnswer, form,
-  freshCommand as fresh, live, noLeaks, notificationKeys, openClientRelay, openDecision, openTopic, poseClientQuestion, probe, recordClientAnswer, reflected, reloadClientRelay, replay,
-  routes, run, seedTopicAccounts, signIn, topicLine, utcDay, utcMidnight as midnight, uuid,
+  clientAnswerFormName, clientQuestion, clientRelay, clientRelayAt as relayAt, clientRelayRead, cliLive, commandId, decisionPanel, decisionPanelText, escape, events, fillClientAnswer,
+  expectFormOutcome, expectFormStatus, form, formOpener, formRegion, formRejected, formUnknown, freshCommand as fresh, live, noLeaks, notificationKeys, notSubmitted, openClientRelay, openDecision,
+  openTopic, poseClientQuestion, probe, recordClientAnswer, reflected, refusedTopicRead, relaySubmit, relaySummary, reloadClientRelay, replay, routes, run, seedTopicAccounts, signIn,
+  topicLine, topicRevoked, utcDay, utcMidnight as midnight, uuid, workspaceNav,
 } from "./support";
 import type { ClientRelayResult } from "./support";
 
@@ -29,15 +30,13 @@ type ClientRelayView = { schema_version: number; topic_version: number; read_at_
 type Lost = { request: Request; body: string; ok: boolean; text: string };
 type Fixture = { directory: string; unique: string; pages: Page[]; close: () => Promise<void> };
 
-// Exact S-11 and S-02 strings (crates/web/src/client_relay.rs, crates/web/src/routes.rs, crates/domain/src/client_relay.rs,
-// crates/application/src/services/client_relay.rs).
+// Exact S-11 and S-02 strings (crates/web/src/i18n/en.rs, crates/domain/src/client_relay.rs, crates/application/src/services/client_relay.rs).
 const scopeLine = "Questions the team keeps for the client and what the client said, recorded by topic members. The client has no account and does not see this screen. Every topic member sees the same records.";
 const boundaryLine = "A client statement is what the client said, in their own words. It is not the team's interpretation and not the client's acceptance. Recording questions and answers does not change the topic, its agreement or its official content.";
 const noQuestions = "No client questions in this topic yet.";
 const teamKind = "Team question (written by the team)";
 const answerKind = "Client answer (client statement, verbatim)";
 const noAnswer = "No client answer recorded";
-const answerRecoveryReason = "Record answer again to confirm sends your earlier request unchanged; it cannot record a second answer.";
 const saidLater = "The date the client said it cannot be later than today.";
 const formerMember = "a former member";
 const poseKeys = ["command_id", "question", "topic_id"];
@@ -48,10 +47,6 @@ const questionKeys = ["answers", "author", "posed_at_micros", "question", "statu
 const answerKeys = ["channel", "quote", "recorded_at_micros", "recorder", "source_time_micros", "speaker", "statement", "topic_version"];
 
 const writtenBy = (handle: string, topic: number) => new RegExp(`^${escape(`Written by ${handle} at Topic v${topic} · `)}.+ UTC$`);
-
-async function relayAt(page: Page, version: number, options?: { timeout: number }) {
-  await expect(clientRelay(page).locator("[data-reflected-cursor] > p").first()).toHaveText(new RegExp(`^Topic v${version} · Read at .+ UTC$`), options);
-}
 
 test("a member who is not related keeps client questions and the owner records a client answer, shown alike and live to both with distinct record kinds while the topic stays as it was", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -76,9 +71,9 @@ test("a member who is not related keeps client questions and the owner records a
     const a = Number(versionLine.match(/Topic v(\d+)$/)![1]);
     const decisionBefore = await decisionPanelText(owner);
 
-    // The consultant opens S-11 from the overview's client relay summary link: no questions yet, at the current topic version.
+    // The consultant opens S-11 from the overview's client relay line (a router move inside the frame): no questions yet, at the current topic version.
     await openTopic(consultant, topic);
-    const link = consultant.getByRole("link", { name: "Client relay (S-11)", exact: true });
+    const link = relaySummary(consultant).getByRole("link", { name: "Open Client relay", exact: true });
     await expect(link).toHaveAttribute("id", "client-relay-link");
     await expect(link).toHaveAttribute("href", `/topics/${topic}/client-relay`);
     const initial = await openClientRelay<ClientRelayView>(consultant, topic, () => link.click());
@@ -88,7 +83,7 @@ test("a member who is not related keeps client questions and the owner records a
     await expect(view.getByRole("heading", { level: 2, name: "Client relay", exact: true })).toBeVisible();
     await expect(view.locator("#client-relay-scope")).toHaveText(scopeLine);
     await expect(view.locator("#client-relay-boundary")).toHaveText(boundaryLine);
-    await expect(view.locator("section#client-questions").getByRole("heading", { level: 2, name: "Client questions and answers", exact: true })).toBeVisible();
+    await expect(view.locator("section#client-questions").getByRole("heading", { level: 3, name: "Client questions and answers", exact: true })).toBeVisible();
     await expect(view.locator("#client-questions-none")).toHaveText(noQuestions);
     await relayAt(consultant, a);
     await openClientRelay<ClientRelayView>(owner, topic);
@@ -108,7 +103,7 @@ test("a member who is not related keeps client questions and the owner records a
     await expect(ownerFirst).toHaveAttribute("data-question-status", "no_answer_recorded", live);
     await expect(ownerFirst.locator("#client-question-1-kind")).toHaveText(teamKind);
     await expect(ownerFirst.locator("#client-question-1-kind")).toHaveAttribute("data-record-kind", "team_question");
-    await expect(ownerFirst.getByRole("heading", { level: 3, name: "Question 1", exact: true })).toBeVisible();
+    await expect(ownerFirst.getByRole("heading", { level: 4, name: "Question 1", exact: true })).toBeVisible();
     await expect(ownerFirst.locator("#client-question-1-text")).toHaveText(text.q1);
     await expect(ownerFirst.locator("#client-question-1-by")).toHaveText(writtenBy(CONSULTANT, a));
     await expect(ownerFirst.locator("#client-question-1-status")).toHaveText(noAnswer);
@@ -135,7 +130,8 @@ test("a member who is not related keeps client questions and the owner records a
     });
     expect(Object.keys(recorded.result).sort()).toEqual(resultKeys);
     expect(recorded.result).toMatchObject({ question: 1, statement: 1 });
-    await expect(clientQuestion(owner, 1).locator("#client-answer-1-result")).toHaveText("Client answer recorded for question 1 as statement 1.");
+    await expectFormOutcome(owner, "client-answer-1", "Client answer recorded for question 1 as statement 1.");
+    await expect(clientQuestion(owner, 1).locator("li#client-statement-1")).toBeFocused();
     await consultantSeesAnswer;
 
     // Both screens show the team question, the verbatim client answer with its source and recorder, and the unanswered question 2.
@@ -198,7 +194,7 @@ test("a member who is not related keeps client questions and the owner records a
   } finally { await fixture.close(); }
 });
 
-test("refused input writes nothing, a lost answer is confirmed with its exact request after a live update and Reload, retries are authorized first and a nonmember cannot tell the topic from an unknown one", async ({ browser }) => {
+test("refused input writes nothing, a lost answer is confirmed with its exact request after a live update and Read again, retries are authorized first and a nonmember cannot tell the topic from an unknown one", async ({ browser }) => {
   test.setTimeout(180_000);
   const fixture = await open(browser, "recovered");
   try {
@@ -227,7 +223,7 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     await ownerSeesQuestion;
     await expect(clientQuestion(owner, 1)).toHaveAttribute("data-question-status", "no_answer_recorded", live);
 
-    // A blank question is refused in the browser without a request.
+    // A blank question is refused in the browser without a request: the count of problems, the field described by its problem and focused.
     let poses = 0;
     const countPoses = (request: Request) => { if (request.method() === "POST" && request.url().includes("pose_client_question")) poses += 1; };
     consultant.on("request", countPoses);
@@ -236,13 +232,16 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
       const box = pose.getByRole("textbox", { name: "Question for the client", exact: true });
       await box.fill("   ");
       await pose.getByRole("button", { name: "Save question", exact: true }).click();
+      await expectFormStatus(consultant, "client-question", notSubmitted(1));
       await expect(box).toHaveAccessibleDescription("Enter the question for the client.");
       await expect(box).toHaveAttribute("aria-invalid", "true");
+      await expect(box).toBeFocused();
       expect(poses).toBe(0);
       await box.fill("\tBoundary question");
       await pose.getByRole("button", { name: "Save question", exact: true }).click();
       await expect(box).toHaveAccessibleDescription("Remove control characters from the question.");
       await expect(box).toHaveAttribute("aria-invalid", "true");
+      await expectFormStatus(consultant, "client-question", notSubmitted(1));
       expect(poses).toBe(0);
     } finally { consultant.off("request", countPoses); }
 
@@ -264,13 +263,16 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
         const answer = await fillClientAnswer(owner, 1, { quote: invalid.quote, speaker: invalid.speaker, channel: "meeting", date: invalid.date });
         await answer.getByRole("button", { name: "Record answer", exact: true }).click();
         const field = answer.getByRole("textbox", { name: invalid.field, exact: true });
+        await expectFormStatus(owner, "client-answer-1", notSubmitted(1));
         await expect(field).toHaveAccessibleDescription(invalid.message);
         await expect(field).toHaveAttribute("aria-invalid", "true");
+        await expect(field).toBeFocused();
         expect(answers).toBe(0);
       }
     } finally { owner.off("request", countAnswers); }
 
-    // A date after today is refused by the server and its wording is shown as is; that request is the template for the answer retries.
+    // A date after today is refused by the server and its wording is shown as is on the form's status line, the inputs kept; that request is the
+    // template for the answer retries.
     const future = utcDay(3);
     const later = await fillClientAnswer(owner, 1, { quote: text.quote, speaker: text.speaker, channel: "meeting", date: future });
     const [refused] = await Promise.all([
@@ -279,9 +281,8 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     ]);
     expect(refused.ok()).toBe(false);
     expect(await refused.text()).toContain(saidLater);
-    const refusedLine = clientQuestion(owner, 1).locator("#client-answer-1-error");
-    await expect(refusedLine).toHaveText(saidLater);
-    await expect(refusedLine).toHaveAttribute("role", "alert");
+    await expectFormStatus(owner, "client-answer-1", formRejected(saidLater));
+    await expect(later.getByRole("textbox", { name: "Said on (UTC date)", exact: true })).toHaveValue(future);
     const refusedBody = refused.request().postDataJSON() as { request: RecordRequest };
     expect(refusedBody.request).toEqual({
       command_id: commandId, topic_id: topic, question: 1, quote: text.quote, speaker: text.speaker, channel: "meeting", source_time_micros: midnight(future),
@@ -301,8 +302,8 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     expect(untouched.questions.map(question => [question.question, question.answers.length])).toEqual([[1, 0]]);
     expect(untouched.topic_version).toBe(a);
 
-    // The answer commits but its response is lost. The recovery outside the hidden form survives the live refresh and an explicit
-    // reload, and resends the exact retained request, which returns the original receipt without a second statement.
+    // The answer commits but its response is lost. The form stays open with its inputs and says the outcome is unknown, through the live refresh
+    // and Read again; the same submission resends the exact retained request, which returns the original receipt without a second statement.
     let lost: Lost | undefined;
     await owner.route("**/*record_client_answer*", async route => {
       const response = await route.fetch();
@@ -312,9 +313,7 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     const consultantSeesAnswer = clientRelayRead<ClientRelayView>(consultant, value => value.questions[0]?.answers.length === 1);
     const answer = await fillClientAnswer(owner, 1, { quote: text.quote, speaker: text.speaker, channel: "meeting", date });
     await answer.getByRole("button", { name: "Record answer", exact: true }).click();
-    const error = clientQuestion(owner, 1).locator("#client-answer-1-error");
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const status = await expectFormStatus(owner, "client-answer-1", formUnknown);
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
     const lostBody = JSON.parse(lost!.body) as { request: RecordRequest };
@@ -324,30 +323,28 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     const lostResult = JSON.parse(lost!.text) as ClientRelayResult;
     expect(lostResult).toMatchObject({ question: 1, statement: 1 });
     await consultantSeesAnswer;
+    // The live update reaches both screens before anything is read again.
     for (const page of fixture.pages) await expect(clientQuestion(page, 1).locator("ul#client-question-1-answers > li#client-statement-1")).toBeVisible(live);
+    const kept = async () => {
+      await expect(formOpener(clientQuestion(owner, 1), clientAnswerFormName(1))).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(owner, "client-answer-1")).toBeVisible();
+      await expectFormStatus(owner, "client-answer-1", formUnknown);
+      await expect(answer.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(text.quote);
+      await expect(answer.getByRole("textbox", { name: "Who said it (client side)", exact: true })).toHaveValue(text.speaker);
+      await expect(answer.getByRole("textbox", { name: "Said on (UTC date)", exact: true })).toHaveValue(date);
+      await expect(answer.getByRole("button", { name: "Record answer", exact: true })).toBeEnabled();
+    };
+    await kept();
     const reloaded = await reloadClientRelay<ClientRelayView>(owner);
     expect(reloaded.questions.map(question => [question.question, question.answers.map(item => item.statement)])).toEqual([[1, [1]]]);
-    const recovery = clientQuestion(owner, 1).getByRole("button", { name: "Record answer again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "client-answer-1-recovery");
-    await expect(clientQuestion(owner, 1).locator("#client-answer-1-recovery-reason")).toHaveText(answerRecoveryReason);
-    await expect(recovery).toHaveAccessibleDescription(answerRecoveryReason);
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(disclosure(clientQuestion(owner, 1), "Record the client's answer to question 1")).toHaveCount(0);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_answer")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost!.body);
-    const confirmed = await receipt.json() as ClientRelayResult;
-    expect({ question: confirmed.question, statement: confirmed.statement }).toEqual({ question: 1, statement: 1 });
-    const result = clientQuestion(owner, 1).locator("#client-answer-1-result");
-    await expect(result).toHaveText("Client answer recorded for question 1 as statement 1.");
-    await expect(result).toHaveAttribute("role", "status");
-    await expect(result).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
+    await kept();
+    const posted = owner.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_answer"));
+    const confirmed = await relaySubmit<RecordRequest, ClientRelayResult>(owner, answer, clientAnswerFormName(1), "record_client_answer");
+    expect((await posted).request().postData()).toBe(lost!.body);
+    expect({ question: confirmed.result.question, statement: confirmed.result.statement }).toEqual({ question: 1, statement: 1 });
+    await expectFormOutcome(owner, "client-answer-1", "Client answer recorded for question 1 as statement 1.");
+    await expect(clientQuestion(owner, 1).locator("li#client-statement-1")).toBeFocused();
+    await expect(status).toHaveCount(0);
     expect((await reloadClientRelay<ClientRelayView>(owner)).questions[0].answers.map(item => item.statement)).toEqual([1]);
     await expect(clientQuestion(owner, 1).locator("ul#client-question-1-answers > li")).toHaveCount(1);
 
@@ -358,7 +355,7 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     expect((await reloadClientRelay<ClientRelayView>(owner)).questions[0].answers.map(item => item.statement)).toEqual([1]);
     await expect(clientQuestion(owner, 1).locator("ul#client-question-1-answers > li")).toHaveCount(1);
 
-    // A topic the consultant is not a member of answers like an unknown topic, for both commands and the screen.
+    // A topic the consultant is not a member of answers like an unknown topic, for both commands and the screen (the frame's one refusal).
     const foreignPose = await replay(consultant, posed.request, fresh(posed.payload, { topic_id: outside }));
     const unknownPose = await replay(consultant, posed.request, fresh(posed.payload, { topic_id: randomUUID() }));
     const foreignAnswer = await replay(consultant, lost!.request, fresh(lostBody, { topic_id: outside }));
@@ -371,15 +368,18 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     }
     const outsideAnswer = await unavailable(consultant, outside);
     expect(await unavailable(consultant, randomUUID())).toBe(outsideAnswer);
+    expect(outsideAnswer).not.toContain(outside);
     await noLeaks(consultant, [outsideText.title, outsideText.reason]);
 
-    // Replay is authorized first: once the consultant is removed, their original question request is `not found`, not its receipt.
+    // Replay is authorized first: once the consultant is removed, their original question request is `not found`, not its receipt; the open
+    // screen becomes the frame's refusal and names nothing of the topic.
     await openClientRelay<ClientRelayView>(consultant, topic);
     await expect(clientQuestion(consultant, 1)).toBeVisible();
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ownerId, "--member-handle", CONSULTANT]);
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     await expect(consultant.locator("section#client-questions")).toHaveCount(0);
-    await noLeaks(consultant, [text.question, text.quote, text.speaker]);
+    await noLeaks(consultant, [text.question, text.quote, text.speaker, `Client relay ${unique}`]);
+    await expect(workspaceNav(consultant)).not.toContainText(`Client relay ${unique}`);
     const revoked = await replay(consultant, posed.request, posed.payload);
     expect(revoked.ok).toBe(false);
     expect(revoked.text).toContain("not found");
@@ -422,13 +422,9 @@ async function signInAll(pages: Page[]) {
   for (const [index, page] of pages.entries()) await signIn(page, handles[index], passwords[index]!);
 }
 
-/** Opens S-11 of `topic` and returns the server's answer, which must render only the unknown-topic alert. */
+/** Opens S-11 of `topic` as a member who may not open it: the frame's one refusal screen and no question list; returns the topic read's answer. */
 async function unavailable(page: Page, topic: string): Promise<string> {
-  const answered = page.waitForResponse(candidate => candidate.url().includes("read_client_relay_reflected") && candidate.request().postDataJSON()?.topic_id === topic);
-  await page.goto(routes.clientRelay(topic));
-  const response = await answered;
-  const body = await response.text();
-  await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();
+  const answer = await refusedTopicRead(page, routes.clientRelay(topic), topic);
   await expect(page.locator("section#client-questions")).toHaveCount(0);
-  return `${response.status()} ${body}`;
+  return answer;
 }

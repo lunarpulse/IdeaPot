@@ -37,6 +37,12 @@ pub(crate) fn is_shown(element: &web_sys::Element) -> bool {
 /// `container_id` once the renderer has shown it (a hidden element cannot take
 /// focus); see [`focus_first_field_script`].
 pub(crate) fn focus_first_field_when_shown(container_id: &str) {
+    #[cfg(test)]
+    FOCUS_REQUESTS.with(|asked| {
+        asked
+            .borrow_mut()
+            .push(FocusRequest::FirstField(container_id.to_owned()));
+    });
     let _ = document::eval(&focus_first_field_script(container_id));
 }
 
@@ -101,6 +107,19 @@ thread_local! {
     /// The scopes cancelled so far, for tests.
     pub(crate) static CANCELLED_FOCUS_SCOPES: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The focus moves asked for so far, for tests.
+    pub(crate) static FOCUS_REQUESTS: std::cell::RefCell<Vec<FocusRequest>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A focus move asked for (see [`FOCUS_REQUESTS`]).
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FocusRequest {
+    /// The first field inside the element (`focus_first_field_when_shown`).
+    FirstField(String),
+    /// The element itself (`focus_element_when_settled`).
+    Element(String),
 }
 
 /// The focus attempts one mounted component schedules: its own scope, cancelled
@@ -140,6 +159,12 @@ impl FocusScope {
 
 /// Focuses the element `id` once the renderer has settled.
 pub(crate) fn focus_element_when_settled(id: &str) {
+    #[cfg(test)]
+    FOCUS_REQUESTS.with(|asked| {
+        asked
+            .borrow_mut()
+            .push(FocusRequest::Element(id.to_owned()))
+    });
     let _ = document::eval(&format!(
         "requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('{id}')?.focus()));"
     ));

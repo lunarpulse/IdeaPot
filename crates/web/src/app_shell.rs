@@ -17,7 +17,7 @@ use dioxus::prelude::*;
 use ideapot_wire::SignedInWire;
 
 use crate::context_header::{
-    AreaHeading, ContextHeader, HeaderShown, RefusedTopic, StandInHeading, TopicContext,
+    ContextHeader, HeaderShown, RefusedTopic, StandInHeading, TopicContext,
 };
 use crate::controls::{ActionControl, ActionKind};
 use crate::i18n::{use_text, Msg};
@@ -26,8 +26,7 @@ use crate::locale_switch::LocaleSwitch;
 use crate::page_title::PageTitle;
 use crate::routes::Route;
 use crate::workspace_nav::{
-    nav_model, topic_id_of, use_nav_control, use_topic_list, Area, NavControl, NavToggle,
-    WorkspaceNav,
+    nav_model, topic_id_of, use_nav_control, use_topic_list, NavControl, NavToggle, WorkspaceNav,
 };
 
 /// Who the current HTML request is signed in as. The server's authentication
@@ -102,24 +101,6 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
             current.area,
         )
     });
-    // An area screen has no heading of its own while the shell may not name the
-    // topic (refused, missing, malformed, list loading or failed): its area name
-    // is the page's one h1, the same for every such address. The topic frame's
-    // screens (`TopicFrame`) bring their own refusal heading.
-    let fallback_area = (header.is_none()
-        && !matches!(
-            route,
-            Route::Topic { .. }
-                | Route::Evidence { .. }
-                | Route::Understanding { .. }
-                | Route::Decision { .. }
-                | Route::Concepts { .. }
-                | Route::ImpactReview { .. }
-                | Route::Artifacts { .. }
-                | Route::Handoff { .. }
-        ))
-    .then(|| Area::of(&route).map(Area::label))
-    .flatten();
     // What the topic frame and the context header share; it lives and dies
     // with this epoch-keyed frame, like everything else about a topic.
     TopicContext::provide();
@@ -146,8 +127,6 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
                         NavToggle { control }
                         if let Some((area, title, topic_id, area_kind)) = header {
                             ContextHeader { area, title, topic_id, area_kind }
-                        } else if let Some(area) = fallback_area {
-                            AreaHeading { area }
                         }
                         {body}
                     }

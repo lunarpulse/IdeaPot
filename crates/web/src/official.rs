@@ -231,15 +231,18 @@ fn OfficialRecords(
         Some(scope) => scope.href(anchor),
         None => format!("#{anchor}"),
     };
+    let t = crate::i18n::use_text();
     let Some(current) = &data.current else {
         return rsx! { h2 { id: "official-content-heading", "No official content yet" } p { "Officialization requires decision consent in S-08. Switching views does not publish or commit content." } };
     };
     let standing = Standing::of(&data, current);
-    let (review, past_review, review_line) = crate::client_relay::client_review_status(
+    let (review, past_review, review_line) = crate::client_relay_area::client_review_status(
+        t,
         current.official_version,
         data.latest_client_relay.as_ref(),
         data.latest_client_review.as_ref(),
     );
+    let review_line = t.get(review_line).into_owned();
     rsx! {
         h2 { id: "official-content-heading", "Official content" }
         p { "Official content records what every related member explicitly agreed to. Switching views does not publish or commit content." }
@@ -846,6 +849,9 @@ mod tests {
             executions: None,
             artifacts: None,
             handoff: None,
+            client_relay: None,
+            sharing_policy: None,
+            notifications: None,
         };
         rsx! {
             crate::reconsideration_records::ReconsiderationPanel { topic_version: 8, item: item.clone() }

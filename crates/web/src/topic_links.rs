@@ -1,6 +1,7 @@
 //! Where a link to a record of a topic goes. A topic is split into areas (the
 //! overview, evidence and claims, understanding and stance, decision,
-//! concepts, impact, artifacts), and every in-app link to a claim, material,
+//! concepts, impact, artifacts, client relay and settings), and every in-app
+//! link to a claim, material,
 //! invariant, objection, relation, understanding, decision, concept, meaning,
 //! change, participation objection, execution, generated draft or export
 //! record names its area here, so no surface builds a `#fragment` for a
@@ -56,6 +57,20 @@ pub(crate) fn anchor_area(anchor: &str, current: Area) -> Area {
     if anchor.starts_with("artifact-draft-") || anchor.starts_with(HANDOFF_RECORD) {
         return Area::Artifacts;
     }
+    // The client relay screen's records by their numbers (questions,
+    // statements, relays, no responses, result relays and responses).
+    if anchor.starts_with("client-statement-")
+        || anchor.starts_with("client-review-")
+        || anchor.starts_with("client-question-")
+        || anchor.starts_with("client-result-relay-")
+    {
+        return Area::ClientRelay;
+    }
+    // The settings screen's two panels (the attention list's link names the
+    // notification panel's heading).
+    if anchor.starts_with("notification-settings") || anchor.starts_with("settings-") {
+        return Area::SharingSettings;
+    }
     Area::Overview
 }
 
@@ -73,6 +88,8 @@ pub(crate) fn area_path(topic_id: &str, area: Area) -> String {
         Area::Concepts => format!("/topics/{topic_id}/concepts"),
         Area::Impact => format!("/topics/{topic_id}/impact"),
         Area::Artifacts => format!("/topics/{topic_id}/artifacts"),
+        Area::ClientRelay => crate::client_relay::client_relay_href(topic_id),
+        Area::SharingSettings => format!("/topics/{topic_id}/sharing-settings"),
         _ => format!("/topic/{topic_id}"),
     }
 }
@@ -175,6 +192,24 @@ pub(crate) fn follow_in_app(event: &MouseEvent, target: &str) {
     crate::section_scroll::focus_main_when_settled();
     if let Some(fragment) = fragment_of(target) {
         crate::section_scroll::scroll_into_view_when_drawn(fragment);
+    }
+}
+
+/// Whether a click on `target` is a jump to a record on the same screen that
+/// also takes the focus there: an unmodified click on a bare fragment.
+pub(crate) fn focuses_on_page(unmodified: bool, target: &str) -> bool {
+    unmodified && stays_on_page(target)
+}
+
+/// A click on a link to a record on the same screen: the browser's own jump
+/// scrolls to it and the record (`tabindex=-1`) takes the focus once the
+/// renderer has settled; a modified click keeps the browser's behavior.
+pub(crate) fn focus_on_page(event: &MouseEvent, target: &str) {
+    if !focuses_on_page(event.modifiers().is_empty(), target) {
+        return;
+    }
+    if let Some(fragment) = fragment_of(target) {
+        crate::section_scroll::focus_element_when_settled(fragment);
     }
 }
 
@@ -404,6 +439,64 @@ mod tests {
     }
 
     #[test]
+    fn client_relay_anchors_resolve_to_the_client_relay_area() {
+        // Questions, statements, result relays and responses (and the rows
+        // under them) are the client relay screen's, from everywhere.
+        for anchor in [
+            "client-question-1",
+            "client-question-relay-2",
+            "client-question-no-response-1",
+            "client-statement-3",
+            "client-result-relay-1",
+            "client-review-2",
+        ] {
+            for current in [Area::Overview, Area::Evidence, Area::Impact] {
+                assert_eq!(anchor_area(anchor, current), Area::ClientRelay, "{anchor}");
+            }
+        }
+        assert_eq!(
+            anchor_href(T, "client-statement-3", Area::Impact),
+            "/topics/t1/client-relay#client-statement-3"
+        );
+        // On the client relay screen itself the browser jumps in place.
+        assert_eq!(
+            anchor_href(T, "client-question-1", Area::ClientRelay),
+            "#client-question-1"
+        );
+        // Positive control: an anchor of no screen stays the overview's.
+        assert_eq!(
+            anchor_area("client-relay-summary", Area::Impact),
+            Area::Overview
+        );
+    }
+
+    #[test]
+    fn settings_anchors_resolve_to_the_settings_area() {
+        // The attention list's link and the two panels' landings name the
+        // settings screen, from everywhere.
+        for anchor in [
+            "notification-settings-heading",
+            "notification-settings",
+            "settings-sharing",
+        ] {
+            for current in [Area::Overview, Area::Impact, Area::ClientRelay] {
+                assert_eq!(anchor_area(anchor, current), Area::SharingSettings);
+            }
+        }
+        assert_eq!(
+            anchor_href(T, "notification-settings-heading", Area::Overview),
+            "/topics/t1/sharing-settings#notification-settings-heading"
+        );
+        // On the settings screen itself the browser jumps in place.
+        assert_eq!(
+            anchor_href(T, "settings-sharing", Area::SharingSettings),
+            "#settings-sharing"
+        );
+        // Positive control: an anchor of no screen stays the overview's.
+        assert_eq!(anchor_area("topic-summary", Area::Impact), Area::Overview);
+    }
+
+    #[test]
     fn draft_and_export_anchors_name_the_artifacts_area_and_its_two_screens() {
         // A generated draft (by its kind and number) is the artifacts
         // screen's record, from everywhere.
@@ -503,6 +596,19 @@ mod tests {
         assert!(!moves_through_router(false, away));
         // A bare fragment is the browser's own jump.
         assert!(!moves_through_router(true, "#claim-c1"));
+    }
+
+    #[test]
+    fn a_jump_to_a_record_on_the_same_screen_takes_the_focus() {
+        // The summary's "Waiting for the client" lines: the record takes the
+        // focus after the browser's own jump.
+        assert!(focuses_on_page(true, "#client-question-1"));
+        // A modified click and a move to another screen do not.
+        assert!(!focuses_on_page(false, "#client-question-1"));
+        assert!(!focuses_on_page(
+            true,
+            "/topics/t1/client-relay#client-question-1"
+        ));
     }
 
     #[test]

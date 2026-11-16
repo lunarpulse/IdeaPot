@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Page, Request } from "@playwright/test";
+import type { Locator, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, checkUnderstanding, clientQuestion, clientRelayRead, clientRelayUnknown, cliLive, commandId, containsJsonString, currencyCurrent,
-  currencyReconsidered, currencyReplaced, decisionPanel, expectTopicVersion, escape, events, fillResultRelay, freshCommand, goToArea, live, loseNextResponse, noLeaks, noOfficialToRelay,
-  notificationKeys, officialContent, officializeFrom, officialReview, openClientRelay, openOfficialView, openResultPreview, openWorkbench,
-  poseClientQuestion, previewFirst, probe, recordClientAnswer, recordResultRelay, relayedBeforeOfficialization, reloadClientRelay, reloadReflected, replay,
-  resultBoundary, resultExcluded, resultPreview, resultRelay, resultRelayConflict, resultRelayForm, resultReview, reviewBeforeReconsideration,
-  reviewNotRelayed, reviewNotRelayedSince, reviewRelayed, reviewRelayedAs, run, seedTopic, seedTopicAccounts, setupDecisionTopic, standingCurrent,
-  standingReconsidered, stateDecision, statusLine, understanding, utcDay, utcMidnight, uuid,
+  agreeOnWording, checkUnderstanding, clientQuestion, clientRelayRead, cliLive, commandId, containsJsonString, currencyCurrent,
+  currencyReconsidered, currencyReplaced, decisionPanel, expectFormOutcome, expectFormStatus, expectTopicVersion, escape, events, fillResultRelay, form, formOpener, formRegion, formUnknown,
+  freshCommand, goToArea, live, loseNextResponse, noLeaks, noOfficialToRelay, notificationKeys, notSubmitted, officialContent, officializeFrom, officialReview, openClientRelay,
+  openOfficialView, openResultPreview, openWorkbench, poseClientQuestion, previewFirst, probe, recordClientAnswer, recordResultRelay, relayedBeforeOfficialization,
+  reloadClientRelay, reloadReflected, replay, resultBoundary, resultExcluded, resultPreview, resultRelay, resultRelayConflict, resultRelayForm, resultRelayFormName, resultReview,
+  reviewBeforeReconsideration, reviewNotRelayed, reviewNotRelayedSince, reviewRelayed, reviewRelayedAs, run, seedTopic, seedTopicAccounts, setupDecisionTopic, standingCurrent,
+  standingReconsidered, stateDecision, statusLine, topicRevoked, understanding, utcDay, utcMidnight, uuid,
 } from "./support";
 import type { ResultRelayResult } from "./support";
 
@@ -40,14 +40,13 @@ type ClientRelayView = {
 type LatestClientRelay = { result_relay: number; official_version: number; relayed_on_micros: number; agreement: AgreementState; currency: Currency };
 type OfficialView = { latest_client_relay?: LatestClientRelay } & Record<string, unknown>;
 
-// Exact S-11 and S-02 strings (crates/web/src/{client_relay,official}.rs, crates/domain/src/client_relay.rs,
+// Exact S-11 and S-02 strings (crates/web/src/i18n/en.rs, crates/web/src/official.rs, crates/domain/src/client_relay.rs,
 // crates/application/src/services/client_relay.rs).
 const resultKind = "Official result relayed to the client (recorded by the team)";
 const relayedCurrent = "Relayed as the current official content.";
 const relayedReconsidered = (r: number, s: number) => `Relayed as under reconsideration (reconsideration ${r}, since Topic v${s}).`;
 const noResponse = "No client response recorded";
 const invalidPreview = "This preview is no longer valid: the official version or its reconsideration state changed. Close it and preview the current official version again.";
-const recoveryReason = "Record result relay again to confirm sends your earlier request unchanged; it cannot record a second relay.";
 const relayDate = "Enter the date the result was relayed as YYYY-MM-DD.";
 const relayedLater = "The date the result was relayed cannot be later than today.";
 const consensusOn = "Consensus — all 2 related members agree to wording v1.";
@@ -62,7 +61,30 @@ const relayReadKeys = [
 const latestKeys = ["agreement", "currency", "official_version", "relayed_on_micros", "result_relay"];
 
 const statusOf = (page: Page) => resultReview(page).locator("#client-result-review-status");
-const opener = (page: Page) => resultReview(page).getByRole("button", { name: "Preview the result relay", exact: true });
+const opener = (page: Page) => formOpener(resultReview(page), resultRelayFormName);
+
+/**
+ * Escape pressed in `from` (inside the open preview) closes the preview: its opener (`button#client-result-relay-toggle`) collapses, the region
+ * goes and the opener takes the focus, still holding it a few animation frames later.
+ */
+async function escapeCloses(page: Page, from: Locator) {
+  const toggle = page.locator("button#client-result-relay-toggle");
+  await expect(toggle).toHaveCount(1);
+  await from.focus();
+  await expect(from).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("section#client-result-preview")).toHaveCount(0);
+  await expect(resultPreview(page)).toHaveCount(0);
+  await expect(toggle).toBeFocused();
+  await page.evaluate(() => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return promise;
+  });
+  await expect(toggle).toBeFocused();
+}
+const channelOf = (page: Page) => resultRelayForm(page).getByRole("combobox", { name: "Channel", exact: true });
 
 /** Counts the result relay command requests `page` sends until the returned stop is called. */
 function countResultRelays(page: Page): { sent: () => number; stop: () => void } {
@@ -106,7 +128,7 @@ test("a member who is not related previews only the official content and records
 
     // The consultant's preview shows only the official wording, conditions, uncertainty, versions and standing.
     const region = await openResultPreview(consultant);
-    await expect(region.getByRole("heading", { level: 3, name: "Relay preview: official version 1", exact: true })).toBeVisible();
+    await expect(region.getByRole("heading", { level: 4, name: "Relay preview: official version 1", exact: true })).toBeVisible();
     await expect(region.locator("#client-result-preview-version")).toHaveText(new RegExp(`^${escape(`Official version 1 · Decision wording v1 · Topic v${a} · officialized `)}.+ UTC$`));
     await expect(region.locator("#client-result-preview-standing")).toHaveAttribute("data-official-standing", "current");
     await expect(region.locator("#client-result-preview-standing")).toHaveText(standingCurrent);
@@ -120,6 +142,12 @@ test("a member who is not related previews only the official content and records
     for (const absent of [OWNER, OBSERVER, CONSULTANT, flow.ownerReason, flow.observerReason, flow.ownerAnswer, flow.observerAnswer, "Agreed by", "Execution"]) {
       expect(previewText).not.toContain(absent);
     }
+    // Escape closes the preview, from the region and from the form's Channel field, and gives the focus back to its opener; reopening it
+    // focuses the region again (openResultPreview).
+    await escapeCloses(consultant, region);
+    await openResultPreview(consultant);
+    await escapeCloses(consultant, channelOf(consultant));
+    await openResultPreview(consultant);
 
     // The consultant records relay 1 by email today, with the exact request and result.
     for (const page of [owner, observer]) await probe(page);
@@ -202,12 +230,13 @@ test("a member who is not related previews only the official content and records
     });
     expect(answered.result).toMatchObject({ question: 1, statement: 1, context_topic_version: a + 1 });
 
-    // The open preview becomes invalid without a form; relay 1 is now a relay from before the reconsideration.
+    // The open preview becomes invalid without a form; closing it collapses its opener. Relay 1 is now a relay from before the reconsideration.
     await expect(resultPreview(consultant).locator("#client-result-preview-invalid")).toHaveText(invalidPreview, live);
     await expect(resultRelayForm(consultant)).toHaveCount(0);
-    await expect(resultPreview(consultant).getByRole("button", { name: "Record result relay", exact: true })).toHaveCount(0);
-    await resultPreview(consultant).getByRole("button", { name: "Close", exact: true }).click();
+    await expect(resultReview(consultant).getByRole("button", { name: "Record result relay", exact: true })).toHaveCount(0);
+    await resultPreview(consultant).getByRole("button", { name: "Close preview", exact: true }).click();
     await expect(resultPreview(consultant)).toHaveCount(0);
+    await expect(opener(consultant)).toHaveAttribute("aria-expanded", "false");
     for (const page of [observer, consultant]) {
       await expect(resultRelay(page, 1)).toHaveAttribute("data-relay-currency", "reconsidered_since", live);
       await expect(resultRelay(page, 1).locator("#client-result-relay-1-currency")).toHaveText(currencyReconsidered(1, a + 1, 1));
@@ -272,7 +301,7 @@ test("a member who is not related previews only the official content and records
     await expect(statusOf(consultant)).toHaveText(reviewNotRelayedSince(2, 1, today, 2));
     await expect(statusOf(consultant)).toHaveAttribute("data-client-review", "not_relayed");
     const current = await openResultPreview(consultant);
-    await expect(current.getByRole("heading", { level: 3, name: "Relay preview: official version 2", exact: true })).toBeVisible();
+    await expect(current.getByRole("heading", { level: 4, name: "Relay preview: official version 2", exact: true })).toBeVisible();
     await expect(current.locator("#client-result-preview-version")).toHaveText(new RegExp(`^${escape(`Official version 2 · Decision wording v1 · Topic v${t2} · officialized `)}.+ UTC$`));
     await expect(current.locator("#client-result-preview-standing")).toHaveAttribute("data-official-standing", "current");
     await expect(current.locator("#client-result-preview-standing")).toHaveText(standingCurrent);
@@ -319,7 +348,7 @@ test("refused result relays write nothing: a topic without official content has 
 
     // Without official content S-11 says so and offers no preview.
     await openClientRelay<ClientRelayView>(consultant, unofficial.topic);
-    await expect(resultReview(consultant).getByRole("heading", { level: 2, name: "Client review of the official result", exact: true })).toBeVisible();
+    await expect(resultReview(consultant).getByRole("heading", { level: 3, name: "Client review of the official result", exact: true })).toBeVisible();
     await expect(resultReview(consultant).locator("#client-result-review-none")).toHaveText(noOfficialToRelay);
     await expect(opener(consultant)).toHaveCount(0);
     await expect(statusOf(consultant)).toHaveCount(0);
@@ -332,10 +361,12 @@ test("refused result relays write nothing: a topic without official content has 
     for (const page of fixture.pages) await expect(page.locator("#decision-official-status")).toHaveText(statusLine(1, a), live);
     await openClientRelay<ClientRelayView>(consultant, topic);
 
-    // The preview's form refuses a missing channel, a malformed date and a date before the official day in the browser, without a request.
+    // The preview's form reports a missing channel, a malformed date and a date before the official day in the browser, each with the count of
+    // problems and the focus on the field, without a request; the preview above it states the boundary.
     const counter = countResultRelays(consultant);
     try {
-      await openResultPreview(consultant);
+      const preview = await openResultPreview(consultant);
+      await expect(preview.locator("#client-result-preview-boundary")).toHaveText(resultBoundary);
       const relay = resultRelayForm(consultant);
       const channel = relay.getByRole("combobox", { name: "Channel", exact: true });
       const relayedOn = relay.getByRole("textbox", { name: "Relayed on (UTC date)", exact: true });
@@ -343,18 +374,23 @@ test("refused result relays write nothing: a topic without official content has 
       await expect(relay).toHaveAccessibleDescription(resultBoundary);
       await relayedOn.fill(today);
       await submit.click();
+      await expectFormStatus(consultant, "client-result-relay", notSubmitted(1));
       await expect(channel).toHaveAccessibleDescription("Choose the channel.");
       await expect(channel).toHaveAttribute("aria-invalid", "true");
+      await expect(channel).toBeFocused();
       expect(counter.sent()).toBe(0);
       await channel.selectOption("email");
       await relayedOn.fill("2025-1-3");
       await submit.click();
+      await expectFormStatus(consultant, "client-result-relay", notSubmitted(1));
       await expect(relayedOn).toHaveAccessibleDescription(relayDate);
       await expect(relayedOn).toHaveAttribute("aria-invalid", "true");
+      await expect(relayedOn).toBeFocused();
       await expect(channel).not.toHaveAttribute("aria-invalid");
       expect(counter.sent()).toBe(0);
       await relayedOn.fill(old);
       await submit.click();
+      await expectFormStatus(consultant, "client-result-relay", notSubmitted(1));
       await expect(relayedOn).toHaveAccessibleDescription(relayedBeforeOfficialization);
       expect(counter.sent()).toBe(0);
     } finally { counter.stop(); }
@@ -406,7 +442,7 @@ test("refused result relays write nothing: a topic without official content has 
 
     // Replay is authorized first: once the consultant is removed, their original request is `not found`, not its receipt.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.ownerId, "--member-handle", CONSULTANT]);
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     await expect(resultReview(consultant)).toHaveCount(0);
     const revoked = await replay(consultant, relayReq.request, relayReq.payload);
     expect(revoked.ok).toBe(false);
@@ -417,12 +453,12 @@ test("refused result relays write nothing: a topic without official content has 
   } finally { await fixture.close(); }
 });
 
-test("a result relay whose response is lost is confirmed by resending its exact request after a live update and Reload, recording it once", async ({ browser }) => {
+test("a result relay whose response is lost is confirmed by resending its exact request after a live update, Read again and an invalidated preview, recording it once", async ({ browser }) => {
   test.setTimeout(240_000);
   const fixture = await setupDecisionTopic(browser, "client-result-recovery", () => {});
   try {
     const [, observer, consultant] = fixture.pages;
-    const { topic } = fixture;
+    const { topic, unique } = fixture;
     const today = utcDay(0);
     const flow = await agreeOnWording(fixture, "Agree");
     expect(await officializeFrom(observer, 1)).toBe(flow.topicVersion);
@@ -435,9 +471,7 @@ test("a result relay whose response is lost is confirmed by resending its exact 
     await openResultPreview(consultant);
     const relay = await fillResultRelay(consultant, { channel: "email", date: today });
     await relay.getByRole("button", { name: "Record result relay", exact: true }).click();
-    const error = resultReview(consultant).locator("#client-result-relay-error");
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const status = await expectFormStatus(consultant, "client-result-relay", formUnknown);
     const lost = lostRelay();
     const lostBody = JSON.parse(lost.body) as { request: ResultRelayRequest };
     expect(lostBody.request).toEqual({
@@ -448,35 +482,56 @@ test("a result relay whose response is lost is confirmed by resending its exact 
     expect(lostResult).toMatchObject({ result_relay: 1, official_version: 1 });
     await observerSeesRelay;
 
-    // Both screens show relay 1 live; the consultant's section offers only the recovery outside the closed preview.
+    // Both screens show relay 1 live; the consultant's preview stays open with its inputs, the unknown outcome and the same submission, also
+    // after Read again (the observer's opener is closed and offered).
     for (const page of [observer, consultant]) await expect(resultRelay(page, 1)).toBeVisible(live);
-    const recovery = resultReview(consultant).getByRole("button", { name: "Record result relay again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "client-result-relay-recovery");
-    await expect(resultReview(consultant).locator("#client-result-relay-recovery-reason")).toHaveText(recoveryReason);
-    await expect(recovery).toHaveAccessibleDescription(recoveryReason);
-    await expect(error).toHaveText(clientRelayUnknown);
+    const submit = formRegion(consultant, "client-result-relay").getByRole("button", { name: "Record result relay", exact: true });
+    const kept = async () => {
+      await expect(opener(consultant)).toHaveAttribute("aria-expanded", "true");
+      await expect(resultPreview(consultant)).toBeVisible();
+      await expectFormStatus(consultant, "client-result-relay", formUnknown);
+      await expect(relay.getByRole("textbox", { name: "Relayed on (UTC date)", exact: true })).toHaveValue(today);
+      await expect(submit).toBeEnabled();
+    };
+    await kept();
     await expect(opener(observer)).toBeVisible();
-    await expect(opener(consultant)).toHaveCount(0);
-    await expect(resultPreview(consultant)).toHaveCount(0);
-
-    // Reload keeps the retained request; the recovery resends it unchanged and gets the original receipt.
+    await expect(opener(observer)).toHaveAttribute("aria-expanded", "false");
     expect((await reloadClientRelay<ClientRelayView>(consultant)).result_relays).toHaveLength(1);
-    await expect(recovery).toBeEnabled();
+    await kept();
+
+    // A client answer marking the decision opens reconsideration 1: the preview becomes invalid, yet the unconfirmed relay keeps its form with
+    // the kept channel, the unknown outcome and its same submission (the absence of a valid preview is no confirmation).
+    await poseClientQuestion(observer, `Which teams use the pilot first ${unique}?`);
+    await recordClientAnswer(observer, 1, {
+      quote: `The pilot must include the finance team ${unique}.`, speaker: `Ms. Han, client PM ${unique}`, channel: "meeting", date: today,
+      marks: [`Decision wording v1: “${flow.wording.replace(/\s+/g, " ")}”`],
+    });
+    await expect(resultPreview(consultant).locator("#client-result-preview-invalid")).toHaveText(invalidPreview, live);
+    await expect(channelOf(consultant)).toHaveValue("email");
+    await expectFormStatus(consultant, "client-result-relay", formUnknown);
+    await expect(submit).toBeEnabled();
+    // Escape from the kept form's field closes the invalid preview too; opened again, the unconfirmed relay still keeps its channel, its unknown
+    // outcome and its same submission.
+    await escapeCloses(consultant, channelOf(consultant));
+    await form(resultReview(consultant), resultRelayFormName);
+    await expect(channelOf(consultant)).toHaveValue("email");
+    await expectFormStatus(consultant, "client-result-relay", formUnknown);
+    await expect(submit).toBeEnabled();
+
+    // The same submission resends the kept request unchanged and gets the original receipt; the preview closes and the focus lands on relay 1.
     const [receipt] = await Promise.all([
       consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_result_review_relay")),
-      recovery.click(),
+      submit.click(),
     ]);
     expect(receipt.ok(), await receipt.text()).toBe(true);
     expect(receipt.request().postData()).toBe(lost.body);
     const confirmed = await receipt.json() as ResultRelayResult;
     expect({ result_relay: confirmed.result_relay, official_version: confirmed.official_version }).toEqual({ result_relay: lostResult.result_relay, official_version: lostResult.official_version });
-    const line = resultReview(consultant).locator("#client-result-relay-result");
-    await expect(line).toHaveText("Relay 1 of official version 1 recorded. No client response is recorded yet.");
-    await expect(line).toHaveAttribute("role", "status");
-    await expect(line).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
-    await expect(opener(consultant)).toBeVisible();
+    await expectFormOutcome(consultant, "client-result-relay", "Relay 1 of official version 1 recorded. No client response is recorded yet.");
+    await expect(resultRelay(consultant, 1)).toBeFocused();
+    await expect(status).toHaveCount(0);
+    await expect(resultPreview(consultant)).toHaveCount(0);
+    await expect(opener(consultant)).toHaveAttribute("aria-expanded", "false");
     expect((await reloadClientRelay<ClientRelayView>(consultant)).result_relays).toHaveLength(1);
     await expect(resultReview(consultant).locator("ol#client-result-relays > li")).toHaveCount(1);
 

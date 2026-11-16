@@ -528,6 +528,7 @@ fn StoresHarness() -> Element {
         crate::topic_frame::use_executions_read_from("topic".into(), triggers, latch, unanswered);
     let forms = use_impact_forms(probe.revision, agreement_revision);
     let assistant = crate::private_facilitator::use_assistant_state();
+    let unstarted = crate::topic_frame::use_unstarted_reads(latch);
     let panels = PanelFrame {
         understanding,
         agreement,
@@ -546,6 +547,9 @@ fn StoresHarness() -> Element {
             latch,
             unanswered,
         ),
+        client_relay: unstarted.client_relay,
+        client_relay_summary: unstarted.client_relay_summary,
+        sharing_policy: unstarted.sharing_policy,
         understanding_forms: crate::understanding_forms::use_understanding_forms(
             understanding_revision,
         ),
@@ -553,6 +557,8 @@ fn StoresHarness() -> Element {
         concept_forms: crate::concept_forms::use_concept_forms(probe.revision),
         impact_forms: forms,
         artifact_forms: crate::artifact_forms::use_artifact_forms(probe.revision),
+        client_relay_forms: crate::client_relay_forms::use_client_relay_forms(probe.revision),
+        settings_forms: crate::settings_forms::use_settings_forms(probe.revision),
         handoff: crate::handoff_forms::use_idle_handoff("topic".into()),
         assistant,
         sharing: crate::sharing_preview::use_sharing_state(assistant.session, use_signal(|| 0_u64)),
@@ -2809,6 +2815,9 @@ fn decision_reads(read: TopicAgreementWire) -> LandingReads {
         executions: None,
         artifacts: None,
         handoff: None,
+        client_relay: None,
+        sharing_policy: None,
+        notifications: None,
     }
 }
 

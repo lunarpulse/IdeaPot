@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! The viewer's own attention list (S-01 for every topic, S-02 and S-09 for
-//! one topic) and the personal "Your notifications" settings on S-12.
+//! one topic); the personal "Your notifications" settings it links to are
+//! the settings screen's (`settings_area`), their reads and writes here.
 //!
 //! Items are fixed sentences computed by the server from the viewer's own
 //! authorized reads. Read marks and settings only change how new items are
@@ -821,7 +822,11 @@ pub(crate) fn AttentionSection(
                         p { class: "attention-list__note type-meta", "{t.get(Msg::AttentionChangeHint)}" }
                     } else if let Some(scope) = list.scope_topic_id {
                         p {
-                            a { class: "link-control", href: "/topics/{scope}/sharing-settings#notification-settings-heading", "{t.get(Msg::AttentionNotificationSettingsLink)}" }
+                            crate::topic_links::InAppLink {
+                                class: "link-control".to_owned(),
+                                href: format!("/topics/{scope}/sharing-settings#notification-settings-heading"),
+                                "{t.get(Msg::AttentionNotificationSettingsLink)}"
+                            }
                         }
                     }
                     if !list.summaries.is_empty() {
@@ -1220,130 +1225,6 @@ impl TopicAttention {
     }
 }
 
-/// S-12 "Your notifications": the signed-in person's own settings.
-#[component]
-pub fn NotificationSettings() -> Element {
-    let mut settings = use_resource(|| async move { read_notification_settings().await });
-    let (current, failed) = match &*settings.read() {
-        Some(Ok(current)) => (Some(*current), false),
-        Some(Err(_)) => (None, true),
-        None => (None, false),
-    };
-    rsx! {
-        NotificationSettingsSection { current, failed, onretry: move |_| settings.restart() }
-    }
-}
-
-#[component]
-fn NotificationSettingsSection(
-    current: Option<NotificationSettingsWire>,
-    failed: bool,
-    onretry: EventHandler<()>,
-) -> Element {
-    rsx! {
-        section {
-            class: "mt-8 rounded border border-rule p-4",
-            "aria-labelledby": "notification-settings-heading",
-            "data-component": "notification-settings",
-            h2 { id: "notification-settings-heading", class: "text-doc-h3", "Your notifications" }
-            p { class: "mt-2",
-                "These settings are yours and apply to all your topics. They only change how new items are announced: your attention list always shows every item you can act on, and no setting widens what you can see."
-            }
-            if let Some(current) = current {
-                NotificationSettingsForm { current }
-            } else if failed {
-                p { role: "alert", class: "mt-3 text-danger", "Notification settings could not be loaded." }
-                button { r#type: "button", class: "mt-2 underline", onclick: move |_| onretry.call(()), "Retry notification settings" }
-            } else {
-                p { class: "mt-3", "Loading notification settings…" }
-            }
-        }
-    }
-}
-
-#[component]
-fn NotificationSettingsForm(current: NotificationSettingsWire) -> Element {
-    let mut expert_requests = use_signal(|| current.expert_requests);
-    let mut changes_affecting_me = use_signal(|| current.changes_affecting_me);
-    let mut retry = use_signal(|| None::<SetNotificationSettingsWire>);
-    let mut pending = use_signal(|| false);
-    let mut outcome = use_signal(|| None::<bool>);
-    rsx! {
-        form { "aria-label": "Your notification settings", class: "mt-4 flex flex-col gap-4",
-            onsubmit: move |event| {
-                event.prevent_default();
-                if pending() { return; }
-                let (experts, changes) = (expert_requests(), changes_affecting_me());
-                let request = retry()
-                    .filter(|request| request.expert_requests == experts && request.changes_affecting_me == changes)
-                    .unwrap_or_else(|| SetNotificationSettingsWire {
-                        command_id: Uuid::now_v7(),
-                        expert_requests: experts,
-                        changes_affecting_me: changes,
-                    });
-                retry.set(Some(request));
-                pending.set(true);
-                outcome.set(None);
-                spawn(async move {
-                    match set_notification_settings(request).await {
-                        Ok(saved) => {
-                            retry.set(None);
-                            expert_requests.set(saved.expert_requests);
-                            changes_affecting_me.set(saved.changes_affecting_me);
-                            outcome.set(Some(true));
-                        }
-                        Err(_) => outcome.set(Some(false)),
-                    }
-                    pending.set(false);
-                });
-            },
-            DeliveryChoice { legend: "Expert requests", name: "notification-expert-requests", value: expert_requests, onchanged: move |_| outcome.set(None) }
-            DeliveryChoice { legend: "Changes that affect you", name: "notification-changes-affecting-me", value: changes_affecting_me, onchanged: move |_| outcome.set(None) }
-            p { "Dissent and conditional premises: always shown immediately. This cannot be turned off." }
-            button { r#type: "submit", class: "rounded border border-rule px-4 py-3", disabled: pending(), "Save notification settings" }
-        }
-        match outcome() {
-            Some(true) => rsx! { p { role: "status", class: "mt-3", "Notification settings saved." } },
-            Some(false) => rsx! { p { role: "alert", class: "mt-3 text-danger", "Notification settings could not be saved. Try again." } },
-            None => rsx! {},
-        }
-    }
-}
-
-#[component]
-fn DeliveryChoice(
-    legend: &'static str,
-    name: &'static str,
-    mut value: Signal<NotificationDeliveryWire>,
-    onchanged: EventHandler<()>,
-) -> Element {
-    rsx! {
-        fieldset { class: "flex flex-col gap-2",
-            legend { "{legend}" }
-            label { class: "flex items-center gap-2",
-                input {
-                    r#type: "radio",
-                    name,
-                    value: "immediate",
-                    checked: value() == NotificationDeliveryWire::Immediate,
-                    onchange: move |_| { value.set(NotificationDeliveryWire::Immediate); onchanged.call(()); },
-                }
-                "Immediately"
-            }
-            label { class: "flex items-center gap-2",
-                input {
-                    r#type: "radio",
-                    name,
-                    value: "daily_summary",
-                    checked: value() == NotificationDeliveryWire::DailySummary,
-                    onchange: move |_| { value.set(NotificationDeliveryWire::DailySummary); onchanged.call(()); },
-                }
-                "Once a day, as a one-line summary"
-            }
-        }
-    }
-}
-
 /// Lists and items the tests of this module and of the frame draw.
 #[cfg(test)]
 pub(crate) mod fixtures {
@@ -1562,7 +1443,7 @@ mod tests {
                 "Only you can see this list. It shows what you can act on now. Marking an item as read does not remove it, and nothing here records understanding, stance or agreement.",
                 "id=\"attention-announcement\"",
                 "Notifications: Expert requests — Immediately · Changes that affect you — Immediately · Dissent and conditional premises — Always immediately",
-                "Change them under Sharing settings in any of your topics.",
+                "Change them under Settings in any of your topics.",
                 "aria-label=\"Attention items\"",
                 &format!("data-item-key=\"{key}\""),
                 "Normal · Expert requests",
@@ -1609,10 +1490,7 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(">Notification settings</a>"), "{html}");
-        assert!(
-            !html.contains("Change them under Sharing settings"),
-            "{html}"
-        );
+        assert!(!html.contains("Change them under Settings"), "{html}");
         assert_quiet(&html);
     }
 
@@ -1875,57 +1753,6 @@ mod tests {
         );
     }
 
-    #[component]
-    fn SettingsHarness(current: Option<NotificationSettingsWire>, failed: bool) -> Element {
-        rsx! { NotificationSettingsSection { current, failed, onretry: move |_: ()| {} } }
-    }
-
-    #[test]
-    fn settings_section_offers_both_categories_and_a_fixed_dissent_line() {
-        let html = render(
-            SettingsHarness,
-            SettingsHarnessProps {
-                current: Some(settings(
-                    NotificationDeliveryWire::DailySummary,
-                    NotificationDeliveryWire::Immediate,
-                )),
-                failed: false,
-            },
-        );
-        assert_in_order(
-            &html,
-            &[
-                "aria-labelledby=\"notification-settings-heading\"",
-                "id=\"notification-settings-heading\"",
-                "Your notifications",
-                "These settings are yours and apply to all your topics. They only change how new items are announced: your attention list always shows every item you can act on, and no setting widens what you can see.",
-                "aria-label=\"Your notification settings\"",
-                ">Expert requests</legend>",
-                "Immediately",
-                "Once a day, as a one-line summary",
-                ">Changes that affect you</legend>",
-                "Immediately",
-                "Once a day, as a one-line summary",
-                "Dissent and conditional premises: always shown immediately. This cannot be turned off.",
-                "Save notification settings",
-            ],
-        );
-        assert_eq!(html.matches("<fieldset").count(), 2, "{html}");
-        assert_eq!(html.matches("type=\"radio\"").count(), 4, "{html}");
-        assert_quiet(&html);
-
-        let failed = render(
-            SettingsHarness,
-            SettingsHarnessProps {
-                current: None,
-                failed: true,
-            },
-        );
-        assert!(failed.contains("Your notifications"), "{failed}");
-        assert!(!failed.contains("<form"), "{failed}");
-        assert!(failed.contains("role=\"alert\""), "{failed}");
-    }
-
     #[test]
     fn a_stated_execution_judgment_refreshes_the_list() {
         // A judge's statement ends the judge's execution item, and the
@@ -2170,7 +1997,7 @@ mod tests {
         for korean in [
             "내게 필요한 행동",
             "알림: 전문가 요청 — 즉시 · 나에게 영향을 주는 변경 — 하루에 한 번 · 반대 의견과 조건부 전제 — 항상 즉시",
-            "내 사안 어디에서든 공유 설정에서 바꿀 수 있습니다.",
+            "내 사안 어디서든 설정에서 바꿀 수 있습니다.",
             "2026-11-12 UTC 일일 요약 — 전문가 요청: 그날의 항목 2개가 아직 내 행동을 기다립니다.",
             "중요 · 반대 의견과 조건부 전제",
             "이유: Reason a.",

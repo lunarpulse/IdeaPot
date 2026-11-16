@@ -17,7 +17,6 @@
 use dioxus::prelude::*;
 
 use crate::app_shell::AppLayout;
-use crate::client_relay::ClientRelay;
 use crate::components::shell::SheetPanel;
 use crate::context_header::{ContentView, HeaderFacts, PurposeChange, TopicContext};
 use crate::home::Home;
@@ -25,7 +24,6 @@ use crate::i18n::{use_text, Msg};
 use crate::login::Login;
 use crate::not_found::NotFound;
 use crate::refusal::{topic_read_refusal, TopicReadProblem};
-use crate::sharing_policy::SharingSettings;
 use crate::topic_frame::TopicFrameState;
 use crate::topic_links::{anchor_area, AnchorScope};
 use crate::workspace_nav::Area;
@@ -1559,11 +1557,17 @@ pub enum Route {
     Artifacts { topic_id: String },
     #[route("/topics/:topic_id/handoff", crate::handoff_area::HandoffArea)]
     Handoff { topic_id: String },
-    #[end_layout]
-    #[route("/topics/:topic_id/sharing-settings")]
-    SharingSettings { topic_id: String },
-    #[route("/topics/:topic_id/client-relay")]
+    #[route(
+        "/topics/:topic_id/client-relay",
+        crate::client_relay_area::ClientRelayArea
+    )]
     ClientRelay { topic_id: String },
+    #[route(
+        "/topics/:topic_id/sharing-settings",
+        crate::settings_area::SettingsArea
+    )]
+    SharingSettings { topic_id: String },
+    #[end_layout]
     #[route("/:..segments")]
     NotFound { segments: Vec<String> },
 }
@@ -1614,15 +1618,15 @@ impl ChromeModal {
     }
 }
 
-/// The layout of the topic's eight addresses, its seven areas (overview,
+/// The layout of the topic's ten addresses, its nine areas (overview,
 /// evidence and claims, understanding and stance, decision, concepts,
-/// impact, and artifacts with its two screens: the drafts and the external
-/// handoff). It keeps one frame per topic id, so the reads, the private AI
-/// panel with its forms, the sharing selection and preview, every draft and
-/// the handoff's choice, preview and kept requests outlive a move between
-/// those screens. The panel is a column beside the area, opened from the
-/// context header; the sharing preview opens at the head of the area's
-/// column.
+/// impact, artifacts with its two screens: the drafts and the external
+/// handoff, client relay, and settings). It keeps one frame per topic id,
+/// so the reads, the private AI panel with its forms, the sharing selection
+/// and preview, every draft and the handoff's choice, preview and kept
+/// requests outlive a move between those screens. The panel is a column
+/// beside the area, opened from the context header; the sharing preview
+/// opens at the head of the area's column.
 #[component]
 fn TopicFrame() -> Element {
     let route = use_route::<Route>();
@@ -1663,6 +1667,8 @@ fn area_route(area: Area, topic_id: String) -> Route {
         Area::Concepts => Route::Concepts { topic_id },
         Area::Impact => Route::ImpactReview { topic_id },
         Area::Artifacts => Route::Artifacts { topic_id },
+        Area::ClientRelay => Route::ClientRelay { topic_id },
+        Area::SharingSettings => Route::SharingSettings { topic_id },
         _ => Route::Topic { id: topic_id },
     }
 }
@@ -1807,6 +1813,50 @@ fn FrameTopic(id: String) -> Element {
         },
         latch,
     );
+    // The client relay read is the frame's too: it starts once the client
+    // relay screen first opens (`client_relay_active`), the summary read
+    // once the overview first opens (`relay_summary_active`), and both then
+    // live with the frame; a confirmed S-11 command reads both again
+    // (`client_relay_revision`).
+    let client_relay_active = use_signal(|| false);
+    let relay_summary_active = use_signal(|| false);
+    let client_relay_revision = use_signal(|| 0_u64);
+    let client_relay = crate::topic_frame::use_client_relay_read(
+        id.clone(),
+        crate::topic_frame::ReadTriggers {
+            revision: client_relay_revision,
+            reload: read_again,
+            active: Some(client_relay_active),
+        },
+        latch,
+    );
+    let client_relay_summary = crate::topic_frame::use_relay_summary_read(
+        id.clone(),
+        crate::topic_frame::ReadTriggers {
+            revision: client_relay_revision,
+            reload: read_again,
+            active: Some(relay_summary_active),
+        },
+        latch,
+    );
+    // So are the sharing policy read and the person's notification settings
+    // read: they start once the settings screen first opens
+    // (`settings_active`); a confirmed save reads both again
+    // (`settings_revision`). The notification settings are the person's, so
+    // their read stays outside the latch.
+    let settings_active = use_signal(|| false);
+    let settings_revision = use_signal(|| 0_u64);
+    let sharing_policy = crate::topic_frame::use_sharing_policy_read(
+        id.clone(),
+        crate::topic_frame::ReadTriggers {
+            revision: settings_revision,
+            reload: read_again,
+            active: Some(settings_active),
+        },
+        latch,
+    );
+    let notifications =
+        crate::topic_frame::use_notification_read(settings_revision, read_again, settings_active);
     let understanding_forms =
         crate::understanding_forms::use_understanding_forms(understanding_revision);
     let agreement_forms = crate::agreement_forms::use_agreement_forms(agreement_revision);
@@ -1825,6 +1875,18 @@ fn FrameTopic(id: String) -> Element {
     // screen is shown.
     let artifact_forms = crate::artifact_forms::use_artifact_forms(artifacts_revision);
     crate::artifact_forms::use_artifact_reload(artifact_forms, artifacts);
+    // And the S-11 forms: a confirmed one reads the client relay and its
+    // summary again, and the client relay read's explicit reads again and
+    // every read (the result preview it may invalidate) reach them whichever
+    // screen is shown.
+    let client_relay_forms =
+        crate::client_relay_forms::use_client_relay_forms(client_relay_revision);
+    crate::client_relay_forms::use_client_relay_reload(client_relay_forms, client_relay);
+    // And the S-12 forms: a confirmed save reads the sharing policy and the
+    // notification settings again, and the policy read's explicit reads
+    // again reach them whichever screen is shown.
+    let settings_forms = crate::settings_forms::use_settings_forms(settings_revision);
+    crate::settings_forms::use_settings_reload(settings_forms, sharing_policy);
     // And the external handoff's choice, preview, export and delivery
     // statements: a settled command reads the handoff again, the handoff
     // read's new candidates, failures and explicit reads again reach the
@@ -1915,6 +1977,15 @@ fn FrameTopic(id: String) -> Element {
         artifacts_active,
         artifact_forms,
         handoff,
+        client_relay,
+        client_relay_active,
+        client_relay_forms,
+        client_relay_summary,
+        relay_summary_active,
+        sharing_policy,
+        notifications,
+        settings_active,
+        settings_forms,
         share_material,
     });
     use_context_provider(|| AnchorScope {
@@ -1983,11 +2054,16 @@ fn FrameTopic(id: String) -> Element {
             executions,
             artifacts,
             handoff_read,
+            client_relay,
+            client_relay_summary,
+            sharing_policy,
             understanding_forms,
             agreement_forms,
             concept_forms,
             impact_forms,
             artifact_forms,
+            client_relay_forms,
+            settings_forms,
             handoff,
             assistant,
             sharing,
@@ -2004,6 +2080,12 @@ fn FrameTopic(id: String) -> Element {
     let refusal = refusal.or(try_use_context::<SeededRefusal>().map(|seeded| seeded.0));
     let access_denied = refusal.is_some();
     crate::topic_frame::use_refusal_told_to_shell(&id, access_denied);
+    // A refusal that replaced this topic on screen (a live revocation) is
+    // announced; one met on arrival is the screen's first content.
+    let announce_refusal = crate::refusal::use_refusal_announced(
+        access_denied,
+        loaded_topic_id().as_deref() == Some(id.as_str()),
+    );
     if access_denied {
         if loaded_topic_id().is_some() {
             loaded_topic_id.set(None);
@@ -2050,6 +2132,10 @@ fn FrameTopic(id: String) -> Element {
         attention.read.status(),
         artifacts.status(),
         handoff_read.status(),
+        client_relay.status(),
+        client_relay_summary.status(),
+        sharing_policy.status(),
+        notifications.status(),
     ]);
     // The header's purpose and versions: the applied workbench read of this
     // topic, only while the frame shows an accessible topic.
@@ -2109,6 +2195,7 @@ fn FrameTopic(id: String) -> Element {
         None if refresh_failed || refusal.is_some() => rsx! {
             TopicReadProblem {
                 refusal,
+                announce: announce_refusal,
                 onretry: move |_| {
                     resource.restart();
                     let mut read_again = context.read_again;

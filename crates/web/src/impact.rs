@@ -24,24 +24,8 @@ pub(crate) const IMPACT_KINDS: &[ChangeKind] = &[
     ChangeKind::Concept,
 ];
 
-/// The minimum of the next read and whether it came from a live change: a
-/// confirmed command's cursor until a later live change replaces the
-/// minimum it was confirmed under, so the read after a command reflects it.
-pub(crate) fn read_minimum(
-    live: Option<String>,
-    committed: Option<(Option<String>, String)>,
-) -> (Option<String>, bool) {
-    match committed {
-        Some((under, cursor)) if under == live => (Some(cursor), false),
-        _ => {
-            let from_live = live.is_some();
-            (live, from_live)
-        }
-    }
-}
-
-/// The label of the impact links the official view (`crate::official`) and
-/// the client statements (`crate::client_relay::statements`) still carry.
+/// The label of the impact link the official view (`crate::official`) still
+/// carries.
 pub(crate) const REVIEW_IMPACT: &str = "Review the impact (S-09)";
 
 /// The S-09 screen head of a topic; other screens link here.
@@ -141,26 +125,5 @@ mod tests {
     #[test]
     fn concept_corrections_wake_the_impact_review() {
         assert!(IMPACT_KINDS.contains(&ChangeKind::Concept));
-    }
-
-    #[test]
-    fn the_read_after_a_command_reflects_its_commit_until_a_later_live_change() {
-        let live = Some("live-1".to_owned());
-        assert_eq!(read_minimum(None, None), (None, false));
-        assert_eq!(read_minimum(live.clone(), None), (live.clone(), true));
-        // Confirmed under the current live minimum: the commit cursor.
-        assert_eq!(
-            read_minimum(live.clone(), Some((live.clone(), "commit".into()))),
-            (Some("commit".into()), false)
-        );
-        assert_eq!(
-            read_minimum(None, Some((None, "commit".into()))),
-            (Some("commit".into()), false)
-        );
-        // A later live change replaces it.
-        assert_eq!(
-            read_minimum(Some("live-2".into()), Some((live, "commit".into()))),
-            (Some("live-2".into()), true)
-        );
     }
 }

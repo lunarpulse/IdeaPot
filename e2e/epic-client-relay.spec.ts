@@ -13,7 +13,8 @@ import {
   openDecision, openHeading, openImpactReview, openOfficialView, openResultPreview, openTopic, openTopicAttention, openWorkbench, opened, outcomeLabel, pastReview,
   poseClientQuestion, probe, readAnswer, readResponse, reconsiderationPanel, recheckAction, recordClientAnswer, refusedTopicRead,
   recordClientNoResponse, recordClientOpinion, recordClientRelay, recordClientReview, recordLaterStatement, recordResultRelay, registerExecution,
-  relayCounts, relaySummary, relaySummaryRead, reloadClientRelay, reloadReflected, replay, resultBoundary, resultExcluded, resultRelay, reviewBinding,
+  readyClientRelay, relayCounts, relayHistory, relaySummary, relaySummaryCounts as counts, relaySummaryRead, relaySummaryReview as review, reloadClientRelay, reloadReflected,
+  replay, resultBoundary, resultExcluded, resultRelay, reviewBinding, earlierWordings, expectFormOutcome, readAgainApplied, readyImpact,
   reviewBoundary, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, reviewStatus, routes, run, seedTopicAccounts, settledTopicText,
   signIn, stageKept, stageNoResponse, stageRelayed, stateDecision, statementChangedImpact, statementChanged, statementChangedReason, statementChoice,
   statementCitations, statusLine, supersedeCause, teamInterpretation, topicLine, understanding, utcDay, workbenchRead, workbenchRoot, impactReview,
@@ -78,8 +79,6 @@ const byReason = (list: List, reason: string) => {
   expect(item, reason).toBeDefined();
   return item!;
 };
-const counts = (page: Page) => relaySummary(page).locator("#client-relay-summary-counts");
-const review = (page: Page) => relaySummary(page).locator("#client-relay-summary-review");
 const readAll = (pages: Page[], topic: string, accept: (list: List, index: number) => boolean = () => true) =>
   pages.map((page, index) => attentionRead<List>(page, topic, list => accept(list, index)));
 const normalized = <T extends { read_at_micros: number }>(value: T): T => ({ ...value, read_at_micros: 0 });
@@ -98,10 +97,10 @@ async function attentionLacks(page: Page, reason: string) {
 }
 /**
  * Runs `check` on each of the open topic's areas that hold what the single topic page used to show at once (its executions are the impact
- * area's now); ends on the decision area.
+ * area's now), and on its client relay area; ends on the decision area.
  */
 async function onEveryArea(page: Page, check: () => Promise<void>) {
-  for (const area of ["overview", "evidence", "understanding", "impact", "decision"] as const) {
+  for (const area of ["overview", "evidence", "understanding", "impact", "client-relay", "decision"] as const) {
     await goToArea(page, area);
     await check();
   }
@@ -186,18 +185,13 @@ async function otherState(page: Page, topic: string) {
 }
 
 /**
- * The real read of `id` from `screen` as `page` gets it: status and body; the page must show only `Topic unavailable`. S-09 is a screen of
- * the topic frame: the topic read answers, the frame's one refusal screen shows and the impact reads never start.
+ * The real read of `id` from `screen` as `page` gets it: status and body. S-09 and S-11 are screens of the topic frame: the topic read answers,
+ * the frame's one refusal screen shows and the screens' reads never start.
  */
 async function unavailable(page: Page, screen: "client-relay" | "impact", id: string): Promise<string> {
-  if (screen === "impact") return refusedTopicRead(page, routes.impact(id), id);
-  const answered = page.waitForResponse(response => response.url().includes("read_client_relay_reflected") && response.request().postDataJSON()?.topic_id === id);
-  await page.goto(routes.clientRelay(id));
-  const response = await answered;
-  const text = await response.text();
-  await expect(page.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible();
+  const answer = await refusedTopicRead(page, screen === "impact" ? routes.impact(id) : routes.clientRelay(id), id);
   await expect(page.locator("section#client-questions").or(impactReview(page).locator("[data-reflected-cursor]"))).toHaveCount(0);
-  return `${response.status()} ${text}`;
+  return answer;
 }
 
 /** X, who is no member, heard nothing of the topic and has none of its attention items; the probe is restarted after the S-01 visit. */
@@ -252,12 +246,12 @@ test("a client question is kept, relayed, answered apart from the team's interpr
     let t3 = 0;
     let pArticleBody = "";
 
-    // 1: M keeps question 1 from the S-02 link; every member sees it live.
-    await test.step("1: M keeps a question through the S-02 link; C and every S-02 summary see it", async () => {
+    // 1: M keeps question 1 from the overview's client relay line; every member sees it live.
+    await test.step("1: M keeps a question through the overview's client relay line; C and every overview line see it", async () => {
       for (const page of [...pages, mtab]) await goToArea(page, "overview");
       for (const page of [...pages, mtab]) {
         await expect(relaySummary(page).locator("#client-relay-link")).toHaveAttribute("href", `/topics/${topic}/client-relay`);
-        await expect(page.getByRole("link", { name: "Client relay (S-11)", exact: true })).toHaveCount(1);
+        await expect(relaySummary(page).getByRole("link", { name: "Open Client relay", exact: true })).toHaveCount(1);
       }
       for (const page of pages) await expect(counts(page)).toHaveText(noRelayRecords, live);
       await openClientRelay<ClientRelayView>(mtab, topic, () => relaySummary(mtab).locator("#client-relay-link").click());
@@ -292,6 +286,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       expect(relayed.result).toMatchObject({ question: 1, relay: 1 });
       for (const page of [ctab, mtab]) {
         await expect(clientQuestion(page, 1)).toHaveAttribute("data-question-status", "relayed", live);
+        await relayHistory(page, 1);
         const relay = clientQuestion(page, 1).locator("li#client-question-relay-1");
         await expect(relay).toHaveAttribute("data-record-kind", "question_relayed");
         await expect(relay.locator("#client-question-relay-1-kind")).toHaveText(relayedKind);
@@ -410,6 +405,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(answerLink).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
       await answerLink.click();
       await expect(member).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-statement-1$`));
+      await readyClientRelay(member);
       await expect(clientStatement(member, 1)).toBeInViewport();
       await openTopicAttention<List>(member, topic);
       await expect(itemByKey(member, answerItem.item_key)).toBeVisible();
@@ -442,7 +438,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(item.locator("#client-statement-1-interpretation-1-label")).toHaveText(teamInterpretation);
         await expect(item.locator("#client-statement-1-interpretation-1-text")).toHaveText(text.claim);
         await expect(item.locator("#client-statement-1-interpretation-1-by")).toHaveText(byLine("Uncertainty", OBSERVER, 1));
-        await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveText("Open the claim (S-02)");
+        await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveText("Open claim");
         await expect(item.locator("a#client-statement-1-interpretation-1-claim")).toHaveAttribute("href", `/topics/${topic}/evidence#claim-${P}`);
         await expect(clientStatement(page, 1)).toHaveAttribute("data-record-kind", "client_answer");
         await expect(clientStatement(page, 2)).toHaveAttribute("data-record-kind", "client_opinion");
@@ -464,8 +460,8 @@ test("a client question is kept, relayed, answered apart from the team's interpr
     });
 
     // 7: M follows the S-09 link: the row names the statement, the marked decision and the reconsideration it opened.
-    await test.step("7: M follows the statement's S-09 link; the row shows the answer, its target and the halted E1", async () => {
-      const impact7 = await openImpactReview<ImpactRead>(mtab, topic, () => clientStatement(mtab, 1).getByRole("link", { name: "Review the impact (S-09)", exact: true }).click());
+    await test.step("7: M follows the statement's link to the impact area; the row shows the answer, its target and the halted E1", async () => {
+      const impact7 = await openImpactReview<ImpactRead>(mtab, topic, () => clientStatement(mtab, 1).getByRole("link", { name: "Review the impact", exact: true }).click());
       expect(impact7.value.changes.map(change => [change.topic_version, ...change.kinds])).toEqual([[t, "client_statement_recorded"]]);
       idsAbsent(impact7.value);
       await expect(mtab).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-change-v${t}$`));
@@ -481,8 +477,10 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(block.locator(`ul#impact-change-v${t}-client-targets > li`)).toHaveText([decisionBox(flow.wording)]);
       await expect(row.locator(`#impact-change-v${t}-official-1-reconsideration`)).toHaveText("This change opened reconsideration 1.");
       await expect(row.locator(`#impact-change-v${t}-execution-1-request`)).toHaveText(impactHalted(1, 1));
-      await openClientRelay<ClientRelayView>(mtab, topic, () => block.getByRole("link", { name: "Open the client statement", exact: true }).click());
+      // The link back is a router move inside the frame, which keeps the client relay read it already started.
+      await block.getByRole("link", { name: "Open the client statement", exact: true }).click();
       await expect(mtab).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-statement-1$`));
+      await readyClientRelay(mtab);
       await expect(clientStatement(mtab, 1)).toBeInViewport();
     });
 
@@ -503,7 +501,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const corrected = await correctClientStatement<{ reason: string }>(ctab, 1, { quote: text.corrected, speaker, channel: "email", date: today, reason: text.reason });
       expect(corrected.result).toMatchObject({ statement: 1, version: 2, context_topic_version: tc });
       expect(corrected.payload.request.reason).toBe(text.reason);
-      await expect(clientStatement(ctab, 1).locator("#client-statement-1-correct-result")).toHaveText(correctionResult(1, 2, tc));
+      await expectFormOutcome(ctab, "client-statement-1-correct", correctionResult(1, 2, tc));
       presentIn((await mine).value, [text.corrected, text.reason, text.answer]);
       for (const page of [ctab, mtab]) {
         const statement = clientStatement(page, 1);
@@ -512,7 +510,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await expect(statement.locator("#client-statement-1-corrected")).toHaveText(correctedLine(2));
         await expect(statement.locator("#client-statement-1-corrected")).toHaveAttribute("data-record-kind", "corrected_client_statement");
         await expect(statement).toHaveAttribute("data-record-kind", "client_answer");
-        await expect(corrections(page, 1)).toHaveCount(1);
+        await expect(await earlierWordings(page, 1)).toHaveCount(1);
         await expect(statement.locator("#client-statement-1-correction-2-reason")).toHaveText(`Reason: ${text.reason}`);
         await expect(statement.locator("blockquote#client-statement-1-correction-2-previous-quote")).toHaveText(text.answer);
         await expect(statement.locator("#client-statement-1-correction-2-previous-source")).toHaveText(`Said by ${speaker} · Email · said on ${today} UTC`);
@@ -548,8 +546,13 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       expect(attentionReasons(lists[2])).not.toContain(correctionReason);
       expect(attentionReasons(lists[3])).not.toContain(correctionReason);
       for (const list of lists) { absentFrom([list], [text.corrected, text.reason, text.answer, ...text.reason.split("\n")]); idsAbsent(list); }
-      // S-09: one row for the correction with both wordings, the claim to review and the reconsideration it joined.
-      const impact8 = await openImpactReview<ImpactRead>(mtab, topic, () => corrections(mtab, 1).locator("a#client-statement-1-correction-2-impact").click());
+      // S-09: one row for the correction with both wordings, the claim to review and the reconsideration it joined. The correction's link moves to
+      // the impact area, whose read this frame already started (step 7): Read again there returns the read it applies.
+      await earlierWordings(mtab, 1);
+      await corrections(mtab, 1).locator("a#client-statement-1-correction-2-impact").click();
+      await expect(mtab).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-change-v${tc}$`));
+      await readyImpact(mtab);
+      const impact8 = await readAgainApplied<ImpactRead>(mtab, impactReview(mtab), "read_impact_review_reflected");
       expect(impact8.value.changes.map(change => [change.topic_version, ...change.kinds])).toEqual([[tc, "client_statement_recorded"], [t, "client_statement_recorded"]]);
       idsAbsent(impact8.value);
       await impactAt(mtab, tc);
@@ -619,7 +622,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const before = await Promise.all(pages.map(page => openTopicAttention<List>(page, topic)));
       await openClientRelay<ClientRelayView>(ctab, topic);
       const region = await openResultPreview(ctab);
-      await expect(region.getByRole("heading", { level: 3, name: "Relay preview: official version 2", exact: true })).toBeVisible();
+      await expect(region.getByRole("heading", { level: 4, name: "Relay preview: official version 2", exact: true })).toBeVisible();
       await expect(region.locator("#client-result-preview-wording")).toHaveText(flow.wording);
       await expect(region.locator("#client-result-preview-conditions")).toHaveText(flow.conditions);
       await expect(region.locator("#client-result-preview-uncertainty")).toHaveText(flow.uncertainty);
@@ -708,6 +711,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await expect(responseLink).toHaveAttribute("href", `/topics/${topic}/client-relay#client-review-1`);
       await responseLink.click();
       await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-review-1$`));
+      await readyClientRelay(owner);
       await expect(clientReview(owner, 1)).toBeInViewport();
       await openTopicAttention<List>(owner, topic);
       await expect(itemByKey(owner, acceptanceKey)).toBeVisible();
@@ -727,7 +731,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await openClientRelay<ClientRelayView>(ctab, topic);
       const later = await recordLaterStatement<{ supersedes: number }>(ctab, 1, { quote: text.later, speaker, channel: "call", date: today });
       expect(later.result).toMatchObject({ statement: 3, supersedes: 1, context_topic_version: t3 });
-      await expect(clientStatement(ctab, 1).locator("#client-statement-1-later-result")).toHaveText(laterResult(3, 1, t3));
+      await expectFormOutcome(ctab, "client-statement-1-later", laterResult(3, 1, t3));
       for (const page of [ctab, mtab]) {
         await expect(clientStatement(page, 1)).toHaveAttribute("data-statement-state", "superseded", live);
         await expect(clientStatement(page, 1).locator("blockquote#client-statement-1-quote")).toHaveText(text.corrected);
@@ -954,6 +958,7 @@ test("silence, a stale relay, a recorded no response, team agreement, officializ
       for (const page of [ctab, mtab]) {
         const first = clientQuestion(page, 1);
         await expect(first).toHaveAttribute("data-question-status", "no_response_recorded", live);
+        await relayHistory(page, 1);
         await expect(first.locator("li#client-question-relay-1 #client-question-relay-1-source")).toHaveText(`Relay 1: relayed by ${CONSULTANT} · Email · relayed on ${stale} UTC`);
         await expect(first.locator("#client-question-no-response-1-kind")).toHaveText(noResponseKind);
         await expect(first.locator("#client-question-no-response-1-reason")).toHaveText(reasonText);

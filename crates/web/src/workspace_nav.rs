@@ -489,6 +489,17 @@ pub(crate) fn WorkspaceNav(
                         span { class: "workspace-nav__marker", "{t.get(Msg::NavCurrentLocation)}" }
                     }
                 }
+                // The settings of the current topic (its sharing defaults and
+                // the person's notifications): only with a topic to read them
+                // for.
+                if let Some(topic) = model.current.clone() {
+                    AreaLink {
+                        to: Route::SharingSettings { topic_id: topic.id },
+                        label: Msg::AreaSharingSettings,
+                        current: topic.area == Area::SharingSettings,
+                        control,
+                    }
+                }
             }
             if let Some(topic) = model.current.clone() {
                 TopicSection { topic, control }
@@ -712,6 +723,67 @@ mod tests {
             assert_eq!(Area::of(&route), None);
             assert_eq!(topic_id_of(&route), None);
         }
+    }
+
+    #[test]
+    fn the_settings_link_is_in_the_workspace_group_and_marks_its_place() {
+        let mine = Uuid::from_u128(1);
+        let topics = vec![listed(mine, "Pilot evidence")];
+        let render = |path: &str| {
+            crate::test_support::render_routed_with_topics(
+                path,
+                ideapot_wire::UiLocale::En,
+                Some(SignedInWire {
+                    handle: Some("tracer_owner".into()),
+                }),
+                Some(topics.clone()),
+            )
+        };
+        let nav_of = |html: &str| -> String {
+            let start = html.find("<nav").expect("the navigation");
+            html[start..start + html[start..].find("</nav>").expect("its end")].to_owned()
+        };
+        let link = format!("href=\"/topics/{mine}/sharing-settings\"");
+        let tag_of = |nav: &str| -> String {
+            let at = nav.find(&link).expect("the settings link");
+            nav[at..at + nav[at..].find('>').expect("its tag")].to_owned()
+        };
+        let settings = nav_of(&render(&format!("/topics/{mine}/sharing-settings")));
+        // The workspace group (before the current topic's areas) holds it,
+        // the topic's area lists do not.
+        let topic_at = settings.find("Current topic").expect("the topic section");
+        let (workspace, areas) = settings.split_at(topic_at);
+        assert!(workspace.contains(&link), "{settings}");
+        assert!(workspace.contains(">Settings</a>"), "{settings}");
+        assert!(!areas.contains(&link), "{settings}");
+        // It is the one current place, in text and in `aria-current`.
+        assert!(
+            tag_of(&settings).contains("aria-current=\"page\""),
+            "{settings}"
+        );
+        assert_eq!(
+            settings.matches("aria-current=\"page\"").count(),
+            1,
+            "{settings}"
+        );
+        assert_eq!(
+            settings.matches("Current location").count(),
+            1,
+            "{settings}"
+        );
+        // Positive control: on another screen of the topic it is there and
+        // not current.
+        let overview = nav_of(&render(&format!("/topic/{mine}")));
+        assert!(!tag_of(&overview).contains("aria-current"), "{overview}");
+        assert_eq!(
+            overview.matches("aria-current=\"page\"").count(),
+            1,
+            "{overview}"
+        );
+        // Without a current topic there are no settings to open.
+        let home = nav_of(&render("/"));
+        assert!(!home.contains("sharing-settings"), "{home}");
+        assert!(!home.contains(">Settings</a>"), "{home}");
     }
 
     /// The shell's list of the topic `shown` while the frame refuses `refused`,

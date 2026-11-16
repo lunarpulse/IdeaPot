@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, claimBox, clientAnswerFormName, clientContextBox, clientQuestion, clientRelayAt, clientRelayRead, clientRelayUnknown, clientStatement,
-  cliLive, commandId, conflict, contextCause, contextResult, contextRowCause, decisionPanel, expectTopicVersion, disclosure, duplicate, escape, events, executionItem,
-  executionRequest, executionsRead, fillClientAnswer, form, freshCommand, haltedOpen, haltedState, impactAt, impactChange, impactReview, live, noLeaks,
-  noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview, openOfficialView, openPreview,
-  goToArea, openTopicAttention, poseClientQuestion, probe, readyUnderstanding, reconsiderationPanel, reconsiderationRecord, recordClientAnswer, registerExecution,
-  reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statusLine, tooMany, topicVersion, understanding, utcDay, utcMidnight, workbench,
+  agreeOnWording, claimBox, clientAnswerFormName, clientContextBox, clientQuestion, clientRelayAt, clientRelayRead, clientStatement,
+  cliLive, commandId, conflict, contextCause, contextResult, contextRowCause, decisionPanel, expectTopicVersion, duplicate, escape, events, executionItem,
+  executionRequest, executionsRead, expectFormOutcome, expectFormStatus, fillClientAnswer, form, formOpener, formRegion, formUnknown, freshCommand, haltedOpen, haltedState, impactAt,
+  impactChange, impactReview, live, markDocument, noLeaks, noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview,
+  openOfficialView, openPreview, goToArea, openTopicAttention, poseClientQuestion, probe, readyClientRelay, readyUnderstanding, reconsiderationPanel, reconsiderationRecord,
+  recordClientAnswer, registerExecution, relaySubmit, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statusLine, tooMany, topicRevoked, topicVersion,
+  understanding, utcDay, utcMidnight, workbench,
 } from "./support";
 import type { ClientRelayResult, DecisionFixture } from "./support";
 
@@ -48,13 +49,13 @@ type AttentionList = { items: { reason: string; links: { label: string; anchor: 
 type ExecutionsRead = { executions: { number: number; state: string }[] } & Record<string, unknown>;
 type Lost = { request: Request; body: string; ok: boolean; text: string };
 
-// Exact S-11, S-09, S-07 and S-02 strings (crates/web/src/{client_relay,impact,workbench}.rs, crates/domain/src/client_relay.rs,
+// Exact S-11, S-09, S-07 and S-02 strings (crates/web/src/i18n/en.rs, crates/domain/src/client_relay.rs,
 // crates/application/src/services/{client_relay,context_reason,impact}.rs).
 const conditional = "Conditional assumption";
 const answerKind = "Client answer (client statement, verbatim)";
 const changesLegend = "What the client's words change (optional)";
-const changesHelp = "Mark only the records the client's words change. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review (S-09) lists the change, and an official decision goes under reconsideration. Leave everything unmarked if the answer changes nothing.";
-const answerRecoveryReason = "Record answer again to confirm sends your earlier request unchanged; it cannot record a second answer.";
+// The help names no surface code (the catalog's English is the earlier sentence without `(S-09)`).
+const changesHelp = "Mark only the records the client's words change. Marking any record advances the topic context: understanding checks and decision statements stop being current, the impact review lists the change, and an official decision goes under reconsideration. Leave everything unmarked if the answer changes nothing.";
 const genericReason = "Topic context changed — review your understanding again.";
 const answerForm = clientAnswerFormName;
 const recordKeys = ["channel", "command_id", "question", "quote", "source_time_micros", "speaker", "topic_id"];
@@ -108,18 +109,17 @@ test("a member who is not related marks a claim and the decision in a client ans
     const a = flow.topicVersion;
     const t = a + 1;
     await officializeFirst(fixture, a);
-    // The executions are on the impact area; the client relay summary link is on the overview.
+    // The executions are on the impact area; the consultant reaches the client relay from the overview through the navigation.
     for (const page of [owner, observer]) await goToArea(page, "impact");
     await goToArea(consultant, "overview");
     await registerExecution(observer, { name: `Vendor contract ${unique}`, description: `Sign the pilot vendor contract ${unique}`, assignee: OBSERVER, reversibility: "irreversible" });
     await expect(executionItem(owner, 1)).toBeVisible(live);
 
     // Every member's S-11 offers the same candidates: the topic's claims in record order, its invariant and the current decision wording.
-    const link = consultant.getByRole("link", { name: "Client relay (S-11)", exact: true });
     const reads = [
       await openClientRelay<ClientRelayView>(owner, topic),
       await openClientRelay<ClientRelayView>(observer, topic),
-      await openClientRelay<ClientRelayView>(consultant, topic, () => link.click()),
+      await openClientRelay<ClientRelayView>(consultant, topic, () => goToArea(consultant, "client-relay")),
     ];
     const candidates = {
       claims: [{ claim_id: ids.a, version: 1, text: text.a, state: conditional }, { claim_id: ids.b, version: 1, text: text.b, state: "Uncertainty" }],
@@ -143,9 +143,9 @@ test("a member who is not related marks a claim and the decision in a client ans
     // The answer form offers exactly the four records, none checked; the consultant marks claim A and the decision.
     const boxes = { a: claimBox(text.a, conditional), b: claimBox(text.b, "Uncertainty"), invariant: `Invariant: “${text.invariant}” (v1)`, decision: decisionBox(flow.wording) };
     const answer = await form(clientQuestion(consultant, 1), answerForm(1));
-    const changes = answer.locator("fieldset#client-answer-1-changes");
+    const changes = answer.getByRole("group", { name: changesLegend, exact: true });
     await expect(changes.locator("legend")).toHaveText(changesLegend);
-    await expect(answer.locator("#client-answer-1-changes-help")).toHaveText(changesHelp);
+    await expect(changes).toHaveAccessibleDescription(changesHelp);
     await expect(changes.getByRole("checkbox")).toHaveCount(4);
     for (const name of Object.values(boxes)) await expect(clientContextBox(changes, name)).not.toBeChecked();
     const date = utcDay(-1);
@@ -172,7 +172,7 @@ test("a member who is not related marks a claim and the decision in a client ans
       await expect(statement.locator("#client-statement-1-recorder")).toHaveText(recorder);
       await expect(statement.locator("#client-statement-1-context")).toHaveText(`Changed the existing context at Topic v${t}. Marked as changed:`);
       await expect(statement.locator("ul#client-statement-1-targets > li")).toHaveText(targets);
-      const impactLink = statement.getByRole("link", { name: "Review the impact (S-09)", exact: true });
+      const impactLink = statement.getByRole("link", { name: "Review the impact", exact: true });
       await expect(impactLink).toHaveAttribute("id", "client-statement-1-impact");
       await expect(impactLink).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t}`);
       await clientRelayAt(page, t, live);
@@ -197,8 +197,10 @@ test("a member who is not related marks a claim and the decision in a client ans
     expect(stream).not.toContain(said.quote);
     expect(stream).not.toContain(text.a);
 
-    // The S-11 link opens the S-09 row; every member's row shows the client statement, what it marked and the reconsideration it opened.
-    const impacts = [await openImpactReview<ImpactReviewRead>(consultant, topic, () => clientStatement(consultant, 1).getByRole("link", { name: "Review the impact (S-09)", exact: true }).click())];
+    // The S-11 link opens the S-09 row (a router move inside the frame, whose first visit to the impact area starts its read); every member's row
+    // shows the client statement, what it marked and the reconsideration it opened.
+    const sameDocument = await markDocument(consultant);
+    const impacts = [await openImpactReview<ImpactReviewRead>(consultant, topic, () => clientStatement(consultant, 1).getByRole("link", { name: "Review the impact", exact: true }).click())];
     await expect(consultant).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-change-v${t}$`));
     await expect(impactChange(consultant, t)).toBeInViewport();
     impacts.push(await openImpactReview<ImpactReviewRead>(owner, topic), await openImpactReview<ImpactReviewRead>(observer, topic));
@@ -247,10 +249,12 @@ test("a member who is not related marks a claim and the decision in a client ans
     const shared = impacts.map(read => read.value.changes.map(change => ({ ...change, my_understanding: null })));
     for (const view of shared.slice(1)) expect(view).toEqual(shared[0]);
 
-    // The S-09 link back opens S-11 at the statement.
-    await openClientRelay<ClientRelayView>(consultant, topic, () => impactChange(consultant, t).getByRole("link", { name: "Open the client statement", exact: true }).click());
+    // The S-09 link back moves to S-11 at the statement inside the same document (the frame keeps the client relay read it already started).
+    await impactChange(consultant, t).getByRole("link", { name: "Open the client statement", exact: true }).click();
     await expect(consultant).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-statement-1$`));
+    await readyClientRelay(consultant);
     await expect(clientStatement(consultant, 1)).toBeInViewport();
+    await sameDocument();
 
     // The impact area: the irreversible execution is halted by reconsideration 1; the evidence and claims area: claim A keeps its state
     // (marking is not a review); the understanding area reads the new topic version.
@@ -340,7 +344,7 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
     // The answer form offers three records (the Only-me material is not one); none is checked and the answer is recorded as before.
     const boxes = { a: claimBox(text.a, conditional), invariant: `Invariant: “${text.invariant}” (v1)`, decision: decisionBox(flow.wording) };
     const answer = await form(clientQuestion(consultant, 1), answerForm(1));
-    const changes = answer.locator("fieldset#client-answer-1-changes");
+    const changes = answer.getByRole("group", { name: changesLegend, exact: true });
     await expect(changes.getByRole("checkbox")).toHaveCount(3);
     for (const name of Object.values(boxes)) await expect(clientContextBox(changes, name)).not.toBeChecked();
     const date = utcDay(-1);
@@ -418,7 +422,7 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
 
     // Replay is authorized first: once the consultant is removed, the marked answer's original request is `not found`, not its receipt.
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", ids.ownerId, "--member-handle", CONSULTANT]);
-    await expect(consultant.getByRole("alert").filter({ hasText: /^Topic unavailable$/ })).toBeVisible(cliLive);
+    await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     const revoked = await replay(consultant, second.request, second.payload);
     expect(revoked.ok).toBe(false);
     expect(revoked.text).toContain("not found");
@@ -432,7 +436,7 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
   } finally { await fixture.close(); }
 });
 
-test("a marked answer whose response is lost is confirmed by resending its exact request after a live update and Reload, and the topic advances once without official content", async ({ browser }) => {
+test("a marked answer whose response is lost is confirmed by resending its exact request after a live update and Read again, and the topic advances once without official content", async ({ browser }) => {
   test.setTimeout(240_000);
   const ids = { a: "" };
   const text = { a: "" };
@@ -468,9 +472,7 @@ test("a marked answer whose response is lost is confirmed by resending its exact
     const said = { quote: `Only finance uses it at first ${unique}.`, speaker: `Ms. Han, client PM ${unique}`, channel: "meeting" as const, date };
     const answer = await fillClientAnswer(consultant, 1, { ...said, marks: [claimBox(text.a, conditional)] });
     await answer.getByRole("button", { name: "Record answer", exact: true }).click();
-    const error = clientQuestion(consultant, 1).locator("#client-answer-1-error");
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(error).toHaveAttribute("role", "alert");
+    const status = await expectFormStatus(consultant, "client-answer-1", formUnknown);
     expect(lost).toBeDefined();
     expect(lost!.ok, lost!.text).toBe(true);
     const lostBody = JSON.parse(lost!.body) as { request: RecordRequest };
@@ -481,33 +483,30 @@ test("a marked answer whose response is lost is confirmed by resending its exact
     const lostResult = JSON.parse(lost!.text) as ClientRelayResult;
     expect(lostResult).toMatchObject({ question: 1, statement: 1, context_topic_version: a + 1 });
 
-    // The owner's S-11 and the observer's understanding area show the commit live.
+    // The owner's S-11 and the observer's understanding area show the commit live, before anything is read again.
     await expect(clientStatement(owner, 1)).toHaveAttribute("data-context-change", "marked", live);
     await workbenchAt(observer, a + 1, live);
 
-    // After Reload the recovery outside the hidden form resends the exact retained request and returns the original receipt.
+    // The form stays open with its inputs and the unknown outcome, live update and Read again alike; the same submission resends the exact
+    // retained request and returns the original receipt.
+    const kept = async () => {
+      await expect(formOpener(clientQuestion(consultant, 1), answerForm(1))).toHaveAttribute("aria-expanded", "true");
+      await expect(formRegion(consultant, "client-answer-1")).toBeVisible();
+      await expectFormStatus(consultant, "client-answer-1", formUnknown);
+      await expect(answer.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(said.quote);
+      await expect(clientContextBox(answer, claimBox(text.a, conditional))).toBeChecked();
+    };
+    await kept();
     const reloaded = await reloadClientRelay<ClientRelayView>(consultant);
     expect(statementsOf(reloaded)).toEqual([1]);
-    const recovery = clientQuestion(consultant, 1).getByRole("button", { name: "Record answer again to confirm", exact: true });
-    await expect(recovery).toHaveAttribute("id", "client-answer-1-recovery");
-    await expect(recovery).toHaveAccessibleDescription(answerRecoveryReason);
-    await expect(error).toHaveText(clientRelayUnknown);
-    await expect(disclosure(clientQuestion(consultant, 1), answerForm(1))).toHaveCount(0);
-    await expect(recovery).toBeEnabled();
-    const [receipt] = await Promise.all([
-      consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_answer")),
-      recovery.click(),
-    ]);
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    expect(receipt.request().postData()).toBe(lost!.body);
-    const confirmed = await receipt.json() as ClientRelayResult;
+    await kept();
+    const posted = consultant.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("record_client_answer"));
+    const confirmed = (await relaySubmit<RecordRequest, ClientRelayResult>(consultant, answer, answerForm(1), "record_client_answer")).result;
+    expect((await posted).request().postData()).toBe(lost!.body);
     expect(confirmed).toMatchObject({ question: lostResult.question, statement: lostResult.statement, context_topic_version: lostResult.context_topic_version });
-    const result = clientQuestion(consultant, 1).locator("#client-answer-1-result");
-    await expect(result).toHaveText(contextResult(1, 1, a + 1));
-    await expect(result).toHaveAttribute("role", "status");
-    await expect(result).toBeFocused();
-    await expect(recovery).toHaveCount(0);
-    await expect(error).toHaveCount(0);
+    await expectFormOutcome(consultant, "client-answer-1", contextResult(1, 1, a + 1));
+    await expect(clientStatement(consultant, 1)).toBeFocused();
+    await expect(status).toHaveCount(0);
 
     // The original request also returns its first receipt: one statement, and the topic advanced once.
     const repeated = await replay(consultant, lost!.request, lostBody);

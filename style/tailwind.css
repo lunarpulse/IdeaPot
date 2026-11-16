@@ -2261,6 +2261,99 @@
     margin: 0;
   }
 
+  /* client-relay (S-11): the summary first (the counts, the questions
+   * waiting for the client, the source split and the client review line),
+   * then the questions, the opinions and the result review. Each record
+   * keeps the client's words apart from the team's interpretation: the
+   * fixed label says which is which, the interpretation sits on another
+   * surface. Long words without spaces wrap inside the screen. */
+  .client-relay,
+  .settings {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+    box-sizing: border-box;
+    min-width: 0;
+    padding: var(--ds-space-4);
+    background-color: var(--ds-color-surface-raised);
+    color: var(--ds-color-ink-primary);
+    border-radius: var(--ds-radius-md);
+    overflow-wrap: anywhere;
+    font-family: var(--ds-type-body-family);
+    font-size: var(--ds-type-body-size);
+    font-weight: var(--ds-type-body-weight);
+    line-height: var(--ds-type-body-line-height);
+  }
+  .client-relay__body,
+  .settings__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-4);
+    min-width: 0;
+  }
+  .client-relay__summary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .client-relay__summary h3,
+  .client-relay__summary p,
+  .client-relay__waiting {
+    margin: 0;
+  }
+  .client-relay__waiting {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    padding-inline-start: var(--ds-space-4);
+  }
+  .relay-record {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-2);
+    box-sizing: border-box;
+    min-width: 0;
+    padding: var(--ds-space-3);
+    background-color: var(--ds-color-surface);
+    color: var(--ds-color-ink-primary);
+    border: 1px solid var(--ds-color-border);
+    border-radius: var(--ds-radius-sm);
+    overflow-wrap: anywhere;
+  }
+  .relay-record h3,
+  .relay-record h4,
+  .relay-record p,
+  .relay-record ul,
+  .relay-record ol {
+    margin: 0;
+  }
+  .relay-record:focus {
+    outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
+    outline-offset: var(--ds-space-1);
+  }
+  .relay-record__kind {
+    font-family: var(--ds-type-label-family);
+    font-size: var(--ds-type-label-size);
+    font-weight: var(--ds-type-label-weight);
+    line-height: var(--ds-type-label-line-height);
+  }
+  /* The client's words, verbatim: their own lines, set off on the left. */
+  .relay-record__quote {
+    margin: 0;
+    padding-inline-start: var(--ds-space-3);
+    border-inline-start: var(--ds-space-1) solid var(--ds-color-control-border);
+    white-space: pre-wrap;
+  }
+  /* The team's interpretation of a statement, on its own surface. */
+  .relay-record__interpretation {
+    background-color: var(--ds-color-surface-raised);
+  }
+
   /* attention-list (DESIGN `attention-list`): one representation of the
    * viewer's attention items on the home, the overview and the impact area.
    * Read and unread, important and normal read as text only: the same

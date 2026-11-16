@@ -990,10 +990,10 @@ fn ClientStatementPart(
     let t = use_text();
     rsx! {
         div { id: "{id}-client-statement",
-            p { "{crate::client_relay::statement_label(statement.kind)}" }
+            p { {t.get(crate::client_relay_area::statement_label(statement.kind)).into_owned()} }
             blockquote { id: "{id}-client-quote", class: "pre-wrap", "{statement.quote}" }
             p { id: "{id}-client-source",
-                {t.get(Msg::ClientSaidBy { speaker: statement.speaker.clone(), channel: crate::client_relay::channel_text(&statement.channel).to_owned(), date: utc_date(statement.source_time_micros) }).into_owned()}
+                {t.get(Msg::ClientSaidBy { speaker: statement.speaker.clone(), channel: t.get(crate::client_relay_area::channel_text(&statement.channel)).into_owned(), date: utc_date(statement.source_time_micros) }).into_owned()}
             }
             p { id: "{id}-client-recorder",
                 {t.get(Msg::ClientRecordedBy { recorder: statement.recorder.clone(), topic_version: statement.topic_version, at: utc(statement.recorded_at_micros) }).into_owned()}
@@ -1007,25 +1007,25 @@ fn ClientStatementPart(
                     p { {t.get(Msg::ClientEarlierWording { version: previous.version }).into_owned()} }
                     blockquote { id: "{id}-client-previous-quote", class: "pre-wrap", "{previous.quote}" }
                     p { id: "{id}-client-previous-source",
-                        {t.get(Msg::ClientSaidBy { speaker: previous.speaker.clone(), channel: crate::client_relay::channel_text(&previous.channel).to_owned(), date: utc_date(previous.source_time_micros) }).into_owned()}
+                        {t.get(Msg::ClientSaidBy { speaker: previous.speaker.clone(), channel: t.get(crate::client_relay_area::channel_text(&previous.channel)).into_owned(), date: utc_date(previous.source_time_micros) }).into_owned()}
                     }
                 },
                 Some(ImpactClientRevisionWire::Supersedes { statement: earlier, previous }) => rsx! {
                     p { id: "{id}-client-supersedes", {t.get(Msg::ClientSupersedes { statement: *earlier }).into_owned()} }
                     blockquote { id: "{id}-client-previous-quote", class: "pre-wrap", "{previous.quote}" }
                     p { id: "{id}-client-previous-source",
-                        {t.get(Msg::ClientSaidBy { speaker: previous.speaker.clone(), channel: crate::client_relay::channel_text(&previous.channel).to_owned(), date: utc_date(previous.source_time_micros) }).into_owned()}
+                        {t.get(Msg::ClientSaidBy { speaker: previous.speaker.clone(), channel: t.get(crate::client_relay_area::channel_text(&previous.channel)).into_owned(), date: utc_date(previous.source_time_micros) }).into_owned()}
                     }
-                    p { a { class: "link-control", href: "{crate::client_relay::client_statement_href(topic_id, *earlier)}", {t.get(Msg::OpenStatementN { statement: *earlier }).into_owned()} } }
+                    p { InAppLink { class: "link-control".to_owned(), href: crate::client_relay::client_statement_href(topic_id, *earlier), {t.get(Msg::OpenStatementN { statement: *earlier }).into_owned()} } }
                 },
             }
             if !statement.targets.is_empty() {
                 h3 { class: "impact-review__part", "{t.get(Msg::MarkedAsChangedHeading)}" }
                 ul { id: "{id}-client-targets",
-                    for (index, target) in statement.targets.iter().enumerate() { li { key: "{index}", "{crate::client_relay::target_text(target)}" } }
+                    for (index, target) in statement.targets.iter().enumerate() { li { key: "{index}", {t.get(crate::client_relay_area::target_text(target)).into_owned()} } }
                 }
             }
-            p { a { class: "link-control", href: "{crate::client_relay::client_statement_href(topic_id, statement.statement)}", "{t.get(Msg::OpenTheClientStatement)}" } }
+            p { InAppLink { class: "link-control".to_owned(), href: crate::client_relay::client_statement_href(topic_id, statement.statement), "{t.get(Msg::OpenTheClientStatement)}" } }
         }
     }
 }
@@ -1038,19 +1038,19 @@ fn ClientReviewPart(topic_id: Uuid, id: String, review: ImpactClientReviewWire) 
     rsx! {
         div { id: "{id}-client-review",
             p { "{t.get(Msg::ClientReviewResponse)}" }
-            p { id: "{id}-client-review-outcome", "{crate::client_relay::outcome_label(review.outcome, review.official_version)}" }
+            p { id: "{id}-client-review-outcome", {t.get(crate::client_relay_area::outcome_label(review.outcome, review.official_version)).into_owned()} }
             blockquote { id: "{id}-client-review-quote", class: "pre-wrap", "{review.quote}" }
             p { id: "{id}-client-review-source",
-                {t.get(Msg::ClientSaidBy { speaker: review.speaker.clone(), channel: crate::client_relay::channel_text(&review.channel).to_owned(), date: utc_date(review.source_time_micros) }).into_owned()}
+                {t.get(Msg::ClientSaidBy { speaker: review.speaker.clone(), channel: t.get(crate::client_relay_area::channel_text(&review.channel)).into_owned(), date: utc_date(review.source_time_micros) }).into_owned()}
             }
             p { id: "{id}-client-review-recorder",
                 {t.get(Msg::ClientRecordedBy { recorder: review.recorder.clone(), topic_version: review.topic_version, at: utc(review.recorded_at_micros) }).into_owned()}
             }
             h3 { class: "impact-review__part", "{t.get(Msg::MarkedAsChangedHeading)}" }
             ul { id: "{id}-client-review-targets",
-                for (index, target) in review.targets.iter().enumerate() { li { key: "{index}", "{crate::client_relay::target_text(target)}" } }
+                for (index, target) in review.targets.iter().enumerate() { li { key: "{index}", {t.get(crate::client_relay_area::target_text(target)).into_owned()} } }
             }
-            p { a { class: "link-control", href: "{crate::client_relay::client_relay_href(topic_id)}#client-review-{review.review}", "{t.get(Msg::OpenTheClientResponse)}" } }
+            p { InAppLink { class: "link-control".to_owned(), href: crate::topic_links::record_href(topic_id, format!("client-review-{}", review.review)), "{t.get(Msg::OpenTheClientResponse)}" } }
         }
     }
 }

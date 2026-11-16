@@ -8,7 +8,7 @@ import {
   formUnconfirmedEdited, formUnknown, freshness,
   generatePrd, handoffExport, handoffPanel, handoffRead, handoffRecord as record, handoffRecordPart as recordPart, handoffRecords, handoffResult, live, loseNextResponse, noLeaks,
   notSubmitted, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openMembersFixture, previewedHandoff, probe, readAgainButton, reconnect, recordedLine, recordLink,
-  recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedMembersTopic, signInMembers, submitForm, targetCandidate, topicRefused, utcDay,
+  recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedMembersTopic, signInMembers, submitForm, targetCandidate, topicRevoked, utcDay,
   utcMidnight, workbench,
 } from "./support";
 
@@ -562,7 +562,7 @@ test("a member removed while their export's outcome is unknown gets the frame's 
     expect(answer.text).toContain("not found");
     for (const secret of [target, purpose, sha, term]) expect(answer.text).not.toContain(secret);
     // Everything kept goes: only the frame's refusal stays, and its title and navigation name no topic.
-    await expect(topicRefused(observer)).toBeVisible(cliLive);
+    await expect(topicRevoked(observer)).toBeVisible(cliLive);
     for (const gone of ["section#handoff-export", "section#handoff-export-result", "pre#handoff-bundle-json", "ul#handoff-items", "section#handoff-records"]) {
       await expect(observer.locator(gone)).toHaveCount(0);
     }

@@ -20,6 +20,23 @@ pub(crate) fn has_uuid(text: &str) -> bool {
     })
 }
 
+/// The element ids `html` names more than once (an id is unique in a
+/// document: a label, a description or a locator finds one element), in the
+/// order they first repeat.
+pub(crate) fn repeated_ids(html: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut repeated = Vec::new();
+    for (at, start) in html.match_indices(" id=\"") {
+        let rest = &html[at + start.len()..];
+        let Some(end) = rest.find('"') else { continue };
+        let id = &rest[..end];
+        if !seen.insert(id) && !repeated.iter().any(|known: &String| known == id) {
+            repeated.push(id.to_owned());
+        }
+    }
+    repeated
+}
+
 /// The whole router at `path`, as the server renders a request: the locale and
 /// the signed-in identity are the contexts `App` provides. `topics` is the
 /// signed-in person's topic list as the browser's read would have produced it
@@ -192,16 +209,14 @@ pub(crate) fn provide_frame_attention(
             impact,
             executions,
             attention,
-            artifacts: None,
-            handoff: None,
-            handoff_failed: false,
+            ..FrameReads::default()
         },
     )
 }
 
 /// What a test frame holds as applied reads; a read given none has not
-/// started (the concepts, impact, attention and artifacts reads wait for
-/// their screens) or has not answered.
+/// started (the concepts, impact, attention, artifacts, client relay,
+/// summary and settings reads wait for their screens) or has not answered.
 #[cfg(feature = "server")]
 #[derive(Default)]
 pub(crate) struct FrameReads {
@@ -218,6 +233,73 @@ pub(crate) struct FrameReads {
     /// The handoff read's latest result is a transient failure (over the
     /// applied `handoff`, if one is given); it fails once the frame runs.
     pub(crate) handoff_failed: bool,
+    /// The client relay read: given it (or a failure), the client relay
+    /// screen has opened.
+    pub(crate) client_relay: Option<ideapot_wire::client_relay::ClientRelayWire>,
+    /// The client relay read's latest result is a transient failure (over
+    /// the applied `client_relay`, if one is given).
+    pub(crate) client_relay_failed: bool,
+    /// The client relay summary read: given it (or a failure), the overview
+    /// has opened.
+    pub(crate) relay_summary: Option<ideapot_wire::client_relay::ClientRelaySummaryWire>,
+    pub(crate) relay_summary_failed: bool,
+    /// The sharing policy and the person's notification settings: given
+    /// either (or a failure), the settings screen has opened.
+    pub(crate) sharing_policy: Option<ideapot_wire::SharingPolicyWire>,
+    pub(crate) sharing_policy_failed: bool,
+    pub(crate) notifications: Option<ideapot_wire::NotificationSettingsWire>,
+    pub(crate) notifications_failed: bool,
+}
+
+/// [`provide_frame`] with the client relay read (the client relay screen
+/// has opened) and the summary read (the overview has opened) given; with
+/// neither, those reads have not started.
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame_client_relay(
+    data: &ideapot_wire::workbench::TopicWorkbenchWire,
+    client_relay: Option<ideapot_wire::client_relay::ClientRelayWire>,
+    relay_summary: Option<ideapot_wire::client_relay::ClientRelaySummaryWire>,
+) -> crate::topic_frame::TopicFrameState {
+    provide_frame_artifacts(
+        data,
+        FrameReads {
+            client_relay,
+            relay_summary,
+            ..FrameReads::default()
+        },
+    )
+}
+
+/// [`provide_frame`] with the sharing policy read and the person's
+/// notification settings read given (the settings screen has opened); a
+/// `None` read that `failed` failed in passing.
+#[cfg(feature = "server")]
+pub(crate) fn provide_frame_settings(
+    data: &ideapot_wire::workbench::TopicWorkbenchWire,
+    sharing_policy: Option<ideapot_wire::SharingPolicyWire>,
+    notifications: Option<ideapot_wire::NotificationSettingsWire>,
+    failed: bool,
+) -> crate::topic_frame::TopicFrameState {
+    provide_frame_artifacts(
+        data,
+        FrameReads {
+            sharing_policy_failed: failed,
+            notifications_failed: failed && notifications.is_none(),
+            sharing_policy,
+            notifications,
+            ..FrameReads::default()
+        },
+    )
+}
+
+/// A read that never answers, or one that fails in passing.
+#[cfg(feature = "server")]
+async fn pending_or_offline<T>(failed: bool) -> Result<T, ServerFnError> {
+    if failed {
+        Err(ServerFnError::new("offline"))
+    } else {
+        std::future::pending().await
+    }
 }
 
 /// [`provide_frame_attention`] with every read the frame makes given (see
@@ -229,8 +311,9 @@ pub(crate) fn provide_frame_artifacts(
 ) -> crate::topic_frame::TopicFrameState {
     use crate::topic_frame::{
         panel_read_refused, use_workbench_forms, AgreementSnapshot, ArtifactsSnapshot,
-        ConceptsSnapshot, DetailRequest, ExecutionsSnapshot, FrameLatch, HandoffSnapshot,
-        ImpactSnapshot, PanelRead, PanelSnapshot, ReadResult, ReadState, TopicFrameState,
+        ClientRelaySnapshot, ConceptsSnapshot, DetailRequest, ExecutionsSnapshot, FrameLatch,
+        HandoffSnapshot, ImpactSnapshot, NotificationRead, PanelRead, PanelSnapshot, PlainSnapshot,
+        ReadResult, ReadState, RelaySummarySnapshot, SharingPolicySnapshot, TopicFrameState,
         UnderstandingSnapshot, WorkbenchRead, WorkbenchResult, WorkbenchSnapshot,
     };
     let FrameReads {
@@ -243,6 +326,14 @@ pub(crate) fn provide_frame_artifacts(
         artifacts,
         handoff,
         handoff_failed,
+        client_relay,
+        client_relay_failed,
+        relay_summary,
+        relay_summary_failed,
+        sharing_policy,
+        sharing_policy_failed,
+        notifications,
+        notifications_failed,
     } = reads;
     let detail_request = use_signal(|| None::<DetailRequest>);
     let latch = use_signal(FrameLatch::default);
@@ -394,6 +485,67 @@ pub(crate) fn provide_frame_artifacts(
         refusal: None,
     });
     let artifacts_revision = use_signal(|| 0_u64);
+    // Unless the client relay screen (the overview, the settings screen) has
+    // opened, its reads have not started; a failure is transient.
+    let client_relay_resource: Resource<ReadResult<ClientRelaySnapshot>> =
+        use_resource(move || pending_or_offline(client_relay_failed));
+    let client_relay_active = use_signal(|| client_relay.is_some() || client_relay_failed);
+    let client_relay_state = use_signal(move || ReadState {
+        last: client_relay.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c6".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let relay_summary_resource: Resource<ReadResult<RelaySummarySnapshot>> =
+        use_resource(move || pending_or_offline(relay_summary_failed));
+    let relay_summary_active = use_signal(|| relay_summary.is_some() || relay_summary_failed);
+    let relay_summary_state = use_signal(move || ReadState {
+        last: relay_summary.map(|data| {
+            Rc::new(PanelSnapshot {
+                data: Rc::new(data),
+                cursor: "c7".into(),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    let client_relay_revision = use_signal(|| 0_u64);
+    let sharing_policy_resource: Resource<ReadResult<SharingPolicySnapshot>> =
+        use_resource(move || pending_or_offline(sharing_policy_failed));
+    let settings_active = use_signal(|| {
+        sharing_policy.is_some()
+            || sharing_policy_failed
+            || notifications.is_some()
+            || notifications_failed
+    });
+    let sharing_policy_state = use_signal(move || ReadState {
+        last: sharing_policy.map(|data| {
+            Rc::new(PlainSnapshot {
+                data: Rc::new(data),
+                reload: 0,
+            })
+        }),
+        refusal: None,
+    });
+    // A failure beside given settings is a read again that failed: the
+    // last successful read stays (see `NotificationRead`).
+    let notifications_resource: Resource<ReadResult<ideapot_wire::NotificationSettingsWire>> =
+        use_resource(move || async move {
+            match (notifications_failed, notifications) {
+                (true, _) => Err(ServerFnError::new("offline")),
+                (false, Some(settings)) => Ok(Rc::new(settings)),
+                (false, None) => std::future::pending().await,
+            }
+        });
+    let notifications_state = use_signal(move || ReadState {
+        last: notifications.map(Rc::new),
+        refusal: None,
+    });
+    let settings_revision = use_signal(|| 0_u64);
     let share_material = use_callback(|_: ideapot_kernel::Uuid| {});
     let claim_form = crate::claim_form::use_claim_form_state(workbench_revision);
     let workbench_forms = use_workbench_forms(workbench_revision);
@@ -404,6 +556,9 @@ pub(crate) fn provide_frame_artifacts(
     let concept_forms = crate::concept_forms::use_concept_forms(concepts_revision);
     let impact_forms = crate::impact_forms::use_impact_forms(impact_revision, agreement_revision);
     let artifact_forms = crate::artifact_forms::use_artifact_forms(artifacts_revision);
+    let client_relay_forms =
+        crate::client_relay_forms::use_client_relay_forms(client_relay_revision);
+    let settings_forms = crate::settings_forms::use_settings_forms(settings_revision);
     // The external handoff's state, with the app layout's store of kept
     // requests and requests that never answer.
     let handoff = crate::handoff_forms::use_idle_handoff(data.topic_id.to_string());
@@ -484,6 +639,37 @@ pub(crate) fn provide_frame_artifacts(
         artifacts_active,
         artifact_forms,
         handoff,
+        client_relay: PanelRead {
+            resource: client_relay_resource,
+            state: client_relay_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(client_relay_active),
+        },
+        client_relay_active,
+        client_relay_forms,
+        client_relay_summary: PanelRead {
+            resource: relay_summary_resource,
+            state: relay_summary_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(relay_summary_active),
+        },
+        relay_summary_active,
+        sharing_policy: PanelRead {
+            resource: sharing_policy_resource,
+            state: sharing_policy_state,
+            latch,
+            refused: panel_read_refused,
+            active: Some(settings_active),
+        },
+        notifications: NotificationRead {
+            resource: notifications_resource,
+            state: notifications_state,
+            active: settings_active,
+        },
+        settings_active,
+        settings_forms,
         share_material,
     })
 }

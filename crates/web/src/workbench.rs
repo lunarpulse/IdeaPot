@@ -875,10 +875,6 @@ pub(crate) const MISSING_REASON_REQUIRED: &str = "Enter why no record exists";
 
 pub(crate) type Fields = BTreeMap<String, String>;
 
-fn value(fields: &Fields, name: &str) -> String {
-    fields.get(name).cloned().unwrap_or_default()
-}
-
 /// Midnight UTC of an ISO `YYYY-MM-DD` date as Unix microseconds.
 pub(crate) fn date_micros(value: &str) -> Option<i64> {
     let mut parts = value.trim().splitn(3, '-');
@@ -901,87 +897,6 @@ pub(crate) fn utc_date(micros: i64) -> String {
     match stamp.split_once(' ') {
         Some((date, _)) => format!("{date} UTC"),
         None => stamp,
-    }
-}
-
-pub(crate) fn field_error_id(scope: &str, name: &str) -> String {
-    let slug: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    format!("{scope}-{slug}-error")
-}
-
-#[component]
-pub(crate) fn FieldError(name: &'static str, errors: Signal<Fields>, scope: String) -> Element {
-    let error = errors.read().get(name).cloned();
-    let id = field_error_id(&scope, name);
-    rsx! { if let Some(text) = error { p { id, "{text}" } } }
-}
-
-#[component]
-pub(crate) fn TextField(
-    name: &'static str,
-    fields: Signal<Fields>,
-    errors: Signal<Fields>,
-    scope: String,
-    #[props(default)] multiline: bool,
-    #[props(default)] onedit: EventHandler<&'static str>,
-) -> Element {
-    let current = value(&fields.read(), name);
-    let error = errors.read().get(name).cloned();
-    let error_id = field_error_id(&scope, name);
-    rsx! {
-        label { class: "mt-3 flex flex-col gap-1", "{name}"
-            if multiline {
-                textarea {
-                    class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
-                    "aria-invalid": error.as_ref().map(|_| "true"),
-                    "aria-describedby": error.as_ref().map(|_| error_id.clone()),
-                    oninput: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); onedit.call(name); }
-                }
-            } else {
-                input {
-                    class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
-                    "aria-invalid": error.as_ref().map(|_| "true"),
-                    "aria-describedby": error.as_ref().map(|_| error_id.clone()),
-                    oninput: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); onedit.call(name); }
-                }
-            }
-        }
-        FieldError { name, errors, scope }
-    }
-}
-
-#[component]
-pub(crate) fn Choice(
-    name: &'static str,
-    options: Vec<(String, String)>,
-    fields: Signal<Fields>,
-    errors: Signal<Fields>,
-    scope: String,
-) -> Element {
-    let current = value(&fields.read(), name);
-    let error = errors.read().get(name).cloned();
-    let error_id = field_error_id(&scope, name);
-    rsx! {
-        label { class: "mt-3 flex flex-col gap-1", "{name}"
-            select {
-                class: "rounded border border-border-default bg-surface-base p-3", value: "{current}",
-                "aria-invalid": error.as_ref().map(|_| "true"),
-                "aria-describedby": error.as_ref().map(|_| error_id.clone()),
-                onchange: move |event| { fields.write().insert(name.into(), event.value()); errors.write().remove(name); },
-                option { value: "", "Choose explicitly" }
-                for (key, label) in options { option { value: "{key}", "{label}" } }
-            }
-        }
-        FieldError { name, errors, scope }
     }
 }
 
@@ -1492,6 +1407,197 @@ pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
         ideapot_wire::delivery::HANDOFF_CONFIRM_FILE,
         crate::artifacts::handoff::DELIVERY_CONFIRM_FIELD,
     ),
+    // S-11 question and statement forms: the client relay service's
+    // sentences, tied to the field of the form that draws it (a question;
+    // an answer, an opinion, a later statement; a correction; a relay; a no
+    // response). The reason sentences the correction and the no response
+    // share name each form's own reason, chosen by what the form draws.
+    (
+        "Enter the question for the client.",
+        crate::client_relay::QUESTION_FIELD,
+    ),
+    (
+        "Remove control characters from the question.",
+        crate::client_relay::QUESTION_FIELD,
+    ),
+    (
+        "Keep the question to 1000 characters or fewer.",
+        crate::client_relay::QUESTION_FIELD,
+    ),
+    (
+        "Enter the client's words.",
+        crate::client_relay::QUOTE_FIELD,
+    ),
+    (
+        "Remove control characters from the client's words.",
+        crate::client_relay::QUOTE_FIELD,
+    ),
+    (
+        "Keep the client's words to 4000 characters or fewer.",
+        crate::client_relay::QUOTE_FIELD,
+    ),
+    (
+        "Nothing to correct: change the client's words, who said it, the channel or the date.",
+        crate::client_relay::QUOTE_FIELD,
+    ),
+    ("Enter who said it.", crate::client_relay::SPEAKER_FIELD),
+    (
+        "Remove control characters and line breaks from who said it.",
+        crate::client_relay::SPEAKER_FIELD,
+    ),
+    (
+        "Keep who said it to 120 characters or fewer.",
+        crate::client_relay::SPEAKER_FIELD,
+    ),
+    ("Choose the channel.", crate::client_relay::CHANNEL_FIELD),
+    (
+        "Enter the date the client said it as YYYY-MM-DD.",
+        crate::client_relay::SAID_ON_FIELD,
+    ),
+    (
+        "The date the client said it cannot be later than today.",
+        crate::client_relay::SAID_ON_FIELD,
+    ),
+    (
+        "Mark at most 8 records the client's words change.",
+        crate::client_relay::CHANGES_FIELD,
+    ),
+    (
+        "Choose what the client's words change from this topic's claims, invariants and decision.",
+        crate::client_relay::CHANGES_FIELD,
+    ),
+    (
+        "Mark each claim, invariant or the decision only once.",
+        crate::client_relay::CHANGES_FIELD,
+    ),
+    (
+        "Give the reason for the correction.",
+        crate::client_relay::CORRECTION_REASON_FIELD,
+    ),
+    (
+        "Remove control characters from the reason.",
+        crate::client_relay::CORRECTION_REASON_FIELD,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::client_relay::CORRECTION_REASON_FIELD,
+    ),
+    (
+        "Enter the date the question was relayed as YYYY-MM-DD.",
+        crate::client_relay::RELAYED_ON_FIELD,
+    ),
+    (
+        "The date the question was relayed cannot be later than today.",
+        crate::client_relay::RELAYED_ON_FIELD,
+    ),
+    (
+        "Enter why you are recording no response.",
+        crate::client_relay::NO_RESPONSE_REASON_FIELD,
+    ),
+    (
+        "Remove control characters from the reason.",
+        crate::client_relay::NO_RESPONSE_REASON_FIELD,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::client_relay::NO_RESPONSE_REASON_FIELD,
+    ),
+    (
+        "Enter the date you checked for a response as YYYY-MM-DD.",
+        crate::client_relay::CHECKED_ON_FIELD,
+    ),
+    (
+        "The date you checked for a response cannot be earlier than the date of the latest relay.",
+        crate::client_relay::CHECKED_ON_FIELD,
+    ),
+    (
+        "The date you checked for a response cannot be later than today.",
+        crate::client_relay::CHECKED_ON_FIELD,
+    ),
+    // S-11 result relay and client response: the relay's day; the
+    // response's outcome, conditions, day, evidence, correction reason and
+    // marks (its words, speaker and channel share the statements' rows).
+    (
+        "Enter the date the result was relayed as YYYY-MM-DD.",
+        crate::client_relay::RELAYED_ON_FIELD,
+    ),
+    (
+        "The date the result was relayed cannot be earlier than the day this official version was officialized.",
+        crate::client_relay::RELAYED_ON_FIELD,
+    ),
+    (
+        "The date the result was relayed cannot be later than today.",
+        crate::client_relay::RELAYED_ON_FIELD,
+    ),
+    (
+        "Choose the client's response.",
+        crate::client_relay::OUTCOME_FIELD,
+    ),
+    (
+        "Enter the conditions the client stated.",
+        crate::client_relay::CONDITIONS_FIELD,
+    ),
+    (
+        "Remove control characters from the conditions.",
+        crate::client_relay::CONDITIONS_FIELD,
+    ),
+    (
+        "Keep the conditions to 2000 characters or fewer.",
+        crate::client_relay::CONDITIONS_FIELD,
+    ),
+    (
+        "Conditions apply only to an acceptance with conditions.",
+        crate::client_relay::CONDITIONS_FIELD,
+    ),
+    (
+        "Enter the date the client responded as YYYY-MM-DD.",
+        crate::client_relay::SAID_ON_FIELD,
+    ),
+    (
+        "The date the client responded cannot be earlier than the day the result was relayed.",
+        crate::client_relay::SAID_ON_FIELD,
+    ),
+    (
+        "Choose evidence from this topic's materials that every topic member can see.",
+        crate::client_relay::EVIDENCE_FIELD,
+    ),
+    (
+        "Enter why the record is corrected.",
+        crate::client_relay::REVIEW_REASON_FIELD,
+    ),
+    (
+        "Remove control characters from the reason.",
+        crate::client_relay::REVIEW_REASON_FIELD,
+    ),
+    (
+        "Keep the reason to 1000 characters or fewer.",
+        crate::client_relay::REVIEW_REASON_FIELD,
+    ),
+    (
+        "Mark what the client's response changes only when the client did not accept or requested changes.",
+        crate::client_relay::REVIEW_CHANGES_FIELD,
+    ),
+    (
+        "Mark at most 8 records the client's words change.",
+        crate::client_relay::REVIEW_CHANGES_FIELD,
+    ),
+    (
+        "Choose what the client's words change from this topic's claims, invariants and decision.",
+        crate::client_relay::REVIEW_CHANGES_FIELD,
+    ),
+    (
+        "Mark each claim, invariant or the decision only once.",
+        crate::client_relay::REVIEW_CHANGES_FIELD,
+    ),
+    // S-12: the sharing default's audience, on the form of each scope.
+    (
+        "Choose Only me or Topic members.",
+        crate::sharing_policy::WORKSPACE_AUDIENCE_FIELD,
+    ),
+    (
+        "Choose Only me or Topic members.",
+        crate::sharing_policy::TOPIC_AUDIENCE_FIELD,
+    ),
 ];
 
 /// Server messages naming a configured limit (`<prefix><N> characters`), linked
@@ -1569,7 +1675,9 @@ mod tests {
                 || crate::impact_forms::tests::server_message_is_linked(message)
                 || crate::artifact_forms::tests::server_message_is_linked(message)
                 || crate::handoff_forms::tests::server_message_is_linked(message)
-                || crate::handoff_forms::tests::delivery_message_is_linked(message);
+                || crate::handoff_forms::tests::delivery_message_is_linked(message)
+                || crate::client_relay_forms::tests::server_message_is_linked(message)
+                || crate::settings_forms::tests::server_message_is_linked(message);
             assert!(rendered, "unreachable field mapping: {message}");
         }
         // The rows this table gained for the relation and review forms are
@@ -1898,73 +2006,6 @@ mod tests {
             "Missing record",
             Some("Missing record — not evidence")
         )));
-    }
-
-    #[test]
-    fn field_error_ids_use_scoped_lowercase_slugs() {
-        assert_eq!(
-            field_error_id("review-one", "Review result"),
-            "review-one-review-result-error"
-        );
-        assert_eq!(
-            field_error_id("material", "Authored on (UTC date)"),
-            "material-authored-on--utc-date--error"
-        );
-        assert_ne!(
-            field_error_id("review-one", "Review result"),
-            field_error_id("review-two", "Review result")
-        );
-    }
-
-    #[component]
-    fn ControlsHarness(with_errors: bool) -> Element {
-        let fields = use_signal(Fields::new);
-        let errors = use_signal(move || {
-            if with_errors {
-                Fields::from([
-                    ("Reason".into(), "Enter a reason.".into()),
-                    ("Position".into(), "Choose a position explicitly.".into()),
-                ])
-            } else {
-                Fields::new()
-            }
-        });
-        rsx! {
-            TextField { name: "Reason", fields, errors, scope: "text", multiline: true }
-            TextField { name: "Reason", fields, errors, scope: "input" }
-            Choice { name: "Position", fields, errors, scope: "choice", options: vec![("Support".into(), "Support".into())] }
-        }
-    }
-
-    #[test]
-    fn controls_render_linked_roleless_errors_outside_labels_only_when_invalid() {
-        for with_errors in [false, true] {
-            let mut vdom =
-                VirtualDom::new_with_props(ControlsHarness, ControlsHarnessProps { with_errors });
-            vdom.rebuild_in_place();
-            let html = dioxus_ssr::render(&vdom);
-            assert!(
-                !html.contains("role="),
-                "inline errors must not add live regions"
-            );
-            if with_errors {
-                assert_eq!(html.matches("aria-invalid=\"true\"").count(), 3);
-                for id in [
-                    "text-reason-error",
-                    "input-reason-error",
-                    "choice-position-error",
-                ] {
-                    assert!(html.contains(&format!("aria-describedby=\"{id}\"")));
-                    assert!(html.contains(&format!("</label><p id=\"{id}\">")));
-                }
-                assert!(html.contains("Enter a reason."));
-                assert!(html.contains("Choose a position explicitly."));
-            } else {
-                assert!(!html.contains("aria-invalid"));
-                assert!(!html.contains("aria-describedby"));
-                assert!(!html.contains("<p"));
-            }
-        }
     }
 
     #[test]
