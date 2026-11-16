@@ -3,7 +3,7 @@ title: '고객 중계(S-11)와 설정(S-12)'
 type: 'feature'
 ticket: '18'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: '16b5cef29510a7261298ebbea41defc4455f7e60'
 route: 'full'
 route_source: 'auto'
