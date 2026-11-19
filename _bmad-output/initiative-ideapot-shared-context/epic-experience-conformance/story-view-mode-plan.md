@@ -3,7 +3,7 @@ title: '간단보기/전체작업 전환'
 type: 'feature'
 ticket: '10'
 created: '2026-11-14'
-status: 'built'
+status: done
 baseline_revision: 'd14654ec5ecceafea92735937b8723dce0186475'
 route: 'full'
 route_source: 'auto'
