@@ -28,6 +28,21 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::*;
 use std::rc::Rc;
 
+/// The preview is unsent input, unless the officialization step it belongs to
+/// already counts itself: its retained request, or a refinement the member
+/// opened from it — on its way, without a known result, or holding input the
+/// refinement source already reports. Do not count the same step twice.
+fn held_by_preview(
+    open: bool,
+    step_unconfirmed: bool,
+    step_holds_input: bool,
+) -> crate::work_mode::Held {
+    crate::work_mode::Held {
+        unsent: u32::from(open && !step_unconfirmed && !step_holds_input),
+        unconfirmed: 0,
+    }
+}
+
 #[cfg(feature = "server")]
 fn service(
 ) -> Result<ideapot_application::services::agreement::TopicAgreementService, ServerFnError> {
@@ -263,6 +278,20 @@ fn AgreementBody(
         notifications: None,
     };
     let mut preview = use_signal(|| None::<Preview>);
+    // An open official preview is a step the simple view hides and keeps,
+    // counted once with the refinement the member may have opened from it.
+    crate::work_mode::use_held_input(move || {
+        let official = forms.officialization.read();
+        let refinement = forms.refinement.read();
+        let refinement = refinement.as_ref();
+        held_by_preview(
+            preview().is_some(),
+            official.pending
+                || official.unknown
+                || refinement.is_some_and(|editor| editor.pending || editor.unknown),
+            refinement.is_some_and(Refinement::holds_input),
+        )
+    });
     let mut refinement_restore_focus = use_signal(|| false);
     let suggestions = frame.suggestions;
     let mut clarify_confirm = suggestions.confirm;
@@ -575,189 +604,193 @@ fn AgreementBody(
                         }
                     }
                 }
-                if let Some(Preview::Invalidated { topic_version, wording_version, cause }) = preview_now {
-                    section {
-                        role: "alert",
-                        tabindex: "-1",
-                        class: "consensus-panel__change",
-                        onmounted: move |event| {
-                            if crate::workbench::focus_was_lost() {
-                                spawn(async move {
-                                    let _ = event.set_focus(true).await;
-                                });
-                            }
-                        },
-                        onkeydown: move |event| {
-                            if event.key() == Key::Escape {
-                                preview.set(None);
-                                crate::workbench::restore_focus("agreement-preview-opener");
-                            }
-                        },
-                        match cause {
-                            PreviewInvalidation::ContextChanged => rsx! {
-                                p { {t.get(Msg::PreviewInvalidContext { version: topic_version, wording_version }).into_owned()} }
-                            },
-                            PreviewInvalidation::WordingChanged => rsx! {
-                                p { {t.get(Msg::PreviewInvalidWording { wording_version }).into_owned()} }
-                            },
-                            PreviewInvalidation::ConsensusLost => rsx! {
-                                p { {t.get(Msg::PreviewInvalidConsensus { version: topic_version, wording_version }).into_owned()} }
-                            },
-                        }
-                        ActionControl {
-                            id: "agreement-preview-invalid-close",
-                            label: t.get(Msg::FormClose).into_owned(),
-                            kind: ActionKind::Secondary,
-                            onclick: move |_| {
-                                preview.set(None);
-                                crate::workbench::restore_focus("agreement-preview-opener");
-                            },
-                        }
-                    }
-                }
-                if consensus {
-                    if let Some(decision) = &data.decision {
-                        if preview_now == Some(opener_versions) {
-                            section {
-                                id: "agreement-preview",
-                                "aria-label": "{t.get(Msg::PreviewRegionName)}",
-                                tabindex: "-1",
-                                class: "stack",
-                                onmounted: move |event| {
+                crate::work_mode::WriteRegion {
+                    if let Some(Preview::Invalidated { topic_version, wording_version, cause }) = preview_now {
+                        section {
+                            role: "alert",
+                            tabindex: "-1",
+                            class: "consensus-panel__change",
+                            onmounted: move |event| {
+                                if crate::workbench::focus_was_lost() {
                                     spawn(async move {
                                         let _ = event.set_focus(true).await;
                                     });
-                                },
-                                onkeydown: move |event| {
-                                    if event.key() == Key::Escape {
-                                        preview.set(None);
-                                        crate::workbench::restore_focus("agreement-preview-opener");
-                                    }
-                                },
-                                h3 { class: "type-label", "{t.get(Msg::OfficialPreviewHeading)}" }
-                                p { {t.get(Msg::DecisionHeading { wording_version: decision.wording_version, topic_version: data.topic_version }).into_owned()} }
-                                p { class: "alignment-record__text", "{decision.wording}" }
-                                WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
-                                h4 { class: "type-label", "{t.get(Msg::AgreedBy)}" }
-                                ul {
-                                    for member in data.related_members.iter() {
-                                        li { key: "{member.handle}", "{member.handle}" }
-                                    }
                                 }
-                                p { "{t.get(Msg::PreviewNotFormal)}" }
-                                OfficializeControls {
-                                    official: data.official.clone(),
-                                    viewer_related: data.viewer_related,
-                                    topic_version: data.topic_version,
-                                    wording_version: decision.wording_version,
-                                    pending: official_state.pending,
-                                    recovering: official_state.unknown,
-                                    refinement_changed: refinement().as_ref().is_some_and(Refinement::changed),
-                                    closes_reconsideration: data.reconsideration.as_ref().filter(|item| is_open(item)).map(|item| (item.reconsideration, item.official_version)),
-                                    onofficialize: {
-                                        let topic_id = data.topic_id;
-                                        let topic_version = data.topic_version;
-                                        let wording_version = decision.wording_version;
-                                        move |_| {
-                                            if official.peek().pending {
-                                                return;
-                                            }
-                                            let request = official
-                                                .peek()
-                                                .retry
-                                                .clone()
-                                                .filter(|request| request.topic_version == topic_version && request.wording_version == wording_version)
-                                                .unwrap_or_else(|| OfficializeDecisionWire {
-                                                    command_id: Uuid::now_v7(),
-                                                    topic_id,
-                                                    topic_version,
-                                                    wording_version,
-                                                });
-                                            forms.officialize(request);
+                            },
+                            onkeydown: move |event| {
+                                if event.key() == Key::Escape {
+                                    preview.set(None);
+                                    crate::workbench::restore_focus("agreement-preview-opener");
+                                }
+                            },
+                            match cause {
+                                PreviewInvalidation::ContextChanged => rsx! {
+                                    p { {t.get(Msg::PreviewInvalidContext { version: topic_version, wording_version }).into_owned()} }
+                                },
+                                PreviewInvalidation::WordingChanged => rsx! {
+                                    p { {t.get(Msg::PreviewInvalidWording { wording_version }).into_owned()} }
+                                },
+                                PreviewInvalidation::ConsensusLost => rsx! {
+                                    p { {t.get(Msg::PreviewInvalidConsensus { version: topic_version, wording_version }).into_owned()} }
+                                },
+                            }
+                            ActionControl {
+                                id: "agreement-preview-invalid-close",
+                                label: t.get(Msg::FormClose).into_owned(),
+                                kind: ActionKind::Secondary,
+                                onclick: move |_| {
+                                    preview.set(None);
+                                    crate::workbench::restore_focus("agreement-preview-opener");
+                                },
+                            }
+                        }
+                    }
+                    if consensus {
+                        if let Some(decision) = &data.decision {
+                            if preview_now == Some(opener_versions) {
+                                section {
+                                    id: "agreement-preview",
+                                    "aria-label": "{t.get(Msg::PreviewRegionName)}",
+                                    tabindex: "-1",
+                                    class: "stack",
+                                    onmounted: move |event| {
+                                        spawn(async move {
+                                            let _ = event.set_focus(true).await;
+                                        });
+                                    },
+                                    onkeydown: move |event| {
+                                        if event.key() == Key::Escape {
+                                            preview.set(None);
+                                            crate::workbench::restore_focus("agreement-preview-opener");
                                         }
                                     },
-                                }
-                                if data.viewer_related && refinement().is_none() && !official_state.pending && !official_state.unknown {
-                                    ActionControl {
-                                        id: "refine-wording",
-                                        label: t.get(Msg::RefineWordingAction).into_owned(),
-                                        kind: ActionKind::Secondary,
-                                        described_by: Some("refine-wording-help".to_owned()),
-                                        controls: Some("wording-refinement".to_owned()),
-                                        onmounted: move |event: MountedEvent| {
-                                            if *refinement_restore_focus.peek() {
-                                                refinement_restore_focus.set(false);
-                                                spawn(async move {
-                                                    let _ = event.set_focus(true).await;
-                                                });
-                                            }
-                                        },
-                                        onclick: {
-                                            let base = RefinementBase::from_decision(data.topic_version, decision);
+                                    h3 { class: "type-label", "{t.get(Msg::OfficialPreviewHeading)}" }
+                                    p { {t.get(Msg::DecisionHeading { wording_version: decision.wording_version, topic_version: data.topic_version }).into_owned()} }
+                                    p { class: "alignment-record__text", "{decision.wording}" }
+                                    WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
+                                    h4 { class: "type-label", "{t.get(Msg::AgreedBy)}" }
+                                    ul {
+                                        for member in data.related_members.iter() {
+                                            li { key: "{member.handle}", "{member.handle}" }
+                                        }
+                                    }
+                                    p { "{t.get(Msg::PreviewNotFormal)}" }
+                                    OfficializeControls {
+                                        official: data.official.clone(),
+                                        viewer_related: data.viewer_related,
+                                        topic_version: data.topic_version,
+                                        wording_version: decision.wording_version,
+                                        pending: official_state.pending,
+                                        recovering: official_state.unknown,
+                                        refinement_changed: refinement().as_ref().is_some_and(Refinement::changed),
+                                        closes_reconsideration: data.reconsideration.as_ref().filter(|item| is_open(item)).map(|item| (item.reconsideration, item.official_version)),
+                                        onofficialize: {
+                                            let topic_id = data.topic_id;
+                                            let topic_version = data.topic_version;
+                                            let wording_version = decision.wording_version;
                                             move |_| {
-                                                official.write().refinement_success = None;
-                                                let mut editor = refinement;
-                                                editor.set(Some(Refinement::start(base.clone())));
+                                                if official.peek().pending {
+                                                    return;
+                                                }
+                                                let request = official
+                                                    .peek()
+                                                    .retry
+                                                    .clone()
+                                                    .filter(|request| request.topic_version == topic_version && request.wording_version == wording_version)
+                                                    .unwrap_or_else(|| OfficializeDecisionWire {
+                                                        command_id: Uuid::now_v7(),
+                                                        topic_id,
+                                                        topic_version,
+                                                        wording_version,
+                                                    });
+                                                forms.officialize(request);
                                             }
                                         },
                                     }
-                                    p { id: "refine-wording-help", "{t.get(Msg::RefineWordingHelp)}" }
-                                }
-                                ActionControl {
-                                    id: "agreement-preview-close",
-                                    label: t.get(Msg::ClosePreview).into_owned(),
-                                    kind: ActionKind::Secondary,
-                                    onclick: move |_| {
-                                        preview.set(None);
-                                        crate::workbench::restore_focus("agreement-preview-opener");
-                                    },
+                                    if data.viewer_related && refinement().is_none() && !official_state.pending && !official_state.unknown {
+                                        ActionControl {
+                                            id: "refine-wording",
+                                            label: t.get(Msg::RefineWordingAction).into_owned(),
+                                            kind: ActionKind::Secondary,
+                                            described_by: Some("refine-wording-help".to_owned()),
+                                            controls: Some("wording-refinement".to_owned()),
+                                            onmounted: move |event: MountedEvent| {
+                                                if *refinement_restore_focus.peek() {
+                                                    refinement_restore_focus.set(false);
+                                                    spawn(async move {
+                                                        let _ = event.set_focus(true).await;
+                                                    });
+                                                }
+                                            },
+                                            onclick: {
+                                                let base = RefinementBase::from_decision(data.topic_version, decision);
+                                                move |_| {
+                                                    official.write().refinement_success = None;
+                                                    let mut editor = refinement;
+                                                    editor.set(Some(Refinement::start(base.clone())));
+                                                }
+                                            },
+                                        }
+                                        p { id: "refine-wording-help", "{t.get(Msg::RefineWordingHelp)}" }
+                                    }
+                                    ActionControl {
+                                        id: "agreement-preview-close",
+                                        label: t.get(Msg::ClosePreview).into_owned(),
+                                        kind: ActionKind::Secondary,
+                                        onclick: move |_| {
+                                            preview.set(None);
+                                            crate::workbench::restore_focus("agreement-preview-opener");
+                                        },
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                if refinement().is_some() {
-                    // Keyed by generation: a suggestion used while the editor is
-                    // open remounts it with the suggestion's fields.
-                    for generation in [editor_generation()] {
-                        RefinementEditor {
-                            key: "{generation}",
-                            refinement,
-                            onsubmit: {
-                                let topic_id = data.topic_id;
-                                move |_| {
-                                    if let Some(state) = refinement() {
-                                        let request = if state.unknown {
-                                            state.retry.clone()
-                                        } else {
-                                            Some(state.request(topic_id))
-                                        };
-                                        if let Some(request) = request {
-                                            forms.submit_refinement(request);
+                crate::work_mode::WriteRegion {
+                    if refinement().is_some() {
+                        // Keyed by generation: a suggestion used while the editor is
+                        // open remounts it with the suggestion's fields.
+                        for generation in [editor_generation()] {
+                            RefinementEditor {
+                                key: "{generation}",
+                                refinement,
+                                onsubmit: {
+                                    let topic_id = data.topic_id;
+                                    move |_| {
+                                        if let Some(state) = refinement() {
+                                            let request = if state.unknown {
+                                                state.retry.clone()
+                                            } else {
+                                                Some(state.request(topic_id))
+                                            };
+                                            if let Some(request) = request {
+                                                forms.submit_refinement(request);
+                                            }
                                         }
                                     }
-                                }
-                            },
-                            ondiscard: {
-                                let valid_preview = opener_versions;
-                                let viewer_can_refine = data.viewer_related && consensus;
-                                move |_| {
-                                    let adopted_from = refinement.peek().as_ref().and_then(|state| state.adopted_from);
-                                    let mut editor = refinement;
-                                    editor.set(None);
-                                    if let Some(number) = adopted_from {
-                                        refinement_restore_focus.set(false);
-                                        crate::workbench::restore_focus(&format!("wording-clarification-use-{number}"));
-                                        return;
+                                },
+                                ondiscard: {
+                                    let valid_preview = opener_versions;
+                                    let viewer_can_refine = data.viewer_related && consensus;
+                                    move |_| {
+                                        let adopted_from = refinement.peek().as_ref().and_then(|state| state.adopted_from);
+                                        let mut editor = refinement;
+                                        editor.set(None);
+                                        if let Some(number) = adopted_from {
+                                            refinement_restore_focus.set(false);
+                                            crate::workbench::restore_focus(&format!("wording-clarification-use-{number}"));
+                                            return;
+                                        }
+                                        let current = official.peek();
+                                        let restore_to_refine = viewer_can_refine && preview() == Some(valid_preview) && !current.pending && !current.unknown;
+                                        refinement_restore_focus.set(restore_to_refine);
+                                        if !restore_to_refine {
+                                            crate::workbench::restore_focus("agreement-preview-opener");
+                                        }
                                     }
-                                    let current = official.peek();
-                                    let restore_to_refine = viewer_can_refine && preview() == Some(valid_preview) && !current.pending && !current.unknown;
-                                    refinement_restore_focus.set(restore_to_refine);
-                                    if !restore_to_refine {
-                                        crate::workbench::restore_focus("agreement-preview-opener");
-                                    }
-                                }
-                            },
+                                },
+                            }
                         }
                     }
                 }
@@ -1909,5 +1942,33 @@ mod screen_tests {
             "The decision could not be loaded."
         );
         assert_eq!(t.get(Msg::DecisionLoading), "Loading decision…");
+    }
+}
+
+#[cfg(test)]
+mod work_mode_tests {
+    use super::*;
+
+    #[test]
+    fn held_preview_counts_one_step_with_the_refinement_opened_from_it() {
+        use crate::work_mode::Held;
+        let open_step = Held {
+            unsent: 1,
+            unconfirmed: 0,
+        };
+        assert_eq!(held_by_preview(false, false, false), Held::default());
+        assert_eq!(held_by_preview(true, false, false), open_step);
+        // The step's own request, on its way or unknown, is counted by the
+        // agreement source; the preview adds nothing.
+        for open in [false, true] {
+            assert_eq!(held_by_preview(open, true, false), Held::default());
+        }
+        // A refinement the member opened from the preview is that one step
+        // as well, whether it holds input or waits: never two.
+        for open in [false, true] {
+            assert_eq!(held_by_preview(open, false, true), Held::default());
+            assert_eq!(held_by_preview(open, true, true), Held::default());
+        }
+        assert_eq!(held_by_preview(true, false, false), open_step);
     }
 }

@@ -190,6 +190,7 @@ pub(crate) fn HandoffArea(topic_id: String) -> Element {
                     }
                     ActionControl {
                         id: "handoff-read-again",
+                        stays_in_simple: true,
                         label: t.get(Msg::ReadAgain).into_owned(),
                         kind: ActionKind::Secondary,
                         onclick: move |_| {
@@ -310,10 +311,14 @@ fn HandoffBody(topic_id: Uuid, snapshot: Rc<HandoffSnapshot>, state: HandoffStat
                 HandoffLines { id: "handoff-summary-lines".to_owned(), topic_id, lines: handoff_lines(Some(&data)), failed: false, prepare: false }
             }
             ChoiceForm { state, data: data.clone() }
-            if let Some(shown) = shown {
-                PreviewResult { preview: shown.preview.clone(), request: shown.request.clone(), stale }
+            // The preview step and the export are writes: hidden, mounted, in
+            // the simple view; the exported bytes and the records are reading.
+            crate::work_mode::WriteRegion {
+                if let Some(shown) = shown {
+                    PreviewResult { preview: shown.preview.clone(), request: shown.request.clone(), stale }
+                }
+                ExecutionArea { state }
             }
-            ExecutionArea { state }
             if let Some(outcome) = export.outcome.clone() {
                 ExportResult { outcome, delivered }
             }
@@ -708,12 +713,14 @@ fn ExportBytes(
             div { class: "action-row",
                 ActionControl {
                     id: "handoff-export-download",
+                    stays_in_simple: true,
                     label: t.get(Msg::DownloadJson).into_owned(),
                     kind: ActionKind::Secondary,
                     onclick: move |_| download_json(&download, &download_name(export)),
                 }
                 ActionControl {
                     id: "handoff-export-copy",
+                    stays_in_simple: true,
                     label: t.get(Msg::CopyJson).into_owned(),
                     kind: ActionKind::Secondary,
                     onclick: move |_| {

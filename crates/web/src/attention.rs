@@ -515,7 +515,20 @@ pub(crate) fn use_attention_marks(revision: Signal<u64>) -> AttentionMarks {
             });
         },
     );
+    crate::work_mode::use_held_input(move || {
+        held_by_marks((state.pending)(), state.retained.read().is_some())
+    });
     AttentionMarks { state, send }
+}
+
+/// What the simple view would hide of a read mark: a request in flight, or
+/// kept because its outcome is unknown, is one unconfirmed request (the mark
+/// is sent as it is, never typed, so there is no unsent input).
+fn held_by_marks(pending: bool, retained: bool) -> crate::work_mode::Held {
+    crate::work_mode::Held {
+        unsent: 0,
+        unconfirmed: u32::from(pending || retained),
+    }
 }
 
 impl AttentionMarks {
@@ -809,6 +822,7 @@ pub(crate) fn AttentionSection(
                 div { class: "action-row",
                     ActionControl {
                         id: "attention-read-again",
+                        stays_in_simple: true,
                         label: t.get(Msg::ReadAgain).into_owned(),
                         kind: ActionKind::Secondary,
                         onclick: move |_| onretry.call(()),
@@ -1346,6 +1360,21 @@ impl AttentionMarks {
 mod tests {
     use super::fixtures::{immediate, item, list, settings, TITLE};
     use super::*;
+
+    #[test]
+    fn held_marks_count_pending_and_retained_requests_only_once() {
+        use crate::work_mode::Held;
+        assert_eq!(held_by_marks(false, false), Held::default());
+        for (pending, retained) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                held_by_marks(pending, retained),
+                Held {
+                    unsent: 0,
+                    unconfirmed: 1
+                }
+            );
+        }
+    }
 
     fn en() -> Text {
         Text::new(crate::i18n::UiLocale::En)

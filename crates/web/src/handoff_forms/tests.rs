@@ -2031,3 +2031,107 @@ fn the_handoff_screen_wraps_long_text_and_scrolls_only_the_bundle_json() {
     assert!(json.contains("overflow-x: auto;"), "{json}");
     assert!(json.contains("max-width: 100%;"), "{json}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn held_handoff_counts_member_edits_delivery_drafts_and_unconfirmed_commands() {
+    use crate::work_mode::Held;
+    let (mut dom, probe) = frame_dom();
+    let _ = settled(&mut dom).await;
+    let state = state_of(&dom, probe);
+    dom.in_runtime(|| {
+        assert_eq!(state.held(), Held::default());
+        state.set_purpose("Member change".into());
+        assert_eq!(
+            state.held(),
+            Held {
+                unsent: 1,
+                unconfirmed: 0
+            }
+        );
+        let mut edits = state.member_edits;
+        edits.set(MemberEdits::default());
+        assert_eq!(state.held(), Held::default());
+        let slot = state.delivery_slot(1);
+        let mut draft = slot.draft;
+        draft.write().date = "2026-11-18".into();
+        assert_eq!(state.held().unsent, 1);
+        draft.write().date.clear();
+        draft.write().acknowledged = true;
+        assert_eq!(state.held().unsent, 1);
+        let mut export = state.export;
+        export.write().attempt.pending = true;
+        assert_eq!(
+            state.held(),
+            Held {
+                unsent: 0,
+                unconfirmed: 1
+            }
+        );
+        export.write().attempt.pending = false;
+        export.write().attempt.unknown = true;
+        assert_eq!(
+            state.held(),
+            Held {
+                unsent: 0,
+                unconfirmed: 1
+            }
+        );
+        let mut delivery = state.delivery;
+        delivery.write().attempt.unknown = true;
+        assert_eq!(
+            state.held(),
+            Held {
+                unsent: 0,
+                unconfirmed: 2
+            }
+        );
+    });
+}
+
+#[test]
+fn the_handoff_preview_and_export_are_hidden_but_the_exported_bytes_stay() {
+    use crate::work_mode::WorkMode;
+    for mode in [WorkMode::Full, WorkMode::Simple] {
+        let mut dom = VirtualDom::new_with_props(
+            ScreenHarness,
+            ScreenHarnessProps {
+                text: Text::english(),
+            },
+        );
+        crate::test_support::provide_frame_roots(&mut dom);
+        crate::test_support::provide_mode_root(&mut dom, mode);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let at = html
+            .find("id=\"handoff-result\"")
+            .expect("preview stays mounted");
+        let prefix = &html[..at];
+        let write = &prefix[prefix
+            .rfind("class=\"write-region\"")
+            .expect("preview write region")..];
+        assert_eq!(
+            write.contains("data-work-mode-hidden=\"true\""),
+            mode == WorkMode::Simple,
+            "{html}"
+        );
+        assert_eq!(
+            html.contains("id=\"handoff-export-button\""),
+            mode == WorkMode::Full,
+            "{html}"
+        );
+        // A confirmed export's bytes are independent of the write preview.
+        let bytes = dioxus_ssr::render_element(rsx! {
+            crate::test_support::ModeHarness { mode,
+                crate::handoff_area::ExportResult {
+                    outcome: ExportOutcome::Exported { export: 1, bundle_sha256: SHA.into(), bundle_json: r#"{"kept":true}"#.into() },
+                    delivered: false,
+                }
+            }
+        });
+        for id in ["handoff-export-download", "handoff-export-copy"] {
+            assert!(bytes.contains(&format!("id=\"{id}\"")), "{bytes}");
+        }
+        assert!(bytes.contains("kept"), "{bytes}");
+        assert!(!bytes.contains("data-work-mode-hidden"), "{bytes}");
+    }
+}

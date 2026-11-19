@@ -1394,14 +1394,21 @@ pub(crate) fn FormToggle(
 }
 
 /// The region a form opens into (`{base}-form`): hidden, never unmounted, so
-/// what was typed stays through closing; with its own way to close it.
+/// what was typed stays through closing; with its own way to close it. The
+/// simple view hides it too (`data-work-mode-hidden`), open or not, and keeps
+/// what it holds.
 #[component]
 pub(crate) fn FormRegion(base: String, on_demand: Signal<OnDemand>, children: Element) -> Element {
     let t = use_text();
     let mut on_demand = on_demand;
     let open = on_demand().open;
+    let simple = crate::work_mode::use_simple_view();
     rsx! {
-        div { id: "{base}-form", class: "section stack", hidden: !open,
+        div {
+            id: "{base}-form",
+            class: "section stack",
+            hidden: !open || simple,
+            "data-work-mode-hidden": simple.then_some("true"),
             {children}
             ActionControl {
                 id: "{base}-close",
@@ -1550,6 +1557,7 @@ pub(crate) fn FormShell(
         (None, false) => None,
     };
     let submit_blocked = blocked_by.is_some();
+    let simple = crate::work_mode::use_simple_view();
     let submit_described = match (blocked_by, submit_note.is_some()) {
         (Some(mut reason), true) => {
             reason.push(' ');
@@ -1564,6 +1572,8 @@ pub(crate) fn FormShell(
     rsx! {
         form {
             id: "{base}-form-element",
+            hidden: simple,
+            "data-work-mode-hidden": simple.then_some("true"),
             "aria-label": name,
             "aria-describedby": described,
             novalidate: true,
@@ -1776,12 +1786,17 @@ pub(crate) struct FormModel<S: FormSpec> {
     /// Bumped by every reset: a request sent before it is a stale one, and
     /// its late answer settles nothing.
     pub(crate) generation: u64,
+    /// The draft this form started from (the default, or what the kind keeps
+    /// after a confirmed record): `draft` differing from it is the member's
+    /// own input (see [`FormModel::holds_input`]).
+    pub(crate) start: S::Draft,
 }
 
 impl<S: FormSpec> Default for FormModel<S> {
     fn default() -> Self {
         Self {
             draft: S::Draft::default(),
+            start: S::Draft::default(),
             following: S::FOLLOWS_READ,
             issues: Issues::none(),
             status: None,
@@ -1813,6 +1828,19 @@ impl<S: FormSpec> FormModel<S> {
     /// can confirm it, whatever the read says.
     pub(crate) fn unsettled(&self) -> bool {
         self.retry.pending || self.retry.unknown || self.uploading
+    }
+
+    /// Whether the member has changed this form from where it started: the
+    /// first touch of a form that follows the read (it stays so after the
+    /// value is put back, which is the careful side), otherwise a draft that
+    /// differs from the one it started with. A read, a reload and a
+    /// confirmed record leave nothing here that the member did not write.
+    pub(crate) fn holds_input(&self) -> bool {
+        if S::FOLLOWS_READ {
+            !self.following
+        } else {
+            self.draft != self.start
+        }
     }
 
     /// The draft as drawn: the member's, or the read's while untouched.
@@ -1878,6 +1906,24 @@ impl<S: FormSpec> FormModel<S> {
         }
         if matches!(self.status, Some(FormStatus::Invalid(_))) {
             self.status = (!self.issues.is_empty()).then(|| FormStatus::Invalid(self.issues.len()));
+        }
+    }
+
+    /// Applies an edit the product itself supplies — the sharing policy's
+    /// default reaching a form: the same edit reaches the starting baseline
+    /// too (only where the baseline still takes it, which the spec's `apply`
+    /// decides), so [`FormModel::holds_input`] does not count the product's
+    /// choice as the member's unsent input. Only the supplied field moves:
+    /// whatever the member has edited elsewhere keeps counting, and a member's
+    /// explicit value still wins over a default that arrives late.
+    pub(crate) fn edit_implied(&mut self, edit: S::Edit)
+    where
+        S::Edit: Clone,
+    {
+        let before = self.draft.clone();
+        self.edit(edit.clone());
+        if self.draft != before {
+            S::apply(&mut self.start, edit);
         }
     }
 
@@ -2014,6 +2060,7 @@ impl<S: FormSpec> FormModel<S> {
                 // counters start again.
                 self.generation += 1;
                 self.draft = S::after_success(&self.draft);
+                self.start = self.draft.clone();
                 self.following = S::FOLLOWS_READ;
                 self.issues = Issues::none();
                 self.status = None;
@@ -2279,11 +2326,13 @@ pub(crate) fn use_form_store_with<S: FormSpec>(
     let send = use_callback(move |outgoing: Outgoing<S>| {
         spawn(drive::<S>(answers, outgoing));
     });
-    FormStore {
+    let store = FormStore {
         answers,
         owner,
         send,
-    }
+    };
+    crate::work_mode::use_held_input(move || store.pending());
+    store
 }
 
 impl<S: FormSpec> FormStore<S> {
@@ -2340,6 +2389,31 @@ impl<S: FormSpec> FormStore<S> {
             .into_iter()
             .filter(|(_, slot)| slot.model.read().unsettled())
             .collect()
+    }
+
+    /// What the simple view would hide of this store's forms: a request in
+    /// flight or without a known result counts once, ahead of edited input.
+    pub(crate) fn pending(self) -> crate::work_mode::Held {
+        self.answers
+            .slots
+            .read()
+            .values()
+            .fold(crate::work_mode::Held::default(), |held, slot| {
+                let model = slot.model.read();
+                held + if model.unsettled() {
+                    crate::work_mode::Held {
+                        unsent: 0,
+                        unconfirmed: 1,
+                    }
+                } else if model.holds_input() {
+                    crate::work_mode::Held {
+                        unsent: 1,
+                        unconfirmed: 0,
+                    }
+                } else {
+                    crate::work_mode::Held::default()
+                }
+            })
     }
 
     /// What a coded refusal of the topic does: nothing protected stays.
@@ -2464,6 +2538,19 @@ impl<S: FormSpec> FormHandle<S> {
         let mut model = model.write();
         model.pin(ctx);
         model.edit(edit);
+    }
+
+    /// The product-supplied variant of [`FormHandle::edit`]: the starting
+    /// baseline follows what an untouched form is given (see
+    /// [`FormModel::edit_implied`]).
+    pub(crate) fn edit_implied(&self, ctx: &S::Ctx, edit: S::Edit)
+    where
+        S::Edit: Clone,
+    {
+        let mut model = self.slot.model;
+        let mut model = model.write();
+        model.pin(ctx);
+        model.edit_implied(edit);
     }
 
     /// The preview step: every problem of the draft is shown at once and the
@@ -2757,6 +2844,93 @@ pub(crate) mod tests {
     }
 
     type NoteModel = FormModel<Note>;
+
+    #[test]
+    fn held_input_counts_only_what_the_member_changed() {
+        let mut plain = DocModel::default();
+        assert!(!plain.holds_input());
+        plain.edit(DocEdit::Reason("typed".into()));
+        assert!(plain.holds_input());
+        plain.edit(DocEdit::Reason(String::new()));
+        assert!(!plain.holds_input());
+        let mut following = NoteModel::default();
+        assert!(!following.holds_input());
+        // Pinning at the default value still counts: following is deliberately
+        // conservative, not merely a comparison with the default draft.
+        following.pin(&read("", 0));
+        assert!(following.holds_input());
+        following.reset();
+        assert!(!following.holds_input());
+        plain.edit(DocEdit::Kind("kept kind".into()));
+        let generation = plain.generation;
+        plain.settle(generation, Ok(Uuid::from_u128(1)));
+        assert_eq!(plain.draft.kind, "kept kind");
+        assert!(
+            !plain.holds_input(),
+            "after_success is the next starting draft"
+        );
+        plain.edit(DocEdit::Reason("new input".into()));
+        plain.reset();
+        assert!(!plain.holds_input());
+    }
+
+    fn pending_store() -> (VirtualDom, FormStore<Doc>) {
+        let dom = VirtualDom::new(|| rsx! {});
+        let store = dom.in_scope(ScopeId::ROOT, || FormStore {
+            answers: Answers {
+                slots: Signal::new(BTreeMap::new()),
+                revision: Signal::new(0),
+                confirmed: None,
+            },
+            owner: ScopeId::ROOT,
+            send: Callback::new(|_: Outgoing<Doc>| {}),
+        });
+        (dom, store)
+    }
+
+    #[test]
+    fn a_request_without_a_known_result_is_counted_as_unconfirmed_not_as_input() {
+        for state in 0..3 {
+            let (dom, store) = pending_store();
+            dom.in_runtime(|| {
+                let mut slot = store.slot(Uuid::from_u128(1));
+                slot.model.write().edit(DocEdit::Reason("typed".into()));
+                match state {
+                    0 => slot.model.write().retry.pending = true,
+                    1 => slot.model.write().retry.unknown = true,
+                    _ => slot.model.write().uploading = true,
+                }
+                assert_eq!(
+                    store.pending(),
+                    crate::work_mode::Held {
+                        unsent: 0,
+                        unconfirmed: 1
+                    }
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_store_adds_up_its_slots() {
+        let (dom, store) = pending_store();
+        dom.in_runtime(|| {
+            for key in 1..=3 {
+                let mut slot = store.slot(Uuid::from_u128(key));
+                slot.model.write().edit(DocEdit::Reason("typed".into()));
+                if key == 3 {
+                    slot.model.write().retry.unknown = true;
+                }
+            }
+            assert_eq!(
+                store.pending(),
+                crate::work_mode::Held {
+                    unsent: 2,
+                    unconfirmed: 1
+                }
+            );
+        });
+    }
 
     fn read(text: &str, version: u64) -> NoteCtx {
         (text.to_owned(), version)
@@ -6693,5 +6867,113 @@ pub(crate) mod tests {
                 .with(|cancelled| cancelled.borrow().len()),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod work_mode_tests {
+    use super::*;
+    use crate::{test_support::ModeHarness, work_mode::WorkMode};
+
+    #[component]
+    fn OpenForms(view: bool) -> Element {
+        let on_demand = use_signal(|| OnDemand {
+            open: true,
+            recorded: true,
+            ..OnDemand::default()
+        });
+        let fields = rsx! { input { value: "member input" } };
+        rsx! {
+            if view {
+                FormDisclosureView {
+                    base: "test-disclosure", label: Msg::RecordClaimOpen,
+                    outcome: Msg::ClaimRecorded, offered: true, on_demand,
+                    {fields}
+                }
+            } else {
+                FormDisclosure {
+                    base: "test-disclosure", label: Msg::RecordClaimOpen,
+                    outcome: Msg::ClaimRecorded, offered: true, on_demand,
+                    data: LandingReads {
+                        workbench: None, understanding: None, agreement: None,
+                        session: None, sent: None, incoming: None, concepts: None,
+                        impact: None, executions: None, artifacts: None, handoff: None,
+                        client_relay: None, sharing_policy: None, notifications: None,
+                    },
+                    {fields}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_form_is_hidden_but_kept_in_the_simple_view() {
+        for view in [false, true] {
+            for mode in [WorkMode::Full, WorkMode::Simple] {
+                let html = dioxus_ssr::render_element(rsx! {
+                    ModeHarness { mode, OpenForms { view } }
+                });
+                assert!(html.contains("value=\"member input\""), "{html}");
+                let region = &html[html.find("id=\"test-disclosure-form\"").unwrap()..];
+                let region = &region[..region.find('>').unwrap()];
+                assert_eq!(
+                    region.contains(" hidden"),
+                    mode == WorkMode::Simple,
+                    "{region}"
+                );
+                assert_eq!(
+                    html.contains("data-work-mode-hidden=\"true\""),
+                    mode == WorkMode::Simple,
+                    "{html}"
+                );
+                assert_eq!(
+                    html.contains("id=\"test-disclosure-toggle\""),
+                    mode == WorkMode::Full,
+                    "{html}"
+                );
+                assert!(html.contains("id=\"test-disclosure-outcome\""), "{html}");
+            }
+        }
+    }
+
+    #[component]
+    fn StandingForms() -> Element {
+        rsx! {
+            ActionControl {
+                id: "test-standing-toggle", label: "Open", kind: ActionKind::Secondary,
+                blocked_reason: "One reason",
+            }
+            FormShell {
+                base: "test-standing", name: "Standing", submit: "Send", working: "Sending",
+                busy: false, status: None, onsubmit: move |_| {},
+                blocked_by: "test-standing-toggle-reason",
+                input { value: "member input" }
+            }
+        }
+    }
+
+    #[test]
+    fn a_standing_form_is_hidden_but_kept_in_the_simple_view() {
+        for mode in [WorkMode::Full, WorkMode::Simple] {
+            let html = dioxus_ssr::render_element(rsx! {
+                ModeHarness { mode, StandingForms {} }
+            });
+            assert!(html.contains("value=\"member input\""), "{html}");
+            let form = &html[html.find("id=\"test-standing-form-element\"").unwrap()..];
+            let form = &form[..form.find('>').unwrap()];
+            assert_eq!(form.contains(" hidden"), mode == WorkMode::Simple, "{form}");
+            assert_eq!(
+                html.contains("data-work-mode-hidden=\"true\""),
+                mode == WorkMode::Simple,
+                "{html}"
+            );
+            if mode == WorkMode::Full {
+                assert_eq!(html.matches("One reason").count(), 1, "{html}");
+                assert!(
+                    html.contains("aria-describedby=\"test-standing-toggle-reason\""),
+                    "{html}"
+                );
+            }
+        }
     }
 }

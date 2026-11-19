@@ -306,6 +306,12 @@ pub(crate) fn use_sharing_state(
         send_share,
         send_stop,
     };
+    crate::work_mode::use_held_input(move || {
+        held_by_sharing(
+            (state.busy)() || state.retry.read().is_some() || state.stop_retry.read().is_some(),
+            state.preview.read().is_some() || !state.selection.read().is_empty(),
+        )
+    });
     use_effect(move || {
         let Some(current) = session() else {
             return;
@@ -330,6 +336,16 @@ pub(crate) fn use_sharing_state(
         }
     });
     state
+}
+
+/// What the simple view would hide of the sharing state: a share or a stop
+/// that is on its way or has no known result is one unconfirmed request;
+/// otherwise an open preview or a chosen selection is one unsent input.
+fn held_by_sharing(unconfirmed: bool, unsent: bool) -> crate::work_mode::Held {
+    crate::work_mode::Held {
+        unsent: u32::from(!unconfirmed && unsent),
+        unconfirmed: u32::from(unconfirmed),
+    }
 }
 
 /// The signals a share's answer settles.
@@ -760,6 +776,8 @@ pub(crate) fn SharingPreview(topic_id: String) -> Element {
     }
 }
 
+/// The preview body; the simple view hides all of it (`WriteRegion`: mounted,
+/// so the chosen recipients and the read stay).
 #[component]
 fn PreviewBody(topic: Uuid, source: PreviewSource, origin: ShareOrigin) -> Element {
     let t = use_text();
@@ -807,58 +825,60 @@ fn PreviewBody(topic: Uuid, source: PreviewSource, origin: ShareOrigin) -> Eleme
     let is_ready = use_callback(move |_: ()| *preview.state().peek() == UseResourceState::Ready);
     let loaded = *preview.state().read() == UseResourceState::Ready;
     rsx! {
-        section {
-            id: "sharing-preview",
-            class: "sharing-preview",
-            "data-component": "sharing-preview",
-            "data-reflected-cursor": "{cursor}",
-            "aria-labelledby": "sharing-heading",
-            tabindex: "-1",
-            onkeydown: move |event| {
-                if event.key() == Key::Escape {
-                    sharing.close();
-                }
-            },
-            h2 {
-                id: "sharing-heading",
-                class: "type-heading focus-target",
+        crate::work_mode::WriteRegion {
+            section {
+                id: "sharing-preview",
+                class: "sharing-preview",
+                "data-component": "sharing-preview",
+                "data-reflected-cursor": "{cursor}",
+                "aria-labelledby": "sharing-heading",
                 tabindex: "-1",
-                onmounted: move |event| {
-                    spawn(async move {
-                        let _ = event.set_focus(true).await;
-                    });
-                },
-                "{t.get(Msg::ReviewBeforeSharing)}"
-            }
-            p { class: "sharing-preview__from", {t.get(origin.from.clone()).into_owned()} }
-            match &*preview.read() {
-                Some((request, Ok(value))) => rsx! {
-                    PreviewReady {
-                        topic,
-                        source: source.clone(),
-                        request: request.clone(),
-                        value: value.clone(),
-                        loaded,
-                        is_ready,
-                        onfollow: move |target| follow.call(target),
+                onkeydown: move |event| {
+                    if event.key() == Key::Escape {
+                        sharing.close();
                     }
                 },
-                Some((_, Err(_))) => rsx! {
-                    FeedbackMessage {
-                        id: "sharing-preview-unavailable",
-                        tone: Tone::Error,
-                        text: t.get(Msg::PreviewUnavailable).into_owned(),
-                    }
-                    PreviewActions {}
-                },
-                None => rsx! {
-                    FeedbackMessage {
-                        id: "sharing-preview-preparing",
-                        tone: Tone::Info,
-                        text: t.get(Msg::PreviewPreparing).into_owned(),
-                    }
-                    PreviewActions {}
-                },
+                h2 {
+                    id: "sharing-heading",
+                    class: "type-heading focus-target",
+                    tabindex: "-1",
+                    onmounted: move |event| {
+                        spawn(async move {
+                            let _ = event.set_focus(true).await;
+                        });
+                    },
+                    "{t.get(Msg::ReviewBeforeSharing)}"
+                }
+                p { class: "sharing-preview__from", {t.get(origin.from.clone()).into_owned()} }
+                match &*preview.read() {
+                    Some((request, Ok(value))) => rsx! {
+                        PreviewReady {
+                            topic,
+                            source: source.clone(),
+                            request: request.clone(),
+                            value: value.clone(),
+                            loaded,
+                            is_ready,
+                            onfollow: move |target| follow.call(target),
+                        }
+                    },
+                    Some((_, Err(_))) => rsx! {
+                        FeedbackMessage {
+                            id: "sharing-preview-unavailable",
+                            tone: Tone::Error,
+                            text: t.get(Msg::PreviewUnavailable).into_owned(),
+                        }
+                        PreviewActions {}
+                    },
+                    None => rsx! {
+                        FeedbackMessage {
+                            id: "sharing-preview-preparing",
+                            tone: Tone::Info,
+                            text: t.get(Msg::PreviewPreparing).into_owned(),
+                        }
+                        PreviewActions {}
+                    },
+                }
             }
         }
     }
@@ -1158,39 +1178,41 @@ fn YourShares(topic_id: String) -> Element {
                 },
             }
             if let Some(share) = (sharing.stopping)() {
-                p { {t.get(Msg::StopSharingConfirm { handles: handles_of(&share.recipients) }).into_owned()} }
-                div { class: "action-row",
-                    ActionControl {
-                        id: "confirm-stop-sharing",
-                        label: t.get(Msg::ConfirmStopSharing).into_owned(),
-                        kind: ActionKind::Danger,
-                        busy,
-                        busy_label: t.get(Msg::AskWorking).into_owned(),
-                        onclick: move |_| {
-                            if *sharing.busy.peek() {
-                                return;
-                            }
-                            let request = sharing
-                                .stop_retry
-                                .peek()
-                                .clone()
-                                .filter(|old| old.share_id == share.share_id)
-                                .unwrap_or_else(|| StopSharingWire {
-                                    command_id: Uuid::now_v7(),
-                                    topic_id: topic,
-                                    share_id: share.share_id,
-                                });
-                            sharing.stop(request);
-                        },
-                    }
-                    ActionControl {
-                        id: "keep-sharing",
-                        label: t.get(Msg::KeepSharing).into_owned(),
-                        kind: ActionKind::Secondary,
-                        onclick: move |_| {
-                            let mut stopping = sharing.stopping;
-                            stopping.set(None);
-                        },
+                crate::work_mode::WriteRegion {
+                    p { {t.get(Msg::StopSharingConfirm { handles: handles_of(&share.recipients) }).into_owned()} }
+                    div { class: "action-row",
+                        ActionControl {
+                            id: "confirm-stop-sharing",
+                            label: t.get(Msg::ConfirmStopSharing).into_owned(),
+                            kind: ActionKind::Danger,
+                            busy,
+                            busy_label: t.get(Msg::AskWorking).into_owned(),
+                            onclick: move |_| {
+                                if *sharing.busy.peek() {
+                                    return;
+                                }
+                                let request = sharing
+                                    .stop_retry
+                                    .peek()
+                                    .clone()
+                                    .filter(|old| old.share_id == share.share_id)
+                                    .unwrap_or_else(|| StopSharingWire {
+                                        command_id: Uuid::now_v7(),
+                                        topic_id: topic,
+                                        share_id: share.share_id,
+                                    });
+                                sharing.stop(request);
+                            },
+                        }
+                        ActionControl {
+                            id: "keep-sharing",
+                            label: t.get(Msg::KeepSharing).into_owned(),
+                            kind: ActionKind::Secondary,
+                            onclick: move |_| {
+                                let mut stopping = sharing.stopping;
+                                stopping.set(None);
+                            },
+                        }
                     }
                 }
             }
@@ -1283,6 +1305,28 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn held_sharing_counts_selection_and_preview_but_not_twice_for_a_request() {
+        use crate::work_mode::Held;
+        assert_eq!(held_by_sharing(false, false), Held::default());
+        assert_eq!(
+            held_by_sharing(false, true),
+            Held {
+                unsent: 1,
+                unconfirmed: 0
+            }
+        );
+        for chosen in [false, true] {
+            assert_eq!(
+                held_by_sharing(true, chosen),
+                Held {
+                    unsent: 0,
+                    unconfirmed: 1
+                }
+            );
+        }
+    }
     use crate::context_header::{ContentView, TopicContext};
     use crate::form::tests::{fixtures, session_read};
     use crate::test_support::has_uuid;

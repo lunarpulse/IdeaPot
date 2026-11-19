@@ -3635,6 +3635,23 @@ pub(crate) enum Msg {
     EvidenceUnavailableKept,
     RetainedEvidenceOption,
     // </12.18>
+    // <12.10>
+    WorkModeLabel,
+    WorkModeFull,
+    WorkModeSimple,
+    WorkModeToSimple,
+    WorkModeToFull,
+    WorkModeSimpleNote,
+    WorkModeAskLabel,
+    WorkModeUnsent {
+        forms: u32,
+    },
+    WorkModeUnconfirmed {
+        requests: u32,
+    },
+    WorkModeKeep,
+    WorkModeStay,
+    // </12.10>
 }
 
 impl Msg {
@@ -6870,6 +6887,19 @@ impl Msg {
         Msg::EvidenceUnavailableKept,
         Msg::RetainedEvidenceOption,
         // </12.18>
+        // <12.10>
+        Msg::WorkModeLabel,
+        Msg::WorkModeFull,
+        Msg::WorkModeSimple,
+        Msg::WorkModeToSimple,
+        Msg::WorkModeToFull,
+        Msg::WorkModeSimpleNote,
+        Msg::WorkModeAskLabel,
+        Msg::WorkModeUnsent { forms: 0 },
+        Msg::WorkModeUnconfirmed { requests: 0 },
+        Msg::WorkModeKeep,
+        Msg::WorkModeStay,
+        // </12.10>
     ];
 }
 
@@ -9004,6 +9034,19 @@ fn example_index(msg: &Msg) -> usize {
         Msg::EvidenceUnavailableKept => 2046,
         Msg::RetainedEvidenceOption => 2047,
         // </12.18>
+        // <12.10>
+        Msg::WorkModeLabel => 2048,
+        Msg::WorkModeFull => 2049,
+        Msg::WorkModeSimple => 2050,
+        Msg::WorkModeToSimple => 2051,
+        Msg::WorkModeToFull => 2052,
+        Msg::WorkModeSimpleNote => 2053,
+        Msg::WorkModeAskLabel => 2054,
+        Msg::WorkModeUnsent { .. } => 2055,
+        Msg::WorkModeUnconfirmed { .. } => 2056,
+        Msg::WorkModeKeep => 2057,
+        Msg::WorkModeStay => 2058,
+        // </12.10>
     }
 }
 
@@ -11916,5 +11959,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn work_mode_english_equals_the_contract_sentences() {
+        let text = Text::english();
+        for (message, expected) in [
+            (Msg::WorkModeLabel, "Work mode"),
+            (Msg::WorkModeFull, "Work mode: Full work"),
+            (Msg::WorkModeSimple, "Work mode: Simple view · read-only"),
+            (Msg::WorkModeToSimple, "Switch to simple view"),
+            (Msg::WorkModeToFull, "Switch to full work"),
+            (Msg::WorkModeSimpleNote, "Simple view is read-only: you can read, change the content view, move between topics and areas and open details. To write, state a position or raise an objection, choose “Switch to full work”."),
+            (Msg::WorkModeAskLabel, "Before switching to simple view"),
+            (Msg::WorkModeUnsent { forms: 2 }, "2 form(s) have input you have not sent. Simple view hides them and keeps the input until you switch back to full work. It is not saved: refreshing the page, or going to another topic or the home page, loses it."),
+            (Msg::WorkModeUnconfirmed { requests: 1 }, "1 sent request(s) have no confirmed result yet. You can see their result and send them again only in full work."),
+            (Msg::WorkModeKeep, "Switch and keep the input"),
+            (Msg::WorkModeStay, "Stay in full work"),
+        ] { assert_eq!(text.get(message), expected); }
     }
 }

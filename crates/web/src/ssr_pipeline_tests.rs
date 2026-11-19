@@ -143,3 +143,41 @@ async fn a_failing_screen_answers_500_with_the_complete_localized_error_screen()
         "{korean}"
     );
 }
+
+#[component]
+fn ModeApp() -> Element {
+    let mode = use_server_cached(crate::work_mode::request_work_mode);
+    let locale = use_server_cached(crate::i18n::request_locale);
+    rsx! {
+        crate::test_support::ModeHarness { mode, locale,
+            crate::work_mode::WorkModeControl {}
+            crate::controls::ActionControl {
+                id: "open-topic", label: "Open a topic",
+                kind: crate::controls::ActionKind::Primary,
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_mode_cookie_selects_the_server_rendered_mode() {
+    for (cookie, state, writes) in [
+        ("", "Work mode: Full work", true),
+        ("ip_work_mode=bogus", "Work mode: Full work", true),
+        (
+            "ip_work_mode=simple",
+            "Work mode: Simple view · read-only",
+            false,
+        ),
+        (
+            "ip_locale=ko; ip_work_mode=simple",
+            "작업 모드: 간단보기 · 읽기 전용",
+            false,
+        ),
+    ] {
+        let (status, html) = get(ModeApp, cookie).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains(state), "{html}");
+        assert_eq!(html.contains("id=\"open-topic\""), writes, "{html}");
+    }
+}

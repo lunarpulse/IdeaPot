@@ -185,8 +185,10 @@ export async function clientReady(page: Page): Promise<void> {
   await expect(page.locator("html")).toHaveAttribute("data-client-ready", "true");
 }
 
-/** Signs out through the navigation (a same-origin form post) and waits for the sign-in screen. */
+/** Signs out through the navigation (a same-origin form post) and waits for the sign-in screen. At compact widths the navigation is folded behind its toggle, so it is opened first. */
 export async function signOut(page: Page): Promise<void> {
+  const toggle = page.locator("#nav-toggle");
+  if (await toggle.isVisible()) await toggle.click();
   await workspaceNav(page).getByRole("button", { name: "Sign out", exact: true }).click();
   await page.waitForURL("**/login");
 }
@@ -4704,3 +4706,180 @@ export async function holdNextResponse(page: Page, endpoint: string): Promise<()
   };
 }
 
+
+// Work mode (12.10): one browser choice, outside main, on every signed-in surface.
+export const WORK_MODE_COOKIE = "ip_work_mode";
+export const workModeFull = "Work mode: Full work";
+export const workModeSimple = "Work mode: Simple view · read-only";
+export const workModeSimpleNote = "Simple view is read-only: you can read, change the content view, move between topics and areas and open details. To write, state a position or raise an objection, choose “Switch to full work”.";
+export const workMode = (page: Page) => page.locator("#work-mode");
+export const workModeState = (page: Page) => workMode(page).locator("#work-mode-state");
+export const workModeNote = (page: Page) => workMode(page).locator("#work-mode-note");
+export const workModeAnnounce = (page: Page) => workMode(page).locator("#work-mode-announce");
+export const workModeSwitch = (page: Page) => workMode(page).locator("#work-mode-switch");
+export const workModeConfirm = (page: Page) => workMode(page).locator("#work-mode-confirm");
+export const workModeStay = (page: Page) => workModeConfirm(page).getByRole("button", { name: "Stay in full work", exact: true });
+export const workModeKeep = (page: Page) => workModeConfirm(page).getByRole("button", { name: "Switch and keep the input", exact: true });
+export const workModeUnsent = (forms: number) => `${forms} form(s) have input you have not sent. Simple view hides them and keeps the input until you switch back to full work. It is not saved: refreshing the page, or going to another topic or the home page, loses it.`;
+export const workModeUnconfirmed = (requests: number) => `${requests} sent request(s) have no confirmed result yet. You can see their result and send them again only in full work.`;
+
+/** The confirmation's exact sentences retain their alert role, not merely their text. */
+export async function expectWorkModeConfirm(page: Page, held: { unsent?: number; unconfirmed?: number }): Promise<void> {
+  await expect(workModeConfirm(page)).toHaveAccessibleName("Before switching to simple view");
+  for (const [id, count, sentence] of [
+    ["work-mode-unsent", held.unsent, workModeUnsent],
+    ["work-mode-unconfirmed", held.unconfirmed, workModeUnconfirmed],
+  ] as const) {
+    const line = workModeConfirm(page).locator(`#${id}`);
+    if (count) {
+      await expect(line).toHaveAttribute("role", "alert");
+      await expect(line).toHaveText(sentence(count));
+    } else await expect(line).toHaveCount(0);
+  }
+  await expect(workModeStay(page)).toBeFocused();
+  await expect(workModeSwitch(page)).toHaveAttribute("aria-expanded", "true");
+  await expect(workModeSwitch(page)).toHaveAttribute("aria-controls", "work-mode-confirm");
+}
+
+/** An explicit switch, optionally resolving the required retained-input confirmation. */
+export async function switchToSimpleView(page: Page, options: { held?: "keep" | "stay" } = {}): Promise<void> {
+  await expect(workModeSwitch(page)).toHaveAccessibleName("Switch to simple view");
+  await workModeSwitch(page).click();
+  if (options.held) {
+    await expect(workModeConfirm(page)).toBeVisible();
+    await (options.held === "keep" ? workModeKeep(page) : workModeStay(page)).click();
+  }
+  const stays = options.held === "stay";
+  await expect(workModeState(page)).toHaveText(stays ? workModeFull : workModeSimple);
+  await expect(workModeConfirm(page)).toHaveCount(0);
+  await expect(workModeSwitch(page)).toBeFocused();
+  if (!stays) {
+    await expect(workModeNote(page)).toHaveText(workModeSimpleNote);
+    await expect(workModeAnnounce(page)).toHaveText(workModeSimple);
+    await expect(workModeSwitch(page)).toHaveAccessibleName("Switch to full work");
+    await expect(workModeSwitch(page)).toHaveAttribute("aria-describedby", "work-mode-note");
+  }
+}
+
+export async function switchToFullWork(page: Page): Promise<void> {
+  await expect(workModeSwitch(page)).toHaveAccessibleName("Switch to full work");
+  await workModeSwitch(page).click();
+  await expect(workModeState(page)).toHaveText(workModeFull);
+  await expect(workModeAnnounce(page)).toHaveText(workModeFull);
+  await expect(workModeConfirm(page)).toHaveCount(0);
+  await expect(workModeSwitch(page)).toBeFocused();
+}
+
+export const READ_ONLY_CONTROLS: Readonly<Record<string, true>> = {
+  "Switch to full work": true, "Open navigation": true, "Sign out": true, "한국어로 보기": true, "Read again": true,
+  "Exploration view": true, "Official view": true, "Private questions": true, "Close private questions": true,
+  "Open material": true, "Close material": true, "Try again": true, "Retry topic refresh": true, "Retry expert requests": true,
+  "Download JSON": true, "Copy JSON": true, "Reload official content": true, "Retry official content": true,
+};
+export const isReadOnlyControl = (name: string) => Object.hasOwn(READ_ONLY_CONTROLS, name) || /^Open version [1-9]\d*$/.test(name);
+
+/**
+ * Every write control even inside CLOSED details; unlike visibility queries, this excludes only hidden/display:none ancestors.
+ * Button names come from textContent, input names from their first label (or aria-label).
+ */
+export async function writeControls(scope: Locator): Promise<string[]> {
+  const names = await scope.evaluate(root => {
+    const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+    return [...root.querySelectorAll<HTMLElement>("button, input:not([type=hidden]), select, textarea")]
+      .filter(element => {
+        for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+          if (ancestor.hasAttribute("hidden") || getComputedStyle(ancestor).display === "none") return false;
+        }
+        return true;
+      }).map(element => element.tagName === "BUTTON" ? normalize(element.textContent)
+        : normalize((element as HTMLInputElement).labels?.[0]?.textContent ?? element.getAttribute("aria-label")));
+  });
+  return names.filter(name => !isReadOnlyControl(name)).sort();
+}
+
+export async function cookieOf(page: Page, name: string) {
+  return (await page.context().cookies()).find(cookie => cookie.name === name);
+}
+
+/** Cookie values are deliberately tokens; specifications do not duplicate the cookie's structure. */
+export async function setWorkModeCookie(page: Page, value: "full" | "simple" | "bogus"): Promise<void> {
+  await page.context().addCookies([{ name: WORK_MODE_COOKIE, value, url: baseUrl }]);
+}
+
+/** Proves a write sweep sees a button, ignores hidden parents, and still sees closed-details content. */
+export async function proveWriteControls(page: Page): Promise<void> {
+  for (const place of ["ordinary", "hidden", "details"] as const) {
+    await page.evaluate(place => {
+      const parent = document.createElement(place === "details" ? "details" : "div");
+      parent.id = "work-mode-test-control";
+      parent.hidden = place === "hidden";
+      if (place === "details") {
+        const summary = document.createElement("summary");
+        summary.textContent = "Planted detail";
+        parent.append(summary);
+      }
+      const button = document.createElement("button");
+      button.textContent = "Planted write";
+      parent.append(button);
+      document.querySelector("main")!.append(parent);
+    }, place);
+    try {
+      await expect.poll(() => writeControls(page.locator("main"))).toEqual(place === "hidden" ? [] : ["Planted write"]);
+    } finally {
+      await page.locator("#work-mode-test-control").evaluate(element => element.remove());
+    }
+  }
+}
+
+/** The mode area is once per screen, before main, and either the header's last child or standalone. */
+export async function expectWorkModePlace(page: Page, place: "header" | "standalone"): Promise<void> {
+  await expect(workMode(page)).toHaveCount(1);
+  await expect.poll(() => workMode(page).evaluate(element => ({
+    outsideMain: !element.closest("main"),
+    beforeMain: !!(element.compareDocumentPosition(document.getElementById("main-content")!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    header: !!element.closest('[data-component="context-header"]'),
+    last: element.parentElement?.lastElementChild === element,
+  }))).toMatchObject({ outsideMain: true, beforeMain: true, header: place === "header", ...(place === "header" ? { last: true } : {}) });
+}
+
+/** Both widths measure the mode control and its surface; a compact layout cannot silently change mode. */
+export async function workModeFloor(page: Page, scope: Locator, options: { exclude?: Locator[]; present?: Locator[] } = {}): Promise<void> {
+  const previous = page.viewportSize()!;
+  const state = await workModeState(page).innerText();
+  if (previous.width <= compactViewport.width) await page.setViewportSize({ width: 1440, height: 900 });
+  try {
+    await atBothWidths(page, scope, async () => {
+      await expect(workModeState(page)).toHaveText(state);
+      await expectExperienceFloor(workMode(page), { present: [workModeSwitch(page)] });
+      await noHorizontalOverflow(workMode(page));
+      await expectExperienceFloor(scope, options);
+    });
+  } finally {
+    await page.setViewportSize(previous);
+  }
+  await expect(workModeState(page)).toHaveText(state);
+}
+
+/** The first ready document response on reload, read inside its predicate before hydration can change the DOM. */
+export async function reloadWorkModeDocument(page: Page): Promise<string> {
+  let html = "";
+  await Promise.all([
+    page.waitForResponse(async response => {
+      if (!response.request().isNavigationRequest() || response.request().resourceType() !== "document" || !response.ok()) return false;
+      html = await response.text();
+      return true;
+    }),
+    page.reload(),
+  ]);
+  await homeReady(page);
+  return html;
+}
+
+/** Router movement from a topic to home, preserving the App-level mode. */
+export async function homeViaNavigation(page: Page): Promise<void> {
+  const link = workspaceNav(page).getByRole("link", { name: "Home", exact: true });
+  const toggle = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (!(await link.isVisible()) && await toggle.isVisible()) await toggle.click();
+  await link.click();
+  await homeReady(page);
+}

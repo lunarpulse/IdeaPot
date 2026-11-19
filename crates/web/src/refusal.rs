@@ -88,6 +88,7 @@ pub(crate) fn TopicReadProblem(
                     div { class: "action-row",
                         ActionControl {
                             id: "topic-refresh-retry",
+                            stays_in_simple: true,
                             label: t.get(Msg::TopicRefreshRetry).into_owned(),
                             kind: ActionKind::Secondary,
                             onclick: move |_| onretry.call(()),

@@ -89,6 +89,18 @@ pub(crate) struct SessionAction {
     pub(crate) problem: Option<Msg>,
 }
 
+/// What the simple view would hide of the session actions: one the panel
+/// keeps — opening or resuming, on its way or without a confirmed result —
+/// is one unconfirmed step; the forms' and checks' stores report their own.
+fn held_by_session(opening: &SessionAction, resuming: &SessionAction) -> crate::work_mode::Held {
+    crate::work_mode::Held {
+        unsent: 0,
+        unconfirmed: u32::from(
+            opening.busy || opening.retry.is_some() || resuming.busy || resuming.retry.is_some(),
+        ),
+    }
+}
+
 /// The topic frame's state of the private AI panel. The frame sends what the
 /// panel asks (the session actions here, the three forms' requests through
 /// their stores), so a request outlives a screen and a late answer is
@@ -196,6 +208,9 @@ pub(crate) fn use_assistant_state() -> AssistantState {
             }
         });
     });
+    // A session action the panel keeps — opening or resuming, on its way or
+    // without a confirmed result — is a step the simple view would hide.
+    crate::work_mode::use_held_input(move || held_by_session(&opening(), &resuming()));
     AssistantState {
         session,
         session_revision,
@@ -249,6 +264,7 @@ pub(crate) fn PanelToggle(context: TopicContext) -> Element {
     rsx! {
         ActionControl {
             id: "private-facilitator-toggle",
+            stays_in_simple: true,
             label: t.get(Msg::PrivatePanelToggle).into_owned(),
             kind: ActionKind::Secondary,
             expanded: open,
@@ -309,6 +325,7 @@ pub(crate) fn PrivateFacilitator(topic_id: String, topic_title: String) -> Eleme
                 div { class: "action-row",
                     ActionControl {
                         id: "private-facilitator-close",
+                        stays_in_simple: true,
                         label: t.get(Msg::PrivatePanelClose).into_owned(),
                         kind: ActionKind::Secondary,
                         onclick: move |_| {
@@ -456,7 +473,8 @@ fn SessionBlock(topic_id: String) -> Element {
     }
 }
 
-/// A checkbox that puts one item in the member's selection for sharing.
+/// A checkbox that puts one item in the member's selection for sharing; the
+/// simple view hides it and keeps the selection.
 #[component]
 fn SelectionBox(
     id: String,
@@ -467,16 +485,18 @@ fn SelectionBox(
     let frame = use_context::<TopicFrameState>();
     let selection = frame.sharing.selection;
     rsx! {
-        CheckOption {
-            id,
-            label,
-            checked: !disabled && selection.read().contains(&value),
-            disabled,
-            onchange: move |event: FormEvent| {
-                if !disabled {
-                    crate::sharing_preview::toggle(selection, value.clone(), event.checked());
-                }
-            },
+        crate::work_mode::WriteRegion {
+            CheckOption {
+                id,
+                label,
+                checked: !disabled && selection.read().contains(&value),
+                disabled,
+                onchange: move |event: FormEvent| {
+                    if !disabled {
+                        crate::sharing_preview::toggle(selection, value.clone(), event.checked());
+                    }
+                },
+            }
         }
     }
 }
@@ -842,6 +862,30 @@ mod tests {
         dioxus_ssr::render(&vdom)
     }
 
+    #[test]
+    fn the_share_selection_is_hidden_in_the_simple_view() {
+        use crate::work_mode::WorkMode;
+        for mode in [WorkMode::Full, WorkMode::Simple] {
+            let mut dom = VirtualDom::new_with_props(Panel, panel_props(Some(session_read())));
+            crate::test_support::provide_mode_root(&mut dom, mode);
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            let at = html
+                .find("id=\"select-qa-1\"")
+                .unwrap_or_else(|| panic!("{html}"));
+            let parent = &html[..at];
+            let region = &parent[parent
+                .rfind("class=\"write-region\"")
+                .expect("selection write region")..];
+            assert_eq!(
+                region.contains("data-work-mode-hidden=\"true\""),
+                mode == WorkMode::Simple,
+                "{region}"
+            );
+            assert!(html.contains("type=\"checkbox\""), "{html}");
+        }
+    }
+
     /// The opening tag of the element with `id`.
     fn tag<'a>(html: &'a str, id: &str) -> &'a str {
         let at = html
@@ -1200,5 +1244,39 @@ mod tests {
         props.objection = None;
         let html = render(props);
         assert!(!html.contains("Selected objection"), "{html}");
+    }
+
+    #[test]
+    fn a_session_action_the_panel_keeps_is_one_unconfirmed_step() {
+        use crate::work_mode::Held;
+        let step = Held {
+            unsent: 0,
+            unconfirmed: 1,
+        };
+        assert_eq!(
+            held_by_session(&SessionAction::default(), &SessionAction::default()),
+            Held::default()
+        );
+        let on_way = SessionAction {
+            busy: true,
+            ..SessionAction::default()
+        };
+        let unknown = SessionAction {
+            retry: Some("command-1".into()),
+            ..SessionAction::default()
+        };
+        assert_eq!(held_by_session(&on_way, &SessionAction::default()), step);
+        assert_eq!(held_by_session(&SessionAction::default(), &unknown), step);
+        // Still one step, not two, when both actions are kept.
+        assert_eq!(held_by_session(&on_way, &unknown), step);
+        // A definite failure keeps nothing.
+        let refused = SessionAction {
+            problem: Some(Msg::SessionUnavailable),
+            ..SessionAction::default()
+        };
+        assert_eq!(
+            held_by_session(&refused, &SessionAction::default()),
+            Held::default()
+        );
     }
 }

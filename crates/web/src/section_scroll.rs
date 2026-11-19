@@ -9,9 +9,16 @@ use dioxus::prelude::*;
 /// content is an explicit request to see it: the exploration view is chosen
 /// (once) and the choice stays until the reader picks the official view again.
 pub(crate) fn scroll_into_view_when_drawn(id: &str) {
-    let _ = document::eval(&format!(
-        "let tries = 0; let revealed = false; const timer = setInterval(() => {{ const section = document.getElementById('{id}'); if (section && section.closest('[hidden]')) {{ if (!revealed) {{ revealed = true; document.getElementById('view-exploration')?.click(); }} if (++tries > 40) {{ clearInterval(timer); }} }} else if (section) {{ section.scrollIntoView(); clearInterval(timer); }} else if (++tries > 40) {{ clearInterval(timer); }} }}, 50);"
-    ));
+    let _ = document::eval(&scroll_into_view_script(id));
+}
+
+/// The scroll script. A target the simple view hides (`data-work-mode-hidden`)
+/// is given up without choosing the exploration view: the mode is not a
+/// reason to change what the reader is looking at.
+fn scroll_into_view_script(id: &str) -> String {
+    format!(
+        "let tries = 0; let revealed = false; const timer = setInterval(() => {{ const section = document.getElementById('{id}'); if (section && section.closest('[hidden]')) {{ if (section.closest('[data-work-mode-hidden]')) {{ clearInterval(timer); return; }} if (!revealed) {{ revealed = true; document.getElementById('view-exploration')?.click(); }} if (++tries > 40) {{ clearInterval(timer); }} }} else if (section) {{ section.scrollIntoView(); clearInterval(timer); }} else if (++tries > 40) {{ clearInterval(timer); }} }}, 50);"
+    )
 }
 
 /// Scrolls to the element the address's fragment names, as soon as it is
@@ -20,10 +27,12 @@ pub(crate) fn scroll_into_view_when_drawn(id: &str) {
 /// jump finds nothing. A target inside hidden content (the official view)
 /// chooses the exploration view first, as `scroll_into_view_when_drawn` does.
 pub(crate) fn scroll_to_location_hash_when_drawn() {
-    let _ = document::eval(
-        "const id = decodeURIComponent(location.hash.slice(1)); if (id) { let tries = 0; let revealed = false; const timer = setInterval(() => { const target = document.getElementById(id); if (target && target.closest('[hidden]')) { if (!revealed) { revealed = true; document.getElementById('view-exploration')?.click(); } if (++tries > 40) { clearInterval(timer); } } else if (target) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }",
-    );
+    let _ = document::eval(LOCATION_HASH_SCRIPT);
 }
+
+/// The fragment script; like [`scroll_into_view_script`] it gives up a target
+/// the simple view hides.
+const LOCATION_HASH_SCRIPT: &str = "const id = decodeURIComponent(location.hash.slice(1)); if (id) { let tries = 0; let revealed = false; const timer = setInterval(() => { const target = document.getElementById(id); if (target && target.closest('[hidden]')) { if (target.closest('[data-work-mode-hidden]')) { clearInterval(timer); return; } if (!revealed) { revealed = true; document.getElementById('view-exploration')?.click(); } if (++tries > 40) { clearInterval(timer); } } else if (target) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }";
 
 /// Whether the element is shown: no ancestor (or the element) carries the
 /// `hidden` attribute, which is how the official view keeps exploration
@@ -112,6 +121,13 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The work modes written to the cookie so far, for tests.
+    pub(crate) static REMEMBERED_WORK_MODES: std::cell::RefCell<Vec<crate::work_mode::WorkMode>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A focus move asked for (see [`FOCUS_REQUESTS`]).
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,14 +213,33 @@ pub(crate) fn focus_first_present_when_settled(ids: &[&str]) {
 /// `hashchange`, then scrolls to the record once it exists. The handler is
 /// bound once per document; each call re-points it at the current screen.
 pub(crate) fn reveal_fragment_in_relied_evidence() {
-    let _ = document::eval(
-        "window.__ipReveal = (explicit) => { const id = explicit || decodeURIComponent(location.hash.slice(1)); if (!(id.startsWith('claim-') || id.startsWith('objection-'))) return; const details = document.getElementById('relied-evidence'); if (!details) return; if (details.closest('[hidden]')) { document.getElementById('view-exploration')?.click(); } details.open = true; let tries = 0; const timer = setInterval(() => { const target = document.getElementById(id); if (target) { for (let d = target.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; } if (target && target.getClientRects().length > 0) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }; if (!window.__ipRevealBound) { window.__ipRevealBound = true; window.addEventListener('hashchange', () => window.__ipReveal && window.__ipReveal()); } window.__ipReveal();",
-    );
+    let _ = document::eval(REVEAL_SCRIPT);
 }
+
+/// The reveal script; it too leaves a target the simple view hides alone.
+const REVEAL_SCRIPT: &str = "window.__ipReveal = (explicit) => { const id = explicit || decodeURIComponent(location.hash.slice(1)); if (!(id.startsWith('claim-') || id.startsWith('objection-'))) return; const details = document.getElementById('relied-evidence'); if (!details) return; if (details.closest('[hidden]')) { if (details.closest('[data-work-mode-hidden]')) return; document.getElementById('view-exploration')?.click(); } details.open = true; let tries = 0; const timer = setInterval(() => { const target = document.getElementById(id); if (target) { for (let d = target.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; } if (target && target.getClientRects().length > 0) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }; if (!window.__ipRevealBound) { window.__ipRevealBound = true; window.addEventListener('hashchange', () => window.__ipReveal && window.__ipReveal()); } window.__ipReveal();";
 
 /// Opens the evidence disclosure for the record `id` and scrolls to it.
 pub(crate) fn reveal_record_in_relied_evidence(id: &str) {
     let _ = document::eval(&format!("window.__ipReveal && window.__ipReveal('{id}');"));
+}
+
+/// Remembers the work mode in the browser: the cookie the server reads to
+/// draw the next page in the same mode. Only the two tokens of
+/// [`WorkMode::tag`] are written (no input reaches the script); the script
+/// writes the cookie, so it is not `HttpOnly`.
+pub(crate) fn remember_work_mode(mode: crate::work_mode::WorkMode) {
+    #[cfg(test)]
+    REMEMBERED_WORK_MODES.with(|asked| asked.borrow_mut().push(mode));
+    let _ = document::eval(&remember_work_mode_script(mode));
+}
+
+fn remember_work_mode_script(mode: crate::work_mode::WorkMode) -> String {
+    format!(
+        "document.cookie = '{}=' + '{}' + '; Path=/; Max-Age=31536000; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');",
+        crate::work_mode::WORK_MODE_COOKIE,
+        mode.tag()
+    )
 }
 
 /// Focuses the screen wrapper (`#main-content`) after the browser and the
@@ -459,5 +494,44 @@ mod tests {
             CANCELLED_FOCUS_SCOPES.with(|cancelled| cancelled.borrow().clone()),
             vec![scope]
         );
+    }
+
+    #[test]
+    fn a_target_hidden_by_the_simple_view_does_not_switch_the_content_view() {
+        for script in [
+            scroll_into_view_script("a-form"),
+            LOCATION_HASH_SCRIPT.to_owned(),
+            REVEAL_SCRIPT.to_owned(),
+        ] {
+            let guard = script
+                .find("closest('[data-work-mode-hidden]')")
+                .expect("mode guard");
+            let reveal = script
+                .find("getElementById('view-exploration')")
+                .expect("view reveal");
+            assert!(guard < reveal, "{script}");
+            assert!(script[guard..reveal].contains("return;"), "{script}");
+        }
+    }
+
+    #[test]
+    fn the_work_mode_cookie_has_the_browser_contract_attributes() {
+        for mode in [
+            crate::work_mode::WorkMode::Full,
+            crate::work_mode::WorkMode::Simple,
+        ] {
+            let script = remember_work_mode_script(mode);
+            for token in [
+                "ip_work_mode=",
+                mode.tag(),
+                "Path=/",
+                "Max-Age=31536000",
+                "SameSite=Lax",
+                "location.protocol === 'https:' ? '; Secure'",
+            ] {
+                assert!(script.contains(token), "{script}");
+            }
+            assert!(!script.contains("HttpOnly"), "{script}");
+        }
     }
 }

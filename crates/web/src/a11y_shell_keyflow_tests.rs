@@ -447,6 +447,7 @@ async fn committed_status(path: &str, fails: bool) -> dioxus::fullstack::StatusC
                         identity: None,
                         topics: None,
                         refusal: None,
+                        mode: None,
                     },
                 )
             };
@@ -614,6 +615,7 @@ fn refused_told_to_the_shell(
             identity: owner(),
             topics: Some(topics.to_vec()),
             refusal,
+            mode: None,
         },
     );
     vdom.rebuild_in_place();
@@ -764,4 +766,68 @@ fn a11y_shell_keyflow_unlisted_topics_get_one_and_the_same_shell() {
 
 fn nav_of(html: &str) -> &str {
     between(html, "<nav", "</nav>")
+}
+
+#[test]
+fn the_work_mode_region_is_outside_main_once_per_page() {
+    use crate::{test_support::render_routed_in, work_mode::WorkMode};
+    let mut first = None;
+    for path in std::iter::once("/".to_owned())
+        .chain(std::iter::once("/no-such-path".to_owned()))
+        .chain(
+            FRAME_PATTERNS
+                .iter()
+                .map(|path| path.replace("{}", &Uuid::from_u128(777).to_string())),
+        )
+    {
+        let html = render_routed_in(&path, UiLocale::En, owner(), Some(WorkMode::Simple));
+        assert_eq!(
+            html.matches("id=\"work-mode\"").count(),
+            1,
+            "{path}: {html}"
+        );
+        assert!(
+            html.find("id=\"work-mode\"").unwrap() < html.find("id=\"main-content\"").unwrap(),
+            "{html}"
+        );
+        assert!(
+            !html.contains("data-component=\"context-header\""),
+            "{html}"
+        );
+        let mode = between(&html, "id=\"work-mode\"", "</div>");
+        if let Some(first) = &first {
+            assert_eq!(mode, first, "{path}");
+        } else {
+            first = Some(mode.to_owned());
+        }
+        assert!(
+            crate::test_support::repeated_ids(&html).is_empty(),
+            "{html}"
+        );
+    }
+}
+
+#[test]
+fn the_signed_out_frame_has_no_work_mode() {
+    use crate::{test_support::render_routed_in, work_mode::WorkMode};
+    let full = render_routed_in("/", UiLocale::En, owner(), Some(WorkMode::Simple));
+    assert!(full.contains("id=\"work-mode\""), "{full}");
+    for identity in [None, owner()] {
+        let html = render_routed_in("/login", UiLocale::En, identity, Some(WorkMode::Simple));
+        assert!(!html.contains("id=\"work-mode\""), "{html}");
+        assert!(html.contains("한국어로 보기"), "{html}");
+        assert!(html.contains(">Sign in</button>"), "{html}");
+    }
+}
+
+#[test]
+fn the_home_offers_no_topic_form_in_the_simple_view() {
+    use crate::{test_support::render_routed_in, work_mode::WorkMode};
+    let full = render_routed_in("/", UiLocale::En, owner(), Some(WorkMode::Full));
+    assert!(full.contains(">Open a topic</button>"), "{full}");
+    let html = render_routed_in("/", UiLocale::En, owner(), Some(WorkMode::Simple));
+    assert!(!html.contains(">Open a topic</button>"), "{html}");
+    assert!(html.contains("id=\"open-topic-form\""), "{html}");
+    assert!(html.contains("class=\"write-region\" hidden"), "{html}");
+    assert!(html.contains("Your topics"), "{html}");
 }

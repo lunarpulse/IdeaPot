@@ -317,6 +317,7 @@ pub(crate) fn NavToggle(control: NavControl) -> Element {
         div { class: "nav-toggle",
             ActionControl {
                 id: "nav-toggle",
+                stays_in_simple: true,
                 label: t.get(Msg::NavOpen).into_owned(),
                 kind: ActionKind::Secondary,
                 expanded: control.is_open(),
@@ -509,6 +510,7 @@ pub(crate) fn WorkspaceNav(
                 form { method: "post", action: "/api/logout",
                     ActionControl {
                         id: "sign-out",
+                        stays_in_simple: true,
                         label: t.get(Msg::SignOutAction).into_owned(),
                         kind: ActionKind::Secondary,
                         submit: true,

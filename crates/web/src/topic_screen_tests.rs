@@ -2247,3 +2247,59 @@ fn the_relied_split_ignores_premises_that_are_not_claims_of_the_read() {
     assert!(relied.is_empty());
     assert_eq!(others.len(), 2);
 }
+
+#[test]
+fn the_simple_view_draws_no_write_control_on_a_topic_screen() {
+    use crate::work_mode::WorkMode;
+    for area in [1, 3] {
+        for mode in [WorkMode::Full, WorkMode::Simple] {
+            let mut agreement = agreement_with_premises(&[]);
+            agreement.decision = None;
+            let mut dom = VirtualDom::new_with_props(
+                FrameHarness,
+                FrameProps {
+                    data: e2_wire(),
+                    area,
+                    official: false,
+                    locale: UiLocale::En,
+                    agreement: Some(agreement),
+                },
+            );
+            crate::test_support::provide_mode_root(&mut dom, mode);
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            if mode == WorkMode::Full {
+                assert!(
+                    html.contains(if area == 1 {
+                        ">Record a claim</button>"
+                    } else {
+                        ">Propose a decision wording</button>"
+                    }),
+                    "{html}"
+                );
+            } else {
+                for button in html.split("<button").skip(1) {
+                    let name =
+                        &button[button.find('>').unwrap() + 1..button.find("</button>").unwrap()];
+                    assert!(
+                        [
+                            "Read again",
+                            "Reload official content",
+                            "Retry official content",
+                            "Open material",
+                            "Close material"
+                        ]
+                        .contains(&name)
+                            || name.starts_with("Open version "),
+                        "{name}: {html}"
+                    );
+                }
+                assert!(html.contains("data-work-mode-hidden=\"true\""), "{html}");
+            }
+            assert!(
+                crate::test_support::repeated_ids(&html).is_empty(),
+                "{html}"
+            );
+        }
+    }
+}

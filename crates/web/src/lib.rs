@@ -77,6 +77,7 @@ pub(crate) mod upload;
 pub mod wording_clarification;
 pub(crate) mod wording_refinement;
 pub(crate) mod wording_suggestions;
+pub(crate) mod work_mode;
 pub mod workbench;
 pub(crate) mod workspace_nav;
 

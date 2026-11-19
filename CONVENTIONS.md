@@ -215,6 +215,14 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   visitor), the context header of a topic the viewer may open, the screen in
   `#main-content`, and an error boundary around the screen. Surfaces keep their
   own `main`; the shell adds no second landmark.
+- The browser's `WorkModeState` lives in `App`, above routing and access epochs.
+  `ShellFrame` provides `WorkModeScope` and the frame-owned `HeldInputs`
+  registry; it applies only on signed-in screens, never sign-in. Exactly one
+  `#work-mode` is outside `main`: a topic header's last child, or standalone
+  before `#main-content` when no topic header is available. Its state is not a
+  live region: `#work-mode-announce` speaks only after an explicit switch, never
+  after initial rendering or a move between header and standalone placement.
+  The fixed `work-mode*` ids must never be used as a form's base.
 - A topic is named by the shell (navigation, context header, page title, the
   language form's return path) only when its id is in the viewer's own
   `list_topics_reflected` result — the one AD-8 source (`workspace_nav::nav_model`).
@@ -394,6 +402,28 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   first content and no alert.
 
 ## Form conventions
+
+- Simple view is default-deny at `ActionControl`: mark `stays_in_simple: true`
+  only when activation neither records anything nor opens, prepares or confirms
+  a recording step. Reading/retry, navigation, content-view selection, sign-out,
+  language and already-exported byte download/copy stay. Authoring openers,
+  preview steps, shared selections, read marks, settings and unknown-request
+  resend do not. When uncertain, hide it; do not scatter mode branches through
+  screen modules.
+- `FormRegion` and `FormShell` hide but remain mounted in simple view. Wrap
+  authoring outside them (selection boxes, previews, raw editors) in
+  `work_mode::WriteRegion`; it marks hidden targets so scrolling never changes
+  content view merely to reveal a hidden write. Do not clear drafts, file
+  selections, pins, open/closed state, request ids or landing state on a mode
+  change.
+- `use_form_store_with` registers all store slots automatically. A form's input
+  is a member-authored change from its starting draft; a following-read form
+  counts once pinned, and `after_success` starts a new baseline. Input or
+  retained-request state outside a store must register with `use_held_input`,
+  scoped to its owner and removed on drop. Count pending/unknown/uploading
+  requests as unconfirmed before counting unsent input, never both for one
+  form. Read state and screen-owned landings are not input. The confirmation
+  must describe actual retention, not promise saving or cancellation.
 
 - A form on the shared conventions is a component in a scoped module over
   `form.rs` (the problem list, the status line, the on-demand state) and the

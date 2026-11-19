@@ -107,6 +107,16 @@ pub(crate) fn OpenOutcomeMessage(outcome: Option<OpenOutcome>) -> Element {
     }
 }
 
+/// What the simple view would hide of the home's open-topic form: a request
+/// on its way or without a known result is one unconfirmed request; otherwise
+/// a title or purpose typed is one unsent form.
+fn held_by_home(unconfirmed: bool, typed: bool) -> crate::work_mode::Held {
+    crate::work_mode::Held {
+        unsent: u32::from(!unconfirmed && typed),
+        unconfirmed: u32::from(unconfirmed),
+    }
+}
+
 #[component]
 fn TopicHome() -> Element {
     let t = use_text();
@@ -121,6 +131,12 @@ fn TopicHome() -> Element {
     let mut pending_request = use_signal(|| None::<ideapot_wire::OpenTopicRequestWire>);
     let mut form_open = use_signal(|| false);
     let mut focus_target = use_signal(|| None::<FocusTarget>);
+    crate::work_mode::use_held_input(move || {
+        held_by_home(
+            submitting() || outcome() == Some(OpenOutcome::Unknown),
+            !title.read().is_empty() || !purpose.read().is_empty(),
+        )
+    });
     let mut title_field = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut toggle = use_signal(|| None::<std::rc::Rc<MountedData>>);
     #[cfg(feature = "web")]
@@ -216,103 +232,134 @@ fn TopicHome() -> Element {
                             }));
                         },
                     }
-                    p { id: "open-topic-description", class: "type-meta",
-                        "{t.get(Msg::OpenTopicDescription)}"
+                    crate::work_mode::WriteRegion {
+                        p { id: "open-topic-description", class: "type-meta",
+                            "{t.get(Msg::OpenTopicDescription)}"
+                        }
                     }
                 }
-                div { id: "open-topic-form", class: "section stack", hidden: !form_open(),
-                    InputControl {
-                        id: "topic-title",
-                        label: t.get(Msg::TopicTitleLabel).into_owned(),
-                        value: title(),
-                        disabled: submitting(),
-                        oninput: move |event: FormEvent| title.set(event.value()),
-                        onmounted: move |event: MountedEvent| title_field.set(Some(event.data())),
-                    }
-                    InputControl {
-                        id: "topic-purpose",
-                        label: t.get(Msg::TopicPurposeLabel).into_owned(),
-                        multiline: true,
-                        value: purpose(),
-                        disabled: submitting(),
-                        oninput: move |event: FormEvent| purpose.set(event.value()),
-                    }
-                    div { class: "action-row",
-                        ActionControl {
-                            id: "open-topic-submit",
-                            label: t.get(Msg::OpenTopicSubmit).into_owned(),
-                            kind: ActionKind::Primary,
-                            busy: submitting(),
-                            busy_label: t.get(Msg::OpenTopicWorking).into_owned(),
-                            onclick: move |_| {
-                                let title_value = title();
-                                let purpose_value = purpose();
-                                let retry = pending_request
-                                    .read()
-                                    .as_ref()
-                                    .filter(|request| {
-                                        request.title == title_value
-                                            && request.purpose == purpose_value
-                                    })
-                                    .cloned();
-                                let request = match retry {
-                                    Some(request) => request,
-                                    None => {
-                                        let request = ideapot_wire::OpenTopicRequestWire {
-                                            schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
-                                            command_id: Uuid::now_v7(),
-                                            title: title_value,
-                                            purpose: purpose_value,
-                                        };
-                                        pending_request.set(Some(request.clone()));
-                                        request
-                                    }
-                                };
-                                submitting.set(true);
-                                outcome.set(None);
-                                spawn(async move {
-                                    match open_topic(request).await {
-                                        Ok(_) => {
-                                            pending_request.set(None);
-                                            title.set(String::new());
-                                            purpose.set(String::new());
-                                            #[cfg(feature = "web")]
-                                            {
-                                                let generation = list_generation() + 1;
-                                                list_generation.set(generation);
-                                                let result = crate::live_updates::read_reflected(|| list_topics_reflected(None))
-                                                    .await.map(|(items, _)| items)
-                                                    .map_err(|problem| problem.to_string());
-                                                if list_generation() == generation {
-                                                    topics.set(Some(result));
+                crate::work_mode::WriteRegion {
+                    div { id: "open-topic-form", class: "section stack", hidden: !form_open(),
+                        InputControl {
+                            id: "topic-title",
+                            label: t.get(Msg::TopicTitleLabel).into_owned(),
+                            value: title(),
+                            disabled: submitting(),
+                            oninput: move |event: FormEvent| title.set(event.value()),
+                            onmounted: move |event: MountedEvent| title_field.set(Some(event.data())),
+                        }
+                        InputControl {
+                            id: "topic-purpose",
+                            label: t.get(Msg::TopicPurposeLabel).into_owned(),
+                            multiline: true,
+                            value: purpose(),
+                            disabled: submitting(),
+                            oninput: move |event: FormEvent| purpose.set(event.value()),
+                        }
+                        div { class: "action-row",
+                            ActionControl {
+                                id: "open-topic-submit",
+                                label: t.get(Msg::OpenTopicSubmit).into_owned(),
+                                kind: ActionKind::Primary,
+                                busy: submitting(),
+                                busy_label: t.get(Msg::OpenTopicWorking).into_owned(),
+                                onclick: move |_| {
+                                    let title_value = title();
+                                    let purpose_value = purpose();
+                                    let retry = pending_request
+                                        .read()
+                                        .as_ref()
+                                        .filter(|request| {
+                                            request.title == title_value
+                                                && request.purpose == purpose_value
+                                        })
+                                        .cloned();
+                                    let request = match retry {
+                                        Some(request) => request,
+                                        None => {
+                                            let request = ideapot_wire::OpenTopicRequestWire {
+                                                schema_version: ideapot_wire::WIRE_SCHEMA_VERSION,
+                                                command_id: Uuid::now_v7(),
+                                                title: title_value,
+                                                purpose: purpose_value,
+                                            };
+                                            pending_request.set(Some(request.clone()));
+                                            request
+                                        }
+                                    };
+                                    submitting.set(true);
+                                    outcome.set(None);
+                                    spawn(async move {
+                                        match open_topic(request).await {
+                                            Ok(_) => {
+                                                pending_request.set(None);
+                                                title.set(String::new());
+                                                purpose.set(String::new());
+                                                #[cfg(feature = "web")]
+                                                {
+                                                    let generation = list_generation() + 1;
+                                                    list_generation.set(generation);
+                                                    let result = crate::live_updates::read_reflected(|| list_topics_reflected(None))
+                                                        .await.map(|(items, _)| items)
+                                                        .map_err(|problem| problem.to_string());
+                                                    if list_generation() == generation {
+                                                        topics.set(Some(result));
+                                                    }
                                                 }
                                             }
+                                            // The server answered: show its sentence. Anything
+                                            // else is an unknown outcome; the retained request
+                                            // goes out again unchanged.
+                                            Err(ServerFnError::ServerError { message, .. }) => {
+                                                outcome.set(Some(OpenOutcome::Rejected(message)));
+                                            }
+                                            Err(_) => outcome.set(Some(OpenOutcome::Unknown)),
                                         }
-                                        // The server answered: show its sentence. Anything
-                                        // else is an unknown outcome; the retained request
-                                        // goes out again unchanged.
-                                        Err(ServerFnError::ServerError { message, .. }) => {
-                                            outcome.set(Some(OpenOutcome::Rejected(message)));
-                                        }
-                                        Err(_) => outcome.set(Some(OpenOutcome::Unknown)),
-                                    }
-                                    submitting.set(false);
-                                });
-                            },
+                                        submitting.set(false);
+                                    });
+                                },
+                            }
+                            ActionControl {
+                                id: "open-topic-close",
+                                label: t.get(Msg::OpenTopicClose).into_owned(),
+                                kind: ActionKind::Secondary,
+                                onclick: move |_| {
+                                    form_open.set(false);
+                                    focus_target.set(Some(FocusTarget::Toggle));
+                                },
+                            }
                         }
-                        ActionControl {
-                            id: "open-topic-close",
-                            label: t.get(Msg::OpenTopicClose).into_owned(),
-                            kind: ActionKind::Secondary,
-                            onclick: move |_| {
-                                form_open.set(false);
-                                focus_target.set(Some(FocusTarget::Toggle));
-                            },
-                        }
+                        OpenOutcomeMessage { outcome: outcome() }
                     }
-                    OpenOutcomeMessage { outcome: outcome() }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod work_mode_tests {
+    use super::*;
+
+    #[test]
+    fn held_home_input_counts_only_unsent_or_unconfirmed() {
+        use crate::work_mode::Held;
+        assert_eq!(held_by_home(false, false), Held::default());
+        assert_eq!(
+            held_by_home(false, true),
+            Held {
+                unsent: 1,
+                unconfirmed: 0
+            }
+        );
+        for typed in [false, true] {
+            assert_eq!(
+                held_by_home(true, typed),
+                Held {
+                    unsent: 0,
+                    unconfirmed: 1
+                }
+            );
         }
     }
 }

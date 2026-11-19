@@ -1816,7 +1816,17 @@ pub(crate) fn RegisterMaterialForm(
             status: if online_input { online.status() } else { status },
             busy: if online_input { online.busy() } else { busy },
             online: online.view(),
-            onedit: move |edit| editing.edit(&(), edit),
+            // The panel's default is the policy's choice, not the member's:
+            // an untouched form takes it into its baseline and so never
+            // reports itself as holding unsent input (a member's explicit
+            // choice still does).
+            onedit: move |edit| {
+                if matches!(edit, RegisterEdit::AudienceDefault(_)) {
+                    editing.edit_implied(&(), edit);
+                } else {
+                    editing.edit(&(), edit);
+                }
+            },
             onpick: move |event: FormEvent| {
                 let Some(file) = event.files().into_iter().next() else {
                     picking.edit(&(), RegisterEdit::Cleared);
@@ -2610,6 +2620,41 @@ pub(crate) mod tests {
             model.draft.audience.as_deref(),
             Some(""),
             "an explicit choice wins"
+        );
+    }
+
+    #[test]
+    fn a_policy_default_never_counts_as_the_members_unsent_input() {
+        let mut model = FormModel::<RegisterSpec>::default();
+        model.edit_implied(RegisterEdit::AudienceDefault(AUDIENCE_TOPIC_MEMBERS.into()));
+        assert!(
+            !model.holds_input(),
+            "an untouched form the policy defaulted holds nothing"
+        );
+        // The member's own choice afterwards still counts.
+        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        assert!(model.holds_input());
+        // After a confirmed registration the form is reset — exactly a
+        // fresh, untouched model — and takes the default again without
+        // reporting unsent input.
+        let mut reset = FormModel::<RegisterSpec>::default();
+        reset.edit_implied(RegisterEdit::AudienceDefault(AUDIENCE_ONLY_ME.into()));
+        assert!(!reset.holds_input(), "the reset form holds nothing");
+        // A form the member already touched takes the default in its
+        // baseline field too: clearing the member's own input then returns
+        // the form to holding nothing.
+        let mut touched = FormModel::<RegisterSpec>::default();
+        touched.edit(RegisterEdit::Title("Touched".into()));
+        touched.edit_implied(RegisterEdit::AudienceDefault(AUDIENCE_TOPIC_MEMBERS.into()));
+        assert_eq!(
+            touched.draft.audience.as_deref(),
+            Some(AUDIENCE_TOPIC_MEMBERS)
+        );
+        assert!(touched.holds_input());
+        touched.edit(RegisterEdit::Title(String::new()));
+        assert!(
+            !touched.holds_input(),
+            "only the member's own field was input"
         );
     }
 

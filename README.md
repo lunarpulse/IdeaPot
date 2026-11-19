@@ -514,6 +514,32 @@ fix English in `openLogin`. A refusal travels as a message code
 (`MessageCodeWire`) in the error payload `data`; the screen picks its sentence
 from the code, never from the message text.
 
+### Work mode
+
+Signed-in screens start in **Full work** — the default at every width and on
+every device when no valid preference is remembered; the `ip_work_mode`
+cookie starts them in the remembered mode instead.
+The explicit switch chooses **Simple view · read-only**: reading, navigation,
+content-view selection and permitted details remain, while write controls
+disappear. The mode area stays outside `main`, at the end of a topic's context
+header or standalone on home, unavailable and not-found screens. Sign-in and
+signed-out frames have no mode.
+
+The browser remembers the last explicit choice in `ip_work_mode=full|simple`
+(`Path=/; Max-Age=31536000; SameSite=Lax`, plus `Secure` on HTTPS). Page script
+writes it, so it is not `HttpOnly`; absent or unknown values mean full work.
+This is a browser preference, not an account setting, and survives sign-out.
+Other open tabs pick up a changed choice on their next reload, not immediately.
+
+Switching does not navigate, reload or restart reads: the topic, versions,
+content view, open private panel, drafts and retained requests stay. Forms and
+write regions are hidden, not unmounted. If edited input or an unconfirmed
+request would be hidden, the mode area first counts them and explains what is
+kept and what a reload or another topic/home would lose. Choose **Switch and
+keep the input** or **Stay in full work**. Return to full work to confirm or
+resend an unknown request with its original command id. The mode is only a web
+presentation state; server commands, reads and authorization never receive it.
+
 ## Attachment upload lifecycle (AD-12)
 
 Every PDF, DOCX or image upload goes through one application path (`store_attachment`): the
@@ -1162,7 +1188,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 78 spec files and 236 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 79 spec files and 241 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
@@ -1227,6 +1253,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `artifact-attention.spec.ts` (artifact and handoff attention, three tests: a revised invariant a draft listed making the PRD draft an item for the two related members live with the exact sentence, **Open the draft (S-10)** and **Review the impact (S-09)** links and no item for the member the topic does not relate, the batched setting leaving the item unannounced and a newer draft ending it live; an export pending for its exporter alone until a member who is not related records the delivery, a corrected meaning after delivery making one identical changed-delivery item for the related members, the exporter and the confirmer with its handoff-record link moving inside the topic frame and scrolled into view and no new notification kind, and a re-delivery pending with its own sentence until its confirmation ends both items; a withdrawn source leaving the draft without an item, the changed-delivery item naming only S-10's own item labels and no title, the S-01 link, and a removed member reading the same `not found` with no item),
 `epic-artifacts-handoff.spec.ts` (the epic 7 integration across the three tracer accounts in three tests: the KF-1 8–10 and KF-3 journey from an officialized topic's selected PRD and UX drafts and a client's separate acceptance through an invariant revision, a re-agreement, a part-only update and an official mark, two authors' meanings of one term with a relation and links, a previewed, exported and delivered bundle, a later meaning correction shown as a change to the delivered version and a separate linked re-delivery; the KF-2 three meanings, conditional dispute, if premise and open objection kept apart in the Architecture draft and the bundle; and an Only-me material and private AI session absent for every other member, a withdrawn source stopping an export and a removed member's `not found`),
 `artifact-area.spec.ts` (the S-10 artifacts area and its external handoff as the topic frame's two artifacts addresses with `tracer_owner`, `tracer_observer` and `tracer_consultant` on an officialized topic whose PRD draft v1 a later invariant revision asks to review, four tests: **Artifacts** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again** and no content view to choose, the summary first with the exact **What needs your review** line (**PRD draft v1 needs review: 1 affected part — Premises and evidence.**), status lines and handoff line, a review line opening its draft in view, the draft text and lineage shown on demand, no identifier but the topic's on the page, the Official view kept through the area, the floor and the `topic-artifacts` budget; **Generate a draft**, **Update the affected parts** and **Mark this version as an official artifact** reporting every problem at once with the focus on the first and nothing sent, then landing on the new or marked draft under the Official view without deferring the focus, and the mark's opener blocked for the member who is not related with **Only related members can mark an artifact version as official.** and nothing sent; **Prepare an external handoff** leading to the handoff with **Artifacts** still the current location, **Choose what to hand off** reporting the target, the purpose and the items at once, no **Export bundle** before a preview, a preview with an unconfirmed item blocking the export, the preview focused with its permission-panel naming the entered recipient and purpose and what the bundle allows, an edit removing the result and the export area, an export by **Export bundle** alone with its result focused, the delivery recorded in its row's form after every problem at once and counted by the summary's handoff line, and the `topic-handoff` budget; and lost generation, mark, export and delivery answers keeping their forms or the export area through an area move, **Read again** and a reconnect and confirmed once with the byte-identical request (an edited generation sending nothing, an unconfirmed mark kept after the read shows it marked), a conflicted generation draft kept until **Read again**, and a removed member's S-10 drafts and kept export cleared behind the frame's one refusal screen on all eight addresses, the topic read answering as for an unknown topic, and nothing left after admission),
+`work-mode.spec.ts` (five tests: browser-cookie remembrance and SSR, device-independent explicit switching, read-only controls across S-01..S-12 with full-work positive controls, retained drafts and byte-identical unknown-request confirmation, unchanged place/content view and quiet mode placement after live revocation and recovery),
 `sharing-defaults.spec.ts` (CLI designation/revocation, no-policy explicit choices, workspace/topic precedence, editable concrete submissions, member/admin/nonmember access to Settings with no change control for a nonadministrator, owner/nonadministrator denial and unchanged private material/stance/AI content, and an administrator changing a default from Settings with every problem at once, a landing on the sharing panel and a lost save confirmed with the same command). app-e2e, seed and
 Playwright store originals in the RustFS `ideapot-e2e` bucket (`IDEAPOT_BLOB_BACKEND=s3`, see
 [S3 blob backend](#s3-blob-backend-rustfs)), so CLI workbench commands and the
@@ -1235,7 +1262,7 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 77 baseline specifications first;
+The `existing` Playwright project runs the 78 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material

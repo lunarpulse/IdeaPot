@@ -215,6 +215,11 @@ pub(crate) struct MemberEdits {
 }
 
 impl MemberEdits {
+    /// Whether the member has set nothing.
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// The member set the item of `key` as `pick` now is.
     fn item(&mut self, key: ItemKey, pick: Option<&Pick>) {
         let chosen = pick
@@ -541,6 +546,17 @@ pub(crate) fn delivery_status(
     delivery.refusal_for(export).map(ChoiceStatus::Said)
 }
 
+/// What the simple view would hide of the handoff state: an export or a
+/// delivery statement on its way or without a known result is one unconfirmed
+/// request each; otherwise input the member wrote (a change of the choice, a
+/// delivery statement's date or confirmation) is one unsent form.
+pub(crate) fn held_by_handoff(unconfirmed: u32, unsent: bool) -> crate::work_mode::Held {
+    crate::work_mode::Held {
+        unsent: u32::from(unconfirmed == 0 && unsent),
+        unconfirmed,
+    }
+}
+
 /// The request exactly as typed: the server trims and checks it again.
 /// `redelivers` is the earlier export a re-delivery names.
 pub(crate) fn preview_request(
@@ -800,6 +816,7 @@ where
         send_export,
         send_delivery,
     };
+    crate::work_mode::use_held_input(move || state.held());
     // A statement restored unresolved reopens its row's form with the date
     // and the confirmation of its exact request.
     use_hook(|| {
@@ -1455,6 +1472,20 @@ impl HandoffState {
             on_demand.set(OnDemand::default());
         }
         self.commands.clear(self.topic);
+    }
+}
+
+impl HandoffState {
+    /// What the simple view would hide of this state (see [`held_by_handoff`]).
+    fn held(self) -> crate::work_mode::Held {
+        let unconfirmed = u32::from(self.export.read().attempt.busy())
+            + u32::from(self.delivery.read().attempt.busy());
+        let written = !self.member_edits.read().is_empty()
+            || self.delivery_forms.read().values().any(|slot| {
+                let draft = slot.draft.read();
+                !draft.date.is_empty() || draft.acknowledged
+            });
+        held_by_handoff(unconfirmed, written)
     }
 }
 

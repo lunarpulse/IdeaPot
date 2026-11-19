@@ -2426,5 +2426,44 @@
     outline: var(--ds-space-focus-width) solid var(--ds-color-focus-ring);
     outline-offset: var(--ds-space-1);
   }
+
+  /* Work mode (12.10): the current mode and the switch, in the context
+   * header or, on screens without one, in a standalone area. The state is
+   * a bordered tag, unlike the content-view choice. `.write-region` keeps
+   * its children in the layout (`display: contents`) and hides them with
+   * the simple view without unmounting them. */
+  .work-mode {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ds-space-3);
+    color: var(--ds-color-ink-secondary);
+    font-family: var(--ds-type-meta-family);
+    font-size: var(--ds-type-meta-size);
+    font-weight: var(--ds-type-meta-weight);
+    line-height: var(--ds-type-meta-line-height);
+  }
+  .work-mode__state {
+    margin: 0;
+    box-sizing: border-box;
+    padding: var(--ds-space-2);
+    border: 1px solid var(--ds-color-control-border);
+    border-radius: var(--ds-radius-sm);
+  }
+  .work-mode__note,
+  .work-mode__confirm {
+    flex-basis: 100%;
+    margin: 0;
+  }
+  .work-mode__confirm {
+    display: grid;
+    gap: var(--ds-space-3);
+  }
+  .write-region {
+    display: contents;
+  }
+  .write-region[hidden] {
+    display: none;
+  }
   /* @design-components end */
 }

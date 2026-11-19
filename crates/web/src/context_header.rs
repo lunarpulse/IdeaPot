@@ -7,7 +7,9 @@
 //! and stance, decision) it also carries what the topic frame has read: the
 //! purpose and versions, the one "how current is this" line with its read-again
 //! control, and the content-view choice. Those facts name the topic they were
-//! read for and are shown only for the header's own topic.
+//! read for and are shown only for the header's own topic. The work mode area
+//! is its last child; the read-again control and the content-view choice stay
+//! in the simple view.
 
 use dioxus::prelude::*;
 
@@ -157,6 +159,7 @@ pub(crate) fn ContextHeader(
                     }
                 }
             }
+            crate::work_mode::WorkModeControl {}
         }
     }
 }
@@ -171,6 +174,7 @@ fn ReadAgain(context: TopicContext) -> Element {
             id: "topic-read-again",
             label: t.get(Msg::ReadAgain).into_owned(),
             kind: ActionKind::Secondary,
+            stays_in_simple: true,
             onclick: move |_| {
                 let mut read_again = context.read_again;
                 read_again += 1;
@@ -200,6 +204,7 @@ fn ContextViews(context: TopicContext) -> Element {
                         id,
                         label: t.get(label).into_owned(),
                         kind: ActionKind::Secondary,
+                        stays_in_simple: true,
                         pressed: Some(selected == view),
                         onclick: move |_| {
                             let mut view_signal = context.view;
@@ -276,7 +281,7 @@ mod tests {
         assert!(!under_header.contains("<h1"), "{under_header}");
     }
 
-    #[derive(Clone, PartialEq)]
+    #[derive(Clone, PartialEq, Props)]
     struct HeaderProps {
         /// The topic the frame's facts were read for, if it read any.
         facts_for: Option<&'static str>,
@@ -393,5 +398,58 @@ mod tests {
             decision.contains("data-component=\"context-views\""),
             "{decision}"
         );
+    }
+
+    #[test]
+    fn the_header_shows_the_work_mode_on_every_area() {
+        use crate::{test_support::ModeHarness, work_mode::WorkMode};
+        for area in [
+            Area::Overview,
+            Area::Evidence,
+            Area::Understanding,
+            Area::Decision,
+            Area::Concepts,
+            Area::Impact,
+            Area::Artifacts,
+            Area::ClientRelay,
+            Area::SharingSettings,
+        ] {
+            for facts_for in [None, Some("t1"), Some("t2")] {
+                for mode in [WorkMode::Full, WorkMode::Simple] {
+                    let html = dioxus_ssr::render_element(rsx! {
+                        ModeHarness { mode,
+                            HeaderHarness { facts_for, area, open: false }
+                        }
+                    });
+                    assert_eq!(html.matches("id=\"work-mode\"").count(), 1, "{html}");
+                    let at = html.find("id=\"work-mode\"").unwrap();
+                    assert!(
+                        at > html.rfind("<header").unwrap()
+                            && at < html.rfind("</header>").unwrap(),
+                        "{html}"
+                    );
+                    assert!(html[at..].ends_with("</div></header>"), "{html}");
+                    assert!(html.contains("aria-label=\"Work mode\""), "{html}");
+                    assert_eq!(
+                        html.contains("id=\"work-mode-note\""),
+                        mode == WorkMode::Simple,
+                        "{html}"
+                    );
+                    if mode == WorkMode::Simple {
+                        assert!(
+                            html.contains("aria-describedby=\"work-mode-note\""),
+                            "{html}"
+                        );
+                        assert!(html.contains(">Switch to full work</button>"), "{html}");
+                    } else {
+                        assert!(html.contains(">Switch to simple view</button>"), "{html}");
+                    }
+                    assert!(
+                        crate::test_support::repeated_ids(&html).is_empty(),
+                        "{html}"
+                    );
+                }
+            }
+        }
     }
 }

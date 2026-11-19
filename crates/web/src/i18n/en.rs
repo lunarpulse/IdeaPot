@@ -2206,5 +2206,18 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::EvidenceUnavailableKept => "The material version sent with this request is no longer offered; the request keeps it until it is confirmed.".into(),
         Msg::RetainedEvidenceOption => "The material version this request was sent with".into(),
         // </12.18>
+        // <12.10>
+        Msg::WorkModeLabel => "Work mode".into(),
+        Msg::WorkModeFull => "Work mode: Full work".into(),
+        Msg::WorkModeSimple => "Work mode: Simple view · read-only".into(),
+        Msg::WorkModeToSimple => "Switch to simple view".into(),
+        Msg::WorkModeToFull => "Switch to full work".into(),
+        Msg::WorkModeSimpleNote => "Simple view is read-only: you can read, change the content view, move between topics and areas and open details. To write, state a position or raise an objection, choose “Switch to full work”.".into(),
+        Msg::WorkModeAskLabel => "Before switching to simple view".into(),
+        Msg::WorkModeUnsent { forms } => format!("{forms} form(s) have input you have not sent. Simple view hides them and keeps the input until you switch back to full work. It is not saved: refreshing the page, or going to another topic or the home page, loses it.").into(),
+        Msg::WorkModeUnconfirmed { requests } => format!("{requests} sent request(s) have no confirmed result yet. You can see their result and send them again only in full work.").into(),
+        Msg::WorkModeKeep => "Switch and keep the input".into(),
+        Msg::WorkModeStay => "Stay in full work".into(),
+        // </12.10>
     }
 }

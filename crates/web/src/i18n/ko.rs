@@ -2191,5 +2191,18 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::EvidenceUnavailableKept => "이 요청과 함께 보낸 자료 버전은 더 이상 제공되지 않습니다. 요청이 확인될 때까지 그대로 유지합니다.".into(),
         Msg::RetainedEvidenceOption => "이 요청을 보낼 때 고른 자료 버전".into(),
         // </12.18>
+        // <12.10>
+        Msg::WorkModeLabel => "작업 모드".into(),
+        Msg::WorkModeFull => "작업 모드: 전체작업".into(),
+        Msg::WorkModeSimple => "작업 모드: 간단보기 · 읽기 전용".into(),
+        Msg::WorkModeToSimple => "간단보기로 전환".into(),
+        Msg::WorkModeToFull => "전체작업으로 전환".into(),
+        Msg::WorkModeSimpleNote => "간단보기는 읽기 전용입니다. 읽기, 콘텐츠 뷰 바꾸기, 사안·영역 이동, 상세 열기만 할 수 있습니다. 쓰기·표명·이의 제기가 필요하면 “전체작업으로 전환”을 직접 선택하세요.".into(),
+        Msg::WorkModeAskLabel => "간단보기로 전환하기 전에".into(),
+        Msg::WorkModeUnsent { forms } => format!("보내지 않은 입력이 있는 양식이 {forms}개 있습니다. 간단보기는 양식을 숨기고 전체작업으로 돌아올 때까지 입력을 그대로 둡니다. 저장되지는 않으므로 페이지를 새로 고치거나 다른 사안·공간 홈으로 가면 사라집니다.").into(),
+        Msg::WorkModeUnconfirmed { requests } => format!("보낸 요청 {requests}개의 결과가 아직 확인되지 않았습니다. 결과 확인과 다시 보내기는 전체작업에서만 할 수 있습니다.").into(),
+        Msg::WorkModeKeep => "입력을 두고 전환".into(),
+        Msg::WorkModeStay => "전체작업에 머물기".into(),
+        // </12.10>
     }
 }

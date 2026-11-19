@@ -205,6 +205,11 @@ impl Refinement {
             adopted_from: None,
         }
     }
+    /// Whether the member has written anything here: a field changed from the
+    /// decision's wording, or a reason.
+    pub(crate) fn holds_input(&self) -> bool {
+        self.changed() || !self.reason.is_empty()
+    }
     pub(crate) fn changed(&self) -> bool {
         !field_changes(&self.base.snapshot, &self.fields).is_empty()
     }

@@ -12,6 +12,9 @@
 //!   into the request (`SignedInWire`); the client never supplies it.
 //! * A screen that fails to render is replaced by a catalog error screen inside
 //!   the frame; the error's own text is never shown.
+//! * The work mode area is the context header's last child; a signed-in screen
+//!   without a header (home, refusal, unknown address) gets it as a standalone
+//!   area before `main`. The signed-out frame has none.
 
 use dioxus::prelude::*;
 use ideapot_wire::SignedInWire;
@@ -104,6 +107,16 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
     // What the topic frame and the context header share; it lives and dies
     // with this epoch-keyed frame, like everything else about a topic.
     TopicContext::provide();
+    // The work mode applies in the signed-in frame only; the registry of what
+    // the simple view would hide dies with this epoch-keyed frame.
+    let chosen = crate::work_mode::use_chosen_mode();
+    let applies = use_signal(|| identity.is_some());
+    if *applies.peek() != identity.is_some() {
+        let mut applies = applies;
+        applies.set(identity.is_some());
+    }
+    use_context_provider(|| crate::work_mode::WorkModeScope { chosen, applies });
+    use_context_provider(crate::work_mode::HeldInputs::default);
     // Screens that stand in for a topic surface read whether the context header
     // (the page's h1) is shown, so the page keeps exactly one h1.
     let header_shown = use_signal(|| false);
@@ -127,6 +140,8 @@ fn ShellFrame(route: Route, identity: Option<SignedInWire>) -> Element {
                         NavToggle { control }
                         if let Some((area, title, topic_id, area_kind)) = header {
                             ContextHeader { area, title, topic_id, area_kind }
+                        } else {
+                            crate::work_mode::WorkModeControl {}
                         }
                         {body}
                     }
@@ -200,6 +215,7 @@ fn ShellErrorScreen(errors: ErrorContext, route: Route) -> Element {
                         id: "shell-error-retry",
                         label: t.get(Msg::ShellErrorRetry).into_owned(),
                         kind: ActionKind::Primary,
+                        stays_in_simple: true,
                         onclick: move |_| errors.clear_errors(),
                     }
                     Link { to: Route::Home {}, class: "link-control", "{t.get(Msg::GoHome)}" }

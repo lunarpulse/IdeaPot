@@ -593,6 +593,7 @@ pub(crate) fn ArtifactsArea(topic_id: String) -> Element {
                         }
                         ActionControl {
                             id: "artifacts-read-again-first",
+                            stays_in_simple: true,
                             label: t.get(Msg::ReadAgain).into_owned(),
                             kind: ActionKind::Secondary,
                             onclick: move |_| {

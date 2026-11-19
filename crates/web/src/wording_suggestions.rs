@@ -90,6 +90,15 @@ pub(crate) struct ClarificationRequestState {
     pub ready: Option<u32>,
 }
 
+/// What the simple view would hide of the suggestion request: one without a
+/// confirmed result — on its way or unknown — is one unconfirmed step.
+fn held_by_suggestion(request: &ClarificationRequestState) -> crate::work_mode::Held {
+    crate::work_mode::Held {
+        unsent: 0,
+        unconfirmed: u32::from(request.pending || request.unknown),
+    }
+}
+
 /// The frame's state of the suggestion request, and the frame's sending of
 /// it. `session` is the member's private session the answer is read into.
 #[derive(Clone, Copy, PartialEq)]
@@ -190,6 +199,10 @@ pub(crate) fn use_suggestion_state(session: Signal<Option<AiSessionWire>>) -> Su
             settle(request, session, focus, away, generation, started, result);
         });
     });
+    // A suggestion request without a confirmed result — on its way or
+    // unknown — is a step the simple view would hide; the refinement editor
+    // reports its own input.
+    crate::work_mode::use_held_input(move || held_by_suggestion(&request()));
     SuggestionState {
         request,
         confirm,
@@ -1539,6 +1552,42 @@ mod tests {
             crate::section_scroll::CANCELLED_FOCUS_SCOPES
                 .with(|cancelled| cancelled.borrow().len()),
             1
+        );
+    }
+
+    #[test]
+    fn a_suggestion_request_without_a_result_is_one_unconfirmed_step() {
+        use crate::work_mode::Held;
+        let step = Held {
+            unsent: 0,
+            unconfirmed: 1,
+        };
+        assert_eq!(
+            held_by_suggestion(&ClarificationRequestState::default()),
+            Held::default()
+        );
+        assert_eq!(
+            held_by_suggestion(&ClarificationRequestState {
+                pending: true,
+                ..ClarificationRequestState::default()
+            }),
+            step
+        );
+        assert_eq!(
+            held_by_suggestion(&ClarificationRequestState {
+                unknown: true,
+                retry: Some(retained()),
+                ..ClarificationRequestState::default()
+            }),
+            step
+        );
+        // A definite failure keeps nothing.
+        assert_eq!(
+            held_by_suggestion(&ClarificationRequestState {
+                error: Some(Msg::WordingFailUnavailable),
+                ..ClarificationRequestState::default()
+            }),
+            Held::default()
         );
     }
 }

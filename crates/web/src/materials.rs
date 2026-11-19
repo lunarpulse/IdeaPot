@@ -789,6 +789,7 @@ pub(crate) fn SourceRecord(
             div { class: "action-row",
                 ActionControl {
                     id: "material-{material_id}-open",
+                    stays_in_simple: true,
                     label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
                     kind: ActionKind::Secondary,
                     expanded: open,
@@ -877,6 +878,7 @@ pub(crate) fn SourceRecord(
                             div { class: "action-row",
                                 ActionControl {
                                     id: "material-{material_id}-version-{record.version}",
+                                    stays_in_simple: true,
                                     label: t.get(Msg::OpenVersionAction { version: record.version }).into_owned(),
                                     kind: ActionKind::Secondary,
                                     onclick: {

@@ -3,8 +3,8 @@ title: '간단보기/전체작업 전환'
 type: 'feature'
 ticket: '10'
 created: '2026-11-14'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: 'd14654ec5ecceafea92735937b8723dce0186475'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -114,11 +114,11 @@ deferred: []
 
 **Execution:**
 
-- [ ] **V1 모드 상태·쿠키·모드 영역** `work_mode.rs`(새: `WorkMode`·쿠키 읽기·`WorkModeState`·`WorkModeScope`·`use_simple_view`·`WorkModeControl`과 알림 줄 — 확인 단계 없이 전환만), `app.rs`, `app_shell.rs`(제공·독립 자리·`shell-error-retry` 표시), `context_header.rs`(자리·`stays_in_simple` 둘), `section_scroll.rs` `remember_work_mode`, `i18n*`(키 전부 — 확인 문장 포함, `example_index` 2048부터), `lib.rs`, `style/tailwind.css`, `xtask/src/experience.rs` `SCOPE`, `test_support.rs`. 시험: Design Notes "시험" V1 줄. -- 모드가 보이고 바뀌고 기억되는 경로를 먼저 세운다(아직 아무것도 숨기지 않음).
-- [ ] **V2 간단보기 게이트** `controls.rs`(`stays_in_simple`·간단보기 early return), `form.rs`(`FormRegion`·`FormShell` 숨김·표지), `work_mode.rs` `WriteRegion`, `section_scroll.rs` 드러내기 막음, Code Map "읽기 컨트롤 표시"의 곳(`workspace_nav`·`locale_switch`·`app_shell`·`refusal`·`context_header`·아홉 화면의 첫 읽기 `Read again`·`attention`·`private_facilitator`·`materials`·`expert_records`·`handoff_area` 내려받기·복사), Code Map "`WriteRegion`으로 감쌀 곳"(`sharing_preview`·`private_facilitator` `SelectionBox`·`agreement` 미리보기와 편집기·`handoff_area` 미리보기와 실행 영역·`home`). 첫 작업: Design Notes "재고 조사" 명령을 HEAD에 다시 돌려 Code Map 목록과 같은지 확인하고 표(파일·id·분류·근거)를 Implementation Notes에 적는다(다르면 그 차이만 규칙 R로 분류). -- 공용 컨트롤 한 곳에서 S-01..S-12 모든 표면에 적용; 표면 코드는 표시·감싸기만.
-- [ ] **V3 편집 중 전환** `form.rs`(`FormModel::start`·`holds_input`, `FormStore::pending`, `use_form_store_with` 등록), `work_mode.rs`(`Held`·`HeldInputs`·`use_held_input`·`switch_step`·확인 영역·알림·포커스), 저장소 밖 상태 등록 — `home.rs`, `sharing_preview.rs`(`SharingState` :53), `agreement.rs`/`wording_refinement.rs`(공식화 미리보기·`Refinement` :170), `handoff_forms.rs`(`HandoffState` :647·`use_handoff_state_from` :714), `attention.rs`(읽음 표시 보존 요청 — `mark` :565). -- 실제 보존 상태를 알리고 고르게 한다.
-- [ ] **V4 서버 접근 시험** `crates/server/tests/work_mode_access.rs`(새). -- 모드가 서버 판정을 바꾸지 않음을 HTTP 경계에서.
-- [ ] **V5 e2e·문서** `e2e/support.ts`(Design Notes "e2e helper"), `e2e/work-mode.spec.ts`(새, 테스트 5개), `e2e/playwright.config.ts` `testMatch` :5(`client-relay-settings.spec.ts` 다음·`sharing-defaults.spec.ts` 앞), `README.md`(새 `### Work mode` 절(:517 앞): 시작값·쿠키 속성·전환이 제자리·숨기되 남김·확인 단계·서버가 모드를 모름·로그아웃 프레임엔 없음; :1165 → `79 spec files and 241 tests`, :1238 → `78 baseline specifications`; 새 스펙 설명(:1229 다음)), `CONVENTIONS.md`("App shell" :210에 모드 영역 자리·`WorkModeScope`; "Form conventions" :396에 `stays_in_simple` 분류 규칙 R·`WriteRegion`·`use_held_input` — 새 표면·컨트롤이 지켜야 할 규칙으로), `deferred-work.md`(Design Notes "남김"이 생길 때만). -- 모든 새 동작을 e2e로 단언하고 문서를 맞춘다.
+- [x] **V1 모드 상태·쿠키·모드 영역** `work_mode.rs`(새: `WorkMode`·쿠키 읽기·`WorkModeState`·`WorkModeScope`·`use_simple_view`·`WorkModeControl`과 알림 줄 — 확인 단계 없이 전환만), `app.rs`, `app_shell.rs`(제공·독립 자리·`shell-error-retry` 표시), `context_header.rs`(자리·`stays_in_simple` 둘), `section_scroll.rs` `remember_work_mode`, `i18n*`(키 전부 — 확인 문장 포함, `example_index` 2048부터), `lib.rs`, `style/tailwind.css`, `xtask/src/experience.rs` `SCOPE`, `test_support.rs`. 시험: Design Notes "시험" V1 줄. -- 모드가 보이고 바뀌고 기억되는 경로를 먼저 세운다(아직 아무것도 숨기지 않음).
+- [x] **V2 간단보기 게이트** `controls.rs`(`stays_in_simple`·간단보기 early return), `form.rs`(`FormRegion`·`FormShell` 숨김·표지), `work_mode.rs` `WriteRegion`, `section_scroll.rs` 드러내기 막음, Code Map "읽기 컨트롤 표시"의 곳(`workspace_nav`·`locale_switch`·`app_shell`·`refusal`·`context_header`·아홉 화면의 첫 읽기 `Read again`·`attention`·`private_facilitator`·`materials`·`expert_records`·`handoff_area` 내려받기·복사), Code Map "`WriteRegion`으로 감쌀 곳"(`sharing_preview`·`private_facilitator` `SelectionBox`·`agreement` 미리보기와 편집기·`handoff_area` 미리보기와 실행 영역·`home`). 첫 작업: Design Notes "재고 조사" 명령을 HEAD에 다시 돌려 Code Map 목록과 같은지 확인하고 표(파일·id·분류·근거)를 Implementation Notes에 적는다(다르면 그 차이만 규칙 R로 분류). -- 공용 컨트롤 한 곳에서 S-01..S-12 모든 표면에 적용; 표면 코드는 표시·감싸기만.
+- [x] **V3 편집 중 전환** `form.rs`(`FormModel::start`·`holds_input`, `FormStore::pending`, `use_form_store_with` 등록), `work_mode.rs`(`Held`·`HeldInputs`·`use_held_input`·`switch_step`·확인 영역·알림·포커스), 저장소 밖 상태 등록 — `home.rs`, `sharing_preview.rs`(`SharingState` :53), `agreement.rs`/`wording_refinement.rs`(공식화 미리보기·`Refinement` :170), `handoff_forms.rs`(`HandoffState` :647·`use_handoff_state_from` :714), `attention.rs`(읽음 표시 보존 요청 — `mark` :565). -- 실제 보존 상태를 알리고 고르게 한다.
+- [x] **V4 서버 접근 시험** `crates/server/tests/work_mode_access.rs`(새). -- 모드가 서버 판정을 바꾸지 않음을 HTTP 경계에서.
+- [x] **V5 e2e·문서** `e2e/support.ts`(Design Notes "e2e helper"), `e2e/work-mode.spec.ts`(새, 테스트 5개), `e2e/playwright.config.ts` `testMatch` :5(`client-relay-settings.spec.ts` 다음·`sharing-defaults.spec.ts` 앞), `README.md`(새 `### Work mode` 절(:517 앞): 시작값·쿠키 속성·전환이 제자리·숨기되 남김·확인 단계·서버가 모드를 모름·로그아웃 프레임엔 없음; :1165 → `79 spec files and 241 tests`, :1238 → `78 baseline specifications`; 새 스펙 설명(:1229 다음)), `CONVENTIONS.md`("App shell" :210에 모드 영역 자리·`WorkModeScope`; "Form conventions" :396에 `stays_in_simple` 분류 규칙 R·`WriteRegion`·`use_held_input` — 새 표면·컨트롤이 지켜야 할 규칙으로), `deferred-work.md`(Design Notes "남김"이 생길 때만). -- 모든 새 동작을 e2e로 단언하고 문서를 맞춘다.
 
 **Acceptance Criteria:**
 
@@ -132,6 +132,121 @@ deferred: []
 
 ## Implementation Notes
 
+### Resume implementation (2026-11-18)
+
+- Baseline remains `d14654ec5ecceafea92735937b8723dce0186475`. The resumed tree already contained the catalog/CSS, mode scope/control, shared gates and most outside-store registrations (V1/V2 plus V3 scaffolding). The unrelated untracked roadmap was left untouched. Nothing was staged or committed.
+- Completed the shared input registry as frame-owned reactive sources, with removal on drop, no temporary callback/slot collection allocations, and no fallback mode signal allocated when App already provides its choice. Fixed the resumed App provider's nested-hook panic: the choice signal is created before `use_context_provider`.
+- Completed member-authored starting-draft tracking, pending-first slot counting, home/sharing/agreement/handoff/read-mark mappings and the explicit confirmation/focus/cookie behavior. An official preview is counted once, not again as unsent while its owner's officialization is unconfirmed. Handoff date and acknowledgement drafts count; landing state does not.
+- Added the prescribed cookie, switch, mounted-form, control/reason, signed-out, placement/ID, Korean, SSR, topic-screen, selection and handoff-byte tests. The Korean confirmation/event tests live with the work-mode event harness; the handoff gate tests live with its existing full-screen fixture. Existing product authorization, reads, refresh/recovery, refusals, command identity and screen landings were not changed.
+- Added one real-router server access test, five browser scenarios and shared helpers, registered the new spec, and updated README/CONVENTIONS. The browser scenarios keep all existing specs unchanged, collect writes under bounded polling, capture full-work positive controls before absence checks and exercise 1440/default plus 390×844 floors. The overview allows an empty full-work sweep when its seed offers no remaining attention action, as the plan permits.
+- Browser execution, compose stacks and manual visual checks are delegated to the orchestrator by the assignment; none were run here. Static listing is **241 tests / 79 files**. TypeScript uses the existing `/tmp/tsenv` environment and ES2024; the seven pre-existing errors in `concept-relations.spec.ts` remain outside this ticket.
+
+### V2 inventory (Rule R)
+
+The three prescribed HEAD inventory commands were run before implementation; raw evidence is in `/tmp/view-mode-1210b/{action,raw,input}-inventory.txt`. The current read-control inventory is **26** explicit `stays_in_simple: true` sites: 23 reading/session/navigation sites plus the three mode decisions. All other ActionControl sites default to hidden.
+
+| File | ID(s) / area | Classification | Rule R evidence |
+|---|---|---|---|
+| `workspace_nav.rs` | `nav-toggle`, `sign-out` | keep | navigation / sign-out, not content authoring |
+| `locale_switch.rs` | `locale-switch` | keep | display language only |
+| `app_shell.rs`, `refusal.rs` | `shell-error-retry`, `topic-refresh-retry` | keep | failed-read recovery |
+| `context_header.rs` | `topic-read-again`, content-view buttons | keep | reads / view choice |
+| `topic_frame.rs`, `relation_list.rs`, `impact_review.rs`, `execution_records.rs` | first-read retries | keep | read only |
+| `artifact_panel.rs`, `handoff_area.rs`, `client_relay_area.rs`, `settings_area.rs`, `attention.rs` | first-read / attention-read retries | keep | read only |
+| `private_facilitator.rs` | panel toggle / close | keep | open already-permitted private reading |
+| `materials.rs` | material open/close, version open | keep | detail reading |
+| `expert_records.rs` | incoming retry | keep | read only |
+| `handoff_area.rs` | export download / copy | keep | existing bytes, no recording |
+| `work_mode.rs` | switch / keep / stay | keep | explicit presentation choice |
+| every other ActionControl | authoring, preview, sharing, read marks, settings, resend | hide | records or prepares a recording step |
+| `official.rs` | raw Reload / Retry official content | keep unchanged | both are reading; cleanup remains 12.19 |
+| `claim_form.rs` | raw authoring form | already gated | inside FormRegion |
+| `wording_refinement.rs` | raw editor | WriteRegion | mounted authoring editor |
+| `home.rs` | raw topic inputs/form description | WriteRegion | mounted authoring outside FormShell |
+| `sharing_preview.rs` | preview recipients; stop-sharing confirmation | WriteRegion | all are preparation/confirmation for sharing writes |
+| `private_facilitator.rs` | SelectionBox | WriteRegion | chosen sharing inputs |
+| `agreement.rs` | valid/invalid preview and refinement | WriteRegion | authoring/officialization preparation |
+| `handoff_area.rs` | PreviewResult / ExecutionArea | WriteRegion | preview/export stage; ExportResult and records remain reading |
+| `handoff_area.rs` | raw candidate checkboxes | already gated | inside FormShell |
+| `workspace_nav.rs`, `locale_switch.rs`, `login.rs` | raw forms/hidden transport inputs | unchanged | sign-out / language / signed-out sign-in |
+
+No new classification contradicts Code Map; hiding home explanatory text and stop-sharing confirmation follows the same Rule R. No render/effect-triggered recording command was found.
+
+### Defaults and build-time STOP outcomes
+
+All approved defaults 1–14 were retained: header-or-standalone placement; default-deny controls; private reading panel toggle kept; mounted hidden previews; unknown requests confirmable only in full work; ask only when held; script-written cookie; no cross-tab synchronization; link wording unchanged; language/sign-out kept; read marks/settings hidden; browser-level remembrance across sign-out; +1 spec/+5 tests/+1 baseline spec; high risk. No new unsettled product decision was introduced.
+
+- **B1:** not triggered by the static inventory: reading retries/details are retained; session creation/resumption is still writing and is not exempted. No new read path or permission exception was added.
+- **B2:** not triggered: no automatic recording command was found; mode never gates reads, live refresh, authorization or command eligibility.
+- **B3:** not triggered statically: existing browser specs were not edited; main/nav exact-text SSR and unavailable-screen comparisons pass. Browser compatibility remains the orchestrator's runtime gate.
+- **Approved V4 transport correction:** see Review Triage Log. No server product code changed.
+
+### Guard-removal evidence
+
+All 21 planned guards plus eight focused resumed-fix/mapping guards were disabled individually. Each listed behavior/runtime test failed (not compilation), then the file was restored with `edit` and compared byte-identically with its run-owned original. Logs: `/tmp/view-mode-1210b/guard-{1..29}.log`.
+
+| Guard | Failing test | Restore evidence |
+|---|---|---|
+| 1 | `the_mode_cookie_is_read_from_every_field_first_match_wins_unknown_is_full` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 2 | `the_mode_cookie_is_read_from_every_field_first_match_wins_unknown_is_full` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 3 | `a_write_control_is_not_drawn_in_the_simple_view` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 4 | `reading_controls_stay_in_the_simple_view` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 5 | `the_sign_in_screen_keeps_its_controls_whatever_the_mode` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 6 | `an_open_form_is_hidden_but_kept_in_the_simple_view` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 7 | `a_standing_form_is_hidden_but_kept_in_the_simple_view` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 8 | `a_write_region_is_hidden_but_mounted` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 9 | `a_target_hidden_by_the_simple_view_does_not_switch_the_content_view` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 10 | `held_input_counts_only_what_the_member_changed` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 11 | `held_input_counts_only_what_the_member_changed` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 12 | `a_request_without_a_known_result_is_counted_as_unconfirmed_not_as_input` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 13 | `switch_step_asks_only_when_something_is_held` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 14 | `the_registry_forgets_a_source_that_is_dropped` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 15 | `the_header_shows_the_work_mode_on_every_area` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 16 | `the_work_mode_region_is_outside_main_once_per_page` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 17 | `the_mode_is_announced_only_after_an_explicit_switch` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 18 | `the_share_selection_is_hidden_in_the_simple_view` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 19 | `the_handoff_preview_and_export_are_hidden_but_the_exported_bytes_stay` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 20 | `the_handoff_preview_and_export_are_hidden_but_the_exported_bytes_stay` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 21 | `held_handoff_counts_member_edits_delivery_drafts_and_unconfirmed_commands` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 22 | `the_app_renders_the_locale_of_the_request_cookie` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 23 | `the_signed_out_frame_has_no_work_mode` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 24 | `held_home_input_counts_only_unsent_or_unconfirmed` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 25 | `held_sharing_counts_selection_and_preview_but_not_twice_for_a_request` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 26 | `held_marks_count_pending_and_retained_requests_only_once` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 27 | `held_agreement_counts_changed_refinement_and_unconfirmed_requests` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 28 | `held_preview_counts_an_open_step_but_not_the_request_counted_by_its_owner` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+| 29 | `the_home_offers_no_topic_form_in_the_simple_view` | behavior/runtime test failure (exit 101); restored, `cmp` identical |
+
+### Final verification (2026-11-18)
+
+All commands exported `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`; cargo invocations were sequential. Full command output is under `/tmp/view-mode-1210b/`, with command/exit/wall-seconds recorded in `final-checks.tsv`. Wall time includes compilation; unit execution itself was 0.16s/0.36s/0.30s/0.69s for V1/V2/V3/full, and 0.02s for HTTP access. No browser runtime is included or claimed.
+
+| Check | Exit | Numeric result | Wall seconds | Log |
+|---|---:|---|---:|---|
+| V1 plan web-lib filters | 0 | 104 passed, 0 failed | 50 | `v1-final.log` |
+| V2 plan web-lib filters | 0 | 792 passed, 0 failed | 1 | `v2-final.log` |
+| V3 plan web-lib filters | 0 | 628 passed, 0 failed | 0 | `v3-final.log` |
+| `cargo test -p ideapot-web --features server --lib` | 0 | 1197 passed, 0 failed, 0 ignored | 1 | `web-lib-final.log` |
+| `cargo test -p ideapot-server --test work_mode_access` | 0 | 1 passed, 0 failed; 4 member commands and cookie-independent outsider read/submit refusals | 42 | `server-access-final.log` |
+| `cargo xtask experience-check --self-test` | 0 | 14 rules, planted violations detected, negative fixtures clean | 0 | `experience-self-final.log` |
+| `cargo xtask experience-check` | 0 | 0 violations / 1635 scoped items | 6 | `experience-final.log` |
+| `cargo xtask verify` | 0 | ALL GUARDS PASSED; 42 passing guard lines | 66 | `verify-final.log` |
+| `cargo fmt --check` | 0 | 0 formatting differences | 3 | `fmt-final.log` |
+| workspace all-target clippy, pg+turso, `-D warnings` | 0 | 0 warnings | 64 | `clippy-workspace-final.log` |
+| wasm32 web clippy, `-D warnings` | 0 | 0 warnings (server/test-only cookie parser cfg corrected after the initial dead-code failure) | 15 | `clippy-wasm-fixed.log` |
+| `npm --prefix e2e run check:helpers` | 0 | 0 violations / 79 spec files | 2 combined static seconds | `helpers-final.log` |
+| `npm --prefix e2e run check:helpers:self-test` | 0 | R1–R8 positive controls pass | included above | `helpers-self-final.log` |
+| Playwright `test --list`, dummy env incl. demo passwords and budget 1500 | 0 | 241 tests / 79 files; no browser launched | 3 | `playwright-list.log` |
+| TypeScript ES2024, `/tmp/tsenv`, all e2e | 2 | 0 new errors; exactly 7 acknowledged pre-existing `concept-relations.spec.ts` errors | included above | `tsc-final.log` |
+| new-spec structural selectors | 0 | 0; existing specs retain 23 `:scope >` lines | — | `new-spec-selector-hits.log` |
+| read-control inventory | 0 | 26 explicit keep sites, matching the table above | — | source inventory |
+| guard-removal checks | expected 101 each | 29 behavior/runtime failures; 29 restored byte-identically by `cmp` | 47–51 each | `guard-1.log` … `guard-29.log` |
+| repository handoff invariants | 0 | root `target/` absent; staged files 0 | — | final handoff command output |
+
+The TypeScript exception is the one explicitly identified in the assignment: lines 106, 220, 274, 352, 378, 406 and 419 in the unchanged `concept-relations.spec.ts`. They were not hidden, ignored or weakened. The assignment substitutes the stated narrow native/wasm clippy checks for the plan's extra per-batch cargo checks and reserves compose/browser/manual verification for the orchestrator. No new blocker remains.
+
+
+
 ## Plan Change Log
 
 - 2026-11-15 계획 결정: 사용자 승인 — USER-DECISION DEFAULTS 1–14를 쓰인 그대로 채택한다(모드 영역 자리, 기본 거부 게이트, 보조 패널 여닫기 남김, 미리보기 통째 숨김, 결과 불명 요청은 전체작업에서만 확인, 남은 것이 있을 때만 확인 단계, 클라이언트가 쓰는 `ip_work_mode` 쿠키, 탭 맞춤 없음, 링크 문구 그대로, 로그아웃·표시 언어 남김, 읽음 표시·알림 설정 숨김, 브라우저 단위 기억, 새 스펙 하나 +1/+5/+1, 위험 `high`).
@@ -139,6 +254,12 @@ deferred: []
 - 2026-11-16 계획 갱신(사용자 결정 없음): 12.16·12.20·12.17·12.18이 커밋된 HEAD `2d89f16`에 맞춰 모든 의존 이름·줄을 `git show HEAD:`·`git grep HEAD`로 다시 확인했다. 바뀐 것: (1) 표기 — plan-only 의존 이름 없음, 계약의 옛 줄 번호는 그대로 두고 Code Map이 정본. (2) Code Map 전부 새 줄(`form.rs` 6697줄 — `FormToggle` :1347·`FormRegion` :1399·`FormDisclosure`/`FormDisclosureView` :1427/:1466·`FormShell` :1506(`blocked_by`)·`FormModel` :1763·`FormStore` :2108·`use_form_store_with` :2269; `app_shell.rs`에서 `AreaHeading` 없어짐; `context_header.rs` 아홉 화면; i18n 2048부터). (3) 읽기 컨트롤 표시를 확정(아홉 화면의 첫 읽기 `Read again`, attention `Read again`, 전달 `Download JSON`·`Copy JSON` 추가)하고 사라지는 `ActionControl`을 전부 나열; e2e 허용 목록에 원시 읽기 버튼 `Reload official content`·`Retry official content` 추가. (4) `WriteRegion` 대상 추가 — 패널 공유 선택 `SelectionBox`(`CheckOption`이라 기본 거부에 안 걸림), 12.17 전달 `PreviewResult`·`ExecutionArea`(USER-DECISION 4를 전달 미리보기에 그대로 적용), 공식화 미리보기·편집기 줄 확정; HEAD에 없는 `command.rs` 원시 복구 버튼 항목 삭제. (5) 저장소 밖 보존 입력 등록에 `HandoffState`·attention 읽음 표시 보존 요청 추가. (6) 모드 상태 줄을 live region이 아니게 바꾸고 명시 전환 뒤에만 채우는 `#work-mode-announce`를 둠(살아 있는 접근 취소로 header → 독립 자리로 다시 그려질 때 아무것도 알리지 않음 — 12.18 "도착 거절은 알리지 않는다"). (7) 12.17·12.18 리뷰 교훈을 Design Notes "리뷰 교훈 적용"과 시험·스펙에 반영(스펙 5에 살아 있는 취소·같은 자리 회복 추가, 확인 문장의 역할 단언, `expect.poll` 수집). (8) e2e 수치: 78 files / 236 tests / `existing` 77 → **79 / 241 / 78**. (9) 시드·열기 helper를 커밋된 이름으로(`openConcepts`·`openImpactReview`·`openArtifacts`·`openHandoff`·`openClientRelay`·`openSettings`·`seedMembersTopic` 등) 바꾸고 S-06·S-09·S-10·S-11·S-12 양성 대조 이름을 정확히 적음. 고정된 `<intent-contract>`, 승인된 USER-DECISION 1–14, 빌드 중 STOP B1–B3는 그대로. 새 STOP 없음.
 
 ## Review Triage Log
+- 2026-11-18 — **Approved transport correction (Main):** the plan's literal `POST /api/submit_workbench` answered **405** because Dioxus registers a signature-hashed path. `read_topic_workbench` is `#[cfg(feature = "server")]` only, not `#[server]`; the real HTTP read is `read_topic_workbench_reflected`. V4 resolves real registered endpoints from the Dioxus inventory, exercises the reflected HTTP read with a successful member-read positive control, compares outsider status/body bytes across all four cookies, and confirms all four successful commands by the owner's direct read. The fixture supplies both the task-local principal and request extension, as production auth does (Dioxus dispatch can cross a task boundary). No product endpoint or signature was changed.
+- 2026-11-18 — Initial V1 filter exposed the resumed App's nested `use_signal` inside `use_context_provider` (hook borrow panic); the signal now precedes the provider, covered by guard 22. A proposed extra login-route condition survived mutation because AppLayout already owns that boundary; the redundant condition was removed instead of retaining dead weight. Guard 23 disables the real AppLayout identity filter and fails the signed-out-frame test.
+- 2026-11-18 — Wasm clippy exposed that cookie parsing is server/test-only (the browser hydrates the server-cached mode). Both parser methods now compile only under `cfg(any(feature = "server", test))`, rather than suppressing dead-code warnings or adding a browser-only cookie read. The corrected wasm clippy passed with 0 warnings.
+
+- 2026-11-19 — **리뷰 라운드 1(4관점) 수정.** (F1, P2×2 중복) 보유 입력 레지스트리가 스토어 밖 요청 소유자 넷을 빠뜨렸다: 보조 패널 세션 동작(`opening`/`resuming`, `held_by_session`), 문구 제안 요청(`held_by_suggestion`), 전문가 주고받기(`sent_actions`·`answer_withdrawals`, `held_by_experts`), 온라인 재수입(`held_by_import`). 넷 모두 `use_held_input`으로 등록 — 결과 불명·진행 중 요청 하나당 패널의 미확정 한 단계로 센다(확정 거절은 세지 않음). 각 헬퍼 단위 테스트 추가. (F2, P2×2 중복) 공유 정책 기본값이 닫힌 폼에 자동 적용될 때 시작 기준점이 안 따라가 미접촉 폼도 미전송 입력으로 물었다: `FormModel::edit_implied`(미접촉 폼만 기준점이 따라감)을 만들고 `AudienceDefault`를 그 경로로 보낸다. 회귀 테스트(미접촉·명시적 선택 후·등록 성공 후 재적용·이미 수정된 폼). (F3, P2) 공식 미리보기와 그 안에서 연 문구 다듬기가 두 단계로 세졌다: `held_by_preview`가 공식화·다듬기 요청 및 다듬기 입력을 한 단계로 병합(미확정 우선). 테스트 갱신. (F4, P3) README의 "모든 기기에서 Full work로 시작" 문장을 기억된 쿠키 우선으로 수정.
+
 
 ## Design Notes
 
@@ -320,3 +441,20 @@ pub(crate) fn switch_step(current: WorkMode, held: Held) -> SwitchStep {
 - **B3 — 기존 e2e 단언 변경 필요.** 모드 영역 추가로 기존 단언이 깨진다. (a) 모드 영역 자리를 옮겨(여전히 `main` 밖) 단언을 그대로 둔다 — **기본**; (b) 그 단언을 같은 강도로 옮긴다 — Notes에 이유.
 
 **의존 이름(모두 확인(HEAD) `2d89f16` — plan-only 의존 없음).** `controls::{ActionControl :37, InputControl :109(readonly :122), ChoiceGroup :260, CheckOption :298, FeedbackMessage :441}`; `form::{FormStatus :109(Refused), use_landing :1266, FormOutcome :1322, opener_reason_id :1337, FormToggle :1347, FormRegion :1399, FormDisclosure :1427, FormDisclosureView :1466, FormShell :1506(blocked_by·submit_note·described_by), FormSpec :1655, FormModel :1763(draft·following·retry·uploading·generation; reset :1799·unsettled :1814·settle :2001), action_offered :2058, FormStore :2108(answers·owner·send; unsettled :2331), use_form_store_with :2269, Landing::hidden_by_official_view :525, 시험 DocDraft :5673·after_success :5809}`; `section_scroll::{scroll_into_view_when_drawn :11, scroll_to_location_hash_when_drawn :22, focus_element_when_settled :161, reveal_fragment_in_relied_evidence :199}`; `context_header::{TopicContext :55·provide :67, is_topic_screen :95, ContextHeader :110, ReadAgain :167, ContextViews :185, RefusedTopic :232}`; `app_shell::{AppLayout :50, ShellFrame :82, ShellErrorScreen :177}`; `app::App :6`; `i18n::{Text :6878, use_text :6908, request_locale :6916}`(마지막 `example_index` 2047 :9005); wire `UiLocale::from_cookie_fields` `locale.rs:42`; `workspace_nav::NavToggle :314`(`nav-toggle` :319, `sign-out` :511); `refusal::use_refusal_announced :56`; `topic_frame::{FrameRead :110, FrameLatch :155, use_panel_read_while :583, use_plain_panel_read_while :928, PanelFrame :1172, use_frame_refusal :1224, TopicFrameState :1460}`; `private_facilitator::{PanelToggle :246, SelectionBox :461}`; `sharing_preview::SharingState :53`; `agreement.rs` 미리보기 :536·:578–:718·편집기 :719–:723; `wording_refinement::{Refinement :170, RefinementEditor :474}`; `handoff_forms::{MemberEdits :206, HandoffState :647, use_handoff_state_from :714}`; `handoff_area::{HandoffBody :290, ExecutionArea :609}`; `artifact_forms::{DraftLandings :945, KindLandings :962}`; `client_relay_forms::RelayLandings :3984`; `attention.rs` 읽음 표시 `mark` :565; `test_support::{RoutedApp :45, render_routed :85}`; server `app_router_with_state` `lib.rs:65`, `auth.rs:171`, `operational_routes.rs:12`, `topic_workbench_access.rs:84·:92·:161·:183`; web `submit_workbench` `workbench.rs:160`·`read_topic_workbench` :54; application `with_request_principal`. e2e `support.ts`: Code Map "e2e" 줄. 화면 모듈(표시·감싸기 대상): `relation_list.rs`·`concept_forms.rs`(12.11), `impact_review.rs`·`impact_forms.rs`·`execution_records.rs`·`reconsideration_records.rs`·`participation_scope.rs`(12.16), `attention.rs`(12.20), `artifact_panel.rs`·`artifact_forms.rs`·`handoff_area.rs`·`handoff_forms.rs`(12.17), `client_relay_area.rs`·`client_relay_forms.rs`·`settings_area.rs`·`settings_forms.rs`(12.18).
+
+## Auto Run Result
+
+- 결과: 12.10 구현 완료. baseline `d14654e`.
+- 변경 요약: 간단보기/전체작업 전환을 모든 표면(S-01..S-12)에 한 번에 적용 — `ip_work_mode` 쿠키(SSR·수화 공유), 모드 영역(컨텍스트 헤더 끝/홈 standalone), `ActionControl.stays_in_simple`, `WriteRegion`(숨겨도 마운트 유지 — 초안·보존 요청 복귀 시 그대로), `HeldInputs` 보유 입력 레지스트리(확인 단계는 숨길 것이 있을 때만), `#work-mode-announce`(명시적 전환 시에만 발화), 분류 규칙 R(읽기 컨트롤 유지 26곳·쓰기 컨트롤 숨김 전수), 폼·요청 소유자의 보유 등록, 실제 인벤토리 경로를 쓰는 V4 인가 테스트(`crates/server/tests/work_mode_access.rs`), 새 e2e `work-mode.spec.ts`(5 tests). README·CONVENTIONS·xtask SCOPE 갱신.
+- 리뷰: 4관점(F1–F4) + 패치 검증 2회(G1–G2, H1–H3). 구현 모델(sonnet)이 게이트 중 계정 한도로 소실된 뒤 수정은 오케스트레이터가 직접, 검증은 sol 리뷰로 분리 유지(사용자 승인 2026-11-19).
+  - F1 보유 입력 레지스트리 미등록 4소유자(보조 패널 세션 동작·문구 제안·전문가 주고받기·온라인 재수입) 등록 + 단위 테스트. F2 정책 기본값이 기준점을 못 따라가 미접촉 폼 거짓 경고 → `FormModel::edit_implied`. F3 공식 미리보기+문구 다듬기 이중 계수 → `held_by_preview` 병합. F4 README 기본 문장. G1 전문가 보유 요청 개수 세기(판넬 1단계 → 요청마다 1). G2 늦은 기본값의 기준점 필드 단위 반영(회원 입력 지운 뒤 거짓 경고 제거).
+  - H1–H3(게이트 실패, e2e): `signOut` 헬퍼가 좁은 폭 접힘 내비를 먼저 열게 수정(H1), 참여 이의 제기 컨트롤은 비관련 구성원(컨설턴트)의 양성 대조로 이동(H2 — 서버 `viewer_may_raise` 규칙: 관련 구성원은 표시 안 됨), 이해 영역은 콘텐츠 뷰 토글이 원래 없으므로 부재를 양성 대조로 단언·결정 영역 플로어에서 `decisionPanel` 제외(topic-screen 스펙의 기존 관례와 동일)(H3), 라이브 거절의 `role="alert"`는 래퍼에 있으므로 래퍼 단언으로 수정.
+- 검증:
+  - 전체 게이트(리뷰 수정 전 트리): fmt·clippy(3종)·workspace_test·local_blob·extraction·xtask_verify·wasm_build/clippy·license 통과. s3_blob·pg_ignored·conformance는 보조 컨테이너(pg186·rustfs)가 30시간 전 비정상 종료(255)해 실패 → 재기동 후 3단계만 재실행하여 모두 통과(환경 원인, 코드 무관).
+  - e2e(게이트): PG 235 통과/4 실패(3=work-mode, 1=invariant-impact:33 알려진 플레이크), Turso 235/4(3=work-mode, 1=answer-reuse:117 플레이크). work-mode 3건은 위 H1–H3으로 수정 후 표적 재실행: PG 5 통과, Turso 5 통과. answer-reuse Turso 단독 4 통과, invariant-impact PG 단독 1 통과.
+  - 최종 트리 Rust: web lib 1202, experience-check 0/1639 + self-test, verify, fmt, clippy pg·wasm 0 경고. F1–F3 guard-removal 증명(변이 시 해당 테스트 실패, cmp 동일 복원). F1 등록 배선 자체는 관례대로 순수 헬퍼 테스트만.
+  - e2e 정적: check:helpers 0/79 + self-test, --list 241 tests / 79 files, tsc(work-mode.spec·support) 오류 없음.
+- 한계:
+  - 전체 게이트는 리뷰 수정 전 트리 기준(사용자 결정: 리뷰와 병렬). 수정 후 work-mode·플레이크 2종만 표적 재실행으로 마감했다.
+  - 수동 시각 확인(1440×900, 390×844, `ip_locale=ko`)·`[budget]` 미수행. F1 등록 배선의 변이 증명 없음.
+  - 게이트의 s3/pg/conformance 3단계는 환경(컨테이너) 원인이었고 재실행으로만 확인.

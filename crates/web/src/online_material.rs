@@ -738,6 +738,17 @@ pub(crate) struct OnlineMaterial {
     pub(crate) send_import: Callback<ImportOnlineMaterialAgainRequestWire>,
 }
 
+/// What the simple view would hide of the import-again request: one on its
+/// way or without a confirmed result is one unconfirmed step.
+fn held_by_import(
+    retry: &crate::command::Retry<ImportOnlineMaterialAgainRequestWire>,
+) -> crate::work_mode::Held {
+    crate::work_mode::Held {
+        unsent: 0,
+        unconfirmed: u32::from(retry.pending || retry.unknown),
+    }
+}
+
 /// Owns the controller and the send path in the calling (page-level)
 /// component and offers them to the records below it.
 pub(crate) fn use_online_material(
@@ -786,6 +797,9 @@ pub(crate) fn use_online_material(
             }
         });
     });
+    // An import the page keeps — on its way or without a confirmed result —
+    // is a step the simple view would hide.
+    crate::work_mode::use_held_input(move || held_by_import(&import.retry.read()));
     let state = OnlineMaterial {
         topic_id,
         import,
@@ -1496,5 +1510,31 @@ mod tests {
             PreviewStart::Invalid(OnlineField::Source)
         );
         assert!(!empty.draft.previewing);
+    }
+
+    #[test]
+    fn an_import_without_a_confirmed_result_is_one_unconfirmed_step() {
+        use crate::command::Failure;
+        use crate::work_mode::Held;
+        let step = Held {
+            unsent: 0,
+            unconfirmed: 1,
+        };
+        let mut retry = crate::command::Retry::<ImportOnlineMaterialAgainRequestWire>::new();
+        assert_eq!(held_by_import(&retry), Held::default());
+        let first = retry.submit(0, |_| ImportOnlineMaterialAgainRequestWire {
+            topic_id: Uuid::from_u128(1),
+            material_id: Uuid::from_u128(2),
+            expected_version: 1,
+            command_id: Uuid::nil(),
+        });
+        assert!(first.is_some(), "sent");
+        assert_eq!(held_by_import(&retry), step);
+        // An unknown outcome keeps the step; a definite refusal ends it.
+        retry.failed(&Failure::Unknown);
+        assert_eq!(held_by_import(&retry), step);
+        retry.failed(&Failure::Rejected("no".into()));
+        retry.request = None;
+        assert_eq!(held_by_import(&retry), Held::default());
     }
 }

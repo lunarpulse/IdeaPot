@@ -48,6 +48,7 @@ pub(crate) fn RoutedApp(
     identity: Option<ideapot_wire::SignedInWire>,
     #[props(default)] topics: Option<Vec<ideapot_wire::TopicListItemWire>>,
     #[props(default)] refusal: Option<crate::refusal::Refusal>,
+    #[props(default)] mode: Option<crate::work_mode::WorkMode>,
 ) -> Element {
     use_hook(|| provide_history_context(Rc::new(MemoryHistory::with_initial_path(&path))));
     use_context_provider(|| locale);
@@ -57,6 +58,10 @@ pub(crate) fn RoutedApp(
     }
     if let Some(refusal) = refusal {
         use_context_provider(|| crate::routes::SeededRefusal(refusal));
+    }
+    if let Some(mode) = mode {
+        let chosen = use_signal(|| mode);
+        use_context_provider(|| crate::work_mode::WorkModeState { chosen });
     }
     rsx! { Router::<crate::routes::Route> {} }
 }
@@ -76,6 +81,7 @@ pub(crate) fn render_refused(
             identity,
             topics,
             refusal: Some(crate::refusal::Refusal::TopicUnavailable),
+            mode: None,
         },
     );
     vdom.rebuild_in_place();
@@ -96,6 +102,26 @@ pub(crate) fn render_routed_with_topics(
     identity: Option<ideapot_wire::SignedInWire>,
     topics: Option<Vec<ideapot_wire::TopicListItemWire>>,
 ) -> String {
+    render_routed_with_mode(path, locale, identity, topics, None)
+}
+
+/// The same in a work mode (`None`: no mode provided, which is full work).
+pub(crate) fn render_routed_in(
+    path: &str,
+    locale: ideapot_wire::UiLocale,
+    identity: Option<ideapot_wire::SignedInWire>,
+    mode: Option<crate::work_mode::WorkMode>,
+) -> String {
+    render_routed_with_mode(path, locale, identity, None, mode)
+}
+
+pub(crate) fn render_routed_with_mode(
+    path: &str,
+    locale: ideapot_wire::UiLocale,
+    identity: Option<ideapot_wire::SignedInWire>,
+    topics: Option<Vec<ideapot_wire::TopicListItemWire>>,
+    mode: Option<crate::work_mode::WorkMode>,
+) -> String {
     let mut vdom = VirtualDom::new_with_props(
         RoutedApp,
         RoutedAppProps {
@@ -104,6 +130,7 @@ pub(crate) fn render_routed_with_topics(
             identity,
             topics,
             refusal: None,
+            mode,
         },
     );
     vdom.rebuild_in_place();
@@ -672,4 +699,28 @@ pub(crate) fn provide_frame_artifacts(
         settings_forms,
         share_material,
     })
+}
+
+/// Mounts common controls in a signed-in (or signed-out) work-mode scope.
+#[component]
+pub(crate) fn ModeHarness(
+    mode: crate::work_mode::WorkMode,
+    #[props(default = true)] applies: bool,
+    #[props(default = ideapot_wire::UiLocale::En)] locale: ideapot_wire::UiLocale,
+    children: Element,
+) -> Element {
+    let chosen = use_signal(|| mode);
+    let applies = use_signal(|| applies);
+    use_context_provider(|| locale);
+    use_context_provider(|| crate::work_mode::WorkModeScope { chosen, applies });
+    rsx! { {children} }
+}
+
+/// A mode provider for existing frame harnesses, without changing their props.
+pub(crate) fn provide_mode_root(vdom: &mut VirtualDom, mode: crate::work_mode::WorkMode) {
+    let scope = vdom.in_scope(ScopeId::ROOT, || crate::work_mode::WorkModeScope {
+        chosen: Signal::new(mode),
+        applies: Signal::new(true),
+    });
+    vdom.provide_root_context(scope);
 }

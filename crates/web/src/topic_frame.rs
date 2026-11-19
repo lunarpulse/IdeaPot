@@ -1595,6 +1595,7 @@ pub(crate) fn AreaPending() -> Element {
                 }
                 ActionControl {
                     id: "topic-read-again-first",
+                    stays_in_simple: true,
                     label: t.get(Msg::ReadAgain).into_owned(),
                     kind: ActionKind::Secondary,
                     onclick: move |_| {

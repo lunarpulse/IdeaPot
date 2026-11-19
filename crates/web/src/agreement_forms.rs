@@ -762,6 +762,22 @@ pub(crate) struct AgreementForms {
     send_refinement: Callback<AgreementCommandWire>,
 }
 
+/// What the simple view would hide of the frame's agreement state: an
+/// officialization or a refinement on its way or without a known result is one
+/// unconfirmed request each; otherwise a refinement the member has changed is
+/// one unsent form. (An open preview is the screen's, counted there.)
+pub(crate) fn held_by_agreement(
+    official: &OfficializationState,
+    refinement: Option<&Refinement>,
+) -> crate::work_mode::Held {
+    let unconfirmed = u32::from(official.pending || official.unknown)
+        + refinement.map_or(0, |editor| u32::from(editor.pending || editor.unknown));
+    crate::work_mode::Held {
+        unsent: u32::from(unconfirmed == 0 && refinement.is_some_and(Refinement::holds_input)),
+        unconfirmed,
+    }
+}
+
 /// The stores and requests of the S-08 screen, created once per topic by the
 /// topic frame; a confirmed submission starts the agreement read again
 /// (`revision`).
@@ -854,6 +870,9 @@ pub(crate) fn use_agreement_forms(revision: Signal<u64>) -> AgreementForms {
                 }
             }
         });
+    });
+    crate::work_mode::use_held_input(move || {
+        held_by_agreement(&officialization.read(), refinement.read().as_ref())
     });
     AgreementForms {
         propose,
@@ -1296,6 +1315,45 @@ pub(crate) mod tests {
     use crate::form::Submission;
     use crate::member_states::tests::{agreement, decision, member};
     use ideapot_wire::UiLocale;
+
+    #[test]
+    fn held_agreement_counts_changed_refinement_and_unconfirmed_requests() {
+        use crate::wording_refinement::RefinementBase;
+        use crate::work_mode::Held;
+        let mut official = OfficializationState::default();
+        assert_eq!(held_by_agreement(&official, None), Held::default());
+        let mut editor = Refinement::start(RefinementBase::from_decision(1, &decision()));
+        assert_eq!(held_by_agreement(&official, Some(&editor)), Held::default());
+        editor.reason = "Member change".into();
+        assert_eq!(
+            held_by_agreement(&official, Some(&editor)),
+            Held {
+                unsent: 1,
+                unconfirmed: 0
+            }
+        );
+        for unknown in [false, true] {
+            official = OfficializationState::default();
+            editor.pending = !unknown;
+            editor.unknown = unknown;
+            assert_eq!(
+                held_by_agreement(&official, Some(&editor)),
+                Held {
+                    unsent: 0,
+                    unconfirmed: 1
+                }
+            );
+            official.pending = !unknown;
+            official.unknown = unknown;
+            assert_eq!(
+                held_by_agreement(&official, Some(&editor)),
+                Held {
+                    unsent: 0,
+                    unconfirmed: 2
+                }
+            );
+        }
+    }
 
     const TOPIC: Uuid = Uuid::from_u128(100);
 

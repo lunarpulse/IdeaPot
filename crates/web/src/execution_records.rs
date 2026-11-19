@@ -275,6 +275,7 @@ pub(crate) fn ExecutionsSection(topic_id: Uuid) -> Element {
                     }
                     ActionControl {
                         id: "executions-read-again-first",
+                        stays_in_simple: true,
                         label: t.get(Msg::ReadAgain).into_owned(),
                         kind: ActionKind::Secondary,
                         onclick: move |_| {

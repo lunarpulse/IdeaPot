@@ -23,6 +23,7 @@ pub(crate) fn LocaleSwitch(return_to: String) -> Element {
             input { r#type: "hidden", name: "return_to", value: "{return_to}" }
             ActionControl {
                 id: "locale-switch",
+                stays_in_simple: true,
                 label: t.get(Msg::LocaleSwitchAction).into_owned(),
                 kind: ActionKind::Secondary,
                 submit: true,

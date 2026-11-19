@@ -420,6 +420,11 @@ const SCOPE: &[ScopeEntry] = &[
         items: None,
         checks: Checks::SurfaceCodes,
     },
+    ScopeEntry {
+        path: "crates/web/src/work_mode.rs",
+        items: None,
+        checks: Checks::Both,
+    },
 ];
 
 /// Locale vocabulary: only the locale files may name it (L1).

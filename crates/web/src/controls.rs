@@ -33,6 +33,12 @@ fn join_ids<const N: usize>(ids: [Option<String>; N]) -> Option<String> {
 /// is the same state when the reason is already said by an element the
 /// control is `described_by` (no second sentence is drawn).
 /// `pressed` makes it a toggle button (`aria-pressed`).
+///
+/// The simple view (read-only, see `work_mode`) draws no action control — the
+/// button and its reason sentence are not drawn — unless the control
+/// `stays_in_simple`: reading, moving, changing the view, and the mode switch
+/// itself. A control that records, or prepares, opens or confirms a step that
+/// records, never stays (the default: a forgotten write button hides itself).
 #[component]
 pub fn ActionControl(
     id: String,
@@ -48,9 +54,14 @@ pub fn ActionControl(
     #[props(default)] controls: Option<String>,
     #[props(default)] pressed: Option<bool>,
     #[props(default)] lang: Option<&'static str>,
+    #[props(default)] stays_in_simple: bool,
     #[props(default)] onclick: Option<EventHandler<MouseEvent>>,
     #[props(default)] onmounted: Option<EventHandler<MountedEvent>>,
 ) -> Element {
+    let simple = crate::work_mode::use_simple_view();
+    if simple && !stays_in_simple {
+        return rsx! {};
+    }
     let blocked = blocked || blocked_reason.is_some();
     let text = match (busy, busy_label) {
         (true, Some(busy_label)) => busy_label,
@@ -1284,6 +1295,59 @@ mod tests {
             assert!(input.contains("id=\"material-file\""), "{input}");
             assert!(input.contains("type=\"file\""), "{input}");
             assert_eq!(input.contains("aria-invalid=\"true\""), error, "{input}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod work_mode_tests {
+    use super::*;
+    use crate::{test_support::ModeHarness, work_mode::WorkMode};
+
+    fn draw(mode: WorkMode, applies: bool, reading: bool) -> String {
+        dioxus_ssr::render_element(rsx! {
+            ModeHarness { mode, applies,
+                ActionControl {
+                    id: "test-action",
+                    label: "Test action",
+                    kind: ActionKind::Secondary,
+                    blocked_reason: "Visible reason",
+                    stays_in_simple: reading,
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn a_write_control_is_not_drawn_in_the_simple_view() {
+        let full = draw(WorkMode::Full, true, false);
+        assert!(full.contains("id=\"test-action\""), "{full}");
+        assert_eq!(
+            full.matches("id=\"test-action-reason\"").count(),
+            1,
+            "{full}"
+        );
+        let simple = draw(WorkMode::Simple, true, false);
+        assert!(!simple.contains("test-action"), "{simple}");
+        assert!(!simple.contains("Visible reason"), "{simple}");
+    }
+
+    #[test]
+    fn reading_controls_stay_in_the_simple_view() {
+        let html = draw(WorkMode::Simple, true, true);
+        assert!(html.contains("id=\"test-action\""), "{html}");
+        assert_eq!(
+            html.matches("id=\"test-action-reason\"").count(),
+            1,
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_sign_in_screen_keeps_its_controls_whatever_the_mode() {
+        for mode in [WorkMode::Full, WorkMode::Simple] {
+            let html = draw(mode, false, false);
+            assert!(html.contains("id=\"test-action\""), "{html}");
         }
     }
 }

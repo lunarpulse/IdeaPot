@@ -166,6 +166,24 @@ pub(crate) struct ExpertState {
     pub(crate) incoming_landing: Signal<OnDemand>,
 }
 
+/// What the simple view would hide of the expert exchanges: every request
+/// the panel keeps — sending a saved request or withdrawing an answer, on
+/// its way or without a confirmed result — is one unconfirmed step each
+/// (the forms' stores report their own input).
+fn held_by_experts(
+    sent: &BTreeMap<Uuid, Retry<SentAction>>,
+    withdrawals: &BTreeMap<Uuid, Retry<ExpertExchangeCommandWire>>,
+) -> crate::work_mode::Held {
+    fn kept<T>(retry: &Retry<T>) -> u32 {
+        u32::from(retry.pending || retry.unknown)
+    }
+    crate::work_mode::Held {
+        unsent: 0,
+        unconfirmed: sent.values().map(kept).sum::<u32>()
+            + withdrawals.values().map(kept).sum::<u32>(),
+    }
+}
+
 /// The state of the expert requests, created once per topic by the topic
 /// frame; a confirmed request or "send now" reads the session again
 /// (`session_revision`: its question budget changed).
@@ -309,6 +327,12 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
                 }
             }
         });
+    });
+    // An exchange the panel keeps — sending a saved request or withdrawing
+    // an answer, on its way or without a confirmed result — is a step the
+    // simple view would hide; the forms' stores report their own.
+    crate::work_mode::use_held_input(move || {
+        held_by_experts(&sent_actions.read(), &answer_withdrawals.read())
     });
     ExpertState {
         forms,
@@ -1099,6 +1123,7 @@ pub(crate) fn IncomingExpertRequestSection(
                 div { class: "action-row",
                     ActionControl {
                         id: "incoming-expert-requests-retry",
+                        stays_in_simple: true,
                         label: t.get(Msg::RetryExpertRequests).into_owned(),
                         kind: ActionKind::Secondary,
                         onclick: move |_| onretry.call(()),
@@ -2713,5 +2738,59 @@ mod tests {
         assert!(cursors(&["c1", "c1"]).contains("new=[true, false] revision=0"));
         assert!(cursors(&["c1", "c2"]).contains("new=[true, true] revision=1"));
         assert!(cursors(&["c1", "c2", "c2", "c3"]).contains("revision=2"));
+    }
+
+    #[test]
+    fn every_kept_expert_exchange_is_one_unconfirmed_step_each() {
+        use crate::work_mode::Held;
+        let step = Held {
+            unsent: 0,
+            unconfirmed: 1,
+        };
+        let two = Held {
+            unsent: 0,
+            unconfirmed: 2,
+        };
+        let mut sent = BTreeMap::new();
+        let mut withdrawals = BTreeMap::new();
+        assert_eq!(held_by_experts(&sent, &withdrawals), Held::default());
+        let mut on_way = Retry::<SentAction>::new();
+        let withdrawal = SentAction::Withdraw {
+            session_id: "s".into(),
+            request_id: "r".into(),
+            command_id: Uuid::nil(),
+        };
+        let first = on_way.resubmit(0, withdrawal.clone());
+        assert!(first.is_ok(), "sent");
+        sent.insert(id(1), on_way);
+        assert_eq!(held_by_experts(&sent, &withdrawals), step);
+        let mut unknown = Retry::<ExpertExchangeCommandWire>::new();
+        let _ = unknown.resubmit(
+            0,
+            ExpertExchangeCommandWire {
+                topic_id: "t".into(),
+                request_id: "r".into(),
+                command_id: String::new(),
+            },
+        );
+        unknown.failed(&crate::command::Failure::Unknown);
+        withdrawals.insert(id(2), unknown);
+        // Both lists held at once: one step per kept request.
+        assert_eq!(held_by_experts(&sent, &withdrawals), two);
+        // A definite refusal keeps nothing.
+        let mut refused = Retry::<SentAction>::new();
+        let _ = refused.resubmit(0, withdrawal);
+        refused.failed(&crate::command::Failure::Rejected("denied".into()));
+        let none = BTreeMap::new();
+        assert_eq!(
+            held_by_experts(&refused_as_map(refused), &none),
+            Held::default()
+        );
+    }
+
+    fn refused_as_map(retry: Retry<SentAction>) -> BTreeMap<Uuid, Retry<SentAction>> {
+        let mut map = BTreeMap::new();
+        map.insert(id(3), retry);
+        map
     }
 }
