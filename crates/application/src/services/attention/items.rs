@@ -83,7 +83,7 @@ fn impact_link(read: &TopicRead<'_>, source: Option<Uuid>) -> AttentionLinkWire 
 
 fn impact_link_to(anchor: String) -> AttentionLinkWire {
     AttentionLinkWire {
-        label: "Review the impact (S-09)".into(),
+        label: "Review the impact".into(),
         anchor,
         screen: AttentionScreenWire::Impact,
     }
@@ -1102,7 +1102,7 @@ pub(super) fn scope_objection_items(read: &TopicRead<'_>) -> Result<Vec<Draft>, 
             .iter()
             .any(|(_, judgment)| judgment.party == read.viewer);
         let scope_link = || AttentionLinkWire {
-            label: "Open the participation objection (S-09)".into(),
+            label: "Open the participation objection".into(),
             anchor: format!("impact-scope-objection-{number}"),
             screen: AttentionScreenWire::Impact,
         };
@@ -1337,7 +1337,7 @@ fn changed_context_items(
         );
         item.links = vec![
             client_relay_link(
-                "Open the client statement (S-11)",
+                "Open the client statement",
                 format!("client-statement-{number}"),
             ),
             impact_link(read, Some(record.header.event_id)),
@@ -1392,7 +1392,7 @@ fn review_item(
     let impact = match (&recorded.outcome, marked) {
         (ClientReviewOutcome::Accepted, _) => format!("The client's acceptance is recorded only for official version {v}. It does not change the team's agreement or the official content."),
         (ClientReviewOutcome::ConditionallyAccepted { .. }, _) => {
-            format!("The client's acceptance is recorded only for official version {v}. It does not change the team's agreement or the official content. The client's conditions are in the client relay (S-11).")
+            format!("The client's acceptance is recorded only for official version {v}. It does not change the team's agreement or the official content. The client's conditions are in the client relay.")
         }
         (_, Some(t)) => format!("It changed the existing context at Topic v{t}. Understanding checks and decision statements from before it are no longer current."),
         (_, None) => "It is not marked as changing the existing context, so the topic, its agreement and its official content are unchanged.".into(),
@@ -1417,7 +1417,7 @@ fn review_item(
         ],
     );
     item.links = vec![client_relay_link(
-        "Open the client response (S-11)",
+        "Open the client response",
         format!("client-review-{n}"),
     )];
     if marked.is_some() {
@@ -1484,7 +1484,7 @@ fn answer_items(read: &TopicRead<'_>, state: &ClientRelayState) -> Vec<Draft> {
             ],
         );
         item.links = vec![client_relay_link(
-            "Open the client's answer (S-11)",
+            "Open the client's answer",
             format!("client-statement-{s}"),
         )];
         items.push(item);

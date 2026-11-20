@@ -819,14 +819,6 @@ pub async fn check_topic_breadth_depth(
     session_payload(view).await
 }
 
-/// What the server says of a review of key-question proposals it refuses:
-/// the proposals are out of date or gone, or the state they were reviewed
-/// against has moved (the screens say their own sentence for each, and
-/// compare only with these).
-pub(crate) const PROPOSALS_OUT_OF_DATE: &str = "These proposals are out of date";
-pub(crate) const PROPOSALS_GONE: &str = "These proposals are no longer available";
-pub(crate) const STATE_CONFLICT: &str = "conflicts with current state";
-
 /// Adopts the owner's reviewed selection of one check's proposals as their
 /// private key questions. A non-owner, an unknown session and another
 /// session's check id all get the same "not found".

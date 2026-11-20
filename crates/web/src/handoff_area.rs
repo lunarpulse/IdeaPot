@@ -839,7 +839,7 @@ fn RecordRow(
     });
     rsx! {
         li { id: "handoff-record-{n}", class: "handoff__record", tabindex: "-1",
-            p { id: "handoff-record-{n}-title", class: "type-label", {t.get(record_title(&record)).into_owned()} }
+            p { id: "handoff-record-{n}-title", class: "type-label", {t.get(record_title(&record, &t)).into_owned()} }
             p { id: "handoff-record-{n}-target", {t.get(Msg::RecordTarget { target: record.target.clone() }).into_owned()} }
             p { id: "handoff-record-{n}-purpose", class: "pre-wrap", {t.get(Msg::RecordPurpose { purpose: record.purpose.clone() }).into_owned()} }
             p { id: "handoff-record-{n}-items", {t.get(record_items(&record)).into_owned()} }

@@ -255,7 +255,7 @@ test("refining official wording keeps official version 1 until the changed condi
     await expect(owner.locator("#wording-refinement-status")).toHaveText(submitted(2));
 
     // Official version 1 stays current and says that v2 is under discussion, live.
-    await expect(view.locator("#official-wording-fact")).toHaveText("Decision wording v2 is being discussed in S-08. The official content is still decision wording v1.", live);
+    await expect(view.locator("#official-wording-fact")).toHaveText("Decision wording v2 is being discussed in the Decision area. The official content is still decision wording v1.", live);
     await expect(view.locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(view.getByText(flow.conditions, { exact: true })).toBeVisible();
     for (const page of fixture.pages) {

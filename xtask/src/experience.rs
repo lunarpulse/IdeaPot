@@ -1,19 +1,18 @@
 //! `cargo xtask experience-check [--self-test]` — static checks of the
-//! experience contract over the *migrated* part of the web crate.
+//! experience contract over the web product module tree.
 //!
-//! The scope is the `SCOPE` list: a module (or named top-level items of a
-//! shared module) joins it when its screen is migrated and can never leave it.
-//! Rules (each is reported as `path:line RULE excerpt`):
+//! Every non-test module reachable from lib.rs is checked, except the closed
+//! `PRESERVED_LEGACY` list. Rules are reported as `path:line RULE excerpt`:
 //!
-//! * C1 a `class` value of a scoped item uses a class the stylesheet's DESIGN
-//!   component block defines; C2 a class literal has no `{` (no dynamic class);
-//!   C3 the DESIGN component block reads only declared `--ds-*` tokens;
-//!   C4 every declared `--ds-*` value equals DESIGN.md; C5 every DESIGN.md
-//!   token is declared.
-//! * T1 no literal user-visible text in an `rsx!` child position; T2 none in a
-//!   text-bearing attribute or prop (and no phrase-like value in any other
-//!   attribute); T3 none in a literal outside `rsx!`; T4 no surface code
-//!   (`S-01`..`S-12`) in a scoped item or catalog value.
+//! * C1 DESIGN classes only; C2 no dynamic classes; C3 DESIGN component
+//!   references use declared tokens; C4 token values equal DESIGN.md;
+//!   C5 every DESIGN token is declared; C6 no previous-generation CSS.
+//! * T1 no literal child text; T2 no literal text-bearing props; T3 no
+//!   phrase-like expression literals; T4 no surface codes in web literals;
+//!   T5 no surface codes in server sentence literals.
+//! * M1 machine text never appears inside rsx; M2 it is never imported.
+//!   Catalogs, machine text, and server-only code receive T4 only; eval
+//!   arguments are exempt from T3, not T4. Missing preserved names are LEGACY.
 //! * L1 the locale vocabulary appears only in the locale files; L2 those web
 //!   files declare no server function (the locale never reaches one).
 //! * N1 every named component of EXPERIENCE.md (the first column of the
@@ -47,13 +46,11 @@ const CSS_PATH: &str = "style/tailwind.css";
 const WEB_SRC: &str = "crates/web/src";
 const SERVER_SRC: &str = "crates/server/src";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Checks {
-    /// C1, C2 (and T4).
-    Classes,
     /// T1–T4 and C1, C2.
     Both,
-    /// T4 only (the catalog values).
+    /// T4 only (catalogs, machine text, and server-only items).
     SurfaceCodes,
 }
 
@@ -62,369 +59,36 @@ impl Checks {
         matches!(self, Checks::Both)
     }
     fn classes(self) -> bool {
-        matches!(self, Checks::Classes | Checks::Both)
+        matches!(self, Checks::Both)
     }
 }
 
-struct ScopeEntry {
+struct LegacyEntry {
     path: &'static str,
-    /// `None`: every top-level item of the file; `Some`: only those names.
+    /// `None`: preserve this directory; `Some`: preserve only these items.
     items: Option<&'static [&'static str]>,
-    checks: Checks,
 }
 
-/// The migrated modules. A surface entry adds its modules here; the last entry
-/// of the epic flips the scope to every product module.
-const SCOPE: &[ScopeEntry] = &[
-    ScopeEntry {
-        path: "crates/web/src/app.rs",
+const WEB_ROOT: &str = "crates/web/src/lib.rs";
+const PRESERVED_LEGACY: &[LegacyEntry] = &[
+    LegacyEntry {
+        path: "crates/web/src/components",
         items: None,
-        checks: Checks::Both,
     },
-    ScopeEntry {
-        path: "crates/web/src/app_shell.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/context_header.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/not_found.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/workspace_nav.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/controls.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/home.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/locale_switch.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/login.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/page_title.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/refusal.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/attention.rs",
-        items: Some(&[
-            "LinkPlace",
-            "link_href",
-            "reaches_impact",
-            "AttentionPart",
-            "AttentionView",
-            "AttentionMarks",
-            "use_attention_marks",
-            "TopicAttention",
-            "use_topic_attention",
-            "use_topic_attention_from",
-            "use_attention_read_from",
-            "HomeAttention",
-            "use_home_attention",
-            "AttentionList",
-            "AttentionSection",
-            "AttentionItems",
-            "AttentionItem",
-            "AttentionOutcome",
-            "category_label",
-            "importance_label",
-            "delivery_label",
-            "settings_line",
-            "summary_line",
-            "premise_line",
-            "conditions_line",
-            "announce",
-        ]),
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/overview.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/context_summary.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/claim_record.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/form.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/claim_form.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/review_form.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/objection_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/topic_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/relation_form.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/materials.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/material_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/permission_panel.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/online_material.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/topic_links.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/topic_areas.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/workbench.rs",
-        items: Some(&[
-            "EvidenceArea",
-            "EvidenceBody",
-            "RelationsSection",
-            "InvariantsSection",
-            "InvariantHistory",
-            "Objections",
-        ]),
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/member_states.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/understanding.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/understanding_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/agreement.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/agreement_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/wording_refinement.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/ai_output.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/answer_reuse.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/private_facilitator.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/assistant_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/breadth_depth.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/key_questions.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/expert_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/expert_records.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/wording_suggestions.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/sharing_preview.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/relation_list.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/concept_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/impact_review.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/participation_scope.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/execution_records.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/reconsideration_records.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/impact_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/artifact_panel.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/artifact_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/handoff_area.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/handoff_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/client_relay_area.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/client_relay_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/settings_area.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "crates/web/src/settings_forms.rs",
-        items: None,
-        checks: Checks::Both,
-    },
-    ScopeEntry {
+    LegacyEntry {
         path: "crates/web/src/routes.rs",
-        items: Some(&["TopicFrame", "TopicScope", "FrameTopic"]),
-        checks: Checks::Both,
+        items: Some(&["ChromeModal"]),
     },
-    ScopeEntry {
-        path: "crates/web/src/i18n/en.rs",
-        items: None,
-        checks: Checks::SurfaceCodes,
-    },
-    ScopeEntry {
-        path: "crates/web/src/i18n/ko.rs",
-        items: None,
-        checks: Checks::SurfaceCodes,
-    },
-    ScopeEntry {
-        path: "crates/web/src/work_mode.rs",
-        items: None,
-        checks: Checks::Both,
-    },
+];
+const CATALOG_FILES: &[&str] = &["crates/web/src/i18n/en.rs", "crates/web/src/i18n/ko.rs"];
+const MACHINE_TEXT: &str = "crates/web/src/machine_text.rs";
+const SERVER_SENTENCE_ROOTS: &[&str] = &[
+    "crates/application/src",
+    "crates/domain/src",
+    "crates/server/src",
+    "crates/adapters/src",
+    "crates/wire/src",
+    "crates/kernel/src",
 ];
 
 /// Locale vocabulary: only the locale files may name it (L1).
@@ -594,7 +258,10 @@ fn read(root: &Path, relative: &str) -> Result<String, String> {
 struct Config<'a> {
     design: &'a str,
     css: &'a str,
-    scope: &'a [ScopeEntry],
+    web_root: &'a str,
+    machine_text: &'a str,
+    preserved: &'a [LegacyEntry],
+    server_roots: &'a [&'a str],
     locale_roots: &'a [LocaleRoot],
     experience: &'a str,
     named_screens: &'a str,
@@ -608,7 +275,10 @@ fn check_workspace() -> Result<Report, String> {
         &Config {
             design: DESIGN_PATH,
             css: CSS_PATH,
-            scope: SCOPE,
+            web_root: WEB_ROOT,
+            machine_text: MACHINE_TEXT,
+            preserved: PRESERVED_LEGACY,
+            server_roots: SERVER_SENTENCE_ROOTS,
             locale_roots: LOCALE_ROOTS,
             experience: EXPERIENCE_PATH,
             named_screens: NAMED_SCREENS_PATH,
@@ -627,25 +297,365 @@ fn check_workspace_at(root: &Path, config: &Config<'_>) -> Result<Report, String
     let mut hits = stylesheet.hits;
     let mut scoped_items = 0;
     let mut components = BTreeSet::new();
-    for entry in config.scope {
-        let source = read(root, entry.path)?;
-        let (entry_hits, count) = check_source(
-            entry.path,
-            &source,
-            entry.items,
-            entry.checks,
-            &stylesheet.classes,
-            &mut components,
-        )?;
-        hits.extend(entry_hits);
-        scoped_items += count;
+    for entry in config.preserved {
+        let path = root.join(entry.path);
+        if !path.exists() {
+            hits.push(Hit::new(
+                entry.path,
+                1,
+                "LEGACY",
+                "preserved path not found",
+            ));
+        } else if let Some(names) = entry.items {
+            let source = read(root, entry.path)?;
+            let file = syn::parse_file(&source).map_err(|error| error.to_string())?;
+            for name in names {
+                if !file
+                    .items
+                    .iter()
+                    .any(|item| item_name(item).as_deref() == Some(name))
+                {
+                    hits.push(Hit::new(entry.path, 1, "LEGACY", name));
+                }
+            }
+        }
     }
+    let canonical_root = fs::canonicalize(root).map_err(|error| error.to_string())?;
+    ModuleWalk {
+        root: &canonical_root,
+        preserved: config.preserved,
+        machine_text: config.machine_text,
+        classes: &stylesheet.classes,
+        components: &mut components,
+        hits: &mut hits,
+        count: &mut scoped_items,
+        parsed: BTreeMap::new(),
+        visited: BTreeSet::new(),
+    }
+    .file(
+        ModuleContext::new(&canonical_root, Path::new(config.web_root), true)?,
+        Checks::Both,
+    )?;
+    hits.extend(check_server_sentences(root, config.server_roots)?);
     hits.extend(check_component_use(config.experience, &named, &components));
     let support = read(root, config.named_screens)?;
     hits.extend(check_named_screens(config.named_screens, &support, &named)?);
     hits.extend(check_locale_isolation(root, config.locale_roots)?);
     hits.sort_by(|a, b| (&a.path, a.line, a.rule).cmp(&(&b.path, b.line, b.rule)));
     Ok(Report { hits, scoped_items })
+}
+
+/// Shared state while following Rust's out-of-line and inline module layout.
+struct ModuleWalk<'a> {
+    root: &'a Path,
+    preserved: &'a [LegacyEntry],
+    machine_text: &'a str,
+    classes: &'a BTreeSet<String>,
+    components: &'a mut BTreeSet<String>,
+    hits: &'a mut Vec<Hit>,
+    count: &'a mut usize,
+    parsed: BTreeMap<PathBuf, syn::File>,
+    visited: BTreeSet<(ModuleContext, Checks)>,
+}
+
+impl ModuleWalk<'_> {
+    fn file(&mut self, context: ModuleContext, inherited: Checks) -> Result<(), String> {
+        let key = (context, inherited);
+        if self.visited.contains(&key) {
+            return Ok(());
+        }
+        let context = &key.0;
+        let relative = context
+            .file
+            .strip_prefix(self.root)
+            .map_err(|error| format!("{}: {error}", context.file.display()))?;
+        let path = relative
+            .to_str()
+            .ok_or_else(|| format!("{}: non-UTF-8 module path", relative.display()))?;
+        if self
+            .preserved
+            .iter()
+            .any(|entry| entry.items.is_none() && Path::new(path).starts_with(entry.path))
+        {
+            return Ok(());
+        }
+        if !self.parsed.contains_key(&context.file) {
+            let source = read(self.root, path)?;
+            let file = syn::parse_file(&source).map_err(|error| format!("{path}: {error}"))?;
+            self.parsed.insert(context.file.clone(), file);
+        }
+        let file = &self.parsed[&context.file];
+        if is_test_item(&file.attrs) {
+            return Ok(());
+        }
+        let omitted = self
+            .preserved
+            .iter()
+            .find(|entry| entry.path == path)
+            .and_then(|entry| entry.items);
+        let checks = if CATALOG_FILES.contains(&path)
+            || path == self.machine_text
+            || server_only(&file.attrs)
+        {
+            Checks::SurfaceCodes
+        } else {
+            inherited
+        };
+        let (found, checked) = check_source_items(
+            path,
+            &file.items,
+            omitted,
+            checks,
+            self.classes,
+            self.components,
+        );
+        self.hits.extend(found);
+        *self.count += checked;
+        let mut modules = Vec::new();
+        Self::items(
+            self.root,
+            &file.items,
+            &context.directory,
+            &context.path_directory,
+            checks,
+            &mut modules,
+        )?;
+        self.visited.insert(key);
+        for (context, checks) in modules {
+            self.file(context, checks)?;
+        }
+        Ok(())
+    }
+
+    fn items(
+        root: &Path,
+        items: &[syn::Item],
+        directory: &Path,
+        path_directory: &Path,
+        inherited: Checks,
+        edges: &mut Vec<(ModuleContext, Checks)>,
+    ) -> Result<(), String> {
+        for item in items {
+            let syn::Item::Mod(module) = item else {
+                continue;
+            };
+            if is_test_item(&module.attrs) {
+                continue;
+            }
+            let checks = if server_only(&module.attrs) {
+                Checks::SurfaceCodes
+            } else {
+                inherited
+            };
+            let explicit = module_path(module);
+            if let Some((_, inner)) = &module.content {
+                let child = explicit.map_or_else(
+                    || directory.join(module.ident.to_string()),
+                    |path| path_directory.join(path),
+                );
+                Self::items(root, inner, &child, &child, checks, edges)?;
+            } else {
+                let context = module_file(root, directory, path_directory, module, explicit)?;
+                edges.push((context, checks));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_server_sentences(root: &Path, roots: &[&str]) -> Result<Vec<Hit>, String> {
+    let canonical_root = fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let root = canonical_root.as_path();
+    let mut paths = Vec::new();
+    let mut pending = Vec::new();
+    for directory in roots {
+        let source_root = root.join(directory);
+        let bin_root = source_root.join("bin");
+        let first = paths.len();
+        rust_files(&source_root, &mut paths)?;
+        for path in &paths[first..] {
+            let crate_root = path.parent() == Some(source_root.as_path())
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == "lib.rs" || name == "main.rs");
+            let binary_root = path.parent() == Some(bin_root.as_path())
+                || (path.file_name().is_some_and(|name| name == "main.rs")
+                    && path.parent().and_then(Path::parent) == Some(bin_root.as_path()));
+            if crate_root || binary_root {
+                pending.push((ModuleContext::new(root, path, true)?, false));
+            }
+        }
+    }
+    let testkit = root.join("crates/application/src/testkit");
+    let mut sources = BTreeMap::new();
+    for path in paths {
+        let path = fs::canonicalize(path).map_err(|error| error.to_string())?;
+        if path.starts_with(&testkit) || sources.contains_key(&path) {
+            continue;
+        }
+        let source = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let file =
+            syn::parse_file(&source).map_err(|error| format!("{}: {error}", path.display()))?;
+        sources.insert(path, file);
+    }
+    let mut visited = BTreeSet::new();
+    let mut reached = BTreeMap::<PathBuf, u8>::new();
+    while let Some((context, inherited_test)) = pending.pop() {
+        if context.file.starts_with(&testkit) {
+            continue;
+        }
+        if !sources.contains_key(&context.file) {
+            let source = fs::read_to_string(&context.file).map_err(|error| error.to_string())?;
+            let file = syn::parse_file(&source)
+                .map_err(|error| format!("{}: {error}", context.file.display()))?;
+            sources.insert(context.file.clone(), file);
+        }
+        let file = &sources[&context.file];
+        let test_only = inherited_test || is_test_item(&file.attrs);
+        let key = (context, test_only);
+        if visited.contains(&key) {
+            continue;
+        }
+        let context = &key.0;
+        *reached.entry(context.file.clone()).or_default() |= if test_only { 2 } else { 1 };
+        let mut modules = Vec::new();
+        server_module_edges(
+            root,
+            &file.items,
+            &context.directory,
+            &context.path_directory,
+            test_only,
+            &mut modules,
+        )?;
+        visited.insert(key);
+        pending.extend(modules);
+    }
+    // Unreferenced files retain their literal scan, without inventing a module
+    // inclusion (and therefore directory ownership) they do not actually have.
+    let mut hits = Vec::new();
+    for (path, file) in sources {
+        if reached.get(&path) == Some(&2) || is_test_item(&file.attrs) {
+            continue;
+        }
+        let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
+        let (found, _) = check_source_items(
+            &relative.to_string_lossy(),
+            &file.items,
+            None,
+            Checks::SurfaceCodes,
+            &BTreeSet::new(),
+            &mut BTreeSet::new(),
+        );
+        hits.extend(
+            found
+                .into_iter()
+                .filter(|hit| hit.rule == "T4")
+                .map(|mut hit| {
+                    hit.rule = "T5";
+                    hit
+                }),
+        );
+    }
+    Ok(hits)
+}
+
+fn server_module_edges(
+    root: &Path,
+    items: &[syn::Item],
+    directory: &Path,
+    path_directory: &Path,
+    inherited_test: bool,
+    edges: &mut Vec<(ModuleContext, bool)>,
+) -> Result<(), String> {
+    for item in items {
+        let syn::Item::Mod(module) = item else {
+            continue;
+        };
+        let test_only = inherited_test || is_test_item(&module.attrs);
+        let explicit = module_path(module);
+        if let Some((_, inner)) = &module.content {
+            let child = explicit.map_or_else(
+                || directory.join(module.ident.to_string()),
+                |path| path_directory.join(path),
+            );
+            server_module_edges(root, inner, &child, &child, test_only, edges)?;
+        } else {
+            let path = module_file(root, directory, path_directory, module, explicit)?;
+            edges.push((path, test_only));
+        }
+    }
+    Ok(())
+}
+
+fn module_path(module: &syn::ItemMod) -> Option<String> {
+    module.attrs.iter().find_map(|attr| {
+        if !attr.path().is_ident("path") {
+            return None;
+        }
+        let syn::Meta::NameValue(meta) = &attr.meta else {
+            return None;
+        };
+        let syn::Expr::Lit(expr) = &meta.value else {
+            return None;
+        };
+        let syn::Lit::Str(path) = &expr.lit else {
+            return None;
+        };
+        Some(path.value())
+    })
+}
+
+/// One inclusion of a source file. Canonical identity shares the AST, while
+/// the inclusion's directories retain Rust's ordinary vs #[path] ownership.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ModuleContext {
+    file: PathBuf,
+    directory: PathBuf,
+    path_directory: PathBuf,
+}
+
+impl ModuleContext {
+    fn new(root: &Path, path: &Path, owns_directory: bool) -> Result<Self, String> {
+        let source = root.join(path);
+        let file =
+            fs::canonicalize(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+        let parent = source.parent().ok_or("module source has no parent")?;
+        let path_directory = fs::canonicalize(parent).map_err(|error| error.to_string())?;
+        let directory = if owns_directory || source.file_name().is_some_and(|name| name == "mod.rs")
+        {
+            path_directory.clone()
+        } else {
+            path_directory.join(source.file_stem().ok_or("module source has no file stem")?)
+        };
+        Ok(Self {
+            file,
+            directory,
+            path_directory,
+        })
+    }
+}
+
+/// Explicit file paths own their source directory, just like mod.rs. Ordinary
+/// flat files own a same-named child directory, including non-root lib/main.rs.
+fn module_file(
+    root: &Path,
+    directory: &Path,
+    path_directory: &Path,
+    module: &syn::ItemMod,
+    explicit: Option<String>,
+) -> Result<ModuleContext, String> {
+    let owns_directory = explicit.is_some();
+    let path = if let Some(path) = explicit {
+        path_directory.join(path)
+    } else {
+        let flat = directory.join(format!("{}.rs", module.ident));
+        if root.join(&flat).exists() {
+            flat
+        } else {
+            directory.join(module.ident.to_string()).join("mod.rs")
+        }
+    };
+    ModuleContext::new(root, &path, owns_directory)
 }
 
 // ---------------------------------------------------------------------------
@@ -735,40 +745,162 @@ fn parse_design_tokens(markdown: &str) -> Result<BTreeMap<String, (String, usize
     Err("DESIGN.md frontmatter is not closed".into())
 }
 
-/// The text between `/* @name begin */` and `/* @name end */`, with the line
-/// number of its first line.
-fn marked_block<'a>(css: &'a str, name: &str) -> Result<(&'a str, usize), String> {
+/// The text between `/* @name begin */` and `/* @name end */`, with its first
+/// line number and byte offset.
+fn marked_block<'a>(css: &'a str, name: &str) -> Result<(&'a str, usize, usize), String> {
     let begin = format!("/* @{name} begin */");
     let end = format!("/* @{name} end */");
-    let start = css
-        .find(&begin)
-        .ok_or_else(|| format!("stylesheet lacks `{begin}`"))?
-        + begin.len();
-    let stop = css[start..]
-        .find(&end)
-        .ok_or_else(|| format!("stylesheet lacks `{end}`"))?
-        + start;
+    let mut start = None;
+    let mut stop = None;
+    css_comments(css, |range| {
+        if start.is_none() && css[range.clone()] == begin {
+            start = Some(range.end);
+        } else if start.is_some() && stop.is_none() && css[range.clone()] == end {
+            stop = Some(range.start);
+        }
+    });
+    let start = start.ok_or_else(|| format!("stylesheet lacks `{begin}`"))?;
+    let stop = stop.ok_or_else(|| format!("stylesheet lacks `{end}`"))?;
     let first_line = css[..start].matches('\n').count() + 1;
-    Ok((&css[start..stop], first_line))
+    Ok((&css[start..stop], first_line, start))
 }
 
-fn blank_css_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let end = after.find("*/").map_or(after.len(), |e| e + 2);
-        out.extend(
-            after[..end.min(after.len())]
-                .chars()
-                .map(|c| if c == '\n' { '\n' } else { ' ' }),
-        );
-        out.push_str("  ");
-        rest = &after[end.min(after.len())..];
+/// Visit actual CSS comments, not lookalikes in strings or escaped delimiters.
+fn css_comments(text: &str, mut visit: impl FnMut(std::ops::Range<usize>)) {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut quote = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\\' {
+            index += 2;
+            continue;
+        }
+        if let Some(delimiter) = quote {
+            if byte == delimiter {
+                quote = None;
+            }
+        } else if matches!(byte, b'\'' | b'"') {
+            quote = Some(byte);
+        } else if bytes[index..].starts_with(b"/*") {
+            let start = index;
+            index += 2;
+            while index < bytes.len() && !bytes[index..].starts_with(b"*/") {
+                index += 1;
+            }
+            index = (index + 2).min(bytes.len());
+            visit(start..index);
+            continue;
+        }
+        index += 1;
     }
-    out.push_str(rest);
-    out
+}
+
+/// Preserve byte offsets and line breaks, including UTF-8 comments.
+fn blank_css_comments(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    css_comments(text, |range| {
+        for byte in &mut bytes[range] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    });
+    String::from_utf8(bytes).expect("blanking entire comments preserves UTF-8")
+}
+
+/// Visit every custom-property declaration, independent of line layout.
+/// Quotes and parenthesized values may contain delimiters, not declarations.
+fn css_declarations(
+    text: &str,
+    first_line: usize,
+    mut visit: impl FnMut(&str, &str, usize, usize),
+) {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut line = first_line;
+    let mut quote = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\n' {
+            line += 1;
+        }
+        if byte == b'\\' {
+            if bytes.get(index + 1) == Some(&b'\n') {
+                line += 1;
+            }
+            index += 2;
+            continue;
+        }
+        if let Some(delimiter) = quote {
+            if byte == delimiter {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if matches!(byte, b'\'' | b'"') {
+            quote = Some(byte);
+            index += 1;
+            continue;
+        }
+        let start = index == 0
+            || bytes[index - 1].is_ascii_whitespace()
+            || matches!(bytes[index - 1], b'{' | b';');
+        if !start || !bytes[index..].starts_with(b"--") {
+            index += 1;
+            continue;
+        }
+        let mut name_end = index + 2;
+        while bytes
+            .get(name_end)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            name_end += 1;
+        }
+        let mut colon = name_end;
+        while bytes.get(colon).is_some_and(u8::is_ascii_whitespace) {
+            colon += 1;
+        }
+        if bytes.get(colon) != Some(&b':') {
+            index = name_end;
+            continue;
+        }
+        let mut end = colon + 1;
+        let mut depth = 0usize;
+        let mut value_quote = None;
+        while let Some(&byte) = bytes.get(end) {
+            if byte == b'\\' {
+                end = (end + 2).min(bytes.len());
+                continue;
+            }
+            if let Some(delimiter) = value_quote {
+                if byte == delimiter {
+                    value_quote = None;
+                }
+            } else {
+                match byte {
+                    b'\'' | b'"' => value_quote = Some(byte),
+                    b'(' => depth += 1,
+                    b')' => depth = depth.saturating_sub(1),
+                    b';' | b'}' if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            end += 1;
+        }
+        visit(
+            &text[index..name_end],
+            text[colon + 1..end].trim(),
+            line,
+            index,
+        );
+        line += bytes[index..end]
+            .iter()
+            .filter(|byte| **byte == b'\n')
+            .count();
+        index = end;
+    }
 }
 
 fn check_stylesheet(
@@ -778,44 +910,36 @@ fn check_stylesheet(
     design_md: &str,
 ) -> Result<Stylesheet, String> {
     let design = parse_design_tokens(design_md)?;
-    let (token_block, token_line) = marked_block(css, "design-tokens")?;
-    let (component_block, component_line) = marked_block(css, "design-components")?;
+    let (token_block, token_line, token_start) = marked_block(css, "design-tokens")?;
+    let (component_block, component_line, component_start) =
+        marked_block(css, "design-components")?;
     let mut hits = Vec::new();
 
-    let mut declared: BTreeMap<String, (String, usize)> = BTreeMap::new();
-    for (offset, raw) in blank_css_comments(token_block).lines().enumerate() {
-        let trimmed = raw.trim();
-        if !trimmed.starts_with("--ds-") {
-            continue;
-        }
-        let Some((name, value)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let value = value.trim().trim_end_matches(';').trim();
-        declared.insert(
-            name.trim().to_owned(),
-            (value.to_owned(), token_line + offset),
-        );
-    }
-    for (name, (value, line)) in &declared {
-        match design.get(name) {
-            Some((expected, _)) if expected.eq_ignore_ascii_case(value) => {}
-            Some((expected, _)) => hits.push(Hit::new(
-                css_path,
-                *line,
-                "C4",
-                &format!("{name}: {value} != DESIGN {expected}"),
-            )),
-            None => hits.push(Hit::new(
-                css_path,
-                *line,
-                "C4",
-                &format!("{name} is not in DESIGN"),
-            )),
-        }
-    }
+    let mut declared = BTreeSet::new();
+    css_declarations(
+        &blank_css_comments(token_block),
+        token_line,
+        |name, value, line, _| {
+            declared.insert(name.to_owned());
+            match design.get(name) {
+                Some((expected, _)) if expected.eq_ignore_ascii_case(value) => {}
+                Some((expected, _)) => hits.push(Hit::new(
+                    css_path,
+                    line,
+                    "C4",
+                    &format!("{name}: {value} != DESIGN {expected}"),
+                )),
+                None => hits.push(Hit::new(
+                    css_path,
+                    line,
+                    "C4",
+                    &format!("{name} is not in DESIGN"),
+                )),
+            }
+        },
+    );
     for (name, (_, line)) in &design {
-        if !declared.contains_key(name) {
+        if !declared.contains(name) {
             hits.push(Hit::new(
                 design_path,
                 *line,
@@ -835,51 +959,138 @@ fn check_stylesheet(
                 .take_while(|c| *c != ',' && *c != ')')
                 .collect();
             let name = name.trim();
-            if !name.starts_with("--ds-") || !declared.contains_key(name) {
+            if !name.starts_with("--ds-") || !declared.contains(name) {
                 hits.push(Hit::new(css_path, component_line + offset, "C3", name));
             }
             rest = after;
         }
     }
-
-    let mut classes = BTreeSet::new();
-    let mut head = String::new();
-    let mut depth = 0usize;
-    for ch in components.chars() {
-        match ch {
-            '{' => {
-                if depth == 0 {
-                    collect_classes(&head, &mut classes);
-                    head.clear();
-                }
-                depth += 1;
+    let clean = blank_css_comments(css);
+    let token_range = token_start..token_start + token_block.len();
+    let component_range = component_start..component_start + component_block.len();
+    css_declarations(&clean, 1, |name, _, line, offset| {
+        if !token_range.contains(&offset) || !name.starts_with("--ds-") {
+            hits.push(Hit::new(css_path, line, "C6", name));
+        }
+    });
+    for (offset, raw) in clean.lines().enumerate() {
+        let line = offset + 1;
+        if raw.contains("@theme") {
+            hits.push(Hit::new(css_path, line, "C6", raw));
+        }
+        let mut rest = raw;
+        while let Some(at) = rest.find("var(") {
+            let after = &rest[at + 4..];
+            let end = after.find([',', ')']).unwrap_or(after.len());
+            let name = after[..end].trim();
+            if !name.starts_with("--ds-") || !declared.contains(name) {
+                hits.push(Hit::new(css_path, line, "C6", name));
             }
-            '}' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => head.push(ch),
-            _ => {}
+            rest = after;
         }
     }
+    css_selectors(&clean, 1, |selector, line, start, end| {
+        if !component_range.contains(&start) || !component_range.contains(&end) {
+            let mut has_class = false;
+            css_classes(selector, |_| has_class = true);
+            if has_class {
+                hits.push(Hit::new(css_path, line, "C6", selector));
+            }
+        }
+    });
+
+    let mut classes = BTreeSet::new();
+    css_selectors(&components, component_line, |selector, _, _, _| {
+        css_classes(selector, |name| {
+            classes.insert(name.to_owned());
+        });
+    });
     Ok(Stylesheet { hits, classes })
 }
 
-fn collect_classes(selector: &str, classes: &mut BTreeSet<String>) {
+/// Structural selector bounds, ignoring delimiters in strings and escapes.
+fn css_selectors(text: &str, first_line: usize, mut visit: impl FnMut(&str, usize, usize, usize)) {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut start = 0;
+    let mut line = first_line;
+    let mut quote = None;
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\n' {
+            line += 1;
+        }
+        if byte == b'\\' {
+            if bytes.get(index + 1) == Some(&b'\n') {
+                line += 1;
+            }
+            index += 2;
+            continue;
+        }
+        if let Some(delimiter) = quote {
+            if byte == delimiter {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'\'' | b'"' => quote = Some(byte),
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth = depth.saturating_sub(1),
+                b'{' if depth == 0 => {
+                    let raw = &text[start..index];
+                    let selector_start = start + raw.len() - raw.trim_start().len();
+                    visit(raw.trim(), line, selector_start, index);
+                    start = index + 1;
+                }
+                b'}' | b';' if depth == 0 => start = index + 1,
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+}
+
+fn css_classes(selector: &str, mut visit: impl FnMut(&str)) {
     if selector.trim_start().starts_with('@') {
         return;
     }
-    let chars: Vec<char> = selector.chars().collect();
+    let bytes = selector.as_bytes();
     let mut index = 0;
-    while index < chars.len() {
-        if chars[index] == '.'
-            && chars
-                .get(index + 1)
-                .is_some_and(|c| c.is_ascii_alphabetic())
+    let mut quote = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\\' {
+            index += 2;
+            continue;
+        }
+        if let Some(delimiter) = quote {
+            if byte == delimiter {
+                quote = None;
+            }
+        } else if matches!(byte, b'\'' | b'"') {
+            quote = Some(byte);
+        } else if byte == b'.'
+            && bytes.get(index + 1).is_some_and(|byte| {
+                byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'_' | b'\\') || *byte >= 0x80
+            })
         {
-            let name: String = chars[index + 1..]
-                .iter()
-                .take_while(|c| c.is_ascii_alphanumeric() || **c == '-' || **c == '_')
-                .collect();
-            index += name.len();
-            classes.insert(name);
+            let start = index + 1;
+            index = start;
+            while let Some(&byte) = bytes.get(index) {
+                if byte == b'\\' {
+                    index = (index + 2).min(bytes.len());
+                } else if byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'-' | b'_')
+                    || byte >= 0x80
+                {
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+            visit(&selector[start..index]);
+            continue;
         }
         index += 1;
     }
@@ -889,20 +1100,42 @@ fn collect_classes(selector: &str, classes: &mut BTreeSet<String>) {
 // Rust sources (C1, C2, T1–T4)
 // ---------------------------------------------------------------------------
 
+/// A test occurrence in an OR does not make the item test-only.
 fn is_test_item(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
-            return false;
-        }
-        let tokens = attr.meta.to_token_stream();
-        let mut saw_test = false;
-        let mut saw_not = false;
-        scan_idents(tokens, &mut |ident| {
-            saw_test |= ident == "test";
-            saw_not |= ident == "not";
-        });
-        saw_test && !saw_not
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<syn::Meta>()
+                .is_ok_and(|meta| !cfg_without_test_can_be(&meta, true))
     })
+}
+
+/// Whether a cfg can have `value` with test=false; other predicates remain
+/// unknown, so uncertainty never excludes production code.
+fn cfg_without_test_can_be(meta: &syn::Meta, value: bool) -> bool {
+    match meta {
+        syn::Meta::Path(path) if path.is_ident("test") => !value,
+        syn::Meta::List(list) if list.path.is_ident("not") => list
+            .parse_args::<syn::Meta>()
+            .map_or(true, |inner| cfg_without_test_can_be(&inner, !value)),
+        syn::Meta::List(list) if list.path.is_ident("all") || list.path.is_ident("any") => {
+            let Ok(inner) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                return true;
+            };
+            if list.path.is_ident("all") == value {
+                inner
+                    .iter()
+                    .all(|meta| cfg_without_test_can_be(meta, value))
+            } else {
+                inner
+                    .iter()
+                    .any(|meta| cfg_without_test_can_be(meta, value))
+            }
+        }
+        _ => true,
+    }
 }
 
 fn scan_idents(stream: TokenStream, visit: &mut dyn FnMut(&str)) {
@@ -941,6 +1174,10 @@ fn item_name(item: &syn::Item) -> Option<String> {
         syn::Item::Static(item) => item.ident.to_string(),
         syn::Item::Type(item) => item.ident.to_string(),
         syn::Item::Trait(item) => item.ident.to_string(),
+        syn::Item::Impl(item) => match item.self_ty.as_ref() {
+            syn::Type::Path(path) => path.path.segments.last()?.ident.to_string(),
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -965,63 +1202,46 @@ fn production_items<'a>(items: &'a [syn::Item], out: &mut Vec<&'a syn::Item>) {
     }
 }
 
-/// `Some(count)` of scoped items; hits are appended to `hits`, and the
-/// `data-component` literals of the scoped items to `components` (N1).
+/// Check every production item except explicitly preserved legacy names.
 fn check_source(
     path: &str,
     source: &str,
-    items: Option<&[&str]>,
+    preserved: Option<&[&str]>,
     checks: Checks,
     classes: &BTreeSet<String>,
     components: &mut BTreeSet<String>,
 ) -> Result<(Vec<Hit>, usize), String> {
     let file = syn::parse_file(source).map_err(|error| format!("{path}: {error}"))?;
+    Ok(check_source_items(
+        path,
+        &file.items,
+        preserved,
+        checks,
+        classes,
+        components,
+    ))
+}
+
+fn check_source_items(
+    path: &str,
+    items: &[syn::Item],
+    preserved: Option<&[&str]>,
+    checks: Checks,
+    classes: &BTreeSet<String>,
+    components: &mut BTreeSet<String>,
+) -> (Vec<Hit>, usize) {
     let mut hits = Vec::new();
-    let mut count = 0;
-    let mut found: BTreeSet<String> = BTreeSet::new();
-    let candidates: Vec<&syn::Item> = if items.is_some() {
-        file.items
-            .iter()
-            .filter(|item| !is_test_item(item_attrs(item)))
-            .collect()
-    } else {
-        let mut all = Vec::new();
-        production_items(&file.items, &mut all);
-        all
+    let mut walker = Walker {
+        path,
+        checks,
+        classes,
+        hits: &mut hits,
+        components,
+        in_rsx: false,
+        in_eval: false,
     };
-    for item in candidates {
-        let name = item_name(item);
-        if let Some(wanted) = items {
-            match &name {
-                Some(name) if wanted.contains(&name.as_str()) => {
-                    found.insert(name.clone());
-                }
-                _ => continue,
-            }
-        }
-        count += 1;
-        let mut walker = Walker {
-            path,
-            checks,
-            classes,
-            hits: &mut hits,
-            components: &mut *components,
-        };
-        walker.walk_expr(item.to_token_stream());
-    }
-    if let Some(wanted) = items {
-        for name in wanted {
-            if !found.contains(*name) {
-                hits.push(Hit::new(
-                    path,
-                    1,
-                    "SCOPE",
-                    &format!("scoped item `{name}` not found"),
-                ));
-            }
-        }
-    }
-    Ok((hits, count))
+    let count = walker.items(items, preserved);
+    (hits, count)
 }
 
 struct Walker<'a> {
@@ -1031,6 +1251,34 @@ struct Walker<'a> {
     hits: &'a mut Vec<Hit>,
     /// Named component markers seen (N1): `data-component` / `data_component`.
     components: &'a mut BTreeSet<String>,
+    in_rsx: bool,
+    in_eval: bool,
+}
+
+fn server_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path()
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "server")
+            || server_cfg(&attr.meta)
+    })
+}
+
+fn server_cfg(meta: &syn::Meta) -> bool {
+    let syn::Meta::List(list) = meta else {
+        return false;
+    };
+    if !list.path.is_ident("cfg") {
+        return false;
+    }
+    let Ok(syn::Meta::NameValue(value)) = list.parse_args() else {
+        return false;
+    };
+    value.path.is_ident("feature")
+        && matches!(&value.value,
+        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(feature), .. })
+            if feature.value() == "server")
 }
 
 /// A string literal's value (normal and raw strings); `None` for other literals.
@@ -1133,6 +1381,50 @@ impl Walker<'_> {
         literal.span().start().line
     }
 
+    fn items(&mut self, items: &[syn::Item], preserved: Option<&[&str]>) -> usize {
+        let mut count = 0;
+        for item in items {
+            if is_test_item(item_attrs(item)) {
+                continue;
+            }
+            if item_name(item)
+                .as_deref()
+                .is_some_and(|name| preserved.is_some_and(|names| names.contains(&name)))
+            {
+                continue;
+            }
+            let previous = self.checks;
+            if server_only(item_attrs(item)) {
+                self.checks = Checks::SurfaceCodes;
+            }
+            match item {
+                syn::Item::Mod(module) => {
+                    if let Some((_, inner)) = &module.content {
+                        count += self.items(inner, preserved);
+                    }
+                }
+                syn::Item::Use(item) => {
+                    scan_idents(item.to_token_stream(), &mut |ident| {
+                        if ident == "machine_text" && !self.path.ends_with("/machine_text.rs") {
+                            self.hits.push(Hit::new(
+                                self.path,
+                                item.use_token.span.start().line,
+                                "M2",
+                                ident,
+                            ));
+                        }
+                    });
+                }
+                _ => {
+                    count += 1;
+                    self.walk_expr(item.to_token_stream());
+                }
+            }
+            self.checks = previous;
+        }
+        count
+    }
+
     fn push(&mut self, literal: &proc_macro2::Literal, rule: &'static str, text: &str) {
         self.hits
             .push(Hit::new(self.path, Self::line_of(literal), rule, text));
@@ -1143,16 +1435,92 @@ impl Walker<'_> {
     }
 
     fn walk_rsx(&mut self, stream: TokenStream) {
+        if !self.in_rsx {
+            self.machine_tokens(stream.clone());
+        }
+        let previous = self.in_rsx;
+        let previous_eval = self.in_eval;
+        self.in_eval = false;
+        self.in_rsx = true;
         self.walk(stream, Mode::Child);
+        self.in_rsx = previous;
+        self.in_eval = previous_eval;
+    }
+
+    fn machine_tokens(&mut self, stream: TokenStream) {
+        for tree in stream {
+            match tree {
+                TokenTree::Ident(ident) if ident == "machine_text" => {
+                    self.hits.push(Hit::new(
+                        self.path,
+                        ident.span().start().line,
+                        "M1",
+                        "machine_text",
+                    ));
+                }
+                TokenTree::Group(group) => self.machine_tokens(group.stream()),
+                _ => {}
+            }
+        }
     }
 
     fn walk(&mut self, stream: TokenStream, mode: Mode) {
         let trees: Vec<TokenTree> = stream.into_iter().collect();
         let mut index = 0;
         while index < trees.len() {
+            if let TokenTree::Ident(keyword) = &trees[index] {
+                if keyword == "use" {
+                    let end = trees[index..].iter().position(|tree|
+                        matches!(tree, TokenTree::Punct(punct) if punct.as_char() == ';'))
+                        .map_or(trees.len(), |offset| index + offset);
+                    let mut machine_import = false;
+                    scan_idents(trees[index..end].iter().cloned().collect(), &mut |ident| {
+                        machine_import |= ident == "machine_text";
+                    });
+                    if machine_import {
+                        self.hits.push(Hit::new(
+                            self.path,
+                            keyword.span().start().line,
+                            "M2",
+                            "machine_text",
+                        ));
+                    }
+                }
+            }
             if is_attribute(&trees, index) {
+                if let TokenTree::Group(group) = &trees[index + 1] {
+                    if syn::parse2::<syn::Meta>(group.stream()).is_ok_and(|meta| server_cfg(&meta))
+                    {
+                        let start = index + 2;
+                        let end = trees[start..].iter().position(|tree|
+                            matches!(tree, TokenTree::Punct(punct) if punct.as_char() == ';')
+                            || matches!(tree, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace))
+                            .map_or(trees.len(), |offset| start + offset + 1);
+                        let previous = self.checks;
+                        self.checks = Checks::SurfaceCodes;
+                        self.walk(trees[start..end].iter().cloned().collect(), mode);
+                        self.checks = previous;
+                        index = end;
+                        continue;
+                    }
+                }
                 index += 2;
                 continue;
+            }
+            let document_eval = index >= 3
+                && matches!(&trees[index - 3], TokenTree::Ident(ident) if ident == "document")
+                && matches!(&trees[index - 2], TokenTree::Punct(punct) if punct.as_char() == ':')
+                && matches!(&trees[index - 1], TokenTree::Punct(punct) if punct.as_char() == ':')
+                && matches!(&trees[index], TokenTree::Ident(ident) if ident == "eval");
+            if document_eval {
+                if let Some(TokenTree::Group(group)) = trees.get(index + 1) {
+                    let previous = self.in_eval;
+                    self.in_eval = true;
+                    self.walk_expr(group.stream());
+                    self.in_eval = previous;
+                    index += 2;
+                    continue;
+                }
             }
             if is_rsx_call(&trees, index) {
                 if let TokenTree::Group(group) = &trees[index + 2] {
@@ -1179,6 +1547,7 @@ impl Walker<'_> {
                             }
                             Mode::Expr
                                 if self.checks.text()
+                                    && !self.in_eval
                                     && has_letters(&text)
                                     && !identifier_shaped(&text) =>
                             {
@@ -1906,7 +2275,7 @@ mod tests {
 }
 "##;
 
-const FIXTURE_UI_SCOPED_ITEMS: &[&str] = &["Planted"];
+const FIXTURE_UI_SCOPED_ITEMS: &[&str] = &["Unscoped"];
 const FIXTURE_UI_CLASSES: &[&str] = &["stack", "action-control"];
 
 /// The scoped `Planted` item marks `action-control` and `input-control`; only
@@ -2017,7 +2386,7 @@ components:
 Body text is not parsed.
 "##;
 
-const FIXTURE_CSS: &str = r##"@layer base {
+const FIXTURE_CSS: &str = r##"@layer base { /* UTF-8 주석 */
   /* @design-tokens begin */
   :root {
     --ds-color-primary: #155e55;
@@ -2027,20 +2396,37 @@ const FIXTURE_CSS: &str = r##"@layer base {
     --ds-type-body-size: 16px;
     --ds-space-1: 4px;
   }
-  /* @design-tokens end */
+  :root { --ds-unapproved: 1; --ds-color-primary: #ffffff; --ds-color-primary: #155e55; }
+  :root[data-note=escaped\"] {}
+  /* A comment with " must still be blanked. */
+  :root {
+    --ds-color-primary: #123456;
+  }
+  /* @design-tokens end */ :root { --ds-color-primary: #ffffff; }
+}
+:root[data-note="/*"] {}
+:root[data-note='/*'] {}
+:root {
+  --ds-color-primary: #abcdef;
 }
 @layer components {
-  /* @design-components begin */
+  .before-begin /* @design-components begin */ { color: red; }
   .screen {
     color: var(--ds-color-primary);
     padding: var(--ds-space-1);
     background: var(--ds-color-missing);
     border-color: var(--legacy-color);
   }
+  .screen[data-note=".not-a-class"]::before { content: "/* @design-components end */"; }
   .stack .item:focus-visible { margin: 1.5px; }
   .action-control { margin: var(--ds-space-1); }
-  /* @design-components end */
+  /* @design-components end */ .dark { color: red; }
 }
+@theme {}
+html { --color-x: #fff; }
+html { color: var(--legacy); }
+.dark {}
+html { color: var(--ds-color-primary); }
 "##;
 
 const FIXTURE_NESTED: &str = r##"
@@ -2065,18 +2451,77 @@ const FIXTURE_WIDENED_ALLOWED: &str = r##"
 fn allowed_here(locale: &str, language: &str) -> usize { locale.len() + language.len() }
 "##;
 
-const SELF_TEST_SCOPE: &[ScopeEntry] = &[
-    ScopeEntry {
-        path: "src/scoped.rs",
-        items: Some(&["Planted"]),
-        checks: Checks::Both,
-    },
-    ScopeEntry {
-        path: "src/nested.rs",
+const SELF_TEST_PRESERVED: &[LegacyEntry] = &[
+    LegacyEntry {
+        path: "src/legacy",
         items: None,
-        checks: Checks::Both,
+    },
+    LegacyEntry {
+        path: "src/scoped.rs",
+        items: Some(&["Unscoped", "Gone"]),
     },
 ];
+const FIXTURE_MODULES: &str = r##"
+mod scoped;
+#[path = "legacy/../alias.rs"] mod relocation;
+mod nested;
+mod ownership;
+mod contexts;
+mod legacy;
+mod machine_text;
+#[cfg(test)] mod tested;
+fn invisible() { let _ = crate::machine_text::NOT_FOUND; }
+use crate::machine_text::NOT_FOUND; // expect:M2
+fn misplaced() { rsx! { p { crate::machine_text::NOT_FOUND } } } // expect:M1
+#[cfg(feature = "server")]
+fn server_only() { let _ = "Server sentence"; }
+#[server]
+fn server_function() { let _ = "Server function sentence"; }
+fn scripts() { document::eval("let x = 1;"); document::eval(&format!("let y = {};", 1)); }
+fn server_block() { #[cfg(feature = "server")] { let _ = "Server block sentence"; } }
+fn local_import() { use crate::machine_text::NOT_FOUND; } // expect:M2
+#[cfg(any(feature = "web", test))]
+fn conditional_web() { let _ = "Production English"; } // expect:T3
+#[cfg(not(test))]
+fn non_test() { let _ = "Production outside test"; } // expect:T3
+#[cfg(all(test, feature = "server"))]
+fn test_all() { let _ = "Test-only English"; }
+#[cfg(all(test, not(feature = "web")))]
+fn test_with_not() { let _ = "Test-only English"; }
+#[cfg(any(test, all(test, feature = "web")))]
+fn test_alternatives() { let _ = "Test-only English"; }
+fn product_eval() {
+    eval(rsx! {
+        p { class: "old-class", // expect:C1
+            "Hard-coded text" // expect:T1
+        }
+        input { placeholder: "Hard-coded placeholder" } // expect:T2
+    });
+}
+fn document_eval_rsx() {
+    document::eval(rsx! {
+        p { class: "old-class", // expect:C1
+            "Hard-coded text" // expect:T1
+            { call("Nested expression phrase") } // expect:T3
+        }
+        input { placeholder: "Hard-coded placeholder" } // expect:T2
+    });
+}
+fn ordinary_eval() { eval("Ordinary function sentence"); } // expect:T3
+fn script_surface() { document::eval("Open S-04"); } // expect:T4
+"##;
+const FIXTURE_MACHINE: &str = r##"
+const NOT_FOUND: &str = "not found";
+const PLANTED: &str = "Open S-04"; // expect:T4
+"##;
+const FIXTURE_SERVER: &str = r##"
+/// Open S-04 in documentation is not a sentence.
+fn sentence() { let _ = "Open the draft (S-10)"; } // expect:T5
+#[cfg(test)] mod tests { fn old() { let _ = "Open S-04"; } }
+#[cfg(test)] mod tested;
+#[cfg(test)] mod nested_tests { mod fixture; }
+#[cfg(any(feature = "server", test))] mod production;
+"##;
 
 const SELF_TEST_ROOTS: &[LocaleRoot] = &[
     LocaleRoot {
@@ -2100,7 +2545,22 @@ fn planted_style(css_path: &str, design_path: &str) -> Vec<(String, usize, &'sta
     let mut planted = vec![
         (
             css_path.to_owned(),
+            line_of(FIXTURE_CSS, "--ds-unapproved:"),
+            "C4",
+        ),
+        (
+            css_path.to_owned(),
+            line_of(FIXTURE_CSS, "--ds-color-primary: #ffffff"),
+            "C4",
+        ),
+        (
+            css_path.to_owned(),
             line_of(FIXTURE_CSS, "--ds-color-surface: #000000"),
+            "C4",
+        ),
+        (
+            css_path.to_owned(),
+            line_of(FIXTURE_CSS, "--ds-color-primary: #123456"),
             "C4",
         ),
         (
@@ -2129,6 +2589,20 @@ fn planted_style(css_path: &str, design_path: &str) -> Vec<(String, usize, &'sta
             "C5",
         ),
     ];
+    for needle in [
+        "var(--ds-color-missing)",
+        "var(--legacy-color)",
+        "@theme {}",
+        "--color-x:",
+        "var(--legacy)",
+        ".dark {}",
+        "/* @design-tokens end */ :root",
+        "--ds-color-primary: #abcdef",
+        ".before-begin /* @design-components begin */",
+        "/* @design-components end */ .dark",
+    ] {
+        planted.push((css_path.to_owned(), line_of(FIXTURE_CSS, needle), "C6"));
+    }
     planted.sort();
     planted
 }
@@ -2136,13 +2610,119 @@ fn planted_style(css_path: &str, design_path: &str) -> Vec<(String, usize, &'sta
 /// The real workspace entry over a temporary workspace with violations planted
 /// inside and outside the allowlists, the scope and the stylesheet: every rule
 /// is proved through the traversal and allowlists the real run uses.
-fn workspace_self_test() -> Result<(), String> {
+fn workspace_self_test() -> Result<BTreeSet<&'static str>, String> {
     let root = std::env::temp_dir().join(format!("experience-check-{}", std::process::id()));
-    let files: [(&str, &str); 11] = [
+    let files = [
         ("DESIGN.md", FIXTURE_DESIGN),
         ("EXPERIENCE.md", FIXTURE_EXPERIENCE),
         ("e2e/support.ts", FIXTURE_SCREENS),
         ("style/tailwind.css", FIXTURE_CSS),
+        ("server/contexts/same.rs", "#[cfg(test)] mod special;"),
+        ("server/contexts/same/special.rs", "fn test_only() { let _ = \"Open S-04\"; }"),
+        ("server/contexts/special.rs", "fn test_only() { let _ = \"Open S-04\"; }"),
+        ("src/ownership.rs", "#[path = \"path_owned/renamed.rs\"] mod alias;"),
+        ("src/path_owned/renamed.rs", "mod child;"),
+        ("src/path_owned/child.rs", "#[path = \"nested/again.rs\"] mod more;"),
+        ("src/path_owned/nested/again.rs", "mod leaf;"),
+        ("src/path_owned/nested/leaf.rs", "fn chosen() { let _ = \"Path-owned child sentence\"; } // expect:T3"),
+        ("src/path_owned/renamed/child.rs", "mod missing_wrong_child;"),
+        ("src/path_owned/nested/again/leaf.rs", "mod missing_wrong_leaf;"),
+        ("src/contexts.rs", "mod shared; #[path = \"contexts/shared.rs\"] mod alias; mod lib;"),
+        ("src/contexts/shared.rs", "mod child;"),
+        ("src/contexts/shared/child.rs", "fn chosen() { let _ = \"Ordinary context sentence\"; } // expect:T3"),
+        ("src/contexts/child.rs", "fn chosen() { let _ = \"Path-owned context sentence\"; } // expect:T3"),
+        ("src/contexts/lib.rs", "mod nested;"),
+        ("src/contexts/lib/nested.rs", "fn chosen() { let _ = \"Ordinary lib module sentence\"; } // expect:T3"),
+        ("src/contexts/nested.rs", "mod missing_wrong_lib_child;"),
+        ("server/ownership.rs", "#[path = \"path_owned/renamed.rs\"] mod alias;"),
+        ("server/path_owned/renamed.rs", "mod child;"),
+        ("server/path_owned/child.rs", "#[path = \"nested/again.rs\"] mod more;"),
+        ("server/path_owned/nested/again.rs", "mod leaf;"),
+        ("server/path_owned/nested/leaf.rs", "fn chosen() { let _ = \"Open S-04\"; } // expect:T5"),
+        ("server/path_owned/renamed/child.rs", "mod missing_wrong_child;"),
+        ("server/path_owned/nested/again/leaf.rs", "mod missing_wrong_leaf;"),
+        ("server/contexts.rs", "#[cfg(test)] mod shared; #[path = \"contexts/shared.rs\"] mod alias; #[cfg(test)] mod lib; mod same; #[path = \"contexts/same.rs\"] mod same_alias;"),
+        ("server/contexts/shared.rs", "mod child;"),
+        ("server/contexts/shared/child.rs", "fn test_only() { let _ = \"Open S-04\"; }"),
+        ("server/contexts/child.rs", "fn chosen() { let _ = \"Open S-04\"; } // expect:T5"),
+        ("server/contexts/lib.rs", "mod nested;"),
+        ("server/contexts/lib/nested.rs", "fn test_only() { let _ = \"Open S-04\"; }"),
+        ("server/contexts/nested.rs", "mod missing_wrong_lib_child;"),
+        ("server/bin/tool.rs", "mod inline { #[cfg(test)] mod nested; }"),
+        ("server/bin/inline/nested.rs", "fn test_only() { let _ = \"Open S-04\"; }"),
+        ("server/bin/tool/inline/nested.rs", "mod missing_wrong_binary_child;"),
+        ("server/bin/demo/main.rs", "mod inline { #[cfg(test)] mod nested; }"),
+        ("server/bin/demo/inline/nested.rs", "fn test_only() { let _ = \"Open S-04\"; }"),
+        ("server/bin/demo/main/inline/nested.rs", "mod missing_wrong_binary_child;"),
+        ("server/orphan.rs", "fn unreferenced() { let _ = \"Open S-04\"; } // expect:T5"),
+        ("src/lib.rs", FIXTURE_MODULES),
+        (
+            "src/legacy/mod.rs",
+            "fn legacy() { rsx! { p { class: \"old-class\", \"Old English\" } } }",
+        ),
+        (
+            "src/tested.rs",
+            "fn tested() { let _ = \"Test only English\"; }",
+        ),
+        ("src/machine_text.rs", FIXTURE_MACHINE),
+        (
+            "src/alias.rs",
+            "fn relocated() { let _ = \"Aliased web sentence\"; } // expect:T3",
+        ),
+        ("server/sentence.rs", FIXTURE_SERVER),
+        (
+            "server/lib.rs",
+            r#"
+mod sentence;
+mod ownership;
+mod contexts;
+#[cfg(test)] mod shared;
+#[cfg(test)] mod tests;
+#[path = "tests.rs"] mod production;
+#[cfg(test)] mod normalized_tests;
+#[path = "sentence/../normalized_tests.rs"] mod normalized;
+#[cfg(test)] mod crossed_tests;
+"#,
+        ),
+        ("server/production.rs", "fn unused_name() {}"),
+        ("server/normalized.rs", "fn unused_name() {}"),
+        (
+            "server/tests.rs",
+            "fn production_helper() { let _ = \"Open S-04\"; } // expect:T5",
+        ),
+        (
+            "server/normalized_tests.rs",
+            "fn production_helper() { let _ = \"Open S-04\"; } // expect:T5",
+        ),
+        ("server/main.rs", "mod shared;"),
+        (
+            "other_server/lib.rs",
+            "#[path = \"../server/crossed_tests.rs\"] mod crossed;",
+        ),
+        (
+            "server/crossed_tests.rs",
+            "fn production_helper() { let _ = \"Open S-04\"; } // expect:T5",
+        ),
+        (
+            "server/shared.rs",
+            "fn sentence() { let _ = \"Open S-04\"; } // expect:T5",
+        ),
+        (
+            "server/sentence/tested.rs",
+            "mod child; fn fixture() { let _ = \"Open S-04\"; }",
+        ),
+        (
+            "server/sentence/tested/child.rs",
+            "fn fixture() { let _ = \"Open S-04\"; }",
+        ),
+        (
+            "server/sentence/nested_tests/fixture.rs",
+            "fn fixture() { let _ = \"Open S-04\"; }",
+        ),
+        (
+            "server/sentence/production.rs",
+            "fn sentence() { let _ = \"Open S-04\"; } // expect:T5",
+        ),
         ("src/scoped.rs", FIXTURE_UI),
         ("src/nested.rs", FIXTURE_NESTED),
         ("web/ok.rs", FIXTURE_LOCALE_FILE),
@@ -2164,7 +2744,10 @@ fn workspace_self_test() -> Result<(), String> {
             &Config {
                 design: "DESIGN.md",
                 css: "style/tailwind.css",
-                scope: SELF_TEST_SCOPE,
+                web_root: "src/lib.rs",
+                machine_text: "src/machine_text.rs",
+                preserved: SELF_TEST_PRESERVED,
+                server_roots: &["server", "other_server"],
                 locale_roots: SELF_TEST_ROOTS,
                 experience: "EXPERIENCE.md",
                 named_screens: "e2e/support.ts",
@@ -2186,7 +2769,35 @@ fn workspace_self_test() -> Result<(), String> {
         line_of(FIXTURE_EXPERIENCE, "| unused-panel |"),
         "N1",
     ));
+    expected.push(("src/scoped.rs".to_owned(), 1, "LEGACY"));
+    expected.push(("server/tests.rs".to_owned(), 1, "T5"));
+    expected.push(("server/crossed_tests.rs".to_owned(), 1, "T5"));
+    expected.extend([
+        ("src/path_owned/nested/leaf.rs".to_owned(), 1, "T3"),
+        ("src/contexts/shared/child.rs".to_owned(), 1, "T3"),
+        ("src/contexts/child.rs".to_owned(), 1, "T3"),
+        ("src/contexts/lib/nested.rs".to_owned(), 1, "T3"),
+        ("server/path_owned/nested/leaf.rs".to_owned(), 1, "T5"),
+        ("server/contexts/child.rs".to_owned(), 1, "T5"),
+        ("server/orphan.rs".to_owned(), 1, "T5"),
+    ]);
+    expected.push(("server/normalized_tests.rs".to_owned(), 1, "T5"));
     for (path, source) in [
+        ("src/lib.rs", FIXTURE_MODULES),
+        ("src/machine_text.rs", FIXTURE_MACHINE),
+        (
+            "src/alias.rs",
+            "fn relocated() { let _ = \"Aliased web sentence\"; } // expect:T3",
+        ),
+        ("server/sentence.rs", FIXTURE_SERVER),
+        (
+            "server/shared.rs",
+            "fn sentence() { let _ = \"Open S-04\"; } // expect:T5",
+        ),
+        (
+            "server/sentence/production.rs",
+            "fn sentence() { let _ = \"Open S-04\"; } // expect:T5",
+        ),
         ("src/scoped.rs", FIXTURE_UI),
         ("src/nested.rs", FIXTURE_NESTED),
         ("web/ok.rs", FIXTURE_LOCALE_FILE),
@@ -2206,16 +2817,17 @@ fn workspace_self_test() -> Result<(), String> {
             "temporary workspace: found {found:?}, planted {expected:?}"
         ));
     }
-    // `Planted` is the only scoped item of the first file; `nested` counts too.
-    if report.scoped_items != 2 {
-        return Err(format!("{} scoped items, expected 2", report.scoped_items));
+    // Planted + nested + eighteen helpers + the two machine constants.
+    if report.scoped_items != 22 {
+        return Err(format!("{} scoped items, expected 22", report.scoped_items));
     }
-    Ok(())
+    Ok(report.hits.iter().map(|hit| hit.rule).collect())
 }
 
 fn planted(source: &str) -> Vec<(usize, &'static str)> {
     const RULES: &[&str] = &[
-        "C1", "C2", "C3", "C4", "C5", "T1", "T2", "T3", "T4", "L1", "L2", "L3", "N1", "N2",
+        "C1", "C2", "C3", "C4", "C5", "C6", "T1", "T2", "T3", "T4", "T5", "M1", "M2", "L1", "L2",
+        "L3", "N1", "N2", "LEGACY",
     ];
     let mut expected = Vec::new();
     for (index, line) in source.lines().enumerate() {
@@ -2296,19 +2908,6 @@ fn self_test() -> Result<String, String> {
     )?;
     rules_proved.extend(expected.iter().map(|(_, rule)| *rule));
 
-    // A scoped item that does not exist is reported, not silently skipped.
-    let (hits, _) = check_source(
-        "fixture-ui.rs",
-        FIXTURE_UI,
-        Some(&["Planted", "Gone"]),
-        Checks::Classes,
-        &classes,
-        &mut BTreeSet::new(),
-    )?;
-    if !hits.iter().any(|hit| hit.rule == "SCOPE") {
-        return Err("a missing scoped item was not reported".into());
-    }
-
     // N1: only scoped items mark a named component (the unscoped and the test
     // item marking `unused-panel` do not count; an interpolated value is none).
     let named = named_components(FIXTURE_EXPERIENCE, FIXTURE_NAMED_COMPONENTS)?;
@@ -2383,6 +2982,25 @@ fn self_test() -> Result<String, String> {
     )?;
     rules_proved.extend(expected.iter().map(|(_, rule)| *rule));
 
+    // Escaped quotes in unquoted values must not swallow the next declaration.
+    let mut escaped_count = 0;
+    let mut escaped_valid = true;
+    css_declarations(
+        r#"--first: escaped\"; --second: 1;"#,
+        1,
+        |name, value, _, _| {
+            escaped_valid &= match escaped_count {
+                0 => name == "--first" && value == r#"escaped\""#,
+                1 => name == "--second" && value == "1",
+                _ => false,
+            };
+            escaped_count += 1;
+        },
+    );
+    if !escaped_valid || escaped_count != 2 {
+        return Err("fixture-css-escapes: an unquoted escape hid a declaration".into());
+    }
+
     // C3, C4, C5.
     let sheet = check_stylesheet(
         "fixture.css",
@@ -2396,48 +3014,14 @@ fn self_test() -> Result<String, String> {
         .map(|hit| (hit.path.clone(), hit.line, hit.rule))
         .collect();
     found.sort();
-    // The fixture design has no weight or line-height tokens, so only the
-    // colour `ink` and the radius `sm` are undeclared.
-    let mut planted_style = vec![
-        (
-            "fixture.css".to_owned(),
-            line_of(FIXTURE_CSS, "--ds-color-surface: #000000"),
-            "C4",
-        ),
-        (
-            "fixture.css".to_owned(),
-            line_of(FIXTURE_CSS, "--ds-color-extra"),
-            "C4",
-        ),
-        (
-            "fixture.css".to_owned(),
-            line_of(FIXTURE_CSS, "var(--ds-color-missing)"),
-            "C3",
-        ),
-        (
-            "fixture.css".to_owned(),
-            line_of(FIXTURE_CSS, "var(--legacy-color)"),
-            "C3",
-        ),
-        (
-            "fixture-design.md".to_owned(),
-            line_of(FIXTURE_DESIGN, "ink: "),
-            "C5",
-        ),
-        (
-            "fixture-design.md".to_owned(),
-            line_of(FIXTURE_DESIGN, "sm: 4px"),
-            "C5",
-        ),
-    ];
-    planted_style.sort();
+    let planted_style = planted_style("fixture.css", "fixture-design.md");
     if found != planted_style {
         return Err(format!(
             "fixture-style: found {found:?}, planted {planted_style:?}"
         ));
     }
-    for rule in ["C3", "C4", "C5"] {
-        rules_proved.insert(rule);
+    for (_, _, rule) in &planted_style {
+        rules_proved.insert(*rule);
     }
     for expected_class in ["screen", "stack", "item"] {
         if !sheet.classes.contains(expected_class) {
@@ -2446,7 +3030,10 @@ fn self_test() -> Result<String, String> {
             ));
         }
     }
-    if sheet.classes.contains("5") || sheet.classes.contains("legacy-color") {
+    if sheet.classes.contains("5")
+        || sheet.classes.contains("legacy-color")
+        || sheet.classes.contains("not-a-class")
+    {
         return Err("fixture-style: a value was collected as a class".into());
     }
 
@@ -2473,10 +3060,11 @@ fn self_test() -> Result<String, String> {
         expected.clone(),
     )?;
     rules_proved.extend(expected.iter().map(|(_, rule)| *rule));
-    workspace_self_test()?;
+    rules_proved.extend(workspace_self_test()?);
 
     for rule in [
-        "C1", "C2", "C3", "C4", "C5", "T1", "T2", "T3", "T4", "L1", "L2", "L3", "N1", "N2",
+        "C1", "C2", "C3", "C4", "C5", "C6", "T1", "T2", "T3", "T4", "T5", "M1", "M2", "L1", "L2",
+        "L3", "N1", "N2", "LEGACY",
     ] {
         if !rules_proved.contains(rule) {
             return Err(format!("no planted violation proves rule {rule}"));
@@ -2495,7 +3083,7 @@ mod tests {
     #[test]
     fn experience_check_self_test_finds_every_planted_violation() {
         let summary = self_test().expect("self-test");
-        assert!(summary.starts_with("14 rules"), "{summary}");
+        assert!(summary.starts_with("19 rules"), "{summary}");
     }
 
     #[test]

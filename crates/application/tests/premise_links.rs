@@ -1253,7 +1253,7 @@ async fn a_chain_change_needs_review_until_every_related_member_states_again() {
                     screen: AttentionScreenWire::Topic,
                 },
                 AttentionLinkWire {
-                    label: "Review the impact (S-09)".into(),
+                    label: "Review the impact".into(),
                     anchor: format!("impact-change-v{t}"),
                     screen: AttentionScreenWire::Impact,
                 },

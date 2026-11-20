@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, claimBox, clientAnswerFormName, clientContextBox, clientQuestion, clientRelayAt, clientRelayRead, clientStatement,
+  noSurfaceCodes, agreeOnWording, claimBox, clientAnswerFormName, clientContextBox, clientQuestion, clientRelayAt, clientRelayRead, clientStatement,
   cliLive, commandId, conflict, contextCause, contextResult, contextRowCause, decisionPanel, expectTopicVersion, duplicate, escape, events, executionItem,
   executionRequest, executionsRead, expectFormOutcome, expectFormStatus, fillClientAnswer, form, formOpener, formRegion, formUnknown, freshCommand, haltedOpen, haltedState, impactAt,
   impactChange, impactReview, live, markDocument, noLeaks, noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview,
@@ -261,6 +261,7 @@ test("a member who is not related marks a claim and the decision in a client ans
     const lists: AttentionList[] = [];
     for (const page of fixture.pages) {
       lists.push(await openTopicAttention<AttentionList>(page, topic));
+      await noSurfaceCodes(page);
       // The executions read starts on the impact area's first visit of this frame.
       const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
       await goToArea(page, "impact");
@@ -289,7 +290,7 @@ test("a member who is not related marks a claim and the decision in a client ans
     // The owner's understanding item links to this row of S-09.
     const outdated = lists[0].items.find(item => item.reason.startsWith(`The topic changed after your understanding check at Topic v${a} (`));
     expect(outdated, JSON.stringify(lists[0])).toBeDefined();
-    expect(outdated!.links).toContainEqual(expect.objectContaining({ label: "Review the impact (S-09)", anchor: `impact-change-v${t}` }));
+    expect(outdated!.links).toContainEqual(expect.objectContaining({ label: "Review the impact", anchor: `impact-change-v${t}` }));
 
     // The official view of the member who recorded it shows reconsideration 1 opened by the statement.
     await goToArea(consultant, "decision");

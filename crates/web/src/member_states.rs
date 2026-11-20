@@ -15,10 +15,7 @@ use ideapot_wire::understanding::{AlignmentCheckWire, StanceWire, TopicUnderstan
 use ideapot_wire::workbench::related_member_anchor;
 
 use crate::i18n::{use_text, Msg, Text};
-use crate::workbench::{
-    utc, OUTCOME_ALIGNED, OUTCOME_CONSENSUS, STANCE_ONLY_ME, STANCE_OPPOSE, STANCE_SUPPORT,
-    STATEMENT_AGREE, STATEMENT_DISSENT, STATEMENT_HOLD,
-};
+use crate::workbench::utc;
 
 /// The anchor of the viewer's own row.
 const OWN_ROW: &str = "alignment-member-you";
@@ -107,8 +104,8 @@ pub(crate) enum StanceKind {
 impl StanceKind {
     pub(crate) fn of_wire(position: &str) -> Self {
         match position {
-            STANCE_SUPPORT => Self::Support,
-            STANCE_OPPOSE => Self::Oppose,
+            crate::machine_text::STANCE_SUPPORT => Self::Support,
+            crate::machine_text::STANCE_OPPOSE => Self::Oppose,
             _ => Self::Undecided,
         }
     }
@@ -169,9 +166,9 @@ pub(crate) enum StatementPosition {
 impl StatementPosition {
     pub(crate) fn of_wire(position: &str) -> Self {
         match position {
-            STATEMENT_AGREE => Self::Agree,
-            STATEMENT_DISSENT => Self::Dissent,
-            STATEMENT_HOLD => Self::Hold,
+            crate::machine_text::STATEMENT_AGREE => Self::Agree,
+            crate::machine_text::STATEMENT_DISSENT => Self::Dissent,
+            crate::machine_text::STATEMENT_HOLD => Self::Hold,
             _ => Self::Hold,
         }
     }
@@ -287,7 +284,7 @@ pub(crate) fn own_stance(
             kind: StanceKind::of_wire(&stance.position),
             version: stance.topic_version,
             current,
-            only_me: Some(stance.audience == STANCE_ONLY_ME),
+            only_me: Some(stance.audience == crate::machine_text::STANCE_ONLY_ME),
             reason: None,
         },
         None => StanceState::None,
@@ -327,7 +324,7 @@ pub(crate) fn own_understanding(
 ) -> UnderstandingState {
     match check {
         Some(check) => UnderstandingState::of_check(
-            check.outcome == OUTCOME_ALIGNED,
+            check.outcome == crate::machine_text::OUTCOME_ALIGNED,
             check.topic_version,
             check.invalidation.is_some(),
             current,
@@ -337,7 +334,7 @@ pub(crate) fn own_understanding(
                 outcome,
                 topic_version,
             } => UnderstandingState::of_check(
-                outcome == OUTCOME_ALIGNED,
+                outcome == crate::machine_text::OUTCOME_ALIGNED,
                 *topic_version,
                 false,
                 current,
@@ -471,7 +468,7 @@ pub(crate) fn member_rows(
 /// whether there is consensus (silence and a sole declaration are not).
 pub(crate) fn tally_text(agreement: &TopicAgreementWire, t: Text) -> String {
     let tally = &agreement.consensus;
-    if tally.outcome == OUTCOME_CONSENSUS {
+    if tally.outcome == crate::machine_text::OUTCOME_CONSENSUS {
         return t
             .get(Msg::TallyConsensus {
                 related: tally.related,
@@ -515,7 +512,7 @@ pub(crate) fn tally_text(agreement: &TopicAgreementWire, t: Text) -> String {
 
 /// Whether the server says there is consensus.
 pub(crate) fn is_consensus(agreement: &TopicAgreementWire) -> bool {
-    agreement.consensus.outcome == OUTCOME_CONSENSUS
+    agreement.consensus.outcome == crate::machine_text::OUTCOME_CONSENSUS
 }
 
 // ── Components ────────────────────────────────────────────────────────────
@@ -618,7 +615,7 @@ fn StatementCell(row: MemberRow) -> Element {
     let at = row.statement_at.map(|(version, at)| {
         t.get(Msg::TopicVersionAt {
             version,
-            at: utc(at),
+            at: utc(at, &t),
         })
         .into_owned()
     });

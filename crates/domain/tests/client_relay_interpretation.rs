@@ -797,7 +797,7 @@ fn cite_errors_have_their_fixed_wording_without_identifiers() {
         ),
         (
             ClientRelayError::NoSuchClientStatement,
-            "Choose client statements recorded in this topic's client relay (S-11).",
+            "Choose client statements recorded in this topic's client relay.",
         ),
     ];
     for (error, text) in cases {

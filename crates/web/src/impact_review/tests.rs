@@ -1756,7 +1756,7 @@ impl Served {
                     AttentionScreenWire::Topic,
                 ),
                 (
-                    "Review the impact (S-09)",
+                    "Review the impact",
                     "impact-change-v9",
                     AttentionScreenWire::Impact,
                 ),
@@ -1778,7 +1778,7 @@ impl Served {
                     AttentionScreenWire::Topic,
                 ),
                 (
-                    "Review the impact (S-09)",
+                    "Review the impact",
                     "impact-change-v9",
                     AttentionScreenWire::Impact,
                 ),
@@ -1796,7 +1796,7 @@ impl Served {
             &[
                 ("Open execution", "execution-1", AttentionScreenWire::Topic),
                 (
-                    "Review the impact (S-09)",
+                    "Review the impact",
                     "impact-review",
                     AttentionScreenWire::Impact,
                 ),
@@ -1812,7 +1812,7 @@ impl Served {
             "Participation objection 2 is open.",
             "State your judgment on participation objection 2.",
             &[(
-                "Open the participation objection (S-09)",
+                "Open the participation objection",
                 "impact-scope-objection-2",
                 AttentionScreenWire::Impact,
             )],
@@ -1908,7 +1908,7 @@ fn the_impact_area_lists_the_attention_items_that_reach_it() {
             &format!("href=\"/topics/{topic}/understanding\""),
             "Open understanding and stance",
             "href=\"#impact-change-v9\"",
-            "Review the impact (S-09)",
+            "Review the impact",
             "Needed action: Review the causes, then confirm that no change is needed or state your position on the decision again.",
             &format!("href=\"/topics/{topic}/decision\""),
             "Open decision and consensus",
@@ -1918,7 +1918,7 @@ fn the_impact_area_lists_the_attention_items_that_reach_it() {
             "href=\"#impact-review\"",
             "Needed action: State your judgment on participation objection 2.",
             "href=\"#impact-scope-objection-2\"",
-            "Open the participation objection (S-09)",
+            "Open the participation objection",
         ],
     );
     // The area's own list is not the 12.16 one: no client-computed action
@@ -2180,9 +2180,9 @@ fn links_carry_no_surface_code() {
         assert!(html.contains(link), "{link}: {html}");
     }
     assert!(!html.contains("(S-"), "{html}");
-    // Positive control: the official view (out of this screen) still says
-    // its surface code, which the same check finds.
-    assert!(crate::impact::REVIEW_IMPACT.contains("(S-"));
+    // Positive control: this check would catch the old server link.
+    assert!("Review the impact (S-09)".contains("(S-"));
+    assert!(!include_str!("../impact.rs").contains("const REVIEW_IMPACT"));
 }
 
 #[test]

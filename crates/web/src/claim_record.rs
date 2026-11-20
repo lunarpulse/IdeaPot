@@ -219,98 +219,101 @@ pub(crate) fn ClaimRecord(
     let unknown = t.get(Msg::ValueUnknown).into_owned();
     let condition = claim.condition.clone().unwrap_or_else(|| unknown.clone());
     let scope = claim.scope.clone().unwrap_or_else(|| unknown.clone());
-    rsx! {
-        li {
-            id: "claim-{claim.claim_id}",
-            class: "claim-record",
-            tabindex: "-1",
-            "data-component": "claim-record",
-            h3 { class: "type-heading", "{claim.body}" }
-            p { class: "claim-record__row",
-                {t.get(Msg::ClaimMeta { state: claim.state.clone(), form: claim.form.clone(), contributor: claim.contributor.clone() }).into_owned()}
-            }
-            if claim.state == crate::workbench::IF_PREMISE {
-                p { class: "claim-record__row", "{t.get(Msg::ClaimNotAdopted)}" }
-            }
-            p { class: "claim-record__row", "{t.get(Msg::ClaimCondition(condition.clone()))}" }
-            p { class: "claim-record__row", "{t.get(Msg::ClaimScope(scope.clone()))}" }
-            for citation in &claim.evidence {
-                if let Some(material) = data.materials.iter().find(|m| m.material_id == citation.material_id) {
-                    TopicLink {
-                        key: "{material.material_id}",
-                        topic_id: topic.clone(),
-                        anchor: format!("material-{}", material.material_id),
-                        current,
-                        class: "link-control claim-record__row",
-                        {t.get(Msg::CitationVersion { title: material.title.clone(), version: citation.version }).into_owned()}
-                        if citation.version != material.version {
-                            " {t.get(Msg::CitationNow(material.version))}"
-                        }
-                    }
-                }
-            }
-            if !claim.interprets.is_empty() {
-                {claim_interpretation(t, data.topic_id, &claim, &data.client_statements)}
-            }
-            for revision in &claim.private_material_revisions {
+    {
+        let machine_if_premise = crate::machine_text::IF_PREMISE;
+        rsx! {
+            li {
+                id: "claim-{claim.claim_id}",
+                class: "claim-record",
+                tabindex: "-1",
+                "data-component": "claim-record",
+                h3 { class: "type-heading", "{claim.body}" }
                 p { class: "claim-record__row",
-                    {t.get(Msg::PrivateRevision { previous: revision.previous_version, current: revision.current_version }).into_owned()}
+                    {t.get(Msg::ClaimMeta { state: claim.state.clone(), form: claim.form.clone(), contributor: claim.contributor.clone() }).into_owned()}
                 }
-            }
-            if data.claim_cited_evidence_changed(&claim) {
-                p { class: "claim-record__row", "{t.get(Msg::ClaimEvidenceChanged)}" }
-                crate::topic_links::InAppLink {
-                    class: "link-control".to_owned(),
-                    href: crate::impact::impact_href(data.topic_id),
-                    "{t.get(Msg::ReviewImpact)}"
+                if claim.state == machine_if_premise {
+                    p { class: "claim-record__row", "{t.get(Msg::ClaimNotAdopted)}" }
                 }
-            }
-            if data.claim_evidence_unavailable(&claim) {
-                p { class: "claim-record__row",
-                    "{t.get(Msg::ClaimEvidenceUnavailable(claim.evidence_unavailable_count))}"
-                }
-            }
-            if data.claim_cited_client_statement_changed(&claim) {
-                {client_statement_review(t, &data, &claim)}
-            }
-            if data.claim_linked_meaning_corrected(&claim) {
-                {meaning_correction_review(t, data.topic_id, &claim, current)}
-            }
-            if claim.inaccessible_evidence_count > 0 {
-                p { class: "claim-record__row", "{inaccessible_line(t, claim.inaccessible_evidence_count)}" }
-            }
-            DetailDisclosure {
-                id: format!("claim-history-{}", claim.claim_id),
-                summary: t.get(Msg::ReviewHistory).into_owned(),
-                div { id: "claim-history-content-{claim.claim_id}",
-                    if claim.review_history.is_empty() {
-                        p { "{t.get(Msg::EmptyNone)}" }
-                    }
-                    for review in &claim.review_history {
-                        p {
-                            {t.get(Msg::ReviewEntry { previous: review.previous_state.clone(), state: review.state.clone(), reviewer: review.reviewer.clone(), at: utc(review.recorded_at_micros) }).into_owned()}
-                        }
-                        p { "{t.get(Msg::ReviewResult(review.result.clone()))}" }
-                        p {
-                            "{t.get(Msg::ClaimCondition(review.condition.clone().unwrap_or_else(|| unknown.clone())))}"
+                p { class: "claim-record__row", "{t.get(Msg::ClaimCondition(condition.clone()))}" }
+                p { class: "claim-record__row", "{t.get(Msg::ClaimScope(scope.clone()))}" }
+                for citation in &claim.evidence {
+                    if let Some(material) = data.materials.iter().find(|m| m.material_id == citation.material_id) {
+                        TopicLink {
+                            key: "{material.material_id}",
+                            topic_id: topic.clone(),
+                            anchor: format!("material-{}", material.material_id),
+                            current,
+                            class: "link-control claim-record__row",
+                            {t.get(Msg::CitationVersion { title: material.title.clone(), version: citation.version }).into_owned()}
+                            if citation.version != material.version {
+                                " {t.get(Msg::CitationNow(material.version))}"
+                            }
                         }
                     }
                 }
-            }
-            if !readonly {
-                ReviewClaimForm {
+                if !claim.interprets.is_empty() {
+                    {claim_interpretation(t, data.topic_id, &claim, &data.client_statements)}
+                }
+                for revision in &claim.private_material_revisions {
+                    p { class: "claim-record__row",
+                        {t.get(Msg::PrivateRevision { previous: revision.previous_version, current: revision.current_version }).into_owned()}
+                    }
+                }
+                if data.claim_cited_evidence_changed(&claim) {
+                    p { class: "claim-record__row", "{t.get(Msg::ClaimEvidenceChanged)}" }
+                    crate::topic_links::InAppLink {
+                        class: "link-control".to_owned(),
+                        href: crate::impact::impact_href(data.topic_id),
+                        "{t.get(Msg::ReviewImpact)}"
+                    }
+                }
+                if data.claim_evidence_unavailable(&claim) {
+                    p { class: "claim-record__row",
+                        "{t.get(Msg::ClaimEvidenceUnavailable(claim.evidence_unavailable_count))}"
+                    }
+                }
+                if data.claim_cited_client_statement_changed(&claim) {
+                    {client_statement_review(t, &data, &claim)}
+                }
+                if data.claim_linked_meaning_corrected(&claim) {
+                    {meaning_correction_review(t, data.topic_id, &claim, current)}
+                }
+                if claim.inaccessible_evidence_count > 0 {
+                    p { class: "claim-record__row", "{inaccessible_line(t, claim.inaccessible_evidence_count)}" }
+                }
+                DetailDisclosure {
+                    id: format!("claim-history-{}", claim.claim_id),
+                    summary: t.get(Msg::ReviewHistory).into_owned(),
+                    div { id: "claim-history-content-{claim.claim_id}",
+                        if claim.review_history.is_empty() {
+                            p { "{t.get(Msg::EmptyNone)}" }
+                        }
+                        for review in &claim.review_history {
+                            p {
+                                {t.get(Msg::ReviewEntry { previous: review.previous_state.clone(), state: review.state.clone(), reviewer: review.reviewer.clone(), at: utc(review.recorded_at_micros, &t) }).into_owned()}
+                            }
+                            p { "{t.get(Msg::ReviewResult(review.result.clone()))}" }
+                            p {
+                                "{t.get(Msg::ClaimCondition(review.condition.clone().unwrap_or_else(|| unknown.clone())))}"
+                            }
+                        }
+                    }
+                }
+                if !readonly {
+                    ReviewClaimForm {
+                        data: data.clone(),
+                        claim_id: claim.claim_id,
+                        reload_generation: reload,
+                    }
+                }
+                Objections {
                     data: data.clone(),
-                    claim_id: claim.claim_id,
+                    claim: claim.clone(),
                     reload_generation: reload,
+                    selected_objection,
+                    current,
+                    readonly,
                 }
-            }
-            Objections {
-                data: data.clone(),
-                claim: claim.clone(),
-                reload_generation: reload,
-                selected_objection,
-                current,
-                readonly,
             }
         }
     }
@@ -341,26 +344,29 @@ pub(crate) fn ClaimReference(
         .materials
         .iter()
         .find(|material| material.material_id == material_id);
-    rsx! {
-        li { class: "claim-record", "data-component": "claim-record",
-            TopicLink {
-                topic_id: data.topic_id.to_string(),
-                anchor: format!("claim-{}", claim.claim_id),
-                current,
-                "{claim.body}"
-            }
-            p { class: "claim-record__row",
-                {t.get(Msg::ClaimMeta { state: claim.state.clone(), form: claim.form.clone(), contributor: claim.contributor.clone() }).into_owned()}
-            }
-            if claim.state == crate::workbench::IF_PREMISE {
-                p { class: "claim-record__row", "{t.get(Msg::ClaimNotAdopted)}" }
-            }
-            p { class: "claim-record__row", "{t.get(Msg::ClaimCondition(condition.clone()))}" }
-            if let (Some(citation), Some(material)) = (cited, material) {
+    {
+        let machine_if_premise = crate::machine_text::IF_PREMISE;
+        rsx! {
+            li { class: "claim-record", "data-component": "claim-record",
+                TopicLink {
+                    topic_id: data.topic_id.to_string(),
+                    anchor: format!("claim-{}", claim.claim_id),
+                    current,
+                    "{claim.body}"
+                }
                 p { class: "claim-record__row",
-                    {t.get(Msg::CitationVersion { title: material.title.clone(), version: citation.version }).into_owned()}
-                    if citation.version != material.version {
-                        "{t.get(Msg::CitationNow(material.version))}"
+                    {t.get(Msg::ClaimMeta { state: claim.state.clone(), form: claim.form.clone(), contributor: claim.contributor.clone() }).into_owned()}
+                }
+                if claim.state == machine_if_premise {
+                    p { class: "claim-record__row", "{t.get(Msg::ClaimNotAdopted)}" }
+                }
+                p { class: "claim-record__row", "{t.get(Msg::ClaimCondition(condition.clone()))}" }
+                if let (Some(citation), Some(material)) = (cited, material) {
+                    p { class: "claim-record__row",
+                        {t.get(Msg::CitationVersion { title: material.title.clone(), version: citation.version }).into_owned()}
+                        if citation.version != material.version {
+                            "{t.get(Msg::CitationNow(material.version))}"
+                        }
                     }
                 }
             }

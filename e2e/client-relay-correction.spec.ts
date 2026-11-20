@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Request } from "@playwright/test";
 import {
-  agreeOnWording, alreadySuperseded, checkUnderstanding, claimBox, clientQuestion, clientRelay, clientRelayAt, clientRelayRead,
+  noSurfaceCodes, agreeOnWording, alreadySuperseded, checkUnderstanding, claimBox, clientQuestion, clientRelay, clientRelayAt, clientRelayRead,
   clientStatement, cliLive, commandId, commitWorkbench, conflict, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, countPosts,
   decisionPanel, disclosureText, earlierWordings, earlierWordingsOf, escape, events, executionItem, executionsRead, expectFieldProblems, expectFormOutcome, expectFormStatus,
   fillClientCorrection, fillLaterStatement, form, formOpener, formRegion, formUnknown, freshCommand, goToArea, impactAt, impactChange, impactReview, interpretations, isOpen, laterResult, live,
@@ -308,6 +308,7 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     const lists: AttentionList[] = [];
     for (const page of fixture.pages) {
       lists.push(await openTopicAttention<AttentionList>(page, topic));
+      await noSurfaceCodes(page);
       await expect(topicLine(page)).toHaveText(new RegExp(`Topic v${t}$`));
       // The executions read starts on the impact area's first visit of this frame.
       const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
@@ -331,7 +332,7 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     await goToArea(observer, "evidence");
     await expect(observer.locator(`p#claim-${Q}-client-statement-changed`)).toHaveText(statementChanged);
     const [ownerList, observerList, consultantList] = lists;
-    const impactLink = { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" };
+    const impactLink = { label: "Review the impact", anchor: `impact-change-v${t}`, screen: "impact" };
     for (const [list, own, other] of [[ownerList, P, Q], [observerList, Q, P]] as const) {
       const item = changedItem(list, own);
       expect(item, JSON.stringify(list)).toMatchObject({ reason: statementChangedReason, impact: "Your claim may no longer be current.", action: "Review your claim." });
@@ -378,6 +379,7 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     await expect(owner.locator(`p#claim-${P}-client-statement-changed`)).toHaveCount(0);
     await expect(observer.locator(`p#claim-${Q}-client-statement-changed`)).toHaveText(statementChanged);
     const after = await openTopicAttention<AttentionList>(owner, topic);
+    await noSurfaceCodes(owner);
     expect(after.items.some(item => item.reason.startsWith(`The topic changed after your understanding check at Topic v${a} (`)), JSON.stringify(after)).toBe(true);
     expect(changedItem(after, P)).toBeUndefined();
     const relay = await openClientRelay<ClientRelayView>(owner, topic);

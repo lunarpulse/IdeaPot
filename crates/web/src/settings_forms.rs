@@ -33,9 +33,9 @@ use crate::form::{
     OnDemand, SharingScopeKey,
 };
 use crate::i18n::{use_text, Msg, Text};
-use crate::sharing_policy::{set_sharing_default, TOPIC_AUDIENCE_FIELD, WORKSPACE_AUDIENCE_FIELD};
+use crate::sharing_policy::set_sharing_default;
 use crate::topic_frame::{PanelRead, SharingPolicySnapshot, TopicFrameState};
-use crate::workbench::{server_field_name, AUDIENCE_ONLY_ME, AUDIENCE_TOPIC_MEMBERS};
+use crate::workbench::server_field_name;
 
 // ── The server's words ─────────────────────────────────────────────────────
 
@@ -71,8 +71,8 @@ pub(crate) fn sharing_key(scope: SharingScopeKey) -> Uuid {
 
 fn audience_field(scope: SharingScopeKey) -> &'static str {
     match scope {
-        SharingScopeKey::Workspace => WORKSPACE_AUDIENCE_FIELD,
-        SharingScopeKey::Topic => TOPIC_AUDIENCE_FIELD,
+        SharingScopeKey::Workspace => crate::machine_text::SHARING_POLICY_WORKSPACE_AUDIENCE_FIELD,
+        SharingScopeKey::Topic => crate::machine_text::SHARING_POLICY_TOPIC_AUDIENCE_FIELD,
     }
 }
 
@@ -100,7 +100,7 @@ pub(crate) fn shown_status(status: Option<FormStatus>) -> Option<FormStatus> {
 pub(crate) fn policy_failure(error: ServerFnError) -> ServerFnError {
     match &error {
         ServerFnError::ServerError { message, .. } if message == POLICY_CONFLICT => {
-            ServerFnError::new(crate::command::CONFLICT)
+            ServerFnError::new(crate::machine_text::CONFLICT)
         }
         _ => error,
     }
@@ -196,7 +196,11 @@ impl FormSpec for SharingDefaultSpec {
     }
 
     fn validate(draft: &SharingDefaultDraft) -> Issues<SettingsField> {
-        let chosen = [AUDIENCE_ONLY_ME, AUDIENCE_TOPIC_MEMBERS].contains(&draft.audience.as_str());
+        let chosen = [
+            crate::machine_text::AUDIENCE_ONLY_ME,
+            crate::machine_text::AUDIENCE_TOPIC_MEMBERS,
+        ]
+        .contains(&draft.audience.as_str());
         Issues::new(if chosen {
             Vec::new()
         } else {
@@ -226,7 +230,8 @@ impl FormSpec for SharingDefaultSpec {
 
     fn server_field(message: &str) -> Option<SettingsField> {
         server_field_name(message, |field| {
-            field == WORKSPACE_AUDIENCE_FIELD || field == TOPIC_AUDIENCE_FIELD
+            field == crate::machine_text::SHARING_POLICY_WORKSPACE_AUDIENCE_FIELD
+                || field == crate::machine_text::SHARING_POLICY_TOPIC_AUDIENCE_FIELD
         })
         .map(|_| SettingsField::Audience)
     }
@@ -485,26 +490,30 @@ pub(crate) fn SharingDefaultView(
             Msg::SaveTopicDefault,
         ),
     };
-    rsx! {
-        FormShell {
-            base: base.clone(),
-            name: t.get(name).into_owned(),
-            submit: t.get(submit).into_owned(),
-            working: t.get(Msg::SettingsSaving).into_owned(),
-            busy,
-            status: shown_status(status),
-            onsubmit,
-            SelectControl {
-                id: SettingsField::Audience.id(&base),
-                label: t.get(label).into_owned(),
-                options: vec![
-                    (AUDIENCE_ONLY_ME.to_owned(), t.get(Msg::AudienceOnlyMe).into_owned()),
-                    (AUDIENCE_TOPIC_MEMBERS.to_owned(), t.get(Msg::AudienceTopicMembers).into_owned()),
-                ],
-                value: draft.audience.clone(),
-                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
-                error: error_of(t, &issues, SettingsField::Audience),
-                onchange: move |event: FormEvent| onedit.call(SettingsEdit::Audience(event.value())),
+    {
+        let machine_audience_only_me = crate::machine_text::AUDIENCE_ONLY_ME;
+        let machine_audience_topic_members = crate::machine_text::AUDIENCE_TOPIC_MEMBERS;
+        rsx! {
+            FormShell {
+                base: base.clone(),
+                name: t.get(name).into_owned(),
+                submit: t.get(submit).into_owned(),
+                working: t.get(Msg::SettingsSaving).into_owned(),
+                busy,
+                status: shown_status(status),
+                onsubmit,
+                SelectControl {
+                    id: SettingsField::Audience.id(&base),
+                    label: t.get(label).into_owned(),
+                    options: vec![
+                        (machine_audience_only_me.to_owned(), t.get(Msg::AudienceOnlyMe).into_owned()),
+                        (machine_audience_topic_members.to_owned(), t.get(Msg::AudienceTopicMembers).into_owned()),
+                    ],
+                    value: draft.audience.clone(),
+                    placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                    error: error_of(t, &issues, SettingsField::Audience),
+                    onchange: move |event: FormEvent| onedit.call(SettingsEdit::Audience(event.value())),
+                }
             }
         }
     }

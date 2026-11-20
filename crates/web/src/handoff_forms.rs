@@ -42,11 +42,8 @@ use crate::artifacts::handoff::attempt::{HandoffCommands, ReadState, Settled};
 use crate::artifacts::handoff::export::ExportState;
 use crate::artifacts::handoff::records::{day_utc, DeliveryState};
 use crate::artifacts::handoff::redelivery::{prepare, redelivery_message, Redelivery};
-use crate::artifacts::handoff::{
-    relevant, DELIVERY_CONFIRM_FIELD, DELIVERY_DATE_FIELD, HANDOFF_KINDS, ITEMS_FIELD,
-    PURPOSE_FIELD, TARGET_FIELD,
-};
-use crate::command::CONFLICT;
+use crate::artifacts::handoff::{relevant, HANDOFF_KINDS};
+
 use crate::form::{FormStatus, Issue, Issues, Landing, OnDemand};
 use crate::i18n::Msg;
 use crate::topic_frame::{HandoffSnapshot, PanelRead};
@@ -388,9 +385,9 @@ impl HandoffField {
     /// The field a `SERVER_FIELD_ERRORS` key names, if it is one of these.
     fn of_server(name: &str) -> Option<Self> {
         match name {
-            TARGET_FIELD => Some(HandoffField::Target),
-            PURPOSE_FIELD => Some(HandoffField::Purpose),
-            ITEMS_FIELD => Some(HandoffField::Items),
+            crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD => Some(HandoffField::Target),
+            crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD => Some(HandoffField::Purpose),
+            crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD => Some(HandoffField::Items),
             _ => None,
         }
     }
@@ -454,8 +451,10 @@ impl DeliveryField {
     /// The field a `SERVER_FIELD_ERRORS` key names, if it is one of these.
     fn of_server(name: &str) -> Option<Self> {
         match name {
-            DELIVERY_DATE_FIELD => Some(DeliveryField::Date),
-            DELIVERY_CONFIRM_FIELD => Some(DeliveryField::Confirm),
+            crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD => Some(DeliveryField::Date),
+            crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_CONFIRM_FIELD => {
+                Some(DeliveryField::Confirm)
+            }
             _ => None,
         }
     }
@@ -593,10 +592,10 @@ pub(crate) fn preview_failure(error: &ServerFnError) -> PreviewFailure {
     let ServerFnError::ServerError { message, .. } = error else {
         return PreviewFailure::Failed;
     };
-    if message == crate::command::NOT_FOUND {
+    if message == crate::machine_text::NOT_FOUND {
         return PreviewFailure::Lost;
     }
-    if message == CONFLICT {
+    if message == crate::machine_text::CONFLICT {
         return PreviewFailure::Conflict;
     }
     if let Some(text) = redelivery_message(message) {

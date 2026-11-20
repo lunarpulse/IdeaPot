@@ -146,10 +146,10 @@ fn progress_status(execution: &ExecutionWire) -> Msg {
     }
 }
 
-fn progress_line(progress: &ExecutionProgressWire) -> Msg {
+fn progress_line(progress: &ExecutionProgressWire, t: &crate::i18n::Text) -> Msg {
     let (by, at, note) = (
         progress.recorded_by.clone(),
-        utc(progress.recorded_at_micros),
+        utc(progress.recorded_at_micros, t),
         progress.note.clone(),
     );
     if progress.completes {
@@ -339,7 +339,7 @@ pub(crate) fn ExecutionRecord(
             h3 { class: "type-heading", {t.get(Msg::ExecutionTitle { number: n, name: execution.name.clone() }).into_owned()} }
             p { class: "pre-wrap", "{execution.description}" }
             p {
-                {t.get(Msg::ExecutionRegisteredLine { assignee: execution.assignee.clone(), by: execution.registered_by.clone(), at: utc(execution.registered_at_micros) }).into_owned()}
+                {t.get(Msg::ExecutionRegisteredLine { assignee: execution.assignee.clone(), by: execution.registered_by.clone(), at: utc(execution.registered_at_micros, &t) }).into_owned()}
             }
             p { id: "execution-{n}-link", {t.get(link_text(execution.official_version, current_official_version)).into_owned()} }
             p { id: "execution-{n}-reversibility", "{t.get(reversibility_text(execution.reversibility))}" }
@@ -349,7 +349,7 @@ pub(crate) fn ExecutionRecord(
             p { id: "execution-{n}-state", "{t.get(state_text(execution.state))}" }
             p { id: "execution-{n}-progress", "{t.get(progress_status(&execution))}" }
             if !execution.progress.is_empty() {
-                ol { for (index, progress) in execution.progress.iter().enumerate() { li { key: "{index}", {t.get(progress_line(progress)).into_owned()} } } }
+                ol { for (index, progress) in execution.progress.iter().enumerate() { li { key: "{index}", {t.get(progress_line(progress, &t)).into_owned()} } } }
             }
             h4 { class: "type-label", "{t.get(Msg::RequiredJudgesHeading)}" }
             ul { id: "execution-{n}-judges",

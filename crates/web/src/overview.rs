@@ -100,6 +100,7 @@ pub(crate) fn OverviewView(
     #[props(default)] relay_failed: bool,
 ) -> Element {
     let id = topic_id;
+    let official_text = crate::i18n::use_text();
     rsx! {
         section {
             class: "section stack",
@@ -111,7 +112,7 @@ pub(crate) fn OverviewView(
                 crate::official::OfficialContent {
                     key: "official-{id}",
                     topic_id: id.clone(),
-                    points: crate::official::open_points(&data),
+                    points: crate::official::open_points(&data, official_text),
                     detail_request,
                 }
             }

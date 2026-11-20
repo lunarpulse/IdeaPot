@@ -18,9 +18,7 @@ use crate::form::{
 };
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
-use crate::workbench::{
-    server_field_name, APPLICABILITY, CHANGE_REASON, PURPOSE, SOURCE, STATEMENT,
-};
+use crate::workbench::server_field_name;
 
 // ── Revise purpose ────────────────────────────────────────────────────────
 
@@ -41,8 +39,8 @@ impl PurposeField {
 
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            PURPOSE => Some(PurposeField::Purpose),
-            CHANGE_REASON => Some(PurposeField::Reason),
+            crate::machine_text::PURPOSE => Some(PurposeField::Purpose),
+            crate::machine_text::CHANGE_REASON => Some(PurposeField::Reason),
             _ => None,
         }
     }
@@ -252,10 +250,10 @@ impl InvariantField {
 
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            STATEMENT => Some(InvariantField::Statement),
-            SOURCE => Some(InvariantField::Source),
-            APPLICABILITY => Some(InvariantField::Applicability),
-            CHANGE_REASON => Some(InvariantField::Reason),
+            crate::machine_text::STATEMENT => Some(InvariantField::Statement),
+            crate::machine_text::SOURCE => Some(InvariantField::Source),
+            crate::machine_text::APPLICABILITY => Some(InvariantField::Applicability),
+            crate::machine_text::CHANGE_REASON => Some(InvariantField::Reason),
             _ => None,
         }
     }
@@ -1106,9 +1104,8 @@ pub(crate) mod tests {
 
     #[test]
     fn every_mapped_purpose_and_invariant_message_is_linked_on_each_rendered_form() {
-        use crate::workbench::SERVER_FIELD_ERRORS;
         let mut checked = 0;
-        for (message, _) in SERVER_FIELD_ERRORS {
+        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
             let found = linked_per_form(message);
             if found.iter().all(Option::is_none) {
                 continue;
@@ -1126,7 +1123,7 @@ pub(crate) mod tests {
             "purpose, reason, statement, source, applicability"
         );
         // The proposal is drawn and checked itself: three of the five.
-        let proposal_rows = SERVER_FIELD_ERRORS
+        let proposal_rows = crate::machine_text::SERVER_FIELD_ERRORS
             .iter()
             .filter(|(message, _)| linked_per_form(message)[1] == Some(true))
             .count();

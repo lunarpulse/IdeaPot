@@ -23,11 +23,7 @@ use crate::form::{
 };
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
-use crate::workbench::{
-    server_field_name, CLAIM_ONLY, CONDITIONAL_ASSUMPTION, CONFIRMATION_CONDITION, KNOWN_REASON,
-    READABLE_EVIDENCE, REASON, RESOLUTION, RESOLUTION_ACCEPTED, RESOLUTION_REJECTED,
-    RESOLUTION_UNRESOLVED, REVIEW_RESULT, TARGET_CITED_EVIDENCE, VERIFICATION_STATE,
-};
+use crate::workbench::server_field_name;
 
 /// The claim an objection is on and the objection itself, in a read.
 fn find_objection(
@@ -70,8 +66,8 @@ impl RaiseField {
 
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            TARGET_CITED_EVIDENCE => Some(RaiseField::Target),
-            REASON => Some(RaiseField::Reason),
+            crate::machine_text::TARGET_CITED_EVIDENCE => Some(RaiseField::Target),
+            crate::machine_text::REASON => Some(RaiseField::Reason),
             _ => None,
         }
     }
@@ -211,7 +207,7 @@ pub(crate) fn RaiseObjectionFormView(
     };
     let id = |field: RaiseField| RaiseSpec::field_id(field, &base);
     let options: Vec<(String, String)> = std::iter::once((
-        CLAIM_ONLY.to_owned(),
+        crate::machine_text::CLAIM_ONLY.to_owned(),
         t.get(Msg::ObjectionTargetClaimOnly).into_owned(),
     ))
     .chain(citations)
@@ -512,19 +508,21 @@ impl ResolveField {
     pub(crate) fn shown(self, draft: &ResolveDraft) -> bool {
         match self {
             ResolveField::State | ResolveField::Result | ResolveField::Evidence => draft.accepted(),
-            ResolveField::Condition => draft.accepted() && draft.state == CONDITIONAL_ASSUMPTION,
+            ResolveField::Condition => {
+                draft.accepted() && draft.state == crate::machine_text::CONDITIONAL_ASSUMPTION
+            }
             ResolveField::Resolution | ResolveField::KnownReason => true,
         }
     }
 
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            RESOLUTION => Some(ResolveField::Resolution),
-            KNOWN_REASON => Some(ResolveField::KnownReason),
-            VERIFICATION_STATE => Some(ResolveField::State),
-            CONFIRMATION_CONDITION => Some(ResolveField::Condition),
-            REVIEW_RESULT => Some(ResolveField::Result),
-            READABLE_EVIDENCE => Some(ResolveField::Evidence),
+            crate::machine_text::RESOLUTION => Some(ResolveField::Resolution),
+            crate::machine_text::KNOWN_REASON => Some(ResolveField::KnownReason),
+            crate::machine_text::VERIFICATION_STATE => Some(ResolveField::State),
+            crate::machine_text::CONFIRMATION_CONDITION => Some(ResolveField::Condition),
+            crate::machine_text::REVIEW_RESULT => Some(ResolveField::Result),
+            crate::machine_text::READABLE_EVIDENCE => Some(ResolveField::Evidence),
             _ => None,
         }
     }
@@ -547,7 +545,7 @@ pub(crate) struct ResolveDraft {
 
 impl ResolveDraft {
     fn accepted(&self) -> bool {
-        self.resolution == RESOLUTION_ACCEPTED
+        self.resolution == crate::machine_text::RESOLUTION_ACCEPTED
     }
 }
 
@@ -717,9 +715,18 @@ pub(crate) fn ResolveObjectionFormView(
     };
     let id = |field: ResolveField| ResolveSpec::field_id(field, &base);
     let resolutions = [
-        (RESOLUTION_ACCEPTED, Msg::ResolutionAccepted),
-        (RESOLUTION_UNRESOLVED, Msg::ResolutionUnresolved),
-        (RESOLUTION_REJECTED, Msg::ResolutionRejected),
+        (
+            crate::machine_text::RESOLUTION_ACCEPTED,
+            Msg::ResolutionAccepted,
+        ),
+        (
+            crate::machine_text::RESOLUTION_UNRESOLVED,
+            Msg::ResolutionUnresolved,
+        ),
+        (
+            crate::machine_text::RESOLUTION_REJECTED,
+            Msg::ResolutionRejected,
+        ),
     ]
     .map(|(token, label)| (token.to_owned(), t.get(label).into_owned()))
     .to_vec();
@@ -820,8 +827,8 @@ pub(crate) fn ResolveObjectionForm(
     // that already shows it must not take the form (and its message) away.
     let offered = form.slot.model.read().unsettled()
         || find_objection(&data, objection_id).is_some_and(|(_, objection)| {
-            objection.status == crate::workbench::OBJECTION_REVIEWING
-                || objection.status == crate::workbench::OBJECTION_UNRESOLVED
+            objection.status == crate::machine_text::OBJECTION_REVIEWING
+                || objection.status == crate::machine_text::OBJECTION_UNRESOLVED
         });
     let on_demand = form.slot.on_demand;
     let (editing, submitting) = (form.clone(), form.clone());
@@ -853,7 +860,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::form::tests::fixtures;
     use crate::form::{FormModel, Submission};
-    use crate::workbench::UNCERTAINTY;
+
     use ideapot_wire::workbench::WorkbenchCommandWire;
 
     const OBJECTION: u128 = 2;
@@ -951,7 +958,7 @@ pub(crate) mod tests {
             cited_evidence
         };
         assert_eq!(cites(""), None);
-        assert_eq!(cites(CLAIM_ONLY), None);
+        assert_eq!(cites(crate::machine_text::CLAIM_ONLY), None);
         let token = citation_token(&memo(2));
         assert_eq!(cites(&token), Some(memo(2)));
 
@@ -985,7 +992,7 @@ pub(crate) mod tests {
             [ResolveField::Resolution]
         );
         // Accepted with nothing: the three acceptance fields, in screen order.
-        let issues = resolve_validate(&resolution(RESOLUTION_ACCEPTED));
+        let issues = resolve_validate(&resolution(crate::machine_text::RESOLUTION_ACCEPTED));
         assert_eq!(
             resolve_fields(&issues),
             [
@@ -1003,12 +1010,15 @@ pub(crate) mod tests {
             Some(ResolveField::State)
         );
         // The same empty acceptance fields are nobody's problem otherwise.
-        for other in [RESOLUTION_REJECTED, RESOLUTION_UNRESOLVED] {
+        for other in [
+            crate::machine_text::RESOLUTION_REJECTED,
+            crate::machine_text::RESOLUTION_UNRESOLVED,
+        ] {
             assert!(resolve_validate(&resolution(other)).is_empty(), "{other}");
         }
         // A complete acceptance has none.
-        let mut complete = resolution(RESOLUTION_ACCEPTED);
-        complete.state = UNCERTAINTY.into();
+        let mut complete = resolution(crate::machine_text::RESOLUTION_ACCEPTED);
+        complete.state = crate::machine_text::UNCERTAINTY.into();
         complete.result = "Kept".into();
         complete.evidence = vec![memo(2)];
         assert!(resolve_validate(&complete).is_empty());
@@ -1021,7 +1031,9 @@ pub(crate) mod tests {
         let first = read("Reviewing", 3, 2);
         assert_eq!(model.shown(&first).version, 3);
         model.pin(&first);
-        model.edit(ResolveEdit::Resolution(RESOLUTION_REJECTED.into()));
+        model.edit(ResolveEdit::Resolution(
+            crate::machine_text::RESOLUTION_REJECTED.into(),
+        ));
         // A newer read does not move the pinned versions.
         let newer = read("Reviewing", 4, 3);
         let shown = model.shown(&newer);
@@ -1050,8 +1062,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_rejected_resolution_sends_none_of_the_hidden_acceptance_fields() {
-        let mut hidden = resolution(RESOLUTION_REJECTED);
-        hidden.state = UNCERTAINTY.into();
+        let mut hidden = resolution(crate::machine_text::RESOLUTION_REJECTED);
+        hidden.state = crate::machine_text::UNCERTAINTY.into();
         hidden.condition = "when it ends".into();
         hidden.result = "Kept".into();
         hidden.evidence = vec![memo(2)];
@@ -1069,7 +1081,7 @@ pub(crate) mod tests {
         assert_eq!(condition, None);
 
         // Positive control: accepted, the same values go.
-        hidden.resolution = RESOLUTION_ACCEPTED.into();
+        hidden.resolution = crate::machine_text::RESOLUTION_ACCEPTED.into();
         let WorkbenchActionWire::ResolveObjection {
             state,
             evidence,
@@ -1080,14 +1092,14 @@ pub(crate) mod tests {
         else {
             panic!("a resolve request");
         };
-        assert_eq!(state, UNCERTAINTY);
+        assert_eq!(state, crate::machine_text::UNCERTAINTY);
         assert_eq!(result, "Kept");
         assert_eq!(evidence, vec![memo(2)]);
         assert_eq!(
             condition, None,
             "the condition is a conditional assumption's"
         );
-        hidden.state = CONDITIONAL_ASSUMPTION.into();
+        hidden.state = crate::machine_text::CONDITIONAL_ASSUMPTION.into();
         let WorkbenchActionWire::ResolveObjection { condition, .. } = resolve_action(&hidden)
         else {
             panic!("a resolve request");
@@ -1098,7 +1110,7 @@ pub(crate) mod tests {
     #[test]
     fn leaving_accepted_clears_the_acceptance_problems_and_the_count_follows() {
         let mut model = FormModel::<ResolveSpec> {
-            draft: resolution(RESOLUTION_ACCEPTED),
+            draft: resolution(crate::machine_text::RESOLUTION_ACCEPTED),
             ..FormModel::default()
         };
         assert_eq!(
@@ -1107,15 +1119,19 @@ pub(crate) mod tests {
         );
         assert_eq!(model.status, Some(FormStatus::Invalid(3)));
         // A problem of a field that is still drawn stays; the count follows.
-        model.edit(ResolveEdit::State(UNCERTAINTY.into()));
+        model.edit(ResolveEdit::State(crate::machine_text::UNCERTAINTY.into()));
         assert_eq!(model.status, Some(FormStatus::Invalid(2)));
-        model.edit(ResolveEdit::Resolution(RESOLUTION_ACCEPTED.into()));
+        model.edit(ResolveEdit::Resolution(
+            crate::machine_text::RESOLUTION_ACCEPTED.into(),
+        ));
         assert_eq!(
             resolve_fields(&model.issues),
             [ResolveField::Result, ResolveField::Evidence]
         );
         // Rejected: nothing of acceptance applies any more, so no summary stays.
-        model.edit(ResolveEdit::Resolution(RESOLUTION_REJECTED.into()));
+        model.edit(ResolveEdit::Resolution(
+            crate::machine_text::RESOLUTION_REJECTED.into(),
+        ));
         assert!(model.issues.is_empty());
         assert_eq!(model.status, None, "no summary once nothing is left");
     }
@@ -1161,7 +1177,11 @@ pub(crate) mod tests {
 
     #[test]
     fn acceptance_fields_render_only_for_accepted() {
-        for token in ["", RESOLUTION_UNRESOLVED, RESOLUTION_REJECTED] {
+        for token in [
+            "",
+            crate::machine_text::RESOLUTION_UNRESOLVED,
+            crate::machine_text::RESOLUTION_REJECTED,
+        ] {
             let html = render_resolve(shown(resolution(token)));
             for absent in [
                 "Verification state",
@@ -1178,7 +1198,7 @@ pub(crate) mod tests {
             }
         }
         // Positive control: accepted, the review that corrects the claim's state.
-        let html = render_resolve(shown(resolution(RESOLUTION_ACCEPTED)));
+        let html = render_resolve(shown(resolution(crate::machine_text::RESOLUTION_ACCEPTED)));
         for label in [
             "Verification state",
             "Review result",
@@ -1190,8 +1210,8 @@ pub(crate) mod tests {
         }
         // The condition only for a conditional assumption.
         assert!(!html.contains("Confirmation condition"), "{html}");
-        let mut conditional = resolution(RESOLUTION_ACCEPTED);
-        conditional.state = CONDITIONAL_ASSUMPTION.into();
+        let mut conditional = resolution(crate::machine_text::RESOLUTION_ACCEPTED);
+        conditional.state = crate::machine_text::CONDITIONAL_ASSUMPTION.into();
         let html = render_resolve(shown(conditional));
         assert!(html.contains("Confirmation condition"), "{html}");
         // And a resolution never offers citations of client statements.
@@ -1213,7 +1233,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_resolve_form_renders_errors_linked_to_their_controls() {
-        let mut with_errors = shown(resolution(RESOLUTION_ACCEPTED));
+        let mut with_errors = shown(resolution(crate::machine_text::RESOLUTION_ACCEPTED));
         with_errors.issues = vec![
             Issue {
                 field: ResolveField::State,
@@ -1456,8 +1476,8 @@ pub(crate) mod tests {
         }
         if let Some(field) = ResolveSpec::server_field(message) {
             let mut with_error = shown(ResolveDraft {
-                state: CONDITIONAL_ASSUMPTION.into(),
-                ..resolution(RESOLUTION_ACCEPTED)
+                state: crate::machine_text::CONDITIONAL_ASSUMPTION.into(),
+                ..resolution(crate::machine_text::RESOLUTION_ACCEPTED)
             });
             with_error.issues = vec![Issue {
                 field,
@@ -1476,9 +1496,8 @@ pub(crate) mod tests {
 
     #[test]
     fn every_mapped_objection_message_is_linked_on_the_rendered_form() {
-        use crate::workbench::SERVER_FIELD_ERRORS;
         let mut checked = 0;
-        for (message, _) in SERVER_FIELD_ERRORS {
+        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
             if RaiseSpec::server_field(message).is_some()
                 || ResolveSpec::server_field(message).is_some()
             {

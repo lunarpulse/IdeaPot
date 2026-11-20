@@ -24,10 +24,6 @@ pub(crate) const IMPACT_KINDS: &[ChangeKind] = &[
     ChangeKind::Concept,
 ];
 
-/// The label of the impact link the official view (`crate::official`) still
-/// carries.
-pub(crate) const REVIEW_IMPACT: &str = "Review the impact (S-09)";
-
 /// The S-09 screen head of a topic; other screens link here.
 pub(crate) fn impact_href(topic_id: impl std::fmt::Display) -> String {
     format!("/topics/{topic_id}/impact")
@@ -110,7 +106,6 @@ mod tests {
             impact_href(topic()),
             "/topics/00000000-0000-0000-0000-000000000007/impact"
         );
-        assert_eq!(REVIEW_IMPACT, "Review the impact (S-09)");
         let route = crate::Route::ImpactReview {
             topic_id: topic().to_string(),
         };

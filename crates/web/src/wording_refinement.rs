@@ -3,7 +3,7 @@
 //! The editor's state is the topic frame's (an unsent refinement outlives the
 //! decision screen); its fields and rules are the shared form behaviour's:
 //! every problem at once in field order, the first one taking the focus.
-use crate::command::{failure, Failure, UNAVAILABLE};
+use crate::command::{failure, Failure};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
 use crate::form::{Issue, Issues};
 use crate::i18n::{use_text, Msg, Text};
@@ -335,7 +335,9 @@ pub(crate) fn refinement_failure(error: &ServerFnError) -> (Msg, bool) {
     match failure(error) {
         Failure::Unknown => (Msg::RefinementUnknown, false),
         Failure::Conflict => (Msg::RefinementConflict, true),
-        Failure::Rejected(message) if message == UNAVAILABLE => (Msg::TopicUnavailableLine, false),
+        Failure::Rejected(message) if message == crate::machine_text::UNAVAILABLE => {
+            (Msg::TopicUnavailableLine, false)
+        }
         Failure::Rejected(message) => (Msg::RefinementRejected { message }, false),
     }
 }

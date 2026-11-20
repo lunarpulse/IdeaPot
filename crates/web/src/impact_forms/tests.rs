@@ -23,7 +23,7 @@ fn lost() -> ServerFnError {
 }
 
 fn conflict() -> ServerFnError {
-    ServerFnError::new(crate::command::CONFLICT)
+    ServerFnError::new(crate::machine_text::CONFLICT)
 }
 
 fn sent<F, R>(submission: Submission<F, R>) -> R {
@@ -1319,102 +1319,157 @@ fn expected_mappings() -> Vec<(&'static str, [Option<&'static str>; 7])> {
 /// execution judgment's (and once for a no-change confirmation's, with its
 /// own sentence); a note sentence once for each note.
 fn expected_rows() -> Vec<(&'static str, &'static str)> {
-    use crate::execution as run;
     vec![
-        ("Describe how the decision affects you.", IMPACT),
-        ("Remove control characters from the impact.", IMPACT),
-        ("Keep the impact to 1000 characters or fewer.", IMPACT),
-        ("Explain why you should take part in the decision.", REASON),
-        ("Remove control characters from the reason.", REASON),
-        ("Keep the reason to 1000 characters or fewer.", REASON),
-        ("Give a reason for your judgment.", JUDGE_REASON),
-        ("Remove control characters from the reason.", JUDGE_REASON),
-        ("Keep the reason to 1000 characters or fewer.", JUDGE_REASON),
-        ("Name the execution.", run::NAME),
-        ("Keep the execution name on one line.", run::NAME),
         (
-            "Keep the execution name to 120 characters or fewer.",
-            run::NAME,
-        ),
-        ("Describe the execution.", run::DESCRIPTION),
-        (
-            "Remove control characters from the description.",
-            run::DESCRIPTION,
+            "Describe how the decision affects you.",
+            crate::machine_text::SCOPE_OBJECTION_IMPACT,
         ),
         (
-            "Keep the description to 2000 characters or fewer.",
-            run::DESCRIPTION,
-        ),
-        ("Choose a related member as the assignee.", run::ASSIGNEE),
-        ("Write a progress note.", run::PROGRESS_NOTE),
-        ("Write a completion note.", run::COMPLETION_NOTE),
-        (
-            "Remove control characters from the note.",
-            run::PROGRESS_NOTE,
+            "Remove control characters from the impact.",
+            crate::machine_text::SCOPE_OBJECTION_IMPACT,
         ),
         (
-            "Remove control characters from the note.",
-            run::COMPLETION_NOTE,
+            "Keep the impact to 1000 characters or fewer.",
+            crate::machine_text::SCOPE_OBJECTION_IMPACT,
         ),
         (
-            "Keep the note to 1000 characters or fewer.",
-            run::PROGRESS_NOTE,
+            "Explain why you should take part in the decision.",
+            crate::machine_text::SCOPE_OBJECTION_REASON,
         ),
-        (
-            "Keep the note to 1000 characters or fewer.",
-            run::COMPLETION_NOTE,
-        ),
-        ("Give a reason for your judgment.", run::REASON),
-        ("Remove control characters from the reason.", run::REASON),
-        ("Keep the reason to 1000 characters or fewer.", run::REASON),
-        (
-            "State the risk and conditions for this judgment.",
-            run::CONDITIONS,
-        ),
-        (
-            "Remove control characters from the risk and conditions.",
-            run::CONDITIONS,
-        ),
-        (
-            "Keep the risk and conditions to 1000 characters or fewer.",
-            run::CONDITIONS,
-        ),
-        (
-            "State when this judgment should be reviewed.",
-            run::REVIEW_CONDITION,
-        ),
-        (
-            "Remove control characters from the review condition.",
-            run::REVIEW_CONDITION,
-        ),
-        (
-            "Keep the review condition to 500 characters or fewer.",
-            run::REVIEW_CONDITION,
-        ),
-        (
-            "A halted execution can only be stopped or resumed.",
-            run::JUDGMENT,
-        ),
-        (
-            "A stopped execution can only be kept stopped or resumed.",
-            run::JUDGMENT,
-        ),
-        ("Only a stopped execution can be resumed.", run::JUDGMENT),
-        ("Give a reason why no change is needed.", NO_CHANGE_REASON),
         (
             "Remove control characters from the reason.",
-            NO_CHANGE_REASON,
+            crate::machine_text::SCOPE_OBJECTION_REASON,
         ),
         (
             "Keep the reason to 1000 characters or fewer.",
-            NO_CHANGE_REASON,
+            crate::machine_text::SCOPE_OBJECTION_REASON,
+        ),
+        (
+            "Give a reason for your judgment.",
+            crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
+        ),
+        (
+            "Remove control characters from the reason.",
+            crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
+        ),
+        (
+            "Keep the reason to 1000 characters or fewer.",
+            crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
+        ),
+        ("Name the execution.", crate::machine_text::EXECUTION_NAME),
+        (
+            "Keep the execution name on one line.",
+            crate::machine_text::EXECUTION_NAME,
+        ),
+        (
+            "Keep the execution name to 120 characters or fewer.",
+            crate::machine_text::EXECUTION_NAME,
+        ),
+        (
+            "Describe the execution.",
+            crate::machine_text::EXECUTION_DESCRIPTION,
+        ),
+        (
+            "Remove control characters from the description.",
+            crate::machine_text::EXECUTION_DESCRIPTION,
+        ),
+        (
+            "Keep the description to 2000 characters or fewer.",
+            crate::machine_text::EXECUTION_DESCRIPTION,
+        ),
+        (
+            "Choose a related member as the assignee.",
+            crate::machine_text::EXECUTION_ASSIGNEE,
+        ),
+        (
+            "Write a progress note.",
+            crate::machine_text::EXECUTION_PROGRESS_NOTE,
+        ),
+        (
+            "Write a completion note.",
+            crate::machine_text::EXECUTION_COMPLETION_NOTE,
+        ),
+        (
+            "Remove control characters from the note.",
+            crate::machine_text::EXECUTION_PROGRESS_NOTE,
+        ),
+        (
+            "Remove control characters from the note.",
+            crate::machine_text::EXECUTION_COMPLETION_NOTE,
+        ),
+        (
+            "Keep the note to 1000 characters or fewer.",
+            crate::machine_text::EXECUTION_PROGRESS_NOTE,
+        ),
+        (
+            "Keep the note to 1000 characters or fewer.",
+            crate::machine_text::EXECUTION_COMPLETION_NOTE,
+        ),
+        (
+            "Give a reason for your judgment.",
+            crate::machine_text::EXECUTION_REASON,
+        ),
+        (
+            "Remove control characters from the reason.",
+            crate::machine_text::EXECUTION_REASON,
+        ),
+        (
+            "Keep the reason to 1000 characters or fewer.",
+            crate::machine_text::EXECUTION_REASON,
+        ),
+        (
+            "State the risk and conditions for this judgment.",
+            crate::machine_text::EXECUTION_CONDITIONS,
+        ),
+        (
+            "Remove control characters from the risk and conditions.",
+            crate::machine_text::EXECUTION_CONDITIONS,
+        ),
+        (
+            "Keep the risk and conditions to 1000 characters or fewer.",
+            crate::machine_text::EXECUTION_CONDITIONS,
+        ),
+        (
+            "State when this judgment should be reviewed.",
+            crate::machine_text::EXECUTION_REVIEW_CONDITION,
+        ),
+        (
+            "Remove control characters from the review condition.",
+            crate::machine_text::EXECUTION_REVIEW_CONDITION,
+        ),
+        (
+            "Keep the review condition to 500 characters or fewer.",
+            crate::machine_text::EXECUTION_REVIEW_CONDITION,
+        ),
+        (
+            "A halted execution can only be stopped or resumed.",
+            crate::machine_text::EXECUTION_JUDGMENT,
+        ),
+        (
+            "A stopped execution can only be kept stopped or resumed.",
+            crate::machine_text::EXECUTION_JUDGMENT,
+        ),
+        (
+            "Only a stopped execution can be resumed.",
+            crate::machine_text::EXECUTION_JUDGMENT,
+        ),
+        (
+            "Give a reason why no change is needed.",
+            crate::machine_text::RECONSIDERATION_REASON,
+        ),
+        (
+            "Remove control characters from the reason.",
+            crate::machine_text::RECONSIDERATION_REASON,
+        ),
+        (
+            "Keep the reason to 1000 characters or fewer.",
+            crate::machine_text::RECONSIDERATION_REASON,
         ),
     ]
 }
 
 #[test]
 fn every_s09_server_sentence_has_its_explicit_form_and_field() {
-    use crate::workbench::SERVER_FIELD_ERRORS;
     // The client's rules say what the server says.
     for (rule, sentence) in [
         (
@@ -1520,23 +1575,23 @@ fn every_s09_server_sentence_has_its_explicit_form_and_field() {
     }
     // The table's S-09 rows are exactly these, no more and no fewer.
     let names = [
-        IMPACT,
-        REASON,
-        JUDGMENT,
-        JUDGE_REASON,
-        crate::execution::NAME,
-        crate::execution::DESCRIPTION,
-        crate::execution::ASSIGNEE,
-        crate::execution::REVERSIBILITY,
-        crate::execution::PROGRESS_NOTE,
-        crate::execution::COMPLETION_NOTE,
-        crate::execution::JUDGMENT,
-        crate::execution::REASON,
-        crate::execution::CONDITIONS,
-        crate::execution::REVIEW_CONDITION,
-        NO_CHANGE_REASON,
+        crate::machine_text::SCOPE_OBJECTION_IMPACT,
+        crate::machine_text::SCOPE_OBJECTION_REASON,
+        crate::machine_text::SCOPE_OBJECTION_JUDGMENT,
+        crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
+        crate::machine_text::EXECUTION_NAME,
+        crate::machine_text::EXECUTION_DESCRIPTION,
+        crate::machine_text::EXECUTION_ASSIGNEE,
+        crate::machine_text::EXECUTION_REVERSIBILITY,
+        crate::machine_text::EXECUTION_PROGRESS_NOTE,
+        crate::machine_text::EXECUTION_COMPLETION_NOTE,
+        crate::machine_text::EXECUTION_JUDGMENT,
+        crate::machine_text::EXECUTION_REASON,
+        crate::machine_text::EXECUTION_CONDITIONS,
+        crate::machine_text::EXECUTION_REVIEW_CONDITION,
+        crate::machine_text::RECONSIDERATION_REASON,
     ];
-    let rows: Vec<(&str, &str)> = SERVER_FIELD_ERRORS
+    let rows: Vec<(&str, &str)> = crate::machine_text::SERVER_FIELD_ERRORS
         .iter()
         .filter(|(_, name)| names.contains(name))
         .copied()
@@ -1549,7 +1604,7 @@ fn every_s09_server_sentence_has_its_explicit_form_and_field() {
         .iter()
         .map(|(message, _)| *message)
         .collect();
-    for (message, _) in SERVER_FIELD_ERRORS {
+    for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
         if mapped.contains(message) {
             continue;
         }

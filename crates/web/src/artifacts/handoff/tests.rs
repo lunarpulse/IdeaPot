@@ -1,5 +1,5 @@
 use super::*;
-use crate::command::CONFLICT;
+
 use crate::handoff_area::{ItemChoices, PreviewResult, PreviewResultProps};
 use crate::handoff_forms::*;
 use crate::i18n::Msg;
@@ -128,7 +128,7 @@ fn fixed_wording_is_the_plans() {
     }
     // The server's refusals of the choice are the table's rows for its
     // three fields: exactly these, in the server's words.
-    let mut refusals: Vec<&str> = crate::workbench::SERVER_FIELD_ERRORS
+    let mut refusals: Vec<&str> = crate::machine_text::SERVER_FIELD_ERRORS
         .iter()
         .filter_map(|(text, _)| preview_refusal(text))
         .collect();
@@ -367,7 +367,7 @@ fn preview_failures_show_only_known_wording() {
         PreviewFailure::Lost
     );
     assert_eq!(
-        preview_failure(&ServerFnError::new(CONFLICT)),
+        preview_failure(&ServerFnError::new(crate::machine_text::CONFLICT)),
         PreviewFailure::Conflict
     );
     // The server's refusals of the choice, each on its own field.

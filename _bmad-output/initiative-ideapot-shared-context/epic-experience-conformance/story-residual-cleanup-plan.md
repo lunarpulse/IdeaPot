@@ -3,8 +3,8 @@ title: '잔여 정리: 이전 세대 토큰 제거와 서버 문장의 표면 �
 type: 'refactor'
 ticket: '19'
 created: '2026-11-15'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '56e70b22d55c020adff0e0d20fdc8d4ad7c8c1d3'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -101,12 +101,12 @@ deferred: []
 
 **Execution:**
 
-- [ ] **C1 서버 문장** `application/.../attention/items.rs`·`items/artifacts.rs`(문장), S2 경계 예외(위 Code Map의 `decide.rs` 한 줄과 그 사본·단언 일곱 곳 — domain·application·server 시험, web `SERVER_FIELD_ERRORS`·`review_form.rs` 시험, e2e `noSuchStatement`, README :1593); 위 Code Map의 application·testkit·server 시험; web `attention.rs` 시험 고정 값. -- 서버가 만드는 사용자 문장에서 표면 코드를 지우고, 그 문장을 단언하는 시험만 맞춘다.
-- [ ] **C2 잔여 화면** `official.rs`(공식 보기 전부), `reconsideration.rs` 문장 함수와 호출자(`agreement.rs`), `impact.rs:29` `REVIEW_IMPACT` 삭제와 `impact.rs:113`·`impact_review/tests.rs:2185` 잔존 시험 갱신, `i18n*` `// <12.19>`, `locale_ssr_tests.rs`(공식 보기 한국어), `style/tailwind.css`(새 클래스가 필요할 때만 — 기존 `section`·`stack`·`pre-wrap`·`facts`·`item-list`·`link-control`·`type-*`로 충분하면 없음). 시험: Design Notes "시험" C2. -- 범위를 뒤집기 전에 소유자 없는 화면을 카탈로그·DESIGN으로 옮긴다.
-- [ ] **C3 범위 뒤집기** `xtask/src/experience.rs`(모듈 트리 걷기, `PRESERVED_LEGACY`, `CATALOG_FILES`, `MACHINE_TEXT`, 서버 전용·`eval` 규칙, M1·M2, `LEGACY`, T5, 12.18 N1 범위, self-test 고정물), 새 `machine_text.rs` + 상수 이동과 호출자 경로, C3 보고가 드러낸 나머지 제품 문구·클래스(STOP B1 규칙). 첫 작업: 걷기만 먼저 켠 뒤 `cargo xtask experience-check`를 돌리고 보고를 Implementation Notes에 표로 적는다(파일·규칙·건수·분류 (i) 화면 문구/클래스 → 옮김 (ii) 보이지 않는 리터럴 → `machine_text` (iii) 서버 전용·스크립트 → 규칙 (iv) 보존). -- 제품 모듈 전체가 검사 대상이 되고 되돌아갈 수 없게 한다.
-- [ ] **C4 스타일시트** `style/tailwind.css`(Code Map대로 삭제·고침), `xtask/src/experience.rs` C6 + 고정물, `CONVENTIONS.md` "Styling & Design Tokens". -- 스타일시트에 DESIGN 토큰만 남긴다.
-- [ ] **C5 e2e·문서** `e2e/support.ts`(새 helper 셋, 바뀐 문장), Code Map의 스펙(정확한 새 문장 + 항목이 보이는 자리에 `noSurfaceCodes(page)` 더함, `officialization.spec.ts`에 `expectExperienceFloor(officialContent(page))`), 새 `e2e/residual-cleanup.spec.ts`(테스트 2개), `playwright.config.ts`, `README.md`, `CONVENTIONS.md` "UI Text Catalog & Locale", `deferred-work.md`(Design Notes "남김·해소"). -- 새 동작을 e2e로 단언하고 문서를 맞춘다.
-- [ ] 각 배치 — Implementation Notes(한국어)에 바꾼 파일, HEAD 0d7b218 이름과 다른 점, 계획 밖 결정을 적는다.
+- [x] **C1 서버 문장** `application/.../attention/items.rs`·`items/artifacts.rs`(문장), S2 경계 예외(위 Code Map의 `decide.rs` 한 줄과 그 사본·단언 일곱 곳 — domain·application·server 시험, web `SERVER_FIELD_ERRORS`·`review_form.rs` 시험, e2e `noSuchStatement`, README :1593); 위 Code Map의 application·testkit·server 시험; web `attention.rs` 시험 고정 값. -- 서버가 만드는 사용자 문장에서 표면 코드를 지우고, 그 문장을 단언하는 시험만 맞춘다.
+- [x] **C2 잔여 화면** `official.rs`(공식 보기 전부), `reconsideration.rs` 문장 함수와 호출자(`agreement.rs`), `impact.rs:29` `REVIEW_IMPACT` 삭제와 `impact.rs:113`·`impact_review/tests.rs:2185` 잔존 시험 갱신, `i18n*` `// <12.19>`, `locale_ssr_tests.rs`(공식 보기 한국어), `style/tailwind.css`(새 클래스가 필요할 때만 — 기존 `section`·`stack`·`pre-wrap`·`facts`·`item-list`·`link-control`·`type-*`로 충분하면 없음). 시험: Design Notes "시험" C2. -- 범위를 뒤집기 전에 소유자 없는 화면을 카탈로그·DESIGN으로 옮긴다.
+- [x] **C3 범위 뒤집기** `xtask/src/experience.rs`(모듈 트리 걷기, `PRESERVED_LEGACY`, `CATALOG_FILES`, `MACHINE_TEXT`, 서버 전용·`eval` 규칙, M1·M2, `LEGACY`, T5, 12.18 N1 범위, self-test 고정물), 새 `machine_text.rs` + 상수 이동과 호출자 경로, C3 보고가 드러낸 나머지 제품 문구·클래스(STOP B1 규칙). 첫 작업: 걷기만 먼저 켠 뒤 `cargo xtask experience-check`를 돌리고 보고를 Implementation Notes에 표로 적는다(파일·규칙·건수·분류 (i) 화면 문구/클래스 → 옮김 (ii) 보이지 않는 리터럴 → `machine_text` (iii) 서버 전용·스크립트 → 규칙 (iv) 보존). -- 제품 모듈 전체가 검사 대상이 되고 되돌아갈 수 없게 한다.
+- [x] **C4 스타일시트** `style/tailwind.css`(Code Map대로 삭제·고침), `xtask/src/experience.rs` C6 + 고정물, `CONVENTIONS.md` "Styling & Design Tokens". -- 스타일시트에 DESIGN 토큰만 남긴다.
+- [x] **C5 e2e·문서** `e2e/support.ts`(새 helper 셋, 바뀐 문장), Code Map의 스펙(정확한 새 문장 + 항목이 보이는 자리에 `noSurfaceCodes(page)` 더함, `officialization.spec.ts`에 `expectExperienceFloor(officialContent(page))`), 새 `e2e/residual-cleanup.spec.ts`(테스트 2개), `playwright.config.ts`, `README.md`, `CONVENTIONS.md` "UI Text Catalog & Locale", `deferred-work.md`(Design Notes "남김·해소"). -- 새 동작을 e2e로 단언하고 문서를 맞춘다.
+- [x] 각 배치 — Implementation Notes(한국어)에 바꾼 파일, HEAD 0d7b218 이름과 다른 점, 계획 밖 결정을 적는다.
 
 **Acceptance Criteria:**
 
@@ -120,14 +120,286 @@ deferred: []
 
 ## Implementation Notes
 
+### 2026-11-19 구현 기록
+
+- 시작 revision은 `56e70b22d55c020adff0e0d20fdc8d4ad7c8c1d3`이며 기존 `baseline_revision`을 보존했다. Code Map의 `0d7b218` 이름은 유효했고 S2 거절 문장은 여전히 `decide.rs:309`였다. 시작 때 있던 roadmap 수정은 이 작업에서 건드리지 않았다.
+- **C1:** `attention/items.rs`, `items/artifacts.rs`, domain 거절 한 줄과 계획에 열거한 application/domain/server/web/e2e/README 사본을 같은 새 문장으로 옮겼다. 링크 앵커·화면 값·순서·wire 고정물·golden `.hex`는 변경하지 않았다.
+- **C2:** `official.rs`, `reconsideration.rs`, `agreement.rs`, `impact.rs`, `impact_review/tests.rs`, `locale_ssr_tests.rs`, `i18n.rs`와 두 로케일을 옮겼다. `REVIEW_IMPACT`를 삭제했고 기존 `OpenDecisionAndConsensus`, `TopicUnavailableHeading`, `PremisesLine` 키를 재사용했다. 새 키는 2059–2101이며 마지막 `UtcSuffix`는 B1(a)의 시간대 표기용이다. 읽기는 여전히 `use_minimum(OFFICIAL_KINDS)`·기존 디바운스가 소유하며, 두 읽기 컨트롤은 보조 `ActionControl`·`stays_in_simple: true`이다.
+- **C3:** `lib.rs` 모듈 트리 전체를 걷고 닫힌 `PRESERVED_LEGACY`만 보존한다. 카탈로그와 `machine_text.rs`는 T4만, 서버 전용 항목과 eval 인자는 정해진 예외만 적용한다. M1·M2·T5·LEGACY 및 N1의 전체 제품 모듈 범위를 구현했다. 서버 비교/필드/wire/DOM 토큰과 호출자·시험 경로를 `crate::machine_text::…`로 함께 옮겼다. 전체 모듈을 다시 파싱하지 않도록 트리 걷기와 항목 검사에서 같은 AST를 쓴다.
+- **C4:** 이전 테마·다크·2px 전역 포커스·이전 컴포넌트 규칙을 삭제했다. `html`은 DESIGN의 본문 글꼴·표면·잉크를 읽고 import/source·줄임 모션·DESIGN 토큰/컴포넌트 블록은 보존했다. C6은 BEM 클래스의 `--success:focus`를 토큰 선언으로 오인하지 않는다.
+- **C5:** support의 표면 코드/내려받은 CSS helper, 정확 문장 단언·보이는 항목의 추가 스캔, 공식 보기 경험 바닥, 새 스펙 2개, config와 README/CONVENTIONS/deferred-work를 함께 갱신했다. 정적 등록은 **243 tests / 80 files / existing 79**이다.
+
+첫 모듈 트리 보고(`/tmp/ideapot-1219-logs/c3-first-walk.log`)는 **507 violations / 2290 scoped items**였다. C2와 독립 문장/토큰 이전은 병렬로 작성했으며 검증 명령은 cargo 하나씩 실행했다. 아래는 그 첫 보고의 분류다(행의 수는 리터럴별 위반 수이며 파일 수가 아니다).
+
+| 파일 | 규칙·건수 | 분류와 처리 |
+|---|---|---|
+| official.rs | C1 6, T1 30, T3 15, T4 3 | (i) C2 카탈로그·DESIGN·공용 읽기 컨트롤 |
+| reconsideration.rs | T3 6 | (i) 문장 5개 카탈로그, (ii) 필드 토큰 |
+| impact.rs | T3 1, T4 1 | (i) 이전 상수 삭제, 기존 ReviewImpact 재사용 |
+| workbench.rs | T3 345, T4 1 | (ii) 비교·필드·서버 오류 표·DOM/입력 토큰; (i) UTC 접미는 카탈로그 |
+| artifacts.rs / artifacts/handoff.rs | T3 2 / 5 | (ii) 형식·필드 토큰 |
+| artifacts/handoff/records.rs | T3 1 | (i) UTC 접미 카탈로그 |
+| client_relay.rs / concept.rs / execution.rs | T3 16 / 10 / 10 | (ii) 필드·wire 토큰 |
+| command.rs / expert_request.rs | T3 4 / 3 | (ii) 서버 판정 문장 사본 |
+| routes.rs / scope_objection.rs | T3 3 / 4 | (ii) 서버 판정/필드 토큰 |
+| section_scroll.rs | T3 10 | (ii) DOM 선택자; 승인된 추가 결정으로 보이지 않는 JS를 machine_text로 이전 |
+| sharing.rs / sharing_policy.rs | T3 11 / 12 | (ii) 비교·wire 변환 토큰 |
+| live_updates.rs / upload.rs / wording_clarification.rs | T3 1 / 1 / 6 | (ii) 프로토콜·비교 토큰 |
+| 서버 전용 항목 / eval 인자 | 첫 보고에 별도 위반 없음 | (iii) T4 유지; eval의 T3만 제외 |
+| components/** / routes::ChromeModal(+impl) | 검사 제외 | (iv) 닫힌 보존 목록, 누락은 LEGACY |
+
+뒤집힌 검사에서 **0 violations / 2319 scoped items**를 관찰했다(12.10의 1635보다 684개 증가; 최종 수치는 아래 검증 기록). self-test는 기존 14개에서 **19개 규칙**으로 늘었으며 심은 줄·음성 고정물을 함께 검사한다.
+
+### 가드 제거 증거
+
+한 번에 한 가드만 비활성화하고 해당 실패를 관찰한 뒤 `edit`로 원문을 복원했다. 실행 로그는 `/tmp/ideapot-1219-logs/guard-{번호}.log`, 종료 코드·초는 `guards.tsv`에 있다. 1–20·22–23과 추가 id 가드 24의 **23개 실제 변이**가 모두 거부됐다. 21은 브라우저 실행 금지에 따라 아래의 정적 대조로만 증명했다.
+
+| 번호 | 관찰한 실패 |
+|---|---|
+| 1 | components 보존 항목을 주석 처리하자 components/**의 C1·T1 |
+| 2 | 보존 항목에 Gone 추가 → routes.rs:1 LEGACY |
+| 3 | 항목의 서버 전용 분류 비활성화 → routes.rs T3 |
+| 4 | eval 예외 비활성화 → client_ready.rs·section_scroll.rs T3 |
+| 5 | 시험 항목 건너뛰기 비활성화 → *_tests.rs T1 |
+| 6 / 7 / 8 | rsx 안 machine_text → M1 / use 추가 → M2 / machine 문장에 Open S-04 → T4 |
+| 9 | 영향 라벨의 (S-09) 복구 → T5, attention 시험 7개 실패 |
+| 10 | 초안 라벨의 (S-10) 복구 → T5, artifact_attention 3개·memory persistence_conformance 1개 실패 |
+| 11 / 12 / 13 / 14 | theme / 토큰 블록 밖 선언 / html 이전 토큰 참조 / dark 클래스 각각 C6 |
+| 15 | 공식 문구의 이전 클래스 복구 → C1 + the_official_view_draws_design_classes_and_catalog_text 실패 |
+| 16 | 공식 제목을 리터럴로 → T1 |
+| 17 | OpenDecisionAndConsensus 영어에 (S-08) 복구 → T4 + the_official_view_names_no_surface_code 실패 |
+| 18 | 읽기 컨트롤의 stays_in_simple 비활성화 → reading_controls_of_the_official_view_stay_in_the_simple_view 실패 |
+| 19 | NotCurrentLine 한국어를 영어로 → each_standing_line_reads_from_the_catalog 실패 |
+| 20 | C6 theme 고정물 줄 제거 → self-test의 심은 줄 목록과 실제 결과 불일치로 실패 |
+| 21 | Node에서 실제 support 정규식의 양성·음성 대조 2개 통과, /S-99/ 변이의 양성 대조가 AssertionError로 거부됨. Playwright 본문 실행은 하지 않음 |
+| 22 | domain 거절의 (S-11) 복구 → domain T5 + domain 1개·application 2개·server 1개 시험 실패 |
+| 23 | SERVER_FIELD_ERRORS 사본만 복구 → citation_refusals_name_the_client_statements 실패 |
+| 24 | ActionControl의 빈 id 생략을 제거 → action_control_omits_only_an_empty_identifier 실패 |
+
+20의 실제 진단은 계획에 쓴 `no planted violation proves rule C6`가 아니라 정확한 심은 줄 집합 불일치다(제거한 줄은 0으로 표시됨). 가드를 조용히 잃는 경우를 거부한다는 강도는 유지하며 실제 출력을 기록한다. CSS 이름 grep의 유일한 e2e 일치는 필수 `support.ts::LEGACY_STYLE_NAMES` 부재 단언 목록이며 구조 locator의 이전 클래스 의존은 없다.
+
+### 최종 검증 기록
+
+모든 shell/eval은 `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`을 내보냈고 cargo는 순차 실행했다. 아래 Rust 명령의 종료 코드는 모두 **0**이다. 전체 명령·종료 코드·벽시계 초는 `/tmp/ideapot-1219-logs/final-checks.tsv`, 원문 출력은 같은 디렉터리의 각 이름 `.log`에 있다. 초에는 컴파일이 포함되며 브라우저 실행 시간은 없다.
+
+| 검증 | 수치 | 초 | 로그 |
+|---|---|---|---|
+| application 지정 6개 통합 시험 | 16+32+13+30+19+17 = 127 passed, 0 failed | 3 | application-tests.log |
+| domain client_relay_interpretation | 21 passed, 0 failed | 1 | domain-interpretation.log |
+| server 지정 접근 시험 2개 | 각 running 1 / 1 passed, 총 2 passed | 44 | server-access-tests.log |
+| memory persistence_conformance | 1 passed, 0 failed | 4 | memory-conformance.log |
+| web C1 필터 attention/review_form/workbench | 86 passed, 0 failed | 52 | web-c1-filters.log |
+| web C2 필터 official/reconsideration/agreement/locale_ssr/i18n | 162 passed, 0 failed | 0 | web-c2-filters.log |
+| web C4 필터 controls/a11y_shell_keyflow | 50 passed, 0 failed | 1 | web-c4-filters.log |
+| web server lib 전체 | 1213 passed, 0 failed, 0 ignored | 1 | web-lib.log |
+| experience-check --self-test | 19 rules, planted/negative 고정물 통과 | 2 | experience-self-test.log |
+| experience-check | 0 violations / 2319 scoped items | 8 | experience-check.log |
+| xtask verify | ALL GUARDS PASSED, PASS 43개 | 67 | verify.log |
+| cargo fmt --check | exit 0 | 3 | fmt-check.log |
+| workspace all-targets clippy, ideapot-adapters/pg | -D warnings, 경고 0 | 37 | clippy-pg.log |
+| web wasm32 check | exit 0 | 19 | wasm-check.log |
+| web wasm32 clippy | -D warnings, 경고 0 | 16 | clippy-wasm.log |
+| e2e check:helpers | exit 0, 0 violations / 80 spec files | 2 (self-test와 합계) | check-helpers.log |
+| e2e check:helpers:self-test | exit 0, R1–R8 양성 대조 통과 | 위 합계 | check-helpers-self-test.log |
+| 전체 dummy env의 playwright --list | exit 0, 243 tests / 80 files | 2 | playwright-list.log |
+| touched e2e tsc | exit 0, 오류 0; ES2024, nodenext, /tmp/tsenv typeRoots, types node | 1 | tsc-touched.log |
+
+tsc의 첫 ES2022 호출은 기존 Promise.withResolvers의 라이브러리 선언 2건 때문에 실패했으며, 제품/시험을 바꾸지 않고 현재 API에 맞는 ES2024 라이브러리로 실행해 통과했다. 처음 통합 중 드러난 카탈로그 중복 키·누락된 이전 호출자·Dioxus 시험 runtime·카탈로그 스캔의 protocol 속성 오탐·feature 전용 상수/불필요한 borrow도 실제 오류를 고친 뒤 위 전체 검증에서 통과했다. 새 allow나 시험 기대 약화는 사용하지 않았다.
+
+요청의 no-Docker/no-Playwright 제한을 지켰다. PG/Turso compose e2e, 수동 1440×900/390×844 모양 확인 및 전체 `cargo xtask conformance`의 PostgreSQL/Turso 실행은 수행하지 않았다(환경에 DATABASE_URL이 없으면 PG conformance가 Docker를 시작한다). 바뀐 conformance 문장은 memory 시험과 가드 10에서 실제 증명했다. workspace clippy는 이번 명시 허용 범위인 pg로 실행했다. 최종 작업공간 확인에서 staged diff 없음, repo-root target/ 없음, baseline commit 유효·HEAD의 조상임을 확인했다. 커밋·push는 하지 않았다.
+
+**추가 STOP 해소(사용자 승인, 2026-11-19):** 선택지 (a)를 적용했다. 첫 residual 화면 스캔은 `seedResidualScanAccount`가 CLI의 기존 `admin account create` 경로로 만든 고유 `residual_scan_<random>` 계정을 사용하고, 그 계정에는 시험이 UI로 여는 사안 하나만 있다. `onlyIds(html+aria+title, "", [topic])`는 바이트 그대로다. 계정 비밀번호는 무작위로 만들고 CLI 자식 프로세스의 `IDEAPOT_RESIDUAL_SCAN_PASSWORD`에만 전달하므로 새 전역 비밀번호 환경 변수·Compose/CI/dummy-listing 설정은 필요 없다. 두 번째 스타일시트 시험은 계획대로 공유 `tracer_owner`를 유지한다. (b) 홈 allowlist 확대는 단언을 약화하므로, (c) 알려진 공유 데이터 충돌을 그대로 두는 방법은 반복 실행 신뢰성을 해치므로 거부했다.
+
+### 추가 STOP 해소 뒤 재검증
+
+독립 계정 fixture 적용 뒤 요청된 영향 범위 검증을 모두 다시 실행했다. 각 종료 코드는 **0**이며 로그는 `/tmp/ideapot-1219-logs/resumed-*.log`, 명령·초 기록은 `resumed-checks.tsv`와 `resumed-static-checks.tsv`이다.
+
+| 검증 | 결과 | 초 |
+|---|---|---|
+| web server lib | 1213 passed, 0 failed, 0 ignored(컴파일 54.24초, 시험 0.75초) | 55 |
+| experience-check --self-test | 19 rules 통과 | 0 |
+| experience-check | 0 violations / 2319 scoped items | 8 |
+| xtask verify | ALL GUARDS PASSED | 66 |
+| cargo fmt --check | 통과 | 3 |
+| workspace PG clippy --all-targets -D warnings | 경고 0 | 0 |
+| web wasm32 clippy -D warnings | 경고 0 | 1 |
+| check:helpers | 0 violations / 80 spec files | 0 |
+| check:helpers:self-test | R1–R8 통과 | 0 |
+| 전체 기존 dummy env의 --list | 243 tests / 80 files, existing 79 유지 | 2 |
+| touched e2e tsc(ES2024, /tmp/tsenv typeRoots, types node) | 오류 0 | 1 |
+
+추가 외부 password env는 없으며 listing 명령의 env 목록과 시험 수는 바뀌지 않았다. 종료 시 staged diff 없음·repo-root target/ 없음도 확인했다. C1–C5와 기록 작업을 완료했고 미해결 STOP은 없다. `baseline_revision`과 동결 intent-contract를 보존한 채 상태를 `built`로 바꿨다. 브라우저·Docker runtime gate 미실행 범위는 앞 기록 그대로이며 통과를 주장하지 않는다.
+
+
+
+
+
+
 ## Plan Change Log
 
 - 2026-11-15 계획 결정: 사용자 STOP S1 (a) — 공식 보기(`official.rs`)는 이 엔트리가 C2에서 옮긴다(id·영어 그대로, 표면 코드 문장 셋만 바뀜).
 - 2026-11-15 계획 결정: 사용자 STOP S2 (a) — `domain` `decide.rs:309`의 거절 문장 한 줄만 바꾸는 텍스트 경계 예외(규칙·변형·순서 그대로, golden `.hex` 무변경). 사본·단언(domain·application·server 시험, web `SERVER_FIELD_ERRORS`·`review_form.rs` 시험, e2e `noSuchStatement`, README :1494)을 같은 문장으로 맞추고, T5 범위에 `domain/src`를 그대로 둔다. Code Map·C1·Verification에 명시했다.
 - 2026-11-15 계획 결정: 사용자 — USER-DECISION 1–15 쓰인 그대로 승인, 위험 `high` 유지, 빌드 중 STOP B1–B4는 쓰인 그대로.
 - 2026-11-19 사실 갱신(HEAD `0d7b218`): 선행 12.16·12.20·12.17·12.18·12.10 완료를 확인하고 Code Map·작업 목록·의존 이름의 실제 심벌/줄을 재대조했다. 12.18에서 `client_relay/`·`command::Recovery`·이전 `FieldError`/`TextField`/`Choice`가 이미 삭제됐고, `client_review_status`는 `client_relay_area.rs:170`으로 이동해 공식 보기(:239)가 호출한다. `NOT_FOUND_MESSAGE`는 더 이상 없고 `UNAUTHENTICATED_MESSAGE`만 남는다. `REVIEW_IMPACT`는 :29, 제품 사용처는 `official.rs:266` 하나(잔존 시험 두 곳 포함). 12.10의 work-mode 심벌·held helpers·읽기 컨트롤 분류·edit_implied 기준선·전문가 요청별 held 집계를 반영했다. CSS 2469줄, xtask 2528줄/SCOPE :78–428, 잔여 CSS 이름·제품/시험/e2e 문장 좌표, 기존 카탈로그 키와 마지막 index 2058(새 키 2059부터), README :1191·1265의 79 files/241 tests/existing 78 → 예정 80/243/79를 확인했다. S2 도메인 문장은 이동하지 않아 `decide.rs:309` 그대로다. 동결 intent-contract·USER-DECISION DEFAULTS·S1(a)·S2(a)·B1–B4는 변경하지 않았다. 새 STOP 없음. 빌드·시험·브라우저·커밋 실행 없음.
+- 2026-11-19 구현 범위 보완: B1(a) 기본값으로 `workbench::utc`/`utc_date`와 `artifacts::handoff::records::minute_utc`의 UTC 표기만 카탈로그 `UtcSuffix`로 옮겼다(숫자 날짜·영어 결과·wire 날짜 변환 그대로). 모든 호출자는 기존 Text를 전달하며 불필요한 중간 문자열 복사를 피한다.
+- 2026-11-19 추가 STOP 승인: 식별자 없는 기존 공식 읽기 버튼을 공용 ActionControl로 옮기기 위해 빈 id는 속성 자체를 생략하게 했다. 보통 id의 기존 DOM은 그대로다. 새 공식 버튼 id를 만드는 (b)는 거부했다.
+- 2026-11-19 추가 STOP 승인: 공유 스크립트 helper의 JS 리터럴은 eval 호출 밖에 있었으므로 보이지 않는 machine-content 목록을 확장했다. `JS_SCROLL_INTO_VIEW_SCRIPT`, `JS_FOCUS_FIRST_FIELD_SCRIPT`, `JS_FOCUS_FIELD_SCRIPT`, `JS_FOCUS_WHEN_SHOWN_SCRIPT`, `JS_CANCEL_FOCUS_SCRIPT`, `JS_FOCUS_FIRST_PRESENT_SCRIPT`, `JS_REMEMBER_WORK_MODE_SCRIPT`는 format!에 필요한 리터럴 macro이며 `JS_LOCATION_HASH_SCRIPT`, `JS_REVEAL_SCRIPT`는 상수다. 원래 JS 바이트·helper 시그니처·기존 시험은 유지한다. format!는 const 문자열을 받지 못하므로 모듈 내부 macro reexport를 사용하며 외부 호출은 항상 완전 경로다.
+- 2026-11-19 사용자 승인 추가 STOP (a): residual의 엄격한 홈 식별자 스캔에 독립 계정 fixture를 사용한다. 공용 `run` helper의 환경 인자는 기본값 `process.env`로 기존 호출을 보존하며 이 fixture만 자식 환경에 생성 비밀번호를 넘긴다. 새 외부 환경 요구·시험 수 변경·allowlist 변경은 없다.
 
 ## Review Triage Log
+
+### 1차 리뷰 수정(2026-11-19)
+
+- **F1 (P1, 해소):** `e2e/topic-workbench.spec.ts`의 빈 공식 보기 문장과 `wording-refinement.spec.ts`의 살아 있는 문구 변경 단언을 승인된 `the Decision area` 문장으로 고쳤다. 첫 단언은 완전 문장 exact 일치로 강화했고, 기존 visibility·live 옵션·주변의 현재 버전/입력 보존 단언은 유지했다. 같은 이전 문장의 다른 e2e 실행 사본은 검색 결과 0개다. runtime Playwright는 실행하지 않았다.
+- **F2 (P2, 해소):** 금지어 가드의 끝을 `WorkModeStay`(2058)까지 포함하도록 복원했다. 이전 client-relay/settings/work-mode 키 293개를 다시 검사하며 새 12.19 키만 범위 밖이다. 영어 `WorkModeStay`에 `Retry `를 심자 `artifact_panel_english_equals_the_contract_sentences`가 그 키를 지목하며 실패했다. 원문을 복원했다(`/tmp/ideapot-1219-logs/review-guard-F2.log`, exit 101).
+- **F3 (P2, 해소):** cfg를 syn Meta로 파싱하고 test=false에서 참일 수 있는지를 보수적으로 계산한다. plain test·test를 요구하는 all/any/not 조합만 제외하고 `any(feature = "web", test)`는 제품으로 검사한다. 양성 T3와 진짜 test-only 음성 고정물을 더했다. 새로 들어온 제품 항목 2개가 통과해 scope는 2319 → **2321**이다. OR를 AND처럼 판정하는 변이는 self-test가 거부했다(`review-guard-F3.log`, exit 1).
+- **F4 (P2, 해소):** 예외를 `document::eval` 경로로 제한하고 Checks 수준 대신 별도의 T3 스크립트 문맥만 사용한다. rsx에 들어가면 그 문맥을 해제하므로 C1/T1/T2와 rsx 안 T3는 그대로 동작하고 T4도 유지한다. 일반 eval(rsx!)·document::eval(rsx!)의 이전 클래스/본문/placeholder, 일반 eval 문장 및 스크립트 표면 코드 고정물을 추가했다. 일반 eval까지 예외를 넓히는 변이와 모든 Checks를 SurfaceCodes로 내리는 변이 모두 self-test가 거부했다(`review-guard-F4-qualified.log`, `review-guard-F4-checks.log`, 각 exit 1).
+- **F5 (P2, 해소):** 토큰 블록의 선언을 줄 시작 여부와 무관하게 읽는 공용 선언 스캐너로 바꿨다. 선택자와 같은 줄·한 줄의 여러 선언을 모두 DESIGN과 비교하고, 같은 이름의 나중 정상 값이 앞의 잘못된 값을 숨기지 못하게 선언마다 즉시 검증한다. 따옴표/괄호 안 구분자는 값으로 보존한다. 선택자 줄에 미승인 이름·잘못된 primary 값·같은 이름의 정상 값을 함께 심어 C4 2건을 증명했다. 줄 시작 선언만 읽도록 되돌린 변이는 self-test가 거부했다(`review-guard-F5.log`, exit 1).
+
+리뷰 가드 제거는 **5개 변이 모두 실제 실패 후 복원**했다. 명령·종료 코드·초는 `/tmp/ideapot-1219-logs/review-guards.tsv`에 있다. 이번 수정은 기존 단언 범위를 줄이거나 새 allow/예외를 추가하지 않았다.
+
+**리뷰 수정 후 전체 허용 검증 재실행(2026-11-19).** 아래 명령은 모두 exit 0이다. 현재 scope **2321**이 앞선 구현 완료 시점의 2319를 대체한다. `baseline_revision`과 동결 intent-contract는 유지했다.
+
+| 검증 | 실제 결과 |
+|---|---|
+| application 지정 6 suites | 16 + 32 + 13 + 30 + 19 + 17 = **127 passed**, 실패 0 |
+| domain client_relay_interpretation | **21 passed**, 실패 0 |
+| server 지정 access 2 suites | **1 + 1 passed**, 실패 0 |
+| memory persistence_conformance | **1 passed**, 실패 0 |
+| web server lib 전체 | **1213 passed**, 실패/ignored 0 |
+| C1 / C2 / C4 web 지정 필터 | **86 / 162 / 50 passed**, 실패 0 |
+| experience-check / self-test | **0 violations in 2321 scoped items** / **19 rules**, 음성 고정물 clean |
+| xtask verify | **ALL GUARDS PASSED**, PASS 포함 줄 43개 |
+| cargo fmt --check | exit 0 |
+| workspace all-targets clippy, ideapot-adapters/pg, -D warnings | exit 0, 경고 0 |
+| wasm32 web check / clippy -D warnings | 각 exit 0, 경고 0 |
+| check:helpers / self-test | **0 violations in 80 spec files** / **R1–R8** 모두 통과 |
+| full dummy env playwright --list | **243 tests in 80 files** |
+| touched e2e tsc, ES2024, /tmp/tsenv typeRoots, types node | exit 0, 오류 0 |
+| 리뷰 가드 제거 | **5/5 변이 거부 후 복원** |
+
+명령·exit·초는 `/tmp/ideapot-1219-logs/review-final-checks.tsv`와 `review-final-static-checks.tsv`, 각 명령의 출력은 같은 디렉터리의 `review-final-*.log`에 있다. 이번 리뷰에서 바꾼 파일은 두 e2e 스펙, `crates/web/src/i18n.rs`, `xtask/src/experience.rs`, 이 계획의 5개다. staged diff는 없고 저장소 루트 `target/`도 없다. Docker·runtime Playwright·수동 시각 확인·PG/Turso conformance는 실행하지 않았으며, 런타임 게이트는 상위 실행자의 소유다. 추가 미해결 STOP은 없다.
+
+
+- **추가 STOP — ActionControl id:** Main 승인 (a). `controls.rs`는 빈 문자열일 때 id 속성을 생략하며 보통 id는 그대로 낸다. 양쪽을 단언하는 `action_control_omits_only_an_empty_identifier`를 추가했다. e2e/xtask에 `id=""` 의존은 없었다. (b) `official-reload`/`official-retry`라는 새 DOM id는 계획의 no-new-DOM-ids를 지키기 위해 거부했다.
+- **추가 STOP — 공유 JS template:** Main 승인 (a). 위 9개 machine-content 항목으로 보이지 않는 JS를 바이트 그대로 이전했다. (b) eval에 인라인하는 방법은 기존 helper 시험 경계를 잃거나 JS를 중복시키므로, (c) 검사기에 스크립트 데이터흐름 예외를 더하는 방법은 규칙 복잡성 때문에 거부했다. script helper 시험은 약화하지 않았다.
+- **추가 STOP — 공유 계정의 홈 식별자:** 사용자 승인 (a)로 해소했다. `seedResidualScanAccount`가 시험마다 독립 계정을 만들고 자기 사안만 연다. 비밀번호는 CLI 자식 환경에만 있으며 전역 secret을 추가하지 않는다. `onlyIds(..., "", [topic])`는 그대로이고 나머지 스타일시트 시험은 tracer_owner를 유지한다. (b) 홈 allowlist 확대는 동결된 엄격 단언을 약화하므로, (c) 공유 계정의 기존 사안을 남긴 채 runtime gate에 넘기는 방법은 알려진 fixture 충돌을 방치하므로 거부했다.
+- **B1:** 화면 하나 분량의 누락은 없었다. 정해진 공식/재논의 문장 외에는 작은 UTC 문장 함수뿐이어서 승인 기본값 (a)로 카탈로그 이전했다. 서버 비교 사본·토큰은 화면 문장으로 오인해 번역하지 않았다.
+- **B2:** 바뀐 링크 단언은 기존 item/영역 범위를 유지하며 정적 검토에서 새 중복 locator를 찾지 못했다. 실제 브라우저 strict-mode 검증은 이 작업에서 실행하지 않았다.
+- **B3:** 표면 코드 스캔 예외를 추가하지 않았다. 수화 데이터 오탐은 브라우저를 실행하지 않아 관찰하지 않았다. 별개의 공유 계정 홈 UUID 충돌은 위 사용자 승인 독립 계정 fixture로 해소했다.
+- **B4:** CSS/SSR 정적 가드는 구현했다. 브라우저 수동 모양 확인은 금지된 runtime gate이므로 여기서 수행했다고 주장하지 않는다.
+
+### 2차 리뷰 수정(2026-11-19)
+
+- **G1 (P2, 해소):** `blank_css_comments`는 작은따옴표·큰따옴표와 escape를 추적하고 문자열 밖의 `/* … */`만 공백으로 바꾼다. UTF-8 주석도 바이트 수와 줄바꿈을 그대로 보존한다. trace의 `:root[data-note="/*"] {}` 및 작은따옴표 변형 뒤에 다중 줄 DESIGN 토큰 override를 심었으며, selector 문자열 자체는 음성이고 뒤의 override는 C6 양성이다. 따옴표 인식을 끄는 변이는 `fixture-style` 비교에서 실제 실패했다(`round2-guard-G1.log`, exit 1).
+- **G2 (P2, 해소):** `marked_block`은 시작 바이트 offset도 돌려주고 선언 스캐너는 각 선언의 offset을 전달한다. C6은 토큰 marker 안의 반열린 바이트 범위와 비교하므로 `/* @design-tokens end */ :root { --ds-color-primary: #ffffff; }`처럼 종료 marker와 같은 줄의 override도 거부한다. 앞의 UTF-8 주석은 byte-offset 보존의 양성 대조다. 이전 줄 번호 membership으로 되돌린 변이는 이 C6 고정물을 놓쳐 `fixture-style`에서 실패했다(`round2-guard-G2.log`, exit 1).
+- **G3 (P2, 해소):** T5는 파일마다 AST를 한 번 파싱해 모듈 연결을 만들고 부모의 test-only 조건을 out-of-line 자식·그 자손·inline 부모 안의 외부 모듈까지 전파한다. 고립된 파일은 종전처럼 제품으로 검사하며 제품/시험 양쪽에서 쓰는 파일도 제품으로 검사한다. 파일 이름 allowlist는 추가하지 않았다. 같은 `"Open S-04"`를 시험 전용 세 파일에는 음성으로, `any(feature = "server", test)` 제품 모듈과 lib/main 공유 모듈에는 T5 양성으로 심었다. 상속된 시험 전용 파일 제외를 지운 변이는 `temporary workspace`의 추가 T5 때문에 실패했다(`round2-guard-G3.log`, exit 1).
+
+2차 리뷰 가드 제거는 **3/3 변이가 실제 실패하고 모두 복원**됐다. 명령·exit·초는 `/tmp/ideapot-1219-logs/round2-guards.tsv`에 있다. 바뀐 파일은 `xtask/src/experience.rs`와 이 계획뿐이며, 새로운 사용자 문장·DOM id·카탈로그 키·e2e 예외·미해결 STOP은 없다.
+
+**2차 수정 후 최종 검증:** 허용된 **19개 명령 모두 exit 0**이며 현재 scope는 **2321**로 1차 리뷰 뒤와 같다. `baseline_revision`과 동결 intent-contract는 바꾸지 않았다.
+
+| 검증 | 실제 결과 |
+|---|---|
+| application 지정 6 suites | **127 passed**(16/32/13/30/19/17), 실패 0 |
+| domain client_relay_interpretation | **21 passed**, 실패 0 |
+| server 지정 access 2 suites | **1 + 1 passed**, 실패 0 |
+| memory persistence_conformance | **1 passed**, 실패 0 |
+| C1 / C2 / C4 web 지정 필터 | **86 / 162 / 50 passed**, 실패 0 |
+| web server lib 전체 | **1213 passed**, 실패/ignored 0 |
+| experience-check / self-test | **0 violations in 2321 scoped items** / **19 rules**, 음성 고정물 clean |
+| xtask verify | **ALL GUARDS PASSED**, exit 0 |
+| cargo fmt --check | exit 0 |
+| workspace all-targets PG clippy, -D warnings | exit 0, 경고 0 |
+| wasm32 web check / clippy -D warnings | 각 exit 0, 경고 0 |
+| check:helpers / self-test | **0 violations in 80 spec files** / **R1–R8** 통과 |
+| full dummy env playwright --list | **243 tests in 80 files** |
+| touched e2e tsc, ES2024, /tmp/tsenv typeRoots, types node | exit 0, 오류 0 |
+| 2차 가드 제거 | **3/3 변이 거부 후 복원** |
+
+명령·종료 코드·초는 `/tmp/ideapot-1219-logs/round2-final-checks.tsv`와 `round2-final-static-checks.tsv`, 출력은 같은 디렉터리의 `round2-final-*.log`에 있다. staged diff 없음과 저장소 루트 `target/` 부재도 확인했다. Docker·runtime Playwright·수동 시각 확인·PG/Turso runtime conformance는 실행하지 않았다. 기존 B1–B4 및 추가 승인 STOP의 결론은 유지하며, 새 미해결 STOP은 없다.
+
+### 3차 리뷰 수정(2026-11-19)
+
+- **H1 (P2, 해소):** `#[path]`를 실제 파일 경로로 해석하고 모든 파일/간선을 canonicalize해 이름·`..`·symlink 별칭을 같은 도달성 노드로 합친다. 일반 모듈의 속성 경로는 원본 파일의 부모에서, inline 모듈 내부는 그 inline 디렉터리에서 해석한다. 같은 파일을 시험 모듈과 제품 별칭이 함께 쓰는 고정물에서 제품 문자열은 계속 T5로 잡힌다. 추가로 같은 이름/경로 계열의 구멍을 닫았다: web 모듈 걷기도 같은 resolver를 쓰고 정규화된 실제 경로로 보존 목록을 적용하며, T5의 여섯 source root는 하나의 그래프여서 다른 root에서 들어오는 제품 별칭도 시험 전용으로 오인하지 않는다. 직접 별칭·`..` 정규화·root 간 제품 연결을 각각 지운 3개 변이가 `temporary workspace` 비교에서 실패했다.
+- **H2 (P2, 해소):** CSS comment/선언/값 스캐너는 따옴표 안팎 모두에서 backslash escape를 처리한다. `:root[data-note=escaped\"] {}`와 실제 주석 뒤의 다중 줄 override를 C4 양성으로, escape가 있는 값 뒤의 다음 선언도 별도 고정물로 검사한다. comment·선언·값의 바깥 escape 처리를 각각 없앤 3개 변이가 실패했다. 추가로 marker 검색도 같은 문자열 인지 comment 스캐너를 쓰므로 `content: "/* @design-components end */"`는 경계를 조작하지 못한다.
+- **H3 (P2, 해소):** component 경계도 반열린 바이트 범위로 판단한다. selector의 시작과 여는 brace가 모두 범위 안이어야 하므로 종료 marker와 같은 줄의 `.dark`뿐 아니라 시작 marker 앞에서 시작해 안에서 끝나는 selector도 C6으로 거부한다. selector 구조와 class 수집도 문자열·escape를 구분해 문자열의 brace나 `.not-a-class`가 구조/허용 class로 섞이지 않는다. 줄 범위 복귀·selector 시작 경계 제거·가짜 marker 문자열 허용·selector escape 제거·문자열 class 수집의 5개 변이가 모두 실패했다.
+
+3차 가드 제거는 **11/11 변이가 실제 실패하고 모두 복원**됐다. 명령·exit·초와 출력은 `/tmp/ideapot-1219-logs/round3-guards.tsv`, `round3-guard-*.log`에 있다. 초기 정상 대조군은 self-test 19 rules 및 **0 violations in 2321 scoped items**다. 추가 변경은 위의 같은 경계/파일 정체성 계열에 한정했고 새 allow·사용자 문장·DOM id·카탈로그 키·e2e 예외는 없다.
+
+**3차 수정 후 최종 검증:** 허용된 **19개 명령 모두 exit 0**이다. 현재 scope는 **2321**(2차 뒤와 동일), 임시 workspace의 web 경로 별칭 양성 고정물을 더한 self-test 내부 scope는 17 → 18이다. `baseline_revision`과 동결 intent-contract는 유지했다.
+
+| 검증 | 실제 결과 |
+|---|---|
+| application 지정 6 suites | **127 passed**(16/32/13/30/19/17), 실패 0 |
+| domain client_relay_interpretation | **21 passed**, 실패 0 |
+| server 지정 access 2 suites | **1 + 1 passed**, 실패 0 |
+| memory persistence_conformance | **1 passed**, 실패 0 |
+| C1 / C2 / C4 web 지정 필터 | **86 / 162 / 50 passed**, 실패 0 |
+| web server lib 전체 | **1213 passed**, 실패/ignored 0 |
+| experience-check / self-test | **0 violations in 2321 scoped items** / **19 rules**, 음성 고정물 clean |
+| xtask verify | **ALL GUARDS PASSED**, exit 0 |
+| cargo fmt --check | exit 0 |
+| workspace all-targets PG clippy, -D warnings | exit 0, 경고 0 |
+| wasm32 web check / clippy -D warnings | 각 exit 0, 경고 0 |
+| check:helpers / self-test | **0 violations in 80 spec files** / **R1–R8** 통과 |
+| full dummy env playwright --list | **243 tests in 80 files** |
+| touched e2e tsc, ES2024, /tmp/tsenv typeRoots, types node | exit 0, 오류 0 |
+| 3차 가드 제거 | **11/11 변이 거부 후 복원** |
+
+명령·exit·초와 출력은 `/tmp/ideapot-1219-logs/round3-final-checks.tsv`, `round3-final-static-checks.tsv`, `round3-final-*.log`에 있다. 이번 변경 파일은 `xtask/src/experience.rs`와 이 계획의 **2개**다. staged diff 없음과 저장소 루트 `target/` 부재도 확인했다. Docker·runtime Playwright·수동 시각 확인·PG/Turso runtime conformance는 실행하지 않았다. B1–B4 및 추가 승인 STOP의 기존 결론은 유지하며 새 미해결 STOP은 없다.
+
+### 4차 리뷰 수정(2026-11-19)
+
+- **I1 (P2, 해소):** 파일 이름에서 매번 자식 디렉터리를 재구성하던 코드를 없애고 `ModuleContext`로 각 inclusion의 canonical 파일 정체성·일반 자식 디렉터리·속성 경로 기준 디렉터리를 전파한다. `#[path]` 파일은 `mod.rs`처럼 자신의 부모 디렉터리를 소유하고, 일반 flat 모듈은 이름에 해당하는 하위 디렉터리를 소유한다. AST는 canonical 파일마다 한 번 파싱하되 방문 여부는 web의 `(context, Checks)`, T5의 `(context, test-only)`로 구분한다. 따라서 같은 canonical 파일을 일반/속성 경로로 함께 포함해도 한 context가 다른 context를 지우지 않는다.
+- **중첩 경로 고정물:** web/T5 각각 `#[path] renamed.rs → mod child → #[path] again.rs → mod leaf`를 심고, 잘못된 `renamed/child.rs`·`again/leaf.rs` 쌍둥이에는 존재하지 않는 모듈을 두었다. 정상 self-test가 통과하므로 잘못된 쌍둥이를 모듈로 걷지 않는다. 일반/속성 포함의 두 실제 자식을 web 양성으로 검사하고, T5에서는 같은 제품 모드의 두 context가 가리키는 시험 전용 자식 둘을 음성으로 검사한다.
+- **같은 계열 추가 수정:** `lib.rs`/`main.rs`라는 이름만으로 모든 중첩 파일을 crate root로 삼지 않는다. 설정된 source root의 lib/main 및 Cargo의 두 bin 배치(`bin/name.rs`, `bin/name/main.rs`)만 진입점이며, 일반 모듈로 포함된 lib/main은 일반 flat 소유권을 가진다. T5의 미참조 파일은 종전처럼 리터럴을 검사하되 가상의 포함 경로/소유권을 만들어 자식 모듈을 따라가지 않는다. 미참조 파일 양성과 중첩 lib·두 bin 배치의 시험 전용 음성 대조군을 추가했다. symlink의 실제 파일 정체성과 포함 위치도 분리된다.
+- **가드 제거 증거:** web 소유권·T5 소유권·web context 합치기·T5 context 합치기·bin 진입점 제거·중첩 파일을 root로 오인·lib/main 이름 기반 소유권 복귀·미참조 파일 리터럴 검사 제거·가상 소유권을 만들어 미참조 모듈 걷기의 **9/9 변이가 모두 실제 실패하고 복원**됐다. 명령·exit·초는 `/tmp/ideapot-1219-logs/round4-guards.tsv`, 출력은 `round4-guard-*.log`에 있다. 정상 대조군 self-test는 19 rules이며 임시 web scope는 새 양성 4개로 18 → **22**다.
+
+이번 변경은 `xtask/src/experience.rs`와 이 계획에 한정한다. 새 allow·사용자 문장·DOM id·카탈로그 키·e2e 예외·미해결 STOP은 없다. 처음의 `context.file` 오류 표시 변수 컴파일 오류는 실제 경로 표시로 고쳤고 이후 정상 self-test가 통과했다.
+
+**4차 수정 후 최종 검증:** 허용된 **19개 명령 모두 exit 0**이다. 제품 scope는 **2321**(3차 뒤와 동일), self-test는 19 rules 및 임시 web scope **22**다. `baseline_revision`과 동결 intent-contract는 유지했다.
+
+| 검증 | 실제 결과 |
+|---|---|
+| application 지정 6 suites | **127 passed**(16/32/13/30/19/17), 실패 0 |
+| domain client_relay_interpretation | **21 passed**, 실패 0 |
+| server 지정 access 2 suites | **1 + 1 passed**, 실패 0 |
+| memory persistence_conformance | **1 passed**, 실패 0 |
+| C1 / C2 / C4 web 지정 필터 | **86 / 162 / 50 passed**, 실패 0 |
+| web server lib 전체 | **1213 passed**, 실패/ignored 0 |
+| experience-check / self-test | **0 violations in 2321 scoped items** / **19 rules**, 음성 고정물 clean |
+| xtask verify | **ALL GUARDS PASSED**, exit 0 |
+| cargo fmt --check | exit 0 |
+| workspace all-targets PG clippy, -D warnings | exit 0, 경고 0 |
+| wasm32 web check / clippy -D warnings | 각 exit 0, 경고 0 |
+| check:helpers / self-test | **0 violations in 80 spec files** / **R1–R8** 통과 |
+| full dummy env playwright --list | **243 tests in 80 files** |
+| touched e2e tsc, ES2024, /tmp/tsenv typeRoots, types node | exit 0, 오류 0 |
+| 4차 가드 제거 | **9/9 변이 거부 후 복원** |
+
+명령·exit·초는 `/tmp/ideapot-1219-logs/round4-final-checks.tsv`, `round4-final-static-checks.tsv`, 출력은 `round4-final-*.log`에 있다. 변경 파일은 checker와 이 계획의 **2개**다. staged diff 없음과 저장소 루트 `target/` 부재를 확인했으며 stage/commit/push는 하지 않았다. Docker·runtime Playwright·수동 시각 확인·PG/Turso runtime conformance는 실행하지 않았다. B1–B4와 추가 승인 STOP의 기존 결론을 유지하며 새 미해결 STOP은 없다.
+
+### Gate 뒤 J1 수정(2026-11-20)
+
+- **J1 (P2, 해소):** 소비자 인벤토리에서 빠졌던 `e2e/app-shell.spec.ts`의 이전 dark 양성 대조군을 12.19의 삭제 계약으로 옮겼다. `emulateMedia({ colorScheme: "dark" })` 뒤 배경 동일 단언과 theme 토글 부재 단언은 유지하고, `.dark`를 추가해도 배경이 동일함을 단언한다. 클래스 제거·light 복원도 유지한다. 대체 양성 대조군은 기존 `servedStylesheet` helper로 페이지의 실제 stylesheet link를 GET(200 확인)해 `--ds-color-primary:`가 존재하고 `.dark`가 없음을 검사한다. 소스 파일이나 빈 응답을 검사하지 않는다.
+- **누락 소비자 전수 검색:** e2e 전체의 `.dark`/`dark`/`colorScheme`/`prefers-color-scheme` 및 computed background를 검색했다. 추가 이전 register 소비자는 **0개**, 수정 대상은 app-shell **1개**다. 남는 `.dark`는 `support.ts`의 `LEGACY_STYLE_NAMES` 부재 목록과 `residual-cleanup.spec.ts`의 그 목록 검사로 새 계약에 맞는다. `support.ts`의 contrast 계산 변수 `dark`는 테마가 아니며, attention-surfaces의 computed style과 residual의 DESIGN 색 검사는 dark preference/class를 사용하지 않아 그대로 둔다.
+- **상위 gate 보고(직접 재실행 아님):** Main이 non-e2e 전체 green(workspace **3744**, S3/PG/conformance 통과)을 보고했다. e2e는 PG/Turso 각각 **239 passed / 2 failed**였다. invariant-impact의 goto는 단독 **1/1**, client-relay-result-review의 날짜/field 수는 단독 **3/3** 통과한 load flake로 Main이 분류했으므로 이 수정에 넣지 않는다. 두 stack의 app-shell 실패만 J1로 고쳤다. Docker·runtime Playwright는 여기서 실행하지 않는다.
+
+이번 수정 파일은 `e2e/app-shell.spec.ts`와 이 계획의 2개이며 Rust·제품 CSS·공유 helper는 바꾸지 않는다. 시험 수나 원래 화면/권한/포커스 단언을 줄이지 않으며 동결 intent-contract와 baseline_revision은 유지한다.
+
+**J1 정적 검증:** 요청한 **4개 명령 모두 exit 0**이다.
+
+| 검증 | 실제 결과 |
+|---|---|
+| check:helpers | **0 violations in 80 spec files** |
+| check:helpers:self-test | **R1–R8** 모두 통과 |
+| full dummy env playwright --list | **243 tests in 80 files** |
+| app-shell.spec.ts tsc, ES2024, /tmp/tsenv typeRoots, types node | 오류 **0**, exit 0 |
+
+명령·exit·초는 `/tmp/ideapot-1219-logs/j1-static-checks.tsv`, 출력은 `j1-*.log`에 있다. Rust 검증·Docker·runtime Playwright는 재실행하지 않았다. 새 브라우저 단언의 실행 확인은 Main의 gate 소유다. staged diff 없음과 저장소 루트 `target/` 부재를 확인했으며 stage/commit/push는 하지 않았다. 기존 B1–B4 및 승인 STOP의 결론은 유지하고 새 STOP은 없다.
+
+
 
 ## Design Notes
 
@@ -269,3 +541,15 @@ e2e의 괄호 표면 코드가 든 실행 문장/사본(주석 제외; 같은 �
 - 12.18: `client_relay_area.rs`·`client_relay_forms.rs`·`settings_area.rs`·`settings_forms.rs`는 `Both`. `client_relay.rs`·`sharing_policy.rs`는 서버 함수·변환·토큰·주소만; `client_relay/` 디렉터리는 삭제됐다. `client_review_status`는 `client_relay_area.rs:170`, 공식 보기 호출 :239. `command::Recovery`·이전 `FieldError`·`TextField`·`Choice` 삭제 완료. `refusal.rs:56·71·78`의 announce 훅·prop·wrapper, `FormShell.blocked_by`(`form.rs:1537`)가 있다. xtask `EXPERIENCE_PATH` :39·N1·N2, `support.ts` `NAMED_COMPONENT_SCREENS` :428, `openSettings` :4315·`openClientRelay` :3022가 현재 이름이다.
 - 12.10: 새 `work_mode.rs`의 `WorkMode` :33·`WorkModeScope` :107·`use_simple_view` :121·`HeldInputs` :148·`use_held_input` :188·`WriteRegion` :360, `#work-mode-announce` :301; `controls.rs:57` `ActionControl.stays_in_simple`; `section_scroll.rs:231` `remember_work_mode`(`document::eval`); `form.rs:1919` `FormModel::edit_implied`·:2546 store helper, `test_support.rs:706` `ModeHarness`. `held_by_preview`(`agreement.rs:35`), `held_by_agreement`(`agreement_forms.rs:769`), `held_by_marks`(`attention.rs:527`), `held_by_session`(`private_facilitator.rs:95`), `held_by_suggestion`(`wording_suggestions.rs:95`), `held_by_experts`(`expert_records.rs:173`), `held_by_import`(`online_material.rs:743`)가 현재 이름이다. 공식 보기의 읽기 버튼 :209·213은 아직 원시 버튼이므로 이 엔트리가 `ActionControl` + `stays_in_simple`로 바꾼다.
 - 확인(HEAD): `experience.rs` `Checks` :51, `SCOPE` :78–428, `Config` :594, `check_workspace_at` :620, `check_stylesheet` :774, `check_source` :970, `Walker` :1027, `surface_code` :1073, `rust_files` :1308, `LOCALE_ROOTS` :1333, self-test :1858–2528; `main.rs` `assert_a11y_css_floor` :913, `A11Y_FOCUS_CLASSES` :874; `command::NOT_FOUND` :31; `official.rs` `OfficialContent` :162, `OfficialRecords` :221, `Standing` :333; `reconsideration.rs` :45·51·56·75; `routes.rs` `ChromeModal` :1581(+impl :1586), `PROPOSALS_*` :826–828; `workbench.rs` 상수 :355–432·818–838, `SERVER_FIELD_ERRORS` :956; `support.ts` `noLeaks` :1414, `onlyIds` :2848, `routes` :64, `officialContent` :2073, `expectExperienceFloor` :651, `expectFocusRing` :645, `openTopicFromHome` :784, `goToArea` :400, `openPrivatePanel` :1469; `playwright.config.ts` `testMatch` :5, 프로젝트 `existing` :9.
+
+## Auto Run Result
+
+- 결과: 12.19 구현 완료. baseline `56e70b2`.
+- 변경 요약: 이전 세대 토큰·표면 코드 제거 — `@theme` 토큰 블록·`.dark` 레지스터·전역 focus 등 스타일시트 정리(C3–C6), 워크벤치 기계 상수의 모듈 접두 이전(C3), 보이지 않는 JS 템플릿 9종 `machine_text.rs`로 **바이트 동일** 이동, 서버 문장에서 표면 코드 제거(attention·client_relay 해석·execution freeze·premise links), `official.rs` 이전(S1 (a))과 `decide.rs:309` 도메인 문장 텍스트 전용 예외(S2 (a)), 카탈로그 키 43개(2059–2101, en/ko/EXAMPLES/index 동기), `ActionControl` 빈 id 속성 생략(승인), xtask 검사기 확장(규칙 14→19, 스코프 1635→2321 항목; cfg 분류·`document::eval` T3 한정 예외·CSS 선언 바이트 경계·모듈 소유권/`#[path]` 해석), 새 e2e `residual-cleanup.spec.ts`(고립 계정 `residual_scan_*`, CLI 자식 환경에서만 `IDEAPOT_RESIDUAL_SCAN_PASSWORD` — 사용자 승인 (a)), README·CONVENTIONS·deferred-work 갱신.
+- 리뷰: 4관점(F1–F5) + 패치 검증 4회(G1–G3, H1–H3, I1 — 모두 xtask 검사기의 동일 결함군: 줄/이름 기반 경계·문자열 무시 탐색·`#[path]` 소유권) + 게이트 실패 수정(J1). 변이 증명 누적 41회(전부 실패 확인 후 복원).
+- 검증:
+  - 전체 게이트: 비 e2e 전 단계 통과(workspace_test 3744, conformance, xtask_verify, wasm, s3/pg blob — 이번엔 컨테이너 정상). e2e PG 239 통과/2 실패, Turso 239/2.
+  - J1(app-shell, 양 스택): 계획이 지운 `.dark` 레지스터의 소비자 스펙 누락 — 미디어 선호 무시 단언 유지 + `.dark` 불능 단언 + 내려받는 스타일시트에 `--ds-color-primary:` 존재·`.dark` 부재 양성 대조로 교체. 표적 재실행 app-shell+residual PG 6 통과·Turso 6 통과.
+  - 플레이크 2건 단독 통과: `invariant-impact:33`(PG, 1/1), `client-relay-result-review:325`(Turso, 3/3 — 부하 시 당일 날짜 검증이 늦게 도착해 필드 수 2로 집계된 것).
+  - 최종 트리: app/domain/server 규정 스위트 127+21+1+1+1, web lib 1213, experience-check 0/2321 + self-test 19규칙, verify, fmt, clippy pg·wasm 0, check:helpers 0/80, --list 243/80, tsc 0.
+- 한계: 전체 게이트는 J1 수정 전 트리 기준(표적 재실행으로 마감). 수동 시각 확인(1440×900, 390×844, `ip_locale=ko`)·`[budget]` 미수행. Turso `client-relay-result-review:325` 부하 플레이크로 기록(코드 무관 근거: 단독 3/3).

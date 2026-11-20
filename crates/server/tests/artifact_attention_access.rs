@@ -730,7 +730,7 @@ async fn artifact_and_handoff_attention_is_member_only_identical_and_identifier_
     assert!(item.reason.starts_with(pending), "{}", item.reason);
     assert!(item.reason.ends_with("; its delivery is not recorded."));
     assert_eq!(item.links.len(), 1);
-    assert_eq!(item.links[0].label, "Record the delivery (S-10)");
+    assert_eq!(item.links[0].label, "Record the delivery");
     assert_eq!(item.links[0].anchor, "handoff-record-1");
     assert_eq!(item.links[0].screen, AttentionScreenWire::Handoff);
     let link_json = serde_json::to_string(&item.links[0]).expect("link JSON");
@@ -780,7 +780,7 @@ async fn artifact_and_handoff_attention_is_member_only_identical_and_identifier_
         assert_eq!(w.items(who).await, shared, "the confirmer reads the same");
     }
     assert_eq!(shared[0].links.len(), 1);
-    assert_eq!(shared[0].links[0].label, "Open the delivery record (S-10)");
+    assert_eq!(shared[0].links[0].label, "Open the delivery record");
     assert_eq!(shared[0].links[0].anchor, "handoff-record-1");
     for who in [owner, a] {
         let items = w.items(who).await;
@@ -790,13 +790,13 @@ async fn artifact_and_handoff_attention_is_member_only_identical_and_identifier_
             expected
         });
         let draft = items.iter().find(|item| item.reason == review).unwrap();
-        assert_eq!(draft.links[0].label, "Open the draft (S-10)");
+        assert_eq!(draft.links[0].label, "Open the draft");
         assert_eq!(draft.links[0].anchor, "artifact-draft-1");
         assert_eq!(draft.links[0].screen, AttentionScreenWire::Artifacts);
         assert!(serde_json::to_string(&draft.links[0])
             .expect("link JSON")
             .contains("\"screen\":\"artifacts\""));
-        assert_eq!(draft.links[1].label, "Review the impact (S-09)");
+        assert_eq!(draft.links[1].label, "Review the impact");
         assert_eq!(draft.links[1].screen, AttentionScreenWire::Impact);
         let delivered = items.iter().find(|item| item.reason == changed).unwrap();
         assert_eq!(delivered, &shared[0]);

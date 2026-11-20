@@ -2,7 +2,6 @@
 use super::*;
 use crate::form::{FormModel, OnDemand, Submission};
 use crate::i18n::Text;
-use crate::workbench::SERVER_FIELD_ERRORS;
 
 fn topic() -> Uuid {
     Uuid::from_u128(7)
@@ -130,7 +129,9 @@ fn a_default_requires_an_explicit_audience() {
     model.edit(SettingsEdit::Audience("Everyone".into()));
     assert!(matches!(model.submit(topic()), Submission::Invalid(_)));
     // Positive control: an explicit audience is sent for the form's scope.
-    model.edit(SettingsEdit::Audience(AUDIENCE_ONLY_ME.into()));
+    model.edit(SettingsEdit::Audience(
+        crate::machine_text::AUDIENCE_ONLY_ME.into(),
+    ));
     let request = sent(model.submit(topic()));
     assert_eq!(request.scope, "Topic");
     assert_eq!(request.audience, "Only me");
@@ -153,11 +154,14 @@ fn a_default_requires_an_explicit_audience() {
             Some(audience_field(scope))
         );
     }
-    assert!(SERVER_FIELD_ERRORS
-        .contains(&("Choose Only me or Topic members.", WORKSPACE_AUDIENCE_FIELD)));
-    assert!(
-        SERVER_FIELD_ERRORS.contains(&("Choose Only me or Topic members.", TOPIC_AUDIENCE_FIELD))
-    );
+    assert!(crate::machine_text::SERVER_FIELD_ERRORS.contains(&(
+        "Choose Only me or Topic members.",
+        crate::machine_text::SHARING_POLICY_WORKSPACE_AUDIENCE_FIELD
+    )));
+    assert!(crate::machine_text::SERVER_FIELD_ERRORS.contains(&(
+        "Choose Only me or Topic members.",
+        crate::machine_text::SHARING_POLICY_TOPIC_AUDIENCE_FIELD
+    )));
 }
 
 #[test]
@@ -167,7 +171,9 @@ fn an_untouched_default_is_the_read_and_lands_on_the_saved_value() {
     assert_eq!(model.shown(&ctx).audience, "Topic members");
     let mut model = model;
     model.pin(&ctx);
-    model.edit(SettingsEdit::Audience(AUDIENCE_ONLY_ME.into()));
+    model.edit(SettingsEdit::Audience(
+        crate::machine_text::AUDIENCE_ONLY_ME.into(),
+    ));
     let request = sent(model.submit(topic()));
     assert_eq!(
         request.landing(&()),
@@ -193,7 +199,9 @@ fn an_untouched_default_is_the_read_and_lands_on_the_saved_value() {
 fn a_denied_default_is_said_in_the_catalogs_words_and_keeps_no_request() {
     let mut model = FormModel::<SharingDefaultSpec>::default();
     model.pin(&topic_ctx(None));
-    model.edit(SettingsEdit::Audience(AUDIENCE_ONLY_ME.into()));
+    model.edit(SettingsEdit::Audience(
+        crate::machine_text::AUDIENCE_ONLY_ME.into(),
+    ));
     let first = sent(model.submit(topic()));
     let generation = model.generation;
     model.settle(generation, Err(ServerFnError::new("denied")));
@@ -565,7 +573,9 @@ fn a_coded_refusal_clears_every_settings_draft() {
         on_demand.write().opened();
         let mut model = model.write();
         model.pin(&topic_ctx(None));
-        model.edit(SettingsEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(SettingsEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         sent(model.submit(topic()));
         let generation = model.generation;
         model.settle(generation, Err(lost()));

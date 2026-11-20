@@ -14,7 +14,7 @@
 //! protected route subtree that every access recheck remounts, so a remount
 //! (an SSE reconnect starts with one) restores them in the new topic frame
 //! instead of losing them; a full page reload does lose them.
-use crate::command::CONFLICT;
+
 use crate::i18n::Msg;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
@@ -84,10 +84,10 @@ pub(crate) fn command_failure(
     let ServerFnError::ServerError { message, .. } = error else {
         return CommandFailure::Unknown;
     };
-    if message == crate::command::NOT_FOUND {
+    if message == crate::machine_text::NOT_FOUND {
         return CommandFailure::Lost;
     }
-    if message == CONFLICT {
+    if message == crate::machine_text::CONFLICT {
         return CommandFailure::Refused(conflict);
     }
     known(message.as_str()).map_or(CommandFailure::Unknown, |text| {

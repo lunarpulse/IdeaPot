@@ -28,9 +28,7 @@ use crate::permission_panel::{effect_of, who_can_open, PanelRow, PermissionPanel
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::{
     image_interpretation, offline_blocks, read_workbench_material_reflected, utc, utc_date,
-    ACCEPT_DOCX, ACCEPT_IMAGE, ACCEPT_PDF, AUDIENCE_ONLY_ME, AUDIENCE_TOPIC_MEMBERS, CHANNEL_DOCX,
-    CHANNEL_IMAGE, CHANNEL_MARKDOWN, CHANNEL_OFFLINE, CHANNEL_ONLINE, CHANNEL_PDF, EXTRACTED,
-    UNCONFIRMED_EXTRACTION,
+    ACCEPT_DOCX, ACCEPT_PDF,
 };
 use crate::workspace_nav::Area;
 
@@ -67,9 +65,9 @@ impl OriginalKind {
 
     pub(crate) fn of_channel(channel: &str) -> Option<Self> {
         match channel {
-            CHANNEL_PDF => Some(Self::Pdf),
-            CHANNEL_DOCX => Some(Self::Docx),
-            CHANNEL_IMAGE => Some(Self::Image),
+            crate::machine_text::CHANNEL_PDF => Some(Self::Pdf),
+            crate::machine_text::CHANNEL_DOCX => Some(Self::Docx),
+            crate::machine_text::CHANNEL_IMAGE => Some(Self::Image),
             _ => None,
         }
     }
@@ -109,7 +107,7 @@ impl OriginalKind {
         match self {
             Self::Pdf => ACCEPT_PDF,
             Self::Docx => ACCEPT_DOCX,
-            Self::Image => ACCEPT_IMAGE,
+            Self::Image => crate::machine_text::ACCEPT_IMAGE,
         }
     }
 
@@ -162,7 +160,7 @@ pub(crate) fn original_href(topic_id: Uuid, material_id: Uuid, version: Option<u
 #[component]
 pub(crate) fn MaterialBody(channel: String, body: String) -> Element {
     let t = use_text();
-    if channel == CHANNEL_OFFLINE {
+    if channel == crate::machine_text::CHANNEL_OFFLINE {
         if let Some(blocks) = offline_blocks(&body) {
             return rsx! {
                 if let Some(quote) = blocks.quote {
@@ -213,12 +211,12 @@ pub(crate) fn MaterialBody(channel: String, body: String) -> Element {
 /// shown as the server said it.
 fn channel_msg(channel: &str) -> Msg {
     match channel {
-        CHANNEL_MARKDOWN => Msg::ChannelMarkdown,
-        CHANNEL_PDF => Msg::ChannelPdf,
-        CHANNEL_DOCX => Msg::ChannelDocx,
-        CHANNEL_IMAGE => Msg::ChannelImage,
-        CHANNEL_OFFLINE => Msg::ChannelOffline,
-        CHANNEL_ONLINE => Msg::ChannelOnline,
+        crate::machine_text::CHANNEL_MARKDOWN => Msg::ChannelMarkdown,
+        crate::machine_text::CHANNEL_PDF => Msg::ChannelPdf,
+        crate::machine_text::CHANNEL_DOCX => Msg::ChannelDocx,
+        crate::machine_text::CHANNEL_IMAGE => Msg::ChannelImage,
+        crate::machine_text::CHANNEL_OFFLINE => Msg::ChannelOffline,
+        crate::machine_text::CHANNEL_ONLINE => Msg::ChannelOnline,
         other => Msg::ServerSentence(other.to_owned()),
     }
 }
@@ -226,8 +224,8 @@ fn channel_msg(channel: &str) -> Msg {
 /// The name an audience token is shown by.
 fn audience_msg(audience: &str) -> Msg {
     match audience {
-        AUDIENCE_TOPIC_MEMBERS => Msg::AudienceTopicMembers,
-        AUDIENCE_ONLY_ME => Msg::AudienceOnlyMe,
+        crate::machine_text::AUDIENCE_TOPIC_MEMBERS => Msg::AudienceTopicMembers,
+        crate::machine_text::AUDIENCE_ONLY_ME => Msg::AudienceOnlyMe,
         other => Msg::ServerSentence(other.to_owned()),
     }
 }
@@ -290,7 +288,7 @@ pub(crate) fn material_states(material: &MaterialWire) -> Vec<MaterialState> {
             .online
             .as_ref()
             .is_some_and(|online| online.issue.is_some())
-        || material.extraction.as_deref() == Some(UNCONFIRMED_EXTRACTION)
+        || material.extraction.as_deref() == Some(crate::machine_text::UNCONFIRMED_EXTRACTION)
     {
         states.push(MaterialState::Unconfirmed);
     }
@@ -422,7 +420,7 @@ fn change_lines(
 ) -> Element {
     rsx! {
         p { class: "source-record__row",
-            "{t.get(wording(change.changed_by.clone(), utc(change.changed_at_micros), change.reason.clone()))}"
+            "{t.get(wording(change.changed_by.clone(), utc(change.changed_at_micros, &t), change.reason.clone()))}"
         }
         crate::topic_links::InAppLink {
             class: "link-control".to_owned(),
@@ -585,7 +583,7 @@ pub(crate) fn SourceRecord(
     let image = OriginalKind::of_channel(&material.channel) == Some(OriginalKind::Image);
     let known_time = material
         .authored_at_micros
-        .map(utc_date)
+        .map(|micros| utc_date(micros, &t))
         .unwrap_or_else(|| t.get(Msg::ValueUnknown).into_owned());
     let states = material_states(&material);
     let online = material.online.is_some();
@@ -605,295 +603,298 @@ pub(crate) fn SourceRecord(
         PanelRow::new(Msg::PermissionEffect, effect_of(material.excluded, online)),
     ];
     let note = material.can_share.then_some(Msg::PermissionShareNote);
-    rsx! {
-        article {
-            id: "material-{material_id}",
-            class: "source-record",
-            tabindex: "-1",
-            "data-component": "source-record",
-            "aria-labelledby": "material-{material_id}-title",
-            h3 { id: "material-{material_id}-title", class: "type-heading", "{material.title}" }
-            p { class: "source-record__row",
-                {t.get(Msg::MaterialMeta { contributor: material.contributor.clone(), version: material.version, at: utc(material.registered_at_micros), audience: t.get(audience_msg(&material.audience)).into_owned() }).into_owned()}
-            }
-            p { class: "source-record__row",
-                {t.get(Msg::ChannelLine { channel: t.get(channel_msg(&material.channel)).into_owned() }).into_owned()}
-            }
-            p { class: "source-record__state",
-                span { "{t.get(Msg::StateLabel)}" }
-                for state in states.iter().copied() {
-                    StateName { key: "{state:?}", state }
+    {
+        let machine_extracted = crate::machine_text::EXTRACTED;
+        rsx! {
+            article {
+                id: "material-{material_id}",
+                class: "source-record",
+                tabindex: "-1",
+                "data-component": "source-record",
+                "aria-labelledby": "material-{material_id}-title",
+                h3 { id: "material-{material_id}-title", class: "type-heading", "{material.title}" }
+                p { class: "source-record__row",
+                    {t.get(Msg::MaterialMeta { contributor: material.contributor.clone(), version: material.version, at: utc(material.registered_at_micros, &t), audience: t.get(audience_msg(&material.audience)).into_owned() }).into_owned()}
                 }
-            }
-            if let Some(change) = &material.withdrawal {
-                {change_lines(t, topic_id, change, |who, at, reason| Msg::WithdrawnBy { who, at, reason })}
-            }
-            for change in &material.access_losses {
-                {change_lines(t, topic_id, change, |who, at, reason| Msg::LocationUnavailableBy { who, at, reason })}
-            }
-            if let Some(online) = &material.online {
-                div {
-                    role: "group",
-                    "aria-label": t.get(Msg::OnlineSourceLabel).into_owned(),
-                    class: "source-record__group",
-                    p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source: online.source.clone() }).into_owned()} }
-                    p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary: online.boundary.clone() }).into_owned()} }
-                    p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(online.collected_at_micros) }).into_owned()} }
-                    if let Some(kind) = &online.version_kind {
-                        p { class: "source-record__row", {t.get(Msg::OnlineVersionKindLine { kind: kind.clone() }).into_owned()} }
-                    }
-                    if let Some(sha) = &online.sha256 {
-                        p { class: "source-record__row", title: "{sha}",
-                            {t.get(Msg::OnlineStoredShaLine { prefix: digest_prefix(sha).to_owned() }).into_owned()}
-                        }
-                    }
-                    if let Some(issue) = &online.issue {
-                        p { class: "source-record__row", {t.get(Msg::OnlineUnconfirmedLine { issue: issue.clone() }).into_owned()} }
-                        p { class: "source-record__row", "{t.get(Msg::OnlineNeverOffered)}" }
-                    }
-                    if online.can_import_again {
-                        ImportAgain { material_id, version: current_version }
+                p { class: "source-record__row",
+                    {t.get(Msg::ChannelLine { channel: t.get(channel_msg(&material.channel)).into_owned() }).into_owned()}
+                }
+                p { class: "source-record__state",
+                    span { "{t.get(Msg::StateLabel)}" }
+                    for state in states.iter().copied() {
+                        StateName { key: "{state:?}", state }
                     }
                 }
-            }
-            // The original first, then its position-marked extraction or, for
-            // an image, the contributor's unverified interpretation.
-            if has_original {
-                div {
-                    role: "group",
-                    "aria-label": if image { t.get(Msg::OriginalAndInterpretationGroup).into_owned() } else { t.get(Msg::OriginalAndExtractionGroup).into_owned() },
-                    class: "source-record__parts",
-                    div { class: "source-record__original",
-                        h4 { class: "type-label", "{t.get(Msg::OriginalHeading)}" }
-                        a {
-                            class: "link-control",
-                            href: original_href(topic_id, material_id, original_version),
-                            download: "",
-                            "{t.get(Msg::OpenOriginalLink)}"
+                if let Some(change) = &material.withdrawal {
+                    {change_lines(t, topic_id, change, |who, at, reason| Msg::WithdrawnBy { who, at, reason })}
+                }
+                for change in &material.access_losses {
+                    {change_lines(t, topic_id, change, |who, at, reason| Msg::LocationUnavailableBy { who, at, reason })}
+                }
+                if let Some(online) = &material.online {
+                    div {
+                        role: "group",
+                        "aria-label": t.get(Msg::OnlineSourceLabel).into_owned(),
+                        class: "source-record__group",
+                        p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source: online.source.clone() }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary: online.boundary.clone() }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(online.collected_at_micros, &t) }).into_owned()} }
+                        if let Some(kind) = &online.version_kind {
+                            p { class: "source-record__row", {t.get(Msg::OnlineVersionKindLine { kind: kind.clone() }).into_owned()} }
+                        }
+                        if let Some(sha) = &online.sha256 {
+                            p { class: "source-record__row", title: "{sha}",
+                                {t.get(Msg::OnlineStoredShaLine { prefix: digest_prefix(sha).to_owned() }).into_owned()}
+                            }
+                        }
+                        if let Some(issue) = &online.issue {
+                            p { class: "source-record__row", {t.get(Msg::OnlineUnconfirmedLine { issue: issue.clone() }).into_owned()} }
+                            p { class: "source-record__row", "{t.get(Msg::OnlineNeverOffered)}" }
+                        }
+                        if online.can_import_again {
+                            ImportAgain { material_id, version: current_version }
                         }
                     }
-                    if image {
-                        div { class: "source-record__derived",
-                            h4 { class: "type-label", "{t.get(Msg::InterpretationLabel)}" }
-                            if let Some(extraction) = &extraction {
-                                p { "{extraction}" }
-                            }
-                            if let Some(reason) = &extraction_reason {
-                                p { {t.get(Msg::ExtractionReasonLine { reason: reason.clone() }).into_owned()} }
-                            }
-                            if let Some(value) = &shown {
-                                MaterialBody { channel: material.channel.clone(), body: value.body.clone() }
-                            } else {
-                                p { "{t.get(Msg::OpenToReadInterpretation)}" }
+                }
+                // The original first, then its position-marked extraction or, for
+                // an image, the contributor's unverified interpretation.
+                if has_original {
+                    div {
+                        role: "group",
+                        "aria-label": if image { t.get(Msg::OriginalAndInterpretationGroup).into_owned() } else { t.get(Msg::OriginalAndExtractionGroup).into_owned() },
+                        class: "source-record__parts",
+                        div { class: "source-record__original",
+                            h4 { class: "type-label", "{t.get(Msg::OriginalHeading)}" }
+                            a {
+                                class: "link-control",
+                                href: original_href(topic_id, material_id, original_version),
+                                download: "",
+                                "{t.get(Msg::OpenOriginalLink)}"
                             }
                         }
-                    } else {
-                        div { class: "source-record__derived",
-                            h4 { class: "type-label", "{t.get(Msg::ExtractionHeading)}" }
-                            if let Some(extraction) = &extraction {
-                                p { "{extraction}" }
-                            }
-                            if let Some(reason) = &extraction_reason {
-                                p { {t.get(Msg::ExtractionReasonLine { reason: reason.clone() }).into_owned()} }
-                            }
-                            if let Some(value) = &shown {
-                                if value.body.is_empty() {
-                                    p { "{t.get(Msg::NoExtractedText)}" }
-                                } else {
-                                    pre { class: "source-record__body", "{value.body}" }
+                        if image {
+                            div { class: "source-record__derived",
+                                h4 { class: "type-label", "{t.get(Msg::InterpretationLabel)}" }
+                                if let Some(extraction) = &extraction {
+                                    p { "{extraction}" }
                                 }
-                            } else if extraction.as_deref() == Some(EXTRACTED) {
-                                p { "{t.get(Msg::OpenToReadExtraction)}" }
+                                if let Some(reason) = &extraction_reason {
+                                    p { {t.get(Msg::ExtractionReasonLine { reason: reason.clone() }).into_owned()} }
+                                }
+                                if let Some(value) = &shown {
+                                    MaterialBody { channel: material.channel.clone(), body: value.body.clone() }
+                                } else {
+                                    p { "{t.get(Msg::OpenToReadInterpretation)}" }
+                                }
+                            }
+                        } else {
+                            div { class: "source-record__derived",
+                                h4 { class: "type-label", "{t.get(Msg::ExtractionHeading)}" }
+                                if let Some(extraction) = &extraction {
+                                    p { "{extraction}" }
+                                }
+                                if let Some(reason) = &extraction_reason {
+                                    p { {t.get(Msg::ExtractionReasonLine { reason: reason.clone() }).into_owned()} }
+                                }
+                                if let Some(value) = &shown {
+                                    if value.body.is_empty() {
+                                        p { "{t.get(Msg::NoExtractedText)}" }
+                                    } else {
+                                        pre { class: "source-record__body", "{value.body}" }
+                                    }
+                                } else if extraction.as_deref() == Some(machine_extracted) {
+                                    p { "{t.get(Msg::OpenToReadExtraction)}" }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(extraction) = &extraction {
+                    p { class: "source-record__row", "{extraction}" }
+                }
+                // An offline record shows who recorded it, when and who took
+                // part, then its direct quote and the recorder's interpretation
+                // apart, or why no record exists; never its raw block markers.
+                if let Some(offline) = &material.offline {
+                    div {
+                        role: "group",
+                        "aria-label": t.get(Msg::ChannelOffline).into_owned(),
+                        class: "source-record__group",
+                        p { class: "source-record__row", {t.get(Msg::OfflineKindLine { kind: offline.kind.clone() }).into_owned()} }
+                        if let Some(status) = &offline.status {
+                            p { class: "source-record__row", "{status}" }
+                        }
+                        p { class: "source-record__row", {t.get(Msg::OfflineRecorderLine { recorder: material.contributor.clone() }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OfflineKnownTimeLine { time: known_time.clone() }).into_owned()} }
+                        p { class: "source-record__row source-record__body",
+                            {t.get(Msg::OfflineContextLine { context: offline.participation_context.clone() }).into_owned()}
+                        }
+                        if let Some(value) = &shown {
+                            MaterialBody { channel: material.channel.clone(), body: value.body.clone() }
+                        } else {
+                            p { class: "source-record__row", "{t.get(Msg::OpenToReadRecord)}" }
+                        }
+                    }
+                }
+                p { class: "source-record__row", {t.get(Msg::OriginalLocationLine { value: material.original_location.clone() }).into_owned()} }
+                p { class: "source-record__row", {t.get(Msg::OriginalVersionLine { value: material.source_revision.clone() }).into_owned()} }
+                if material.offline.is_none() {
+                    p { class: "source-record__row", {t.get(Msg::AuthoredOnLine { value: known_time.clone() }).into_owned()} }
+                }
+                if let Some(digest) = &material.digest {
+                    p { class: "source-record__row", title: "{digest}",
+                        {t.get(Msg::DigestLine { prefix: digest_prefix(digest).to_owned() }).into_owned()}
+                    }
+                }
+                if let Some(size) = material.size_bytes {
+                    p { class: "source-record__row", {t.get(Msg::SizeLine { bytes: size }).into_owned()} }
+                }
+                section {
+                    "aria-labelledby": "material-{material_id}-claims-heading",
+                    class: "source-record__group",
+                    h4 { id: "material-{material_id}-claims-heading", class: "type-label",
+                        "{t.get(Msg::LinkedClaimsHeading)}"
+                    }
+                    if linked.is_empty() {
+                        EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
+                    } else {
+                        ul { class: "item-list",
+                            for claim in linked {
+                                ClaimReference {
+                                    key: "{claim.claim_id}",
+                                    data: data.clone(),
+                                    claim,
+                                    material_id,
+                                    current: Area::Evidence,
+                                }
                             }
                         }
                     }
                 }
-            } else if let Some(extraction) = &extraction {
-                p { class: "source-record__row", "{extraction}" }
-            }
-            // An offline record shows who recorded it, when and who took
-            // part, then its direct quote and the recorder's interpretation
-            // apart, or why no record exists; never its raw block markers.
-            if let Some(offline) = &material.offline {
-                div {
-                    role: "group",
-                    "aria-label": t.get(Msg::ChannelOffline).into_owned(),
-                    class: "source-record__group",
-                    p { class: "source-record__row", {t.get(Msg::OfflineKindLine { kind: offline.kind.clone() }).into_owned()} }
-                    if let Some(status) = &offline.status {
-                        p { class: "source-record__row", "{status}" }
+                PermissionPanel {
+                    id: "material-{material_id}-permission",
+                    heading: Msg::PermissionHeading,
+                    rows: panel_rows,
+                    note,
+                    if material.can_share {
+                        div { class: "action-row",
+                            ActionControl {
+                                id: "share-material-{material_id}",
+                                label: t.get(Msg::ShareAction).into_owned(),
+                                kind: ActionKind::Secondary,
+                                onclick: move |_| onshare.call(material_id),
+                            }
+                        }
                     }
-                    p { class: "source-record__row", {t.get(Msg::OfflineRecorderLine { recorder: material.contributor.clone() }).into_owned()} }
-                    p { class: "source-record__row", {t.get(Msg::OfflineKnownTimeLine { time: known_time.clone() }).into_owned()} }
-                    p { class: "source-record__row source-record__body",
-                        {t.get(Msg::OfflineContextLine { context: offline.participation_context.clone() }).into_owned()}
+                }
+                div { class: "action-row",
+                    ActionControl {
+                        id: "material-{material_id}-open",
+                        stays_in_simple: true,
+                        label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
+                        kind: ActionKind::Secondary,
+                        expanded: open,
+                        controls: "material-{material_id}-content",
+                        busy: pending,
+                        busy_label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
+                        onclick: move |_| {
+                            if selected.peek().is_some() {
+                                selected.set(None);
+                            } else {
+                                selected.set(Some(None));
+                            }
+                        },
+                    }
+                }
+                div { id: "material-{material_id}-content", class: "source-record__group", hidden: !open,
+                    if pending {
+                        FeedbackMessage {
+                            id: "material-{material_id}-loading",
+                            tone: Tone::Info,
+                            text: t.get(Msg::LoadingMaterial).into_owned(),
+                        }
+                    }
+                    if failed {
+                        FeedbackMessage {
+                            id: "material-{material_id}-unavailable",
+                            tone: Tone::Error,
+                            text: t.get(Msg::MaterialUnavailable).into_owned(),
+                        }
                     }
                     if let Some(value) = &shown {
-                        MaterialBody { channel: material.channel.clone(), body: value.body.clone() }
-                    } else {
-                        p { class: "source-record__row", "{t.get(Msg::OpenToReadRecord)}" }
-                    }
-                }
-            }
-            p { class: "source-record__row", {t.get(Msg::OriginalLocationLine { value: material.original_location.clone() }).into_owned()} }
-            p { class: "source-record__row", {t.get(Msg::OriginalVersionLine { value: material.source_revision.clone() }).into_owned()} }
-            if material.offline.is_none() {
-                p { class: "source-record__row", {t.get(Msg::AuthoredOnLine { value: known_time.clone() }).into_owned()} }
-            }
-            if let Some(digest) = &material.digest {
-                p { class: "source-record__row", title: "{digest}",
-                    {t.get(Msg::DigestLine { prefix: digest_prefix(digest).to_owned() }).into_owned()}
-                }
-            }
-            if let Some(size) = material.size_bytes {
-                p { class: "source-record__row", {t.get(Msg::SizeLine { bytes: size }).into_owned()} }
-            }
-            section {
-                "aria-labelledby": "material-{material_id}-claims-heading",
-                class: "source-record__group",
-                h4 { id: "material-{material_id}-claims-heading", class: "type-label",
-                    "{t.get(Msg::LinkedClaimsHeading)}"
-                }
-                if linked.is_empty() {
-                    EmptyState { text: t.get(Msg::EmptyNone).into_owned() }
-                } else {
-                    ul { class: "item-list",
-                        for claim in linked {
-                            ClaimReference {
-                                key: "{claim.claim_id}",
-                                data: data.clone(),
-                                claim,
-                                material_id,
-                                current: Area::Evidence,
-                            }
-                        }
-                    }
-                }
-            }
-            PermissionPanel {
-                id: "material-{material_id}-permission",
-                heading: Msg::PermissionHeading,
-                rows: panel_rows,
-                note,
-                if material.can_share {
-                    div { class: "action-row",
-                        ActionControl {
-                            id: "share-material-{material_id}",
-                            label: t.get(Msg::ShareAction).into_owned(),
-                            kind: ActionKind::Secondary,
-                            onclick: move |_| onshare.call(material_id),
-                        }
-                    }
-                }
-            }
-            div { class: "action-row",
-                ActionControl {
-                    id: "material-{material_id}-open",
-                    stays_in_simple: true,
-                    label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
-                    kind: ActionKind::Secondary,
-                    expanded: open,
-                    controls: "material-{material_id}-content",
-                    busy: pending,
-                    busy_label: if open { t.get(Msg::CloseMaterialAction).into_owned() } else { t.get(Msg::OpenMaterialAction).into_owned() },
-                    onclick: move |_| {
-                        if selected.peek().is_some() {
-                            selected.set(None);
+                        if shown_version == latest_version {
+                            p { class: "source-record__row", {t.get(Msg::ShowingVersionCurrent { version: shown_version }).into_owned()} }
                         } else {
-                            selected.set(Some(None));
-                        }
-                    },
-                }
-            }
-            div { id: "material-{material_id}-content", class: "source-record__group", hidden: !open,
-                if pending {
-                    FeedbackMessage {
-                        id: "material-{material_id}-loading",
-                        tone: Tone::Info,
-                        text: t.get(Msg::LoadingMaterial).into_owned(),
-                    }
-                }
-                if failed {
-                    FeedbackMessage {
-                        id: "material-{material_id}-unavailable",
-                        tone: Tone::Error,
-                        text: t.get(Msg::MaterialUnavailable).into_owned(),
-                    }
-                }
-                if let Some(value) = &shown {
-                    if shown_version == latest_version {
-                        p { class: "source-record__row", {t.get(Msg::ShowingVersionCurrent { version: shown_version }).into_owned()} }
-                    } else {
-                        p { class: "source-record__row",
-                            {t.get(Msg::ShowingVersionOther { shown: shown_version, current: latest_version }).into_owned()}
-                        }
-                    }
-                    // A Markdown body is the material itself; an original's
-                    // extraction and an offline record's blocks show above.
-                    if !has_original && material.offline.is_none() {
-                        if material.online.is_some() && !value.body.is_empty() {
-                            h4 { class: "type-label", "{t.get(Msg::StoredCopyHeading)}" }
-                        }
-                        if material.online.is_some() && value.body.is_empty() {
-                            p { class: "source-record__row", "{ideapot_wire::connector::ONLINE_NO_STORED_COPY}" }
-                        }
-                        if material.online.is_none() || !value.body.is_empty() {
-                            pre { class: "source-record__body", "{value.body}" }
-                        }
-                    }
-                }
-            }
-            DetailDisclosure {
-                id: format!("material-{material_id}-versions"),
-                summary: t.get(Msg::VersionHistoryHeading).into_owned(),
-                ol { class: "item-list",
-                    for record in &material.versions {
-                        li { key: "{record.version}", class: "source-record__group",
                             p { class: "source-record__row",
-                                {t.get(Msg::VersionLine { version: record.version, by: record.recorded_by.clone(), at: utc(record.recorded_at_micros) }).into_owned()}
+                                {t.get(Msg::ShowingVersionOther { shown: shown_version, current: latest_version }).into_owned()}
                             }
-                            if let Some(issue) = &record.online_issue {
-                                p { class: "source-record__row", {t.get(Msg::OnlineUnconfirmedLine { issue: issue.clone() }).into_owned()} }
+                        }
+                        // A Markdown body is the material itself; an original's
+                        // extraction and an offline record's blocks show above.
+                        if !has_original && material.offline.is_none() {
+                            if material.online.is_some() && !value.body.is_empty() {
+                                h4 { class: "type-label", "{t.get(Msg::StoredCopyHeading)}" }
                             }
-                            if let Some(reason) = &record.reason {
-                                p { class: "source-record__row", {t.get(Msg::VersionReasonLine { reason: reason.clone() }).into_owned()} }
+                            if material.online.is_some() && value.body.is_empty() {
+                                p { class: "source-record__row", "{ideapot_wire::connector::ONLINE_NO_STORED_COPY}" }
                             }
-                            if record.has_original {
-                                if let Some(extraction) = &record.extraction {
-                                    p { class: "source-record__row",
-                                        if let Some(reason) = &record.extraction_reason {
-                                            {t.get(Msg::VersionExtractionReasonLine { extraction: extraction.clone(), reason: reason.clone() }).into_owned()}
-                                        } else {
-                                            {t.get(Msg::VersionExtractionLine { extraction: extraction.clone() }).into_owned()}
+                            if material.online.is_none() || !value.body.is_empty() {
+                                pre { class: "source-record__body", "{value.body}" }
+                            }
+                        }
+                    }
+                }
+                DetailDisclosure {
+                    id: format!("material-{material_id}-versions"),
+                    summary: t.get(Msg::VersionHistoryHeading).into_owned(),
+                    ol { class: "item-list",
+                        for record in &material.versions {
+                            li { key: "{record.version}", class: "source-record__group",
+                                p { class: "source-record__row",
+                                    {t.get(Msg::VersionLine { version: record.version, by: record.recorded_by.clone(), at: utc(record.recorded_at_micros, &t) }).into_owned()}
+                                }
+                                if let Some(issue) = &record.online_issue {
+                                    p { class: "source-record__row", {t.get(Msg::OnlineUnconfirmedLine { issue: issue.clone() }).into_owned()} }
+                                }
+                                if let Some(reason) = &record.reason {
+                                    p { class: "source-record__row", {t.get(Msg::VersionReasonLine { reason: reason.clone() }).into_owned()} }
+                                }
+                                if record.has_original {
+                                    if let Some(extraction) = &record.extraction {
+                                        p { class: "source-record__row",
+                                            if let Some(reason) = &record.extraction_reason {
+                                                {t.get(Msg::VersionExtractionReasonLine { extraction: extraction.clone(), reason: reason.clone() }).into_owned()}
+                                            } else {
+                                                {t.get(Msg::VersionExtractionLine { extraction: extraction.clone() }).into_owned()}
+                                            }
                                         }
                                     }
+                                    a {
+                                        class: "link-control",
+                                        href: original_href(topic_id, material_id, Some(record.version)),
+                                        download: "",
+                                        {t.get(Msg::OpenOriginalVersion { version: record.version }).into_owned()}
+                                    }
                                 }
-                                a {
-                                    class: "link-control",
-                                    href: original_href(topic_id, material_id, Some(record.version)),
-                                    download: "",
-                                    {t.get(Msg::OpenOriginalVersion { version: record.version }).into_owned()}
-                                }
-                            }
-                            div { class: "action-row",
-                                ActionControl {
-                                    id: "material-{material_id}-version-{record.version}",
-                                    stays_in_simple: true,
-                                    label: t.get(Msg::OpenVersionAction { version: record.version }).into_owned(),
-                                    kind: ActionKind::Secondary,
-                                    onclick: {
-                                        let version = record.version;
-                                        move |_| selected.set(Some(Some(version)))
-                                    },
+                                div { class: "action-row",
+                                    ActionControl {
+                                        id: "material-{material_id}-version-{record.version}",
+                                        stays_in_simple: true,
+                                        label: t.get(Msg::OpenVersionAction { version: record.version }).into_owned(),
+                                        kind: ActionKind::Secondary,
+                                        onclick: {
+                                            let version = record.version;
+                                            move |_| selected.set(Some(Some(version)))
+                                        },
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                VersionForm { data: data.clone(), material: material.clone(), reload_generation: reload }
+                WithdrawForm { data: data.clone(), material: material.clone(), reload_generation: reload }
+                ReportForm { data: data.clone(), material: material.clone(), reload_generation: reload }
             }
-            VersionForm { data: data.clone(), material: material.clone(), reload_generation: reload }
-            WithdrawForm { data: data.clone(), material: material.clone(), reload_generation: reload }
-            ReportForm { data: data.clone(), material: material.clone(), reload_generation: reload }
         }
     }
 }
@@ -1081,22 +1082,22 @@ pub(crate) mod tests {
     fn unconfirmed_material_is_named_and_excluded() {
         // An image's extraction is always unconfirmed.
         let mut image = fixtures::material(1, "Scan", 1);
-        image.channel = CHANNEL_IMAGE.into();
+        image.channel = crate::machine_text::CHANNEL_IMAGE.into();
         image.has_original = true;
         image.unconfirmed = true;
         image.excluded = true;
-        image.extraction = Some(UNCONFIRMED_EXTRACTION.into());
+        image.extraction = Some(crate::machine_text::UNCONFIRMED_EXTRACTION.into());
         image.extraction_reason =
             Some("Interpretation entered by a contributor; not verified".into());
         // An unclear PDF extraction.
         let mut pdf = fixtures::material(2, "Brief", 1);
-        pdf.channel = CHANNEL_PDF.into();
+        pdf.channel = crate::machine_text::CHANNEL_PDF.into();
         pdf.has_original = true;
         pdf.excluded = true;
-        pdf.extraction = Some(UNCONFIRMED_EXTRACTION.into());
+        pdf.extraction = Some(crate::machine_text::UNCONFIRMED_EXTRACTION.into());
         // A recorder explanation.
         let mut offline = fixtures::material(3, "Minutes", 1);
-        offline.channel = CHANNEL_OFFLINE.into();
+        offline.channel = crate::machine_text::CHANNEL_OFFLINE.into();
         offline.unconfirmed = true;
         offline.excluded = true;
         offline.offline = Some(OfflineMaterialWire {
@@ -1106,7 +1107,7 @@ pub(crate) mod tests {
         });
         // A failed online import.
         let mut online = fixtures::material(4, "Doc", 1);
-        online.channel = CHANNEL_ONLINE.into();
+        online.channel = crate::machine_text::CHANNEL_ONLINE.into();
         online.excluded = true;
         online.online = Some(OnlineMaterialWire {
             source: "Team docs".into(),
@@ -1140,7 +1141,7 @@ pub(crate) mod tests {
 
         // Positive control: a clean online material can be cited but never goes to the AI.
         let mut clean = fixtures::material(5, "Clean", 1);
-        clean.channel = CHANNEL_ONLINE.into();
+        clean.channel = crate::machine_text::CHANNEL_ONLINE.into();
         clean.online = Some(OnlineMaterialWire {
             source: "Team docs".into(),
             boundary: "Connection-internal document".into(),
@@ -1166,15 +1167,15 @@ pub(crate) mod tests {
     #[test]
     fn the_original_and_its_extraction_are_separate_groups_in_reading_order() {
         let mut pdf = fixtures::material(1, "Brief", 1);
-        pdf.channel = CHANNEL_PDF.into();
+        pdf.channel = crate::machine_text::CHANNEL_PDF.into();
         pdf.has_original = true;
-        pdf.extraction = Some(EXTRACTED.into());
+        pdf.extraction = Some(crate::machine_text::EXTRACTED.into());
         let mut image = fixtures::material(2, "Scan", 1);
-        image.channel = CHANNEL_IMAGE.into();
+        image.channel = crate::machine_text::CHANNEL_IMAGE.into();
         image.has_original = true;
         image.unconfirmed = true;
         image.excluded = true;
-        image.extraction = Some(UNCONFIRMED_EXTRACTION.into());
+        image.extraction = Some(crate::machine_text::UNCONFIRMED_EXTRACTION.into());
         let markdown = fixtures::material(3, "Notes", 1);
         let html = render(vec![pdf, image, markdown]);
 
@@ -1418,7 +1419,7 @@ pub(crate) mod tests {
             versions,
             original_location: "http://connector-fake:8090/docs/a.md".into(),
             source_revision: "Unknown".into(),
-            channel: CHANNEL_ONLINE.into(),
+            channel: crate::machine_text::CHANNEL_ONLINE.into(),
             unconfirmed: online.issue.is_some(),
             excluded: online.issue.is_some(),
             online: Some(online),

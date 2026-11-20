@@ -3652,6 +3652,109 @@ pub(crate) enum Msg {
     WorkModeKeep,
     WorkModeStay,
     // </12.10>
+    // <12.19>
+    OfficialReload,
+    OfficialRetry,
+    OfficialLoading,
+    OfficialLoadFailed,
+    OfficialNone,
+    OfficialNoneBody,
+    OfficialHeading,
+    OfficialIntro,
+    OfficialCurrent {
+        v: u64,
+        standing: String,
+    },
+    OfficialFacts {
+        w: u64,
+        t: u64,
+    },
+    StandingCurrent,
+    StandingUnderReconsideration,
+    OfficialConditions,
+    OfficialUncertainty,
+    OfficialPremises,
+    OfficialAgreedBy,
+    OfficializedBy {
+        h: String,
+        at: String,
+    },
+    OfficialNotVerification,
+    PastAgreement {
+        a: u64,
+        r: u64,
+        s: u64,
+    },
+    NewAgreement {
+        t: u64,
+        r: u64,
+        p: u64,
+    },
+    WordingDiscussed {
+        w: u64,
+        c: u64,
+    },
+    OpenPointsHeading,
+    OpenPointsIntro,
+    NoneRecorded,
+    OpenInExploration,
+    PointObjection {
+        h: String,
+        body: String,
+        status: String,
+    },
+    ObjectionUnderReview,
+    ObjectionUnresolved,
+    PointConditional {
+        state: String,
+        body: String,
+    },
+    PointDispute {
+        a: String,
+        b: String,
+    },
+    PastHeading,
+    PastRecord {
+        v: u64,
+        w: u64,
+        t: u64,
+        n: u64,
+    },
+    ReconsideredLine {
+        r: u64,
+        v: u64,
+        t: u64,
+    },
+    PastConditions {
+        c: String,
+    },
+    PastUncertainty {
+        u: String,
+    },
+    PastAgreedBy {
+        list: String,
+    },
+    ReconsiderationsHeading,
+    NotCurrentLine {
+        v: u64,
+        t: u64,
+    },
+    ClosedReofficialized {
+        r: u64,
+        n: u64,
+    },
+    ClosedReofficializedPlain {
+        r: u64,
+    },
+    NoChangeClosedAt {
+        r: u64,
+        t: u64,
+    },
+    OfficialNoChangeClosed {
+        r: u64,
+    },
+    UtcSuffix,
+    // </12.19>
 }
 
 impl Msg {
@@ -6900,6 +7003,74 @@ impl Msg {
         Msg::WorkModeKeep,
         Msg::WorkModeStay,
         // </12.10>
+        // <12.19>
+        Msg::OfficialReload,
+        Msg::OfficialRetry,
+        Msg::OfficialLoading,
+        Msg::OfficialLoadFailed,
+        Msg::OfficialNone,
+        Msg::OfficialNoneBody,
+        Msg::OfficialHeading,
+        Msg::OfficialIntro,
+        Msg::OfficialCurrent {
+            v: 0,
+            standing: String::new(),
+        },
+        Msg::OfficialFacts { w: 0, t: 0 },
+        Msg::StandingCurrent,
+        Msg::StandingUnderReconsideration,
+        Msg::OfficialConditions,
+        Msg::OfficialUncertainty,
+        Msg::OfficialPremises,
+        Msg::OfficialAgreedBy,
+        Msg::OfficializedBy {
+            h: String::new(),
+            at: String::new(),
+        },
+        Msg::OfficialNotVerification,
+        Msg::PastAgreement { a: 0, r: 0, s: 0 },
+        Msg::NewAgreement { t: 0, r: 0, p: 0 },
+        Msg::WordingDiscussed { w: 0, c: 0 },
+        Msg::OpenPointsHeading,
+        Msg::OpenPointsIntro,
+        Msg::NoneRecorded,
+        Msg::OpenInExploration,
+        Msg::PointObjection {
+            h: String::new(),
+            body: String::new(),
+            status: String::new(),
+        },
+        Msg::ObjectionUnderReview,
+        Msg::ObjectionUnresolved,
+        Msg::PointConditional {
+            state: String::new(),
+            body: String::new(),
+        },
+        Msg::PointDispute {
+            a: String::new(),
+            b: String::new(),
+        },
+        Msg::PastHeading,
+        Msg::PastRecord {
+            v: 0,
+            w: 0,
+            t: 0,
+            n: 0,
+        },
+        Msg::ReconsideredLine { r: 0, v: 0, t: 0 },
+        Msg::PastConditions { c: String::new() },
+        Msg::PastUncertainty { u: String::new() },
+        Msg::PastAgreedBy {
+            list: String::new(),
+        },
+        Msg::ReconsiderationsHeading,
+        Msg::NotCurrentLine { v: 0, t: 0 },
+        Msg::ClosedReofficialized { r: 0, n: 0 },
+        Msg::ClosedReofficializedPlain { r: 0 },
+        Msg::NoChangeClosedAt { r: 0, t: 0 },
+        Msg::OfficialNoChangeClosed { r: 0 },
+        Msg::UtcSuffix,
+        // </12.19>
     ];
 }
 
@@ -9047,6 +9218,51 @@ fn example_index(msg: &Msg) -> usize {
         Msg::WorkModeKeep => 2057,
         Msg::WorkModeStay => 2058,
         // </12.10>
+        // <12.19>
+        Msg::OfficialReload => 2059,
+        Msg::OfficialRetry => 2060,
+        Msg::OfficialLoading => 2061,
+        Msg::OfficialLoadFailed => 2062,
+        Msg::OfficialNone => 2063,
+        Msg::OfficialNoneBody => 2064,
+        Msg::OfficialHeading => 2065,
+        Msg::OfficialIntro => 2066,
+        Msg::OfficialCurrent { .. } => 2067,
+        Msg::OfficialFacts { .. } => 2068,
+        Msg::StandingCurrent => 2069,
+        Msg::StandingUnderReconsideration => 2070,
+        Msg::OfficialConditions => 2071,
+        Msg::OfficialUncertainty => 2072,
+        Msg::OfficialPremises => 2073,
+        Msg::OfficialAgreedBy => 2074,
+        Msg::OfficializedBy { .. } => 2075,
+        Msg::OfficialNotVerification => 2076,
+        Msg::PastAgreement { .. } => 2077,
+        Msg::NewAgreement { .. } => 2078,
+        Msg::WordingDiscussed { .. } => 2079,
+        Msg::OpenPointsHeading => 2080,
+        Msg::OpenPointsIntro => 2081,
+        Msg::NoneRecorded => 2082,
+        Msg::OpenInExploration => 2083,
+        Msg::PointObjection { .. } => 2084,
+        Msg::ObjectionUnderReview => 2085,
+        Msg::ObjectionUnresolved => 2086,
+        Msg::PointConditional { .. } => 2087,
+        Msg::PointDispute { .. } => 2088,
+        Msg::PastHeading => 2089,
+        Msg::PastRecord { .. } => 2090,
+        Msg::ReconsideredLine { .. } => 2091,
+        Msg::PastConditions { .. } => 2092,
+        Msg::PastUncertainty { .. } => 2093,
+        Msg::PastAgreedBy { .. } => 2094,
+        Msg::ReconsiderationsHeading => 2095,
+        Msg::NotCurrentLine { .. } => 2096,
+        Msg::ClosedReofficialized { .. } => 2097,
+        Msg::ClosedReofficializedPlain { .. } => 2098,
+        Msg::NoChangeClosedAt { .. } => 2099,
+        Msg::OfficialNoChangeClosed { .. } => 2100,
+        Msg::UtcSuffix => 2101,
+        // </12.19>
     }
 }
 
@@ -9084,6 +9300,8 @@ mod tests {
                 | Msg::DefaultWithSource { .. }
                 // S-11's evidence choice: a material's title and version.
                 | Msg::EvidenceOption { .. }
+                | Msg::PointConditional { .. }
+                | Msg::UtcSuffix
         )
     }
 
@@ -11684,11 +11902,13 @@ mod tests {
             en.get(Msg::MarkNotRelated),
             ideapot_application::GeneratedArtifactError::NotRelated.to_string()
         );
-        // No S-10 value names a surface code or a storage word of the
-        // screens it replaces.
+        // Preserve the pre-12.19 guard coverage, including client relay,
+        // settings and work mode; only the new official-view family is outside it.
+        let retained_keys =
+            example_index(&Msg::ArtifactsHeading)..=example_index(&Msg::WorkModeStay);
         for msg in Msg::EXAMPLES
             .iter()
-            .filter(|msg| example_index(msg) >= 1569)
+            .filter(|msg| retained_keys.contains(&example_index(msg)))
         {
             for locale in [UiLocale::En, UiLocale::Ko] {
                 let value = Text::new(locale).get(msg.clone());

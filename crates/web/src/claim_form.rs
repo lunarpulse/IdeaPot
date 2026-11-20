@@ -24,12 +24,7 @@ use crate::form::{
     FormStore, Issue, Issues, OnDemand,
 };
 use crate::i18n::{use_text, Msg, Text};
-use crate::workbench::{
-    citable, server_field_name, utc, CLAIM_BODY, CLIENT_STATEMENTS, CONDITIONAL_ASSUMPTION,
-    CONFIRMATION_CONDITION, CONTRIBUTION_FORM, FORM_CLAIM, FORM_INSIGHT, FORM_OPINION, IF_PREMISE,
-    MAX_CITED_STATEMENTS, READABLE_EVIDENCE, REVIEW_RESULT, UNCERTAINTY, VERIFICATION_STATE,
-    VERIFIED_FACT,
-};
+use crate::workbench::{citable, server_field_name, utc, MAX_CITED_STATEMENTS};
 
 /// The fields of the form; the declaration order is the screen order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,7 +59,7 @@ impl ClaimField {
     /// disagree about a hidden field.
     pub(crate) fn shown(self, draft: &ClaimDraft) -> bool {
         match self {
-            ClaimField::Condition => draft.state == CONDITIONAL_ASSUMPTION,
+            ClaimField::Condition => draft.state == crate::machine_text::CONDITIONAL_ASSUMPTION,
             _ => true,
         }
     }
@@ -73,13 +68,13 @@ impl ClaimField {
     /// table's) stands for.
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            CLAIM_BODY => Some(ClaimField::Body),
-            CONTRIBUTION_FORM => Some(ClaimField::Form),
-            VERIFICATION_STATE => Some(ClaimField::State),
-            CONFIRMATION_CONDITION => Some(ClaimField::Condition),
-            REVIEW_RESULT => Some(ClaimField::ReviewResult),
-            READABLE_EVIDENCE => Some(ClaimField::Evidence),
-            CLIENT_STATEMENTS => Some(ClaimField::Citations),
+            crate::machine_text::CLAIM_BODY => Some(ClaimField::Body),
+            crate::machine_text::CONTRIBUTION_FORM => Some(ClaimField::Form),
+            crate::machine_text::VERIFICATION_STATE => Some(ClaimField::State),
+            crate::machine_text::CONFIRMATION_CONDITION => Some(ClaimField::Condition),
+            crate::machine_text::REVIEW_RESULT => Some(ClaimField::ReviewResult),
+            crate::machine_text::READABLE_EVIDENCE => Some(ClaimField::Evidence),
+            crate::machine_text::CLIENT_STATEMENTS => Some(ClaimField::Citations),
             _ => None,
         }
     }
@@ -217,10 +212,10 @@ pub(crate) fn validate(draft: &ClaimDraft) -> Issues<ClaimField> {
     if ClaimField::Condition.shown(draft) && draft.condition.trim().is_empty() {
         add(ClaimField::Condition, Msg::ClaimConditionRequired);
     }
-    if draft.state == VERIFIED_FACT && draft.review_result.trim().is_empty() {
+    if draft.state == crate::machine_text::VERIFIED_FACT && draft.review_result.trim().is_empty() {
         add(ClaimField::ReviewResult, Msg::ClaimReviewResultRequired);
     }
-    if draft.state == VERIFIED_FACT && draft.evidence.is_empty() {
+    if draft.state == crate::machine_text::VERIFIED_FACT && draft.evidence.is_empty() {
         add(ClaimField::Evidence, Msg::ClaimEvidenceRequired);
     }
     if draft.citations.len() > MAX_CITED_STATEMENTS {
@@ -275,7 +270,7 @@ fn evidence_label(t: Text, chosen: Option<u64>, material: &MaterialWire) -> Stri
 /// A client statement's choice label: number, kind, when it was said, who
 /// recorded it; never its words.
 pub(crate) fn statement_label(t: Text, statement: &ClientStatementCandidateWire) -> String {
-    let stamp = utc(statement.source_time_micros);
+    let stamp = utc(statement.source_time_micros, &t);
     let date = stamp
         .split_once(' ')
         .map_or(stamp.as_str(), |(date, _)| date)
@@ -303,19 +298,19 @@ pub(crate) fn StateSelect(
     let t = use_text();
     let options = vec![
         (
-            VERIFIED_FACT.to_owned(),
+            crate::machine_text::VERIFIED_FACT.to_owned(),
             t.get(Msg::ClaimStateVerified).into_owned(),
         ),
         (
-            CONDITIONAL_ASSUMPTION.to_owned(),
+            crate::machine_text::CONDITIONAL_ASSUMPTION.to_owned(),
             t.get(Msg::ClaimStateConditional).into_owned(),
         ),
         (
-            IF_PREMISE.to_owned(),
+            crate::machine_text::IF_PREMISE.to_owned(),
             t.get(Msg::ClaimStateIfPremise).into_owned(),
         ),
         (
-            UNCERTAINTY.to_owned(),
+            crate::machine_text::UNCERTAINTY.to_owned(),
             t.get(Msg::ClaimStateUncertainty).into_owned(),
         ),
     ];
@@ -444,15 +439,15 @@ pub(crate) fn RecordClaimFormView(
     };
     let form_options = vec![
         (
-            FORM_CLAIM.to_owned(),
+            crate::machine_text::FORM_CLAIM.to_owned(),
             t.get(Msg::ClaimFormClaim).into_owned(),
         ),
         (
-            FORM_OPINION.to_owned(),
+            crate::machine_text::FORM_OPINION.to_owned(),
             t.get(Msg::ClaimFormOpinion).into_owned(),
         ),
         (
-            FORM_INSIGHT.to_owned(),
+            crate::machine_text::FORM_INSIGHT.to_owned(),
             t.get(Msg::ClaimFormInsight).into_owned(),
         ),
     ];
@@ -679,7 +674,7 @@ pub(crate) mod tests {
     fn draft(state: &str) -> ClaimDraft {
         ClaimDraft {
             body: "The pilot is open".into(),
-            form: FORM_CLAIM.into(),
+            form: crate::machine_text::FORM_CLAIM.into(),
             state: state.into(),
             ..ClaimDraft::default()
         }
@@ -704,7 +699,7 @@ pub(crate) mod tests {
     #[test]
     fn validation_reports_every_issue_in_field_order() {
         // An empty body and a conditional assumption without its condition.
-        let mut empty_body = draft(CONDITIONAL_ASSUMPTION);
+        let mut empty_body = draft(crate::machine_text::CONDITIONAL_ASSUMPTION);
         empty_body.body = "  ".into();
         let issues = validate(&empty_body);
         assert_eq!(fields(&issues), [ClaimField::Body, ClaimField::Condition]);
@@ -718,7 +713,7 @@ pub(crate) mod tests {
         );
 
         // A verified fact needs both a review result and evidence.
-        let issues = validate(&draft(VERIFIED_FACT));
+        let issues = validate(&draft(crate::machine_text::VERIFIED_FACT));
         assert_eq!(
             fields(&issues),
             [ClaimField::ReviewResult, ClaimField::Evidence]
@@ -737,12 +732,12 @@ pub(crate) mod tests {
         );
 
         // A complete draft has none.
-        assert!(validate(&draft(UNCERTAINTY)).is_empty());
+        assert!(validate(&draft(crate::machine_text::UNCERTAINTY)).is_empty());
     }
 
     #[test]
     fn a_hidden_condition_is_neither_checked_nor_sent() {
-        let mut uncertain = draft(UNCERTAINTY);
+        let mut uncertain = draft(crate::machine_text::UNCERTAINTY);
         uncertain.condition = "when the pilot ends".into();
         assert!(!ClaimField::Condition.shown(&uncertain));
         assert!(validate(&uncertain).is_empty());
@@ -753,7 +748,7 @@ pub(crate) mod tests {
         assert_eq!(condition, None);
 
         // A hidden empty condition is not a problem either.
-        let mut hidden_empty = draft(VERIFIED_FACT);
+        let mut hidden_empty = draft(crate::machine_text::VERIFIED_FACT);
         hidden_empty.review_result = "Kept".into();
         hidden_empty.evidence.push(MaterialCitationWire {
             material_id: Uuid::from_u128(1),
@@ -763,7 +758,7 @@ pub(crate) mod tests {
 
         // Positive control: the same text on a conditional assumption is
         // checked and sent.
-        let mut conditional = draft(CONDITIONAL_ASSUMPTION);
+        let mut conditional = draft(crate::machine_text::CONDITIONAL_ASSUMPTION);
         conditional.condition = "when the pilot ends".into();
         assert!(ClaimField::Condition.shown(&conditional));
         assert!(validate(&conditional).is_empty());
@@ -775,14 +770,14 @@ pub(crate) mod tests {
         conditional.condition = " ".into();
         assert_eq!(fields(&validate(&conditional)), [ClaimField::Condition]);
         // The value stays in the draft while hidden, and comes back.
-        uncertain.state = CONDITIONAL_ASSUMPTION.into();
+        uncertain.state = crate::machine_text::CONDITIONAL_ASSUMPTION.into();
         assert_eq!(uncertain.condition, "when the pilot ends");
         assert!(validate(&uncertain).is_empty());
     }
 
     #[test]
     fn the_request_carries_the_draft_in_the_servers_shape() {
-        let mut full = draft(VERIFIED_FACT);
+        let mut full = draft(crate::machine_text::VERIFIED_FACT);
         full.scope = "  ".into();
         full.review_result = "Kept".into();
         full.evidence.push(MaterialCitationWire {
@@ -828,7 +823,7 @@ pub(crate) mod tests {
 
     #[test]
     fn too_many_citations_is_an_issue() {
-        let mut many = draft(UNCERTAINTY);
+        let mut many = draft(crate::machine_text::UNCERTAINTY);
         for statement in 1..=MAX_CITED_STATEMENTS as u64 {
             many.citations.insert(statement, 1);
         }
@@ -850,7 +845,10 @@ pub(crate) mod tests {
             ClaimField::Body
         );
         assert_eq!(
-            apply_edit(&mut state, ClaimEdit::State(CONDITIONAL_ASSUMPTION.into())),
+            apply_edit(
+                &mut state,
+                ClaimEdit::State(crate::machine_text::CONDITIONAL_ASSUMPTION.into())
+            ),
             ClaimField::State
         );
         let material_id = Uuid::from_u128(4);
@@ -923,9 +921,8 @@ pub(crate) mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn server_messages_map_to_claim_fields_through_the_one_table() {
-        use crate::workbench::SERVER_FIELD_ERRORS;
         let mut mapped = 0;
-        for (message, field) in SERVER_FIELD_ERRORS {
+        for (message, field) in crate::machine_text::SERVER_FIELD_ERRORS {
             let tied = claim_server_field(message);
             if let Some(name) = tied {
                 mapped += 1;
@@ -1093,7 +1090,7 @@ pub(crate) mod tests {
     #[test]
     fn the_form_renders_errors_linked_to_their_controls() {
         let html = render(
-            draft(CONDITIONAL_ASSUMPTION),
+            draft(crate::machine_text::CONDITIONAL_ASSUMPTION),
             vec![
                 Issue {
                     field: ClaimField::Condition,
@@ -1153,7 +1150,7 @@ pub(crate) mod tests {
 
         // Without problems nothing is marked and no summary is drawn.
         let html = render(
-            draft(UNCERTAINTY),
+            draft(crate::machine_text::UNCERTAINTY),
             vec![],
             None,
             false,
@@ -1168,7 +1165,7 @@ pub(crate) mod tests {
     #[test]
     fn a_group_problem_marks_the_group_and_describes_it() {
         let html = render(
-            draft(VERIFIED_FACT),
+            draft(crate::machine_text::VERIFIED_FACT),
             vec![Issue {
                 field: ClaimField::Evidence,
                 message: Msg::ClaimEvidenceRequired,
@@ -1188,7 +1185,7 @@ pub(crate) mod tests {
 
         // Positive control: no problem, no mark and no way to take the focus.
         let html = render(
-            draft(VERIFIED_FACT),
+            draft(crate::machine_text::VERIFIED_FACT),
             vec![],
             None,
             false,
@@ -1202,7 +1199,7 @@ pub(crate) mod tests {
         // An empty group (nothing citable) with a problem still names it and can
         // take the focus, so the first problem always has a target.
         let html = render(
-            draft(VERIFIED_FACT),
+            draft(crate::machine_text::VERIFIED_FACT),
             vec![Issue {
                 field: ClaimField::Evidence,
                 message: Msg::ClaimEvidenceRequired,
@@ -1225,13 +1222,18 @@ pub(crate) mod tests {
     #[test]
     fn the_condition_field_renders_only_for_a_conditional_assumption() {
         let draw = |state: &str| render(draft(state), vec![], None, false, vec![], vec![]);
-        for state in ["", VERIFIED_FACT, IF_PREMISE, UNCERTAINTY] {
+        for state in [
+            "",
+            crate::machine_text::VERIFIED_FACT,
+            crate::machine_text::IF_PREMISE,
+            crate::machine_text::UNCERTAINTY,
+        ] {
             let html = draw(state);
             assert!(!html.contains("record-claim-condition"), "{state}: {html}");
             assert!(!html.contains("Confirmation condition"), "{state}: {html}");
         }
         // Positive control.
-        let html = draw(CONDITIONAL_ASSUMPTION);
+        let html = draw(crate::machine_text::CONDITIONAL_ASSUMPTION);
         assert!(html.contains("id=\"record-claim-condition\""), "{html}");
         assert!(html.contains(">Confirmation condition</label>"), "{html}");
         // In screen order: state, its condition, then the review result.
@@ -1284,7 +1286,7 @@ pub(crate) mod tests {
     fn evidence_choices_follow_the_citable_materials_and_name_the_pinned_version() {
         let mut withdrawn = material(2, "Withdrawn memo", 1);
         withdrawn.excluded = true;
-        let mut pinned = draft(UNCERTAINTY);
+        let mut pinned = draft(crate::machine_text::UNCERTAINTY);
         pinned.evidence.push(MaterialCitationWire {
             material_id: Uuid::from_u128(1),
             version: 3,
@@ -1311,7 +1313,7 @@ pub(crate) mod tests {
         assert!(option.contains("checked=true"), "{option}");
 
         let html = render(
-            draft(UNCERTAINTY),
+            draft(crate::machine_text::UNCERTAINTY),
             vec![],
             None,
             false,
@@ -1344,7 +1346,7 @@ pub(crate) mod tests {
         let mut corrected = candidate(2, None, Opinion);
         corrected.version = 2;
         corrected.superseded_by = Some(3);
-        let mut chosen = draft(UNCERTAINTY);
+        let mut chosen = draft(crate::machine_text::UNCERTAINTY);
         chosen.citations.insert(1, 1);
         let html = render(
             chosen,
@@ -1377,7 +1379,14 @@ pub(crate) mod tests {
         assert!(!input.contains("checked"), "{input}");
 
         // No statement of the topic: no group at all (positive control above).
-        let html = render(draft(UNCERTAINTY), vec![], None, false, vec![], vec![]);
+        let html = render(
+            draft(crate::machine_text::UNCERTAINTY),
+            vec![],
+            None,
+            false,
+            vec![],
+            vec![],
+        );
         assert!(!html.contains("record-claim-citations"), "{html}");
         assert!(!html.contains("Client statements this claim"), "{html}");
     }
@@ -1390,7 +1399,7 @@ pub(crate) mod tests {
             return false;
         };
         let html = render(
-            draft(CONDITIONAL_ASSUMPTION),
+            draft(crate::machine_text::CONDITIONAL_ASSUMPTION),
             vec![Issue {
                 field,
                 message: Msg::ServerSentence(message.into()),
@@ -1424,9 +1433,8 @@ pub(crate) mod tests {
 
     #[test]
     fn every_mapped_server_message_is_linked_on_the_rendered_form() {
-        use crate::workbench::SERVER_FIELD_ERRORS;
         let mut linked = 0;
-        for (message, _) in SERVER_FIELD_ERRORS {
+        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
             if claim_server_field(message).is_some() {
                 assert!(server_message_is_linked(message), "{message}");
                 linked += 1;
@@ -1454,7 +1462,7 @@ pub(crate) mod tests {
 
     fn valid_model() -> ClaimFormModel {
         ClaimFormModel {
-            draft: draft(UNCERTAINTY),
+            draft: draft(crate::machine_text::UNCERTAINTY),
             ..ClaimFormModel::default()
         }
     }
@@ -1465,7 +1473,7 @@ pub(crate) mod tests {
 
     fn conflict() -> ServerFnError {
         ServerFnError::ServerError {
-            message: crate::command::CONFLICT.into(),
+            message: crate::machine_text::CONFLICT.into(),
             code: 500,
             details: None,
         }
@@ -1478,7 +1486,11 @@ pub(crate) mod tests {
         let (settled, focus) = settle_now(&mut model, Err(lost()));
         assert_eq!(settled, Err(FormStatus::Unknown));
         assert_eq!(focus, None);
-        assert_eq!(model.draft, draft(UNCERTAINTY), "the draft is kept");
+        assert_eq!(
+            model.draft,
+            draft(crate::machine_text::UNCERTAINTY),
+            "the draft is kept"
+        );
         assert_eq!(model.retry.request, Some(first.clone()));
         // The same input confirms with the very same request.
         assert_eq!(sent(&mut model), first);
@@ -1537,14 +1549,14 @@ pub(crate) mod tests {
         model.observe_reload(5);
         assert_eq!(
             model.draft,
-            draft(UNCERTAINTY),
+            draft(crate::machine_text::UNCERTAINTY),
             "the first sight only notes it"
         );
         sent(&mut model);
         let _ = settle_now(&mut model, Err(lost()));
         let kept = model.retry.request.clone();
         model.observe_reload(6);
-        assert_eq!(model.draft, draft(UNCERTAINTY));
+        assert_eq!(model.draft, draft(crate::machine_text::UNCERTAINTY));
         assert_eq!(model.retry.request, kept, "an unknown request survives");
         // A live refresh of the same generation changes nothing.
         model.observe_reload(6);
@@ -1554,7 +1566,7 @@ pub(crate) mod tests {
     #[test]
     fn leaving_a_state_clears_the_problems_that_no_longer_apply_and_the_count_follows() {
         let mut model = ClaimFormModel {
-            draft: draft(VERIFIED_FACT),
+            draft: draft(crate::machine_text::VERIFIED_FACT),
             ..ClaimFormModel::default()
         };
         assert!(matches!(
@@ -1562,17 +1574,19 @@ pub(crate) mod tests {
             Submission::Invalid(ClaimField::ReviewResult)
         ));
         assert_eq!(model.status, Some(FormStatus::Invalid(2)));
-        model.edit(ClaimEdit::State(UNCERTAINTY.into()));
+        model.edit(ClaimEdit::State(crate::machine_text::UNCERTAINTY.into()));
         assert!(model.issues.is_empty());
         assert_eq!(model.status, None, "no summary once nothing is left");
 
         // A state that still needs one of them keeps that one, and the count.
         let mut model = ClaimFormModel {
-            draft: draft(VERIFIED_FACT),
+            draft: draft(crate::machine_text::VERIFIED_FACT),
             ..ClaimFormModel::default()
         };
         model.submit(Uuid::from_u128(9));
-        model.edit(ClaimEdit::State(CONDITIONAL_ASSUMPTION.into()));
+        model.edit(ClaimEdit::State(
+            crate::machine_text::CONDITIONAL_ASSUMPTION.into(),
+        ));
         assert!(model.issues.message_of(ClaimField::ReviewResult).is_none());
         assert!(model.issues.message_of(ClaimField::Evidence).is_none());
         assert_eq!(model.status, None);
@@ -1589,7 +1603,9 @@ pub(crate) mod tests {
             }),
         );
         assert!(model.issues.message_of(ClaimField::Evidence).is_some());
-        model.edit(ClaimEdit::State(CONDITIONAL_ASSUMPTION.into()));
+        model.edit(ClaimEdit::State(
+            crate::machine_text::CONDITIONAL_ASSUMPTION.into(),
+        ));
         assert!(model.issues.message_of(ClaimField::Evidence).is_some());
         model.edit(ClaimEdit::Evidence {
             material_id: Uuid::from_u128(1),
@@ -1613,7 +1629,7 @@ pub(crate) mod tests {
         );
         assert!(matches!(settled, Err(FormStatus::Rejected(_))));
         assert_eq!(focus, Some(ClaimField::Evidence));
-        assert_eq!(model.draft, draft(UNCERTAINTY));
+        assert_eq!(model.draft, draft(crate::machine_text::UNCERTAINTY));
     }
 
     /// The draft is state of the frame, not of the form component: a form
@@ -1657,8 +1673,8 @@ pub(crate) mod tests {
             // A draft typed after the reset is neither erased by a late success
             // nor blocked by a late unknown outcome.
             model.edit(ClaimEdit::Body("Typed after".into()));
-            model.edit(ClaimEdit::Form(FORM_CLAIM.into()));
-            model.edit(ClaimEdit::State(UNCERTAINTY.into()));
+            model.edit(ClaimEdit::Form(crate::machine_text::FORM_CLAIM.into()));
+            model.edit(ClaimEdit::State(crate::machine_text::UNCERTAINTY.into()));
             assert!(model.settle(old, stale).is_none());
             assert_eq!(model.draft.body, "Typed after");
             assert!(!model.retry.unknown);

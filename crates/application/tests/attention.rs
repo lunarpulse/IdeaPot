@@ -84,7 +84,7 @@ const STATEMENT_CHANGED: &str =
     "A client statement your claim interprets was corrected or superseded.";
 const INVALID_KEYS: &str = "Choose an item to mark as read";
 const MEANING_CORRECTED: &str = "A concept meaning your claim is linked to was corrected.";
-const IMPACT_LINK: &str = "Review the impact (S-09)";
+const IMPACT_LINK: &str = "Review the impact";
 
 fn impact_anchor(topic_version: u64) -> String {
     format!("impact-change-v{topic_version}")
@@ -3590,7 +3590,7 @@ async fn a_corrected_or_superseded_client_statement_is_the_interpreting_contribu
 // ── Participation objections ────────────────────────────────────────────────
 
 const SCOPE_KINDS: [&str; 4] = ["S1", "S2", "S3 accepted", "S3 rejected"];
-const SCOPE_LINK: &str = "Open the participation objection (S-09)";
+const SCOPE_LINK: &str = "Open the participation objection";
 
 impl World {
     fn scope_ports(&self) -> ideapot_application::TopicCommandPorts<'_> {

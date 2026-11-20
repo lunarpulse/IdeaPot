@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, kinds, noLeaks, notificationKeys, officialContent,
+  expectExperienceFloor, noSurfaceCodes, agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, kinds, noLeaks, notificationKeys, officialContent,
   officialize, openOfficialView, openPreview, openUnderstanding, previewOpener, previewRegion, probe, register, reloadReflected, replay, routes, setupDecisionTopic as setup,
   stateDecision as state, submitTo, understanding, uuid, workbench,
 } from "./support";
@@ -26,7 +26,7 @@ const notConsensus = "Officializing requires explicit agreement from every relat
 const conflictShown = "Officialization was not recorded: the topic, the wording or the statements changed. Reload the decision and preview again.";
 const agreementMissing = "Explicit agreement from all related members has not been collected. Silence or a product owner's sole declaration is not consensus.";
 const contentIntro = "Official content records what every related member explicitly agreed to. Switching views does not publish or commit content.";
-const emptyIntro = "Officialization requires decision consent in S-08. Switching views does not publish or commit content.";
+const emptyIntro = "Officialization requires decision consent in the Decision area. Switching views does not publish or commit content.";
 const openPointsIntro = "These stay open after officialization; officializing does not resolve or verify them.";
 const officializedAs = (official: number) => `Officialized as official version ${official}. Read it in the Official view of the topic workbench.`;
 const statusLine = (official: number, wording: number, topic: number) => `Official version ${official} records decision wording v${wording} at Topic v${topic}. Read it in the Official view of the topic workbench.`;
@@ -107,6 +107,8 @@ test("any related member officializes the agreed wording, every member reads it 
     const read = await openOfficialView<OfficialContentRead>(consultant);
     const official = officialContent(consultant);
     await expect(official.getByRole("heading", { level: 2, name: "Official content", exact: true })).toBeVisible();
+    await expectExperienceFloor(officialContent(consultant));
+    await noSurfaceCodes(consultant);
     await expect(official.getByText(contentIntro, { exact: true })).toBeVisible();
     await expect(official.locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(official.getByText(`Decision wording v1 · Topic v${t}`, { exact: true })).toBeVisible();
@@ -114,7 +116,7 @@ test("any related member officializes the agreed wording, every member reads it 
     await expect(official.locator("#official-agreed-by > li")).toHaveText(agreedBy);
     await expect(official.getByText(/^Officialized by tracer_observer · .+ UTC$/)).toBeVisible();
     await expect(official.locator("#official-not-verification")).toHaveText(notVerification);
-    await expect(official.getByRole("link", { name: "Open decision and consensus (S-08)", exact: true })).toHaveAttribute("href", routes.decision(topic));
+    await expect(official.getByRole("link", { name: "Open decision and consensus", exact: true })).toHaveAttribute("href", routes.decision(topic));
     await expect(official.getByRole("heading", { name: "Unresolved points in this topic", exact: true })).toBeVisible();
     await expect(official.getByText(openPointsIntro, { exact: true })).toBeVisible();
     await expect(official.locator("#official-open-points > li")).toHaveCount(3);
@@ -339,7 +341,7 @@ test("a revised wording agreed again becomes official version 2 while official v
     await revise.getByLabel("Reason for revision", { exact: true }).fill(`Limit the pilot to two teams ${unique}`);
     await submitTo(owner, revise, "Revise wording", "agreement");
     for (const page of fixture.pages) await expect(decisionPanel(page).getByRole("heading", { name: new RegExp(`^Decision wording v2 · Topic v${t}$`) })).toBeVisible();
-    await expect(view.locator("#official-wording-fact")).toHaveText("Decision wording v2 is being discussed in S-08. The official content is still decision wording v1.");
+    await expect(view.locator("#official-wording-fact")).toHaveText("Decision wording v2 is being discussed in the Decision area. The official content is still decision wording v1.");
     await expect(view.locator("#official-current-heading")).toHaveText("Official version 1 (current)");
     await expect(view.getByText(`Decision wording v1 · Topic v${t}`, { exact: true })).toBeVisible();
     await expect(view.getByText(flow.wording, { exact: true })).toBeVisible();

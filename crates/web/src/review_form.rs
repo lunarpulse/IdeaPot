@@ -26,10 +26,7 @@ use crate::form::{
 };
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
-use crate::workbench::{
-    citable, server_field_name, CLIENT_STATEMENTS, CONDITIONAL_ASSUMPTION, CONFIRMATION_CONDITION,
-    MAX_CITED_STATEMENTS, READABLE_EVIDENCE, REVIEW_RESULT, VERIFICATION_STATE, VERIFIED_FACT,
-};
+use crate::workbench::{citable, server_field_name, MAX_CITED_STATEMENTS};
 
 /// The fields of the form; the declaration order is the screen order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,7 +54,7 @@ impl ReviewField {
     /// disagree about a hidden field.
     pub(crate) fn shown(self, draft: &ReviewDraft) -> bool {
         match self {
-            ReviewField::Condition => draft.state == CONDITIONAL_ASSUMPTION,
+            ReviewField::Condition => draft.state == crate::machine_text::CONDITIONAL_ASSUMPTION,
             _ => true,
         }
     }
@@ -66,11 +63,11 @@ impl ReviewField {
     /// table's) stands for.
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            VERIFICATION_STATE => Some(ReviewField::State),
-            CONFIRMATION_CONDITION => Some(ReviewField::Condition),
-            REVIEW_RESULT => Some(ReviewField::Result),
-            READABLE_EVIDENCE => Some(ReviewField::Evidence),
-            CLIENT_STATEMENTS => Some(ReviewField::Citations),
+            crate::machine_text::VERIFICATION_STATE => Some(ReviewField::State),
+            crate::machine_text::CONFIRMATION_CONDITION => Some(ReviewField::Condition),
+            crate::machine_text::REVIEW_RESULT => Some(ReviewField::Result),
+            crate::machine_text::READABLE_EVIDENCE => Some(ReviewField::Evidence),
+            crate::machine_text::CLIENT_STATEMENTS => Some(ReviewField::Citations),
             _ => None,
         }
     }
@@ -191,7 +188,7 @@ pub(crate) fn validate(draft: &ReviewDraft) -> Issues<ReviewField> {
     if draft.result.trim().is_empty() {
         add(ReviewField::Result, Msg::ReviewResultRequired);
     }
-    if draft.state == VERIFIED_FACT && draft.evidence.is_empty() {
+    if draft.state == crate::machine_text::VERIFIED_FACT && draft.evidence.is_empty() {
         add(ReviewField::Evidence, Msg::ClaimEvidenceRequired);
     }
     if draft.citations.len() > MAX_CITED_STATEMENTS {
@@ -455,7 +452,7 @@ pub(crate) mod tests {
     use crate::command::Retry;
     use crate::form::tests::fixtures;
     use crate::form::{FormModel, Submission};
-    use crate::workbench::{IF_PREMISE, UNCERTAINTY};
+
     use ideapot_wire::workbench::WorkbenchCommandWire;
 
     type ReviewModel = FormModel<ReviewSpec>;
@@ -473,7 +470,7 @@ pub(crate) mod tests {
 
     fn claim(interprets: Vec<ClientStatementCitationWire>) -> ClaimWire {
         ClaimWire {
-            state: CONDITIONAL_ASSUMPTION.into(),
+            state: crate::machine_text::CONDITIONAL_ASSUMPTION.into(),
             interprets,
             ..fixtures::claim(1, 2)
         }
@@ -527,7 +524,7 @@ pub(crate) mod tests {
         // screen, in the server's own sentences.
         let issues = validate(&ReviewDraft {
             result: " ".into(),
-            ..draft(VERIFIED_FACT)
+            ..draft(crate::machine_text::VERIFIED_FACT)
         });
         assert_eq!(
             fields(&issues),
@@ -560,7 +557,7 @@ pub(crate) mod tests {
         // Nine citations and a missing result: both at once.
         let mut many = ReviewDraft {
             result: String::new(),
-            ..draft(UNCERTAINTY)
+            ..draft(crate::machine_text::UNCERTAINTY)
         };
         many.citations = (1..=9).map(|statement| (statement, 1)).collect();
         assert_eq!(
@@ -569,16 +566,16 @@ pub(crate) mod tests {
         );
 
         // A complete draft has none; the evidence rule is the verified fact's.
-        assert!(validate(&draft(UNCERTAINTY)).is_empty());
-        assert!(validate(&draft(IF_PREMISE)).is_empty());
-        let mut verified = draft(VERIFIED_FACT);
+        assert!(validate(&draft(crate::machine_text::UNCERTAINTY)).is_empty());
+        assert!(validate(&draft(crate::machine_text::IF_PREMISE)).is_empty());
+        let mut verified = draft(crate::machine_text::VERIFIED_FACT);
         verified.evidence.push(cite_evidence(5, 1));
         assert!(validate(&verified).is_empty());
     }
 
     #[test]
     fn a_hidden_review_condition_is_neither_checked_nor_sent() {
-        let mut uncertain = draft(UNCERTAINTY);
+        let mut uncertain = draft(crate::machine_text::UNCERTAINTY);
         uncertain.condition = "when the pilot ends".into();
         assert!(!ReviewField::Condition.shown(&uncertain));
         assert!(validate(&uncertain).is_empty());
@@ -590,7 +587,7 @@ pub(crate) mod tests {
         // Positive control: the same text on a conditional assumption is sent,
         // and only a conditional assumption's condition is the server's to
         // check (it may be the earlier one), so a blank one passes here.
-        let mut conditional = draft(CONDITIONAL_ASSUMPTION);
+        let mut conditional = draft(crate::machine_text::CONDITIONAL_ASSUMPTION);
         conditional.condition = "when the pilot ends".into();
         assert!(ReviewField::Condition.shown(&conditional));
         let WorkbenchActionWire::ReviewClaim { condition, .. } = review_action(&conditional) else {
@@ -604,7 +601,7 @@ pub(crate) mod tests {
         };
         assert_eq!(condition, None, "a blank condition is not sent");
         // The value stays in the draft while hidden, and comes back.
-        uncertain.state = CONDITIONAL_ASSUMPTION.into();
+        uncertain.state = crate::machine_text::CONDITIONAL_ASSUMPTION.into();
         assert_eq!(uncertain.condition, "when the pilot ends");
     }
 
@@ -659,7 +656,7 @@ pub(crate) mod tests {
         let initial = ReviewSpec::initial(&ctx);
         assert_eq!(initial.citations, BTreeMap::from([(1, 2), (3, 1)]));
         let mut with_reason = initial.clone();
-        with_reason.state = UNCERTAINTY.into();
+        with_reason.state = crate::machine_text::UNCERTAINTY.into();
         with_reason.result = "Kept".into();
         let WorkbenchActionWire::ReviewClaim { interprets, .. } = review_action(&with_reason)
         else {
@@ -685,7 +682,7 @@ pub(crate) mod tests {
             ],
         );
         let unchanged = ReviewDraft {
-            state: UNCERTAINTY.into(),
+            state: crate::machine_text::UNCERTAINTY.into(),
             result: "Kept".into(),
             ..ReviewSpec::initial(&ctx)
         };
@@ -732,7 +729,7 @@ pub(crate) mod tests {
                     on: true,
                 });
             }
-            model.edit(ReviewEdit::State(UNCERTAINTY.into()));
+            model.edit(ReviewEdit::State(crate::machine_text::UNCERTAINTY.into()));
             model.edit(ReviewEdit::Result("Kept".into()));
             model
         };
@@ -773,7 +770,7 @@ pub(crate) mod tests {
         let mut model = ReviewModel {
             draft: ReviewDraft {
                 result: String::new(),
-                ..draft(VERIFIED_FACT)
+                ..draft(crate::machine_text::VERIFIED_FACT)
             },
             ..ReviewModel::default()
         };
@@ -784,7 +781,7 @@ pub(crate) mod tests {
         assert_eq!(model.status, Some(FormStatus::Invalid(2)));
         // Uncertainty needs no evidence: that problem goes, the result's stays,
         // and the count shown follows.
-        model.edit(ReviewEdit::State(UNCERTAINTY.into()));
+        model.edit(ReviewEdit::State(crate::machine_text::UNCERTAINTY.into()));
         assert_eq!(fields(&model.issues), [ReviewField::Result]);
         assert_eq!(model.status, Some(FormStatus::Invalid(1)));
         // Fixing the last one leaves no summary.
@@ -813,7 +810,7 @@ pub(crate) mod tests {
         assert_eq!(model.shown(&at(2)).version, 2);
         assert_eq!(model.shown(&at(3)).version, 3);
         model.pin(&at(3));
-        model.edit(ReviewEdit::State(UNCERTAINTY.into()));
+        model.edit(ReviewEdit::State(crate::machine_text::UNCERTAINTY.into()));
         model.edit(ReviewEdit::Result("Kept".into()));
         // The first edit pinned version 3: a newer read does not move it.
         assert_eq!(model.shown(&at(4)).version, 3);
@@ -838,7 +835,7 @@ pub(crate) mod tests {
             let mut model = ReviewModel::default();
             model.observe_reload(1);
             model.pin(&original);
-            model.edit(ReviewEdit::State(UNCERTAINTY.into()));
+            model.edit(ReviewEdit::State(crate::machine_text::UNCERTAINTY.into()));
             model.edit(ReviewEdit::Result("Kept".into()));
             // Choose `selected` from the baseline.
             for statement in 1..=2 {
@@ -955,7 +952,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_review_condition_renders_only_for_a_conditional_assumption() {
-        for state in ["", VERIFIED_FACT, IF_PREMISE, UNCERTAINTY] {
+        for state in [
+            "",
+            crate::machine_text::VERIFIED_FACT,
+            crate::machine_text::IF_PREMISE,
+            crate::machine_text::UNCERTAINTY,
+        ] {
             let html = render(plain(draft(state)));
             assert!(
                 !html.contains("review-claim-1-condition"),
@@ -964,7 +966,7 @@ pub(crate) mod tests {
             assert!(!html.contains("Confirmation condition"), "{state}: {html}");
         }
         // Positive control, in screen order: state, its condition, the result.
-        let html = render(plain(draft(CONDITIONAL_ASSUMPTION)));
+        let html = render(plain(draft(crate::machine_text::CONDITIONAL_ASSUMPTION)));
         assert!(html.contains("id=\"review-claim-1-condition\""), "{html}");
         assert!(html.contains(">Confirmation condition</label>"), "{html}");
         let at = |id: &str| html.find(id).unwrap_or_else(|| panic!("{id}: {html}"));
@@ -979,7 +981,7 @@ pub(crate) mod tests {
     fn the_review_form_renders_errors_linked_to_their_controls() {
         let mut shown = plain(ReviewDraft {
             result: String::new(),
-            ..draft(VERIFIED_FACT)
+            ..draft(crate::machine_text::VERIFIED_FACT)
         });
         shown.issues = vec![
             Issue {
@@ -1033,7 +1035,7 @@ pub(crate) mod tests {
         assert!(!state.contains("aria-invalid"), "{state}");
 
         // Without problems nothing is marked and no summary is drawn.
-        let html = render(plain(draft(UNCERTAINTY)));
+        let html = render(plain(draft(crate::machine_text::UNCERTAINTY)));
         assert!(!html.contains("aria-invalid"), "{html}");
         assert!(!html.contains("role=\"alert\""), "{html}");
         assert!(!between(&html, "<form", ">").contains("aria-describedby"));
@@ -1069,25 +1071,28 @@ pub(crate) mod tests {
 
     #[component]
     fn BaseHarness(base: String) -> Element {
-        rsx! {
-            ReviewClaimFormView {
-                base,
-                draft: draft(UNCERTAINTY),
-                issues: Issues::new(vec![Issue {
-                    field: ReviewField::Result,
-                    message: Msg::ReviewResultRequired,
-                }]),
-                status: Some(FormStatus::Invalid(1)),
-                busy: false,
-                materials: vec![],
-                statements: vec![],
+        {
+            let machine_uncertainty = crate::machine_text::UNCERTAINTY;
+            rsx! {
+                ReviewClaimFormView {
+                    base,
+                    draft: draft(machine_uncertainty),
+                    issues: Issues::new(vec![Issue {
+                        field: ReviewField::Result,
+                        message: Msg::ReviewResultRequired,
+                    }]),
+                    status: Some(FormStatus::Invalid(1)),
+                    busy: false,
+                    materials: vec![],
+                    statements: vec![],
+                }
             }
         }
     }
 
     #[test]
     fn no_client_statement_means_no_citation_fieldset() {
-        let html = render(plain(draft(UNCERTAINTY)));
+        let html = render(plain(draft(crate::machine_text::UNCERTAINTY)));
         assert!(
             html.contains("<legend class=\"input-control__label\">Readable evidence</legend>"),
             "{html}"
@@ -1103,7 +1108,7 @@ pub(crate) mod tests {
 
     #[test]
     fn review_claim_offers_every_client_statement_by_number_after_readable_evidence() {
-        let mut shown = plain(draft(UNCERTAINTY));
+        let mut shown = plain(draft(crate::machine_text::UNCERTAINTY));
         shown.statements = vec![
             fixtures::statement(1, Some(1)),
             fixtures::statement(2, None),
@@ -1206,7 +1211,7 @@ pub(crate) mod tests {
         for message in [
             "Cite at most 8 client statements.",
             "Cite each client statement only once.",
-            "Choose client statements recorded in this topic's client relay (S-11).",
+            "Choose client statements recorded in this topic's client relay.",
         ] {
             assert_eq!(
                 ReviewSpec::server_field(message),
@@ -1238,7 +1243,7 @@ pub(crate) mod tests {
         let Some(field) = ReviewSpec::server_field(message) else {
             return false;
         };
-        let mut shown = plain(draft(CONDITIONAL_ASSUMPTION));
+        let mut shown = plain(draft(crate::machine_text::CONDITIONAL_ASSUMPTION));
         shown.issues = vec![Issue {
             field,
             message: Msg::ServerSentence(message.into()),
@@ -1267,9 +1272,8 @@ pub(crate) mod tests {
 
     #[test]
     fn every_mapped_review_message_is_linked_on_the_rendered_form() {
-        use crate::workbench::SERVER_FIELD_ERRORS;
         let mut linked = 0;
-        for (message, _) in SERVER_FIELD_ERRORS {
+        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
             if ReviewSpec::server_field(message).is_some() {
                 assert!(server_message_is_linked(message), "{message}");
                 linked += 1;

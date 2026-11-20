@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, escape, events, executionItem,
+  noSurfaceCodes, attentionReasons, checkUnderstanding, cliLive, commandId, conflict, decisionPanel, escape, events, executionItem,
   executionRequest, executionsRead, fillScopeJudgment, fillScopeObjection, formOpener, formOutcome, formRegion, formStatus, formUnknown, haltedClosed, haltedOpen,
   haltedState, impactChange, impactCommit, impactRead, impactReview, impactScope, impactSubmit, judgeScopeObjection, live, noLeaks, notificationKeys, officialContent,
   officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview, previewOpener, probe, raiseScopeObjection, readAgainReflected,
@@ -56,7 +56,7 @@ const judgmentReason = (o: string, n: number) => `${o} objects to being left out
 const unresolvedReason = (n: number, o: string) => `Participation objection ${n} by ${o} is unresolved: the required parties stated different judgments.`;
 const acceptedReason = (n: number) => `Your participation objection ${n} was accepted.`;
 const rejectedReason = (n: number) => `Your participation objection ${n} was rejected.`;
-const objectionLink = "Open the participation objection (S-09)";
+const objectionLink = "Open the participation objection";
 const rowCause = (o: string, n: number) => `${o} became a related member after participation objection ${n} was accepted by every required party.`;
 const scopeCause = (o: string, t: number, n: number) => `Participation scope changed: ${o} became a related member at Topic v${t} after participation objection ${n} was accepted.`;
 const alreadyRelated = "You are already a related member of this topic.";
@@ -169,11 +169,14 @@ test("an objection every required party accepts makes the objector a related mem
 
     // The owner and the observer are asked to judge it; the objector, who already stated, is not.
     const ownerAttention = await openTopicAttention<AttentionList>(owner, topic);
+    await noSurfaceCodes(owner);
     expect(scopeReasons(ownerAttention)).toEqual([judgmentReason(CONSULTANT, 1)]);
     const observerAttention = await openTopicAttention<AttentionList>(observer, topic);
+    await noSurfaceCodes(observer);
     expect(scopeReasons(observerAttention)).toEqual([judgmentReason(CONSULTANT, 1)]);
     expect(observerAttention.items.find(item => item.reason === judgmentReason(CONSULTANT, 1))!.links).toEqual([{ label: objectionLink, anchor: "impact-scope-objection-1", screen: "impact" }]);
     const consultantAttention = await openTopicAttention<AttentionList>(consultant, topic);
+    await noSurfaceCodes(consultant);
     expect(attentionReasons(consultantAttention)).not.toContain(judgmentReason(CONSULTANT, 1));
     expect(scopeReasons(consultantAttention)).toEqual([]);
     // The item is in the overview's next step or in its attention list.
@@ -209,6 +212,7 @@ test("an objection every required party accepts makes the objector a related mem
     }
     for (const page of fixture.pages) {
       expect(scopeReasons(await openTopicAttention<AttentionList>(page, topic))).toEqual([unresolvedReason(1, CONSULTANT)]);
+      await noSurfaceCodes(page);
       await expect(relatedMembers(page)).toHaveCount(2);
       // The executions are on the impact area.
       await goToArea(page, "impact");
@@ -266,6 +270,7 @@ test("an objection every required party accepts makes the objector a related mem
     for (const page of fixture.pages) {
       const halted = executionsRead<ExecutionsRead>(page, topic, value => value.executions.find(execution => execution.number === 1)?.state === "halted");
       const list = await openTopicAttention<AttentionList>(page, topic);
+      await noSurfaceCodes(page);
       await expect(page.locator(`#related-member-${CONSULTANT}`)).toHaveText(`${CONSULTANT}: ${text.reason}`);
       await expect(relatedMembers(page)).toHaveCount(3);
       // The executions are on the impact area: its first visit after the overview's load reads them.
@@ -425,6 +430,7 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
       await expect(impactReview(page).locator("ol#impact-changes > li")).toHaveCount(0);
     }
     const list = await openTopicAttention<AttentionList>(consultant, topic);
+    await noSurfaceCodes(consultant);
     expect(scopeReasons(list)).toEqual([rejectedReason(1)]);
     await expect(relatedMembers(consultant)).toHaveCount(2);
     await expect(consultant.locator(`#related-member-${CONSULTANT}`)).toHaveCount(0);
@@ -518,6 +524,7 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
     }
     for (const read of await Promise.all(removedReads)) expect(objection(read.value, 1)).toMatchObject({ status: "unresolved", pending: "parties_changed", stated: 2, required: 2 });
     const ownerList = await openTopicAttention<AttentionList>(owner, topic);
+    await noSurfaceCodes(owner);
     expect(scopeReasons(ownerList)).toEqual([]);
 
     // The overview's context summary links to the participation scope section of S-09.
@@ -589,6 +596,7 @@ test("a removed party's judgment stops counting, the remaining parties decide ag
       [CONSULTANT, "accept", text.reason], [OWNER, "accept", text.ownerAgain],
     ]);
     await openTopicAttention<AttentionList>(owner, topic);
+    await noSurfaceCodes(owner);
     await expect.poll(async () => (await relatedMembers(owner).allInnerTexts()).sort()).toEqual([`${CONSULTANT}: ${text.reason}`, `${OWNER}: ${text.ownerReason}`]);
     await openImpactReview(owner, topic);
 

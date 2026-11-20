@@ -86,12 +86,3 @@ pub async fn judge_scope_objection(
 pub(crate) fn scope_href(topic_id: impl std::fmt::Display) -> String {
     format!("{}#impact-scope", crate::impact::impact_href(topic_id))
 }
-
-/// The field names `SERVER_FIELD_ERRORS` ties the objection rules to (the
-/// controls' labels are the catalog's, the same English words). The radio
-/// group of a judgment has a name of its own, so a sentence about another
-/// form's judgment is never tied to it.
-pub(crate) const IMPACT: &str = "How the decision affects you";
-pub(crate) const REASON: &str = "Why you should take part";
-pub(crate) const JUDGMENT: &str = "Judgment on a participation objection";
-pub(crate) const JUDGE_REASON: &str = "Reason for your judgment";

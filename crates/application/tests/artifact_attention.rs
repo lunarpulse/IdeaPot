@@ -232,7 +232,7 @@ fn handoff_link(label: &str, export: u64) -> AttentionLinkWire {
 
 fn impact_link(topic_version: u64) -> AttentionLinkWire {
     AttentionLinkWire {
-        label: "Review the impact (S-09)".into(),
+        label: "Review the impact".into(),
         anchor: format!("impact-change-v{topic_version}"),
         screen: Screen::Impact,
     }
@@ -1416,10 +1416,7 @@ async fn a_changed_source_makes_each_kinds_latest_draft_an_item_for_related_memb
             item,
             &expected,
             revised.header.recorded_at,
-            &[
-                artifacts_link("Open the draft (S-10)", anchor),
-                impact_link(row),
-            ],
+            &[artifacts_link("Open the draft", anchor), impact_link(row)],
         );
         assert_eq!(
             item.reason,
@@ -1514,7 +1511,7 @@ async fn a_standing_without_a_named_part_and_an_unavailable_source_follow_s10() 
     assert_eq!(items[0].reason, review_reason("PRD", 1, parts.as_deref()));
     assert_eq!(
         items[0].links[0],
-        artifacts_link("Open the draft (S-10)", "artifact-draft-1")
+        artifacts_link("Open the draft", "artifact-draft-1")
     );
     assert_eq!(items[0].links.len(), 1, "no impact row, no S-09 link");
     assert_eq!(
@@ -1563,7 +1560,7 @@ async fn an_export_is_pending_for_its_exporter_alone_until_any_member_records_it
         &item,
         &expected,
         event.header.recorded_at,
-        &[handoff_link("Record the delivery (S-10)", 1)],
+        &[handoff_link("Record the delivery", 1)],
     );
     assert_eq!(item.reason, pending_reason(1, exported.topic_version, None));
     assert_eq!(item.impact, PENDING_IMPACT);
@@ -1620,7 +1617,7 @@ async fn a_delivered_version_that_changed_is_an_item_for_related_members_the_exp
         &item,
         &expected,
         correction.header.recorded_at,
-        &[handoff_link("Open the delivery record (S-10)", 1)],
+        &[handoff_link("Open the delivery record", 1)],
     );
     assert_eq!(item.reason, changed_reason(1, "Concept 1 (1 meanings)"));
     assert_eq!(item.impact, CHANGED_IMPACT);
@@ -1746,7 +1743,7 @@ async fn a_re_delivery_replaces_the_item_of_the_export_it_re_delivers_and_a_conf
         );
         assert_eq!(
             items[0].links,
-            [handoff_link("Open the delivery record (S-10)", 2)]
+            [handoff_link("Open the delivery record", 2)]
         );
         assert_eq!(
             items[0].item_key,
@@ -1957,7 +1954,7 @@ async fn a_concept_correction_that_reaches_a_draft_is_the_draft_item_with_an_und
         assert_eq!(item.since_micros, correction.header.recorded_at);
         assert_eq!(
             item.links[0],
-            artifacts_link("Open the draft (S-10)", "artifact-draft-1")
+            artifacts_link("Open the draft", "artifact-draft-1")
         );
     }
     for viewer in [OWNER, C] {

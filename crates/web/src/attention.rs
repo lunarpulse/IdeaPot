@@ -355,11 +355,6 @@ pub(crate) fn announce(
     (text, next)
 }
 
-/// The server message that hides the home section (no session). It stays a
-/// string comparison until the home list migrates to coded refusals (see the
-/// deferred-work list).
-const UNAUTHENTICATED_MESSAGE: &str = "unauthenticated";
-
 /// The places an attention list is drawn: the home list, and the topic's
 /// overview (its next step and the list) and impact area. A part keeps its
 /// own outcome line, so a mark made in one never reports in another.
@@ -964,7 +959,7 @@ fn AttentionItem(
             if let Some(conditions) = &item.conditions {
                 p { class: "attention-item__row", "{conditions_line(t, conditions)}" }
             }
-            p { class: "attention-item__meta", "{t.get(Msg::AttentionSince(utc(item.since_micros)))}" }
+            p { class: "attention-item__meta", "{t.get(Msg::AttentionSince(utc(item.since_micros, &t)))}" }
             p { class: "attention-item__state",
                 if item.read { "{t.get(Msg::AttentionRead)}" } else { "{t.get(Msg::AttentionUnread)}" }
             }
@@ -1044,7 +1039,7 @@ pub(crate) fn use_home_attention(revision: Signal<u64>, marks: AttentionMarks) -
     let response = resource.read();
     let hidden = matches!(
         &*response,
-        Some(Err(ServerFnError::ServerError { message, .. })) if message == UNAUTHENTICATED_MESSAGE
+        Some(Err(ServerFnError::ServerError { message, .. })) if message == crate::machine_text::UNAUTHENTICATED_MESSAGE
     );
     match &*response {
         Some(Ok(value)) => {
@@ -1527,7 +1522,7 @@ mod tests {
     fn impact_links_open_the_s09_row_from_both_lists_after_the_existing_links() {
         let mut impact = full_item();
         impact.links.push(AttentionLinkWire {
-            label: "Review the impact (S-09)".into(),
+            label: "Review the impact".into(),
             anchor: "impact-change-v5".into(),
             screen: AttentionScreenWire::Impact,
         });
@@ -1539,7 +1534,7 @@ mod tests {
                 "href=\"/topic/00000000-0000-0000-0000-000000000007#incoming-expert-question-r1\"",
                 "Open the request",
                 href,
-                "Review the impact (S-09)",
+                "Review the impact",
                 "Mark as read",
             ],
         );
@@ -1551,7 +1546,7 @@ mod tests {
                 "href=\"#incoming-expert-question-r1\"",
                 "Open the request",
                 href,
-                "Review the impact (S-09)",
+                "Review the impact",
             ],
         );
         assert!(!topic.contains("href=\"#impact-change-v5\""), "{topic}");
@@ -1568,7 +1563,7 @@ mod tests {
                 "href=\"/topic/00000000-0000-0000-0000-000000000007#incoming-expert-question-r1\"",
                 "Open the request",
                 "href=\"#impact-change-v5\"",
-                "Review the impact (S-09)",
+                "Review the impact",
             ],
         );
         assert!(!area.contains(href), "{area}");
@@ -1811,19 +1806,19 @@ mod tests {
         let mut answer = item("k", AttentionCategoryWire::ChangesAffectingMe, 3);
         answer.links = vec![
             AttentionLinkWire {
-                label: "Open the client statement (S-11)".into(),
+                label: "Open the client statement".into(),
                 anchor: "client-statement-1".into(),
                 screen: AttentionScreenWire::ClientRelay,
             },
             AttentionLinkWire {
-                label: "Review the impact (S-09)".into(),
+                label: "Review the impact".into(),
                 anchor: "impact-change-v4".into(),
                 screen: AttentionScreenWire::Impact,
             },
         ];
         let mut review = item("r", AttentionCategoryWire::ChangesAffectingMe, 2);
         review.links = vec![AttentionLinkWire {
-            label: "Open the client response (S-11)".into(),
+            label: "Open the client response".into(),
             anchor: "client-review-2".into(),
             screen: AttentionScreenWire::ClientRelay,
         }];
@@ -1838,11 +1833,11 @@ mod tests {
                 &html,
                 &[
                     &format!("href=\"{relay}#client-statement-1\""),
-                    ">Open the client statement (S-11)</a>",
+                    ">Open the client statement</a>",
                     "href=\"/topics/00000000-0000-0000-0000-000000000007/impact#impact-change-v4\"",
-                    ">Review the impact (S-09)</a>",
+                    ">Review the impact</a>",
                     &format!("href=\"{relay}#client-review-2\""),
-                    ">Open the client response (S-11)</a>",
+                    ">Open the client response</a>",
                 ],
             );
             for absent in [
@@ -1865,12 +1860,12 @@ mod tests {
             &area,
             &[
                 &format!("href=\"{relay}#client-statement-1\""),
-                ">Open the client statement (S-11)</a>",
+                ">Open the client statement</a>",
                 "href=\"#impact-change-v4\"",
-                ">Review the impact (S-09)</a>",
+                ">Review the impact</a>",
             ],
         );
-        for absent in ["Open the client response (S-11)", "client-review-2"] {
+        for absent in ["Open the client response", "client-review-2"] {
             assert!(!area.contains(absent), "{absent}: {area}");
         }
         assert_quiet(&area);
@@ -1895,19 +1890,19 @@ mod tests {
         let mut draft = item("d", AttentionCategoryWire::ChangesAffectingMe, 3);
         draft.links = vec![
             AttentionLinkWire {
-                label: "Open the draft (S-10)".into(),
+                label: "Open the draft".into(),
                 anchor: "artifact-draft-ux-1".into(),
                 screen: AttentionScreenWire::Artifacts,
             },
             AttentionLinkWire {
-                label: "Review the impact (S-09)".into(),
+                label: "Review the impact".into(),
                 anchor: "impact-change-v4".into(),
                 screen: AttentionScreenWire::Impact,
             },
         ];
         let mut delivery = item("e", AttentionCategoryWire::ChangesAffectingMe, 2);
         delivery.links = vec![AttentionLinkWire {
-            label: "Open the delivery record (S-10)".into(),
+            label: "Open the delivery record".into(),
             anchor: "handoff-record-2".into(),
             screen: AttentionScreenWire::Handoff,
         }];
@@ -1922,11 +1917,11 @@ mod tests {
                 &html,
                 &[
                     &format!("href=\"{topic}/artifacts#artifact-draft-ux-1\""),
-                    ">Open the draft (S-10)</a>",
+                    ">Open the draft</a>",
                     &format!("href=\"{topic}/impact#impact-change-v4\""),
-                    ">Review the impact (S-09)</a>",
+                    ">Review the impact</a>",
                     &format!("href=\"{topic}/handoff#handoff-record-2\""),
-                    ">Open the delivery record (S-10)</a>",
+                    ">Open the delivery record</a>",
                 ],
             );
             for absent in [
@@ -1949,12 +1944,12 @@ mod tests {
             &area,
             &[
                 &format!("href=\"{topic}/artifacts#artifact-draft-ux-1\""),
-                ">Open the draft (S-10)</a>",
+                ">Open the draft</a>",
                 "href=\"#impact-change-v4\"",
-                ">Review the impact (S-09)</a>",
+                ">Review the impact</a>",
             ],
         );
-        for absent in ["Open the delivery record (S-10)", "handoff-record-2"] {
+        for absent in ["Open the delivery record", "handoff-record-2"] {
             assert!(!area.contains(absent), "{absent}: {area}");
         }
         assert_quiet(&area);
@@ -1991,6 +1986,7 @@ mod tests {
     /// composed (titles, reasons, link labels, premise states) stays English.
     #[test]
     fn the_korean_section_has_no_english_outside_server_content() {
+        let t = crate::i18n::Text::english();
         let mut decision = item("a", AttentionCategoryWire::DissentAndPremises, 1_000_000);
         decision.premise = Some(AttentionPremiseWire {
             state: "If premise".into(),
@@ -2058,8 +2054,8 @@ mod tests {
         ] {
             residue = residue.replace(server, " ");
         }
-        residue = residue.replace(&crate::workbench::utc(1_000_000), " ");
-        residue = residue.replace(&crate::workbench::utc(2_000_000), " ");
+        residue = residue.replace(&crate::workbench::utc(1_000_000, &t), " ");
+        residue = residue.replace(&crate::workbench::utc(2_000_000, &t), " ");
         assert!(
             !residue.chars().any(|c| c.is_ascii_alphabetic()),
             "English text outside server content: {residue}"

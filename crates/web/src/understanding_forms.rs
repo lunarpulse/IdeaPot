@@ -31,10 +31,7 @@ use crate::material_forms::{audience_label, source_label};
 use crate::permission_panel::{PanelRow, PermissionPanel};
 use crate::sharing_policy::RegistrationKind;
 use crate::topic_frame::TopicFrameState;
-use crate::workbench::{
-    server_field_name, ALIGNMENT_REASON, KEY_QUESTION, STANCE_ONLY_ME, STANCE_OPPOSE,
-    STANCE_POSITION, STANCE_SUPPORT, STANCE_TOPIC_MEMBERS, STANCE_UNDECIDED, VISIBILITY,
-};
+use crate::workbench::server_field_name;
 
 // ── The request ───────────────────────────────────────────────────────────
 
@@ -148,7 +145,8 @@ impl FormSpec for KeyQuestionSpec {
     }
 
     fn server_field(message: &str) -> Option<KeyQuestionField> {
-        server_field_name(message, |name| name == KEY_QUESTION).map(|_| KeyQuestionField::Question)
+        server_field_name(message, |name| name == crate::machine_text::KEY_QUESTION)
+            .map(|_| KeyQuestionField::Question)
     }
 }
 
@@ -373,7 +371,10 @@ impl FormSpec for CheckSpec {
     }
 
     fn server_field(message: &str) -> Option<CheckField> {
-        server_field_name(message, |name| name == ALIGNMENT_REASON).map(|_| CheckField::Reason)
+        server_field_name(message, |name| {
+            name == crate::machine_text::ALIGNMENT_REASON
+        })
+        .map(|_| CheckField::Reason)
     }
 
     /// The member's answers are their work: they stay through a conflict, and
@@ -445,9 +446,9 @@ impl StanceField {
 
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            STANCE_POSITION => Some(StanceField::Position),
-            ALIGNMENT_REASON => Some(StanceField::Reason),
-            VISIBILITY => Some(StanceField::Visibility),
+            crate::machine_text::STANCE_POSITION => Some(StanceField::Position),
+            crate::machine_text::ALIGNMENT_REASON => Some(StanceField::Reason),
+            crate::machine_text::VISIBILITY => Some(StanceField::Visibility),
             _ => None,
         }
     }
@@ -918,57 +919,64 @@ pub(crate) fn StanceFormView(
         PolicyState::Loading => PanelRow::new(Msg::PermissionDefault, Msg::DefaultLoading),
     };
     let choice = match visibility.as_str() {
-        STANCE_ONLY_ME => Msg::StanceChoiceOnlyMe,
-        STANCE_TOPIC_MEMBERS => Msg::StanceChoiceMembers,
+        crate::machine_text::STANCE_ONLY_ME => Msg::StanceChoiceOnlyMe,
+        crate::machine_text::STANCE_TOPIC_MEMBERS => Msg::StanceChoiceMembers,
         _ => Msg::FormChooseExplicitly,
     };
-    rsx! {
-        FormShell {
-            base: base.clone(),
-            name: t.get(Msg::RecordStanceFormName).into_owned(),
-            submit: t.get(Msg::RecordStanceSubmit).into_owned(),
-            working: t.get(Msg::FormSubmitting).into_owned(),
-            busy,
-            status,
-            onsubmit,
-            SelectControl {
-                id: StanceSpec::field_id(StanceField::Position, &base),
-                label: t.get(Msg::StancePositionLabel).into_owned(),
-                options: vec![
-                    (STANCE_SUPPORT.to_owned(), t.get(Msg::StanceSupport).into_owned()),
-                    (STANCE_OPPOSE.to_owned(), t.get(Msg::StanceOppose).into_owned()),
-                    (STANCE_UNDECIDED.to_owned(), t.get(Msg::StanceUndecided).into_owned()),
-                ],
-                value: draft.position.clone(),
-                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
-                error: error(StanceField::Position),
-                onchange: move |event: FormEvent| onedit.call(StanceEdit::Position(event.value())),
-            }
-            InputControl {
-                id: StanceSpec::field_id(StanceField::Reason, &base),
-                label: t.get(Msg::ReasonLabel).into_owned(),
-                multiline: true,
-                value: Some(draft.reason.clone()),
-                error: error(StanceField::Reason),
-                oninput: move |event: FormEvent| onedit.call(StanceEdit::Reason(event.value())),
-            }
-            SelectControl {
-                id: StanceSpec::field_id(StanceField::Visibility, &base),
-                label: t.get(Msg::VisibilityLabel).into_owned(),
-                options: vec![
-                    (STANCE_ONLY_ME.to_owned(), t.get(Msg::AudienceOnlyMe).into_owned()),
-                    (STANCE_TOPIC_MEMBERS.to_owned(), t.get(Msg::AudienceTopicMembers).into_owned()),
-                ],
-                value: visibility,
-                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
-                error: error(StanceField::Visibility),
-                onchange: move |event: FormEvent| onedit.call(StanceEdit::Visibility(event.value())),
-            }
-            PermissionPanel {
-                id: "{base}-permission",
-                heading: Msg::PermissionHeading,
-                rows: vec![default_row, PanelRow::new(Msg::PermissionChoice, choice)],
-                note: Some(Msg::PermissionStanceDefaultNote),
+    {
+        let machine_stance_only_me = crate::machine_text::STANCE_ONLY_ME;
+        let machine_stance_oppose = crate::machine_text::STANCE_OPPOSE;
+        let machine_stance_support = crate::machine_text::STANCE_SUPPORT;
+        let machine_stance_topic_members = crate::machine_text::STANCE_TOPIC_MEMBERS;
+        let machine_stance_undecided = crate::machine_text::STANCE_UNDECIDED;
+        rsx! {
+            FormShell {
+                base: base.clone(),
+                name: t.get(Msg::RecordStanceFormName).into_owned(),
+                submit: t.get(Msg::RecordStanceSubmit).into_owned(),
+                working: t.get(Msg::FormSubmitting).into_owned(),
+                busy,
+                status,
+                onsubmit,
+                SelectControl {
+                    id: StanceSpec::field_id(StanceField::Position, &base),
+                    label: t.get(Msg::StancePositionLabel).into_owned(),
+                    options: vec![
+                        (machine_stance_support.to_owned(), t.get(Msg::StanceSupport).into_owned()),
+                        (machine_stance_oppose.to_owned(), t.get(Msg::StanceOppose).into_owned()),
+                        (machine_stance_undecided.to_owned(), t.get(Msg::StanceUndecided).into_owned()),
+                    ],
+                    value: draft.position.clone(),
+                    placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                    error: error(StanceField::Position),
+                    onchange: move |event: FormEvent| onedit.call(StanceEdit::Position(event.value())),
+                }
+                InputControl {
+                    id: StanceSpec::field_id(StanceField::Reason, &base),
+                    label: t.get(Msg::ReasonLabel).into_owned(),
+                    multiline: true,
+                    value: Some(draft.reason.clone()),
+                    error: error(StanceField::Reason),
+                    oninput: move |event: FormEvent| onedit.call(StanceEdit::Reason(event.value())),
+                }
+                SelectControl {
+                    id: StanceSpec::field_id(StanceField::Visibility, &base),
+                    label: t.get(Msg::VisibilityLabel).into_owned(),
+                    options: vec![
+                        (machine_stance_only_me.to_owned(), t.get(Msg::AudienceOnlyMe).into_owned()),
+                        (machine_stance_topic_members.to_owned(), t.get(Msg::AudienceTopicMembers).into_owned()),
+                    ],
+                    value: visibility,
+                    placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                    error: error(StanceField::Visibility),
+                    onchange: move |event: FormEvent| onedit.call(StanceEdit::Visibility(event.value())),
+                }
+                PermissionPanel {
+                    id: "{base}-permission",
+                    heading: Msg::PermissionHeading,
+                    rows: vec![default_row, PanelRow::new(Msg::PermissionChoice, choice)],
+                    note: Some(Msg::PermissionStanceDefaultNote),
+                }
             }
         }
     }
@@ -1042,7 +1050,7 @@ pub(crate) fn StanceForm(
 #[cfg(all(test, feature = "server"))]
 pub(crate) mod tests {
     use super::*;
-    use crate::command::CONFLICT;
+
     use crate::form::{FormModel, Submission};
 
     const TOPIC: Uuid = Uuid::from_u128(9);
@@ -1309,7 +1317,10 @@ pub(crate) mod tests {
         ));
         // Someone moved the topic and added a question: the server conflicts.
         let generation = model.generation;
-        let _ = model.settle(generation, Err(ServerFnError::new(CONFLICT)));
+        let _ = model.settle(
+            generation,
+            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+        );
         assert!(model.retry.conflicted);
         // The header's read again keeps what the member wrote and drops what
         // the conflict pinned.
@@ -1352,20 +1363,25 @@ pub(crate) mod tests {
         stance.observe_reload(0);
         let at_three = StanceCtx {
             topic_version: 3,
-            default_visibility: Some(STANCE_ONLY_ME.into()),
+            default_visibility: Some(crate::machine_text::STANCE_ONLY_ME.into()),
         };
         stance.pin(&at_three);
-        stance.edit(StanceEdit::Position(STANCE_SUPPORT.into()));
+        stance.edit(StanceEdit::Position(
+            crate::machine_text::STANCE_SUPPORT.into(),
+        ));
         stance.edit(StanceEdit::Reason("Because".into()));
         let first = sent(&mut stance);
         let generation = stance.generation;
-        let _ = stance.settle(generation, Err(ServerFnError::new(CONFLICT)));
+        let _ = stance.settle(
+            generation,
+            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+        );
         stance.observe_reload(1);
         assert_eq!(stance.draft.reason, "Because");
-        assert_eq!(stance.draft.position, STANCE_SUPPORT);
+        assert_eq!(stance.draft.position, crate::machine_text::STANCE_SUPPORT);
         let at_four = StanceCtx {
             topic_version: 4,
-            default_visibility: Some(STANCE_ONLY_ME.into()),
+            default_visibility: Some(crate::machine_text::STANCE_ONLY_ME.into()),
         };
         stance.pin(&at_four);
         let second = sent(&mut stance);
@@ -1389,14 +1405,19 @@ pub(crate) mod tests {
         model.edit(KeyQuestionEdit("A question".into()));
         let _ = sent(&mut model);
         let generation = model.generation;
-        let _ = model.settle(generation, Err(ServerFnError::new(CONFLICT)));
+        let _ = model.settle(
+            generation,
+            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+        );
         model.observe_reload(1);
         assert_eq!(model.draft, KeyQuestionDraft::default());
     }
 
     fn model_with_stance_touched(model: &mut FormModel<StanceSpec>, ctx: &StanceCtx) {
         model.pin(ctx);
-        model.edit(StanceEdit::Position(STANCE_OPPOSE.into()));
+        model.edit(StanceEdit::Position(
+            crate::machine_text::STANCE_OPPOSE.into(),
+        ));
     }
 
     #[test]
@@ -1407,13 +1428,16 @@ pub(crate) mod tests {
         };
         let with = StanceCtx {
             topic_version: 3,
-            default_visibility: Some(STANCE_TOPIC_MEMBERS.into()),
+            default_visibility: Some(crate::machine_text::STANCE_TOPIC_MEMBERS.into()),
         };
         // Untouched, the draft is what the read says, and a default that
         // comes late is drawn without pinning anything.
         let mut model = FormModel::<StanceSpec>::default();
         assert_eq!(model.shown(&without).visibility, "");
-        assert_eq!(model.shown(&with).visibility, STANCE_TOPIC_MEMBERS);
+        assert_eq!(
+            model.shown(&with).visibility,
+            crate::machine_text::STANCE_TOPIC_MEMBERS
+        );
         assert!(model.following && model.draft.topic_version.is_none());
 
         // Touched before the default arrived: the next touch or submission
@@ -1422,7 +1446,10 @@ pub(crate) mod tests {
         assert_eq!(model.draft.visibility, "");
         assert!(!model.draft.visibility_chosen);
         model.pin(&with);
-        assert_eq!(model.draft.visibility, STANCE_TOPIC_MEMBERS);
+        assert_eq!(
+            model.draft.visibility,
+            crate::machine_text::STANCE_TOPIC_MEMBERS
+        );
 
         // Once chosen (an explicit "Choose explicitly" is a choice) the
         // default never overwrites it, however late it comes.
@@ -1430,13 +1457,15 @@ pub(crate) mod tests {
         assert!(model.draft.visibility_chosen);
         let other = StanceCtx {
             topic_version: 3,
-            default_visibility: Some(STANCE_ONLY_ME.into()),
+            default_visibility: Some(crate::machine_text::STANCE_ONLY_ME.into()),
         };
         model.pin(&other);
         assert_eq!(model.draft.visibility, "");
-        model.edit(StanceEdit::Visibility(STANCE_ONLY_ME.into()));
+        model.edit(StanceEdit::Visibility(
+            crate::machine_text::STANCE_ONLY_ME.into(),
+        ));
         model.pin(&with);
-        assert_eq!(model.draft.visibility, STANCE_ONLY_ME);
+        assert_eq!(model.draft.visibility, crate::machine_text::STANCE_ONLY_ME);
         // The three problems of an empty choice show with the others.
         model.edit(StanceEdit::Visibility(String::new()));
         assert!(stance_validate(&model.draft)
@@ -1448,13 +1477,17 @@ pub(crate) mod tests {
     fn a_new_stance_draft_starts_from_the_default_again() {
         let with = StanceCtx {
             topic_version: 3,
-            default_visibility: Some(STANCE_ONLY_ME.into()),
+            default_visibility: Some(crate::machine_text::STANCE_ONLY_ME.into()),
         };
         let mut model = FormModel::<StanceSpec>::default();
         model.pin(&with);
-        model.edit(StanceEdit::Position(STANCE_SUPPORT.into()));
+        model.edit(StanceEdit::Position(
+            crate::machine_text::STANCE_SUPPORT.into(),
+        ));
         model.edit(StanceEdit::Reason("Because".into()));
-        model.edit(StanceEdit::Visibility(STANCE_TOPIC_MEMBERS.into()));
+        model.edit(StanceEdit::Visibility(
+            crate::machine_text::STANCE_TOPIC_MEMBERS.into(),
+        ));
         let _ = sent(&mut model);
         let generation = model.generation;
         let _ = model.settle(generation, Ok(id(4)));
@@ -1464,7 +1497,7 @@ pub(crate) mod tests {
         let shown = model.shown(&with);
         assert_eq!(shown.position, "");
         assert_eq!(shown.reason, "");
-        assert_eq!(shown.visibility, STANCE_ONLY_ME);
+        assert_eq!(shown.visibility, crate::machine_text::STANCE_ONLY_ME);
         assert!(!shown.visibility_chosen);
     }
 
@@ -1549,7 +1582,7 @@ pub(crate) mod tests {
             issues: vec![],
             status: None,
             draft: StanceDraft::default(),
-            default_visibility: Some(STANCE_ONLY_ME.into()),
+            default_visibility: Some(crate::machine_text::STANCE_ONLY_ME.into()),
             policy: PolicyState::Default {
                 audience: "Only me".into(),
                 source: "Workspace default".into(),
@@ -1585,7 +1618,7 @@ pub(crate) mod tests {
         // the panel says there is no choice yet.
         let mut members = stance_shown();
         members.draft = StanceDraft {
-            visibility: STANCE_TOPIC_MEMBERS.into(),
+            visibility: crate::machine_text::STANCE_TOPIC_MEMBERS.into(),
             visibility_chosen: true,
             ..StanceDraft::default()
         };
@@ -1821,7 +1854,6 @@ pub(crate) mod tests {
 
     #[test]
     fn every_mapped_understanding_message_is_linked_on_each_rendered_form() {
-        use crate::workbench::SERVER_FIELD_ERRORS;
         for Mapping {
             message,
             key,
@@ -1832,7 +1864,9 @@ pub(crate) mod tests {
             // The sentence is a row of the one table, and each form maps it
             // to exactly its field (or to nothing).
             assert!(
-                SERVER_FIELD_ERRORS.iter().any(|(row, _)| *row == message),
+                crate::machine_text::SERVER_FIELD_ERRORS
+                    .iter()
+                    .any(|(row, _)| *row == message),
                 "{message} is not a SERVER_FIELD_ERRORS row"
             );
             assert_eq!(
@@ -1855,7 +1889,7 @@ pub(crate) mod tests {
         }
         // Completeness: no other sentence of the table is mapped by an S-07
         // form (a mapping added without its entry above fails here).
-        for (message, _) in SERVER_FIELD_ERRORS {
+        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
             if expected_mappings()
                 .iter()
                 .any(|row| row.message == *message)

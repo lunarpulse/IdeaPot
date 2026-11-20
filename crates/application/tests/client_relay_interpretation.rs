@@ -97,8 +97,7 @@ const NO_SUCH_TARGET: &str =
     "Choose what the client's words change from this topic's claims, invariants and decision.";
 const TOO_MANY_CITED: &str = "Cite at most 8 client statements.";
 const DUPLICATE_CITED: &str = "Cite each client statement only once.";
-const NO_SUCH_STATEMENT: &str =
-    "Choose client statements recorded in this topic's client relay (S-11).";
+const NO_SUCH_STATEMENT: &str = "Choose client statements recorded in this topic's client relay.";
 const NO_EVIDENCE_RECORD: &str = "verified facts require at least one readable evidence item";
 const NO_EVIDENCE_REVIEW: &str = "A verified fact requires readable evidence";
 const FORMER: &str = "a former member";

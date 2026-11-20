@@ -37,10 +37,6 @@ pub(crate) const WAKE_KINDS: &[ChangeKind] = &[
     ChangeKind::Artifact,
 ];
 
-/// The field name `SERVER_FIELD_ERRORS` ties the generation's kind rules to
-/// (a key, never drawn: the control's label is the catalog's).
-pub(crate) const DRAFT_KIND: &str = "Draft kind";
-
 #[cfg(feature = "server")]
 async fn viewer() -> Result<Uuid, ServerFnError> {
     let principal = crate::workbench::principal()
@@ -215,7 +211,7 @@ pub(crate) fn artifacts_href(topic_id: impl std::fmt::Display) -> String {
 /// The stable fragment of a draft: its number, led by its kind for every kind
 /// but the PRD, whose earlier links `#artifact-draft-{n}` keep working.
 pub(crate) fn draft_slug(kind: &str, version: u64) -> String {
-    if kind == "PRD" {
+    if kind == crate::machine_text::ARTIFACT_PRD {
         version.to_string()
     } else {
         format!("{}-{version}", kind.to_ascii_lowercase())

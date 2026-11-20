@@ -31,7 +31,7 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::artifact::*;
 
 use crate::artifact_panel::newest_drafts;
-use crate::artifacts::{generate_artifact, mark_artifact, update_artifact, DRAFT_KIND};
+use crate::artifacts::{generate_artifact, mark_artifact, update_artifact};
 use crate::command::Command;
 use crate::controls::{CheckOption, ChoiceGroup, SelectControl};
 use crate::form::{
@@ -295,7 +295,10 @@ impl FormSpec for GenerateSpec {
     }
 
     fn server_field(message: &str) -> Option<GenerateField> {
-        server_field_name(message, |name| name == DRAFT_KIND).map(|_| GenerateField::Kind)
+        server_field_name(message, |name| {
+            name == crate::machine_text::ARTIFACTS_DRAFT_KIND
+        })
+        .map(|_| GenerateField::Kind)
     }
 }
 

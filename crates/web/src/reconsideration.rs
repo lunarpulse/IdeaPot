@@ -1,11 +1,12 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Reconsideration of an official version: the "no change needed"
-//! confirmation's server function, the name of its one field (the server's
-//! sentences are tied to it, [`crate::workbench::SERVER_FIELD_ERRORS`]) and the
-//! lines the official view and the decision area say about a
-//! reconsideration. The confirmation's form and its frame state are
+//! confirmation's server function and the lines the official view and the
+//! decision area say about a reconsideration. The server's field names and
+//! sentences are tied together in [`crate::machine_text::SERVER_FIELD_ERRORS`].
+//! The confirmation's form and its frame state are
 //! [`crate::impact_forms`]; the records and the decision area's panel are
 //! [`crate::reconsideration_records`].
+use crate::i18n::{Msg, Text};
 use dioxus::prelude::*;
 use ideapot_wire::agreement::*;
 
@@ -39,50 +40,57 @@ pub async fn confirm_no_change_needed(
     })
 }
 
-/// The confirmation's one field, as the server's sentences name it.
-pub(crate) const REASON: &str = "Why no change is needed";
-
 pub(crate) fn is_open(item: &ReconsiderationWire) -> bool {
     item.status == ReconsiderationStatusWire::Open
 }
 
 /// The S-08 and S-02 line for an official version that is not the current
 /// agreement because the topic moved on without a recorded cause.
-pub(crate) fn not_current_line(official_version: u64, agreed_topic_version: u64) -> String {
-    format!("Official version {official_version} is no longer the current agreement: the topic changed after Topic v{agreed_topic_version} without a change that opens reconsideration. It stays the official content.")
+pub(crate) fn not_current_line(
+    t: Text,
+    official_version: u64,
+    agreed_topic_version: u64,
+) -> String {
+    t.get(Msg::NotCurrentLine {
+        v: official_version,
+        t: agreed_topic_version,
+    })
+    .into_owned()
 }
 
 /// The S-08 Officialization line for a closed reconsideration; none while open.
-pub(crate) fn closed_line(item: &ReconsiderationWire) -> Option<String> {
+pub(crate) fn closed_line(t: Text, item: &ReconsiderationWire) -> Option<String> {
     match item.status {
         ReconsiderationStatusWire::Open => None,
-        ReconsiderationStatusWire::NoChangeNeeded => Some(no_change_line(item)),
-        ReconsiderationStatusWire::Reofficialized => Some(match item.reofficialized_as {
-            Some(next) => format!(
-                "Reconsideration {} closed when the decision was officialized again as official version {next}.",
-                item.reconsideration
-            ),
-            None => format!(
-                "Reconsideration {} closed when the decision was officialized again.",
-                item.reconsideration
-            ),
-        }),
+        ReconsiderationStatusWire::NoChangeNeeded => Some(no_change_line(t, item)),
+        ReconsiderationStatusWire::Reofficialized => Some(
+            t.get(match item.reofficialized_as {
+                Some(next) => Msg::ClosedReofficialized {
+                    r: item.reconsideration,
+                    n: next,
+                },
+                None => Msg::ClosedReofficializedPlain {
+                    r: item.reconsideration,
+                },
+            })
+            .into_owned(),
+        ),
     }
 }
 
 /// A reconsideration closed because every related member confirmed that no
 /// change is needed.
-pub(crate) fn no_change_line(item: &ReconsiderationWire) -> String {
-    match item.closed_topic_version {
-        Some(closed) => format!(
-            "Reconsideration {} closed at Topic v{closed}: every related member confirmed that no change is needed.",
-            item.reconsideration
-        ),
-        None => format!(
-            "Reconsideration {}: every related member confirmed that no change is needed.",
-            item.reconsideration
-        ),
-    }
+pub(crate) fn no_change_line(t: Text, item: &ReconsiderationWire) -> String {
+    t.get(match item.closed_topic_version {
+        Some(closed) => Msg::NoChangeClosedAt {
+            r: item.reconsideration,
+            t: closed,
+        },
+        None => Msg::OfficialNoChangeClosed {
+            r: item.reconsideration,
+        },
+    })
+    .into_owned()
 }
 
 #[cfg(test)]
@@ -150,18 +158,59 @@ mod tests {
 
     #[test]
     fn closed_and_not_current_lines_use_the_official_and_topic_versions() {
-        assert_eq!(closed_line(&open(1)), None);
+        let t = Text::english();
+        assert_eq!(closed_line(t, &open(1)), None);
         assert_eq!(
-            closed_line(&closed(1, ReconsiderationStatusWire::NoChangeNeeded)).as_deref(),
+            closed_line(t, &closed(1, ReconsiderationStatusWire::NoChangeNeeded)).as_deref(),
             Some("Reconsideration 1 closed at Topic v8: every related member confirmed that no change is needed.")
         );
         assert_eq!(
-            closed_line(&closed(1, ReconsiderationStatusWire::Reofficialized)).as_deref(),
+            closed_line(t, &closed(1, ReconsiderationStatusWire::Reofficialized)).as_deref(),
             Some("Reconsideration 1 closed when the decision was officialized again as official version 2.")
         );
         assert_eq!(
-            not_current_line(1, 6),
+            not_current_line(t, 1, 6),
             "Official version 1 is no longer the current agreement: the topic changed after Topic v6 without a change that opens reconsideration. It stays the official content."
         );
+        assert_eq!(
+            not_current_line(Text::new(crate::i18n::UiLocale::Ko), 1, 6),
+            "공식 버전 1은(는) 더 이상 현재 합의가 아닙니다. 사안 v6 뒤 재논의를 여는 변경 없이 사안이 바뀌었습니다. 공식 내용으로는 남습니다."
+        );
+    }
+
+    #[test]
+    fn closed_lines_localize_both_closures_and_missing_version_facts() {
+        let ko = Text::new(crate::i18n::UiLocale::Ko);
+        let mut item = closed(1, ReconsiderationStatusWire::Reofficialized);
+        assert_eq!(
+            closed_line(ko, &item).as_deref(),
+            Some("결정을 공식 버전 2(으)로 다시 공식화하여 재논의 1을(를) 닫았습니다.")
+        );
+        item.reofficialized_as = None;
+        assert_eq!(
+            closed_line(ko, &item).as_deref(),
+            Some("결정을 다시 공식화하여 재논의 1을(를) 닫았습니다.")
+        );
+        assert_eq!(
+            closed_line(Text::english(), &item).as_deref(),
+            Some("Reconsideration 1 closed when the decision was officialized again.")
+        );
+        item.status = ReconsiderationStatusWire::NoChangeNeeded;
+        assert_eq!(
+            closed_line(ko, &item).as_deref(),
+            Some(
+                "관련 구성원 모두가 변경 불필요를 확인하여 사안 v8에서 재논의 1을(를) 닫았습니다."
+            )
+        );
+        item.closed_topic_version = None;
+        assert_eq!(
+            closed_line(ko, &item).as_deref(),
+            Some("재논의 1: 관련 구성원 모두가 변경이 필요 없음을 확인했습니다.")
+        );
+        assert_eq!(
+            closed_line(Text::english(), &item).as_deref(),
+            Some("Reconsideration 1: every related member confirmed that no change is needed.")
+        );
+        assert_eq!(closed_line(ko, &open(1)), None);
     }
 }

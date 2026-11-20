@@ -41,6 +41,7 @@ pub(crate) mod key_questions;
 pub(crate) mod live_updates;
 pub(crate) mod locale_switch;
 pub mod login;
+pub(crate) mod machine_text;
 pub(crate) mod material_forms;
 pub(crate) mod materials;
 pub(crate) mod member_states;

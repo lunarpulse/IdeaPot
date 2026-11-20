@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  artifactImpacts, artifactsRead, attentionReasons, cliLive, commandId, conceptMaterialChoice, conceptSubmit, conceptsPanel, containsJsonString, correctLink, correctMeaning, createConcept,
+  noSurfaceCodes, artifactImpacts, artifactsRead, attentionReasons, cliLive, commandId, conceptMaterialChoice, conceptSubmit, conceptsPanel, containsJsonString, correctLink, correctMeaning, createConcept,
   endKey, events, executionItem, executionRequest, fillConcept, formOpener, formRegion, formStatus, formUnknown, generatePrd, haltedOpen, impactAt, impactChange, impactReview, linkItem, live,
   loseNextResponse, meaningItem, noLeaks, goToArea, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openHeading, openImpactReview, opened,
   openRecordedChange, openTopicAttention, poseClientQuestion, probe, reconsiderationPanel, recordClientAnswer, recordLink, recordProgress, registerExecution, reloadConcepts, replayText, retractLink,
@@ -220,10 +220,11 @@ test("a corrected meaning linked to the official premise chain and the official 
     // S-02 of P's and Q's contributor: one attention item per claim with its row link, the halted execution (impact area), the claim lines
     // (evidence and claims) and the open reconsideration (decision).
     const ownerList = await openTopicAttention<AttentionList>(owner, topic);
+    await noSurfaceCodes(owner);
     const linked = ownerList.items.filter(item => item.reason === attentionReason);
     expect(linked.map(item => item.links[0].anchor).sort()).toEqual([`claim-${claims.p}`, `claim-${claims.q}`].sort());
     for (const item of linked) {
-      expect(item.links).toEqual([{ label: "Open your claim", anchor: item.links[0].anchor }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }]);
+      expect(item.links).toEqual([{ label: "Open your claim", anchor: item.links[0].anchor }, { label: "Review the impact", anchor: `impact-change-v${t}`, screen: "impact" }]);
     }
     await goToArea(owner, "impact");
     await expect(executionItem(owner, 1)).toHaveAttribute("data-execution-state", "halted");
@@ -244,6 +245,7 @@ test("a corrected meaning linked to the official premise chain and the official 
     await expect(reconsiderationPanel(owner).locator("#decision-reconsideration-causes > li")).toHaveText([opened(t, conceptCause(1, 1, 1, 2))]);
     // A member who contributed neither claim gets no such item.
     expect(attentionReasons(await openTopicAttention<AttentionList>(consultant, topic))).not.toContain(attentionReason);
+    await noSurfaceCodes(consultant);
 
     // Relinking P to the corrected meaning and retracting Q's link end both claim reviews; the recorded change and the S-06 history stay, without `Review needed`.
     await openConcepts(owner, topic);
@@ -266,6 +268,7 @@ test("a corrected meaning linked to the official premise chain and the official 
     await expect(impactOf(owner, 1, 2)).not.toContainText("Review needed");
     expect(await impactOf(owner, 1, 2).innerText()).toBe(history.replace(/\n+Review needed/g, ""));
     const cleared = await openTopicAttention<AttentionList>(owner, topic);
+    await noSurfaceCodes(owner);
     expect(attentionReasons(cleared)).not.toContain(attentionReason);
     await goToArea(owner, "evidence");
     for (const claim of [claims.p, claims.q]) {
@@ -393,6 +396,7 @@ test("a correction whose links reach only a claim outside the premise chain and 
 
     // S-02: U's contributor gets the review line and the attention item without an S-09 link; P is not affected.
     const list = await openTopicAttention<AttentionList>(owner, topic);
+    await noSurfaceCodes(owner);
     expect(list.items.filter(item => item.reason === attentionReason).map(item => item.links)).toEqual([[{ label: "Open your claim", anchor: `claim-${claims.u}` }]]);
     await goToArea(owner, "evidence");
     await expect(owner.locator(`#claim-${claims.u}-meaning-corrected`)).toHaveText(claimLine);
@@ -425,6 +429,7 @@ test("a correction whose links reach only a claim outside the premise chain and 
       decision: "not_reached", claims: [{ claim: u.handle, linked_version: 1, review: "reviewed_since" }], statements: [{ statement: 1, version: 1 }],
     });
     const cleared = await openTopicAttention<AttentionList>(owner, topic);
+    await noSurfaceCodes(owner);
     expect(attentionReasons(cleared)).not.toContain(attentionReason);
     await goToArea(owner, "evidence");
     await expect(owner.locator(`#claim-${claims.u}`)).toBeVisible();

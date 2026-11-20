@@ -288,7 +288,7 @@ pub(super) async fn artifact_attention(
     );
     assert_eq!(pending.since_micros, export_event.header.recorded_at);
     assert_eq!(pending.links.len(), 1);
-    assert_eq!(pending.links[0].label, "Record the delivery (S-10)");
+    assert_eq!(pending.links[0].label, "Record the delivery");
     assert_eq!(pending.links[0].anchor, "handoff-record-1");
     assert_eq!(pending.links[0].screen, AttentionScreenWire::Handoff);
     record("exported", "member", &json);
@@ -368,7 +368,7 @@ pub(super) async fn artifact_attention(
             "PRD draft v1 needs review. Recorded changes since it was generated reach: Premises and evidence."
         );
         assert_eq!(review.since_micros, revision_event.header.recorded_at);
-        assert_eq!(review.links[0].label, "Open the draft (S-10)");
+        assert_eq!(review.links[0].label, "Open the draft");
         assert_eq!(review.links[0].anchor, "artifact-draft-1");
         assert_eq!(review.links[0].screen, AttentionScreenWire::Artifacts);
         let changed = items
@@ -388,7 +388,7 @@ pub(super) async fn artifact_attention(
         );
         assert_eq!(changed.since_micros, revision_event.header.recorded_at);
         assert_eq!(changed.links.len(), 1);
-        assert_eq!(changed.links[0].label, "Open the delivery record (S-10)");
+        assert_eq!(changed.links[0].label, "Open the delivery record");
         assert_eq!(changed.links[0].anchor, "handoff-record-1");
         assert_eq!(changed.links[0].screen, AttentionScreenWire::Handoff);
         record("revised", name, &json);

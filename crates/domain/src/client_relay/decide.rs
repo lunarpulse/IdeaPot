@@ -306,7 +306,7 @@ impl core::fmt::Display for ClientRelayError {
             Self::TooManyCitedStatements => "Cite at most 8 client statements.",
             Self::DuplicateCitedStatement => "Cite each client statement only once.",
             Self::NoSuchClientStatement => {
-                "Choose client statements recorded in this topic's client relay (S-11)."
+                "Choose client statements recorded in this topic's client relay."
             }
             Self::NoSuchStatement => "There is no such client statement in this topic.",
             Self::NotRecorder => {

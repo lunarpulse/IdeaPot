@@ -21,7 +21,7 @@ fn lost() -> ServerFnError {
 }
 
 fn conflict() -> ServerFnError {
-    ServerFnError::new(crate::command::CONFLICT)
+    ServerFnError::new(crate::machine_text::CONFLICT)
 }
 
 fn sent<F, R>(submission: Submission<F, R>) -> R {
@@ -443,6 +443,7 @@ fn original_boundary_controls_are_rejected_before_form_commands_can_be_built() {
 
 #[test]
 fn said_on_checks_bounded_ascii_shape_before_numeric_conversion() {
+    let t = crate::i18n::Text::english();
     for invalid_date in [
         "9223372036854775807-03-01",
         "9223372036854775807-01-01",
@@ -473,7 +474,7 @@ fn said_on_checks_bounded_ascii_shape_before_numeric_conversion() {
     for valid_date in ["0000-03-01", "1970-01-01", "2024-02-29", "9999-12-31"] {
         let midnight = said_on(valid_date).expect("bounded valid calendar date");
         assert_eq!(midnight.rem_euclid(DAY), 0);
-        assert_eq!(utc_date(midnight), format!("{valid_date} UTC"));
+        assert_eq!(utc_date(midnight, &t), format!("{valid_date} UTC"));
         assert_eq!(date_value(midnight), valid_date);
     }
 }
@@ -1042,7 +1043,7 @@ fn a_correction_draft_keeps_the_wording_it_started_from_and_a_clean_one_follows_
     let _ = model.settle(generation, Err(conflict()));
     assert_eq!(
         model.status,
-        Some(FormStatus::Conflict(crate::command::CONFLICT.into()))
+        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
     );
     // Until a read again the conflicted draft stays as typed.
     model.observe_reload(1);
@@ -1108,7 +1109,7 @@ fn the_first_edit_pins_the_relay_a_no_response_is_drafted_for_until_a_conflict_a
     let _ = model.settle(generation, Err(conflict()));
     assert_eq!(
         model.status,
-        Some(FormStatus::Conflict(crate::command::CONFLICT.into()))
+        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
     );
     // Until a read again the conflicted draft and request keep relay 1.
     model.observe_reload(1);
@@ -1170,7 +1171,7 @@ fn the_first_edit_pins_the_relay_a_no_response_is_drafted_for_until_a_conflict_a
     assert_eq!(first_sent.relay, 1);
     let page = html(&mut dom);
     let region = between(&page, &format!("id=\"{base}-form\""), "</form>");
-    let rejected = en(FormStatus::Conflict(crate::command::CONFLICT.into()).message());
+    let rejected = en(FormStatus::Conflict(crate::machine_text::CONFLICT.into()).message());
     assert!(region.contains(&esc(&rejected)), "{region}");
     assert!(page.contains(&note(1)), "until a read again: {page}");
     apply_read(&mut dom, probe, both, true);
@@ -1327,7 +1328,7 @@ fn only_a_definite_refusal_releases_a_kept_request() {
     // An unknown outcome and a network failure keep it.
     for failure in [
         lost(),
-        ServerFnError::new(crate::command::SERVICE_UNAVAILABLE),
+        ServerFnError::new(crate::machine_text::SERVICE_UNAVAILABLE),
     ] {
         let generation = model.generation;
         let _ = model.settle(generation, Err(failure));
@@ -1379,7 +1380,7 @@ where
     assert!(model.retry.conflicted);
     assert_eq!(
         model.status,
-        Some(FormStatus::Conflict(crate::command::CONFLICT.into()))
+        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
     );
     // Without a read again the same input keeps its command id.
     assert_eq!(sent(model.submit(topic())), first);
@@ -1486,7 +1487,7 @@ fn results_say_what_was_recorded_and_failures_follow_the_shared_rules() {
     for (error, expected) in [
         (
             conflict(),
-            FormStatus::Conflict(crate::command::CONFLICT.into()),
+            FormStatus::Conflict(crate::machine_text::CONFLICT.into()),
         ),
         (
             ServerFnError::new("not found"),
@@ -1498,7 +1499,7 @@ fn results_say_what_was_recorded_and_failures_follow_the_shared_rules() {
             FormStatus::Unknown,
         ),
         (
-            ServerFnError::new(crate::command::SERVICE_UNAVAILABLE),
+            ServerFnError::new(crate::machine_text::SERVICE_UNAVAILABLE),
             FormStatus::Unknown,
         ),
         (
@@ -2560,7 +2561,7 @@ fn result_and_failure_lines_appear_only_after_an_action() {
         )
     });
     let page = html(&mut dom);
-    let shared = en(FormStatus::Conflict(crate::command::CONFLICT.into()).message());
+    let shared = en(FormStatus::Conflict(crate::machine_text::CONFLICT.into()).message());
     assert!(
         page.contains(&format!(
             "<p id=\"{POSE_BASE}-status\" data-component=\"feedback-message\" role=\"alert\""
@@ -2907,24 +2908,24 @@ fn every_s11_server_sentence_is_linked_on_each_rendered_form_and_nowhere_else() 
     }
     // The table holds exactly these S-11 rows.
     let names = [
-        QUESTION_FIELD,
-        QUOTE_FIELD,
-        SPEAKER_FIELD,
-        CHANNEL_FIELD,
-        SAID_ON_FIELD,
-        CHANGES_FIELD,
-        CORRECTION_REASON_FIELD,
-        RELAYED_ON_FIELD,
-        NO_RESPONSE_REASON_FIELD,
-        CHECKED_ON_FIELD,
-        OUTCOME_FIELD,
-        CONDITIONS_FIELD,
-        EVIDENCE_FIELD,
-        RELATION_FIELD,
-        REVIEW_REASON_FIELD,
-        REVIEW_CHANGES_FIELD,
+        crate::machine_text::CLIENT_RELAY_QUESTION_FIELD,
+        crate::machine_text::CLIENT_RELAY_QUOTE_FIELD,
+        crate::machine_text::CLIENT_RELAY_SPEAKER_FIELD,
+        crate::machine_text::CLIENT_RELAY_CHANNEL_FIELD,
+        crate::machine_text::CLIENT_RELAY_SAID_ON_FIELD,
+        crate::machine_text::CLIENT_RELAY_CHANGES_FIELD,
+        crate::machine_text::CLIENT_RELAY_CORRECTION_REASON_FIELD,
+        crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
+        crate::machine_text::CLIENT_RELAY_NO_RESPONSE_REASON_FIELD,
+        crate::machine_text::CLIENT_RELAY_CHECKED_ON_FIELD,
+        crate::machine_text::CLIENT_RELAY_OUTCOME_FIELD,
+        crate::machine_text::CLIENT_RELAY_CONDITIONS_FIELD,
+        crate::machine_text::CLIENT_RELAY_EVIDENCE_FIELD,
+        crate::machine_text::CLIENT_RELAY_RELATION_FIELD,
+        crate::machine_text::CLIENT_RELAY_REVIEW_REASON_FIELD,
+        crate::machine_text::CLIENT_RELAY_REVIEW_CHANGES_FIELD,
     ];
-    let mut rows: Vec<&str> = crate::workbench::SERVER_FIELD_ERRORS
+    let mut rows: Vec<&str> = crate::machine_text::SERVER_FIELD_ERRORS
         .iter()
         .filter(|(_, field)| names.contains(field))
         .map(|(message, _)| *message)
@@ -2936,16 +2937,16 @@ fn every_s11_server_sentence_is_linked_on_each_rendered_form_and_nowhere_else() 
     assert_eq!(rows, listed);
     // No S-11 name is an S-02 or S-06 form's (nor any other form's): a
     // sentence of theirs never reaches an S-11 field, and back.
-    for (message, field) in crate::workbench::SERVER_FIELD_ERRORS {
+    for (message, field) in crate::machine_text::SERVER_FIELD_ERRORS {
         if !names.contains(field) && !listed.contains(message) {
             assert_eq!(tied(message), [None; 7], "{message} -> {field}");
         }
     }
     for other in [
-        crate::workbench::CHANGE_REASON,
-        crate::workbench::STATEMENT,
-        crate::workbench::SOURCE,
-        crate::concept::CHANGE_REASON,
+        crate::machine_text::CHANGE_REASON,
+        crate::machine_text::STATEMENT,
+        crate::machine_text::SOURCE,
+        crate::machine_text::CONCEPT_CHANGE_REASON,
         "Reason",
     ] {
         assert!(!names.contains(&other), "{other}");
@@ -4977,7 +4978,7 @@ fn a_result_relay_conflict_says_to_preview_again_and_only_a_reload_after_it_star
     let status = between(&page, "id=\"client-result-relay-status\"", "</p>");
     assert!(
         status.contains(&esc(&en(FormStatus::Conflict(
-            crate::command::CONFLICT.into()
+            crate::machine_text::CONFLICT.into()
         )
         .message()))),
         "{status}"

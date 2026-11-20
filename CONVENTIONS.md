@@ -94,58 +94,52 @@ not a revival of the rule that every primary action registers a palette entry.
 
 ## Styling & Design Tokens
 
-The project uses **Tailwind v4** (CSS-first, no `tailwind.config.js`). The
-stylesheet at `style/tailwind.css` is the single declaration point; `@theme`
-block CSS custom properties auto-generate Tailwind utilities
-(`--color-surface-base` → `bg-surface-base`).
+The project uses **Tailwind v4** (CSS-first, no `tailwind.config.js`).
+`style/tailwind.css` declares only DESIGN `--ds-*` custom properties in its
+`@design-tokens` block. There is no `@theme` block. `@import "tailwindcss"` and
+`@source` remain for preflight and preserved legacy modules; generated CSS
+may therefore contain Tailwind's own variables.
 
 **Source of truth:** the `colors:` and `typography:` YAML frontmatter in
 `_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/DESIGN.md`.
-The previous generation's `@theme` block was compiled from an older design and
-is left as is until the last surface migrates. If a token is missing from the
-CSS, fix the source — not the other way around.
-
-**DESIGN block (migrated screens).** `style/tailwind.css` also holds the DESIGN
-tokens as `--ds-*` custom properties between `/* @design-tokens begin */` and
-`end` (`{colors.X}` → `--ds-color-X`, `{spacing.X}` → `--ds-space-X`,
-`{rounded.X}` → `--ds-radius-X`, `{typography.R.P}` → `--ds-type-R-P`), with
-values copied verbatim from DESIGN.md, and the DESIGN component classes
-(`screen`, `action-control`, `input-control`, `feedback-message`, …) between
-`@design-components begin` and `end`, which read `var(--ds-*)` only. They are
-not in `@theme` because the previous generation uses some of the same names
-with other values. A migrated module uses only these component classes, never
-Tailwind utilities; `cargo xtask experience-check` enforces it.
+Fix the source before adding a token. Names remain `--ds-color-X`,
+`--ds-space-X`, `--ds-radius-X` and `--ds-type-R-P`, with DESIGN values.
+Product modules use DESIGN component classes (`screen`, `action-control`,
+`input-control`, `feedback-message`, …), never Tailwind utilities.
+The `@design-components` block reads only declared `--ds-*` tokens.
+Outside that block only element/universal rules are permitted; `html` reads
+the DESIGN body font, surface and primary ink. C6 rejects `@theme`, token
+declarations outside the token block, undeclared/non-DESIGN `var()` references
+anywhere, and class selectors outside the component block.
 
 ### Constraints (enforced)
 
 1. **No raw hex colors in component Rust source.** The `scan_raw_hex_colors`
    xtask gate (run by `cargo xtask verify`) rejects any `#RRGGBB` literal in
-   `.rs` files under `crates/web/src/`. Components read tokens via
-   `var(--color-*)` or Tailwind utility classes — never inline hex. (UX-DR1,
-   AR-2.)
+   `.rs` files under `crates/web/src/`. Components use DESIGN component
+   classes, which read `var(--ds-*)` — never inline hex. (UX-DR1, AR-2.)
 
-2. **Focus ring is sacred.** The `:focus-visible` rule referencing
-   `--color-focus-ring` is enforced by the a11y CSS-floor gate
-   (`assert_a11y_css_floor`). Removing it reds CI. (UX-DR21, NFR-6.)
+2. **Focus ring is sacred.** The DESIGN 3px focus rule and `.skip-link` are
+   enforced by `assert_a11y_css_floor`, together with reduced motion and the
+   absence of OS colour-scheme media queries. The old global 2px focus rule
+   is removed. (UX-DR21, NFR-6.)
 
 3. **`@source` scan path.** Tailwind detects utility classes by scanning
    `crates/web/src/**/*.rs` (the `@source` directive in `style/tailwind.css`).
    A utility class used outside that path (or dynamically constructed) will
    not be generated — use static class strings.
 
-4. **No dark mode (D68).** The product exposes no dark register: nothing sets
-   the `.dark` class and no operating-system colour-scheme media query exists in
-   the stylesheet (`cargo xtask verify` rejects it). The previous generation's
-   `.dark` token overrides stay until the cleanup entry removes the old tokens.
-   Never add dark-specific utility classes. (UX-DR2, D68.)
+4. **No dark mode (D68).** There are no `.dark` token overrides or dark
+   component rules. Never add dark-specific utility classes or OS
+   colour-scheme media queries. (UX-DR2, D68.)
 
-5. **Closed color palette.** Only DESIGN.md-declared colors appear in `@theme`.
-   The hex scanner enforces 6-digit `#RRGGBB` form (no 3-digit shorthand, no
-   CSS named colors). Adding a color requires updating DESIGN.md first.
+5. **Closed color palette.** Only DESIGN.md-declared colors appear in the
+   DESIGN token block. The hex scanner enforces 6-digit `#RRGGBB` form.
+   Adding a color requires updating DESIGN.md first.
 
 ## UI Text Catalog & Locale
 
-- Every user-visible sentence of a migrated module is a `Msg` of
+- Every user-visible sentence of a product module is a `Msg` of
   `crates/web/src/i18n.rs`; `i18n/en.rs` and `i18n/ko.rs` map every variant with
   a wildcard-free `match` (a missing Korean value fails to compile). Key names
   are `<area><element><role>` (`SignInHeading`, `TopicUnavailableBody`); an
@@ -163,43 +157,25 @@ Tailwind utilities; `cargo xtask experience-check` enforces it.
   chooses its sentence from the decoded code (`refusal::topic_read_refusal`),
   never by comparing the message text. Another surface adds a variant and uses
   `refused`.
-- `cargo xtask experience-check` checks the modules of `SCOPE` in
-  `xtask/src/experience.rs`: `app`, `app_shell`, `claim_form`, `claim_record`,
-  `context_header`, `context_summary`, `controls`, `form`, `home`,
-  `locale_switch`, `login`, `material_forms`, `materials`, `not_found`,
-  `objection_forms`, `online_material`, `overview`, `page_title`,
-  `permission_panel`, `refusal`, `relation_form`, `review_form`, `topic_areas`,
-  `topic_forms`, `understanding`, `understanding_forms`, `agreement`,
-  `agreement_forms`, `member_states`, `wording_refinement`, `ai_output`,
-  `answer_reuse`, `private_facilitator`, `assistant_forms`, `sharing_preview`,
-  `expert_forms`, `expert_records`, `wording_suggestions`, `breadth_depth`,
-  `key_questions`, `relation_list`, `concept_forms`, `impact_review`,
-  `participation_scope`, `execution_records`, `reconsideration_records`,
-  `impact_forms`, `artifact_panel`, `artifact_forms`, `handoff_area`,
-  `handoff_forms`, `client_relay_area`, `client_relay_forms`, `settings_area`,
-  `settings_forms`, the items `TopicFrame`, `TopicScope` and `FrameTopic` of `routes`,
-  `topic_links`, `workspace_nav`, the catalog files, the attention-list items
-  and the evidence-and-claims items of `workbench` (`EvidenceArea`,
-  `EvidenceBody`, the relations and invariants sections,
-  `InvariantHistory`, `Objections`). A surface entry adds its modules; entry 19
-  flips the scope to every product module. A server token a form sends or reads
-  (`VERIFIED_FACT`, `CONDITIONAL_ASSUMPTION`, `FORM_CLAIM`, `RESOLUTION_ACCEPTED`,
-  `RELATION_DEPENDS_ON`, …, like `IF_PREMISE`; the material channels, audiences and
-  offline kinds `CHANNEL_PDF`, `AUDIENCE_ONLY_ME`, `OFFLINE_KIND_RECORD`, …; the
-  S-06 relation types and target kinds `type_key`, `target_key`, …, in `concept`),
-  a form field's server name (`PURPOSE`, `TO_CLAIM`, `MATERIAL_TITLE`, `TERM`,
-  `LINKED_TARGET`, …; the S-09 ones in `scope_objection`, `execution` and
-  `reconsideration`, beside their server functions) and the
-  server's body markers (`image_interpretation`, `offline_blocks`) are named by
-  constants and items outside the scoped modules, because form wording belongs to
-  the form conventions; so is the upload to the attachment route (`upload.rs`),
-  which is transport only. The S-10 server functions, tokens, kept command
-  states and pure judgements stay in `artifacts` and `artifacts::handoff` (with
-  its `attempt`, `export`, `records`, `compare` and `redelivery`), which draw
-  nothing and are outside the scope; so do the S-11 server functions, wire
-  conversions, channel and outcome tokens and addresses in `client_relay`, and
-  the S-12 policy server functions in `sharing_policy` (the notification
-  settings' in `attention`).
+- `cargo xtask experience-check` follows the non-test module tree from
+  `crates/web/src/lib.rs`; every product module receives both class and text
+  checks. The closed `PRESERVED_LEGACY` list excludes only `components/**`
+  and `routes.rs::ChromeModal` (including its impl). Missing preserved paths
+  or items fail with `LEGACY`; never add product modules to that list.
+  Test modules and test-support files are excluded. The two catalog files
+  and `machine_text.rs` receive surface-code checks only.
+- Server-only items and statements (`#[server]`, positive
+  `#[cfg(feature = "server")]`) receive T4 only. `document::eval` argument
+  literals are exempt from T3, not T4.
+- `machine_text.rs` holds only non-visible comparisons, field names, wire and
+  protocol tokens and DOM selectors. Use fully qualified
+  `crate::machine_text::X`: M1 forbids its use inside `rsx!`, and M2 forbids
+  importing it with `use`. Existing comparison semantics stay unchanged.
+- T5 rejects surface codes in non-test string literals under
+  `crates/{application,domain,server,adapters,wire,kernel}/src`, excluding
+  `application/src/testkit/` and documentation comments. Server sentences
+  stay English; only parenthesized surface codes are removed. Anchors,
+  screen values, keys, ordering and read rules do not change.
 - The same check matches the experience contract's named components: each of the
   19 names in the first column of EXPERIENCE.md's Component Patterns table is a
   `data-component` value of a scoped module (N1), and the keys of

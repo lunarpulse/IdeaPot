@@ -34,10 +34,7 @@ use ideapot_kernel::Uuid;
 use ideapot_wire::concept::*;
 
 use crate::command::Command;
-use crate::concept::{
-    end_key, end_of, target_key, target_of, type_key, type_of, CHANGE_REASON, CONDITION, FROM,
-    LINKED_TARGET, MEANING, REASON, RELATION_TYPE, SOURCES, TERM, TO,
-};
+use crate::concept::{end_key, end_of, target_key, target_of, type_key, type_of};
 use crate::controls::{ActionKind, CheckOption, ChoiceGroup, InputControl, SelectControl};
 use crate::form::{
     action_offered, number_key, use_form, use_form_store, use_form_store_with, FormDisclosure,
@@ -357,10 +354,10 @@ impl ConceptField {
     /// The field the server table names `name` (its English label).
     fn of_name(name: &str) -> Option<Self> {
         match name {
-            TERM => Some(Self::Term),
-            MEANING => Some(Self::Meaning),
-            REASON => Some(Self::Reason),
-            SOURCES => Some(Self::Sources),
+            crate::machine_text::CONCEPT_TERM => Some(Self::Term),
+            crate::machine_text::CONCEPT_MEANING => Some(Self::Meaning),
+            crate::machine_text::CONCEPT_REASON => Some(Self::Reason),
+            crate::machine_text::CONCEPT_SOURCES => Some(Self::Sources),
             _ => None,
         }
     }
@@ -782,13 +779,13 @@ impl ChangeField {
     /// The field the server table names `name`.
     fn of_name(name: &str) -> Option<Self> {
         match name {
-            FROM => Some(Self::From),
-            RELATION_TYPE => Some(Self::RelationType),
-            TO => Some(Self::To),
-            LINKED_TARGET => Some(Self::Target),
-            CONDITION => Some(Self::Condition),
-            CHANGE_REASON => Some(Self::Reason),
-            SOURCES => Some(Self::Sources),
+            crate::machine_text::CONCEPT_FROM => Some(Self::From),
+            crate::machine_text::CONCEPT_RELATION_TYPE => Some(Self::RelationType),
+            crate::machine_text::CONCEPT_TO => Some(Self::To),
+            crate::machine_text::CONCEPT_LINKED_TARGET => Some(Self::Target),
+            crate::machine_text::CONCEPT_CONDITION => Some(Self::Condition),
+            crate::machine_text::CONCEPT_CHANGE_REASON => Some(Self::Reason),
+            crate::machine_text::CONCEPT_SOURCES => Some(Self::Sources),
             _ => None,
         }
     }

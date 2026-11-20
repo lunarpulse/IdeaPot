@@ -854,6 +854,7 @@ const NOT_CURRENT: OfficialAgreementStateWire = OfficialAgreementStateWire::NotC
 
 #[test]
 fn every_client_review_line_says_no_client_response_is_recorded_and_the_boundary() {
+    let t = crate::i18n::Text::english();
     let latest = |k: u64,
                   version: u64,
                   agreement: Option<OfficialAgreementStateWire>,
@@ -873,7 +874,7 @@ fn every_client_review_line_says_no_client_response_is_recorded_and_the_boundary
             (1, Some(latest(1, 1, None, ResultRelayCurrencyWire::ReconsideredSince { reconsideration: 1, since_topic_version: 7 })), "relayed_before_reconsideration", "Client review: official version 1 was relayed to the client on 1970-01-13 UTC (relay 1), before reconsideration 1 opened — no client response recorded. Internal agreement and client acceptance are separate."),
         ];
     for (current, latest, review, line) in cases {
-        let (attr, msg) = client_review_line(current, latest.as_ref());
+        let (attr, msg) = client_review_line(current, latest.as_ref(), &t);
         let text = en(msg);
         assert_eq!((attr, text.as_str()), (review, line));
         for absent in [
@@ -940,7 +941,7 @@ fn the_client_review_line_keeps_entry_7_without_a_response_and_never_merges_agre
         currency: ResultRelayCurrencyWire::Current,
     };
     // Without a response: the entry 7 line, unchanged.
-    let (value, line) = client_review_line(1, Some(&relay));
+    let (value, line) = client_review_line(1, Some(&relay), &t);
     assert_eq!(
         client_review_status(t, 1, Some(&relay), None),
         (value, None, line)
@@ -979,7 +980,7 @@ fn the_client_review_line_keeps_entry_7_without_a_response_and_never_merges_agre
         },
         ..relay
     };
-    let (entry7_value, entry7) = client_review_line(2, Some(&replaced));
+    let (entry7_value, entry7) = client_review_line(2, Some(&replaced), &t);
     let entry7 = en(entry7);
     let pasts = [
         "Client accepted past official version 1",

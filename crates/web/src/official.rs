@@ -1,5 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Authorized official decision content, separate from verification and exploration.
+use crate::controls::{ActionControl, ActionKind};
+use crate::i18n::{use_text, Msg, Text};
 use crate::reconsideration::{is_open, no_change_line, not_current_line};
 use crate::reconsideration_records::ReconsiderationRecords;
 use dioxus::prelude::*;
@@ -94,37 +96,51 @@ pub struct OpenPoint {
 }
 
 /// Only uses the viewer's already-authorized exploration payload.
-pub fn open_points(data: &TopicWorkbenchWire) -> Vec<OpenPoint> {
+pub(crate) fn open_points(data: &TopicWorkbenchWire, t: Text) -> Vec<OpenPoint> {
     let mut points = Vec::new();
     for claim in &data.claims {
         for objection in &claim.objections {
             let status = match objection.status.as_str() {
-                "Reviewing" => "under review",
-                "Unresolved" => "unresolved",
+                crate::machine_text::OBJECTION_REVIEWING => {
+                    t.get(Msg::ObjectionUnderReview).into_owned()
+                }
+                crate::machine_text::OBJECTION_UNRESOLVED => {
+                    t.get(Msg::ObjectionUnresolved).into_owned()
+                }
                 _ => continue,
             };
             points.push(OpenPoint {
                 kind: "objection",
                 claim_id: claim.claim_id,
-                text: format!(
-                    "Objection by {} to “{}” — {status}",
-                    objection.raised_by, claim.body
-                ),
+                text: t
+                    .get(Msg::PointObjection {
+                        h: objection.raised_by.clone(),
+                        body: claim.body.clone(),
+                        status,
+                    })
+                    .into_owned(),
             });
         }
         if matches!(
             claim.state.as_str(),
-            "Conditional assumption" | "If premise" | "Uncertainty"
+            crate::machine_text::CONDITIONAL_ASSUMPTION
+                | crate::machine_text::IF_PREMISE
+                | crate::machine_text::UNCERTAINTY
         ) {
             points.push(OpenPoint {
                 kind: "conditional",
                 claim_id: claim.claim_id,
-                text: format!("{}: “{}”", claim.state, claim.body),
+                text: t
+                    .get(Msg::PointConditional {
+                        state: claim.state.clone(),
+                        body: claim.body.clone(),
+                    })
+                    .into_owned(),
             });
         }
     }
     for relation in &data.relations {
-        if relation.kind != "Disputes" {
+        if relation.kind != crate::machine_text::RELATION_DISPUTES {
             continue;
         }
         let Some(claim) = data
@@ -144,7 +160,12 @@ pub fn open_points(data: &TopicWorkbenchWire) -> Vec<OpenPoint> {
         points.push(OpenPoint {
             kind: "dispute",
             claim_id: claim.claim_id,
-            text: format!("“{}” disputes “{}” — unresolved", claim.body, related.body),
+            text: t
+                .get(Msg::PointDispute {
+                    a: claim.body.clone(),
+                    b: related.body.clone(),
+                })
+                .into_owned(),
         });
     }
     points
@@ -204,17 +225,49 @@ pub fn OfficialContent(
             result
         }
     }));
+    let read = resource.read();
+    let unavailable = matches!(&*read, Some(Err(ServerFnError::ServerError { message, .. })) if message == crate::machine_text::NOT_FOUND);
     rsx! {
-        section { "data-component": "official-content", "data-hydrated": "{hydrated}", "aria-labelledby": "official-content-heading", class: "mt-5 rounded border border-rule p-5",
-            button { r#type: "button", onclick: move |_| { reload += 1; resource.restart(); }, "Reload official content" }
-            match &*resource.read() {
+        section { "data-component": "official-content", "data-hydrated": "{hydrated}", "aria-labelledby": "official-content-heading", class: "section",
+            OfficialReadControl { retry: false, onclick: move |_| { reload += 1; resource.restart(); } }
+            match &*read {
                 Some(Ok((data, cursor))) => rsx! { div { "data-reflected-cursor": "{cursor}", OfficialRecords { topic_id: topic_id.clone(), data: data.clone(), points, detail_request } } },
-                Some(Err(ServerFnError::ServerError { message, .. })) if message == "not found" => rsx! { p { role: "alert", "Topic unavailable" } },
-                Some(Err(_)) => rsx! { p { role: "alert", "Official content could not be loaded." } button { onclick: move |_| resource.restart(), "Retry official content" } },
-                None => rsx! { p { role: "status", "Loading official content…" } },
+                Some(Err(_)) if unavailable => rsx! { OfficialReadProblem { unavailable: true, onretry: move |_| resource.restart() } },
+                Some(Err(_)) => rsx! { OfficialReadProblem { unavailable: false, onretry: move |_| resource.restart() } },
+                None => rsx! { OfficialLoading {} },
             }
         }
     }
+}
+
+#[component]
+fn OfficialReadControl(retry: bool, onclick: EventHandler<MouseEvent>) -> Element {
+    let t = use_text();
+    rsx! {
+        ActionControl {
+            id: String::new(),
+            label: t.get(if retry { Msg::OfficialRetry } else { Msg::OfficialReload }).into_owned(),
+            kind: ActionKind::Secondary,
+            stays_in_simple: true,
+            onclick,
+        }
+    }
+}
+
+#[component]
+fn OfficialReadProblem(unavailable: bool, onretry: EventHandler<MouseEvent>) -> Element {
+    let t = use_text();
+    rsx! {
+        p { role: "alert", {t.get(if unavailable { Msg::TopicUnavailableHeading } else { Msg::OfficialLoadFailed }).into_owned()} }
+        if !unavailable {
+            OfficialReadControl { retry: true, onclick: onretry }
+        }
+    }
+}
+#[component]
+fn OfficialLoading() -> Element {
+    let t = use_text();
+    rsx! { p { role: "status", "{t.get(Msg::OfficialLoading)}" } }
 }
 
 #[component]
@@ -233,9 +286,9 @@ fn OfficialRecords(
     };
     let t = crate::i18n::use_text();
     let Some(current) = &data.current else {
-        return rsx! { h2 { id: "official-content-heading", "No official content yet" } p { "Officialization requires decision consent in S-08. Switching views does not publish or commit content." } };
+        return rsx! { h2 { id: "official-content-heading", "{t.get(Msg::OfficialNone)}" } p { "{t.get(Msg::OfficialNoneBody)}" } };
     };
-    let standing = Standing::of(&data, current);
+    let standing = Standing::of(&data, current, t);
     let (review, past_review, review_line) = crate::client_relay_area::client_review_status(
         t,
         current.official_version,
@@ -243,38 +296,47 @@ fn OfficialRecords(
         data.latest_client_review.as_ref(),
     );
     let review_line = t.get(review_line).into_owned();
+    let conditions = current
+        .conditions
+        .as_deref()
+        .map_or_else(|| t.get(Msg::NoneStated), std::borrow::Cow::Borrowed);
+    let uncertainty = current
+        .uncertainty
+        .as_deref()
+        .map_or_else(|| t.get(Msg::NoneStated), std::borrow::Cow::Borrowed);
     rsx! {
-        h2 { id: "official-content-heading", "Official content" }
-        p { "Official content records what every related member explicitly agreed to. Switching views does not publish or commit content." }
-        h3 { id: "official-current-heading", "Official version {current.official_version} ({standing.heading})" }
-        p { "Decision wording v{current.wording_version} · Topic v{current.topic_version}" }
-        p { class: "whitespace-pre-wrap", "{current.wording}" }
-        h4 { "Conditions" } p { class: "whitespace-pre-wrap", "{current.conditions.as_deref().unwrap_or(\"None stated\")}" }
-        h4 { "Uncertainty" } p { class: "whitespace-pre-wrap", "{current.uncertainty.as_deref().unwrap_or(\"None stated\")}" }
+        h2 { id: "official-content-heading", "{t.get(Msg::OfficialHeading)}" }
+        p { "{t.get(Msg::OfficialIntro)}" }
+        h3 { id: "official-current-heading", {t.get(Msg::OfficialCurrent { v: current.official_version, standing: t.get(standing.heading).into_owned() }).into_owned()} }
+        p { class: "type-meta", {t.get(Msg::OfficialFacts { w: current.wording_version, t: current.topic_version }).into_owned()} }
+        p { class: "pre-wrap", "{current.wording}" }
+        h4 { "{t.get(Msg::OfficialConditions)}" } p { class: "pre-wrap", "{conditions}" }
+        h4 { "{t.get(Msg::OfficialUncertainty)}" } p { class: "pre-wrap", "{uncertainty}" }
         if !current.premises.is_empty() {
-            h4 { "Premises" }
-            ul { id: "official-premises", for premise in &current.premises { li { key: "{premise.claim_id}", "{premise.state}: “{premise.claim}”" } } }
+            h4 { "{t.get(Msg::OfficialPremises)}" }
+            ul { id: "official-premises", class: "item-list", for premise in &current.premises { li { key: "{premise.claim_id}", {t.get(Msg::PointConditional { state: premise.state.clone(), body: premise.claim.clone() }).into_owned()} } } }
         }
-        h4 { "Agreed by" } ul { id: "official-agreed-by", for handle in &current.agreed_by { li { "{handle}" } } }
-        p { "Officialized by {current.officialized_by} · {crate::workbench::utc(current.officialized_at_micros)}" }
-        p { id: "official-not-verification", "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open." }
+        h4 { "{t.get(Msg::OfficialAgreedBy)}" } ul { id: "official-agreed-by", class: "item-list", for handle in &current.agreed_by { li { "{handle}" } } }
+        p { {t.get(Msg::OfficializedBy { h: current.officialized_by.clone(), at: crate::workbench::utc(current.officialized_at_micros, &t) }).into_owned()} }
+        p { id: "official-not-verification", "{t.get(Msg::OfficialNotVerification)}" }
         if let Some(line) = &standing.reconsideration { p { id: "official-reconsideration", "{line}" } }
         if let Some(line) = &standing.not_current { p { id: "official-not-current", "{line}" } }
         if let Some(line) = &standing.new_agreement { p { id: "official-new-agreement", "{line}" } }
         if let Some(line) = &standing.no_change { p { id: "official-no-change", "{line}" } }
         if current.topic_version != data.topic_version {
-            crate::topic_links::InAppLink { id: "official-impact-link".to_owned(), class: "block underline".to_owned(), href: crate::impact::impact_href(&topic_id), "{crate::impact::REVIEW_IMPACT}" }
+            crate::topic_links::InAppLink { id: "official-impact-link".to_owned(), class: "link-control".to_owned(), href: crate::impact::impact_href(&topic_id), "{t.get(Msg::ReviewImpact)}" }
         }
-        if let Some(wording) = data.current_wording_version { if wording != current.wording_version { p { id: "official-wording-fact", "Decision wording v{wording} is being discussed in S-08. The official content is still decision wording v{current.wording_version}." } } }
-        crate::topic_links::InAppLink { href: anchor_href("decision"), "Open decision and consensus (S-08)" }
+        if let Some(wording) = data.current_wording_version { if wording != current.wording_version { p { id: "official-wording-fact", {t.get(Msg::WordingDiscussed { w: wording, c: current.wording_version }).into_owned()} } } }
+        crate::topic_links::InAppLink { class: "link-control".to_owned(), href: anchor_href("decision"), "{t.get(Msg::OpenDecisionAndConsensus)}" }
         p { id: "official-client-review", "data-client-review": review, "data-past-client-review": past_review, "{review_line}" }
         section { "aria-labelledby": "official-open-points-heading",
-            h3 { id: "official-open-points-heading", "Unresolved points in this topic" }
-            p { "These stay open after officialization; officializing does not resolve or verify them." }
-            if points.is_empty() { p { "None recorded." } }
-            ul { id: "official-open-points", for point in points { li { "data-point-kind": point.kind,
+            h3 { id: "official-open-points-heading", "{t.get(Msg::OpenPointsHeading)}" }
+            p { "{t.get(Msg::OpenPointsIntro)}" }
+            if points.is_empty() { p { "{t.get(Msg::NoneRecorded)}" } }
+            ul { id: "official-open-points", class: "item-list", for point in points { li { "data-point-kind": point.kind,
                 "{point.text} "
                 a {
+                    class: "link-control",
                     href: crate::topic_links::record_href(&topic_id, format!("claim-{}", point.claim_id)),
                     onclick: {
                         let topic_id = topic_id.clone();
@@ -299,29 +361,29 @@ fn OfficialRecords(
                             detail_request.set(Some(crate::topic_frame::DetailRequest::new(format!("claim-{}", point.claim_id))));
                         }
                     },
-                    "Open in exploration view"
+                    "{t.get(Msg::OpenInExploration)}"
                 }
             } } }
         }
         if !data.past.is_empty() {
-            section { "aria-labelledby": "official-past-heading", h3 { id: "official-past-heading", "Past official versions" }
-                ol { id: "official-past-versions", for (index, record) in data.past.iter().enumerate() {
+            section { "aria-labelledby": "official-past-heading", h3 { id: "official-past-heading", "{t.get(Msg::PastHeading)}" }
+                ol { id: "official-past-versions", class: "item-list", for (index, record) in data.past.iter().enumerate() {
                     li { id: "official-version-{record.official_version}",
-                        {format!("Official version {} · Decision wording v{} · Topic v{} — replaced by official version {}", record.official_version, record.wording_version, record.topic_version, replacer(&data, current, index).official_version)}
-                        if let Some(line) = reconsidered_line(replacer(&data, current, index)) { p { "{line}" } }
-                        p { class: "whitespace-pre-wrap", "{record.wording}" }
-                        p { "Conditions: {record.conditions.as_deref().unwrap_or(\"None stated\")}" }
-                        p { "Uncertainty: {record.uncertainty.as_deref().unwrap_or(\"None stated\")}" }
-                        if !record.premises.is_empty() { p { "{premises_line(&record.premises)}" } }
-                        p { "Agreed by: {record.agreed_by.join(\", \")}" }
-                        p { "Officialized by {record.officialized_by} · {crate::workbench::utc(record.officialized_at_micros)}" }
+                        {t.get(Msg::PastRecord { v: record.official_version, w: record.wording_version, t: record.topic_version, n: replacer(&data, current, index).official_version }).into_owned()}
+                        if let Some(line) = reconsidered_line(replacer(&data, current, index), t) { p { "{line}" } }
+                        p { class: "pre-wrap", "{record.wording}" }
+                        p { {t.get(Msg::PastConditions { c: record.conditions.clone().unwrap_or_else(|| t.get(Msg::NoneStated).into_owned()) }).into_owned()} }
+                        p { {t.get(Msg::PastUncertainty { u: record.uncertainty.clone().unwrap_or_else(|| t.get(Msg::NoneStated).into_owned()) }).into_owned()} }
+                        if !record.premises.is_empty() { p { "{premises_line(&record.premises, t)}" } }
+                        p { {t.get(Msg::PastAgreedBy { list: record.agreed_by.join(", ") }).into_owned()} }
+                        p { {t.get(Msg::OfficializedBy { h: record.officialized_by.clone(), at: crate::workbench::utc(record.officialized_at_micros, &t) }).into_owned()} }
                     }
                 } }
             }
         }
         if !data.reconsiderations.is_empty() {
             section { "aria-labelledby": "official-reconsiderations-heading",
-                h3 { id: "official-reconsiderations-heading", "Reconsiderations" }
+                h3 { id: "official-reconsiderations-heading", "{t.get(Msg::ReconsiderationsHeading)}" }
                 ReconsiderationRecords { prefix: "official", items: data.reconsiderations.clone(), topic_version: data.topic_version }
             }
         }
@@ -331,7 +393,7 @@ fn OfficialRecords(
 /// Where the current official version stands now; these lines replace the
 /// 5.1 topic fact.
 struct Standing {
-    heading: &'static str,
+    heading: Msg,
     reconsideration: Option<String>,
     not_current: Option<String>,
     new_agreement: Option<String>,
@@ -339,14 +401,14 @@ struct Standing {
 }
 
 impl Standing {
-    fn of(data: &OfficialContentWire, current: &OfficialRecordWire) -> Self {
+    fn of(data: &OfficialContentWire, current: &OfficialRecordWire, t: Text) -> Self {
         let find = |number: u64| {
             data.reconsiderations
                 .iter()
                 .find(|item| item.reconsideration == number)
         };
         let mut standing = Self {
-            heading: "current",
+            heading: Msg::StandingCurrent,
             reconsideration: None,
             not_current: None,
             new_agreement: None,
@@ -359,13 +421,21 @@ impl Standing {
             }) => {
                 let agreed = find(reconsideration)
                     .map_or(current.topic_version, |item| item.agreed_topic_version);
-                standing.heading = "under reconsideration";
-                standing.reconsideration = Some(format!("This is the past agreement, recorded at Topic v{agreed}. Reconsideration {reconsideration} opened at Topic v{since_topic_version} after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized."));
+                standing.heading = Msg::StandingUnderReconsideration;
+                standing.reconsideration = Some(
+                    t.get(Msg::PastAgreement {
+                        a: agreed,
+                        r: reconsideration,
+                        s: since_topic_version,
+                    })
+                    .into_owned(),
+                );
             }
             Some(OfficialAgreementStateWire::NotCurrent {
                 agreed_topic_version,
             }) => {
                 standing.not_current = Some(not_current_line(
+                    t,
                     current.official_version,
                     agreed_topic_version,
                 ));
@@ -377,10 +447,14 @@ impl Standing {
                 .map(|item| item.official_version)
                 .or_else(|| data.past.first().map(|record| record.official_version));
             if let Some(previous) = previous {
-                standing.new_agreement = Some(format!(
-                    "New agreement: officialized at Topic v{} after reconsideration {number} of official version {previous}.",
-                    current.topic_version
-                ));
+                standing.new_agreement = Some(
+                    t.get(Msg::NewAgreement {
+                        t: current.topic_version,
+                        r: number,
+                        p: previous,
+                    })
+                    .into_owned(),
+                );
             }
         }
         // Newest first: the last closed reconsideration of this official version.
@@ -390,7 +464,7 @@ impl Standing {
             .filter(|item| item.official_version == current.official_version)
             .find(|item| !is_open(item))
             .filter(|item| item.status == ReconsiderationStatusWire::NoChangeNeeded)
-            .map(no_change_line);
+            .map(|item| no_change_line(t, item));
         standing
     }
 }
@@ -409,27 +483,29 @@ fn replacer<'a>(
 }
 
 /// The past line of a record a reconsideration ended with a new official version.
-fn reconsidered_line(replacer: &OfficialRecordWire) -> Option<String> {
+fn reconsidered_line(replacer: &OfficialRecordWire, t: Text) -> Option<String> {
     replacer.closed_reconsideration.map(|number| {
-        format!(
-            "Reconsidered after a recorded change (reconsideration {number}); replaced by official version {} at Topic v{}.",
-            replacer.official_version, replacer.topic_version
-        )
+        t.get(Msg::ReconsideredLine {
+            r: number,
+            v: replacer.official_version,
+            t: replacer.topic_version,
+        })
+        .into_owned()
     })
 }
 
 /// One line of the premises a decision wording was officialized with.
-fn premises_line(premises: &[DecisionPremiseWire]) -> String {
+fn premises_line(premises: &[DecisionPremiseWire], t: Text) -> String {
     let claims = premises
         .iter()
         .map(|premise| format!("“{}”", premise.claim))
         .collect::<Vec<_>>()
         .join("; ");
-    format!("Premises: {claims}")
+    t.get(Msg::PremisesLine { claims }).into_owned()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ideapot_wire::client_relay::ResultRelayCurrencyWire;
     use ideapot_wire::workbench::{ClaimRelationWire, ClaimWire, ObjectionWire};
@@ -577,7 +653,12 @@ mod tests {
     }
 
     #[component]
-    fn Harness(data: OfficialContentWire, points: Vec<OpenPoint>) -> Element {
+    fn Harness(
+        data: OfficialContentWire,
+        points: Vec<OpenPoint>,
+        #[props(default = crate::i18n::UiLocale::En)] locale: crate::i18n::UiLocale,
+    ) -> Element {
+        use_context_provider(|| locale);
         let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
         rsx! { OfficialRecords { topic_id: Uuid::from_u128(1).to_string(), data, points, detail_request } }
     }
@@ -590,11 +671,19 @@ mod tests {
     }
 
     fn render_data(data: OfficialContentWire) -> String {
+        render_data_locale(data, crate::i18n::UiLocale::En)
+    }
+
+    pub(crate) fn render_data_locale(
+        data: OfficialContentWire,
+        locale: crate::i18n::UiLocale,
+    ) -> String {
         let mut dom = VirtualDom::new_with_props(
             Harness,
             HarnessProps {
                 data,
-                points: open_points(&workbench()),
+                points: open_points(&workbench(), Text::new(locale)),
+                locale,
             },
         );
         dom.rebuild_in_place();
@@ -615,7 +704,7 @@ mod tests {
     fn empty_official_content_preserves_the_two_existing_lines() {
         let html = render(false);
         assert!(html.contains("No official content yet"));
-        assert!(html.contains("Officialization requires decision consent in S-08. Switching views does not publish or commit content."));
+        assert!(html.contains("Officialization requires decision consent in the Decision area. Switching views does not publish or commit content."));
         assert!(!html.contains("Unresolved points"));
         assert!(!html.contains("Officializing is not verification."));
         assert!(!html.contains("role=\"status\""));
@@ -629,8 +718,8 @@ mod tests {
             "Official version 2 (current)", "Decision wording v2 · Topic v6", "Wording 2",
             "Only reversible operations", "None stated", "a former member",
             "Officializing is not verification.",
-            "Decision wording v3 is being discussed in S-08. The official content is still decision wording v2.",
-            "Open decision and consensus (S-08)", "Unresolved points in this topic",
+            "Decision wording v3 is being discussed in the Decision area. The official content is still decision wording v2.",
+            "Open decision and consensus", "Unresolved points in this topic",
             "Objection by reviewer", "under review", "disputes", "Conditional assumption",
             "Past official versions", "Official version 1 · Decision wording v1 · Topic v6 — replaced by official version 2",
             "Wording 1", "Open in exploration view",
@@ -657,7 +746,7 @@ mod tests {
 
     #[test]
     fn the_impact_review_link_follows_the_standing_lines_only_when_the_context_moved() {
-        let link = "<a id=\"official-impact-link\" class=\"block underline\" href=\"/topics/00000000-0000-0000-0000-000000000001/impact\">Review the impact (S-09)</a>";
+        let link = "<a id=\"official-impact-link\" class=\"link-control\" href=\"/topics/00000000-0000-0000-0000-000000000001/impact\">Review the impact</a>";
         let html = render(true);
         assert!(
             html.contains(&format!("disputes stay open.</p>{link}")),
@@ -703,7 +792,7 @@ mod tests {
         data.current_wording_version = Some(2);
         let html = render_data(data);
         assert!(html.contains("<h4>Premises</h4>"));
-        assert!(html.contains("<ul id=\"official-premises\">"));
+        assert!(html.contains("<ul id=\"official-premises\" class=\"item-list\">"));
         assert!(html.contains("<li>Conditional assumption: “Most decisions are written down”</li>"));
         assert!(html.contains("Premises: “Most decisions are written down”; “Teams keep notes”"));
         assert!(html.find("Uncertainty").unwrap() < html.find("official-premises").unwrap());
@@ -764,7 +853,7 @@ mod tests {
         assert!(html.contains("Official version 1 (current)"), "{html}");
         assert!(html.contains(&format!(
             "<p id=\"official-not-current\">{}</p>",
-            not_current_line(1, 6)
+            not_current_line(Text::english(), 1, 6)
         )));
         assert!(!html.contains("official-reconsideration"), "{html}");
         assert!(!html.contains("Reconsiderations"), "{html}");
@@ -914,7 +1003,7 @@ mod tests {
     #[test]
     fn the_client_review_line_follows_the_s08_link_apart_from_the_official_standing() {
         let line = |review: &str, text: &str| {
-            format!("<a href=\"#decision\">Open decision and consensus (S-08)</a><p id=\"official-client-review\" data-client-review=\"{review}\">{text} — no client response recorded. Internal agreement and client acceptance are separate.</p><section aria-labelledby=\"official-open-points-heading\">")
+            format!("<a class=\"link-control\" href=\"#decision\">Open decision and consensus</a><p id=\"official-client-review\" data-client-review=\"{review}\">{text} — no client response recorded. Internal agreement and client acceptance are separate.</p><section aria-labelledby=\"official-open-points-heading\">")
         };
         let html = render(true);
         assert!(
@@ -1018,7 +1107,7 @@ mod tests {
     #[test]
     fn only_unresolved_objections_disputes_and_conditional_claim_states_are_open_points() {
         let mut data = workbench();
-        let points = open_points(&data);
+        let points = open_points(&data, Text::english());
         assert_eq!(
             points
                 .iter()
@@ -1049,13 +1138,360 @@ mod tests {
                 .objections
                 .retain(|objection| matches!(objection.status.as_str(), "Accepted" | "Rejected"))
         });
-        assert_eq!(open_points(&data).len(), 3);
+        assert_eq!(open_points(&data, Text::english()).len(), 3);
         data.relations[0].kind = "Disputes".into();
         data.relations[0].related_claim_id = Uuid::from_u128(999);
         assert_eq!(
-            open_points(&data).len(),
+            open_points(&data, Text::english()).len(),
             3,
             "never invent an inaccessible related claim"
         );
+    }
+
+    /// Every official standing and the empty record, with user words kept.
+    pub(crate) fn catalog_cases() -> Vec<OfficialContentWire> {
+        let empty = content(None, vec![]);
+        let mut current = content(Some(record(2)), vec![record(1)]);
+        current.current.as_mut().unwrap().premises = vec![premise(10, "Recorded premise")];
+        current.past[0].premises = vec![premise(10, "Recorded premise")];
+        current.past[0].conditions = None;
+        current.past[0].uncertainty = Some("Recorded uncertainty".into());
+        let mut under = content(Some(record(1)), vec![]);
+        under.agreement = Some(OfficialAgreementStateWire::UnderReconsideration {
+            reconsideration: 1,
+            since_topic_version: 7,
+        });
+        under.reconsiderations = vec![reconsideration(1, 1, ReconsiderationStatusWire::Open)];
+        let mut not_current = content(Some(record(1)), vec![]);
+        not_current.agreement = Some(OfficialAgreementStateWire::NotCurrent {
+            agreed_topic_version: 6,
+        });
+        let mut new = content(Some(record(2)), vec![record(1)]);
+        new.current.as_mut().unwrap().topic_version = 8;
+        new.current.as_mut().unwrap().closed_reconsideration = Some(1);
+        new.reconsiderations = vec![reconsideration(
+            1,
+            1,
+            ReconsiderationStatusWire::Reofficialized,
+        )];
+        let mut unchanged = content(Some(record(1)), vec![]);
+        unchanged.reconsiderations = vec![reconsideration(
+            1,
+            1,
+            ReconsiderationStatusWire::NoChangeNeeded,
+        )];
+        let mut undated = unchanged.clone();
+        undated.reconsiderations[0].closed_topic_version = None;
+        let mut same_wording = current.clone();
+        same_wording.current_wording_version = Some(2);
+        same_wording.current.as_mut().unwrap().conditions = None;
+        same_wording.current.as_mut().unwrap().uncertainty = Some("Recorded uncertainty".into());
+        let mut no_wording = same_wording.clone();
+        no_wording.current_wording_version = None;
+        vec![
+            empty,
+            current,
+            under,
+            not_current,
+            new,
+            unchanged,
+            undated,
+            same_wording,
+            no_wording,
+        ]
+    }
+
+    #[component]
+    fn ReadPartsHarness(
+        locale: crate::i18n::UiLocale,
+        mode: crate::work_mode::WorkMode,
+    ) -> Element {
+        rsx! {
+            crate::test_support::ModeHarness { locale, mode,
+                OfficialReadControl { retry: false, onclick: |_| {} }
+                OfficialReadProblem { unavailable: false, onretry: |_| {} }
+                OfficialReadProblem { unavailable: true, onretry: |_| {} }
+                OfficialLoading {}
+            }
+        }
+    }
+
+    fn draw_read_parts(locale: crate::i18n::UiLocale, mode: crate::work_mode::WorkMode) -> String {
+        let mut dom =
+            VirtualDom::new_with_props(ReadPartsHarness, ReadPartsHarnessProps { locale, mode });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    fn classes_are_design(html: &str) -> bool {
+        let css = include_str!("../../../style/tailwind.css")
+            .split_once("@design-components")
+            .expect("DESIGN component block")
+            .1;
+        html.split(" class=\"").skip(1).all(|attribute| {
+            attribute
+                .split('"')
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .all(|class| {
+                    let selector = format!(".{class}");
+                    css.match_indices(&selector).any(|(at, _)| {
+                        css[at + selector.len()..]
+                            .chars()
+                            .next()
+                            .is_none_or(|next| {
+                                !next.is_ascii_alphanumeric() && next != '-' && next != '_'
+                            })
+                    })
+                })
+        })
+    }
+
+    #[test]
+    fn the_official_view_draws_design_classes_and_catalog_text() {
+        assert!(!classes_are_design(
+            "<p class=\"whitespace-pre-wrap\">old</p>"
+        ));
+        let production = include_str!("official.rs")
+            .split_once("#[cfg(test)]")
+            .unwrap()
+            .0;
+        assert!(production.contains("class: \"section\""));
+        assert!(classes_are_design(
+            &production.replace("class: \"", " class=\"")
+        ));
+        for locale in [crate::i18n::UiLocale::En, crate::i18n::UiLocale::Ko] {
+            for data in catalog_cases().into_iter().skip(1).take(2) {
+                let html = render_data_locale(data, locale);
+                assert!(classes_are_design(&html), "{html}");
+                assert!(html.contains("class=\"pre-wrap\""), "{html}");
+                assert!(html.contains("class=\"link-control\""), "{html}");
+                if locale == crate::i18n::UiLocale::Ko {
+                    for english in [
+                        "Official content records what every related member explicitly agreed to.",
+                        "Official version 1 (under reconsideration)",
+                        "Official version 2 (current)",
+                        "Unresolved points in this topic",
+                        "Open in exploration view",
+                        "This is the past agreement, recorded at Topic v6.",
+                    ] {
+                        assert!(!html.contains(english), "{english}: {html}");
+                    }
+                    assert!(html.contains("공식 내용"), "{html}");
+                }
+            }
+            assert!(classes_are_design(&draw_read_parts(
+                locale,
+                crate::work_mode::WorkMode::Full
+            )));
+        }
+    }
+
+    #[test]
+    fn each_standing_line_reads_from_the_catalog() {
+        let cases = catalog_cases();
+        for (index, english, korean) in [
+            (2, "This is the past agreement, recorded at Topic v6. Reconsideration 1 opened at Topic v7 after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized.", "이것은 사안 v6에서 기록한 지난 합의입니다. 기록된 변경 뒤 사안 v7에서 재논의 1이(가) 열렸습니다. 공식 내용은 삭제되지 않고 기록으로 남습니다. 관련 구성원 모두가 다시 동의하고 공식화해야 새 합의가 공식 내용이 됩니다."),
+            (3, "Official version 1 is no longer the current agreement: the topic changed after Topic v6 without a change that opens reconsideration. It stays the official content.", "공식 버전 1은(는) 더 이상 현재 합의가 아닙니다. 사안 v6 뒤 재논의를 여는 변경 없이 사안이 바뀌었습니다. 공식 내용으로는 남습니다."),
+            (4, "New agreement: officialized at Topic v8 after reconsideration 1 of official version 1.", "새 합의: 공식 버전 1의 재논의 1 뒤 사안 v8에서 공식화했습니다."),
+            (5, "Reconsideration 1 closed at Topic v8: every related member confirmed that no change is needed.", "관련 구성원 모두가 변경 불필요를 확인하여 사안 v8에서 재논의 1을(를) 닫았습니다."),
+            (6, "Reconsideration 1: every related member confirmed that no change is needed.", "재논의 1: 관련 구성원 모두가 변경이 필요 없음을 확인했습니다."),
+            (1, "Decision wording v3 is being discussed in the Decision area. The official content is still decision wording v2.", "결정 문구 v3이(가) 결정 영역에서 논의 중입니다. 공식 내용은 여전히 결정 문구 v2입니다."),
+        ] {
+            let en = render_data_locale(cases[index].clone(), crate::i18n::UiLocale::En);
+            let ko = render_data_locale(cases[index].clone(), crate::i18n::UiLocale::Ko);
+            assert!(en.contains(english), "{english}: {en}");
+            assert!(ko.contains(korean), "{korean}: {ko}");
+            assert!(!ko.contains(english), "{english}: {ko}");
+        }
+    }
+
+    #[test]
+    fn open_points_name_each_kind_from_the_catalog() {
+        for (locale, expected) in [
+            (
+                crate::i18n::UiLocale::En,
+                [
+                    "Objection by reviewer to “Claim 1” — under review",
+                    "Objection by reviewer to “Claim 1” — unresolved",
+                    "Conditional assumption: “Claim 2”",
+                    "“Claim 1” disputes “Claim 2” — unresolved",
+                ],
+            ),
+            (
+                crate::i18n::UiLocale::Ko,
+                [
+                    "reviewer의 이의: “Claim 1” — 검토 중",
+                    "reviewer의 이의: “Claim 1” — 미해결",
+                    "Conditional assumption: “Claim 2”",
+                    "“Claim 1”이(가) “Claim 2”와(과) 다툼 — 미해결",
+                ],
+            ),
+        ] {
+            let points = open_points(&workbench(), Text::new(locale));
+            for text in expected {
+                assert!(
+                    points.iter().any(|point| point.text == text),
+                    "{text}: {points:?}"
+                );
+            }
+            assert_eq!(
+                points
+                    .iter()
+                    .filter(|point| point.kind == "objection")
+                    .count(),
+                8
+            );
+            assert_eq!(
+                points
+                    .iter()
+                    .filter(|point| point.kind == "conditional")
+                    .count(),
+                3
+            );
+            assert_eq!(
+                points
+                    .iter()
+                    .filter(|point| point.kind == "dispute")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn no_official_content_names_the_decision_area() {
+        for (locale, body) in [
+            (crate::i18n::UiLocale::En, "Officialization requires decision consent in the Decision area. Switching views does not publish or commit content."),
+            (crate::i18n::UiLocale::Ko, "공식화하려면 결정 영역에서 결정에 동의해야 합니다. 보기를 바꾸어도 내용이 게시되거나 확정되지 않습니다."),
+        ] {
+            let html = render_data_locale(content(None, vec![]), locale);
+            assert!(html.contains(body), "{html}");
+        }
+    }
+
+    // The same ASCII word boundaries as the screen scanner, not just `(S-`.
+    fn surface_code(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+        bytes.windows(4).enumerate().any(|(at, code)| {
+            code[0] == b'S'
+                && code[1] == b'-'
+                && ((code[2] == b'0' && (b'1'..=b'9').contains(&code[3]))
+                    || (code[2] == b'1' && (b'0'..=b'2').contains(&code[3])))
+                && (at == 0 || !word(bytes[at - 1]))
+                && (at + 4 == bytes.len() || !word(bytes[at + 4]))
+        })
+    }
+
+    #[test]
+    fn the_official_view_names_no_surface_code() {
+        assert!(surface_code("Open the draft (S-10)"));
+        assert!(surface_code("Open S-04"));
+        assert!(!surface_code("PS-12, S-13, S-1, S-01_suffix"));
+        for locale in [crate::i18n::UiLocale::En, crate::i18n::UiLocale::Ko] {
+            for data in catalog_cases() {
+                let html = render_data_locale(data, locale);
+                assert!(!surface_code(&html), "{html}");
+            }
+            let no_points = dioxus_ssr::render_element(rsx! {
+                Harness { data: content(Some(record(1)), vec![]), points: Vec::new(), locale }
+            });
+            assert!(
+                no_points.contains(Text::new(locale).get(Msg::NoneRecorded).as_ref()),
+                "{no_points}"
+            );
+            assert!(!surface_code(&no_points), "{no_points}");
+            let html = draw_read_parts(locale, crate::work_mode::WorkMode::Full);
+            assert!(!surface_code(&html), "{html}");
+        }
+    }
+
+    #[test]
+    fn reading_controls_of_the_official_view_stay_in_the_simple_view() {
+        for locale in [crate::i18n::UiLocale::En, crate::i18n::UiLocale::Ko] {
+            let full = draw_read_parts(locale, crate::work_mode::WorkMode::Full);
+            let simple = draw_read_parts(locale, crate::work_mode::WorkMode::Simple);
+            for msg in [
+                Msg::OfficialReload,
+                Msg::OfficialRetry,
+                Msg::TopicUnavailableHeading,
+                Msg::OfficialLoadFailed,
+                Msg::OfficialLoading,
+            ] {
+                let label = Text::new(locale).get(msg);
+                assert!(full.contains(label.as_ref()), "control {label}: {full}");
+                assert!(simple.contains(label.as_ref()), "{label}: {simple}");
+            }
+            assert_eq!(
+                simple.matches("data-component=\"action-control\"").count(),
+                2,
+                "{simple}"
+            );
+            assert_eq!(
+                simple.matches("action-control--secondary").count(),
+                2,
+                "{simple}"
+            );
+            assert_eq!(simple.matches("role=\"alert\"").count(), 2, "{simple}");
+            assert!(simple.contains("role=\"status\""), "{simple}");
+        }
+    }
+
+    #[test]
+    fn official_english_equals_the_contract_sentences() {
+        let t = Text::english();
+        for (msg, expected) in [
+            (Msg::OfficialReload, "Reload official content"),
+            (Msg::OfficialRetry, "Retry official content"),
+            (Msg::OfficialLoading, "Loading official content…"),
+            (Msg::OfficialLoadFailed, "Official content could not be loaded."),
+            (Msg::OfficialNone, "No official content yet"),
+            (Msg::OfficialNoneBody, "Officialization requires decision consent in the Decision area. Switching views does not publish or commit content."),
+            (Msg::OfficialHeading, "Official content"),
+            (Msg::OfficialIntro, "Official content records what every related member explicitly agreed to. Switching views does not publish or commit content."),
+            (Msg::OfficialCurrent { v: 2, standing: "record".into() }, "Official version 2 (record)"),
+            (Msg::OfficialFacts { w: 2, t: 2 }, "Decision wording v2 · Topic v2"),
+            (Msg::StandingCurrent, "current"),
+            (Msg::StandingUnderReconsideration, "under reconsideration"),
+            (Msg::OfficialConditions, "Conditions"),
+            (Msg::OfficialUncertainty, "Uncertainty"),
+            (Msg::OfficialPremises, "Premises"),
+            (Msg::OfficialAgreedBy, "Agreed by"),
+            (Msg::OfficializedBy { h: "record".into(), at: "record".into() }, "Officialized by record · record"),
+            (Msg::OfficialNotVerification, "Officializing is not verification. Claims keep their own review states, and unresolved objections and disputes stay open."),
+            (Msg::PastAgreement { a: 2, r: 2, s: 2 }, "This is the past agreement, recorded at Topic v2. Reconsideration 2 opened at Topic v2 after a recorded change; the official content stays recorded and is not deleted. A new agreement becomes official only when every related member agrees again and it is officialized."),
+            (Msg::NewAgreement { t: 2, r: 2, p: 2 }, "New agreement: officialized at Topic v2 after reconsideration 2 of official version 2."),
+            (Msg::WordingDiscussed { w: 2, c: 2 }, "Decision wording v2 is being discussed in the Decision area. The official content is still decision wording v2."),
+            (Msg::OpenPointsHeading, "Unresolved points in this topic"),
+            (Msg::OpenPointsIntro, "These stay open after officialization; officializing does not resolve or verify them."),
+            (Msg::NoneRecorded, "None recorded."),
+            (Msg::OpenInExploration, "Open in exploration view"),
+            (Msg::PointObjection { h: "record".into(), body: "record".into(), status: "record".into() }, "Objection by record to “record” — record"),
+            (Msg::ObjectionUnderReview, "under review"),
+            (Msg::ObjectionUnresolved, "unresolved"),
+            (Msg::PointConditional { state: "record".into(), body: "record".into() }, "record: “record”"),
+            (Msg::PointDispute { a: "record".into(), b: "record".into() }, "“record” disputes “record” — unresolved"),
+            (Msg::PastHeading, "Past official versions"),
+            (Msg::PastRecord { v: 2, w: 2, t: 2, n: 2 }, "Official version 2 · Decision wording v2 · Topic v2 — replaced by official version 2"),
+            (Msg::ReconsideredLine { r: 2, v: 2, t: 2 }, "Reconsidered after a recorded change (reconsideration 2); replaced by official version 2 at Topic v2."),
+            (Msg::PastConditions { c: "record".into() }, "Conditions: record"),
+            (Msg::PastUncertainty { u: "record".into() }, "Uncertainty: record"),
+            (Msg::PremisesLine { claims: "record".into() }, "Premises: record"),
+            (Msg::PastAgreedBy { list: "record".into() }, "Agreed by: record"),
+            (Msg::ReconsiderationsHeading, "Reconsiderations"),
+            (Msg::NotCurrentLine { v: 2, t: 2 }, "Official version 2 is no longer the current agreement: the topic changed after Topic v2 without a change that opens reconsideration. It stays the official content."),
+            (Msg::ClosedReofficialized { r: 2, n: 2 }, "Reconsideration 2 closed when the decision was officialized again as official version 2."),
+            (Msg::ClosedReofficializedPlain { r: 2 }, "Reconsideration 2 closed when the decision was officialized again."),
+            (Msg::NoChangeClosedAt { r: 2, t: 2 }, "Reconsideration 2 closed at Topic v2: every related member confirmed that no change is needed."),
+            (Msg::OfficialNoChangeClosed { r: 2 }, "Reconsideration 2: every related member confirmed that no change is needed."),
+            (Msg::NoneStated, "None stated"),
+            (Msg::UtcSuffix, " UTC"),
+            (Msg::OpenDecisionAndConsensus, "Open decision and consensus"),
+            (Msg::TopicUnavailableHeading, "Topic unavailable"),
+        ] {
+            assert_eq!(t.get(msg.clone()), expected, "{msg:?}");
+        }
     }
 }

@@ -47,8 +47,7 @@ const OPINION: &str = "We would rather see weekly summaries than a dashboard.";
 const SPEAKER: &str = "Ms. Han, client PM";
 const CLAIM_P: &str = "The pilot boundary is the north region";
 const CLAIM_Q: &str = "The client prefers written weekly summaries";
-const NO_SUCH_STATEMENT: &str =
-    "Choose client statements recorded in this topic's client relay (S-11).";
+const NO_SUCH_STATEMENT: &str = "Choose client statements recorded in this topic's client relay.";
 const NO_EVIDENCE: &str = "verified facts require at least one readable evidence item";
 const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
 

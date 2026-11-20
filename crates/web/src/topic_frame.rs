@@ -235,7 +235,7 @@ pub(crate) type Refused = fn(&ServerFnError) -> Option<Refusal>;
 /// a panel read's message text in the crate.
 pub(crate) fn panel_read_refused(error: &ServerFnError) -> Option<Refusal> {
     topic_read_refusal(error).or_else(|| match error {
-        ServerFnError::ServerError { message, .. } if message == crate::command::NOT_FOUND => {
+        ServerFnError::ServerError { message, .. } if message == crate::machine_text::NOT_FOUND => {
             Some(Refusal::TopicUnavailable)
         }
         _ => None,
@@ -1797,7 +1797,7 @@ mod tests {
         // The understanding and agreement services refuse with the bare
         // message: that is the one message the frame reads as a refusal.
         assert_eq!(
-            panel_read_refused(&ServerFnError::new(crate::command::NOT_FOUND)),
+            panel_read_refused(&ServerFnError::new(crate::machine_text::NOT_FOUND)),
             Some(Refusal::TopicUnavailable)
         );
         assert_eq!(
@@ -1818,7 +1818,7 @@ mod tests {
             );
         }
         assert_eq!(
-            topic_read_refusal(&ServerFnError::new(crate::command::NOT_FOUND)),
+            topic_read_refusal(&ServerFnError::new(crate::machine_text::NOT_FOUND)),
             None
         );
     }
@@ -1833,7 +1833,7 @@ mod tests {
         let ok: ReadResult<PanelSnapshot<u8>> = Ok(snapshot);
         let transient: ReadResult<PanelSnapshot<u8>> = Err(ServerFnError::new("down"));
         let refused: ReadResult<PanelSnapshot<u8>> =
-            Err(ServerFnError::new(crate::command::NOT_FOUND));
+            Err(ServerFnError::new(crate::machine_text::NOT_FOUND));
         let mut state = ReadState::default();
         state.apply(&ok, panel_read_refused);
         state.apply(&transient, panel_read_refused);
@@ -2151,7 +2151,7 @@ mod tests {
             move |_topic: String, _minimum: Option<String>| async move {
                 if *refusing.peek() == 5 {
                     // The bare message the service refuses with.
-                    Err(ServerFnError::new(crate::command::NOT_FOUND))
+                    Err(ServerFnError::new(crate::machine_text::NOT_FOUND))
                 } else {
                     Ok(ideapot_wire::ReflectedReadWire::Ready {
                         value: crate::form::tests::executions_read(),
@@ -2213,7 +2213,7 @@ mod tests {
             move |_topic: String, _minimum: Option<String>| async move {
                 if *refusing.peek() == 9 {
                     // The bare message the service refuses with.
-                    Err(ServerFnError::new(crate::command::NOT_FOUND))
+                    Err(ServerFnError::new(crate::machine_text::NOT_FOUND))
                 } else if *refusing.peek() == 10 {
                     Err(ServerFnError::new("down"))
                 } else {
@@ -2261,7 +2261,7 @@ mod tests {
                     held.await;
                     if refused {
                         // The bare message the service refuses with.
-                        Err(ServerFnError::new(crate::command::NOT_FOUND))
+                        Err(ServerFnError::new(crate::machine_text::NOT_FOUND))
                     } else {
                         Ok(ideapot_wire::ReflectedReadWire::Ready {
                             value: relay_summary_read(),
@@ -2286,7 +2286,7 @@ mod tests {
                     held.await;
                     match answer {
                         // The bare message the server refuses a non-member with.
-                        13 => Err(ServerFnError::new(crate::command::NOT_FOUND)),
+                        13 => Err(ServerFnError::new(crate::machine_text::NOT_FOUND)),
                         14 => Err(ServerFnError::new("denied")),
                         _ => Ok(crate::form::tests::sharing_policy_read()),
                     }

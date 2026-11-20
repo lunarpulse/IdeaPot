@@ -183,18 +183,3 @@ pub async fn state_execution_judgment(
     .map_err(|error| ServerFnError::new(error.to_string()))?;
     Ok(result_wire(receipt))
 }
-
-/// The field names `SERVER_FIELD_ERRORS` ties the execution rules to (the
-/// controls' labels are the catalog's). The reason of a judgment and its
-/// radio group have names of their own, so a sentence about another form's
-/// reason or judgment is never tied to them.
-pub(crate) const NAME: &str = "Execution name";
-pub(crate) const DESCRIPTION: &str = "Description";
-pub(crate) const ASSIGNEE: &str = "Assignee";
-pub(crate) const REVERSIBILITY: &str = "Reversibility";
-pub(crate) const PROGRESS_NOTE: &str = "Progress note";
-pub(crate) const COMPLETION_NOTE: &str = "Completion note";
-pub(crate) const JUDGMENT: &str = "Judgment";
-pub(crate) const REASON: &str = "Reason for an execution judgment";
-pub(crate) const CONDITIONS: &str = "Risk and conditions";
-pub(crate) const REVIEW_CONDITION: &str = "Review condition";

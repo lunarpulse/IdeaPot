@@ -586,10 +586,10 @@ fn handles_of(recipients: &[ideapot_wire::SharingRecipientWire]) -> String {
 /// is shown as it came.
 fn kind_label(t: Text, kind: &str) -> String {
     let message = match kind {
-        crate::sharing::KIND_QA => Msg::ShareKindQa,
-        crate::sharing::KIND_SUMMARY => Msg::ShareKindSummary,
-        crate::sharing::KIND_INSIGHT => Msg::ShareKindInsight,
-        crate::sharing::KIND_MATERIAL => Msg::ShareKindMaterial,
+        crate::machine_text::SHARING_KIND_QA => Msg::ShareKindQa,
+        crate::machine_text::SHARING_KIND_SUMMARY => Msg::ShareKindSummary,
+        crate::machine_text::SHARING_KIND_INSIGHT => Msg::ShareKindInsight,
+        crate::machine_text::SHARING_KIND_MATERIAL => Msg::ShareKindMaterial,
         other => return other.to_owned(),
     };
     t.get(message).into_owned()
@@ -603,12 +603,12 @@ fn kind_label(t: Text, kind: &str) -> String {
 /// reads the same in both languages.
 fn title_label(t: Text, content: &SharingContentWire) -> String {
     let kind = content.kind.as_str();
-    if content.title == kind && kind != crate::sharing::KIND_MATERIAL {
+    if content.title == kind && kind != crate::machine_text::SHARING_KIND_MATERIAL {
         kind_label(t, kind)
     } else if let Some(n) = numbered(&content.title, kind) {
         match kind {
-            crate::sharing::KIND_SUMMARY => t.get(Msg::SummaryItem { n }).into_owned(),
-            crate::sharing::KIND_INSIGHT => t.get(Msg::InsightItem { n }).into_owned(),
+            crate::machine_text::SHARING_KIND_SUMMARY => t.get(Msg::SummaryItem { n }).into_owned(),
+            crate::machine_text::SHARING_KIND_INSIGHT => t.get(Msg::InsightItem { n }).into_owned(),
             _ => content.title.clone(),
         }
     } else {
@@ -629,9 +629,9 @@ fn numbered(label: &str, prefix: &str) -> Option<usize> {
 /// are the catalog's, the number kept; any other label (a Q&A's, which reads
 /// the same in both languages) is shown as it came.
 fn item_label(t: Text, label: &str) -> String {
-    if let Some(n) = numbered(label, crate::sharing::KIND_SUMMARY) {
+    if let Some(n) = numbered(label, crate::machine_text::SHARING_KIND_SUMMARY) {
         t.get(Msg::SummaryItem { n }).into_owned()
-    } else if let Some(n) = numbered(label, crate::sharing::KIND_INSIGHT) {
+    } else if let Some(n) = numbered(label, crate::machine_text::SHARING_KIND_INSIGHT) {
         t.get(Msg::InsightItem { n }).into_owned()
     } else {
         label.to_owned()
@@ -678,9 +678,9 @@ pub(crate) fn SharedContent(
     onfollow: EventHandler<String>,
 ) -> Element {
     let t = use_text();
-    let kind = if content.kind == crate::sharing::KIND_SUMMARY {
+    let kind = if content.kind == crate::machine_text::SHARING_KIND_SUMMARY {
         t.get(Msg::SharedSummaryDerived).into_owned()
-    } else if content.kind == crate::sharing::KIND_QA {
+    } else if content.kind == crate::machine_text::SHARING_KIND_QA {
         t.get(Msg::SharedQaOriginal).into_owned()
     } else {
         kind_label(t, &content.kind)
@@ -709,7 +709,7 @@ pub(crate) fn SharedContent(
                     dd {
                         {metadata
                             .authored_at_micros
-                            .map(crate::workbench::utc)
+                            .map(|micros| crate::workbench::utc(micros, &t))
                             .unwrap_or_else(|| t.get(Msg::SharedUnknown).into_owned())}
                     }
                     dt { "{t.get(Msg::SharedChannel)}" }
@@ -1817,7 +1817,7 @@ mod tests {
     fn preview_value(blocks: Vec<SharingBlockWire>) -> SharingPreviewWire {
         SharingPreviewWire {
             content: vec![ideapot_wire::SharingContentWire {
-                kind: crate::sharing::KIND_QA.into(),
+                kind: crate::machine_text::SHARING_KIND_QA.into(),
                 title: "Q&A 1".into(),
                 author: "tracer_owner".into(),
                 body: String::new(),

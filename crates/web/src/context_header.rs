@@ -139,7 +139,7 @@ pub(crate) fn ContextHeader(
                 }
                 if let Some(change) = &facts.purpose_change {
                     p { class: "type-meta",
-                        {t.get(Msg::PurposeChanged { by: change.by.clone(), at: crate::workbench::utc(change.at_micros), reason: change.reason.clone() }).into_owned()}
+                        {t.get(Msg::PurposeChanged { by: change.by.clone(), at: crate::workbench::utc(change.at_micros, &t), reason: change.reason.clone() }).into_owned()}
                     }
                 }
                 if let Some(context) = context {

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { appBar, areaStatus, clientReady, contextHeader, expectExperienceFloor, expectFocusRing, expectMinTarget, homeReady, mainContent, openHome, openTopic, openTopicFromHome, reportDefaultViewBudget, routes, signIn, signOut, workspaceNav } from "./support";
+import { appBar, areaStatus, clientReady, contextHeader, expectExperienceFloor, expectFocusRing, expectMinTarget, homeReady, mainContent, openHome, openTopic, openTopicFromHome, reportDefaultViewBudget, routes, servedStylesheet, signIn, signOut, workspaceNav } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -68,11 +68,15 @@ test("the signed-in shell names the person, offers sign out and no retired chrom
   const light = await background();
   await page.emulateMedia({ colorScheme: "dark" });
   expect(await background()).toBe(light);
-  // Positive control: the dark class does change it, so an unchanged background proves the preference is ignored.
+  // The retired dark class is inert too: neither mechanism overrides the DESIGN background.
   await page.evaluate(() => document.documentElement.classList.add("dark"));
-  expect(await background()).not.toBe(light);
+  expect(await background()).toBe(light);
   await page.evaluate(() => document.documentElement.classList.remove("dark"));
   await page.emulateMedia({ colorScheme: "light" });
+  // Positive control: read the linked stylesheet and require DESIGN CSS, not an empty response.
+  const css = await servedStylesheet(page);
+  expect(css).toContain("--ds-color-primary:");
+  expect(css).not.toContain(".dark");
 
   // Sign out ends the session: the home asks for the sign-in screen and the old cookie no longer opens the event stream.
   const cookie = (await page.context().cookies(baseUrl)).find(({ name }) => name === "ip_session");

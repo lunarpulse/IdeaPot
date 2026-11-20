@@ -77,15 +77,15 @@ pub(crate) fn who_can_open(audience: &str, online: bool) -> Msg {
         return Msg::PermissionOnline;
     }
     match audience {
-        crate::workbench::AUDIENCE_TOPIC_MEMBERS => Msg::PermissionTopicMembers,
-        crate::workbench::AUDIENCE_ONLY_ME => Msg::PermissionOnlyMe,
+        crate::machine_text::AUDIENCE_TOPIC_MEMBERS => Msg::PermissionTopicMembers,
+        crate::machine_text::AUDIENCE_ONLY_ME => Msg::PermissionOnlyMe,
         // The recipients' names stay out of the panel (the sharing preview
         // shows them): the registrant still only shares by choice, and a
         // recipient is told it was shared with them.
-        other if other.starts_with(crate::workbench::AUDIENCE_SHARED_PREFIX) => {
+        other if other.starts_with(crate::machine_text::AUDIENCE_SHARED_PREFIX) => {
             Msg::PermissionOnlyMe
         }
-        other if other.starts_with(crate::workbench::AUDIENCE_SHARED_WITH_YOU_PREFIX) => {
+        other if other.starts_with(crate::machine_text::AUDIENCE_SHARED_WITH_YOU_PREFIX) => {
             Msg::PermissionSharedWithYou
         }
         other => Msg::ServerSentence(other.to_owned()),

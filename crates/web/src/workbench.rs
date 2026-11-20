@@ -82,7 +82,7 @@ fn InvariantHistory(
                         if let Some(reason) = &change.reason {
                             p { class: "pre-wrap", "{t.get(Msg::ChangeReason(reason.clone()))}" }
                         }
-                        p { {t.get(Msg::ChangedBy { who: change.changed_by.clone(), at: utc(change.changed_at_micros) }).into_owned()} }
+                        p { {t.get(Msg::ChangedBy { who: change.changed_by.clone(), at: utc(change.changed_at_micros, &t) }).into_owned()} }
                         if change.version >= 2 {
                             crate::topic_links::InAppLink { class: "link-control".to_owned(), href: crate::impact::impact_href(topic_id), "{t.get(Msg::ReviewImpact)}" }
                         }
@@ -208,7 +208,13 @@ impl crate::command::Command for WorkbenchCommandWire {
 }
 
 // Gregorian conversion, including pre-epoch timestamps; no browser-local timezone.
-pub(crate) fn utc(micros: i64) -> String {
+pub(crate) fn utc(micros: i64, t: &crate::i18n::Text) -> String {
+    let mut stamp = utc_value(micros);
+    stamp.push_str(t.get(crate::i18n::Msg::UtcSuffix).as_ref());
+    stamp
+}
+
+pub(crate) fn utc_value(micros: i64) -> String {
     let seconds = micros.div_euclid(1_000_000);
     let days = seconds.div_euclid(86_400);
     let day_seconds = seconds.rem_euclid(86_400);
@@ -223,7 +229,7 @@ pub(crate) fn utc(micros: i64) -> String {
     let month = mp + if mp < 10 { 3 } else { -9 };
     let year = year + i64::from(month <= 2);
     format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
         day_seconds / 3600,
         day_seconds / 60 % 60,
         day_seconds % 60
@@ -351,86 +357,6 @@ pub(crate) fn use_workbench_read(
     }
 }
 
-/// The claim and objection states the screens compare against.
-pub(crate) const IF_PREMISE: &str = "If premise";
-/// The server's tokens of a claim's verification state and contribution form
-/// (request values: they are never translated, the forms show catalog labels).
-pub(crate) const VERIFIED_FACT: &str = "Verified fact";
-pub(crate) const CONDITIONAL_ASSUMPTION: &str = "Conditional assumption";
-pub(crate) const UNCERTAINTY: &str = "Uncertainty";
-pub(crate) const FORM_CLAIM: &str = "Claim";
-pub(crate) const FORM_OPINION: &str = "Opinion";
-pub(crate) const FORM_INSIGHT: &str = "Insight";
-/// The field names `SERVER_FIELD_ERRORS` ties the claim rules to.
-pub(crate) const CLAIM_BODY: &str = "Claim body";
-pub(crate) const CONTRIBUTION_FORM: &str = "Contribution form";
-pub(crate) const VERIFICATION_STATE: &str = "Verification state";
-pub(crate) const CONFIRMATION_CONDITION: &str = "Confirmation condition";
-pub(crate) const REVIEW_RESULT: &str = "Review result";
-pub(crate) const READABLE_EVIDENCE: &str = "Readable evidence";
-/// The field names of the other S-02 forms, and the tokens their choices send.
-pub(crate) const PURPOSE: &str = "Purpose";
-pub(crate) const CHANGE_REASON: &str = "Change reason";
-pub(crate) const STATEMENT: &str = "Statement";
-pub(crate) const SOURCE: &str = "Source";
-pub(crate) const APPLICABILITY: &str = "Applicability";
-pub(crate) const REASON: &str = "Reason";
-pub(crate) const KNOWN_REASON: &str = "Known reason";
-pub(crate) const RESOLUTION: &str = "Resolution";
-pub(crate) const TARGET_CITED_EVIDENCE: &str = "Target cited evidence";
-pub(crate) const RELATION_KIND: &str = "Relation kind";
-/// The field names of the S-07 and S-08 forms (`SERVER_FIELD_ERRORS` ties the
-/// services' sentences to them) and the tokens their choices send.
-pub(crate) const KEY_QUESTION: &str = "Key question";
-/// The key the reason of an understanding check, a stance and a statement is
-/// tied to (one sentence, three forms; the control's label is the catalog's).
-pub(crate) const ALIGNMENT_REASON: &str = "Alignment reason";
-pub(crate) const STANCE_POSITION: &str = "Position";
-pub(crate) const VISIBILITY: &str = "Visibility";
-pub(crate) const STATEMENT_POSITION: &str = "Statement on this decision";
-pub(crate) const REASON_VISIBILITY: &str = "Reason visibility";
-pub(crate) const DECISION_WORDING: &str = "Decision wording";
-pub(crate) const REVISION_REASON: &str = "Reason for revision";
-pub(crate) const PREMISES: &str = "Premises";
-pub(crate) const STANCE_SUPPORT: &str = "Support";
-pub(crate) const STANCE_OPPOSE: &str = "Oppose";
-pub(crate) const STANCE_UNDECIDED: &str = "Undecided";
-pub(crate) const STANCE_ONLY_ME: &str = "Holder";
-pub(crate) const STANCE_TOPIC_MEMBERS: &str = "TopicMembers";
-pub(crate) const STATEMENT_AGREE: &str = "Agree";
-pub(crate) const STATEMENT_DISSENT: &str = "Dissent";
-pub(crate) const STATEMENT_HOLD: &str = "Hold";
-pub(crate) const REASON_ONLY_ME: &str = "Holder";
-pub(crate) const REASON_RELATED_MEMBERS: &str = "RelatedMembers";
-/// The server's outcome of an understanding check, and of the consensus.
-pub(crate) const OUTCOME_ALIGNED: &str = "Aligned";
-pub(crate) const OUTCOME_CONSENSUS: &str = "Consensus";
-/// The kinds of cause a change of the context names.
-pub(crate) const CAUSE_MATERIAL_WITHDRAWN: &str = "MaterialWithdrawn";
-pub(crate) const CAUSE_MATERIAL_ACCESS_LOST: &str = "MaterialAccessLost";
-/// Why the consensus does not allow a preview (`ConsensusWire::block_reason`).
-pub(crate) const BLOCK_NO_DECISION: &str = "NoDecision";
-pub(crate) const BLOCK_TOO_FEW: &str = "TooFewRelatedMembers";
-pub(crate) const BLOCK_NOT_CURRENT: &str = "StatementsNotCurrent";
-pub(crate) const BLOCK_AGREEMENT_MISSING: &str = "AgreementMissing";
-/// The sentences the officialization refuses with that the screen tells as
-/// they are.
-pub(crate) const OFFICIALIZE_NEEDS_AGREEMENT: &str = "Officializing requires explicit agreement from every related member on the current wording at the current topic version.";
-pub(crate) const OFFICIALIZE_ALREADY: &str =
-    "This wording is already official at the current topic version.";
-pub(crate) const OFFICIALIZE_ONLY_RELATED: &str =
-    "Only related members can officialize this decision.";
-pub(crate) const TO_CLAIM: &str = "To claim";
-pub(crate) const RELATION_DEPENDS_ON: &str = "Depends on";
-pub(crate) const RELATION_DISPUTES: &str = "Disputes";
-pub(crate) const RESOLUTION_ACCEPTED: &str = "Accepted";
-pub(crate) const RESOLUTION_UNRESOLVED: &str = "Unresolved";
-pub(crate) const RESOLUTION_REJECTED: &str = "Rejected";
-/// An objection that cites no evidence of the claim.
-pub(crate) const CLAIM_ONLY: &str = "claim-only";
-pub(crate) const OBJECTION_REVIEWING: &str = "Reviewing";
-pub(crate) const OBJECTION_UNRESOLVED: &str = "Unresolved";
-
 /// Hands an objection to the person's private AI question: the panel opens
 /// beside the screen and the question field takes the focus. The button's id
 /// is the objection's anchor, never the objection's own identifier.
@@ -461,6 +387,7 @@ fn AskAiAboutObjection(
 /// invariants and materials, and the less frequent actions at the end.
 #[component]
 pub(crate) fn EvidenceArea(topic_id: String) -> Element {
+    let official_text = crate::i18n::use_text();
     let state = use_context::<TopicFrameState>();
     let context = use_context::<TopicContext>();
     let hydrated = crate::topic_frame::use_hydrated();
@@ -522,7 +449,7 @@ pub(crate) fn EvidenceArea(topic_id: String) -> Element {
                 crate::official::OfficialContent {
                     key: "official-{topic_id}",
                     topic_id: topic_id.clone(),
-                    points: crate::official::open_points(&data),
+                    points: crate::official::open_points(&data, official_text),
                     detail_request,
                 }
             }
@@ -689,7 +616,7 @@ pub(crate) fn Objections(
             }
             for objection in &claim.objections {
                 article { key: "{objection.objection_id}", id: "objection-{objection.objection_id}", class: "claim-record", tabindex: "-1",
-                    p { {t.get(Msg::ObjectionRaised { status: objection.status.clone(), by: objection.raised_by.clone(), at: utc(objection.raised_at_micros) }).into_owned()} }
+                    p { {t.get(Msg::ObjectionRaised { status: objection.status.clone(), by: objection.raised_by.clone(), at: utc(objection.raised_at_micros, &t) }).into_owned()} }
                     p { class: "pre-wrap", "{objection.reason}" }
                     AskAiAboutObjection { objection_id: objection.objection_id, selected_objection }
                     if let Some(citation) = &objection.cited_evidence {
@@ -706,11 +633,11 @@ pub(crate) fn Objections(
                         p { "{crate::claim_record::inaccessible_line(t, objection.inaccessible_evidence_count)}" }
                     }
                     for position in &objection.positions {
-                        p { {t.get(Msg::ObjectionMaintained { member: position.member.clone(), at: utc(position.recorded_at_micros) }).into_owned()} }
+                        p { {t.get(Msg::ObjectionMaintained { member: position.member.clone(), at: utc(position.recorded_at_micros, &t) }).into_owned()} }
                         p { "{position.known_reason.clone().unwrap_or_else(unknown_reason)}" }
                     }
                     for resolution in &objection.resolutions {
-                        p { {t.get(Msg::ObjectionResolved { status: resolution.status.clone(), by: resolution.resolved_by.clone(), at: utc(resolution.recorded_at_micros) }).into_owned()} }
+                        p { {t.get(Msg::ObjectionResolved { status: resolution.status.clone(), by: resolution.resolved_by.clone(), at: utc(resolution.recorded_at_micros, &t) }).into_owned()} }
                         p { "{resolution.known_reason.clone().unwrap_or_else(unknown_reason)}" }
                     }
                     if let Some(correction) = &objection.correction {
@@ -758,7 +685,9 @@ pub(crate) fn ai_selectable(material: &MaterialWire) -> bool {
 /// interpretation) into its position and interpretation.
 pub(crate) fn image_interpretation(body: &str) -> Option<(&str, &str)> {
     let (marker, interpretation) = body.split_once('\n').unwrap_or((body, ""));
-    let position = marker.strip_prefix("[region: ")?.strip_suffix(']')?;
+    let position = marker
+        .strip_prefix(crate::machine_text::IMAGE_REGION_PREFIX)?
+        .strip_suffix(']')?;
     Some((position, interpretation.trim_start_matches('\n')))
 }
 
@@ -781,9 +710,9 @@ pub(crate) fn offline_blocks(body: &str) -> Option<OfflineBlocks<'_>> {
     let mut offset = 0;
     for line in body.split_inclusive('\n') {
         let slot = match line.trim() {
-            "[quote]" => Some(0),
-            "[interpretation]" => Some(1),
-            "[missing record]" => Some(2),
+            crate::machine_text::OFFLINE_QUOTE_MARKER => Some(0),
+            crate::machine_text::OFFLINE_INTERPRETATION_MARKER => Some(1),
+            crate::machine_text::OFFLINE_MISSING_MARKER => Some(2),
             _ => None,
         };
         if let Some(slot) = slot {
@@ -809,69 +738,6 @@ pub(crate) fn offline_blocks(body: &str) -> Option<OfflineBlocks<'_>> {
 pub(crate) const ACCEPT_MARKDOWN: &str = ".md";
 pub(crate) const ACCEPT_PDF: &str = ".pdf";
 pub(crate) const ACCEPT_DOCX: &str = ".docx";
-pub(crate) const ACCEPT_IMAGE: &str = ".png,.jpg,.jpeg,.webp";
-pub(crate) const REGISTRATION_ACCEPT: &str = ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp";
-
-/// The server's tokens of a material (`MaterialWire::channel`, `audience`,
-/// `extraction`) and of the sharing default's source. The screens show catalog
-/// names for them; the tokens themselves are what the server says and takes.
-pub(crate) const CHANNEL_MARKDOWN: &str = "Markdown";
-pub(crate) const CHANNEL_PDF: &str = "PDF";
-pub(crate) const CHANNEL_DOCX: &str = "DOCX";
-pub(crate) const CHANNEL_IMAGE: &str = "Image";
-pub(crate) const CHANNEL_OFFLINE: &str = "Offline record";
-pub(crate) const CHANNEL_ONLINE: &str = "Online material";
-pub(crate) const AUDIENCE_TOPIC_MEMBERS: &str = "Topic members";
-pub(crate) const AUDIENCE_ONLY_ME: &str = "Only me";
-/// How the server decorates an `Only me` audience for the registrant who
-/// shared it (followed by the recipients' names) and for a recipient (followed
-/// by the registrant's). The names are never drawn from them.
-pub(crate) const AUDIENCE_SHARED_PREFIX: &str = "Only me · shared with ";
-pub(crate) const AUDIENCE_SHARED_WITH_YOU_PREFIX: &str = "Shared with you by ";
-/// `MaterialWire::extraction` of a clean, citable extraction, and of one that
-/// stayed unconfirmed.
-pub(crate) const EXTRACTED: &str = "Extracted";
-pub(crate) const UNCONFIRMED_EXTRACTION: &str = "Extraction unconfirmed";
-pub(crate) const SOURCE_TOPIC_DEFAULT: &str = "Topic default";
-pub(crate) const SOURCE_WORKSPACE_DEFAULT: &str = "Workspace default";
-/// What a refusal says when the stored original is gone and has to be uploaded again.
-pub(crate) const UPLOAD_AGAIN: &str = "upload the file again";
-
-/// The field names `SERVER_FIELD_ERRORS` ties the material rules to.
-pub(crate) const MATERIAL_TITLE: &str = "Material title";
-pub(crate) const AUDIENCE: &str = "Audience";
-pub(crate) const MATERIAL_FILE: &str = "Material file";
-pub(crate) const MARKDOWN_FILE: &str = "Markdown file";
-pub(crate) const VERSION_REASON: &str = "Reason for new version";
-/// The image interpretation controls; only an image form renders them.
-pub(crate) const INTERPRETATION: &str = "Interpretation";
-pub(crate) const POSITION: &str = "Position in image";
-/// Mirrors the server's message for a missing or blank interpretation or position.
-pub(crate) const INTERPRETATION_REQUIRED: &str =
-    "Enter the interpretation and its position in the image";
-
-/// The registration choice between a file, an offline record and an online
-/// material, and its options.
-pub(crate) const MATERIAL_INPUT: &str = "Material input";
-pub(crate) const FILE_INPUT: &str = "File";
-pub(crate) const OFFLINE_INPUT: &str = "Offline record";
-pub(crate) const ONLINE_INPUT: &str = "Online material";
-/// The offline record controls; only an offline registration renders them.
-pub(crate) const OFFLINE_KIND: &str = "Offline record kind";
-pub(crate) const PARTICIPATION_CONTEXT: &str = "Participation context";
-pub(crate) const DIRECT_QUOTE: &str = "Direct quote";
-pub(crate) const RECORDER_INTERPRETATION: &str = "Recorder interpretation";
-pub(crate) const MISSING_REASON: &str = "Reason no record exists";
-/// The kinds of offline record, as the wire names them.
-pub(crate) const OFFLINE_KIND_RECORD: &str = "Record";
-pub(crate) const OFFLINE_KIND_EXPLANATION: &str = "Explanation";
-pub(crate) const OFFLINE_KIND_MISSING: &str = "Missing";
-/// Mirror the server's messages for a missing kind or a blank required field.
-pub(crate) const KIND_REQUIRED: &str = "Choose the kind of offline record";
-pub(crate) const CONTEXT_REQUIRED: &str = "Enter who took part and in which role";
-pub(crate) const QUOTE_REQUIRED: &str = "Enter the direct quote of the record";
-pub(crate) const RECORDER_INTERPRETATION_REQUIRED: &str = "Enter the recorder's interpretation";
-pub(crate) const MISSING_REASON_REQUIRED: &str = "Enter why no record exists";
 
 pub(crate) type Fields = BTreeMap<String, String>;
 
@@ -892,12 +758,13 @@ pub(crate) fn date_micros(value: &str) -> Option<i64> {
     (era * 146_097 + doe - 719_468).checked_mul(86_400_000_000)
 }
 
-pub(crate) fn utc_date(micros: i64) -> String {
-    let stamp = utc(micros);
-    match stamp.split_once(' ') {
-        Some((date, _)) => format!("{date} UTC"),
-        None => stamp,
+pub(crate) fn utc_date(micros: i64, t: &crate::i18n::Text) -> String {
+    let mut stamp = utc_value(micros);
+    if let Some(end) = stamp.find(' ') {
+        stamp.truncate(end);
+        stamp.push_str(t.get(crate::i18n::Msg::UtcSuffix).as_ref());
     }
+    stamp
 }
 
 /// Each related member with the anchor of their reason, unique within the list.
@@ -942,689 +809,29 @@ pub(crate) fn focus_was_lost() -> bool {
             .is_some_and(|document| {
                 document
                     .active_element()
-                    .is_none_or(|element| element.tag_name() == "BODY")
+                    .is_none_or(|element| element.tag_name() == crate::machine_text::DOM_BODY_TAG)
             })
     }
 }
 
-/// The field-error key of the cited client statements.
-pub(crate) const CLIENT_STATEMENTS: &str = "Client statements";
 /// The server's limit and wording.
 pub(crate) const MAX_CITED_STATEMENTS: usize = 8;
-const TOO_MANY_STATEMENTS: &str = "Cite at most 8 client statements.";
-
-pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
-    ("Purpose is required", "Purpose"),
-    ("A change reason is required", "Change reason"),
-    ("A reason is required", "Reason"),
-    ("Invariant statement is required", "Statement"),
-    ("Invariant source is required", "Source"),
-    ("Invariant applicability is required", "Applicability"),
-    ("Choose a .md file", "Markdown file"),
-    (
-        "Choose a .md, .pdf, .docx, .png, .jpg or .webp file",
-        "Material file",
-    ),
-    (
-        "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original",
-        "Material file",
-    ),
-    ("Choose a .pdf file", "Material file"),
-    ("Choose a .docx file", "Material file"),
-    ("Choose a .png, .jpg or .webp file", "Material file"),
-    (
-        "Upload the PDF original before registering",
-        "Material file",
-    ),
-    (
-        "Upload the DOCX original before registering",
-        "Material file",
-    ),
-    (
-        "Upload the image original before registering",
-        "Material file",
-    ),
-    ("The file is not a PDF", "Material file"),
-    ("The file is not a DOCX", "Material file"),
-    ("The file is not a PNG, JPEG or WebP image", "Material file"),
-    (
-        "The file is not a PDF, DOCX, PNG, JPEG or WebP original",
-        "Material file",
-    ),
-    ("The PDF exceeds the input size limit", "Material file"),
-    ("The DOCX exceeds the input size limit", "Material file"),
-    ("The image exceeds the input size limit", "Material file"),
-    (
-        "Only an image takes an interpretation and position",
-        "Material file",
-    ),
-    (INTERPRETATION_REQUIRED, INTERPRETATION),
-    ("Enter the position on one line", POSITION),
-    (
-        "The uploaded original is missing; upload the file again",
-        "Material file",
-    ),
-    (
-        "The uploaded original does not match its digest; upload the file again",
-        "Material file",
-    ),
-    (
-        "The uploaded original expired; upload the file again",
-        "Material file",
-    ),
-    ("The Markdown file must not be empty", "Material file"),
-    ("The Markdown file must not be empty", "Markdown file"),
-    ("Material title is required", "Material title"),
-    ("Choose who can access this material", "Audience"),
-    (
-        "Reason for new version is required",
-        "Reason for new version",
-    ),
-    ("Claim body is required", "Claim body"),
-    ("Choose a contribution form", "Contribution form"),
-    ("Choose a verification state", "Verification state"),
-    (
-        "A confirmation condition is required for a conditional assumption",
-        "Confirmation condition",
-    ),
-    (
-        "conditional assumptions require a confirmation condition",
-        "Confirmation condition",
-    ),
-    (
-        "A review result is required for a verified fact",
-        "Review result",
-    ),
-    ("A review result is required", "Review result"),
-    ("An objection reason is required", "Reason"),
-    ("Accepting an objection requires readable evidence", "Readable evidence"),
-    ("Use evidence that every topic member can see to accept an objection", "Readable evidence"),
-    ("Choose an objection resolution", "Resolution"),
-    ("objection evidence must be cited by the target claim", "Target cited evidence"),
-    ("Withdrawn or unavailable material cannot be cited as evidence", "Readable evidence"),
-    (
-        "A verified fact requires readable evidence",
-        "Readable evidence",
-    ),
-    (
-        "verified facts require at least one readable evidence item",
-        "Readable evidence",
-    ),
-    (
-        "Material with unconfirmed extraction cannot be cited as evidence",
-        "Readable evidence",
-    ),
-    // The cited client statements; every such refusal names them.
-    (TOO_MANY_STATEMENTS, CLIENT_STATEMENTS),
-    ("Cite each client statement only once.", CLIENT_STATEMENTS),
-    (
-        "Choose client statements recorded in this topic's client relay (S-11).",
-        CLIENT_STATEMENTS,
-    ),
-    ("Choose a relation kind", "Relation kind"),
-    // S-07 and S-08: the sentences the services refuse with, tied to the
-    // field of the form that drew it.
-    ("Key question is required", KEY_QUESTION),
-    ("Reason is required", ALIGNMENT_REASON),
-    ("Choose a position", STANCE_POSITION),
-    ("Choose a position", STATEMENT_POSITION),
-    ("Choose who can see your stance", VISIBILITY),
-    ("Choose who can see your reason", REASON_VISIBILITY),
-    ("Decision wording is required", DECISION_WORDING),
-    ("Reason for revision is required", REVISION_REASON),
-    ("Only a person can link premises to a decision.", PREMISES),
-    // S-06 concepts, relations and links: the concept service's sentences,
-    // tied to the field of the form that drew it (a concept's creation, an
-    // added meaning, a meaning's correction; a relation's or link's record,
-    // correction or retraction). A reason sentence names both reasons: each
-    // form takes only the one it draws.
-    ("Enter the term.", crate::concept::TERM),
-    (
-        "Remove control characters and line breaks from the term.",
-        crate::concept::TERM,
-    ),
-    (
-        "Keep the term to 120 characters or fewer.",
-        crate::concept::TERM,
-    ),
-    ("Enter the meaning.", crate::concept::MEANING),
-    (
-        "Remove control characters from the meaning.",
-        crate::concept::MEANING,
-    ),
-    (
-        "Keep the meaning to 4000 characters or fewer.",
-        crate::concept::MEANING,
-    ),
-    (
-        "Enter why the meaning is corrected.",
-        crate::concept::REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::concept::REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::concept::REASON,
-    ),
-    ("Enter why this is changed.", crate::concept::CHANGE_REASON),
-    (
-        "Remove control characters from the reason.",
-        crate::concept::CHANGE_REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::concept::CHANGE_REASON,
-    ),
-    ("Enter the condition.", crate::concept::CONDITION),
-    (
-        "Remove control characters from the condition.",
-        crate::concept::CONDITION,
-    ),
-    (
-        "Keep the condition to 4000 characters or fewer.",
-        crate::concept::CONDITION,
-    ),
-    ("Choose at most 10 sources.", crate::concept::SOURCES),
-    ("Choose each source only once.", crate::concept::SOURCES),
-    (
-        ideapot_wire::concept::CONCEPT_SOURCE_UNAVAILABLE,
-        crate::concept::SOURCES,
-    ),
-    (
-        ideapot_wire::concept::CONCEPT_TARGET_UNAVAILABLE,
-        crate::concept::LINKED_TARGET,
-    ),
-    (
-        "A meaning cannot be related to itself.",
-        crate::concept::TO,
-    ),
-    // S-09 participation objections: the scope objection service's
-    // sentences, tied to the field of the form that drew it (an objection;
-    // a judgment of one). A reason sentence names both reasons: each form
-    // takes only the one it draws.
-    (
-        "Describe how the decision affects you.",
-        crate::scope_objection::IMPACT,
-    ),
-    (
-        "Remove control characters from the impact.",
-        crate::scope_objection::IMPACT,
-    ),
-    (
-        "Keep the impact to 1000 characters or fewer.",
-        crate::scope_objection::IMPACT,
-    ),
-    (
-        "Explain why you should take part in the decision.",
-        crate::scope_objection::REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::scope_objection::REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::scope_objection::REASON,
-    ),
-    (
-        "Give a reason for your judgment.",
-        crate::scope_objection::JUDGE_REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::scope_objection::JUDGE_REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::scope_objection::JUDGE_REASON,
-    ),
-    // S-09 executions: the execution service's sentences and the domain's
-    // refusals of a judgment, tied to the field of the form that drew it (a
-    // registration; a progress or completion note; a judgment on an
-    // execution). A note sentence names both notes and a reason sentence
-    // the judgment's reason too: each form takes only the one it draws.
-    ("Name the execution.", crate::execution::NAME),
-    (
-        "Keep the execution name on one line.",
-        crate::execution::NAME,
-    ),
-    (
-        "Keep the execution name to 120 characters or fewer.",
-        crate::execution::NAME,
-    ),
-    ("Describe the execution.", crate::execution::DESCRIPTION),
-    (
-        "Remove control characters from the description.",
-        crate::execution::DESCRIPTION,
-    ),
-    (
-        "Keep the description to 2000 characters or fewer.",
-        crate::execution::DESCRIPTION,
-    ),
-    (
-        "Choose a related member as the assignee.",
-        crate::execution::ASSIGNEE,
-    ),
-    ("Write a progress note.", crate::execution::PROGRESS_NOTE),
-    ("Write a completion note.", crate::execution::COMPLETION_NOTE),
-    (
-        "Remove control characters from the note.",
-        crate::execution::PROGRESS_NOTE,
-    ),
-    (
-        "Remove control characters from the note.",
-        crate::execution::COMPLETION_NOTE,
-    ),
-    (
-        "Keep the note to 1000 characters or fewer.",
-        crate::execution::PROGRESS_NOTE,
-    ),
-    (
-        "Keep the note to 1000 characters or fewer.",
-        crate::execution::COMPLETION_NOTE,
-    ),
-    (
-        "Give a reason for your judgment.",
-        crate::execution::REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::execution::REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::execution::REASON,
-    ),
-    (
-        "State the risk and conditions for this judgment.",
-        crate::execution::CONDITIONS,
-    ),
-    (
-        "Remove control characters from the risk and conditions.",
-        crate::execution::CONDITIONS,
-    ),
-    (
-        "Keep the risk and conditions to 1000 characters or fewer.",
-        crate::execution::CONDITIONS,
-    ),
-    (
-        "State when this judgment should be reviewed.",
-        crate::execution::REVIEW_CONDITION,
-    ),
-    (
-        "Remove control characters from the review condition.",
-        crate::execution::REVIEW_CONDITION,
-    ),
-    (
-        "Keep the review condition to 500 characters or fewer.",
-        crate::execution::REVIEW_CONDITION,
-    ),
-    (
-        "A halted execution can only be stopped or resumed.",
-        crate::execution::JUDGMENT,
-    ),
-    (
-        "A stopped execution can only be kept stopped or resumed.",
-        crate::execution::JUDGMENT,
-    ),
-    (
-        "Only a stopped execution can be resumed.",
-        crate::execution::JUDGMENT,
-    ),
-    // S-08 reconsideration: the "no change needed" confirmation's reason.
-    (
-        "Give a reason why no change is needed.",
-        crate::reconsideration::REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::reconsideration::REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::reconsideration::REASON,
-    ),
-    (
-        "an if-premise cannot become a verified fact directly",
-        VERIFICATION_STATE,
-    ),
-    ("a claim cannot relate to itself", "To claim"),
-    ("this claim relation already exists", "To claim"),
-    (KIND_REQUIRED, OFFLINE_KIND),
-    (CONTEXT_REQUIRED, PARTICIPATION_CONTEXT),
-    (QUOTE_REQUIRED, DIRECT_QUOTE),
-    (RECORDER_INTERPRETATION_REQUIRED, RECORDER_INTERPRETATION),
-    (MISSING_REASON_REQUIRED, MISSING_REASON),
-    // The form sends only the fields the chosen kind takes; a refused
-    // combination asks for another kind.
-    ("Only a missing record takes a reason", OFFLINE_KIND),
-    (
-        "A recorder explanation has no direct quote; choose a direct record",
-        OFFLINE_KIND,
-    ),
-    (
-        "A missing record has no quote or interpretation",
-        OFFLINE_KIND,
-    ),
-    (
-        "The participation context must not contain a [quote], [interpretation] or [missing record] line",
-        PARTICIPATION_CONTEXT,
-    ),
-    (
-        "The quote must not contain a [quote], [interpretation] or [missing record] line",
-        DIRECT_QUOTE,
-    ),
-    (
-        "The interpretation must not contain a [quote], [interpretation] or [missing record] line",
-        RECORDER_INTERPRETATION,
-    ),
-    (
-        "The reason must not contain a [quote], [interpretation] or [missing record] line",
-        MISSING_REASON,
-    ),
-    (
-        "An offline record takes no file; register the original separately",
-        MATERIAL_INPUT,
-    ),
-    // S-10 artifacts and handoff: the generation service's kind sentences
-    // and the wire's handoff and delivery sentences, tied to the field of the
-    // form that draws it (the generation; the choice of a handoff; the
-    // record of a delivery). The other S-10 refusals (not related, an
-    // undetermined scope, review needed, an earlier version, already marked
-    // or delivered, a changed export, the re-delivery branches, the export's
-    // own four) name no field.
-    (
-        "Choose the kind of artifact to generate.",
-        crate::artifacts::DRAFT_KIND,
-    ),
-    (
-        "Remove control characters from the artifact kind.",
-        crate::artifacts::DRAFT_KIND,
-    ),
-    (
-        "Choose PRD, UX, Architecture, Epic or Story.",
-        crate::artifacts::DRAFT_KIND,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[0],
-        crate::artifacts::handoff::TARGET_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[1],
-        crate::artifacts::handoff::TARGET_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[2],
-        crate::artifacts::handoff::TARGET_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[0],
-        crate::artifacts::handoff::PURPOSE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[1],
-        crate::artifacts::handoff::PURPOSE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[2],
-        crate::artifacts::handoff::PURPOSE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_NO_ITEMS,
-        crate::artifacts::handoff::ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TOO_MANY_ITEMS,
-        crate::artifacts::handoff::ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_DUPLICATE_ITEM,
-        crate::artifacts::handoff::ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_SELECTION_CHANGED,
-        crate::artifacts::handoff::ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TOO_LARGE,
-        crate::artifacts::handoff::ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_ENTER_DELIVERY_DATE,
-        crate::artifacts::handoff::DELIVERY_DATE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_DELIVERED_IN_FUTURE,
-        crate::artifacts::handoff::DELIVERY_DATE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_DELIVERED_BEFORE_EXPORT,
-        crate::artifacts::handoff::DELIVERY_DATE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_CONFIRM_FILE,
-        crate::artifacts::handoff::DELIVERY_CONFIRM_FIELD,
-    ),
-    // S-11 question and statement forms: the client relay service's
-    // sentences, tied to the field of the form that draws it (a question;
-    // an answer, an opinion, a later statement; a correction; a relay; a no
-    // response). The reason sentences the correction and the no response
-    // share name each form's own reason, chosen by what the form draws.
-    (
-        "Enter the question for the client.",
-        crate::client_relay::QUESTION_FIELD,
-    ),
-    (
-        "Remove control characters from the question.",
-        crate::client_relay::QUESTION_FIELD,
-    ),
-    (
-        "Keep the question to 1000 characters or fewer.",
-        crate::client_relay::QUESTION_FIELD,
-    ),
-    (
-        "Enter the client's words.",
-        crate::client_relay::QUOTE_FIELD,
-    ),
-    (
-        "Remove control characters from the client's words.",
-        crate::client_relay::QUOTE_FIELD,
-    ),
-    (
-        "Keep the client's words to 4000 characters or fewer.",
-        crate::client_relay::QUOTE_FIELD,
-    ),
-    (
-        "Nothing to correct: change the client's words, who said it, the channel or the date.",
-        crate::client_relay::QUOTE_FIELD,
-    ),
-    ("Enter who said it.", crate::client_relay::SPEAKER_FIELD),
-    (
-        "Remove control characters and line breaks from who said it.",
-        crate::client_relay::SPEAKER_FIELD,
-    ),
-    (
-        "Keep who said it to 120 characters or fewer.",
-        crate::client_relay::SPEAKER_FIELD,
-    ),
-    ("Choose the channel.", crate::client_relay::CHANNEL_FIELD),
-    (
-        "Enter the date the client said it as YYYY-MM-DD.",
-        crate::client_relay::SAID_ON_FIELD,
-    ),
-    (
-        "The date the client said it cannot be later than today.",
-        crate::client_relay::SAID_ON_FIELD,
-    ),
-    (
-        "Mark at most 8 records the client's words change.",
-        crate::client_relay::CHANGES_FIELD,
-    ),
-    (
-        "Choose what the client's words change from this topic's claims, invariants and decision.",
-        crate::client_relay::CHANGES_FIELD,
-    ),
-    (
-        "Mark each claim, invariant or the decision only once.",
-        crate::client_relay::CHANGES_FIELD,
-    ),
-    (
-        "Give the reason for the correction.",
-        crate::client_relay::CORRECTION_REASON_FIELD,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::client_relay::CORRECTION_REASON_FIELD,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::client_relay::CORRECTION_REASON_FIELD,
-    ),
-    (
-        "Enter the date the question was relayed as YYYY-MM-DD.",
-        crate::client_relay::RELAYED_ON_FIELD,
-    ),
-    (
-        "The date the question was relayed cannot be later than today.",
-        crate::client_relay::RELAYED_ON_FIELD,
-    ),
-    (
-        "Enter why you are recording no response.",
-        crate::client_relay::NO_RESPONSE_REASON_FIELD,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::client_relay::NO_RESPONSE_REASON_FIELD,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::client_relay::NO_RESPONSE_REASON_FIELD,
-    ),
-    (
-        "Enter the date you checked for a response as YYYY-MM-DD.",
-        crate::client_relay::CHECKED_ON_FIELD,
-    ),
-    (
-        "The date you checked for a response cannot be earlier than the date of the latest relay.",
-        crate::client_relay::CHECKED_ON_FIELD,
-    ),
-    (
-        "The date you checked for a response cannot be later than today.",
-        crate::client_relay::CHECKED_ON_FIELD,
-    ),
-    // S-11 result relay and client response: the relay's day; the
-    // response's outcome, conditions, day, evidence, correction reason and
-    // marks (its words, speaker and channel share the statements' rows).
-    (
-        "Enter the date the result was relayed as YYYY-MM-DD.",
-        crate::client_relay::RELAYED_ON_FIELD,
-    ),
-    (
-        "The date the result was relayed cannot be earlier than the day this official version was officialized.",
-        crate::client_relay::RELAYED_ON_FIELD,
-    ),
-    (
-        "The date the result was relayed cannot be later than today.",
-        crate::client_relay::RELAYED_ON_FIELD,
-    ),
-    (
-        "Choose the client's response.",
-        crate::client_relay::OUTCOME_FIELD,
-    ),
-    (
-        "Enter the conditions the client stated.",
-        crate::client_relay::CONDITIONS_FIELD,
-    ),
-    (
-        "Remove control characters from the conditions.",
-        crate::client_relay::CONDITIONS_FIELD,
-    ),
-    (
-        "Keep the conditions to 2000 characters or fewer.",
-        crate::client_relay::CONDITIONS_FIELD,
-    ),
-    (
-        "Conditions apply only to an acceptance with conditions.",
-        crate::client_relay::CONDITIONS_FIELD,
-    ),
-    (
-        "Enter the date the client responded as YYYY-MM-DD.",
-        crate::client_relay::SAID_ON_FIELD,
-    ),
-    (
-        "The date the client responded cannot be earlier than the day the result was relayed.",
-        crate::client_relay::SAID_ON_FIELD,
-    ),
-    (
-        "Choose evidence from this topic's materials that every topic member can see.",
-        crate::client_relay::EVIDENCE_FIELD,
-    ),
-    (
-        "Enter why the record is corrected.",
-        crate::client_relay::REVIEW_REASON_FIELD,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::client_relay::REVIEW_REASON_FIELD,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::client_relay::REVIEW_REASON_FIELD,
-    ),
-    (
-        "Mark what the client's response changes only when the client did not accept or requested changes.",
-        crate::client_relay::REVIEW_CHANGES_FIELD,
-    ),
-    (
-        "Mark at most 8 records the client's words change.",
-        crate::client_relay::REVIEW_CHANGES_FIELD,
-    ),
-    (
-        "Choose what the client's words change from this topic's claims, invariants and decision.",
-        crate::client_relay::REVIEW_CHANGES_FIELD,
-    ),
-    (
-        "Mark each claim, invariant or the decision only once.",
-        crate::client_relay::REVIEW_CHANGES_FIELD,
-    ),
-    // S-12: the sharing default's audience, on the form of each scope.
-    (
-        "Choose Only me or Topic members.",
-        crate::sharing_policy::WORKSPACE_AUDIENCE_FIELD,
-    ),
-    (
-        "Choose Only me or Topic members.",
-        crate::sharing_policy::TOPIC_AUDIENCE_FIELD,
-    ),
-];
-
-/// Server messages naming a configured limit (`<prefix><N> characters`), linked
-/// to their field whatever `N` the input budget sets. The interpretation limit
-/// names the image's or the offline record's control, whichever the form renders.
-pub(crate) const SERVER_LIMIT_ERRORS: &[(&str, &str)] = &[
-    ("The interpretation exceeds ", INTERPRETATION),
-    ("The position exceeds ", POSITION),
-    ("The participation context exceeds ", PARTICIPATION_CONTEXT),
-    ("The quote exceeds ", DIRECT_QUOTE),
-    ("The interpretation exceeds ", RECORDER_INTERPRETATION),
-    ("The reason exceeds ", MISSING_REASON),
-];
 
 /// The first `rendered` field a limit message names.
 pub(crate) fn limit_error_field(
     message: &str,
     rendered: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
-    SERVER_LIMIT_ERRORS.iter().find_map(|(prefix, field)| {
-        message
-            .strip_prefix(prefix)
-            .and_then(|rest| rest.strip_suffix(" characters"))
-            .is_some_and(|limit| !limit.is_empty() && limit.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(*field)
-            .filter(|field| rendered(field))
-    })
+    crate::machine_text::SERVER_LIMIT_ERRORS
+        .iter()
+        .find_map(|(prefix, field)| {
+            message
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(crate::machine_text::LIMIT_CHARACTERS_SUFFIX))
+                .is_some_and(|limit| !limit.is_empty() && limit.bytes().all(|b| b.is_ascii_digit()))
+                .then_some(*field)
+                .filter(|field| rendered(field))
+        })
 }
 
 /// The field a server refusal's sentence names, through the one table
@@ -1634,7 +841,7 @@ pub(crate) fn server_field_name(
     message: &str,
     accepts: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
-    SERVER_FIELD_ERRORS
+    crate::machine_text::SERVER_FIELD_ERRORS
         .iter()
         .find(|(text, field)| *text == message && accepts(field))
         .map(|(_, field)| *field)
@@ -1659,7 +866,7 @@ mod tests {
 
     #[test]
     fn server_errors_link_only_exact_messages_to_rendered_fields() {
-        for (message, _) in SERVER_FIELD_ERRORS {
+        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
             // Every authoring form reads the same table through its own spec,
             // and its rendered form must show the message on the field's
             // control: a row no form draws is unreachable.
@@ -1685,13 +892,19 @@ mod tests {
         for (message, field) in [
             (
                 "an if-premise cannot become a verified fact directly",
-                VERIFICATION_STATE,
+                crate::machine_text::VERIFICATION_STATE,
             ),
-            ("a claim cannot relate to itself", TO_CLAIM),
-            ("this claim relation already exists", TO_CLAIM),
+            (
+                "a claim cannot relate to itself",
+                crate::machine_text::TO_CLAIM,
+            ),
+            (
+                "this claim relation already exists",
+                crate::machine_text::TO_CLAIM,
+            ),
         ] {
             assert!(
-                SERVER_FIELD_ERRORS.contains(&(message, field)),
+                crate::machine_text::SERVER_FIELD_ERRORS.contains(&(message, field)),
                 "no row for {message}"
             );
         }
@@ -1700,20 +913,29 @@ mod tests {
         // one "unavailable" sentence of before and the S-02 change reason are
         // shown on no S-06 form.
         for (message, field) in [
-            ("Enter why this is changed.", crate::concept::CHANGE_REASON),
+            (
+                "Enter why this is changed.",
+                crate::machine_text::CONCEPT_CHANGE_REASON,
+            ),
             (
                 "Remove control characters from the reason.",
-                crate::concept::CHANGE_REASON,
+                crate::machine_text::CONCEPT_CHANGE_REASON,
             ),
-            ("Enter the condition.", crate::concept::CONDITION),
+            (
+                "Enter the condition.",
+                crate::machine_text::CONCEPT_CONDITION,
+            ),
             (
                 ideapot_wire::concept::CONCEPT_TARGET_UNAVAILABLE,
-                crate::concept::LINKED_TARGET,
+                crate::machine_text::CONCEPT_LINKED_TARGET,
             ),
-            ("A meaning cannot be related to itself.", crate::concept::TO),
+            (
+                "A meaning cannot be related to itself.",
+                crate::machine_text::CONCEPT_TO,
+            ),
         ] {
             assert!(
-                SERVER_FIELD_ERRORS.contains(&(message, field)),
+                crate::machine_text::SERVER_FIELD_ERRORS.contains(&(message, field)),
                 "no row for {message}"
             );
             assert!(
@@ -1737,7 +959,7 @@ mod tests {
             "Choose a .md, .pdf or .docx file",
             "Choose a .pdf or .docx file for an uploaded original",
         ] {
-            assert!(!SERVER_FIELD_ERRORS
+            assert!(!crate::machine_text::SERVER_FIELD_ERRORS
                 .iter()
                 .any(|(text, _)| *text == replaced));
         }
@@ -1757,7 +979,7 @@ mod tests {
         // A limit sentence is tied by its prefix whatever limit the budget sets.
         assert_eq!(
             limit_error_field("The interpretation exceeds 4000 characters", |_| true),
-            Some(INTERPRETATION)
+            Some(crate::machine_text::INTERPRETATION)
         );
         assert_eq!(
             limit_error_field("The interpretation exceeds many characters", |_| true),
@@ -1769,31 +991,28 @@ mod tests {
     /// update, a mark, the choice of a handoff, a delivery's record), with
     /// the field names each draws.
     const S10_FORMS: [&[&str]; 5] = [
-        &[crate::artifacts::DRAFT_KIND],
+        &[crate::machine_text::ARTIFACTS_DRAFT_KIND],
         &[],
         &[],
         &[
-            crate::artifacts::handoff::TARGET_FIELD,
-            crate::artifacts::handoff::PURPOSE_FIELD,
-            crate::artifacts::handoff::ITEMS_FIELD,
+            crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD,
+            crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD,
+            crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
         ],
         &[
-            crate::artifacts::handoff::DELIVERY_DATE_FIELD,
-            crate::artifacts::handoff::DELIVERY_CONFIRM_FIELD,
+            crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD,
+            crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_CONFIRM_FIELD,
         ],
     ];
 
     /// Every S-10 server sentence a form ties to a field, written out form by
     /// form (in [`S10_FORMS`]' order): the field it is shown on.
     fn s10_expected() -> Vec<(&'static str, [Option<&'static str>; 5])> {
-        use crate::artifacts::handoff::{
-            DELIVERY_CONFIRM_FIELD, DELIVERY_DATE_FIELD, ITEMS_FIELD, PURPOSE_FIELD, TARGET_FIELD,
-        };
         use ideapot_wire::delivery::*;
         let generate = |field| [Some(field), None, None, None, None];
         let choose = |field| [None, None, None, Some(field), None];
         let delivery = |field| [None, None, None, None, Some(field)];
-        let kind = crate::artifacts::DRAFT_KIND;
+        let kind = crate::machine_text::ARTIFACTS_DRAFT_KIND;
         vec![
             ("Choose the kind of artifact to generate.", generate(kind)),
             (
@@ -1804,24 +1023,66 @@ mod tests {
                 "Choose PRD, UX, Architecture, Epic or Story.",
                 generate(kind),
             ),
-            (HANDOFF_TARGET_MESSAGES[0], choose(TARGET_FIELD)),
-            (HANDOFF_TARGET_MESSAGES[1], choose(TARGET_FIELD)),
-            (HANDOFF_TARGET_MESSAGES[2], choose(TARGET_FIELD)),
-            (HANDOFF_PURPOSE_MESSAGES[0], choose(PURPOSE_FIELD)),
-            (HANDOFF_PURPOSE_MESSAGES[1], choose(PURPOSE_FIELD)),
-            (HANDOFF_PURPOSE_MESSAGES[2], choose(PURPOSE_FIELD)),
-            (HANDOFF_NO_ITEMS, choose(ITEMS_FIELD)),
-            (HANDOFF_TOO_MANY_ITEMS, choose(ITEMS_FIELD)),
-            (HANDOFF_DUPLICATE_ITEM, choose(ITEMS_FIELD)),
-            (HANDOFF_SELECTION_CHANGED, choose(ITEMS_FIELD)),
-            (HANDOFF_TOO_LARGE, choose(ITEMS_FIELD)),
-            (HANDOFF_ENTER_DELIVERY_DATE, delivery(DELIVERY_DATE_FIELD)),
-            (HANDOFF_DELIVERED_IN_FUTURE, delivery(DELIVERY_DATE_FIELD)),
+            (
+                HANDOFF_TARGET_MESSAGES[0],
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD),
+            ),
+            (
+                HANDOFF_TARGET_MESSAGES[1],
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD),
+            ),
+            (
+                HANDOFF_TARGET_MESSAGES[2],
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD),
+            ),
+            (
+                HANDOFF_PURPOSE_MESSAGES[0],
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD),
+            ),
+            (
+                HANDOFF_PURPOSE_MESSAGES[1],
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD),
+            ),
+            (
+                HANDOFF_PURPOSE_MESSAGES[2],
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD),
+            ),
+            (
+                HANDOFF_NO_ITEMS,
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
+            ),
+            (
+                HANDOFF_TOO_MANY_ITEMS,
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
+            ),
+            (
+                HANDOFF_DUPLICATE_ITEM,
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
+            ),
+            (
+                HANDOFF_SELECTION_CHANGED,
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
+            ),
+            (
+                HANDOFF_TOO_LARGE,
+                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
+            ),
+            (
+                HANDOFF_ENTER_DELIVERY_DATE,
+                delivery(crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD),
+            ),
+            (
+                HANDOFF_DELIVERED_IN_FUTURE,
+                delivery(crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD),
+            ),
             (
                 HANDOFF_DELIVERED_BEFORE_EXPORT,
-                delivery(DELIVERY_DATE_FIELD),
+                delivery(crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD),
             ),
-            (HANDOFF_CONFIRM_FILE, delivery(DELIVERY_CONFIRM_FIELD)),
+            (
+                HANDOFF_CONFIRM_FILE,
+                delivery(crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_CONFIRM_FIELD),
+            ),
         ]
     }
 
@@ -1844,7 +1105,7 @@ mod tests {
             .iter()
             .flat_map(|form| form.iter().copied())
             .collect();
-        let mut rows: Vec<&str> = SERVER_FIELD_ERRORS
+        let mut rows: Vec<&str> = crate::machine_text::SERVER_FIELD_ERRORS
             .iter()
             .filter(|(_, field)| s10_fields.contains(field))
             .map(|(message, _)| *message)
@@ -1875,7 +1136,7 @@ mod tests {
         assert_eq!(
             tied(
                 ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[0],
-                &[PURPOSE]
+                &[crate::machine_text::PURPOSE]
             ),
             None
         );
@@ -1959,8 +1220,8 @@ mod tests {
             extraction: extraction.map(Into::into),
             extraction_reason: None,
             has_original: extraction.is_some(),
-            unconfirmed: extraction == Some(UNCONFIRMED_EXTRACTION),
-            excluded: extraction == Some(UNCONFIRMED_EXTRACTION),
+            unconfirmed: extraction == Some(crate::machine_text::UNCONFIRMED_EXTRACTION),
+            excluded: extraction == Some(crate::machine_text::UNCONFIRMED_EXTRACTION),
             can_withdraw: true,
             can_report_access_lost: true,
             withdrawal: None,
@@ -1974,13 +1235,15 @@ mod tests {
             ..material(None)
         };
         assert!(!citable(&unavailable));
-        assert!(citable(&material(Some(EXTRACTED))));
-        assert!(!citable(&material(Some(UNCONFIRMED_EXTRACTION))));
+        assert!(citable(&material(Some(crate::machine_text::EXTRACTED))));
+        assert!(!citable(&material(Some(
+            crate::machine_text::UNCONFIRMED_EXTRACTION
+        ))));
         // An image is always an unconfirmed contributor interpretation.
         let image = MaterialWire {
             channel: "Image".into(),
             extraction_reason: Some("Interpretation entered by a contributor; not verified".into()),
-            ..material(Some(UNCONFIRMED_EXTRACTION))
+            ..material(Some(crate::machine_text::UNCONFIRMED_EXTRACTION))
         };
         assert!(!citable(&image));
         // The server's judgment decides, not the extraction label: an offline
@@ -2010,6 +1273,7 @@ mod tests {
 
     #[test]
     fn authored_dates_round_trip_through_utc_microseconds() {
+        let t = crate::i18n::Text::english();
         assert_eq!(date_micros("1970-01-01"), Some(0));
         assert_eq!(date_micros("1969-12-31"), Some(-86_400_000_000));
         for date in [
@@ -2019,7 +1283,10 @@ mod tests {
             "2026-10-17",
             "1600-01-01",
         ] {
-            assert_eq!(utc_date(date_micros(date).unwrap()), format!("{date} UTC"));
+            assert_eq!(
+                utc_date(date_micros(date).unwrap(), &t),
+                format!("{date} UTC")
+            );
         }
         assert_eq!(date_micros("2026-13-01"), None);
         assert_eq!(date_micros("not a date"), None);
@@ -2138,6 +1405,7 @@ mod invariant_history_tests {
 
     #[test]
     fn history_renders_each_versions_values_actor_time_and_only_recorded_reasons() {
+        let t = crate::i18n::Text::english();
         let mut vdom = VirtualDom::new(|| {
             rsx! {
                 InvariantHistory {
@@ -2184,8 +1452,8 @@ mod invariant_history_tests {
         ] {
             assert!(html.contains(text), "missing {text}");
         }
-        assert!(html.contains(&utc(1_700_000_000_000_000)));
-        assert!(html.contains(&utc(1_700_000_001_000_000)));
+        assert!(html.contains(&utc(1_700_000_000_000_000, &t)));
+        assert!(html.contains(&utc(1_700_000_001_000_000, &t)));
         assert_eq!(html.matches("Reason:").count(), 1);
         // Only a revision (version 2 and later) links to S-09, after its own lines.
         let link = "<a class=\"link-control\" href=\"/topics/00000000-0000-0000-0000-000000000007/impact\">Review the impact</a>";

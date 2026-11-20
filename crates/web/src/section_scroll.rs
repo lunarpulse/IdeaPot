@@ -16,9 +16,7 @@ pub(crate) fn scroll_into_view_when_drawn(id: &str) {
 /// is given up without choosing the exploration view: the mode is not a
 /// reason to change what the reader is looking at.
 fn scroll_into_view_script(id: &str) -> String {
-    format!(
-        "let tries = 0; let revealed = false; const timer = setInterval(() => {{ const section = document.getElementById('{id}'); if (section && section.closest('[hidden]')) {{ if (section.closest('[data-work-mode-hidden]')) {{ clearInterval(timer); return; }} if (!revealed) {{ revealed = true; document.getElementById('view-exploration')?.click(); }} if (++tries > 40) {{ clearInterval(timer); }} }} else if (section) {{ section.scrollIntoView(); clearInterval(timer); }} else if (++tries > 40) {{ clearInterval(timer); }} }}, 50);"
-    )
+    format!(crate::machine_text::JS_SCROLL_INTO_VIEW_SCRIPT!(), id = id)
 }
 
 /// Scrolls to the element the address's fragment names, as soon as it is
@@ -27,19 +25,19 @@ fn scroll_into_view_script(id: &str) -> String {
 /// jump finds nothing. A target inside hidden content (the official view)
 /// chooses the exploration view first, as `scroll_into_view_when_drawn` does.
 pub(crate) fn scroll_to_location_hash_when_drawn() {
-    let _ = document::eval(LOCATION_HASH_SCRIPT);
+    let _ = document::eval(crate::machine_text::JS_LOCATION_HASH_SCRIPT);
 }
-
-/// The fragment script; like [`scroll_into_view_script`] it gives up a target
-/// the simple view hides.
-const LOCATION_HASH_SCRIPT: &str = "const id = decodeURIComponent(location.hash.slice(1)); if (id) { let tries = 0; let revealed = false; const timer = setInterval(() => { const target = document.getElementById(id); if (target && target.closest('[hidden]')) { if (target.closest('[data-work-mode-hidden]')) { clearInterval(timer); return; } if (!revealed) { revealed = true; document.getElementById('view-exploration')?.click(); } if (++tries > 40) { clearInterval(timer); } } else if (target) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }";
 
 /// Whether the element is shown: no ancestor (or the element) carries the
 /// `hidden` attribute, which is how the official view keeps exploration
 /// content mounted.
 #[cfg(feature = "web")]
 pub(crate) fn is_shown(element: &web_sys::Element) -> bool {
-    element.closest("[hidden]").ok().flatten().is_none()
+    element
+        .closest(crate::machine_text::HIDDEN_SELECTOR)
+        .ok()
+        .flatten()
+        .is_none()
 }
 
 /// Focuses the first field (text field, input or choice) inside the element
@@ -67,7 +65,8 @@ pub(crate) fn focus_first_field_when_shown(container_id: &str) {
 /// field. A control the focus does not land on hands it to the next one.
 fn focus_first_field_script(container_id: &str) -> String {
     format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const container = document.getElementById('{container_id}'); if (!container) return; const usable = control => !control.matches(':disabled') && !control.closest('[hidden]') && (control.checkVisibility ? control.checkVisibility({{ visibilityProperty: true }}) : control.getClientRects().length > 0); const radios = name => [...container.querySelectorAll('input[type=radio]:not([disabled])')].filter(radio => radio.name === name && usable(radio)); for (const control of container.querySelectorAll('textarea, input, select')) {{ if (!usable(control)) continue; if (control.type === 'radio') {{ const group = radios(control.name); const chosen = group.find(radio => radio.checked); if ((chosen ?? group[0]) !== control) continue; }} control.focus(); if (document.activeElement === control) return; }} }}));"
+        crate::machine_text::JS_FOCUS_FIRST_FIELD_SCRIPT!(),
+        container_id = container_id
     )
 }
 
@@ -77,9 +76,7 @@ fn focus_first_field_script(container_id: &str) -> String {
 /// leave it on the submit), or the group itself when it has none (a group
 /// marked invalid takes the focus programmatically).
 fn focus_field_script(id: &str) -> String {
-    format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const field = document.getElementById('{id}'); const target = field && (field.matches('input, select, textarea') ? field : (field.querySelector('input:not([disabled])') ?? field)); target?.focus(); }}));"
-    )
+    format!(crate::machine_text::JS_FOCUS_FIELD_SCRIPT!(), id = id)
 }
 
 /// Focuses the form control `id` once the renderer has drawn its error state
@@ -100,13 +97,18 @@ pub(crate) fn focus_field_when_drawn(id: &str) {
 /// focuses what a later mount of the screen has drawn.
 fn focus_when_shown_script(id: &str, scope: &str) -> String {
     format!(
-        "const scopes = (window.__ideapotFocusScopes ??= {{}}); const epoch = (scopes['{scope}'] ??= 0); requestAnimationFrame(() => requestAnimationFrame(() => {{ if (scopes['{scope}'] !== epoch) {{ dioxus.send(false); return; }} const element = document.getElementById('{id}'); if (!element || element.closest('[hidden]')) {{ dioxus.send(false); return; }} const editing = document.activeElement; if (editing && editing !== element && editing.matches('textarea, select, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]):not([type=file])') && !editing.closest('[hidden]')) {{ dioxus.send(true); return; }} for (let d = element.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; element.focus(); dioxus.send(document.activeElement === element); }}));"
+        crate::machine_text::JS_FOCUS_WHEN_SHOWN_SCRIPT!(),
+        id = id,
+        scope = scope
     )
 }
 
 /// The script that ends every attempt of `scope` that has not run yet.
 fn cancel_focus_script(scope: &str) -> String {
-    format!("delete window.__ideapotFocusScopes?.['{scope}'];")
+    format!(
+        crate::machine_text::JS_CANCEL_FOCUS_SCRIPT!(),
+        scope = scope
+    )
 }
 
 static NEXT_FOCUS_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -196,7 +198,8 @@ fn focus_first_present_script(ids: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "requestAnimationFrame(() => requestAnimationFrame(() => {{ for (const id of [{list}]) {{ const element = document.getElementById(id); if (element && !element.closest('[hidden]')) {{ element.focus(); if (document.activeElement === element) return; }} }} }}));"
+        crate::machine_text::JS_FOCUS_FIRST_PRESENT_SCRIPT!(),
+        list = list
     )
 }
 
@@ -213,11 +216,8 @@ pub(crate) fn focus_first_present_when_settled(ids: &[&str]) {
 /// `hashchange`, then scrolls to the record once it exists. The handler is
 /// bound once per document; each call re-points it at the current screen.
 pub(crate) fn reveal_fragment_in_relied_evidence() {
-    let _ = document::eval(REVEAL_SCRIPT);
+    let _ = document::eval(crate::machine_text::JS_REVEAL_SCRIPT);
 }
-
-/// The reveal script; it too leaves a target the simple view hides alone.
-const REVEAL_SCRIPT: &str = "window.__ipReveal = (explicit) => { const id = explicit || decodeURIComponent(location.hash.slice(1)); if (!(id.startsWith('claim-') || id.startsWith('objection-'))) return; const details = document.getElementById('relied-evidence'); if (!details) return; if (details.closest('[hidden]')) { if (details.closest('[data-work-mode-hidden]')) return; document.getElementById('view-exploration')?.click(); } details.open = true; let tries = 0; const timer = setInterval(() => { const target = document.getElementById(id); if (target) { for (let d = target.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true; } if (target && target.getClientRects().length > 0) { target.scrollIntoView(); clearInterval(timer); } else if (++tries > 40) { clearInterval(timer); } }, 50); }; if (!window.__ipRevealBound) { window.__ipRevealBound = true; window.addEventListener('hashchange', () => window.__ipReveal && window.__ipReveal()); } window.__ipReveal();";
 
 /// Opens the evidence disclosure for the record `id` and scrolls to it.
 pub(crate) fn reveal_record_in_relied_evidence(id: &str) {
@@ -236,7 +236,7 @@ pub(crate) fn remember_work_mode(mode: crate::work_mode::WorkMode) {
 
 fn remember_work_mode_script(mode: crate::work_mode::WorkMode) -> String {
     format!(
-        "document.cookie = '{}=' + '{}' + '; Path=/; Max-Age=31536000; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');",
+        crate::machine_text::JS_REMEMBER_WORK_MODE_SCRIPT!(),
         crate::work_mode::WORK_MODE_COOKIE,
         mode.tag()
     )
@@ -500,8 +500,8 @@ mod tests {
     fn a_target_hidden_by_the_simple_view_does_not_switch_the_content_view() {
         for script in [
             scroll_into_view_script("a-form"),
-            LOCATION_HASH_SCRIPT.to_owned(),
-            REVEAL_SCRIPT.to_owned(),
+            crate::machine_text::JS_LOCATION_HASH_SCRIPT.to_owned(),
+            crate::machine_text::JS_REVEAL_SCRIPT.to_owned(),
         ] {
             let guard = script
                 .find("closest('[data-work-mode-hidden]')")

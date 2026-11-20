@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
-  attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, commandId, confirmNoChange, conflict, decisionPanel, differ, events, executionCommit,
+  noSurfaceCodes, attentionRead, attentionReasons, checkUnderstanding, cliLive, closedByOfficial, commandId, confirmNoChange, conflict, decisionPanel, differ, events, executionCommit,
   executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, formOpener, formOutcome, formRegion, formStatus, formUnknown, goToArea,
   haltedClosed, haltedOpen, haltedState, holds, impactChange, impactSubmit, live, missing, officialContent, officialize, officialTopic, openDecision, openHeading,
   openImpactReview, openOfficialView, openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationPanel, recordProgress,
@@ -177,7 +177,7 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
       const first = list.items.find(item => item.reason === haltedReason(1, 1, 1))!;
       expect(first.links).toEqual([
         { label: "Open execution", anchor: "execution-1" },
-        { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" },
+        { label: "Review the impact", anchor: `impact-change-v${t}`, screen: "impact" },
       ]);
     }
     // The unrelated member's notifications for this topic name the execution, agreement and topic changes, nothing more.
@@ -187,6 +187,7 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     }, cliLive).toBe(true);
     // The unrelated member sees the halted execution (above) but gets no request item.
     const bystander = await openTopicAttention<AttentionList>(consultant, topic);
+    await noSurfaceCodes(consultant);
     await goToArea(consultant, "impact");
     await expect(executionItem(consultant, 1)).toHaveAttribute("data-execution-state", "halted");
     expect(executionReasons(bystander)).toEqual([]);
@@ -300,8 +301,10 @@ test("a halted execution resumes only on every required judge's Resume after the
 
     // The observer still has the request item; the owner, who stated in this round, has none (after the positive item).
     const observerItems = await openTopicAttention<AttentionList>(observer, topic);
+    await noSurfaceCodes(observer);
     expect(executionReasons(observerItems)).toEqual([haltedReason(1, 1, 1)]);
     expect(executionReasons(await openTopicAttention<AttentionList>(owner, topic))).toEqual([]);
+    await noSurfaceCodes(owner);
 
     // Different judgments stay pending (the executions are on the impact area).
     for (const page of fixture.pages) await goToArea(page, "impact");

@@ -70,11 +70,11 @@ pub(crate) fn record_heading(item: &ReconsiderationWire) -> Msg {
     }
 }
 
-pub(crate) fn opened_line(item: &ReconsiderationWire) -> Msg {
+pub(crate) fn opened_line(item: &ReconsiderationWire, t: &crate::i18n::Text) -> Msg {
     Msg::ReconsiderationOpenedLine {
         agreed: item.agreed_topic_version,
         opened: item.opened_topic_version,
-        at: utc(item.opened_at_micros),
+        at: utc(item.opened_at_micros, t),
     }
 }
 
@@ -105,7 +105,7 @@ pub(crate) fn confirmation_line(
             member: confirmation.member.clone(),
             reason: confirmation.reason.clone(),
             topic_version: confirmation.topic_version,
-            at: utc(confirmation.confirmed_at_micros),
+            at: utc(confirmation.confirmed_at_micros, &t),
         })
         .into_owned();
     if confirmation.counts {
@@ -142,7 +142,7 @@ pub fn ReconsiderationRecords(
             for item in items.iter() {
                 li { key: "{item.reconsideration}", id: "{prefix}-reconsideration-{item.reconsideration}", "data-reconsideration-state": state_attr(item.status),
                     {t.get(record_heading(item)).into_owned()}
-                    p { {t.get(opened_line(item)).into_owned()} }
+                    p { {t.get(opened_line(item, &t)).into_owned()} }
                     h4 { class: "type-label", "{t.get(Msg::CausesHeading)}" }
                     ol { for (index, cause) in item.causes.iter().enumerate() { li { key: "{index}", "data-opened": "{cause.opened}", {t.get(cause_line(cause)).into_owned()} } } }
                     if !item.confirmations.is_empty() {

@@ -273,7 +273,7 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
                         problem.set(Some(Msg::SentFailed));
                     } else if error
                         .to_string()
-                        .contains(crate::expert_request::NO_LONGER_OPEN)
+                        .contains(crate::machine_text::NO_LONGER_OPEN)
                     {
                         // The exchange moved on: nothing to withdraw, the list reads again.
                         problem.set(Some(Msg::RequestAlreadyResponded));
@@ -310,13 +310,13 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
                 Err(error) => {
                     let text = error.to_string();
                     problem.set(Some(
-                        if text.contains(crate::expert_request::NO_LONGER_OPEN) {
+                        if text.contains(crate::machine_text::NO_LONGER_OPEN) {
                             Msg::AnswerNotOpen
                         } else {
                             Msg::AnswerNotWithdrawn
                         },
                     ));
-                    if text.contains(crate::expert_request::NO_ANSWER_TO_WITHDRAW) {
+                    if text.contains(crate::machine_text::NO_ANSWER_TO_WITHDRAW) {
                         // There is nothing to withdraw any more: the list reads again.
                         withdrawals.write().remove(&key);
                         close_own_form(open, key, IncomingForm::WithdrawAnswer);
@@ -729,7 +729,7 @@ fn SentResponseLines(anchor: String, expert: String, response: ExpertResponseWir
                 }
                 p { class: "pre-wrap", {t.get(Msg::ExpertAnswerLine { text: answer.clone() }).into_owned()} }
                 if let (Some(version), Some(at)) = (response.context_topic_version, response.responded_at_micros) {
-                    p { {t.get(Msg::AnsweredAtVersionAt { version, at: utc(at) }).into_owned()} }
+                    p { {t.get(Msg::AnsweredAtVersionAt { version, at: utc(at, &t) }).into_owned()} }
                 }
             },
             _ => rsx! {
@@ -1238,7 +1238,7 @@ fn IncomingExpertRequestItem(
             p {
                 {t.get(Msg::IncomingAsked {
                     version: request.context_topic_version,
-                    sent: utc(request.sent_at_micros),
+                    sent: utc(request.sent_at_micros, &t),
                 }).into_owned()}
             }
             match &request.response {
@@ -1254,7 +1254,7 @@ fn IncomingExpertRequestItem(
                             p { class: "pre-wrap", {t.get(Msg::YourAnswerLine { text: text.clone() }).into_owned()} }
                         }
                         if let (Some(version), Some(at)) = (response.context_topic_version, response.responded_at_micros) {
-                            p { {t.get(Msg::AnsweredAtVersionAt { version, at: utc(at) }).into_owned()} }
+                            p { {t.get(Msg::AnsweredAtVersionAt { version, at: utc(at, &t) }).into_owned()} }
                         }
                         div { class: "action-row",
                             ActionControl {

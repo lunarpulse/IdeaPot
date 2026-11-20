@@ -97,7 +97,7 @@ fn statement_detail(t: Text, statement: &ScopeStatementWire) -> String {
         judgment: t.get(judgment_text(statement.judgment)).into_owned(),
         reason: statement.reason.clone(),
         topic_version: statement.topic_version,
-        at: utc(statement.stated_at_micros),
+        at: utc(statement.stated_at_micros, &t),
     })
     .into_owned()
 }
@@ -136,7 +136,7 @@ fn decided_line(t: Text, statement: &ScopeStatementWire) -> Msg {
         judgment: t.get(judgment_text(statement.judgment)).into_owned(),
         reason: statement.reason.clone(),
         topic_version: statement.topic_version,
-        at: utc(statement.stated_at_micros),
+        at: utc(statement.stated_at_micros, &t),
     }
 }
 
@@ -207,7 +207,7 @@ pub(crate) fn ObjectionRecord(
         li { id: "{id}", "data-objection-status": status_attr(objection.status), class: "objection-record", tabindex: "-1",
             h4 { class: "type-label", {t.get(Msg::ScopeObjectionTitle { number: n, objector: objector.clone() }).into_owned()} }
             p {
-                {t.get(Msg::ScopeRaisedAt { topic_version: objection.raised_topic_version, at: utc(objection.raised_at_micros) }).into_owned()}
+                {t.get(Msg::ScopeRaisedAt { topic_version: objection.raised_topic_version, at: utc(objection.raised_at_micros, &t) }).into_owned()}
             }
             p { id: "{id}-impact", class: "pre-wrap",
                 {t.get(Msg::ScopeObjectionImpact { objector: objector.clone(), impact: objection.impact.clone() }).into_owned()}

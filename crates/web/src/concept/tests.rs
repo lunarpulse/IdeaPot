@@ -46,15 +46,42 @@ fn the_names_the_server_sentences_are_tied_to_are_the_fields_english_labels() {
     // catalog's labels, whose English is the same words.
     let en = crate::i18n::Text::english();
     for (name, label) in [
-        (TERM, crate::i18n::Msg::TermLabel),
-        (MEANING, crate::i18n::Msg::MeaningLabel),
-        (REASON, crate::i18n::Msg::CorrectionReasonLabel),
-        (SOURCES, crate::i18n::Msg::SourcesLabel),
-        (FROM, crate::i18n::Msg::FromMeaningLabel),
-        (RELATION_TYPE, crate::i18n::Msg::RelationTypeLabel),
-        (TO, crate::i18n::Msg::ToMeaningLabel),
-        (CONDITION, crate::i18n::Msg::ConditionOptionalLabel),
-        (LINKED_TARGET, crate::i18n::Msg::LinkedTargetLabel),
+        (
+            crate::machine_text::CONCEPT_TERM,
+            crate::i18n::Msg::TermLabel,
+        ),
+        (
+            crate::machine_text::CONCEPT_MEANING,
+            crate::i18n::Msg::MeaningLabel,
+        ),
+        (
+            crate::machine_text::CONCEPT_REASON,
+            crate::i18n::Msg::CorrectionReasonLabel,
+        ),
+        (
+            crate::machine_text::CONCEPT_SOURCES,
+            crate::i18n::Msg::SourcesLabel,
+        ),
+        (
+            crate::machine_text::CONCEPT_FROM,
+            crate::i18n::Msg::FromMeaningLabel,
+        ),
+        (
+            crate::machine_text::CONCEPT_RELATION_TYPE,
+            crate::i18n::Msg::RelationTypeLabel,
+        ),
+        (
+            crate::machine_text::CONCEPT_TO,
+            crate::i18n::Msg::ToMeaningLabel,
+        ),
+        (
+            crate::machine_text::CONCEPT_CONDITION,
+            crate::i18n::Msg::ConditionOptionalLabel,
+        ),
+        (
+            crate::machine_text::CONCEPT_LINKED_TARGET,
+            crate::i18n::Msg::LinkedTargetLabel,
+        ),
     ] {
         assert_eq!(name, en.get(label));
     }
@@ -62,9 +89,12 @@ fn the_names_the_server_sentences_are_tied_to_are_the_fields_english_labels() {
     // the table, so a relation's or link's change reason has its own.
     assert_eq!(
         en.get(crate::i18n::Msg::ChangeReasonLabel),
-        crate::workbench::CHANGE_REASON
+        crate::machine_text::CHANGE_REASON
     );
-    assert_ne!(CHANGE_REASON, crate::workbench::CHANGE_REASON);
+    assert_ne!(
+        crate::machine_text::CONCEPT_CHANGE_REASON,
+        crate::machine_text::CHANGE_REASON
+    );
     // And the limits the client rules mirror are the wire's.
     assert_eq!(
         (

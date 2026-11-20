@@ -19,10 +19,7 @@ use crate::wording_refinement::{
 use crate::wording_suggestions::{
     adoptable, adopted_refinement, adoption_step, next_request, AdoptionStep, WordingClarifications,
 };
-use crate::workbench::{
-    utc, BLOCK_AGREEMENT_MISSING, BLOCK_NOT_CURRENT, BLOCK_NO_DECISION, BLOCK_TOO_FEW,
-    CAUSE_MATERIAL_ACCESS_LOST, CAUSE_MATERIAL_WITHDRAWN,
-};
+use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::agreement::*;
@@ -69,9 +66,9 @@ fn service(
 pub async fn read_topic_agreement(topic_id: String) -> Result<TopicAgreementWire, ServerFnError> {
     let actor = crate::workbench::principal().await?;
     let actor_id = Uuid::parse_str(&actor.actor.id)
-        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
-    let topic_id =
-        Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let topic_id = Uuid::parse_str(&topic_id)
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
     service()?
         .read_reflected_with_premise_candidates(actor_id, topic_id)
         .await
@@ -85,9 +82,9 @@ pub async fn read_topic_agreement_reflected(
 ) -> Result<ideapot_wire::ReflectedReadWire<TopicAgreementWire>, ServerFnError> {
     let actor = crate::workbench::principal().await?;
     let actor_id = Uuid::parse_str(&actor.actor.id)
-        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
-    let topic_id =
-        Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let topic_id = Uuid::parse_str(&topic_id)
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
     let (value, position) = service()?
         .read_reflected_with_premise_candidates(actor_id, topic_id)
         .await
@@ -154,12 +151,12 @@ pub(crate) fn use_agreement_read(
 /// The sentence a consensus that is not reached blocks the preview with.
 fn block_text(reason: Option<&str>, topic_version: u64) -> Msg {
     match reason {
-        Some(BLOCK_NO_DECISION) => Msg::BlockNoDecision,
-        Some(BLOCK_TOO_FEW) => Msg::BlockTooFewMembers,
-        Some(BLOCK_NOT_CURRENT) => Msg::BlockStatementsNotCurrent {
+        Some(crate::machine_text::BLOCK_NO_DECISION) => Msg::BlockNoDecision,
+        Some(crate::machine_text::BLOCK_TOO_FEW) => Msg::BlockTooFewMembers,
+        Some(crate::machine_text::BLOCK_NOT_CURRENT) => Msg::BlockStatementsNotCurrent {
             version: topic_version,
         },
-        Some(BLOCK_AGREEMENT_MISSING) => Msg::BlockAgreementMissing,
+        Some(crate::machine_text::BLOCK_AGREEMENT_MISSING) => Msg::BlockAgreementMissing,
         _ => Msg::BlockAllAgreed,
     }
 }
@@ -456,7 +453,7 @@ fn AgreementBody(
                         review: decision.premise_review.clone(),
                         truncated: decision.premise_chain_truncated,
                     }
-                    p { "{decision.recorded_by} · {utc(decision.recorded_at_micros)}" }
+                    p { "{decision.recorded_by} · {utc(decision.recorded_at_micros, &t)}" }
                     if let Some(reason) = &decision.revision_reason {
                         p { {t.get(Msg::RevisionReasonLine { reason: reason.clone() }).into_owned()} }
                     }
@@ -473,7 +470,7 @@ fn AgreementBody(
                                     if !earlier.premises.is_empty() {
                                         p { "{premises_line(&earlier.premises, t)}" }
                                     }
-                                    p { "{earlier.recorded_by} · {utc(earlier.recorded_at_micros)}" }
+                                    p { "{earlier.recorded_by} · {utc(earlier.recorded_at_micros, &t)}" }
                                     if let Some(reason) = &earlier.revision_reason {
                                         p { {t.get(Msg::RevisionReasonLine { reason: reason.clone() }).into_owned()} }
                                     }
@@ -817,7 +814,7 @@ fn AgreementBody(
 fn history_stamp(record: &DecisionStatementHistoryWire, t: Text) -> String {
     t.get(Msg::TopicVersionAt {
         version: record.topic_version,
-        at: utc(record.recorded_at_micros),
+        at: utc(record.recorded_at_micros, &t),
     })
     .into_owned()
 }
@@ -848,9 +845,9 @@ fn OfficialStatus(
             {t.get(Msg::OfficialRecordLine { official_version: official.official_version, wording_version: official.wording_version, topic_version: official.topic_version }).into_owned()}
         }
         if let Some(OfficialAgreementStateWire::NotCurrent { agreed_topic_version }) = official.agreement {
-            p { id: "decision-official-not-current", "{not_current_line(official.official_version, agreed_topic_version)}" }
+            p { id: "decision-official-not-current", "{not_current_line(t, official.official_version, agreed_topic_version)}" }
         }
-        if let Some(line) = reconsideration.as_ref().and_then(closed_line) {
+        if let Some(line) = reconsideration.as_ref().and_then(|item| closed_line(t, item)) {
             p { id: "decision-reconsideration-closed", class: "focus-target", tabindex: "-1", "{line}" }
         }
     }
@@ -1033,12 +1030,12 @@ fn context_change_text(change: &ideapot_wire::agreement::ContextChangeWire, t: T
     let title = change.material_title.clone();
     let reason = change.reason.clone();
     let msg = match change.cause.as_ref().map(|cause| cause.kind.as_str()) {
-        Some(CAUSE_MATERIAL_WITHDRAWN) => Msg::ContextChangeWithdrawn {
+        Some(crate::machine_text::CAUSE_MATERIAL_WITHDRAWN) => Msg::ContextChangeWithdrawn {
             title,
             version: change.topic_version,
             reason,
         },
-        Some(CAUSE_MATERIAL_ACCESS_LOST) => Msg::ContextChangeAccessLost {
+        Some(crate::machine_text::CAUSE_MATERIAL_ACCESS_LOST) => Msg::ContextChangeAccessLost {
             title,
             version: change.topic_version,
             reason,

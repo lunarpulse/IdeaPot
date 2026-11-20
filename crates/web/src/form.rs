@@ -31,7 +31,7 @@ use ideapot_wire::{
     NotificationSettingsWire, SharingPolicyWire,
 };
 
-use crate::command::{failure, Command, Edited, Failure, Retry, CONFLICT, UNAVAILABLE};
+use crate::command::{failure, Command, Edited, Failure, Retry};
 use crate::context_header::{ContentView, TopicContext};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg};
@@ -160,7 +160,7 @@ pub(crate) fn classify(error: &ServerFnError) -> FormStatus {
     }
     match failure(error) {
         Failure::Unknown => FormStatus::Unknown,
-        Failure::Conflict => FormStatus::Conflict(CONFLICT.into()),
+        Failure::Conflict => FormStatus::Conflict(crate::machine_text::CONFLICT.into()),
         Failure::Rejected(text) => FormStatus::Rejected(text),
     }
 }
@@ -480,8 +480,8 @@ impl SharingScopeKey {
     /// The server's scope token of a save.
     pub(crate) fn token(self) -> &'static str {
         match self {
-            SharingScopeKey::Workspace => crate::sharing_policy::SCOPE_WORKSPACE,
-            SharingScopeKey::Topic => crate::sharing_policy::SCOPE_TOPIC,
+            SharingScopeKey::Workspace => crate::machine_text::SHARING_POLICY_SCOPE_WORKSPACE,
+            SharingScopeKey::Topic => crate::machine_text::SHARING_POLICY_SCOPE_TOPIC,
         }
     }
 
@@ -2073,7 +2073,7 @@ impl<S: FormSpec> FormModel<S> {
                     S::after_refusal(&mut self.draft, text);
                     // A final refusal recorded nothing: the next attempt is a
                     // new command. An unreachable topic says nothing about it.
-                    if S::forgets_refused() && text != UNAVAILABLE {
+                    if S::forgets_refused() && text != crate::machine_text::UNAVAILABLE {
                         self.retry.request = None;
                     }
                 }
@@ -2676,8 +2676,8 @@ pub(crate) mod tests {
             FormStatus::Rejected(_)
         ));
         assert_eq!(
-            classify(&plain(CONFLICT)),
-            FormStatus::Conflict(CONFLICT.into())
+            classify(&plain(crate::machine_text::CONFLICT)),
+            FormStatus::Conflict(crate::machine_text::CONFLICT.into())
         );
         assert_eq!(
             classify(&plain("Claim body is required")),
@@ -2708,7 +2708,7 @@ pub(crate) mod tests {
             FormStatus::Unknown,
             FormStatus::Invalid(2),
             FormStatus::Rejected("no".into()),
-            FormStatus::Conflict(CONFLICT.into()),
+            FormStatus::Conflict(crate::machine_text::CONFLICT.into()),
             FormStatus::UnconfirmedEdited,
             FormStatus::TopicUnavailable,
         ] {
@@ -2737,8 +2737,8 @@ pub(crate) mod tests {
         assert_eq!(FormStatus::Invalid(2).message(), Msg::FormInvalid(2));
         assert_eq!(FormStatus::Unknown.message(), Msg::FormUnknown);
         assert_eq!(
-            FormStatus::Conflict(CONFLICT.into()).message(),
-            Msg::FormRejected(CONFLICT.into())
+            FormStatus::Conflict(crate::machine_text::CONFLICT.into()).message(),
+            Msg::FormRejected(crate::machine_text::CONFLICT.into())
         );
         assert_eq!(FormStatus::UnconfirmedEdited.tone(), Tone::Warning);
         assert_eq!(FormStatus::Unknown.tone(), Tone::Error);
@@ -2990,7 +2990,7 @@ pub(crate) mod tests {
         sent(&mut model);
         let generation = model.generation;
         let conflict = ServerFnError::ServerError {
-            message: CONFLICT.into(),
+            message: crate::machine_text::CONFLICT.into(),
             code: 500,
             details: None,
         };
@@ -6198,7 +6198,7 @@ pub(crate) mod tests {
         let _ = doc_uploaded_and_sent(&mut model);
         let generation = model.generation;
         let conflict = ServerFnError::ServerError {
-            message: CONFLICT.into(),
+            message: crate::machine_text::CONFLICT.into(),
             code: 500,
             details: None,
         };
@@ -6237,7 +6237,7 @@ pub(crate) mod tests {
         sent(&mut note);
         let generation = note.generation;
         let conflict = ServerFnError::ServerError {
-            message: CONFLICT.into(),
+            message: crate::machine_text::CONFLICT.into(),
             code: 500,
             details: None,
         };
@@ -6262,7 +6262,7 @@ pub(crate) mod tests {
             plain("not found"),
             lost(),
             ServerFnError::ServerError {
-                message: CONFLICT.into(),
+                message: crate::machine_text::CONFLICT.into(),
                 code: 500,
                 details: None,
             },

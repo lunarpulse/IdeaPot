@@ -11,7 +11,6 @@
 use super::attempt::{command_failure, known_text, Attempt, CommandFailure, ReadState, Settled};
 use super::redelivery::is_branch_refusal;
 use crate::i18n::Msg;
-use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::delivery::*;
@@ -27,30 +26,31 @@ pub(crate) const DELIVERY_TEXTS: [&str; 6] = [
 ];
 
 /// `YYYY-MM-DD HH:MM UTC`.
-pub(crate) fn minute_utc(micros: i64) -> String {
-    let stamp = utc(micros);
-    match stamp.rsplit_once(':') {
-        Some((minute, _)) => format!("{minute} UTC"),
-        None => stamp,
+pub(crate) fn minute_utc(micros: i64, t: &crate::i18n::Text) -> String {
+    let mut stamp = crate::workbench::utc_value(micros);
+    if let Some(end) = stamp.rfind(':') {
+        stamp.truncate(end);
+        stamp.push_str(t.get(Msg::UtcSuffix).as_ref());
     }
+    stamp
 }
 
 /// `YYYY-MM-DD` of the UTC day.
 pub(crate) fn day_utc(micros: i64) -> String {
-    let stamp = utc(micros);
+    let stamp = crate::workbench::utc_value(micros);
     match stamp.split_once(' ') {
         Some((day, _)) => day.to_owned(),
         None => stamp,
     }
 }
 
-pub(crate) fn record_title(record: &HandoffExportRecordWire) -> Msg {
+pub(crate) fn record_title(record: &HandoffExportRecordWire, t: &crate::i18n::Text) -> Msg {
     Msg::RecordTitle {
         export: record.export,
         context_version: record.context_version,
         items: record.item_count,
         by: record.exported_by.clone(),
-        at: minute_utc(record.exported_at_micros),
+        at: minute_utc(record.exported_at_micros, t),
     }
 }
 

@@ -33,6 +33,7 @@ fn join_ids<const N: usize>(ids: [Option<String>; N]) -> Option<String> {
 /// is the same state when the reason is already said by an element the
 /// control is `described_by` (no second sentence is drawn).
 /// `pressed` makes it a toggle button (`aria-pressed`).
+/// An empty `id` omits the attribute; existing named controls keep their ids.
 ///
 /// The simple view (read-only, see `work_mode`) draws no action control — the
 /// button and its reason sentence are not drawn — unless the control
@@ -73,7 +74,7 @@ pub fn ActionControl(
     ]);
     rsx! {
         button {
-            id: "{id}",
+            id: (!id.is_empty()).then_some(id.as_str()),
             "data-component": "action-control",
             r#type: if submit { "submit" } else { "button" },
             class: match (kind, blocked) {
@@ -536,6 +537,22 @@ mod tests {
         rsx! {
             ActionControl { id: "go", label: "Go", kind: ActionKind::Primary }
         }
+    }
+
+    #[test]
+    fn action_control_omits_only_an_empty_identifier() {
+        let named = render_root(Plain);
+        assert!(named.contains("id=\"go\""), "{named}");
+        let unnamed = render_root(|| {
+            rsx! {
+                ActionControl { id: "", label: "Read", kind: ActionKind::Secondary }
+            }
+        });
+        assert!(
+            unnamed.contains("data-component=\"action-control\""),
+            "{unnamed}"
+        );
+        assert!(!unnamed.contains("id=\""), "{unnamed}");
     }
 
     #[component]

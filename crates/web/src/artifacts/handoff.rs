@@ -57,15 +57,6 @@ pub(crate) const REFRESH_KINDS: &[ChangeKind] = &[
     ChangeKind::Delivery,
 ];
 
-/// The field names `SERVER_FIELD_ERRORS` ties the handoff rules to (keys,
-/// never drawn: each control's label is the catalog's). The purpose's key is
-/// its own, so the topic purpose form never takes a handoff refusal.
-pub(crate) const TARGET_FIELD: &str = "External target";
-pub(crate) const PURPOSE_FIELD: &str = "Handoff purpose";
-pub(crate) const ITEMS_FIELD: &str = "Handoff items";
-pub(crate) const DELIVERY_DATE_FIELD: &str = "Delivered on";
-pub(crate) const DELIVERY_CONFIRM_FIELD: &str = "Delivery confirmation";
-
 /// The handoff records of a topic; an attention link opens one record
 /// (`handoff-record-{n}`) of it.
 pub(crate) fn handoff_href(topic_id: impl std::fmt::Display) -> String {
@@ -88,10 +79,16 @@ pub(crate) fn relevant(
 /// of a handoff ties to its target, purpose or items (the table's rows): an
 /// export refused for them is refused in the same words.
 pub(crate) fn preview_refusal(message: &str) -> Option<&'static str> {
-    crate::workbench::SERVER_FIELD_ERRORS
+    crate::machine_text::SERVER_FIELD_ERRORS
         .iter()
         .find(|(text, field)| {
-            *text == message && [TARGET_FIELD, PURPOSE_FIELD, ITEMS_FIELD].contains(field)
+            *text == message
+                && [
+                    crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD,
+                    crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD,
+                    crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
+                ]
+                .contains(field)
         })
         .map(|(text, _)| *text)
 }

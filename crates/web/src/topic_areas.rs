@@ -184,6 +184,7 @@ pub(crate) fn UnderstandingArea(topic_id: String) -> Element {
 /// in place of the relied-on evidence; the decision panel is the same in both.
 #[component]
 pub(crate) fn DecisionArea(topic_id: String) -> Element {
+    let official_text = crate::i18n::use_text();
     let state = use_context::<TopicFrameState>();
     let context = use_context::<TopicContext>();
     let hydrated = use_hydrated();
@@ -218,7 +219,7 @@ pub(crate) fn DecisionArea(topic_id: String) -> Element {
                 crate::official::OfficialContent {
                     key: "official-{topic_id}",
                     topic_id: topic_id.clone(),
-                    points: crate::official::open_points(&snapshot.data),
+                    points: crate::official::open_points(&snapshot.data, official_text),
                     detail_request: state.detail_request,
                 }
             }

@@ -7,7 +7,7 @@ use crate::member_states::{member_rows, MemberStateTable, StanceKind};
 use crate::permission_panel::{PanelRow, PermissionPanel};
 use crate::topic_frame::{AgreementSnapshot, TopicFrameState, UnderstandingSnapshot};
 use crate::understanding_forms::{CheckForm, KeyQuestionForm, StanceForm};
-use crate::workbench::{utc, OUTCOME_ALIGNED};
+use crate::workbench::utc;
 use dioxus::prelude::*;
 #[cfg(feature = "server")]
 use ideapot_kernel::Uuid;
@@ -44,9 +44,9 @@ pub async fn read_topic_understanding(
 ) -> Result<TopicUnderstandingWire, ServerFnError> {
     let actor = crate::workbench::principal().await?;
     let actor_id = Uuid::parse_str(&actor.actor.id)
-        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
-    let topic_id =
-        Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let topic_id = Uuid::parse_str(&topic_id)
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
     service()?
         .read(actor_id, topic_id)
         .await
@@ -59,9 +59,9 @@ pub async fn read_topic_understanding_reflected(
 ) -> Result<ideapot_wire::ReflectedReadWire<TopicUnderstandingWire>, ServerFnError> {
     let actor = crate::workbench::principal().await?;
     let actor_id = Uuid::parse_str(&actor.actor.id)
-        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
-    let topic_id =
-        Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let topic_id = Uuid::parse_str(&topic_id)
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
     let (value, position) = service()?
         .read_reflected(actor_id, topic_id)
         .await
@@ -236,7 +236,7 @@ fn UnderstandingBody(
                                 class: "alignment-record__entry",
                                 tabindex: "-1",
                                 p { class: "alignment-record__text", "{question.question}" }
-                                p { class: "type-meta", "{question.posed_by} · {utc(question.posed_at_micros)}" }
+                                p { class: "type-meta", "{question.posed_by} · {utc(question.posed_at_micros, &t)}" }
                             }
                         }
                     }
@@ -349,7 +349,7 @@ fn CheckRecord(check: AlignmentCheckWire, #[props(default)] latest: bool) -> Ele
                         .any(|mark| mark.mark == MisunderstandingMarkWire::Unmarked)
             })
             .count();
-    let outcome = if check.outcome == OUTCOME_ALIGNED {
+    let outcome = if check.outcome == crate::machine_text::OUTCOME_ALIGNED {
         t.get(Msg::CheckAligned {
             version: check.topic_version,
         })
@@ -388,7 +388,7 @@ fn CheckRecord(check: AlignmentCheckWire, #[props(default)] latest: bool) -> Ele
                 p { "{t.get(Msg::CheckContextChanged)}" }
             }
             p { "{check.reason}" }
-            p { "{utc(check.recorded_at_micros)}" }
+            p { "{utc(check.recorded_at_micros, &t)}" }
             for answer in &check.answers {
                 div {
                     p { "{answer.question}" }
@@ -428,7 +428,7 @@ fn StanceRecord(stance: StanceWire) -> Element {
         StanceKind::Oppose => Msg::StanceOppose,
         StanceKind::Undecided => Msg::StanceUndecided,
     };
-    let audience = if stance.audience == crate::workbench::STANCE_ONLY_ME {
+    let audience = if stance.audience == crate::machine_text::STANCE_ONLY_ME {
         Msg::AudienceOnlyMe
     } else {
         Msg::AudienceTopicMembers
@@ -437,7 +437,7 @@ fn StanceRecord(stance: StanceWire) -> Element {
     let meta = t.get(Msg::StanceMeta {
         audience: t.get(audience).into_owned(),
         version: stance.topic_version,
-        at: utc(stance.recorded_at_micros),
+        at: utc(stance.recorded_at_micros, &t),
     });
     rsx! {
         article {
@@ -519,12 +519,12 @@ fn invalidation_text(
     let title = change.material_title.clone();
     let reason = change.reason.clone();
     let msg = match change.cause.as_ref().map(|cause| cause.kind.as_str()) {
-        Some(crate::workbench::CAUSE_MATERIAL_WITHDRAWN) => Msg::InvalidationWithdrawn {
+        Some(crate::machine_text::CAUSE_MATERIAL_WITHDRAWN) => Msg::InvalidationWithdrawn {
             title,
             version: change.topic_version,
             reason,
         },
-        Some(crate::workbench::CAUSE_MATERIAL_ACCESS_LOST) => Msg::InvalidationAccessLost {
+        Some(crate::machine_text::CAUSE_MATERIAL_ACCESS_LOST) => Msg::InvalidationAccessLost {
             title,
             version: change.topic_version,
             reason,

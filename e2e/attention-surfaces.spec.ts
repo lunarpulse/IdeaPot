@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Locator, Page, Request, Response } from "@playwright/test";
 import {
-  announced, attention, attentionHrefs, attentionItems, attentionRead, cliLive, commandId, contextHeader, expectExperienceFloor, failNextRequest, failRequestsUntil,
+  noSurfaceCodes, announced, attention, attentionHrefs, attentionItems, attentionRead, cliLive, commandId, contextHeader, expectExperienceFloor, failNextRequest, failRequestsUntil,
   feedbackMessage, formOpener, formUnconfirmedEdited, goToArea, holdNextResponse, impactActions, impactAttention, impactChange, impactRead, itemByKey, loseNextResponse,
   mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, onlyTopicAndLinks, openHome, openOfficialView, openSession, openTopic, openTopicAttention, pin,
   questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, refusedTopicRead, reportDefaultViewBudget, routes, run, surfacesOf, urlLine, uuids,
@@ -112,17 +112,17 @@ async function surfacesFixture(browser: Browser, label: string): Promise<Surface
     const reconsideration = itemOf(revised, reason => reason === reconsiderationReason);
     expect(understanding).toMatchObject({
       category: "changes_affecting_me", importance: "normal", action: `Check your understanding again at Topic v${impact.topic_version}.`, read: false,
-      links: [{ label: "Open understanding and stance", anchor: "understanding" }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }],
+      links: [{ label: "Open understanding and stance", anchor: "understanding" }, { label: "Review the impact", anchor: `impact-change-v${t}`, screen: "impact" }],
     });
     expect(reconsideration).toMatchObject({
       category: "dissent_and_premises", importance: "high", read: false,
       action: "Review the causes, then confirm that no change is needed or state your position on the decision again.",
-      links: [{ label: "Open decision and consensus", anchor: "decision" }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }],
+      links: [{ label: "Open decision and consensus", anchor: "decision" }, { label: "Review the impact", anchor: `impact-change-v${t}`, screen: "impact" }],
     });
     const review = itemOf(revised, reason => reason === reviewReason);
     expect(review).toMatchObject({
       category: "changes_affecting_me", importance: "normal", read: false, action: "Review your claim.",
-      links: [{ label: "Open your claim", anchor: `claim-${cited}` }, { label: "Review the impact (S-09)", anchor: `impact-change-v${t}`, screen: "impact" }],
+      links: [{ label: "Open your claim", anchor: `claim-${cited}` }, { label: "Review the impact", anchor: `impact-change-v${t}`, screen: "impact" }],
     });
     expect(itemOf(revised, reason => reason === disputeReason).item_key).toBe(dispute.item_key);
     let disputes = 0;
@@ -195,8 +195,8 @@ test("the same change reads alike on the home, the overview and the impact area,
     const absolute = (path: string) => new URL(path, observer.url()).href;
     const impactRow = absolute(`${routes.impact(topic)}#impact-change-v${t}`);
     const destinations: Record<string, [string, string][]> = {
-      [understanding.item_key]: [["Open understanding and stance", absolute(routes.understanding(topic))], ["Review the impact (S-09)", impactRow]],
-      [reconsideration.item_key]: [["Open decision and consensus", absolute(routes.decision(topic))], ["Review the impact (S-09)", impactRow]],
+      [understanding.item_key]: [["Open understanding and stance", absolute(routes.understanding(topic))], ["Review the impact", impactRow]],
+      [reconsideration.item_key]: [["Open decision and consensus", absolute(routes.decision(topic))], ["Review the impact", impactRow]],
     };
 
     // Live on the observer's impact area, without a reload: the change's two items, in the server's order of the items that reach it, and the
@@ -228,7 +228,7 @@ test("the same change reads alike on the home, the overview and the impact area,
       lines[item.item_key] = shown;
       expect(await attentionHrefs(onImpact(item.item_key))).toEqual(destinations[item.item_key]);
       // On the impact area itself the S-09 row is a link on the same page.
-      await expect(onImpact(item.item_key).getByRole("link", { name: "Review the impact (S-09)", exact: true })).toHaveAttribute("href", `#impact-change-v${t}`);
+      await expect(onImpact(item.item_key).getByRole("link", { name: "Review the impact", exact: true })).toHaveAttribute("href", `#impact-change-v${t}`);
     }
     const impactPrimary = onImpact(understanding.item_key).getByRole("link", { name: "Open understanding and stance", exact: true });
     await expectExperienceFloor(attention(observer), { present: [impactPrimary, onImpact(understanding.item_key).getByRole("button", { name: "Mark as read", exact: true })] });
@@ -271,6 +271,7 @@ test("the same change reads alike on the home, the overview and the impact area,
 
     // The overview: the next step is the server's first item (the reconsideration), the list the rest; the same lines and places.
     const overview = await openTopicAttention<AttentionListRead>(observer, topic);
+    await noSurfaceCodes(observer);
     expect(overview.items[0].item_key).toBe(reconsideration.item_key);
     await expect(nextStep(observer).getByRole("listitem")).toHaveAttribute("data-item-key", reconsideration.item_key);
     for (const key of changeKeys) {
@@ -316,6 +317,7 @@ test("the same change reads alike on the home, the overview and the impact area,
     // The consultant is not related: neither of the change's items, on the overview or on the impact area, which says nothing needs the
     // consultant here while it shows the same change row; the dispute is the consultant's too (positive control).
     const consultantList = await openTopicAttention<AttentionListRead>(consultant, topic);
+    await noSurfaceCodes(consultant);
     expect(consultantList.items.map(item => item.item_key)).toContain(dispute.item_key);
     for (const key of changeKeys) {
       expect(consultantList.items.map(item => item.item_key)).not.toContain(key);
@@ -366,6 +368,7 @@ test("read marks and importance never read as agreement or alignment, and a mark
 
     // The overview and the home show it read, without the button.
     const overview = await openTopicAttention<AttentionListRead>(observer, topic);
+    await noSurfaceCodes(observer);
     expect(overview.items.find(item => item.item_key === understanding.item_key)?.read).toBe(true);
     await expect(itemByKey(observer, understanding.item_key).locator("p").last()).toHaveText("Read");
     await expect(itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true })).toHaveCount(0);
@@ -380,6 +383,7 @@ test("read marks and importance never read as agreement or alignment, and a mark
     // Read and Unread, Important and Normal differ only in their words: the same colour, weight and background, the state in the colour of the
     // Since line; no symbol and no feedback message in an item.
     await openTopicAttention<AttentionListRead>(observer, topic);
+    await noSurfaceCodes(observer);
     const readItem = itemByKey(observer, understanding.item_key);
     const unreadItem = itemByKey(observer, dispute.item_key);
     await expect(readItem).toHaveAttribute("data-read", "true");
@@ -544,6 +548,7 @@ test("the frame keeps the attention read and marks across areas, and the attenti
     // A mark pressed on the overview's list and answered while the observer works in another area: the answer settles the frame's state without
     // pulling the focus, and the overview shows it on return without taking the focus either.
     await openTopicAttention<AttentionListRead>(observer, topic);
+    await noSurfaceCodes(observer);
     const listItem = attentionItems(observer).and(itemByKey(observer, dispute.item_key));
     const confirmed = attentionRead<AttentionListRead>(observer, topic, list => list.items.find(item => item.item_key === dispute.item_key)?.read === true);
     const release = await holdNextResponse(observer, "mark_attention_read");
@@ -607,6 +612,7 @@ test("the frame keeps the attention read and marks across areas, and the attenti
     });
     await linesInOrder(homeItem);
     await openTopicAttention<AttentionListRead>(observer, topic);
+    await noSurfaceCodes(observer);
     const nextItem = nextStep(observer).getByRole("listitem");
     await expectExperienceFloor(nextStep(observer), {
       present: [nextItem.getByRole("link", { name: "Open decision and consensus", exact: true }), nextItem.getByRole("button", { name: "Mark as read", exact: true })],

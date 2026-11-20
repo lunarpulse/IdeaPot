@@ -22,7 +22,7 @@ fn lost() -> ServerFnError {
 }
 
 fn conflict() -> ServerFnError {
-    ServerFnError::new(crate::command::CONFLICT)
+    ServerFnError::new(crate::machine_text::CONFLICT)
 }
 
 fn sent<F, R>(submission: Submission<F, R>) -> R {
@@ -281,7 +281,7 @@ fn failures_map_to_the_forms_status_line_in_the_servers_wording() {
     // A conflict is the shared conflict sentence.
     assert_eq!(
         status(conflict()),
-        Some(FormStatus::Conflict(crate::command::CONFLICT.into()))
+        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
     );
     // The server's own kind-specific wording is passed on.
     assert_eq!(
@@ -294,7 +294,9 @@ fn failures_map_to_the_forms_status_line_in_the_servers_wording() {
     );
     assert_eq!(
         status(ServerFnError::new("not found")),
-        Some(FormStatus::Rejected(crate::command::UNAVAILABLE.into()))
+        Some(FormStatus::Rejected(
+            crate::machine_text::UNAVAILABLE.into()
+        ))
     );
 }
 
@@ -1641,7 +1643,7 @@ fn an_unknown_generation_keeps_the_exact_request_in_its_form_through_live_reads_
     });
     let page = html(&mut dom);
     assert!(
-        region(&page, GENERATE_BASE).contains(crate::command::CONFLICT),
+        region(&page, GENERATE_BASE).contains(crate::machine_text::CONFLICT),
         "{page}"
     );
     apply_read(&mut dom, probe, next, true);
@@ -1845,7 +1847,7 @@ fn update_and_mark_failures_keep_the_servers_refusals_and_the_shared_conflict_li
     let _ = model.settle(generation, Err(conflict()));
     assert_eq!(
         model.status,
-        Some(FormStatus::Conflict(crate::command::CONFLICT.into()))
+        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
     );
     assert_ne!(first.command_id, Uuid::nil());
     // No refusal of an update or a mark is tied to a field.

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, Page, Request } from "@playwright/test";
 import {
-  acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionReasons, attentionRead, attentionText, checkUnderstanding, clientQuestion,
+  noSurfaceCodes, acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionReasons, attentionRead, attentionText, checkUnderstanding, clientQuestion,
   clientRelay, clientRelayRead, clientReview, clientStatement, clientUnconfirmed, cliLive, commitWorkbench, containsJsonString, contextCause, contextRowCause,
   contextSummary, correctClientStatement, correctionCause, correctionResult, correctionRow, corrections, decisionPanel, expectTopicVersion, escape, events, executionItem,
   executionRequest, executions, executionsRead, form, formOpener, formRegion, goToArea, haltedClosed, haltedOpen, haltedState, impactAt, impactChange, interpretations, itemByKey, laterResult, live,
@@ -174,6 +174,7 @@ async function setup(browser: Browser, label: string) {
  */
 async function otherState(page: Page, topic: string) {
   const attention = await openTopicAttention<List>(page, topic);
+  await noSurfaceCodes(page);
   const summary = await settledTopicText(page, contextSummary(page));
   await goToArea(page, "impact");
   const overview = [summary, await settledTopicText(page, executions(page))];
@@ -381,12 +382,12 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       for (const index of [0, 1]) {
         expect(byReason(lists[index], cause)).toMatchObject({
           category: "changes_affecting_me", importance: "normal", impact: statementChangedImpact(t), action: recheckAction(t),
-          links: [link("Open the client statement (S-11)", "client-statement-1"), link("Review the impact (S-09)", `impact-change-v${t}`, "impact")],
+          links: [link("Open the client statement", "client-statement-1"), link("Review the impact", `impact-change-v${t}`, "impact")],
         });
         expect(attentionReasons(lists[index])).not.toContain(answerReason(CONSULTANT, 1, 1));
       }
       expect(byReason(lists[3], answerReason(CONSULTANT, 1, 1))).toMatchObject({
-        category: "changes_affecting_me", importance: "normal", impact: answerImpact, action: readAnswer, links: [link("Open the client's answer (S-11)", "client-statement-1")],
+        category: "changes_affecting_me", importance: "normal", impact: answerImpact, action: readAnswer, links: [link("Open the client's answer", "client-statement-1")],
       });
       expect(attentionReasons(lists[3])).not.toContain(cause);
       for (const index of [2, 3]) expect(attentionReasons(lists[index])).not.toContain(cause);
@@ -401,13 +402,14 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       await outsiderSeesNothing(outsider, topic);
       // M's answer item opens the statement at its anchor; then M's S-02 is restored.
       const answerItem = byReason(lists[3], answerReason(CONSULTANT, 1, 1));
-      const answerLink = itemByKey(member, answerItem.item_key).getByRole("link", { name: "Open the client's answer (S-11)", exact: true });
+      const answerLink = itemByKey(member, answerItem.item_key).getByRole("link", { name: "Open the client's answer", exact: true });
       await expect(answerLink).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
       await answerLink.click();
       await expect(member).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-statement-1$`));
       await readyClientRelay(member);
       await expect(clientStatement(member, 1)).toBeInViewport();
       await openTopicAttention<List>(member, topic);
+      await noSurfaceCodes(member);
       await expect(itemByKey(member, answerItem.item_key)).toBeVisible();
       await attentionLacks(consultant, answerReason(CONSULTANT, 1, 1));
       for (const page of [owner, observer]) await expect(itemByKey(page, byReason(lists[0], cause).item_key)).toBeVisible();
@@ -535,11 +537,11 @@ test("a client question is kept, relayed, answered apart from the team's interpr
         await goToArea(page, "decision");
       }
       await observerOverview.close();
-      const impactLink = link("Review the impact (S-09)", `impact-change-v${tc}`, "impact");
+      const impactLink = link("Review the impact", `impact-change-v${tc}`, "impact");
       expect(byReason(lists[1], statementChangedReason)).toMatchObject({ impact: "Your claim may no longer be current.", action: "Review your claim.", links: [{ label: "Open your claim", anchor: `claim-${P}` }, impactLink] });
       statementItemKey = byReason(lists[1], statementChangedReason).item_key;
       for (const index of [0, 1]) {
-        expect(byReason(lists[index], correctionReason)).toMatchObject({ impact: statementChangedImpact(tc), action: recheckAction(tc), links: [link("Open the client statement (S-11)", "client-statement-1"), impactLink] });
+        expect(byReason(lists[index], correctionReason)).toMatchObject({ impact: statementChangedImpact(tc), action: recheckAction(tc), links: [link("Open the client statement", "client-statement-1"), impactLink] });
         expect(attentionReasons(lists[index])).not.toContain(contextCause(1, CONSULTANT, t));
       }
       for (const index of [0, 2, 3]) expect(attentionReasons(lists[index])).not.toContain(statementChangedReason);
@@ -696,7 +698,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const lists = (await Promise.all(reads)).map(response => response.list);
       for (const index of [0, 1]) {
         expect(byReason(lists[index], acceptReason)).toMatchObject({
-          category: "changes_affecting_me", importance: "normal", impact: acceptanceImpact(2), action: readResponse, links: [link("Open the client response (S-11)", "client-review-1")],
+          category: "changes_affecting_me", importance: "normal", impact: acceptanceImpact(2), action: readResponse, links: [link("Open the client response", "client-review-1")],
         });
       }
       acceptanceKey = byReason(lists[0], acceptReason).item_key;
@@ -707,13 +709,14 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       absentFrom([await events(owner)], [text.accepted, ...text.accepted.split("\n")]);
       await outsiderSeesNothing(outsider, topic);
       // O opens the response from attention and lands on it; the item stays until a new official version.
-      const responseLink = itemByKey(owner, acceptanceKey).getByRole("link", { name: "Open the client response (S-11)", exact: true });
+      const responseLink = itemByKey(owner, acceptanceKey).getByRole("link", { name: "Open the client response", exact: true });
       await expect(responseLink).toHaveAttribute("href", `/topics/${topic}/client-relay#client-review-1`);
       await responseLink.click();
       await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/client-relay#client-review-1$`));
       await readyClientRelay(owner);
       await expect(clientReview(owner, 1)).toBeInViewport();
       await openTopicAttention<List>(owner, topic);
+      await noSurfaceCodes(owner);
       await expect(itemByKey(owner, acceptanceKey)).toBeVisible();
       await expect(itemByKey(observer, acceptanceKey)).toBeVisible();
       for (const page of [consultant, member]) await attentionLacks(page, acceptReason);
@@ -751,7 +754,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       // The acceptance item of official version 2 survives the later statement and reconsideration 2; only a new official version removes it (step 13).
       for (const index of [0, 1]) expect(keys(lists[index]), "acceptance item kept").toContain(acceptanceKey);
       // M, the question's author, is told of the later answer; C (the actor) and M get no context or claim item.
-      expect(byReason(lists[3], laterAnswer)).toMatchObject({ category: "changes_affecting_me", impact: answerImpact, action: readAnswer, links: [link("Open the client's answer (S-11)", "client-statement-3")] });
+      expect(byReason(lists[3], laterAnswer)).toMatchObject({ category: "changes_affecting_me", impact: answerImpact, action: readAnswer, links: [link("Open the client's answer", "client-statement-3")] });
       for (const index of [2, 3]) for (const reason of [supersedeReason, statementChangedReason, acceptReason]) expect(attentionReasons(lists[index])).not.toContain(reason);
       expect(attentionReasons(lists[2])).not.toContain(laterAnswer);
       for (const list of lists) { absentFrom([list], [text.later, text.corrected, ...text.later.split("\n")]); idsAbsent(list); }

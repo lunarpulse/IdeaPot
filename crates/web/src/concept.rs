@@ -363,23 +363,6 @@ pub(crate) fn meaning_href(topic_id: impl std::fmt::Display, meaning: u64) -> St
     format!("{}#meaning-{meaning}", concepts_href(topic_id))
 }
 
-/// The field names `SERVER_FIELD_ERRORS` ties the concept, relation and link
-/// rules to (the controls' labels are the catalog's, the same English words).
-pub(crate) const TERM: &str = "Term";
-pub(crate) const MEANING: &str = "Meaning";
-pub(crate) const REASON: &str = "Correction reason";
-pub(crate) const SOURCES: &str = "Sources";
-pub(crate) const FROM: &str = "From meaning";
-pub(crate) const RELATION_TYPE: &str = "Relation type";
-pub(crate) const TO: &str = "To meaning";
-pub(crate) const CONDITION: &str = "Condition (optional)";
-pub(crate) const LINKED_TARGET: &str = "Linked target";
-/// The change reason of a relation or link. Its label says `Change reason`,
-/// but the table already ties that name to the S-02 purpose and invariant
-/// forms, so the relation and link rules have a name of their own: the S-02
-/// forms never show an S-06 sentence and these forms never show an S-02 one.
-pub(crate) const CHANGE_REASON: &str = "Change reason of a relation or link";
-
 // ── Option values: the server's tokens ────────────────────────────────────
 
 /// The option value of a relation type: the wire enum's own name.

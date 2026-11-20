@@ -579,24 +579,3 @@ pub(crate) fn currency_attr(currency: ResultRelayCurrencyWire) -> &'static str {
         ResultRelayCurrencyWire::Replaced { .. } => "replaced",
     }
 }
-
-/// The field names `SERVER_FIELD_ERRORS` ties the S-11 forms' refusals to
-/// (none of them is an S-02 or S-06 form's name).
-pub(crate) const QUESTION_FIELD: &str = "Question for the client";
-pub(crate) const QUOTE_FIELD: &str = "Client's words (verbatim)";
-pub(crate) const SPEAKER_FIELD: &str = "Who said it (client side)";
-pub(crate) const CHANNEL_FIELD: &str = "Channel";
-pub(crate) const SAID_ON_FIELD: &str = "Said on (UTC date)";
-pub(crate) const CHANGES_FIELD: &str = "What the client's words change";
-pub(crate) const CORRECTION_REASON_FIELD: &str = "Reason for the correction";
-pub(crate) const RELAYED_ON_FIELD: &str = "Relayed on (UTC date)";
-pub(crate) const NO_RESPONSE_REASON_FIELD: &str = "Reason for recording no response";
-pub(crate) const CHECKED_ON_FIELD: &str = "Checked on (UTC date)";
-pub(crate) const OUTCOME_FIELD: &str = "Client's response";
-pub(crate) const CONDITIONS_FIELD: &str = "Conditions the client stated";
-pub(crate) const EVIDENCE_FIELD: &str = "Evidence material (optional)";
-/// The relation to the current response: no server sentence names it (its
-/// label names the response the draft was started against).
-pub(crate) const RELATION_FIELD: &str = "How this response relates to the current response";
-pub(crate) const REVIEW_REASON_FIELD: &str = "Why the record is corrected";
-pub(crate) const REVIEW_CHANGES_FIELD: &str = "What the client's response changes";

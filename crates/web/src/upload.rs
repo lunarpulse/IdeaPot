@@ -40,7 +40,7 @@ pub(crate) async fn upload_original(
         String::from(js_sys::encode_uri_component(filename))
     );
     let init = web_sys::RequestInit::new();
-    init.set_method("POST");
+    init.set_method(crate::machine_text::HTTP_POST);
     init.set_credentials(web_sys::RequestCredentials::SameOrigin);
     init.set_body(&js_sys::Uint8Array::from(bytes));
     let response: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(&url, &init))

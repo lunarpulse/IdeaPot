@@ -280,7 +280,7 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
     member.on("request", countViewWrite);
     await member.getByRole("button", { name: "Official view", exact: true }).click();
     await expect(member.getByRole("heading", { name: "No official content yet" })).toBeVisible();
-    await expect(member.getByText(/Officialization requires decision consent in S-08/)).toBeVisible();
+    await expect(member.getByText("Officialization requires decision consent in the Decision area. Switching views does not publish or commit content.", { exact: true })).toBeVisible();
     await expect(member.getByRole("button", { name: "Official view", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(member.getByRole("region", { name: "Claims", exact: true })).toHaveCount(0);
     await expect(member.getByRole("form", { name: "Record claim", exact: true })).toHaveCount(0);

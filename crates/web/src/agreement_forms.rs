@@ -17,7 +17,7 @@ use ideapot_wire::agreement::{
     PremiseCandidateWire, TopicAgreementWire,
 };
 
-use crate::command::{failure, Command, Failure, UNAVAILABLE};
+use crate::command::{failure, Command, Failure};
 use crate::controls::{CheckOption, ChoiceGroup, InputControl, SelectControl};
 use crate::form::{
     landing_of_agreement, use_form, use_form_store, FormDisclosure, FormModel, FormRequest,
@@ -26,12 +26,7 @@ use crate::form::{
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
 use crate::wording_refinement::{Refinement, RefinementBase, RefinementNote};
-use crate::workbench::{
-    server_field_name, ALIGNMENT_REASON, DECISION_WORDING, OFFICIALIZE_ALREADY,
-    OFFICIALIZE_NEEDS_AGREEMENT, OFFICIALIZE_ONLY_RELATED, PREMISES, REASON_ONLY_ME,
-    REASON_RELATED_MEMBERS, REASON_VISIBILITY, REVISION_REASON, STATEMENT_AGREE, STATEMENT_DISSENT,
-    STATEMENT_HOLD, STATEMENT_POSITION,
-};
+use crate::workbench::server_field_name;
 
 // ── The request ───────────────────────────────────────────────────────────
 
@@ -149,9 +144,9 @@ impl WordingField {
 
     fn from_server_name(name: &str, revision: bool) -> Option<Self> {
         match name {
-            DECISION_WORDING => Some(WordingField::Wording),
-            PREMISES => Some(WordingField::Premises),
-            REVISION_REASON if revision => Some(WordingField::Reason),
+            crate::machine_text::DECISION_WORDING => Some(WordingField::Wording),
+            crate::machine_text::PREMISES => Some(WordingField::Premises),
+            crate::machine_text::REVISION_REASON if revision => Some(WordingField::Reason),
             _ => None,
         }
     }
@@ -497,9 +492,9 @@ impl StatementField {
 
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            STATEMENT_POSITION => Some(StatementField::Position),
-            ALIGNMENT_REASON => Some(StatementField::Reason),
-            REASON_VISIBILITY => Some(StatementField::Audience),
+            crate::machine_text::STATEMENT_POSITION => Some(StatementField::Position),
+            crate::machine_text::ALIGNMENT_REASON => Some(StatementField::Reason),
+            crate::machine_text::REASON_VISIBILITY => Some(StatementField::Audience),
             _ => None,
         }
     }
@@ -689,11 +684,13 @@ pub(crate) fn officialization_failure(error: &ServerFnError) -> Msg {
     match failure(error) {
         Failure::Unknown => Msg::OfficializationUnknown,
         Failure::Conflict => Msg::OfficializationChanged,
-        Failure::Rejected(message) if message == UNAVAILABLE => Msg::TopicUnavailableLine,
+        Failure::Rejected(message) if message == crate::machine_text::UNAVAILABLE => {
+            Msg::TopicUnavailableLine
+        }
         Failure::Rejected(message) => match message.as_str() {
-            OFFICIALIZE_NEEDS_AGREEMENT => Msg::OfficializationNeedsAgreement,
-            OFFICIALIZE_ALREADY => Msg::OfficializationAlready,
-            OFFICIALIZE_ONLY_RELATED => Msg::OfficializationOnlyRelated,
+            crate::machine_text::OFFICIALIZE_NEEDS_AGREEMENT => Msg::OfficializationNeedsAgreement,
+            crate::machine_text::OFFICIALIZE_ALREADY => Msg::OfficializationAlready,
+            crate::machine_text::OFFICIALIZE_ONLY_RELATED => Msg::OfficializationOnlyRelated,
             _ => Msg::OfficializationUnknown,
         },
     }
@@ -1213,47 +1210,54 @@ pub(crate) fn StatementFormView(
             .message_of(field)
             .map(|message| t.get(message.clone()).into_owned())
     };
-    rsx! {
-        FormShell {
-            base: base.clone(),
-            name: t.get(Msg::RecordStatementFormName).into_owned(),
-            submit: t.get(Msg::RecordStatementSubmit).into_owned(),
-            working: t.get(Msg::FormSubmitting).into_owned(),
-            busy,
-            status,
-            onsubmit,
-            SelectControl {
-                id: StatementSpec::field_id(StatementField::Position, &base),
-                label: t.get(Msg::StatementLabel).into_owned(),
-                options: vec![
-                    (STATEMENT_AGREE.to_owned(), t.get(Msg::PositionAgree).into_owned()),
-                    (STATEMENT_DISSENT.to_owned(), t.get(Msg::PositionDissent).into_owned()),
-                    (STATEMENT_HOLD.to_owned(), t.get(Msg::PositionHold).into_owned()),
-                ],
-                value: draft.position.clone(),
-                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
-                error: error(StatementField::Position),
-                onchange: move |event: FormEvent| onedit.call(StatementEdit::Position(event.value())),
-            }
-            InputControl {
-                id: StatementSpec::field_id(StatementField::Reason, &base),
-                label: t.get(Msg::ReasonLabel).into_owned(),
-                multiline: true,
-                value: Some(draft.reason.clone()),
-                error: error(StatementField::Reason),
-                oninput: move |event: FormEvent| onedit.call(StatementEdit::Reason(event.value())),
-            }
-            SelectControl {
-                id: StatementSpec::field_id(StatementField::Audience, &base),
-                label: t.get(Msg::ReasonVisibilityLabel).into_owned(),
-                options: vec![
-                    (REASON_ONLY_ME.to_owned(), t.get(Msg::AudienceOnlyMe).into_owned()),
-                    (REASON_RELATED_MEMBERS.to_owned(), t.get(Msg::ReasonRelatedMembers).into_owned()),
-                ],
-                value: draft.audience.clone(),
-                placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
-                error: error(StatementField::Audience),
-                onchange: move |event: FormEvent| onedit.call(StatementEdit::Audience(event.value())),
+    {
+        let machine_reason_only_me = crate::machine_text::REASON_ONLY_ME;
+        let machine_reason_related_members = crate::machine_text::REASON_RELATED_MEMBERS;
+        let machine_statement_agree = crate::machine_text::STATEMENT_AGREE;
+        let machine_statement_dissent = crate::machine_text::STATEMENT_DISSENT;
+        let machine_statement_hold = crate::machine_text::STATEMENT_HOLD;
+        rsx! {
+            FormShell {
+                base: base.clone(),
+                name: t.get(Msg::RecordStatementFormName).into_owned(),
+                submit: t.get(Msg::RecordStatementSubmit).into_owned(),
+                working: t.get(Msg::FormSubmitting).into_owned(),
+                busy,
+                status,
+                onsubmit,
+                SelectControl {
+                    id: StatementSpec::field_id(StatementField::Position, &base),
+                    label: t.get(Msg::StatementLabel).into_owned(),
+                    options: vec![
+                        (machine_statement_agree.to_owned(), t.get(Msg::PositionAgree).into_owned()),
+                        (machine_statement_dissent.to_owned(), t.get(Msg::PositionDissent).into_owned()),
+                        (machine_statement_hold.to_owned(), t.get(Msg::PositionHold).into_owned()),
+                    ],
+                    value: draft.position.clone(),
+                    placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                    error: error(StatementField::Position),
+                    onchange: move |event: FormEvent| onedit.call(StatementEdit::Position(event.value())),
+                }
+                InputControl {
+                    id: StatementSpec::field_id(StatementField::Reason, &base),
+                    label: t.get(Msg::ReasonLabel).into_owned(),
+                    multiline: true,
+                    value: Some(draft.reason.clone()),
+                    error: error(StatementField::Reason),
+                    oninput: move |event: FormEvent| onedit.call(StatementEdit::Reason(event.value())),
+                }
+                SelectControl {
+                    id: StatementSpec::field_id(StatementField::Audience, &base),
+                    label: t.get(Msg::ReasonVisibilityLabel).into_owned(),
+                    options: vec![
+                        (machine_reason_only_me.to_owned(), t.get(Msg::AudienceOnlyMe).into_owned()),
+                        (machine_reason_related_members.to_owned(), t.get(Msg::ReasonRelatedMembers).into_owned()),
+                    ],
+                    value: draft.audience.clone(),
+                    placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                    error: error(StatementField::Audience),
+                    onchange: move |event: FormEvent| onedit.call(StatementEdit::Audience(event.value())),
+                }
             }
         }
     }
@@ -1311,7 +1315,7 @@ pub(crate) fn StatementForm(
 #[cfg(all(test, feature = "server"))]
 pub(crate) mod tests {
     use super::*;
-    use crate::command::CONFLICT;
+
     use crate::form::Submission;
     use crate::member_states::tests::{agreement, decision, member};
     use ideapot_wire::UiLocale;
@@ -1553,7 +1557,7 @@ pub(crate) mod tests {
         );
         assert_eq!(issues.len(), 3);
         let mut draft = StatementDraft {
-            position: STATEMENT_AGREE.into(),
+            position: crate::machine_text::STATEMENT_AGREE.into(),
             ..StatementDraft::default()
         };
         assert_eq!(
@@ -1561,7 +1565,7 @@ pub(crate) mod tests {
             [StatementField::Reason, StatementField::Audience]
         );
         draft.reason = "Because".into();
-        draft.audience = REASON_ONLY_ME.into();
+        draft.audience = crate::machine_text::REASON_ONLY_ME.into();
         assert!(statement_validate(&draft).is_empty());
     }
 
@@ -1616,7 +1620,10 @@ pub(crate) mod tests {
         let _ = sent(&mut propose);
         // Another member proposed first: the server conflicts.
         let generation = propose.generation;
-        let _ = propose.settle(generation, Err(ServerFnError::new(CONFLICT)));
+        let _ = propose.settle(
+            generation,
+            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+        );
         assert!(propose.retry.conflicted);
         // Read again: the read holds a decision (someone else's).
         assert!(observe_wording_reload(&mut propose, &mut revise, true, 1));
@@ -1662,7 +1669,10 @@ pub(crate) mod tests {
             proposal_touched(&mut model, &no_decision);
             let _ = sent(&mut model);
             let generation = model.generation;
-            let _ = model.settle(generation, Err(ServerFnError::new(CONFLICT)));
+            let _ = model.settle(
+                generation,
+                Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+            );
             model
         };
         let mut touched = blank_revise();
@@ -1753,7 +1763,10 @@ pub(crate) mod tests {
         model.edit(WordingEdit::Reason("My reason".into()));
         let request = sent(&mut model);
         let generation = model.generation;
-        let _ = model.settle(generation, Err(ServerFnError::new(CONFLICT)));
+        let _ = model.settle(
+            generation,
+            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+        );
         model.observe_reload(1);
         assert_eq!(model.draft.wording, "My wording");
         assert_eq!(model.draft.reason, "My reason");
@@ -1788,12 +1801,19 @@ pub(crate) mod tests {
             wording_version: 1,
         };
         statement.pin(&at_three);
-        statement.edit(StatementEdit::Position(STATEMENT_AGREE.into()));
+        statement.edit(StatementEdit::Position(
+            crate::machine_text::STATEMENT_AGREE.into(),
+        ));
         statement.edit(StatementEdit::Reason("Because".into()));
-        statement.edit(StatementEdit::Audience(REASON_ONLY_ME.into()));
+        statement.edit(StatementEdit::Audience(
+            crate::machine_text::REASON_ONLY_ME.into(),
+        ));
         let first = sent(&mut statement);
         let generation = statement.generation;
-        let _ = statement.settle(generation, Err(ServerFnError::new(CONFLICT)));
+        let _ = statement.settle(
+            generation,
+            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+        );
         statement.observe_reload(1);
         assert_eq!(statement.draft.reason, "Because");
         statement.pin(&StatementCtx {
@@ -1820,9 +1840,13 @@ pub(crate) mod tests {
             wording_version: 1,
         };
         model.pin(&ctx);
-        model.edit(StatementEdit::Position(STATEMENT_HOLD.into()));
+        model.edit(StatementEdit::Position(
+            crate::machine_text::STATEMENT_HOLD.into(),
+        ));
         model.edit(StatementEdit::Reason("Not yet".into()));
-        model.edit(StatementEdit::Audience(REASON_RELATED_MEMBERS.into()));
+        model.edit(StatementEdit::Audience(
+            crate::machine_text::REASON_RELATED_MEMBERS.into(),
+        ));
         let first = sent(&mut model);
         let generation = model.generation;
         let _ = model.settle(generation, Err(lost()));
@@ -1884,12 +1908,12 @@ pub(crate) mod tests {
         let english = |msg: Msg| Text::new(UiLocale::En).get(msg).into_owned();
         for (error, expected) in [
             (
-                CONFLICT,
+                crate::machine_text::CONFLICT,
                 "Officialization was not recorded: the topic, the wording or the statements changed. Reload the decision and preview again.",
             ),
-            (OFFICIALIZE_NEEDS_AGREEMENT, "Officialization was not recorded: every related member must explicitly agree on this wording at the current topic version."),
-            (OFFICIALIZE_ALREADY, "This wording is already official at the current topic version."),
-            (OFFICIALIZE_ONLY_RELATED, "Only related members can officialize this decision."),
+            (crate::machine_text::OFFICIALIZE_NEEDS_AGREEMENT, "Officialization was not recorded: every related member must explicitly agree on this wording at the current topic version."),
+            (crate::machine_text::OFFICIALIZE_ALREADY, "This wording is already official at the current topic version."),
+            (crate::machine_text::OFFICIALIZE_ONLY_RELATED, "Only related members can officialize this decision."),
             ("not found", "Topic unavailable"),
             ("unavailable", "Outcome unknown: officialization may or may not have been recorded. Officialize again to confirm; the same request is reused."),
             ("Some other refusal", "Outcome unknown: officialization may or may not have been recorded. Officialize again to confirm; the same request is reused."),
@@ -2154,7 +2178,6 @@ pub(crate) mod tests {
 
     #[test]
     fn every_mapped_decision_message_is_linked_on_each_rendered_form() {
-        use crate::workbench::SERVER_FIELD_ERRORS;
         for Mapping {
             message,
             proposal,
@@ -2163,7 +2186,9 @@ pub(crate) mod tests {
         } in expected_mappings()
         {
             assert!(
-                SERVER_FIELD_ERRORS.iter().any(|(row, _)| *row == message),
+                crate::machine_text::SERVER_FIELD_ERRORS
+                    .iter()
+                    .any(|(row, _)| *row == message),
                 "{message} is not a SERVER_FIELD_ERRORS row"
             );
             assert_eq!(
@@ -2192,7 +2217,7 @@ pub(crate) mod tests {
             );
         }
         // Completeness against the one table.
-        for (message, _) in SERVER_FIELD_ERRORS {
+        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
             if expected_mappings()
                 .iter()
                 .any(|row| row.message == *message)

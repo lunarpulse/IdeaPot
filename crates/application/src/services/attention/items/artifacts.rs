@@ -250,7 +250,7 @@ pub(in crate::services::attention) fn artifact_items(
             ],
         );
         item.links = vec![artifacts_link(
-            "Open the draft (S-10)",
+            "Open the draft",
             draft_anchor(draft.kind, n),
         )];
         if let Some(source) = draft.s09 {
@@ -307,7 +307,7 @@ pub(in crate::services::attention) fn delivery_items(
                     .into(),
             ],
         );
-        item.links = vec![handoff_link("Record the delivery (S-10)", *export)];
+        item.links = vec![handoff_link("Record the delivery", *export)];
         items.push(item);
     }
     for (export, comparison) in compared {
@@ -351,7 +351,7 @@ pub(in crate::services::attention) fn delivery_items(
                     .into(),
             ],
         );
-        item.links = vec![handoff_link("Open the delivery record (S-10)", *export)];
+        item.links = vec![handoff_link("Open the delivery record", *export)];
         items.push(item);
     }
     Ok(items)

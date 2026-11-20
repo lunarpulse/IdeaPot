@@ -184,7 +184,7 @@ fn request_links(number: u64, changed_at: u64) -> Vec<AttentionLinkWire> {
             screen: AttentionScreenWire::Topic,
         },
         AttentionLinkWire {
-            label: "Review the impact (S-09)".into(),
+            label: "Review the impact".into(),
             anchor: format!("impact-change-v{changed_at}"),
             screen: AttentionScreenWire::Impact,
         },

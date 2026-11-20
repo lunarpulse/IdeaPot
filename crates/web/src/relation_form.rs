@@ -16,9 +16,7 @@ use crate::form::{
 };
 use crate::i18n::{use_text, Msg};
 use crate::topic_frame::TopicFrameState;
-use crate::workbench::{
-    server_field_name, RELATION_DEPENDS_ON, RELATION_DISPUTES, RELATION_KIND, TO_CLAIM,
-};
+use crate::workbench::server_field_name;
 
 /// The fields of the form; the declaration order is the screen order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,8 +37,8 @@ impl RelateField {
 
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            RELATION_KIND => Some(RelateField::Kind),
-            TO_CLAIM => Some(RelateField::To),
+            crate::machine_text::RELATION_KIND => Some(RelateField::Kind),
+            crate::machine_text::TO_CLAIM => Some(RelateField::To),
             _ => None,
         }
     }
@@ -68,7 +66,8 @@ fn chosen_claim(text: &str) -> Option<Uuid> {
 }
 
 fn known_kind(kind: &str) -> bool {
-    kind == RELATION_DEPENDS_ON || kind == RELATION_DISPUTES
+    kind == crate::machine_text::RELATION_DEPENDS_ON
+        || kind == crate::machine_text::RELATION_DISPUTES
 }
 
 /// Every problem the input alone decides, in the server's rules and sentences
@@ -181,8 +180,14 @@ pub(crate) fn RelateClaimsFormView(
     };
     let id = |field: RelateField| RelateSpec::field_id(field, &base);
     let kinds = [
-        (RELATION_DEPENDS_ON, Msg::RelationDependsOn),
-        (RELATION_DISPUTES, Msg::RelationDisputes),
+        (
+            crate::machine_text::RELATION_DEPENDS_ON,
+            Msg::RelationDependsOn,
+        ),
+        (
+            crate::machine_text::RELATION_DISPUTES,
+            Msg::RelationDisputes,
+        ),
     ]
     .map(|(token, label)| (token.to_owned(), t.get(label).into_owned()))
     .to_vec();
@@ -317,12 +322,15 @@ pub(crate) mod tests {
         );
 
         // The same claim on both sides: refused, on the second.
-        let same = relate_validate(&draft(1, RELATION_DISPUTES, 1));
+        let same = relate_validate(&draft(1, crate::machine_text::RELATION_DISPUTES, 1));
         assert_eq!(fields(&same), [RelateField::To]);
         assert_eq!(same.message_of(RelateField::To), Some(&Msg::SelfRelation));
 
         // Positive control: two different claims and a kind are fine, both kinds.
-        for kind in [RELATION_DEPENDS_ON, RELATION_DISPUTES] {
+        for kind in [
+            crate::machine_text::RELATION_DEPENDS_ON,
+            crate::machine_text::RELATION_DISPUTES,
+        ] {
             assert!(relate_validate(&draft(1, kind, 2)).is_empty(), "{kind}");
         }
         // An unknown kind is no choice.
@@ -334,7 +342,7 @@ pub(crate) mod tests {
         assert_eq!(
             fields(&relate_validate(&RelateDraft {
                 from: id(1),
-                kind: RELATION_DISPUTES.into(),
+                kind: crate::machine_text::RELATION_DISPUTES.into(),
                 to: String::new(),
             })),
             [RelateField::To]
@@ -344,7 +352,7 @@ pub(crate) mod tests {
     #[test]
     fn choosing_another_claim_clears_the_self_relation_and_the_count_follows() {
         let mut model = FormModel::<RelateSpec> {
-            draft: draft(1, RELATION_DISPUTES, 1),
+            draft: draft(1, crate::machine_text::RELATION_DISPUTES, 1),
             ..FormModel::default()
         };
         assert_eq!(
@@ -360,7 +368,9 @@ pub(crate) mod tests {
         let mut model = FormModel::<RelateSpec>::default();
         model.submit(Uuid::from_u128(9));
         assert_eq!(model.status, Some(FormStatus::Invalid(3)));
-        model.edit(RelateEdit::Kind(RELATION_DEPENDS_ON.into()));
+        model.edit(RelateEdit::Kind(
+            crate::machine_text::RELATION_DEPENDS_ON.into(),
+        ));
         assert_eq!(fields(&model.issues), [RelateField::From, RelateField::To]);
         assert_eq!(model.status, Some(FormStatus::Invalid(2)));
     }
@@ -371,7 +381,7 @@ pub(crate) mod tests {
             claim_id,
             related_claim_id,
             kind,
-        } = relate_action(&draft(1, RELATION_DEPENDS_ON, 2))
+        } = relate_action(&draft(1, crate::machine_text::RELATION_DEPENDS_ON, 2))
         else {
             panic!("a relate request");
         };
@@ -509,7 +519,7 @@ pub(crate) mod tests {
             return false;
         };
         let html = render(Shown {
-            draft: draft(1, RELATION_DISPUTES, 2),
+            draft: draft(1, crate::machine_text::RELATION_DISPUTES, 2),
             issues: vec![Issue {
                 field,
                 message: Msg::ServerSentence(message.into()),
@@ -531,9 +541,8 @@ pub(crate) mod tests {
 
     #[test]
     fn every_mapped_relation_message_is_linked_on_the_rendered_form() {
-        use crate::workbench::SERVER_FIELD_ERRORS;
         let mut checked = 0;
-        for (message, _) in SERVER_FIELD_ERRORS {
+        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
             if RelateSpec::server_field(message).is_some() {
                 assert!(server_message_is_linked(message), "{message}");
                 checked += 1;

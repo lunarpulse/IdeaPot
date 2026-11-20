@@ -76,7 +76,7 @@ fn Harness(locale: UiLocale, screen: Screen) -> Element {
             use crate::claim_form::{ClaimDraft, ClaimField, RecordClaimFormView};
             use crate::form::{FormStatus, Issue, Issues};
             let draft = ClaimDraft {
-                state: crate::workbench::CONDITIONAL_ASSUMPTION.into(),
+                state: crate::machine_text::CONDITIONAL_ASSUMPTION.into(),
                 ..ClaimDraft::default()
             };
             let issues = Issues::new(vec![
@@ -286,7 +286,7 @@ fn PreviewScreen(blocked: bool, #[props(default)] titles: bool) -> Element {
             ]
         } else {
             vec![SharingContentWire {
-                kind: crate::sharing::KIND_QA.into(),
+                kind: crate::machine_text::SHARING_KIND_QA.into(),
                 title: "Q&A 1".into(),
                 author: "tracer_owner".into(),
                 body: String::new(),
@@ -450,17 +450,63 @@ fn main_of(html: &str) -> &str {
     &html[start..end]
 }
 
-/// English catalog values that are not expected to be absent from a Korean
-/// screen: the product name is the same in both languages.
+/// Scan rendered text and its text alternatives, not protocol attributes
+/// such as `aria-current` or `autocomplete="current-password"`.
+fn catalog_surface(html: &str) -> String {
+    let mut surface = String::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        surface.push_str(&rest[..start]);
+        let tag_start = &rest[start..];
+        let mut quote = None;
+        let end = tag_start
+            .char_indices()
+            .find_map(|(at, ch)| {
+                match (quote, ch) {
+                    (Some(open), close) if open == close => quote = None,
+                    (None, '\'' | '"') => quote = Some(ch),
+                    (None, '>') => return Some(at),
+                    _ => {}
+                }
+                None
+            })
+            .expect("a closed SSR tag");
+        let tag = &tag_start[..end];
+        for name in [
+            "aria-label",
+            "aria-description",
+            "title",
+            "alt",
+            "placeholder",
+            "label",
+        ] {
+            for quote in ['\'', '"'] {
+                let marker = format!(" {name}={quote}");
+                if let Some((_, after)) = tag.split_once(&marker) {
+                    let value = after.split(quote).next().expect("an attribute value");
+                    surface.push('\n');
+                    surface.push_str(value);
+                }
+            }
+        }
+        rest = &tag_start[end + 1..];
+    }
+    surface.push_str(rest);
+    surface
+}
+
+/// English catalog values absent from Korean text, except values intentionally
+/// shared by both catalogs (including the product and target-language names).
 fn english_values_missing_from(korean_screen: &str) -> Vec<String> {
     let english = Text::new(UiLocale::En);
     let korean = Text::new(UiLocale::Ko);
+    let surface = catalog_surface(korean_screen);
     Msg::EXAMPLES
         .iter()
         .filter(|msg| !matches!(msg, Msg::ProductName | Msg::LocaleSwitchAction))
         .map(|msg| english.get(msg.clone()).into_owned())
         .filter(|value| value.chars().count() >= 3)
-        .filter(|value| korean_screen.contains(value.as_str()))
+        .filter(|value| surface.contains(value.as_str()))
         // A value both catalogs share (arguments only) is not English text.
         .filter(|value| {
             !Msg::EXAMPLES
@@ -468,6 +514,37 @@ fn english_values_missing_from(korean_screen: &str) -> Vec<String> {
                 .any(|msg| korean.get(msg.clone()).as_ref() == value.as_str())
         })
         .collect()
+}
+
+#[test]
+fn the_catalog_scan_keeps_visible_text_and_text_alternatives_not_protocol_attributes() {
+    let protocol =
+        r#"<p aria-current="page" autocomplete="current-password" data-state="current">현재</p>"#;
+    assert!(english_values_missing_from(protocol).is_empty());
+    assert!(english_values_missing_from("<p>current</p>")
+        .iter()
+        .any(|value| value == "current"));
+    for name in [
+        "aria-label",
+        "aria-description",
+        "title",
+        "alt",
+        "placeholder",
+        "label",
+    ] {
+        let html = format!("<span {name}=\"current\">현재</span>");
+        assert!(
+            english_values_missing_from(&html)
+                .iter()
+                .any(|value| value == "current"),
+            "{name}: {html}"
+        );
+    }
+    assert!(
+        english_values_missing_from("<span title='x > current'>현재</span>")
+            .iter()
+            .any(|value| value == "current")
+    );
 }
 
 #[test]
@@ -886,18 +963,9 @@ fn the_record_claim_form_with_problems_renders_korean_and_keeps_the_server_token
     ] {
         assert!(korean.contains(text), "{text}: {korean}");
     }
-    // The option values are request tokens, not text: leave them out, and
-    // no English catalog value is left on the form.
-    let mut text_only = String::new();
-    let mut rest = korean.as_str();
-    while let Some(at) = rest.find(" value=\"") {
-        text_only.push_str(&rest[..at]);
-        let after = &rest[at + " value=\"".len()..];
-        rest = &after[after.find('"').expect("a closed value") + 1..];
-    }
-    text_only.push_str(rest);
+    // Protocol option values are not user-facing text; their labels above are.
     assert_eq!(
-        english_values_missing_from(&text_only),
+        english_values_missing_from(&korean),
         Vec::<String>::new(),
         "{korean}"
     );
@@ -1011,7 +1079,7 @@ fn authoring_screen(kind: Authoring) -> Element {
             ReviewClaimFormView {
                 base: "review-claim-1".to_owned(),
                 draft: ReviewDraft {
-                    state: crate::workbench::CONDITIONAL_ASSUMPTION.into(),
+                    state: crate::machine_text::CONDITIONAL_ASSUMPTION.into(),
                     ..ReviewDraft::default()
                 },
                 issues: Issues::new(vec![
@@ -1051,7 +1119,7 @@ fn authoring_screen(kind: Authoring) -> Element {
             ResolveObjectionFormView {
                 base: "resolve-objection-2".to_owned(),
                 draft: ResolveDraft {
-                    resolution: crate::workbench::RESOLUTION_ACCEPTED.into(),
+                    resolution: crate::machine_text::RESOLUTION_ACCEPTED.into(),
                     ..ResolveDraft::default()
                 },
                 issues: Issues::new(vec![
@@ -2618,7 +2686,7 @@ fn the_impact_area_renders_korean() {
     let mut item =
         crate::attention::fixtures::item("a", AttentionCategoryWire::ChangesAffectingMe, 1_000_000);
     item.links = vec![AttentionLinkWire {
-        label: "Review the impact (S-09)".into(),
+        label: "Review the impact".into(),
         anchor: "impact-change-v5".into(),
         screen: AttentionScreenWire::Impact,
     }];
@@ -2645,7 +2713,7 @@ fn the_impact_area_renders_korean() {
             Msg::AttentionReason("Reason a.".into()),
             Msg::AttentionImpact("Impact a.".into()),
             Msg::AttentionAction("Action a.".into()),
-            Msg::AttentionSince(crate::workbench::utc(1_000_000)),
+            Msg::AttentionSince(crate::workbench::utc(1_000_000, &en)),
             Msg::AttentionUnread,
             Msg::AttentionMarkRead,
             Msg::AttentionImportanceNormal,
@@ -3473,7 +3541,7 @@ fn the_impact_client_statement_block_renders_korean() {
     let said = |t: Text| Msg::ClientSaidBy {
         speaker: "Ms. Han, client PM".into(),
         channel: t.get(Msg::ChannelMeeting).into_owned(),
-        date: crate::workbench::utc_date(86_400_000_000),
+        date: crate::workbench::utc_date(86_400_000_000, &t),
     };
     assert!(korean.contains(ko.get(said(ko)).as_ref()), "{korean}");
     assert!(english.contains(en.get(said(en)).as_ref()), "{english}");
@@ -3486,7 +3554,7 @@ fn the_impact_client_statement_block_renders_korean() {
             Msg::ClientRecordedBy {
                 recorder: "consultant".into(),
                 topic_version: 5,
-                at: crate::workbench::utc(3_000_000),
+                at: crate::workbench::utc(3_000_000, &en),
             },
             Msg::MarkedAsChangedHeading,
             Msg::TargetClaimLine {
@@ -3546,4 +3614,48 @@ fn the_retained_request_blocks_render_korean() {
             Msg::SaveTopicDefault,
         ],
     );
+}
+
+/// Official records use the SSR locale just like the surrounding decision
+/// screen. English is the positive control; member words are not translated.
+#[test]
+fn the_official_view_renders_korean() {
+    use crate::official::tests::{catalog_cases, render_data_locale};
+    for data in catalog_cases() {
+        let korean = render_data_locale(data.clone(), UiLocale::Ko);
+        let english = render_data_locale(data, UiLocale::En);
+        assert!(korean.contains("공식 내용"), "{korean}");
+        assert!(
+            english.contains("Official content") || english.contains("No official content yet"),
+            "control: {english}"
+        );
+        for (en, ko) in [
+            ("No official content yet", "아직 공식 내용이 없습니다"),
+            (
+                "Official content records what every related member explicitly agreed to.",
+                "공식 내용은 관련 구성원 모두가 명시적으로 동의한 것을 기록합니다.",
+            ),
+            ("Unresolved points in this topic", "이 사안의 미해결 점"),
+            ("Open decision and consensus", "결정과 합의 열기"),
+            ("Open in exploration view", "탐색 보기에서 열기"),
+            ("Past official versions", "지난 공식 버전"),
+        ] {
+            if english.contains(en) {
+                assert!(korean.contains(ko), "{ko}: {korean}");
+                assert!(!korean.contains(en), "{en}: {korean}");
+            }
+        }
+        if english.contains("Wording 2") {
+            for preserved in [
+                "Wording 2",
+                "a former member",
+                "Claim 1",
+                "Conditional assumption",
+            ] {
+                assert!(korean.contains(preserved), "{preserved}: {korean}");
+            }
+        }
+        assert!(!korean.contains("(S-"), "{korean}");
+        assert!(!english.contains("(S-"), "{english}");
+    }
 }

@@ -35,14 +35,7 @@ use crate::i18n::{use_text, Msg};
 use crate::materials::OriginalKind;
 use crate::permission_panel::{PanelRow, PermissionPanel};
 use crate::topic_frame::TopicFrameState;
-use crate::workbench::{
-    date_micros, limit_error_field, server_field_name, ACCEPT_MARKDOWN, AUDIENCE, AUDIENCE_ONLY_ME,
-    AUDIENCE_TOPIC_MEMBERS, DIRECT_QUOTE, FILE_INPUT, INTERPRETATION, MARKDOWN_FILE, MATERIAL_FILE,
-    MATERIAL_INPUT, MATERIAL_TITLE, MISSING_REASON, OFFLINE_INPUT, OFFLINE_KIND,
-    OFFLINE_KIND_EXPLANATION, OFFLINE_KIND_MISSING, OFFLINE_KIND_RECORD, ONLINE_INPUT,
-    PARTICIPATION_CONTEXT, POSITION, REASON, RECORDER_INTERPRETATION, REGISTRATION_ACCEPT,
-    SOURCE_TOPIC_DEFAULT, SOURCE_WORKSPACE_DEFAULT, UPLOAD_AGAIN, VERSION_REASON,
-};
+use crate::workbench::{date_micros, limit_error_field, server_field_name, ACCEPT_MARKDOWN};
 
 // ── The file a member picked ─────────────────────────────────────────────
 
@@ -265,9 +258,9 @@ impl OfflineKind {
 
     pub(crate) fn wire(self) -> &'static str {
         match self {
-            Self::Record => OFFLINE_KIND_RECORD,
-            Self::Explanation => OFFLINE_KIND_EXPLANATION,
-            Self::Missing => OFFLINE_KIND_MISSING,
+            Self::Record => crate::machine_text::OFFLINE_KIND_RECORD,
+            Self::Explanation => crate::machine_text::OFFLINE_KIND_EXPLANATION,
+            Self::Missing => crate::machine_text::OFFLINE_KIND_MISSING,
         }
     }
 
@@ -305,9 +298,9 @@ pub(crate) enum InputKind {
 impl InputKind {
     pub(crate) fn token(self) -> &'static str {
         match self {
-            Self::File => FILE_INPUT,
-            Self::Offline => OFFLINE_INPUT,
-            Self::Online => ONLINE_INPUT,
+            Self::File => crate::machine_text::FILE_INPUT,
+            Self::Offline => crate::machine_text::OFFLINE_INPUT,
+            Self::Online => crate::machine_text::ONLINE_INPUT,
         }
     }
 
@@ -372,17 +365,17 @@ impl RegisterField {
     /// The field a server field name stands for.
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
-            MATERIAL_INPUT => Some(Self::Input),
-            MATERIAL_TITLE => Some(Self::Title),
-            MATERIAL_FILE => Some(Self::File),
-            INTERPRETATION => Some(Self::Interpretation),
-            POSITION => Some(Self::Position),
-            OFFLINE_KIND => Some(Self::OfflineKind),
-            PARTICIPATION_CONTEXT => Some(Self::Context),
-            DIRECT_QUOTE => Some(Self::Quote),
-            RECORDER_INTERPRETATION => Some(Self::RecorderInterpretation),
-            MISSING_REASON => Some(Self::MissingReason),
-            AUDIENCE => Some(Self::Audience),
+            crate::machine_text::MATERIAL_INPUT => Some(Self::Input),
+            crate::machine_text::MATERIAL_TITLE => Some(Self::Title),
+            crate::machine_text::MATERIAL_FILE => Some(Self::File),
+            crate::machine_text::INTERPRETATION => Some(Self::Interpretation),
+            crate::machine_text::POSITION => Some(Self::Position),
+            crate::machine_text::OFFLINE_KIND => Some(Self::OfflineKind),
+            crate::machine_text::PARTICIPATION_CONTEXT => Some(Self::Context),
+            crate::machine_text::DIRECT_QUOTE => Some(Self::Quote),
+            crate::machine_text::RECORDER_INTERPRETATION => Some(Self::RecorderInterpretation),
+            crate::machine_text::MISSING_REASON => Some(Self::MissingReason),
+            crate::machine_text::AUDIENCE => Some(Self::Audience),
             _ => None,
         }
     }
@@ -730,7 +723,7 @@ impl FormSpec for RegisterSpec {
     /// The stored original is gone or altered: only its reference is dropped,
     /// so the next submit uploads the chosen file again.
     fn after_refusal(draft: &mut RegisterDraft, message: &str) {
-        if message.ends_with(UPLOAD_AGAIN) {
+        if message.ends_with(crate::machine_text::UPLOAD_AGAIN) {
             draft.file.attachment = None;
         }
     }
@@ -862,11 +855,19 @@ impl VersionSpec {
     /// is named for what the material takes.
     fn renders(draft: &VersionDraft, name: &str) -> Option<VersionField> {
         match name {
-            MATERIAL_FILE if draft.original.is_some() => Some(VersionField::File),
-            MARKDOWN_FILE if draft.original.is_none() => Some(VersionField::File),
-            INTERPRETATION if draft.applies_interpretation() => Some(VersionField::Interpretation),
-            POSITION if draft.applies_interpretation() => Some(VersionField::Position),
-            VERSION_REASON => Some(VersionField::Reason),
+            crate::machine_text::MATERIAL_FILE if draft.original.is_some() => {
+                Some(VersionField::File)
+            }
+            crate::machine_text::MARKDOWN_FILE if draft.original.is_none() => {
+                Some(VersionField::File)
+            }
+            crate::machine_text::INTERPRETATION if draft.applies_interpretation() => {
+                Some(VersionField::Interpretation)
+            }
+            crate::machine_text::POSITION if draft.applies_interpretation() => {
+                Some(VersionField::Position)
+            }
+            crate::machine_text::VERSION_REASON => Some(VersionField::Reason),
             _ => None,
         }
     }
@@ -955,10 +956,12 @@ impl FormSpec for VersionSpec {
 
     fn server_field(message: &str) -> Option<VersionField> {
         let named = |name: &str| match name {
-            MATERIAL_FILE | MARKDOWN_FILE => Some(VersionField::File),
-            INTERPRETATION => Some(VersionField::Interpretation),
-            POSITION => Some(VersionField::Position),
-            VERSION_REASON => Some(VersionField::Reason),
+            crate::machine_text::MATERIAL_FILE | crate::machine_text::MARKDOWN_FILE => {
+                Some(VersionField::File)
+            }
+            crate::machine_text::INTERPRETATION => Some(VersionField::Interpretation),
+            crate::machine_text::POSITION => Some(VersionField::Position),
+            crate::machine_text::VERSION_REASON => Some(VersionField::Reason),
             _ => None,
         };
         server_field_name(message, |name| named(name).is_some())
@@ -985,7 +988,7 @@ impl FormSpec for VersionSpec {
     }
 
     fn after_refusal(draft: &mut VersionDraft, message: &str) {
-        if message.ends_with(UPLOAD_AGAIN) {
+        if message.ends_with(crate::machine_text::UPLOAD_AGAIN) {
             draft.file.attachment = None;
         }
     }
@@ -1031,7 +1034,8 @@ fn source_change_validate(draft: &SourceChangeDraft) -> Issues<SourceChangeField
 }
 
 fn source_change_server_field(message: &str) -> Option<SourceChangeField> {
-    server_field_name(message, |name| name == REASON).map(|_| SourceChangeField::Reason)
+    server_field_name(message, |name| name == crate::machine_text::REASON)
+        .map(|_| SourceChangeField::Reason)
 }
 
 /// The withdrawal of a material.
@@ -1350,8 +1354,8 @@ fn AudiencePanel(
         ),
     };
     let choice = match audience.as_deref() {
-        Some(AUDIENCE_TOPIC_MEMBERS) => Msg::PermissionTopicMembers,
-        Some(AUDIENCE_ONLY_ME) => Msg::PermissionOnlyMe,
+        Some(crate::machine_text::AUDIENCE_TOPIC_MEMBERS) => Msg::PermissionTopicMembers,
+        Some(crate::machine_text::AUDIENCE_ONLY_ME) => Msg::PermissionOnlyMe,
         _ => Msg::FormChooseExplicitly,
     };
     rsx! {
@@ -1373,16 +1377,16 @@ fn AudiencePanel(
 
 pub(crate) fn audience_label(token: &str) -> Msg {
     match token {
-        AUDIENCE_TOPIC_MEMBERS => Msg::AudienceTopicMembers,
-        AUDIENCE_ONLY_ME => Msg::AudienceOnlyMe,
+        crate::machine_text::AUDIENCE_TOPIC_MEMBERS => Msg::AudienceTopicMembers,
+        crate::machine_text::AUDIENCE_ONLY_ME => Msg::AudienceOnlyMe,
         other => Msg::ServerSentence(other.to_owned()),
     }
 }
 
 pub(crate) fn source_label(token: &str) -> Msg {
     match token {
-        SOURCE_TOPIC_DEFAULT => Msg::SourceTopicDefault,
-        SOURCE_WORKSPACE_DEFAULT => Msg::SourceWorkspaceDefault,
+        crate::machine_text::SOURCE_TOPIC_DEFAULT => Msg::SourceTopicDefault,
+        crate::machine_text::SOURCE_WORKSPACE_DEFAULT => Msg::SourceWorkspaceDefault,
         other => Msg::ServerSentence(other.to_owned()),
     }
 }
@@ -1528,118 +1532,123 @@ pub(crate) fn RegisterMaterialFormView(
     let id = |field: RegisterField| RegisterSpec::field_id(field, &base);
     let online_input = draft.input == InputKind::Online;
     let group = format!("{base}-input");
-    rsx! {
-        FormShell {
-            base: base.clone(),
-            name: t.get(Msg::RegisterMaterialFormName).into_owned(),
-            submit: t.get(Msg::RegisterMaterialSubmit).into_owned(),
-            working: t.get(Msg::FormSubmitting).into_owned(),
-            busy,
-            status,
-            onsubmit,
-            submit_shown: !online_input,
-            p { class: "type-meta", "{t.get(Msg::MaterialAudienceNote)}" }
-            ChoiceGroup {
-                id: id(RegisterField::Input),
-                legend: t.get(Msg::MaterialInputLegend).into_owned(),
-                error: error(RegisterField::Input),
-                for input in [InputKind::File, InputKind::Offline, InputKind::Online] {
-                    RadioOption {
-                        key: "{input.token()}",
-                        id: "{group}-{input.slug()}",
-                        name: "{group}-choice",
-                        value: input.token(),
-                        label: t.get(input.label()).into_owned(),
-                        checked: draft.input == input,
-                        onchange: move |_| onedit.call(RegisterEdit::Input(input)),
+    {
+        let machine_audience_only_me = crate::machine_text::AUDIENCE_ONLY_ME;
+        let machine_audience_topic_members = crate::machine_text::AUDIENCE_TOPIC_MEMBERS;
+        let registration_accept = crate::machine_text::REGISTRATION_ACCEPT;
+        rsx! {
+            FormShell {
+                base: base.clone(),
+                name: t.get(Msg::RegisterMaterialFormName).into_owned(),
+                submit: t.get(Msg::RegisterMaterialSubmit).into_owned(),
+                working: t.get(Msg::FormSubmitting).into_owned(),
+                busy,
+                status,
+                onsubmit,
+                submit_shown: !online_input,
+                p { class: "type-meta", "{t.get(Msg::MaterialAudienceNote)}" }
+                ChoiceGroup {
+                    id: id(RegisterField::Input),
+                    legend: t.get(Msg::MaterialInputLegend).into_owned(),
+                    error: error(RegisterField::Input),
+                    for input in [InputKind::File, InputKind::Offline, InputKind::Online] {
+                        RadioOption {
+                            key: "{input.token()}",
+                            id: "{group}-{input.slug()}",
+                            name: "{group}-choice",
+                            value: input.token(),
+                            label: t.get(input.label()).into_owned(),
+                            checked: draft.input == input,
+                            onchange: move |_| onedit.call(RegisterEdit::Input(input)),
+                        }
                     }
                 }
-            }
-            if !online_input {
-                InputControl {
-                    id: id(RegisterField::Title),
-                    label: t.get(Msg::MaterialTitleLabel).into_owned(),
-                    value: Some(draft.title.clone()),
-                    error: error(RegisterField::Title),
-                    oninput: move |event: FormEvent| onedit.call(RegisterEdit::Title(event.value())),
-                }
-            }
-            if draft.input == InputKind::File {
-                FileControl {
-                    id: id(RegisterField::File),
-                    label: t.get(Msg::MaterialFileLabel).into_owned(),
-                    accept: REGISTRATION_ACCEPT.to_owned(),
-                    generation: draft.file.control,
-                    error: error(RegisterField::File).or_else(|| file_problem(&draft.file, t)),
-                    onchange: move |event: FormEvent| onpick.call(event),
-                }
-                FileNotes { base: base.clone(), file: draft.file.clone(), markdown_preview: true }
-                if draft.applies(RegisterField::Interpretation) {
-                    p { class: "type-meta", "{t.get(Msg::ImageHelp)}" }
+                if !online_input {
                     InputControl {
-                        id: id(RegisterField::Interpretation),
-                        label: t.get(Msg::InterpretationLabel).into_owned(),
-                        multiline: true,
-                        value: Some(draft.interpretation.clone()),
-                        error: error(RegisterField::Interpretation),
-                        oninput: move |event: FormEvent| onedit.call(RegisterEdit::Interpretation(event.value())),
+                        id: id(RegisterField::Title),
+                        label: t.get(Msg::MaterialTitleLabel).into_owned(),
+                        value: Some(draft.title.clone()),
+                        error: error(RegisterField::Title),
+                        oninput: move |event: FormEvent| onedit.call(RegisterEdit::Title(event.value())),
+                    }
+                }
+                if draft.input == InputKind::File {
+                    FileControl {
+                        id: id(RegisterField::File),
+                        label: t.get(Msg::MaterialFileLabel).into_owned(),
+                        accept: registration_accept.to_owned(),
+                        generation: draft.file.control,
+                        error: error(RegisterField::File).or_else(|| file_problem(&draft.file, t)),
+                        onchange: move |event: FormEvent| onpick.call(event),
+                    }
+                    FileNotes { base: base.clone(), file: draft.file.clone(), markdown_preview: true }
+                    if draft.applies(RegisterField::Interpretation) {
+                        p { class: "type-meta", "{t.get(Msg::ImageHelp)}" }
+                        InputControl {
+                            id: id(RegisterField::Interpretation),
+                            label: t.get(Msg::InterpretationLabel).into_owned(),
+                            multiline: true,
+                            value: Some(draft.interpretation.clone()),
+                            error: error(RegisterField::Interpretation),
+                            oninput: move |event: FormEvent| onedit.call(RegisterEdit::Interpretation(event.value())),
+                        }
+                        InputControl {
+                            id: id(RegisterField::Position),
+                            label: t.get(Msg::PositionLabel).into_owned(),
+                            value: Some(draft.position.clone()),
+                            error: error(RegisterField::Position),
+                            oninput: move |event: FormEvent| onedit.call(RegisterEdit::Position(event.value())),
+                        }
+                    }
+                }
+                if draft.input == InputKind::Offline {
+                    OfflineBranch {
+                        base: base.clone(),
+                        draft: draft.clone(),
+                        issues: issues.clone(),
+                        onedit,
+                    }
+                }
+                if online_input {
+                    {online}
+                } else {
+                    SelectControl {
+                        id: id(RegisterField::Audience),
+                        label: t.get(Msg::AudienceLabel).into_owned(),
+                        options: vec![
+                            (machine_audience_topic_members.to_owned(), t.get(Msg::AudienceTopicMembers).into_owned()),
+                            (machine_audience_only_me.to_owned(), t.get(Msg::AudienceOnlyMe).into_owned()),
+                        ],
+                        value: draft.audience.clone().unwrap_or_default(),
+                        placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
+                        error: error(RegisterField::Audience),
+                        onchange: move |event: FormEvent| onedit.call(RegisterEdit::Audience(event.value())),
+                    }
+                    AudiencePanel {
+                        topic_id,
+                        audience: draft.audience.clone(),
+                        ondefault: move |audience: String| onedit.call(RegisterEdit::AudienceDefault(audience)),
                     }
                     InputControl {
-                        id: id(RegisterField::Position),
-                        label: t.get(Msg::PositionLabel).into_owned(),
-                        value: Some(draft.position.clone()),
-                        error: error(RegisterField::Position),
-                        oninput: move |event: FormEvent| onedit.call(RegisterEdit::Position(event.value())),
+                        id: id(RegisterField::OriginalLocation),
+                        label: t.get(Msg::OriginalLocationLabel).into_owned(),
+                        value: Some(draft.original_location.clone()),
+                        oninput: move |event: FormEvent| onedit.call(RegisterEdit::OriginalLocation(event.value())),
                     }
-                }
-            }
-            if draft.input == InputKind::Offline {
-                OfflineBranch {
-                    base: base.clone(),
-                    draft: draft.clone(),
-                    issues: issues.clone(),
-                    onedit,
-                }
-            }
-            if online_input {
-                {online}
-            } else {
-                SelectControl {
-                    id: id(RegisterField::Audience),
-                    label: t.get(Msg::AudienceLabel).into_owned(),
-                    options: vec![
-                        (AUDIENCE_TOPIC_MEMBERS.to_owned(), t.get(Msg::AudienceTopicMembers).into_owned()),
-                        (AUDIENCE_ONLY_ME.to_owned(), t.get(Msg::AudienceOnlyMe).into_owned()),
-                    ],
-                    value: draft.audience.clone().unwrap_or_default(),
-                    placeholder: t.get(Msg::FormChooseExplicitly).into_owned(),
-                    error: error(RegisterField::Audience),
-                    onchange: move |event: FormEvent| onedit.call(RegisterEdit::Audience(event.value())),
-                }
-                AudiencePanel {
-                    topic_id,
-                    audience: draft.audience.clone(),
-                    ondefault: move |audience: String| onedit.call(RegisterEdit::AudienceDefault(audience)),
-                }
-                InputControl {
-                    id: id(RegisterField::OriginalLocation),
-                    label: t.get(Msg::OriginalLocationLabel).into_owned(),
-                    value: Some(draft.original_location.clone()),
-                    oninput: move |event: FormEvent| onedit.call(RegisterEdit::OriginalLocation(event.value())),
-                }
-                InputControl {
-                    id: id(RegisterField::OriginalVersion),
-                    label: t.get(Msg::OriginalVersionLabel).into_owned(),
-                    value: Some(draft.original_version.clone()),
-                    oninput: move |event: FormEvent| onedit.call(RegisterEdit::OriginalVersion(event.value())),
-                }
-                InputControl {
-                    id: id(RegisterField::AuthoredOn),
-                    label: t.get(Msg::AuthoredOnLabel).into_owned(),
-                    input_type: "date",
-                    value: Some(draft.authored_on.clone()),
-                    error: error(RegisterField::AuthoredOn),
-                    oninput: move |event: FormEvent| onedit.call(RegisterEdit::AuthoredOn(event.value())),
+                    InputControl {
+                        id: id(RegisterField::OriginalVersion),
+                        label: t.get(Msg::OriginalVersionLabel).into_owned(),
+                        value: Some(draft.original_version.clone()),
+                        oninput: move |event: FormEvent| onedit.call(RegisterEdit::OriginalVersion(event.value())),
+                    }
+                    InputControl {
+                        id: id(RegisterField::AuthoredOn),
+                        label: t.get(Msg::AuthoredOnLabel).into_owned(),
+                        input_type: "date",
+                        value: Some(draft.authored_on.clone()),
+                        error: error(RegisterField::AuthoredOn),
+                        oninput: move |event: FormEvent| onedit.call(RegisterEdit::AuthoredOn(event.value())),
+                    }
                 }
             }
         }
@@ -2028,10 +2037,7 @@ pub(crate) fn ReportForm(
 pub(crate) mod tests {
     use super::*;
     use crate::form::{FormModel, Submission};
-    use crate::workbench::{
-        CONTEXT_REQUIRED, INTERPRETATION_REQUIRED, KIND_REQUIRED, MISSING_REASON_REQUIRED,
-        QUOTE_REQUIRED, RECORDER_INTERPRETATION_REQUIRED, SERVER_FIELD_ERRORS,
-    };
+
     use ideapot_wire::UiLocale;
 
     const TOPIC: Uuid = Uuid::from_u128(9);
@@ -2139,7 +2145,7 @@ pub(crate) mod tests {
         // A bad date is one more problem, after the others.
         let mut draft = RegisterDraft {
             title: "T".into(),
-            audience: Some(AUDIENCE_ONLY_ME.into()),
+            audience: Some(crate::machine_text::AUDIENCE_ONLY_ME.into()),
             authored_on: "not a date".into(),
             file: picked_model(markdown()).draft.file,
             ..RegisterDraft::default()
@@ -2155,7 +2161,7 @@ pub(crate) mod tests {
             fields_of(&register_validate(&draft)),
             [RegisterField::Audience]
         );
-        draft.audience = Some(AUDIENCE_ONLY_ME.into());
+        draft.audience = Some(crate::machine_text::AUDIENCE_ONLY_ME.into());
         assert!(register_validate(&draft).is_empty());
     }
 
@@ -2243,7 +2249,10 @@ pub(crate) mod tests {
         assert_eq!(OriginalKind::Pdf.accept(), ".pdf");
         assert_eq!(OriginalKind::Docx.accept(), ".docx");
         assert_eq!(OriginalKind::Image.accept(), ".png,.jpg,.jpeg,.webp");
-        assert_eq!(REGISTRATION_ACCEPT, ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp");
+        assert_eq!(
+            crate::machine_text::REGISTRATION_ACCEPT,
+            ".md,.pdf,.docx,.png,.jpg,.jpeg,.webp"
+        );
         assert_eq!(OriginalKind::of_filename("notes.md"), None);
         assert_eq!(OriginalKind::of_filename("anim.gif"), None);
         for name in ["scan.png", "Scan.JPG", "photo.jpeg", "photo.WebP"] {
@@ -2268,7 +2277,9 @@ pub(crate) mod tests {
         // An image takes an interpretation and its position, both required.
         let mut model = picked_model(png());
         model.edit(RegisterEdit::Title("Scan".into()));
-        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         let issues = register_validate(&model.draft);
         assert_eq!(
             fields_of(&issues),
@@ -2291,7 +2302,9 @@ pub(crate) mod tests {
         for picked in [markdown(), pdf()] {
             let mut model = picked_model(picked);
             model.edit(RegisterEdit::Title("T".into()));
-            model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+            model.edit(RegisterEdit::Audience(
+                crate::machine_text::AUDIENCE_ONLY_ME.into(),
+            ));
             assert!(register_validate(&model.draft).is_empty());
             assert!(!model.draft.applies(RegisterField::Interpretation));
             assert!(!model.draft.applies(RegisterField::Position));
@@ -2377,7 +2390,9 @@ pub(crate) mod tests {
         let mut model = FormModel::<RegisterSpec>::default();
         model.edit(RegisterEdit::Input(InputKind::Offline));
         model.edit(RegisterEdit::Title("Minutes".into()));
-        model.edit(RegisterEdit::Audience(AUDIENCE_TOPIC_MEMBERS.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_TOPIC_MEMBERS.into(),
+        ));
         model.edit(RegisterEdit::OfflineKind(Some(OfflineKind::Explanation)));
         model.edit(RegisterEdit::Context(context()));
         model.edit(RegisterEdit::RecorderInterpretation(
@@ -2412,7 +2427,7 @@ pub(crate) mod tests {
             let mut draft = RegisterDraft {
                 input: InputKind::Offline,
                 title: "Minutes".into(),
-                audience: Some(AUDIENCE_ONLY_ME.into()),
+                audience: Some(crate::machine_text::AUDIENCE_ONLY_ME.into()),
                 ..RegisterDraft::default()
             };
             draft.offline_kind = kind;
@@ -2427,19 +2442,29 @@ pub(crate) mod tests {
             fields_of(&issues),
             [RegisterField::OfflineKind, RegisterField::Context]
         );
-        assert_eq!(said(&issues, RegisterField::OfflineKind), KIND_REQUIRED);
-        assert_eq!(said(&issues, RegisterField::Context), CONTEXT_REQUIRED);
+        assert_eq!(
+            said(&issues, RegisterField::OfflineKind),
+            crate::machine_text::KIND_REQUIRED
+        );
+        assert_eq!(
+            said(&issues, RegisterField::Context),
+            crate::machine_text::CONTEXT_REQUIRED
+        );
         for (kind, field, message) in [
-            (OfflineKind::Record, RegisterField::Quote, QUOTE_REQUIRED),
+            (
+                OfflineKind::Record,
+                RegisterField::Quote,
+                crate::machine_text::QUOTE_REQUIRED,
+            ),
             (
                 OfflineKind::Explanation,
                 RegisterField::RecorderInterpretation,
-                RECORDER_INTERPRETATION_REQUIRED,
+                crate::machine_text::RECORDER_INTERPRETATION_REQUIRED,
             ),
             (
                 OfflineKind::Missing,
                 RegisterField::MissingReason,
-                MISSING_REASON_REQUIRED,
+                crate::machine_text::MISSING_REASON_REQUIRED,
             ),
         ] {
             let issues = offline(Some(kind));
@@ -2450,7 +2475,7 @@ pub(crate) mod tests {
         let draft = RegisterDraft {
             input: InputKind::Offline,
             title: "Minutes".into(),
-            audience: Some(AUDIENCE_ONLY_ME.into()),
+            audience: Some(crate::machine_text::AUDIENCE_ONLY_ME.into()),
             offline_kind: Some(OfflineKind::Record),
             context: " \n ".into(),
             quote: "Draft by Friday".into(),
@@ -2471,7 +2496,9 @@ pub(crate) mod tests {
     fn a_hidden_branch_keeps_its_text_but_neither_checks_nor_sends_it() {
         let mut model = FormModel::<RegisterSpec>::default();
         model.edit(RegisterEdit::Title("Brief".into()));
-        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         // Text of the branches the registration is not on.
         model.edit(RegisterEdit::Context("Hidden context".into()));
         model.edit(RegisterEdit::Quote("Hidden quote".into()));
@@ -2554,7 +2581,9 @@ pub(crate) mod tests {
         let mut model = FormModel::<RegisterSpec>::default();
         model.edit(RegisterEdit::Input(InputKind::Offline));
         model.edit(RegisterEdit::Title("T".into()));
-        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         model.edit(RegisterEdit::OfflineKind(Some(OfflineKind::Record)));
         assert_eq!(
             model.submit(TOPIC),
@@ -2591,7 +2620,9 @@ pub(crate) mod tests {
         let mut model = FormModel::<RegisterSpec>::default();
         model.edit(RegisterEdit::Input(InputKind::Offline));
         model.edit(RegisterEdit::Title("Minutes".into()));
-        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         model.edit(RegisterEdit::OfflineKind(Some(OfflineKind::Missing)));
         model.edit(RegisterEdit::Context("Mina (chair)".into()));
         model.edit(RegisterEdit::MissingReason("Nobody took notes".into()));
@@ -2609,13 +2640,17 @@ pub(crate) mod tests {
             "the sharing default fills it again"
         );
         // The default is taken only while the member has not chosen.
-        model.edit(RegisterEdit::AudienceDefault(AUDIENCE_TOPIC_MEMBERS.into()));
+        model.edit(RegisterEdit::AudienceDefault(
+            crate::machine_text::AUDIENCE_TOPIC_MEMBERS.into(),
+        ));
         assert_eq!(
             model.draft.audience.as_deref(),
-            Some(AUDIENCE_TOPIC_MEMBERS)
+            Some(crate::machine_text::AUDIENCE_TOPIC_MEMBERS)
         );
         model.edit(RegisterEdit::Audience(String::new()));
-        model.edit(RegisterEdit::AudienceDefault(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::AudienceDefault(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         assert_eq!(
             model.draft.audience.as_deref(),
             Some(""),
@@ -2626,29 +2661,37 @@ pub(crate) mod tests {
     #[test]
     fn a_policy_default_never_counts_as_the_members_unsent_input() {
         let mut model = FormModel::<RegisterSpec>::default();
-        model.edit_implied(RegisterEdit::AudienceDefault(AUDIENCE_TOPIC_MEMBERS.into()));
+        model.edit_implied(RegisterEdit::AudienceDefault(
+            crate::machine_text::AUDIENCE_TOPIC_MEMBERS.into(),
+        ));
         assert!(
             !model.holds_input(),
             "an untouched form the policy defaulted holds nothing"
         );
         // The member's own choice afterwards still counts.
-        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         assert!(model.holds_input());
         // After a confirmed registration the form is reset — exactly a
         // fresh, untouched model — and takes the default again without
         // reporting unsent input.
         let mut reset = FormModel::<RegisterSpec>::default();
-        reset.edit_implied(RegisterEdit::AudienceDefault(AUDIENCE_ONLY_ME.into()));
+        reset.edit_implied(RegisterEdit::AudienceDefault(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         assert!(!reset.holds_input(), "the reset form holds nothing");
         // A form the member already touched takes the default in its
         // baseline field too: clearing the member's own input then returns
         // the form to holding nothing.
         let mut touched = FormModel::<RegisterSpec>::default();
         touched.edit(RegisterEdit::Title("Touched".into()));
-        touched.edit_implied(RegisterEdit::AudienceDefault(AUDIENCE_TOPIC_MEMBERS.into()));
+        touched.edit_implied(RegisterEdit::AudienceDefault(
+            crate::machine_text::AUDIENCE_TOPIC_MEMBERS.into(),
+        ));
         assert_eq!(
             touched.draft.audience.as_deref(),
-            Some(AUDIENCE_TOPIC_MEMBERS)
+            Some(crate::machine_text::AUDIENCE_TOPIC_MEMBERS)
         );
         assert!(touched.holds_input());
         touched.edit(RegisterEdit::Title(String::new()));
@@ -2791,11 +2834,11 @@ pub(crate) mod tests {
         );
         // Interpretation sentences link only where an image form draws them.
         assert_eq!(
-            VersionSpec::server_field_in(&pdf_draft, INTERPRETATION_REQUIRED),
+            VersionSpec::server_field_in(&pdf_draft, crate::machine_text::INTERPRETATION_REQUIRED),
             None
         );
         assert_eq!(
-            VersionSpec::server_field_in(&image, INTERPRETATION_REQUIRED),
+            VersionSpec::server_field_in(&image, crate::machine_text::INTERPRETATION_REQUIRED),
             Some(VersionField::Interpretation)
         );
     }
@@ -3164,10 +3207,13 @@ pub(crate) mod tests {
     #[test]
     fn every_material_server_message_is_linked_on_a_rendered_field() {
         let mut mapped = 0;
-        for (message, field) in SERVER_FIELD_ERRORS {
+        for (message, field) in crate::machine_text::SERVER_FIELD_ERRORS {
             let is_material = RegisterField::from_server_name(field).is_some()
-                || matches!(*field, MARKDOWN_FILE | VERSION_REASON)
-                || (*field == REASON);
+                || matches!(
+                    *field,
+                    crate::machine_text::MARKDOWN_FILE | crate::machine_text::VERSION_REASON
+                )
+                || (*field == crate::machine_text::REASON);
             if !is_material {
                 continue;
             }
@@ -3460,9 +3506,12 @@ pub(crate) mod tests {
         );
         // The choice is its effect: who can open it.
         for (audience, effect) in [
-            (AUDIENCE_TOPIC_MEMBERS, "Every topic member can open it."),
             (
-                AUDIENCE_ONLY_ME,
+                crate::machine_text::AUDIENCE_TOPIC_MEMBERS,
+                "Every topic member can open it.",
+            ),
+            (
+                crate::machine_text::AUDIENCE_ONLY_ME,
                 "Only you can open it, and anyone you explicitly share it with.",
             ),
         ] {
@@ -3628,7 +3677,9 @@ pub(crate) mod tests {
         // Registration: the draft that follows is a new control.
         let mut model = picked_model(markdown());
         model.edit(RegisterEdit::Title("T".into()));
-        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         let before = model.draft.file.control;
         let Submission::Send(_) = model.submit(TOPIC) else {
             panic!("a request");
@@ -3640,7 +3691,9 @@ pub(crate) mod tests {
         // A refused request keeps the file, and its control.
         let mut refused = picked_model(markdown());
         refused.edit(RegisterEdit::Title("T".into()));
-        refused.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        refused.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         let before = refused.draft.file.control;
         let _ = refused.submit(TOPIC);
         let generation = refused.generation;
@@ -3734,7 +3787,9 @@ pub(crate) mod tests {
         ));
         // B is confirmed; C starts in the draft that follows.
         model.edit(RegisterEdit::Title("T".into()));
-        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         let Submission::Send(_) = model.submit(TOPIC) else {
             panic!("a request");
         };
@@ -3765,7 +3820,9 @@ pub(crate) mod tests {
     fn a_superseded_read_never_clears_the_issue_of_the_pick_that_replaced_it() {
         let mut model = FormModel::<RegisterSpec>::default();
         model.edit(RegisterEdit::Title("T".into()));
-        model.edit(RegisterEdit::Audience(AUDIENCE_ONLY_ME.into()));
+        model.edit(RegisterEdit::Audience(
+            crate::machine_text::AUDIENCE_ONLY_ME.into(),
+        ));
         model.edit(RegisterEdit::Picking);
         let pick_a = model.draft.file.pick;
         model.edit(RegisterEdit::Picking);
@@ -3845,12 +3902,18 @@ pub(crate) mod tests {
             ),
             None
         );
-        assert_eq!(at(&image, INTERPRETATION_REQUIRED), Some(R::Interpretation));
+        assert_eq!(
+            at(&image, crate::machine_text::INTERPRETATION_REQUIRED),
+            Some(R::Interpretation)
+        );
         assert_eq!(
             at(&image, "Enter the position on one line"),
             Some(R::Position)
         );
-        assert_eq!(at(&markdown_file, INTERPRETATION_REQUIRED), None);
+        assert_eq!(
+            at(&markdown_file, crate::machine_text::INTERPRETATION_REQUIRED),
+            None
+        );
         assert_eq!(at(&markdown_file, "Enter the position on one line"), None);
         assert_eq!(
             at(&image, "The position exceeds 200 characters"),
@@ -3873,8 +3936,14 @@ pub(crate) mod tests {
             None
         );
         for draft in [&nothing, &record, &explanation, &missing] {
-            assert_eq!(at(draft, KIND_REQUIRED), Some(R::OfflineKind));
-            assert_eq!(at(draft, CONTEXT_REQUIRED), Some(R::Context));
+            assert_eq!(
+                at(draft, crate::machine_text::KIND_REQUIRED),
+                Some(R::OfflineKind)
+            );
+            assert_eq!(
+                at(draft, crate::machine_text::CONTEXT_REQUIRED),
+                Some(R::Context)
+            );
             assert_eq!(
                 at(draft, "The participation context exceeds 1000 characters"),
                 Some(R::Context)
@@ -3887,25 +3956,46 @@ pub(crate) mod tests {
                 Some(R::Input)
             );
         }
-        assert_eq!(at(&markdown_file, KIND_REQUIRED), None);
-        assert_eq!(at(&markdown_file, CONTEXT_REQUIRED), None);
-        assert_eq!(at(&record, QUOTE_REQUIRED), Some(R::Quote));
-        assert_eq!(at(&explanation, QUOTE_REQUIRED), None);
-        assert_eq!(at(&nothing, QUOTE_REQUIRED), None);
+        assert_eq!(at(&markdown_file, crate::machine_text::KIND_REQUIRED), None);
         assert_eq!(
-            at(&explanation, RECORDER_INTERPRETATION_REQUIRED),
+            at(&markdown_file, crate::machine_text::CONTEXT_REQUIRED),
+            None
+        );
+        assert_eq!(
+            at(&record, crate::machine_text::QUOTE_REQUIRED),
+            Some(R::Quote)
+        );
+        assert_eq!(at(&explanation, crate::machine_text::QUOTE_REQUIRED), None);
+        assert_eq!(at(&nothing, crate::machine_text::QUOTE_REQUIRED), None);
+        assert_eq!(
+            at(
+                &explanation,
+                crate::machine_text::RECORDER_INTERPRETATION_REQUIRED
+            ),
             Some(R::RecorderInterpretation)
         );
         assert_eq!(
-            at(&record, RECORDER_INTERPRETATION_REQUIRED),
+            at(
+                &record,
+                crate::machine_text::RECORDER_INTERPRETATION_REQUIRED
+            ),
             Some(R::RecorderInterpretation)
         );
-        assert_eq!(at(&missing, RECORDER_INTERPRETATION_REQUIRED), None);
         assert_eq!(
-            at(&missing, MISSING_REASON_REQUIRED),
+            at(
+                &missing,
+                crate::machine_text::RECORDER_INTERPRETATION_REQUIRED
+            ),
+            None
+        );
+        assert_eq!(
+            at(&missing, crate::machine_text::MISSING_REASON_REQUIRED),
             Some(R::MissingReason)
         );
-        assert_eq!(at(&record, MISSING_REASON_REQUIRED), None);
+        assert_eq!(
+            at(&record, crate::machine_text::MISSING_REASON_REQUIRED),
+            None
+        );
         assert_eq!(
             at(&missing, "The reason exceeds 1000 characters"),
             Some(R::MissingReason)
@@ -3968,11 +4058,11 @@ pub(crate) mod tests {
             Some(V::File)
         );
         assert_eq!(
-            VersionSpec::server_field_in(&img, INTERPRETATION_REQUIRED),
+            VersionSpec::server_field_in(&img, crate::machine_text::INTERPRETATION_REQUIRED),
             Some(V::Interpretation)
         );
         assert_eq!(
-            VersionSpec::server_field_in(&pdf_v, INTERPRETATION_REQUIRED),
+            VersionSpec::server_field_in(&pdf_v, crate::machine_text::INTERPRETATION_REQUIRED),
             None
         );
         assert_eq!(
@@ -4042,49 +4132,49 @@ pub(crate) mod tests {
             reason: bool,
         }
         let rows: [Row; 42] = [
-            Row { message: "Choose a .md, .pdf, .docx, .png, .jpg or .webp file", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .pdf file", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .docx file", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .png, .jpg or .webp file", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Upload the PDF original before registering", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Upload the DOCX original before registering", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Upload the image original before registering", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The file is not a PDF", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The file is not a DOCX", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The file is not a PNG, JPEG or WebP image", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The file is not a PDF, DOCX, PNG, JPEG or WebP original", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The PDF exceeds the input size limit", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The DOCX exceeds the input size limit", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The image exceeds the input size limit", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Only an image takes an interpretation and position", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The uploaded original is missing; upload the file again", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The uploaded original does not match its digest; upload the file again", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The uploaded original expired; upload the file again", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Choose a .md, .pdf, .docx, .png, .jpg or .webp file", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Choose a .pdf file", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Choose a .docx file", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Choose a .png, .jpg or .webp file", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Upload the PDF original before registering", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Upload the DOCX original before registering", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Upload the image original before registering", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The file is not a PDF", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The file is not a DOCX", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The file is not a PNG, JPEG or WebP image", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The file is not a PDF, DOCX, PNG, JPEG or WebP original", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The PDF exceeds the input size limit", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The DOCX exceeds the input size limit", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The image exceeds the input size limit", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "Only an image takes an interpretation and position", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The uploaded original is missing; upload the file again", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The uploaded original does not match its digest; upload the file again", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
+            Row { message: "The uploaded original expired; upload the file again", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
             // One sentence, two names: whichever name a draft draws, the file control is the field.
-            Row { message: "The Markdown file must not be empty", name: MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["markdown", "pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .md file", name: MARKDOWN_FILE, register: None, version: Some((V::File, &["markdown"])), reason: false },
-            Row { message: "The Markdown file must not be empty", name: MARKDOWN_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["markdown", "pdf", "docx", "image"])), reason: false },
-            Row { message: INTERPRETATION_REQUIRED, name: INTERPRETATION, register: Some((R::Interpretation, &["image"])), version: Some((V::Interpretation, &["image"])), reason: false },
-            Row { message: "Enter the position on one line", name: POSITION, register: Some((R::Position, &["image"])), version: Some((V::Position, &["image"])), reason: false },
-            Row { message: "Material title is required", name: MATERIAL_TITLE, register: Some((R::Title, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "Choose who can access this material", name: AUDIENCE, register: Some((R::Audience, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "Reason for new version is required", name: VERSION_REASON, register: None, version: Some((V::Reason, &["markdown", "pdf", "docx", "image"])), reason: false },
-            Row { message: KIND_REQUIRED, name: OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "Only a missing record takes a reason", name: OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "A recorder explanation has no direct quote; choose a direct record", name: OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "A missing record has no quote or interpretation", name: OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: CONTEXT_REQUIRED, name: PARTICIPATION_CONTEXT, register: Some((R::Context, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "The participation context must not contain a [quote], [interpretation] or [missing record] line", name: PARTICIPATION_CONTEXT, register: Some((R::Context, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: QUOTE_REQUIRED, name: DIRECT_QUOTE, register: Some((R::Quote, &["record"])), version: None, reason: false },
-            Row { message: "The quote must not contain a [quote], [interpretation] or [missing record] line", name: DIRECT_QUOTE, register: Some((R::Quote, &["record"])), version: None, reason: false },
-            Row { message: RECORDER_INTERPRETATION_REQUIRED, name: RECORDER_INTERPRETATION, register: Some((R::RecorderInterpretation, &["record", "explanation"])), version: None, reason: false },
-            Row { message: "The interpretation must not contain a [quote], [interpretation] or [missing record] line", name: RECORDER_INTERPRETATION, register: Some((R::RecorderInterpretation, &["record", "explanation"])), version: None, reason: false },
-            Row { message: MISSING_REASON_REQUIRED, name: MISSING_REASON, register: Some((R::MissingReason, &["missing"])), version: None, reason: false },
-            Row { message: "The reason must not contain a [quote], [interpretation] or [missing record] line", name: MISSING_REASON, register: Some((R::MissingReason, &["missing"])), version: None, reason: false },
-            Row { message: "An offline record takes no file; register the original separately", name: MATERIAL_INPUT, register: Some((R::Input, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "A reason is required", name: REASON, register: None, version: None, reason: true },
-            Row { message: "An objection reason is required", name: REASON, register: None, version: None, reason: true },
+            Row { message: "The Markdown file must not be empty", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["markdown", "pdf", "docx", "image"])), reason: false },
+            Row { message: "Choose a .md file", name: crate::machine_text::MARKDOWN_FILE, register: None, version: Some((V::File, &["markdown"])), reason: false },
+            Row { message: "The Markdown file must not be empty", name: crate::machine_text::MARKDOWN_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["markdown", "pdf", "docx", "image"])), reason: false },
+            Row { message: crate::machine_text::INTERPRETATION_REQUIRED, name: crate::machine_text::INTERPRETATION, register: Some((R::Interpretation, &["image"])), version: Some((V::Interpretation, &["image"])), reason: false },
+            Row { message: "Enter the position on one line", name: crate::machine_text::POSITION, register: Some((R::Position, &["image"])), version: Some((V::Position, &["image"])), reason: false },
+            Row { message: "Material title is required", name: crate::machine_text::MATERIAL_TITLE, register: Some((R::Title, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: "Choose who can access this material", name: crate::machine_text::AUDIENCE, register: Some((R::Audience, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: "Reason for new version is required", name: crate::machine_text::VERSION_REASON, register: None, version: Some((V::Reason, &["markdown", "pdf", "docx", "image"])), reason: false },
+            Row { message: crate::machine_text::KIND_REQUIRED, name: crate::machine_text::OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: "Only a missing record takes a reason", name: crate::machine_text::OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: "A recorder explanation has no direct quote; choose a direct record", name: crate::machine_text::OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: "A missing record has no quote or interpretation", name: crate::machine_text::OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: crate::machine_text::CONTEXT_REQUIRED, name: crate::machine_text::PARTICIPATION_CONTEXT, register: Some((R::Context, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: "The participation context must not contain a [quote], [interpretation] or [missing record] line", name: crate::machine_text::PARTICIPATION_CONTEXT, register: Some((R::Context, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: crate::machine_text::QUOTE_REQUIRED, name: crate::machine_text::DIRECT_QUOTE, register: Some((R::Quote, &["record"])), version: None, reason: false },
+            Row { message: "The quote must not contain a [quote], [interpretation] or [missing record] line", name: crate::machine_text::DIRECT_QUOTE, register: Some((R::Quote, &["record"])), version: None, reason: false },
+            Row { message: crate::machine_text::RECORDER_INTERPRETATION_REQUIRED, name: crate::machine_text::RECORDER_INTERPRETATION, register: Some((R::RecorderInterpretation, &["record", "explanation"])), version: None, reason: false },
+            Row { message: "The interpretation must not contain a [quote], [interpretation] or [missing record] line", name: crate::machine_text::RECORDER_INTERPRETATION, register: Some((R::RecorderInterpretation, &["record", "explanation"])), version: None, reason: false },
+            Row { message: crate::machine_text::MISSING_REASON_REQUIRED, name: crate::machine_text::MISSING_REASON, register: Some((R::MissingReason, &["missing"])), version: None, reason: false },
+            Row { message: "The reason must not contain a [quote], [interpretation] or [missing record] line", name: crate::machine_text::MISSING_REASON, register: Some((R::MissingReason, &["missing"])), version: None, reason: false },
+            Row { message: "An offline record takes no file; register the original separately", name: crate::machine_text::MATERIAL_INPUT, register: Some((R::Input, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
+            Row { message: "A reason is required", name: crate::machine_text::REASON, register: None, version: None, reason: true },
+            Row { message: "An objection reason is required", name: crate::machine_text::REASON, register: None, version: None, reason: true },
         ];
         let offline = |kind| RegisterDraft {
             input: InputKind::Offline,
@@ -4210,22 +4300,22 @@ pub(crate) mod tests {
         // The list is the table's material rows, no more and no fewer: a
         // sentence added to or removed from the table has to be written here.
         let names = [
-            MATERIAL_INPUT,
-            MATERIAL_TITLE,
-            MATERIAL_FILE,
-            MARKDOWN_FILE,
-            INTERPRETATION,
-            POSITION,
-            OFFLINE_KIND,
-            PARTICIPATION_CONTEXT,
-            DIRECT_QUOTE,
-            RECORDER_INTERPRETATION,
-            MISSING_REASON,
-            AUDIENCE,
-            VERSION_REASON,
-            REASON,
+            crate::machine_text::MATERIAL_INPUT,
+            crate::machine_text::MATERIAL_TITLE,
+            crate::machine_text::MATERIAL_FILE,
+            crate::machine_text::MARKDOWN_FILE,
+            crate::machine_text::INTERPRETATION,
+            crate::machine_text::POSITION,
+            crate::machine_text::OFFLINE_KIND,
+            crate::machine_text::PARTICIPATION_CONTEXT,
+            crate::machine_text::DIRECT_QUOTE,
+            crate::machine_text::RECORDER_INTERPRETATION,
+            crate::machine_text::MISSING_REASON,
+            crate::machine_text::AUDIENCE,
+            crate::machine_text::VERSION_REASON,
+            crate::machine_text::REASON,
         ];
-        let mut table: Vec<(&str, &str)> = SERVER_FIELD_ERRORS
+        let mut table: Vec<(&str, &str)> = crate::machine_text::SERVER_FIELD_ERRORS
             .iter()
             .filter(|(_, field)| names.contains(field))
             .copied()
@@ -4248,7 +4338,10 @@ pub(crate) mod tests {
         let id = RegisterSpec::field_id(RegisterField::Context, "register-material");
         let html = render_register(
             draft.clone(),
-            vec![issue(RegisterField::Context, CONTEXT_REQUIRED)],
+            vec![issue(
+                RegisterField::Context,
+                crate::machine_text::CONTEXT_REQUIRED,
+            )],
             None,
         );
         assert!(

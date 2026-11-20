@@ -390,7 +390,7 @@ fn only_a_definite_answer_ends_the_command_and_the_next_one_has_a_new_id() {
             ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED)),
         ),
         (
-            ServerFnError::new(crate::command::CONFLICT),
+            ServerFnError::new(crate::machine_text::CONFLICT),
             ExportOutcome::Refused(Msg::ExportConflict),
         ),
     ] {
@@ -531,7 +531,7 @@ fn export_failures_are_lost_refused_in_fixed_words_or_unknown() {
         CommandFailure::Lost
     );
     assert_eq!(
-        export_failure(&ServerFnError::new(crate::command::CONFLICT)),
+        export_failure(&ServerFnError::new(crate::machine_text::CONFLICT)),
         CommandFailure::Refused(Msg::ExportConflict)
     );
     let preview_refusals = [
@@ -587,7 +587,7 @@ fn delivery_failures_are_lost_refused_in_fixed_words_or_unknown() {
         CommandFailure::Lost
     );
     assert_eq!(
-        delivery_failure(&ServerFnError::new(crate::command::CONFLICT)),
+        delivery_failure(&ServerFnError::new(crate::machine_text::CONFLICT)),
         CommandFailure::Refused(said(HANDOFF_EXPORT_CHANGED))
     );
     for text in DELIVERY_TEXTS {
@@ -829,9 +829,10 @@ fn lost_access_drops_a_retained_delivery_and_its_late_answer() {
 
 #[test]
 fn record_rows_read_as_the_plan_words_them() {
+    let t = crate::i18n::Text::english();
     let open = record(4, None);
     assert_eq!(
-        en(record_title(&open)),
+        en(record_title(&open, &t)),
         "Export 4 — Topic v12 — 3 items — exported by mina at 2026-11-09 23:59 UTC"
     );
     assert_eq!(
@@ -843,7 +844,7 @@ fn record_rows_read_as_the_plan_words_them() {
         en(record_status(&record(4, Some(delivered(1))))),
         "Delivered on 2026-11-10 (recorded by jun as delivery 1)."
     );
-    assert_eq!(minute_utc(NOV_10), "2026-11-10 00:00 UTC");
+    assert_eq!(minute_utc(NOV_10, &t), "2026-11-10 00:00 UTC");
     assert_eq!(day_utc(NOV_9_LATE), "2026-11-09");
     assert_eq!(more_note(20, 20), None);
     assert_eq!(more_note(0, 0), None);
@@ -1260,12 +1261,13 @@ fn unavailable_records_never_read_as_nothing_exported() {
 
 #[test]
 fn records_keep_whatever_name_the_read_gives_the_exporter() {
+    let t = crate::i18n::Text::english();
     for name in ["a member", "a former member"] {
         let row = HandoffExportRecordWire {
             exported_by: name.into(),
             ..record(1, None)
         };
-        assert!(en(record_title(&row)).contains(&format!("exported by {name} at ")));
+        assert!(en(record_title(&row, &t)).contains(&format!("exported by {name} at ")));
     }
 }
 

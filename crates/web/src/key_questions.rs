@@ -235,11 +235,11 @@ impl FormSpec for KeyQuestionReviewSpec {
 /// What the web says of a refused review: the server's sentence decides which
 /// of four, the text itself is never shown.
 pub(crate) fn review_refusal(message: &str) -> Msg {
-    if message.contains(crate::routes::PROPOSALS_OUT_OF_DATE) {
+    if message.contains(crate::machine_text::PROPOSALS_OUT_OF_DATE) {
         Msg::ProposalsOutOfDate
-    } else if message.contains(crate::routes::PROPOSALS_GONE) {
+    } else if message.contains(crate::machine_text::PROPOSALS_GONE) {
         Msg::ProposalsGone
-    } else if message.contains(crate::routes::STATE_CONFLICT) {
+    } else if message.contains(crate::machine_text::STATE_CONFLICT) {
         Msg::ReviewConflict
     } else {
         Msg::ReviewNotAdded

@@ -249,7 +249,7 @@ fn FrameHarness() -> Element {
             let gone = *probe.gone.peek();
             async move {
                 if gone {
-                    Err(ServerFnError::new(crate::command::NOT_FOUND))
+                    Err(ServerFnError::new(crate::machine_text::NOT_FOUND))
                 } else {
                     Ok(ideapot_wire::ReflectedReadWire::Ready {
                         value: candidates_read(),
@@ -913,7 +913,10 @@ async fn a_lost_command_refuses_the_frame_through_the_handoff_read() {
     let _ = settled(&mut dom).await;
     // The export finds the topic gone: the request is dropped, and the
     // handoff read runs again and is refused, so the frame is refused.
-    answer(&EXPORTS, Err(ServerFnError::new(crate::command::NOT_FOUND)));
+    answer(
+        &EXPORTS,
+        Err(ServerFnError::new(crate::machine_text::NOT_FOUND)),
+    );
     let html = settled(&mut dom).await;
     assert!(dom.in_runtime(|| *probe.reads.peek()) > reads);
     assert!(html.contains("refused=true"), "{html}");

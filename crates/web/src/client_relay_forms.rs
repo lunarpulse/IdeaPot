@@ -57,10 +57,7 @@ use crate::client_relay::{
     channel_value, correct_client_statement, outcome_attr, pose_client_question,
     record_client_answer, record_client_no_response, record_client_opinion,
     record_client_question_relayed, record_client_review, record_result_review_relay,
-    supersede_client_statement, CHANGES_FIELD, CHANNELS, CHANNEL_FIELD, CHECKED_ON_FIELD,
-    CONDITIONS_FIELD, CORRECTION_REASON_FIELD, EVIDENCE_FIELD, NO_RESPONSE_REASON_FIELD,
-    OUTCOME_FIELD, QUESTION_FIELD, QUOTE_FIELD, RELATION_FIELD, RELAYED_ON_FIELD,
-    REVIEW_CHANGES_FIELD, REVIEW_REASON_FIELD, SAID_ON_FIELD, SPEAKER_FIELD,
+    supersede_client_statement, CHANNELS,
 };
 use crate::client_relay_area::{
     channel_text, ResultPreviewBody, Statement, PREVIEW_BOUNDARY, RESULT_PREVIEW,
@@ -74,7 +71,7 @@ use crate::form::{
 };
 use crate::i18n::{use_text, Msg, Text};
 use crate::topic_frame::{ClientRelaySnapshot, PanelRead, TopicFrameState};
-use crate::workbench::{date_micros, server_field_name, utc};
+use crate::workbench::{date_micros, server_field_name};
 use ideapot_wire::workbench::MaterialCitationWire;
 
 // ── The server's limits ────────────────────────────────────────────────────
@@ -149,7 +146,7 @@ pub(crate) fn said_on(value: &str) -> Option<i64> {
 
 /// The `YYYY-MM-DD` text of a day, as a date field shows it.
 pub(crate) fn date_value(micros: i64) -> String {
-    let stamp = utc(micros);
+    let stamp = crate::workbench::utc_value(micros);
     stamp.split(' ').next().unwrap_or_default().to_owned()
 }
 
@@ -334,22 +331,24 @@ impl RelayField {
     /// The field's name in `SERVER_FIELD_ERRORS`.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            RelayField::Question => QUESTION_FIELD,
-            RelayField::Outcome => OUTCOME_FIELD,
-            RelayField::Conditions => CONDITIONS_FIELD,
-            RelayField::Quote => QUOTE_FIELD,
-            RelayField::Speaker => SPEAKER_FIELD,
-            RelayField::Channel => CHANNEL_FIELD,
-            RelayField::SaidOn => SAID_ON_FIELD,
-            RelayField::RelayedOn => RELAYED_ON_FIELD,
-            RelayField::CheckedOn => CHECKED_ON_FIELD,
-            RelayField::Changes => CHANGES_FIELD,
-            RelayField::Reason => CORRECTION_REASON_FIELD,
-            RelayField::NoResponseReason => NO_RESPONSE_REASON_FIELD,
-            RelayField::Evidence => EVIDENCE_FIELD,
-            RelayField::Relation => RELATION_FIELD,
-            RelayField::ReviewReason => REVIEW_REASON_FIELD,
-            RelayField::ReviewChanges => REVIEW_CHANGES_FIELD,
+            RelayField::Question => crate::machine_text::CLIENT_RELAY_QUESTION_FIELD,
+            RelayField::Outcome => crate::machine_text::CLIENT_RELAY_OUTCOME_FIELD,
+            RelayField::Conditions => crate::machine_text::CLIENT_RELAY_CONDITIONS_FIELD,
+            RelayField::Quote => crate::machine_text::CLIENT_RELAY_QUOTE_FIELD,
+            RelayField::Speaker => crate::machine_text::CLIENT_RELAY_SPEAKER_FIELD,
+            RelayField::Channel => crate::machine_text::CLIENT_RELAY_CHANNEL_FIELD,
+            RelayField::SaidOn => crate::machine_text::CLIENT_RELAY_SAID_ON_FIELD,
+            RelayField::RelayedOn => crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
+            RelayField::CheckedOn => crate::machine_text::CLIENT_RELAY_CHECKED_ON_FIELD,
+            RelayField::Changes => crate::machine_text::CLIENT_RELAY_CHANGES_FIELD,
+            RelayField::Reason => crate::machine_text::CLIENT_RELAY_CORRECTION_REASON_FIELD,
+            RelayField::NoResponseReason => {
+                crate::machine_text::CLIENT_RELAY_NO_RESPONSE_REASON_FIELD
+            }
+            RelayField::Evidence => crate::machine_text::CLIENT_RELAY_EVIDENCE_FIELD,
+            RelayField::Relation => crate::machine_text::CLIENT_RELAY_RELATION_FIELD,
+            RelayField::ReviewReason => crate::machine_text::CLIENT_RELAY_REVIEW_REASON_FIELD,
+            RelayField::ReviewChanges => crate::machine_text::CLIENT_RELAY_REVIEW_CHANGES_FIELD,
         }
     }
 

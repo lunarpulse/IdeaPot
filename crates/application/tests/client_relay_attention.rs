@@ -98,7 +98,7 @@ fn relay_link(label: &str, anchor: &str) -> AttentionLinkWire {
 }
 fn impact_link(t: u64) -> AttentionLinkWire {
     AttentionLinkWire {
-        label: "Review the impact (S-09)".into(),
+        label: "Review the impact".into(),
         anchor: format!("impact-change-v{t}"),
         screen: Screen::Impact,
     }
@@ -707,7 +707,7 @@ async fn marked_answer_has_exact_keys_sentences_links_and_recipients_and_each_ac
         assert_eq!(
             changed.links,
             vec![
-                relay_link("Open the client statement (S-11)", "client-statement-1"),
+                relay_link("Open the client statement", "client-statement-1"),
                 impact_link(t)
             ]
         );
@@ -722,10 +722,7 @@ async fn marked_answer_has_exact_keys_sentences_links_and_recipients_and_each_ac
             assert_eq!(answer.action, "Read the client's answer.");
             assert_eq!(
                 answer.links,
-                vec![relay_link(
-                    "Open the client's answer (S-11)",
-                    "client-statement-1"
-                )]
+                vec![relay_link("Open the client's answer", "client-statement-1")]
             );
         }
         assert_private(&AttentionListWire { items, ..list });
@@ -857,7 +854,7 @@ async fn corrections_and_supersession_replace_keys_not_read_marks_or_statement_c
     assert_eq!(changed.reason, format!("Client statement 2 recorded by related, which supersedes client statement 1, changed the existing context at Topic v{t}."));
     assert_eq!(
         changed.links[0],
-        relay_link("Open the client statement (S-11)", "client-statement-2")
+        relay_link("Open the client statement", "client-statement-2")
     );
     let answer = items
         .iter()
@@ -900,7 +897,7 @@ async fn all_review_outcomes_have_exact_sentences_and_only_current_related_nonre
 ) {
     for (outcome, reason, impact) in [
         (ClientReviewOutcomeKind::Accepted, "accepted official version 1", "The client's acceptance is recorded only for official version 1. It does not change the team's agreement or the official content."),
-        (ClientReviewOutcomeKind::ConditionallyAccepted, "accepted official version 1 with conditions", "The client's acceptance is recorded only for official version 1. It does not change the team's agreement or the official content. The client's conditions are in the client relay (S-11)."),
+        (ClientReviewOutcomeKind::ConditionallyAccepted, "accepted official version 1 with conditions", "The client's acceptance is recorded only for official version 1. It does not change the team's agreement or the official content. The client's conditions are in the client relay."),
         (ClientReviewOutcomeKind::NotAccepted, "did not accept official version 1", "It is not marked as changing the existing context, so the topic, its agreement and its official content are unchanged."),
         (ClientReviewOutcomeKind::ChangeRequested, "requested changes to official version 1", "It is not marked as changing the existing context, so the topic, its agreement and its official content are unchanged."),
     ] {
@@ -916,7 +913,7 @@ async fn all_review_outcomes_have_exact_sentences_and_only_current_related_nonre
             assert_item(&items[0], k2.clone(), source.header.recorded_at);
             assert_eq!(items[0].reason, format!("recorder recorded that the client {reason} (client review response 1 to relay 1)."));
             assert_eq!(items[0].impact, impact); assert_eq!(items[0].action, "Read the client's response.");
-            assert_eq!(items[0].links, vec![relay_link("Open the client response (S-11)", "client-review-1")]);
+            assert_eq!(items[0].links, vec![relay_link("Open the client response", "client-review-1")]);
             assert_private(&AttentionListWire { items, ..list });
         }
         assert!(relay_items(&w.list(C).await).is_empty());
@@ -984,7 +981,7 @@ async fn marked_review_replacement_reconfirmation_reofficialization_and_past_res
     assert_eq!(
         item.links,
         vec![
-            relay_link("Open the client response (S-11)", "client-review-2"),
+            relay_link("Open the client response", "client-review-2"),
             impact_link(t)
         ]
     );

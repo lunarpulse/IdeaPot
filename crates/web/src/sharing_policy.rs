@@ -8,15 +8,6 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{SetSharingDefaultWire, SharingPolicyWire};
 
-/// The field names `SERVER_FIELD_ERRORS` ties the sharing default's refusal
-/// to (none of them is another form's name).
-pub(crate) const WORKSPACE_AUDIENCE_FIELD: &str = "Workspace audience";
-pub(crate) const TOPIC_AUDIENCE_FIELD: &str = "Topic audience";
-
-/// The server's scope tokens of a sharing default save.
-pub(crate) const SCOPE_WORKSPACE: &str = "Workspace";
-pub(crate) const SCOPE_TOPIC: &str = "Topic";
-
 #[cfg(feature = "server")]
 fn policy_error(
     error: ideapot_application::services::sharing_policy::SharingPolicyError,
@@ -68,8 +59,8 @@ fn default_selection(
         _ => return Err(ServerFnError::new("Choose Workspace or Topic.")),
     };
     let audience = match request.audience.as_str() {
-        "Only me" => SharingAudience::OnlyMe,
-        "Topic members" => SharingAudience::TopicMembers,
+        crate::machine_text::AUDIENCE_ONLY_ME => SharingAudience::OnlyMe,
+        crate::machine_text::AUDIENCE_TOPIC_MEMBERS => SharingAudience::TopicMembers,
         _ => return Err(ServerFnError::new("Choose Only me or Topic members.")),
     };
     Ok((scope, audience))
@@ -117,10 +108,18 @@ pub(crate) enum RegistrationKind {
 impl RegistrationKind {
     pub(crate) fn audience(self, policy: &SharingPolicyWire) -> Option<&str> {
         match (self, policy.effective_default.as_deref()) {
-            (Self::Material, Some("Only me")) => Some("Only me"),
-            (Self::Material, Some("Topic members")) => Some("Topic members"),
-            (Self::Stance, Some("Only me")) => Some("Holder"),
-            (Self::Stance, Some("Topic members")) => Some("TopicMembers"),
+            (Self::Material, Some(crate::machine_text::AUDIENCE_ONLY_ME)) => {
+                Some(crate::machine_text::AUDIENCE_ONLY_ME)
+            }
+            (Self::Material, Some(crate::machine_text::AUDIENCE_TOPIC_MEMBERS)) => {
+                Some(crate::machine_text::AUDIENCE_TOPIC_MEMBERS)
+            }
+            (Self::Stance, Some(crate::machine_text::AUDIENCE_ONLY_ME)) => {
+                Some(crate::machine_text::STANCE_ONLY_ME)
+            }
+            (Self::Stance, Some(crate::machine_text::AUDIENCE_TOPIC_MEMBERS)) => {
+                Some(crate::machine_text::STANCE_TOPIC_MEMBERS)
+            }
             _ => None,
         }
     }

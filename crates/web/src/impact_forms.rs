@@ -41,10 +41,7 @@ use ideapot_wire::scope_objection::*;
 
 use crate::command::Command;
 use crate::controls::{ChoiceGroup, InputControl, RadioOption, SelectControl};
-use crate::execution::{
-    ASSIGNEE, COMPLETION_NOTE, CONDITIONS, DESCRIPTION, JUDGMENT as EXECUTION_JUDGMENT, NAME,
-    PROGRESS_NOTE, REASON as EXECUTION_REASON, REVERSIBILITY, REVIEW_CONDITION,
-};
+
 use crate::execution_records::{
     judgment_value as execution_judgment_value, kind, refuses_progress,
 };
@@ -54,8 +51,7 @@ use crate::form::{
 };
 use crate::i18n::{use_text, Msg, Text};
 use crate::participation_scope::{is_open, judgment_text, judgment_value};
-use crate::reconsideration::REASON as NO_CHANGE_REASON;
-use crate::scope_objection::{IMPACT, JUDGE_REASON, JUDGMENT, REASON};
+
 use crate::topic_frame::{AgreementSnapshot, ImpactSnapshot, PanelRead, TopicFrameState};
 use crate::workbench::server_field_name;
 
@@ -319,8 +315,8 @@ impl RaiseField {
     /// The field the server table names `name` (its English label).
     fn of_name(name: &str) -> Option<Self> {
         match name {
-            IMPACT => Some(Self::Impact),
-            REASON => Some(Self::Reason),
+            crate::machine_text::SCOPE_OBJECTION_IMPACT => Some(Self::Impact),
+            crate::machine_text::SCOPE_OBJECTION_REASON => Some(Self::Reason),
             _ => None,
         }
     }
@@ -440,8 +436,8 @@ impl JudgeField {
     /// The field the server table names `name`.
     fn of_name(name: &str) -> Option<Self> {
         match name {
-            JUDGMENT => Some(Self::Judgment),
-            JUDGE_REASON => Some(Self::Reason),
+            crate::machine_text::SCOPE_OBJECTION_JUDGMENT => Some(Self::Judgment),
+            crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON => Some(Self::Reason),
             _ => None,
         }
     }
@@ -579,10 +575,10 @@ impl RegisterField {
     /// The field the server table names `name`.
     fn of_name(name: &str) -> Option<Self> {
         match name {
-            NAME => Some(Self::Name),
-            DESCRIPTION => Some(Self::Description),
-            ASSIGNEE => Some(Self::Assignee),
-            REVERSIBILITY => Some(Self::Reversibility),
+            crate::machine_text::EXECUTION_NAME => Some(Self::Name),
+            crate::machine_text::EXECUTION_DESCRIPTION => Some(Self::Description),
+            crate::machine_text::EXECUTION_ASSIGNEE => Some(Self::Assignee),
+            crate::machine_text::EXECUTION_REVERSIBILITY => Some(Self::Reversibility),
             _ => None,
         }
     }
@@ -807,9 +803,9 @@ fn completes_key(key: Uuid) -> bool {
 /// The field name of the note a draft records.
 fn note_name(completes: bool) -> &'static str {
     if completes {
-        COMPLETION_NOTE
+        crate::machine_text::EXECUTION_COMPLETION_NOTE
     } else {
-        PROGRESS_NOTE
+        crate::machine_text::EXECUTION_PROGRESS_NOTE
     }
 }
 
@@ -874,7 +870,8 @@ impl FormSpec for ProgressSpec {
     /// The note of either form.
     fn server_field(message: &str) -> Option<ProgressField> {
         server_field_name(message, |name| {
-            name == PROGRESS_NOTE || name == COMPLETION_NOTE
+            name == crate::machine_text::EXECUTION_PROGRESS_NOTE
+                || name == crate::machine_text::EXECUTION_COMPLETION_NOTE
         })
         .map(|_| ProgressField::Note)
     }
@@ -903,10 +900,10 @@ impl JudgmentField {
     /// The field the server table names `name`.
     fn of_name(name: &str) -> Option<Self> {
         match name {
-            EXECUTION_JUDGMENT => Some(Self::Judgment),
-            EXECUTION_REASON => Some(Self::Reason),
-            CONDITIONS => Some(Self::Conditions),
-            REVIEW_CONDITION => Some(Self::ReviewCondition),
+            crate::machine_text::EXECUTION_JUDGMENT => Some(Self::Judgment),
+            crate::machine_text::EXECUTION_REASON => Some(Self::Reason),
+            crate::machine_text::EXECUTION_CONDITIONS => Some(Self::Conditions),
+            crate::machine_text::EXECUTION_REVIEW_CONDITION => Some(Self::ReviewCondition),
             _ => None,
         }
     }
@@ -1164,7 +1161,10 @@ impl FormSpec for NoChangeSpec {
     }
 
     fn server_field(message: &str) -> Option<NoChangeField> {
-        server_field_name(message, |name| name == NO_CHANGE_REASON).map(|_| NoChangeField::Reason)
+        server_field_name(message, |name| {
+            name == crate::machine_text::RECONSIDERATION_REASON
+        })
+        .map(|_| NoChangeField::Reason)
     }
 }
 

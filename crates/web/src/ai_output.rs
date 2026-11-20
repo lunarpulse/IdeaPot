@@ -75,7 +75,7 @@ pub(crate) fn PartialPerspectiveNotice(
             PerspectiveTargetWire::Invariant { id } => format!("invariant-{id}"),
             PerspectiveTargetWire::Objection { id } => format!("objection-{id}"),
             PerspectiveTargetWire::Disputes { from, to } => {
-                crate::workbench::relation_anchor(crate::workbench::RELATION_DISPUTES, from, to)
+                crate::workbench::relation_anchor(crate::machine_text::RELATION_DISPUTES, from, to)
             }
         };
         let href = match &scope {

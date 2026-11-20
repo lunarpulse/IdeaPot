@@ -388,12 +388,6 @@ pub(crate) async fn session_sharing_content(
     Ok((insights, summaries))
 }
 
-/// The kinds of shared content the server names (`SharingContentWire::kind`).
-pub(crate) const KIND_SUMMARY: &str = "AI summary";
-pub(crate) const KIND_QA: &str = "Q&A";
-pub(crate) const KIND_INSIGHT: &str = "Insight";
-pub(crate) const KIND_MATERIAL: &str = "Material";
-
 /// The channel of shared material whose body carries S-05 markers (an
 /// offline record's blocks, an image's region); `None` for plain text.
 pub(crate) fn structured_channel(content: &SharingContentWire) -> Option<String> {
@@ -402,7 +396,9 @@ pub(crate) fn structured_channel(content: &SharingContentWire) -> Option<String>
         .as_ref()
         .map(|metadata| metadata.channel.clone())
         .filter(|channel| {
-            !content.body.is_empty() && (channel == "Offline record" || channel == "Image")
+            !content.body.is_empty()
+                && (channel == crate::machine_text::CHANNEL_OFFLINE
+                    || channel == crate::machine_text::CHANNEL_IMAGE)
         })
 }
 
@@ -421,16 +417,18 @@ pub(crate) enum FailureKind {
 
 pub(crate) fn failure_kind(error: &ServerFnError) -> FailureKind {
     let text = error.to_string();
-    if text.contains("stale") || text.contains("regenerate before use") {
+    if text.contains(crate::machine_text::SHARING_STALE)
+        || text.contains(crate::machine_text::SHARING_REGENERATE)
+    {
         FailureKind::Stale
-    } else if text.contains("Conflict")
-        || text.contains("conflict")
-        || text.contains("Sharing changed")
+    } else if text.contains(crate::machine_text::SHARING_CONFLICT_UPPER)
+        || text.contains(crate::machine_text::SHARING_CONFLICT)
+        || text.contains(crate::machine_text::SHARING_CHANGED)
     {
         FailureKind::Changed
-    } else if text.contains("Denied")
-        || text.contains("denied")
-        || text.contains("recipient cannot")
+    } else if text.contains(crate::machine_text::SHARING_DENIED_UPPER)
+        || text.contains(crate::machine_text::SHARING_DENIED)
+        || text.contains(crate::machine_text::SHARING_RECIPIENT_CANNOT)
     {
         FailureKind::Denied
     } else {

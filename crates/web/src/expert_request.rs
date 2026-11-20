@@ -22,15 +22,6 @@ use ideapot_wire::{ExpertResponseStateWire, ExpertResponseWire};
 #[cfg(feature = "server")]
 use std::collections::BTreeMap;
 
-/// What the server says of a recipient who cannot be asked: not a related
-/// member of the topic, or the requester themselves.
-pub(crate) const INELIGIBLE_RECIPIENT: &str = "Choose a related topic member other than yourself";
-/// What the server says of a response or a withdrawal on an exchange that
-/// moved on.
-pub(crate) const NO_LONGER_OPEN: &str = "This request is no longer open";
-/// What the server says of the withdrawal of an answer that is not there.
-pub(crate) const NO_ANSWER_TO_WITHDRAW: &str = "There is no answer to withdraw";
-
 #[cfg(feature = "server")]
 fn delivery(
     state: &crate::app_state::AppState,

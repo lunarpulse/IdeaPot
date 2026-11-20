@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersion, expectTopicVersionOf, form, goToArea, impactAt, impactChange, impactRead, impactReview, importArtifact,
+  noSurfaceCodes, agreeOnWording, attentionItems, checkUnderstanding, cliLive, decisionPanel, expectTopicVersion, expectTopicVersionOf, form, goToArea, impactAt, impactChange, impactRead, impactReview, importArtifact,
   linkArtifact, live, nextStep, noLeaks, officialize, officialTopic, openDecision, openEvidence, openImpactReview, openPreview, openTopic, registerExecution, replay, routes, seedPremiseClaims,
   refusedTopicRead, seedTopic, setupDecisionTopic, stateDecision, understanding, uuids, workbench, workspaceNav,
   importedImpactText,
@@ -44,7 +44,7 @@ type WorkbenchRead = { claims: { claim_id: string; version: number }[]; invarian
 const conditional = "Conditional assumption";
 const consensusOn = "Consensus — all 2 related members agree to wording v1.";
 const agreedBy = "Agreed by: tracer_observer, tracer_owner";
-const impactLink = "Review the impact (S-09)";
+const impactLink = "Review the impact";
 const scope = "Changes with a recorded cause in this topic, newest first, each followed by what it affects. You see only what your access allows; other members' understanding checks are never shown.";
 const uncaused = "Topic changes without a recorded cause (purpose, key questions, members and relatedness) also make earlier statements and understanding checks not current. They are not listed here.";
 const empty = "No changes with a recorded cause in this topic yet. Material revisions, withdrawals and lost original locations, corrected claims, invariant revisions and premise changes appear here.";
@@ -228,6 +228,7 @@ test("a material revision shows its cause, the affected claim and objection, the
     await expect(outdated.getByRole("link")).toHaveText(["Open understanding and stance", impactLink], cliLive);
     const link = outdated.getByRole("link", { name: impactLink, exact: true });
     await expect(link).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t}`);
+    await noSurfaceCodes(owner);
     const ownerRead = await openImpactReview<ImpactReviewRead>(owner, topic, () => link.click());
     await expect(owner).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-change-v${t}$`));
     await expect(impactChange(owner, t)).toBeInViewport();
@@ -584,6 +585,7 @@ test("a premise chain change and an overlapping material revision determine the 
     const premiseItem = attentionItem(observer).filter({ hasText: "Reason: A premise of the decision changed — review needed." });
     await expect(premiseItem.getByRole("link")).toHaveText(["Open decision and consensus", "Open the premise", impactLink], cliLive);
     await expect(premiseItem.getByRole("link", { name: impactLink, exact: true })).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${t}`);
+    await noSurfaceCodes(observer);
 
     // Revising the pilot log Q cites records the material cause and a premise cause from one source: one row, two versions.
     const overlapped = impactRead<ImpactReviewRead>(consultant, value => value.changes.length === 2);

@@ -4,9 +4,7 @@
 //! form's draft, preview and retained request live in the topic frame, so
 //! live refreshes, a reload, a move between screens and the form closing
 //! cannot drop them), and importing an unconfirmed online material again.
-use crate::command::{
-    failure, use_controller, Command, Controller, Failure, CONFLICT, UNAVAILABLE,
-};
+use crate::command::{failure, use_controller, Command, Controller, Failure};
 use crate::controls::{
     ActionControl, ActionKind, FeedbackMessage, InputControl, SelectControl, Tone,
 };
@@ -43,7 +41,7 @@ impl Command for OnlineMaterialRegisterWire {
 #[cfg(feature = "server")]
 fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError> {
     let state = crate::app_state::app_state();
-    let missing = || ServerFnError::new(crate::command::SERVICE_UNAVAILABLE);
+    let missing = || ServerFnError::new(crate::machine_text::SERVICE_UNAVAILABLE);
     Ok(ideapot_application::ConnectorPorts {
         commit: state.topic_commit.as_deref().ok_or_else(missing)?,
         reads: state.workbench_read.as_deref().ok_or_else(missing)?,
@@ -61,9 +59,9 @@ fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError>
 pub async fn online_sources(topic_id: String) -> Result<OnlineSourcesWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
-    let topic =
-        Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let topic = Uuid::parse_str(&topic_id)
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
     ideapot_application::online_sources(&ports()?, &principal, topic)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -76,7 +74,7 @@ pub async fn preview_online_material(
 ) -> Result<OnlineMaterialPreviewWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
     ideapot_application::preview_online_material(&ports()?, &principal, request)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -88,7 +86,7 @@ pub async fn register_online_material(
 ) -> Result<OnlineMaterialReceiptWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
     ideapot_application::register_online_material(&ports()?, &principal, request)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -102,7 +100,7 @@ pub async fn import_online_material_again(
 ) -> Result<ImportOnlineMaterialAgainWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::command::NOT_FOUND))?;
+        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
     ideapot_application::import_online_material_again(&ports()?, &principal, request)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -113,7 +111,7 @@ pub async fn import_online_material_again(
 /// reload; an unauthorized or unavailable topic leaves the original request
 /// unresolved.
 fn resets_identity(failure: &Failure) -> bool {
-    matches!(failure, Failure::Rejected(text) if text != UNAVAILABLE)
+    matches!(failure, Failure::Rejected(text) if text != crate::machine_text::UNAVAILABLE)
 }
 
 /// A preview answers the connection and address it was requested for; it is
@@ -437,7 +435,7 @@ pub(crate) fn finish_preview(
             model.draft.preview = None;
             model.draft.preview_problem = Some(match failure(&error) {
                 Failure::Rejected(text) => Msg::ServerSentence(text),
-                Failure::Conflict => Msg::ServerSentence(CONFLICT.into()),
+                Failure::Conflict => Msg::ServerSentence(crate::machine_text::CONFLICT.into()),
                 Failure::Unknown => Msg::OnlinePreviewUnknown,
             });
         }
@@ -680,7 +678,7 @@ pub(crate) fn OnlineFormView(
                         if let Some(final_address) = final_address {
                             p { class: "source-record__row", {t.get(Msg::OnlineFetchedFromLine { address: final_address }).into_owned()} }
                         }
-                        p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(collected_at_micros) }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(collected_at_micros, &t) }).into_owned()} }
                         if let Some(etag) = version {
                             p { class: "source-record__row", {t.get(Msg::OnlineVersionEtagLine { kind: version_kind.clone(), etag }).into_owned()} }
                         } else {
@@ -705,7 +703,7 @@ pub(crate) fn OnlineFormView(
                         p { class: "source-record__row", {t.get(Msg::OnlineSourceLine { source }).into_owned()} }
                         p { class: "source-record__row", {t.get(Msg::OnlineBoundaryLine { boundary }).into_owned()} }
                         p { class: "source-record__row", {t.get(Msg::OnlineAddressLine { address }).into_owned()} }
-                        p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(collected_at_micros) }).into_owned()} }
+                        p { class: "source-record__row", {t.get(Msg::OnlineCollectedLine { at: utc(collected_at_micros, &t) }).into_owned()} }
                         p { class: "source-record__row", {t.get(Msg::OnlineCouldNotFetch { reason }).into_owned()} }
                         p { class: "type-meta", "{t.get(Msg::OnlineUnconfirmedNote)}" }
                         div { class: "action-row",
@@ -767,7 +765,7 @@ pub(crate) fn use_online_material(
                 .as_ref()
                 .err()
                 .is_some_and(|error| resets_identity(&failure(error)));
-            match import.settle(sent, CONFLICT) {
+            match import.settle(sent, crate::machine_text::CONFLICT) {
                 // The answer is final either way: a failed fetch changed
                 // nothing and is a result line, not a retained request.
                 Some(answer) => match (answer.outcome, answer.version, answer.reason) {
@@ -902,12 +900,17 @@ mod tests {
             ONLINE_ADDRESS_NOT_ALLOWED.into()
         )));
         // `not found` (a replay after membership ended) is unresolved.
-        assert!(!resets_identity(&Failure::Rejected(UNAVAILABLE.into())));
+        assert!(!resets_identity(&Failure::Rejected(
+            crate::machine_text::UNAVAILABLE.into()
+        )));
         assert!(!resets_identity(&Failure::Unknown));
         assert!(!resets_identity(&Failure::Conflict));
         // The server's `not found` is what maps to the unavailable sentence.
-        let error = ServerFnError::new(crate::command::NOT_FOUND);
-        assert_eq!(failure(&error), Failure::Rejected(UNAVAILABLE.into()));
+        let error = ServerFnError::new(crate::machine_text::NOT_FOUND);
+        assert_eq!(
+            failure(&error),
+            Failure::Rejected(crate::machine_text::UNAVAILABLE.into())
+        );
     }
 
     #[test]
@@ -1191,10 +1194,10 @@ mod tests {
         assert_ne!(second.command_id, first.command_id);
         // An unreachable topic, an unknown outcome and a conflict keep it.
         for error in [
-            ServerFnError::new(crate::command::NOT_FOUND),
+            ServerFnError::new(crate::machine_text::NOT_FOUND),
             ServerFnError::Request(dioxus::fullstack::RequestError::Request("offline".into())),
             ServerFnError::ServerError {
-                message: CONFLICT.into(),
+                message: crate::machine_text::CONFLICT.into(),
                 code: 500,
                 details: None,
             },

@@ -1407,8 +1407,8 @@ export async function settledTopicText(page: Page, scope: Locator = page.locator
   return scope.innerText();
 }
 
-export function run(args: string[]): string {
-  return execFileSync(process.env.IDEAPOT_CLI!, args, { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+export function run(args: string[], env: NodeJS.ProcessEnv = process.env): string {
+  return execFileSync(process.env.IDEAPOT_CLI!, args, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] });
 }
 
 export async function noLeaks(page: Page, secrets: string[]) {
@@ -1416,6 +1416,41 @@ export async function noLeaks(page: Page, secrets: string[]) {
     for (const secret of secrets) expect(surface).not.toContain(secret);
   }
 }
+
+export const SURFACE_CODE = /(?<![A-Za-z0-9_])S-(0[1-9]|1[0-2])(?![A-Za-z0-9_])/;
+export const LEGACY_STYLE_NAMES = ["--color-surface-page", "--color-ink-soft", "--color-rule", "--color-focus-ring", "--font-document", ".dark", ".epistemic-badge", ".text-doc-body"];
+
+/** Checks the same three user-facing surfaces as noLeaks. */
+export async function noSurfaceCodes(page: Page): Promise<void> {
+  for (const surface of [await page.content(), await page.locator("body").ariaSnapshot(), await page.title()]) {
+    expect(surface).not.toMatch(SURFACE_CODE);
+  }
+}
+
+/** Reads the stylesheet linked by the page, rather than a source-tree copy. */
+export async function servedStylesheet(page: Page): Promise<string> {
+  const href = await page.locator('link[rel="stylesheet"]').getAttribute("href");
+  expect(href).not.toBeNull();
+  const response = await page.request.get(new URL(href!, page.url()).href);
+  expect(response.status()).toBe(200);
+  return response.text();
+}
+
+/** An isolated owner for the strict home scan; its password exists only in the seed CLI's child environment. */
+export function seedResidualScanAccount(): { handle: string; password: string } {
+  const handle = `residual_scan_${randomUUID().replaceAll("-", "")}`;
+  const password = randomUUID();
+  run(["admin", "account", "create", "--handle", handle, "--password-env", "IDEAPOT_RESIDUAL_SCAN_PASSWORD"],
+    { ...process.env, IDEAPOT_RESIDUAL_SCAN_PASSWORD: password });
+  return { handle, password };
+}
+
+/** Visits an address that the router does not recognize. */
+export async function openUnknown(page: Page): Promise<void> {
+  await page.goto(routes.unknown());
+  await expect(page.getByRole("main")).toBeVisible();
+}
+
 
 export async function replay(page: Page, request: Request, body: unknown) {
   return replayText(page, request, JSON.stringify(body));
@@ -2952,7 +2987,7 @@ export const reviewReason = (outcome: ClientReviewOutcome, recorder: string, n: 
   return `${recorder} recorded that the client ${verb} official version ${v}${outcome === "conditionally_accepted" ? " with conditions" : ""} (client review response ${n} to relay ${k}).`;
 };
 export const acceptanceImpact = (v: number, conditional = false) =>
-  `The client's acceptance is recorded only for official version ${v}. It does not change the team's agreement or the official content.${conditional ? " The client's conditions are in the client relay (S-11)." : ""}`;
+  `The client's acceptance is recorded only for official version ${v}. It does not change the team's agreement or the official content.${conditional ? " The client's conditions are in the client relay." : ""}`;
 export const unmarkedReviewImpact = "It is not marked as changing the existing context, so the topic, its agreement and its official content are unchanged.";
 export const markedReviewImpact = (t: number) => `It changed the existing context at Topic v${t}. Understanding checks and decision statements from before it are no longer current.`;
 export const readResponse = "Read the client's response.";
@@ -3096,7 +3131,7 @@ export const clientOpinionKind = "Client opinion (client statement, verbatim)";
 export const teamInterpretation = "Team interpretation (written by the team, not a client statement)";
 export const noInterpretation = "No team interpretation recorded";
 /** The one answer to a cited number that is not this topic's client statement (unknown, another topic's, version 0). */
-export const noSuchStatement = "Choose client statements recorded in this topic's client relay (S-11).";
+export const noSuchStatement = "Choose client statements recorded in this topic's client relay.";
 export const tooManyStatements = "Cite at most 8 client statements.";
 export const duplicateStatement = "Cite each client statement only once.";
 /** An S-02 authoring form's line of a command whose response was lost (the form stays open, its inputs kept). */
@@ -3532,7 +3567,7 @@ export const reviewLine = (outcome: ClientReviewOutcome, m: number, n: number, k
   const at = `(response ${n} to relay ${k}, said on ${date} UTC).`;
   const said = {
     accepted: `the client accepted official version ${m} ${at}`,
-    conditionally_accepted: `the client accepted official version ${m} with conditions ${at} The conditions are in the client relay (S-11).`,
+    conditionally_accepted: `the client accepted official version ${m} with conditions ${at} The conditions are in the client relay.`,
     not_accepted: `the client did not accept official version ${m} ${at}`,
     change_requested: `the client requested changes to official version ${m} ${at}`,
   }[outcome];

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  artifactDraft, artifactDraftOf, artifactsRead, attentionRead, attentionText, choose, cliLive, containsJsonString, correctMeaning, createConcept, deliveredChangedAction, deliveredChangedImpact,
+  noSurfaceCodes, artifactDraft, artifactDraftOf, artifactsRead, attentionRead, attentionText, choose, cliLive, containsJsonString, correctMeaning, createConcept, deliveredChangedAction, deliveredChangedImpact,
   deliveredChangedReason, draftReviewAction, draftReviewImpact, draftReviewReason, generateKind, generatePrd, handoffExport, handoffPreview,
   goToArea, handoffRead, handoffRecord, handoffRecordPart, itemByKey, kinds, knownKinds, live, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openSettings, prepareButton,
   openTopicAttention, pendingAction, pendingImpact, pendingReason, probe, readyArtifacts, readyHandoff, reloadArtifacts, replay, routes, run, saveSettings, seedTopicAccounts, stateDelivery,
@@ -117,7 +117,7 @@ test("a revised invariant a draft listed makes it an item for the related member
       expect(items[kind]).toMatchObject({
         category: "changes_affecting_me", importance: "normal", reason: draftReviewReason(kind, 1, premisesPart), impact: draftReviewImpact(kind), action: draftReviewAction,
         read: false, announce: true,
-        links: [link("Open the draft (S-10)", anchor, "artifacts"), link("Review the impact (S-09)", `impact-change-v${row}`, "impact")],
+        links: [link("Open the draft", anchor, "artifacts"), link("Review the impact", `impact-change-v${row}`, "impact")],
       });
       expect(ofKind(observerRead.list, kind)).toEqual(items[kind]);
     }
@@ -137,20 +137,24 @@ test("a revised invariant a draft listed makes it an item for the related member
     for (const page of [owner, observer]) {
       await openTopicAttention<List>(page, topic);
       await expect(itemByKey(page, item.item_key)).toContainText(item.reason);
-      await expect(itemByKey(page, item.item_key).getByRole("link", { name: "Open the draft (S-10)", exact: true })).toHaveAttribute("href", `/topics/${topic}/artifacts#artifact-draft-1`);
-      await expect(itemByKey(page, item.item_key).getByRole("link", { name: "Review the impact (S-09)", exact: true })).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${row}`);
-      await expect(itemByKey(page, uxItem.item_key).getByRole("link", { name: "Open the draft (S-10)", exact: true })).toHaveAttribute("href", `/topics/${topic}/artifacts#artifact-draft-ux-1`);
+      await noSurfaceCodes(page);
+      await expect(itemByKey(page, item.item_key).getByRole("link", { name: "Open the draft", exact: true })).toHaveAttribute("href", `/topics/${topic}/artifacts#artifact-draft-1`);
+      await noSurfaceCodes(page);
+      await expect(itemByKey(page, item.item_key).getByRole("link", { name: "Review the impact", exact: true })).toHaveAttribute("href", `/topics/${topic}/impact#impact-change-v${row}`);
+      await noSurfaceCodes(page);
+      await expect(itemByKey(page, uxItem.item_key).getByRole("link", { name: "Open the draft", exact: true })).toHaveAttribute("href", `/topics/${topic}/artifacts#artifact-draft-ux-1`);
+      await noSurfaceCodes(page);
     }
     // The links open the drafts on S-10 by a router move inside the frame and scroll them into view (a PRD's fragment is its number; another kind's
     // leads with its kind).
     const ownerHome = await secondPage(owner);
     await openTopicAttention<List>(ownerHome, topic);
-    await itemByKey(ownerHome, uxItem.item_key).getByRole("link", { name: "Open the draft (S-10)", exact: true }).click();
+    await itemByKey(ownerHome, uxItem.item_key).getByRole("link", { name: "Open the draft", exact: true }).click();
     await expect(ownerHome).toHaveURL(new RegExp(`/topics/${topic}/artifacts#artifact-draft-ux-1$`));
     await readyArtifacts(ownerHome);
     await expect(artifactDraftOf(ownerHome, "ux", 1).getByRole("heading", { name: "UX draft v1", exact: true })).toBeInViewport();
     await openTopicAttention<List>(ownerHome, topic);
-    await itemByKey(ownerHome, item.item_key).getByRole("link", { name: "Open the draft (S-10)", exact: true }).click();
+    await itemByKey(ownerHome, item.item_key).getByRole("link", { name: "Open the draft", exact: true }).click();
     await expect(ownerHome).toHaveURL(new RegExp(`/topics/${topic}/artifacts#artifact-draft-1$`));
     await readyArtifacts(ownerHome);
     await expect(artifactDraft(ownerHome, 1).getByRole("heading", { name: "PRD draft v1", exact: true })).toBeInViewport();
@@ -217,12 +221,13 @@ test("an export is pending for its exporter alone, a delivered version that chan
     const exported = (await exportedRead).value.records[0];
     expect(pending).toMatchObject({
       category: "changes_affecting_me", importance: "normal", reason: pendingReason(1, exported.context_version), impact: pendingImpact, action: pendingAction, read: false, announce: true,
-      links: [link("Record the delivery (S-10)", "handoff-record-1", "handoff")],
+      links: [link("Record the delivery", "handoff-record-1", "handoff")],
     });
     for (const secret of [target, purpose, "Pilot log"]) expect(containsJsonString(pending, secret)).toBe(false);
     for (const page of [owner, consultant]) expect(mine(await openTopicAttention<List>(page, topic))).toEqual([]);
     await openTopicAttention<List>(observer, topic);
-    await expect(itemByKey(observer, pending.item_key).getByRole("link", { name: "Record the delivery (S-10)", exact: true })).toHaveAttribute("href", `/topics/${topic}/handoff#handoff-record-1`);
+    await expect(itemByKey(observer, pending.item_key).getByRole("link", { name: "Record the delivery", exact: true })).toHaveAttribute("href", `/topics/${topic}/handoff#handoff-record-1`);
+    await noSurfaceCodes(observer);
 
     // The consultant (who is not related) records the delivery for the recipient: nothing is pending any more, live.
     const consultantHandoff = await secondPage(consultant);
@@ -245,7 +250,7 @@ test("an export is pending for its exporter alone, a delivered version that chan
     expect(comparison.comparison!.changes.map(change => [change.item_title, change.text])).toEqual([["Concept 1 (1 meanings)", "Concept 1 meaning 1 was corrected from v1 to v2."]]);
     expect(changed).toMatchObject({
       category: "changes_affecting_me", importance: "normal", reason: deliveredChangedReason(1, utcDay(0), changedLabels(comparison)), impact: deliveredChangedImpact,
-      action: deliveredChangedAction, read: false, announce: true, links: [link("Open the delivery record (S-10)", "handoff-record-1", "handoff")],
+      action: deliveredChangedAction, read: false, announce: true, links: [link("Open the delivery record", "handoff-record-1", "handoff")],
     });
     expect(changed.reason).toBe(deliveredChangedReason(1, utcDay(0), "Concept 1 (1 meanings)"));
     for (const secret of [target, purpose, `A pilot is a bounded trial with every team`, "exit rule"]) expect(containsJsonString(changed, secret)).toBe(false);
@@ -256,7 +261,7 @@ test("an export is pending for its exporter alone, a delivered version that chan
     await onlyKnownKinds(observer);
     const home = await secondPage(owner);
     await openTopicAttention<List>(home, topic);
-    await itemByKey(home, changed.item_key).getByRole("link", { name: "Open the delivery record (S-10)", exact: true }).click();
+    await itemByKey(home, changed.item_key).getByRole("link", { name: "Open the delivery record", exact: true }).click();
     await expect(home).toHaveURL(new RegExp(`/topics/${topic}/handoff#handoff-record-1$`));
     await readyHandoff(home);
     await expect(handoffRecord(home, 1)).toBeInViewport();
@@ -305,7 +310,7 @@ test("a withdrawn source leaves the draft without an item and the delivered item
     const pendingRead = attentionRead<List>(consultant, topic, list => mine(list).length === 1);
     expect(await exportItems(consultantHandoff, ["official-1", "prd-1"], target, purpose)).toBe(1);
     const pending = only((await pendingRead).list);
-    expect(pending.links).toEqual([link("Record the delivery (S-10)", "handoff-record-1", "handoff")]);
+    expect(pending.links).toEqual([link("Record the delivery", "handoff-record-1", "handoff")]);
     for (const page of [owner, observer]) expect(mine(await openTopicAttention<List>(page, topic))).toEqual([]);
 
     // The premise chain's evidence material is withdrawn: the draft's source is unavailable, so neither related member has a draft item.
@@ -330,7 +335,7 @@ test("a withdrawn source leaves the draft without an item and the delivered item
     expect(labels).toBe("Official record v1, PRD draft v1");
     const changed = only(lists[0].list);
     expect(changed.reason).toBe(deliveredChangedReason(1, utcDay(0), labels));
-    expect(changed.links).toEqual([link("Open the delivery record (S-10)", "handoff-record-1", "handoff")]);
+    expect(changed.links).toEqual([link("Open the delivery record", "handoff-record-1", "handoff")]);
     for (const response of lists) {
       expect(only(response.list)).toEqual(changed);
       for (const secret of [claims.text.material, target, purpose]) expect(response.text).not.toContain(secret);
@@ -341,7 +346,8 @@ test("a withdrawn source leaves the draft without an item and the delivered item
     const home = attentionRead<List>(owner, null, () => true);
     await owner.goto(routes.home());
     expect((await home).list.items.filter(item => item.topic_id === topic).map(item => item.item_key)).toContain(changed.item_key);
-    await expect(itemByKey(owner, changed.item_key).getByRole("link", { name: "Open the delivery record (S-10)", exact: true })).toHaveAttribute("href", `/topics/${topic}/handoff#handoff-record-1`);
+    await expect(itemByKey(owner, changed.item_key).getByRole("link", { name: "Open the delivery record", exact: true })).toHaveAttribute("href", `/topics/${topic}/handoff#handoff-record-1`);
+    await noSurfaceCodes(owner);
 
     // The consultant is removed from the topic: the same `not found` as for a topic that never existed, no item on S-01 and none on S-02; the
     // related members keep the item.

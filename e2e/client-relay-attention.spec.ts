@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionRead, attentionReasons, checkUnderstanding,
+  noSurfaceCodes, acceptanceImpact, agreeOnWording, answerImpact, answerReason, attentionRead, attentionReasons, checkUnderstanding,
   cliLive, containsJsonString, contextCause, decisionPanel, expectTopicVersion, events, goToArea, itemByKey, live, markedReviewImpact, noLeaks, noRelayRecords,
   notificationKeys, officialize, openClientRelay, openDecision, openPreview, openResultPreview, openTopicAttention, openUnderstanding, pastReview,
   poseClientQuestion, probe, readAnswer, readResponse, recheckAction, recordClientAnswer, recordClientNoResponse,
@@ -116,9 +116,9 @@ test("a context-changing client answer reaches related members and its question 
     await recordClientAnswer(consultantActor, 1, { quote, speaker: "Client PM", channel: "meeting", date: utcDay(0), marks: [`Decision wording v1: “${flow.wording}”`] });
     const answered = await Promise.all(answeredReads);
     const changed = byReason(answered[0].list, cause);
-    expect(changed).toMatchObject({ category: "changes_affecting_me", importance: "normal", impact: statementChangedImpact(t), action: recheckAction(t), links: [link("Open the client statement (S-11)", "client-statement-1"), link("Review the impact (S-09)", `impact-change-v${t}`, "impact")] });
+    expect(changed).toMatchObject({ category: "changes_affecting_me", importance: "normal", impact: statementChangedImpact(t), action: recheckAction(t), links: [link("Open the client statement", "client-statement-1"), link("Review the impact", `impact-change-v${t}`, "impact")] });
     const ownAnswer = byReason(answered[0].list, answer);
-    expect(ownAnswer).toMatchObject({ category: "changes_affecting_me", importance: "normal", impact: answerImpact, action: readAnswer, links: [link("Open the client's answer (S-11)", "client-statement-1")] });
+    expect(ownAnswer).toMatchObject({ category: "changes_affecting_me", importance: "normal", impact: answerImpact, action: readAnswer, links: [link("Open the client's answer", "client-statement-1")] });
     expect(relayItems(answered[1].list)).toEqual([byReason(answered[1].list, cause)]);
     expect(attentionReasons(answered[1].list)).not.toContain(answer);
     expect(relayItems(answered[2].list)).toEqual([]);
@@ -136,8 +136,9 @@ test("a context-changing client answer reaches related members and its question 
       await expect(counts(page)).toHaveText(relayCounts(1, 0, 0, 1), live);
       await noLeaksOnTopic(page, [quote, ...quote.split("\n")]);
     }
-    const statementLink = itemByKey(owner, changed.item_key).getByRole("link", { name: "Open the client statement (S-11)", exact: true });
+    const statementLink = itemByKey(owner, changed.item_key).getByRole("link", { name: "Open the client statement", exact: true });
     await expect(statementLink).toHaveAttribute("href", `/topics/${topic}/client-relay#client-statement-1`);
+    await noSurfaceCodes(owner);
     await statementLink.click();
     await expect(owner).toHaveURL(new RegExp(`/client-relay#client-statement-1$`));
     await readyClientRelay(owner);
@@ -163,6 +164,7 @@ test("a context-changing client answer reaches related members and its question 
     await stateDecision(ownerAreas.decision, "Agree", "RelatedMembers", `Owner agrees after client answer ${unique}`);
     expect(relayItems((await ownerResolved).list)).toEqual([expect.objectContaining({ item_key: ownAnswer.item_key, read: true })]);
     await expect(itemByKey(owner, ownAnswer.item_key).getByText("Read", { exact: true })).toBeVisible();
+    await noSurfaceCodes(owner);
     await ownerStays();
     await ownerAreas.close();
   } finally { await fixture.close(); }
@@ -212,7 +214,7 @@ test("client review attention is separate from agreement, changes with a marked 
     const [ownerStays, observerStays] = [await pin(owner), await pin(observer)];
     await recordClientReview(consultantActor, 1, { outcome: "accepted", quote: acceptedQuote, speaker: "Client PM", channel: "meeting", date: utcDay(0) });
     const accepted = await Promise.all(acceptedReads);
-    for (const response of accepted.slice(0, 2)) expect(byReason(response.list, reason1)).toMatchObject({ category: "changes_affecting_me", importance: "normal", impact: acceptanceImpact(1), action: readResponse, links: [link("Open the client response (S-11)", "client-review-1")] });
+    for (const response of accepted.slice(0, 2)) expect(byReason(response.list, reason1)).toMatchObject({ category: "changes_affecting_me", importance: "normal", impact: acceptanceImpact(1), action: readResponse, links: [link("Open the client response", "client-review-1")] });
     expect(relayItems(accepted[2].list)).toEqual([]);
     await expect(review(owner)).toHaveText(reviewLine("accepted", 1, 1, 1, utcDay(0)), live);
     await ownerStays();
@@ -239,7 +241,7 @@ test("client review attention is separate from agreement, changes with a marked 
     await recordClientReview(observerActor, 1, { outcome: "change_requested", quote: replacementQuote, speaker: "Client PM", channel: "meeting", date: utcDay(0), replaces: { review: 1, kind: "later_response" }, marks: [`Decision wording v1: “${flow.wording}”`] });
     const replaced = await Promise.all(replacedReads);
     expect(replaced[0].list.items.some(item => item.item_key === byReason(accepted[0].list, reason1).item_key)).toBe(false);
-    expect(byReason(replaced[0].list, reason2)).toMatchObject({ impact: markedReviewImpact(t), action: `Read the client's response, then check your understanding or state your position again at Topic v${t}.`, links: [link("Open the client response (S-11)", "client-review-2"), link("Review the impact (S-09)", `impact-change-v${t}`, "impact")] });
+    expect(byReason(replaced[0].list, reason2)).toMatchObject({ impact: markedReviewImpact(t), action: `Read the client's response, then check your understanding or state your position again at Topic v${t}.`, links: [link("Open the client response", "client-review-2"), link("Review the impact", `impact-change-v${t}`, "impact")] });
     for (const response of replaced.slice(1)) expect(relayItems(response.list)).toEqual([]);
     for (const response of replaced) {
       for (const secret of [acceptedQuote, replacementQuote]) expect(containsJsonString(response.list, secret)).toBe(false);
@@ -274,6 +276,7 @@ test("client review attention is separate from agreement, changes with a marked 
     for (const [index, page] of [owner, observer].entries()) {
       expect(byReason(fresh[index].list, reason3)).toMatchObject({ item_key: freshKey, action: readResponse });
       await expect(itemByKey(page, freshKey)).toBeVisible(live);
+      await noSurfaceCodes(page);
       await expect(review(page)).toHaveText(reviewLine("not_accepted", 1, 3, 1, utcDay(0), { r: 1, s: t }), live);
       await noLeaksOnTopic(page, [freshQuote, ...freshQuote.split("\n")]);
     }

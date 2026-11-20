@@ -21,10 +21,7 @@ use ideapot_wire::{
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg, Text};
-use crate::wording_clarification::{
-    suggest_wording_clarification, AI_UNAVAILABLE, BUDGET_EXHAUSTED, NOT_RELATED, NO_WORDING,
-    REQUEST_CONFLICT, REQUEST_DENIED,
-};
+use crate::wording_clarification::suggest_wording_clarification;
 use crate::wording_refinement::{Refinement, RefinementBase, RefinementFields};
 
 const HELP_ID: &str = "wording-clarification-help";
@@ -37,13 +34,13 @@ pub(crate) fn clarification_failure(error: &ServerFnError) -> Msg {
         return Msg::WordingUnknown;
     };
     match message.as_str() {
-        REQUEST_CONFLICT => Msg::WordingFailConflict,
-        BUDGET_EXHAUSTED => Msg::WordingFailBudget,
-        REQUEST_DENIED => Msg::WordingFailDenied,
-        AI_UNAVAILABLE => Msg::WordingFailUnavailable,
-        NOT_RELATED => Msg::WordingNotRelated,
-        NO_WORDING => Msg::WordingNoWording,
-        crate::command::NOT_FOUND => Msg::WordingTopicUnavailable,
+        crate::machine_text::REQUEST_CONFLICT => Msg::WordingFailConflict,
+        crate::machine_text::BUDGET_EXHAUSTED => Msg::WordingFailBudget,
+        crate::machine_text::REQUEST_DENIED => Msg::WordingFailDenied,
+        crate::machine_text::AI_UNAVAILABLE => Msg::WordingFailUnavailable,
+        crate::machine_text::NOT_RELATED => Msg::WordingNotRelated,
+        crate::machine_text::NO_WORDING => Msg::WordingNoWording,
+        crate::machine_text::NOT_FOUND => Msg::WordingTopicUnavailable,
         _ => Msg::WordingUnknown,
     }
 }
@@ -51,7 +48,7 @@ pub(crate) fn clarification_failure(error: &ServerFnError) -> Msg {
 /// Only a definitive conflict ends the retained command identity; any other
 /// failure keeps it so a retry can never spend a second question.
 pub(crate) fn failure_resets_request(error: &ServerFnError) -> bool {
-    matches!(error, ServerFnError::ServerError { message, .. } if message == REQUEST_CONFLICT)
+    matches!(error, ServerFnError::ServerError { message, .. } if message == crate::machine_text::REQUEST_CONFLICT)
 }
 
 /// The request for `(session, topic_version, wording_version)`: the retained
@@ -1058,8 +1055,8 @@ mod tests {
             ("question budget exhausted", "The suggestion was not made: your private session has no questions left."),
             ("request denied", "The suggestion was not made: AI processing is not approved for this topic. No question was used."),
             ("AI response unavailable", "The suggestion could not be made. No question was used; try again."),
-            (NOT_RELATED, NOT_RELATED),
-            (NO_WORDING, NO_WORDING),
+            (crate::machine_text::NOT_RELATED, crate::machine_text::NOT_RELATED),
+            (crate::machine_text::NO_WORDING, crate::machine_text::NO_WORDING),
             ("not found", "Topic unavailable"),
             ("session unavailable", UNKNOWN),
         ] {

@@ -120,7 +120,7 @@ fn lost() -> ServerFnError {
 }
 
 fn conflict() -> ServerFnError {
-    ServerFnError::new(crate::command::CONFLICT)
+    ServerFnError::new(crate::machine_text::CONFLICT)
 }
 
 fn receipt(concept: u64, meaning: u64, version: u64) -> ConceptResultWire {
@@ -2148,38 +2148,85 @@ fn expected_mappings() -> Vec<Mapping> {
 /// for a meaning's correction and once for a relation's or link's change.
 fn expected_rows() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("Enter the term.", TERM),
+        ("Enter the term.", crate::machine_text::CONCEPT_TERM),
         (
             "Remove control characters and line breaks from the term.",
-            TERM,
+            crate::machine_text::CONCEPT_TERM,
         ),
-        ("Keep the term to 120 characters or fewer.", TERM),
-        ("Enter the meaning.", MEANING),
-        ("Remove control characters from the meaning.", MEANING),
-        ("Keep the meaning to 4000 characters or fewer.", MEANING),
-        ("Enter why the meaning is corrected.", REASON),
-        ("Remove control characters from the reason.", REASON),
-        ("Keep the reason to 1000 characters or fewer.", REASON),
-        ("Enter why this is changed.", CHANGE_REASON),
-        ("Remove control characters from the reason.", CHANGE_REASON),
+        (
+            "Keep the term to 120 characters or fewer.",
+            crate::machine_text::CONCEPT_TERM,
+        ),
+        ("Enter the meaning.", crate::machine_text::CONCEPT_MEANING),
+        (
+            "Remove control characters from the meaning.",
+            crate::machine_text::CONCEPT_MEANING,
+        ),
+        (
+            "Keep the meaning to 4000 characters or fewer.",
+            crate::machine_text::CONCEPT_MEANING,
+        ),
+        (
+            "Enter why the meaning is corrected.",
+            crate::machine_text::CONCEPT_REASON,
+        ),
+        (
+            "Remove control characters from the reason.",
+            crate::machine_text::CONCEPT_REASON,
+        ),
         (
             "Keep the reason to 1000 characters or fewer.",
-            CHANGE_REASON,
+            crate::machine_text::CONCEPT_REASON,
         ),
-        ("Enter the condition.", CONDITION),
-        ("Remove control characters from the condition.", CONDITION),
-        ("Keep the condition to 4000 characters or fewer.", CONDITION),
-        ("Choose at most 10 sources.", SOURCES),
-        ("Choose each source only once.", SOURCES),
-        ("The selected source is unavailable.", SOURCES),
-        ("The selected target is unavailable.", LINKED_TARGET),
-        ("A meaning cannot be related to itself.", TO),
+        (
+            "Enter why this is changed.",
+            crate::machine_text::CONCEPT_CHANGE_REASON,
+        ),
+        (
+            "Remove control characters from the reason.",
+            crate::machine_text::CONCEPT_CHANGE_REASON,
+        ),
+        (
+            "Keep the reason to 1000 characters or fewer.",
+            crate::machine_text::CONCEPT_CHANGE_REASON,
+        ),
+        (
+            "Enter the condition.",
+            crate::machine_text::CONCEPT_CONDITION,
+        ),
+        (
+            "Remove control characters from the condition.",
+            crate::machine_text::CONCEPT_CONDITION,
+        ),
+        (
+            "Keep the condition to 4000 characters or fewer.",
+            crate::machine_text::CONCEPT_CONDITION,
+        ),
+        (
+            "Choose at most 10 sources.",
+            crate::machine_text::CONCEPT_SOURCES,
+        ),
+        (
+            "Choose each source only once.",
+            crate::machine_text::CONCEPT_SOURCES,
+        ),
+        (
+            "The selected source is unavailable.",
+            crate::machine_text::CONCEPT_SOURCES,
+        ),
+        (
+            "The selected target is unavailable.",
+            crate::machine_text::CONCEPT_LINKED_TARGET,
+        ),
+        (
+            "A meaning cannot be related to itself.",
+            crate::machine_text::CONCEPT_TO,
+        ),
     ]
 }
 
 #[test]
 fn every_s06_server_sentence_has_its_explicit_form_and_field() {
-    use crate::workbench::SERVER_FIELD_ERRORS;
     assert_eq!(
         CONCEPT_SOURCE_UNAVAILABLE,
         "The selected source is unavailable."
@@ -2220,18 +2267,18 @@ fn every_s06_server_sentence_has_its_explicit_form_and_field() {
     }
     // The table's S-06 rows are exactly these, no more and no fewer.
     let names = [
-        TERM,
-        MEANING,
-        REASON,
-        SOURCES,
-        FROM,
-        RELATION_TYPE,
-        TO,
-        CONDITION,
-        LINKED_TARGET,
-        CHANGE_REASON,
+        crate::machine_text::CONCEPT_TERM,
+        crate::machine_text::CONCEPT_MEANING,
+        crate::machine_text::CONCEPT_REASON,
+        crate::machine_text::CONCEPT_SOURCES,
+        crate::machine_text::CONCEPT_FROM,
+        crate::machine_text::CONCEPT_RELATION_TYPE,
+        crate::machine_text::CONCEPT_TO,
+        crate::machine_text::CONCEPT_CONDITION,
+        crate::machine_text::CONCEPT_LINKED_TARGET,
+        crate::machine_text::CONCEPT_CHANGE_REASON,
     ];
-    let rows: Vec<(&str, &str)> = SERVER_FIELD_ERRORS
+    let rows: Vec<(&str, &str)> = crate::machine_text::SERVER_FIELD_ERRORS
         .iter()
         .filter(|(_, name)| names.contains(name))
         .copied()
@@ -2240,13 +2287,14 @@ fn every_s06_server_sentence_has_its_explicit_form_and_field() {
     // No other sentence of the table is mapped by any of the nine forms (the
     // S-02 change reason among them: its name is not this screen's).
     let mapped: Vec<&str> = expected_mappings().iter().map(|row| row.message).collect();
-    for (message, _) in SERVER_FIELD_ERRORS {
+    for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
         if mapped.contains(message) {
             continue;
         }
         assert_eq!(linked_per_form(message), [None; 9], "{message}");
     }
-    assert!(SERVER_FIELD_ERRORS.contains(&("A change reason is required", "Change reason")));
+    assert!(crate::machine_text::SERVER_FIELD_ERRORS
+        .contains(&("A change reason is required", "Change reason")));
     // Negative controls: sentences that are not exactly the server's are tied
     // to nothing, and the check finds a control without the sentence.
     for near in [

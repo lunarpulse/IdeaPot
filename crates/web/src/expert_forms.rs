@@ -115,7 +115,7 @@ pub(crate) fn limit_line(session: &AiSessionWire) -> Msg {
 /// What the web says of a refused request: the server's sentence decides
 /// which of two, the text itself is never shown.
 pub(crate) fn request_refusal(message: &str) -> Msg {
-    if message.contains(crate::expert_request::INELIGIBLE_RECIPIENT) {
+    if message.contains(crate::machine_text::INELIGIBLE_RECIPIENT) {
         Msg::ExpertRecipientGone
     } else {
         Msg::ExpertRequestNotSent
@@ -124,7 +124,7 @@ pub(crate) fn request_refusal(message: &str) -> Msg {
 
 /// What the web says of a refused answer or "cannot answer".
 pub(crate) fn answer_refusal(message: &str) -> Msg {
-    if message.contains(crate::expert_request::NO_LONGER_OPEN) {
+    if message.contains(crate::machine_text::NO_LONGER_OPEN) {
         Msg::AnswerNotOpen
     } else {
         Msg::AnswerNotSent
@@ -340,13 +340,13 @@ impl FormSpec for ExpertRequestSpec {
     /// A member who can no longer receive requests is the recipient's problem.
     fn server_field(message: &str) -> Option<ExpertField> {
         message
-            .contains(crate::expert_request::INELIGIBLE_RECIPIENT)
+            .contains(crate::machine_text::INELIGIBLE_RECIPIENT)
             .then_some(ExpertField::Recipient)
     }
 
     /// The member who can no longer receive requests is no longer chosen.
     fn after_refusal(draft: &mut ExpertRequestDraft, message: &str) {
-        if message.contains(crate::expert_request::INELIGIBLE_RECIPIENT) {
+        if message.contains(crate::machine_text::INELIGIBLE_RECIPIENT) {
             draft.recipient = None;
         }
     }
@@ -652,7 +652,7 @@ pub(crate) fn ExpertRequestComposer(
     // members who still can.
     let gone = matches!(
         &status,
-        Some(FormStatus::Rejected(text)) if text.contains(crate::expert_request::INELIGIBLE_RECIPIENT)
+        Some(FormStatus::Rejected(text)) if text.contains(crate::machine_text::INELIGIBLE_RECIPIENT)
     );
     use_effect(use_reactive!(|gone| {
         if gone {
@@ -1362,7 +1362,7 @@ mod tests {
         let (settled, focus) = model
             .settle(
                 generation,
-                Err(rejected(crate::expert_request::INELIGIBLE_RECIPIENT)),
+                Err(rejected(crate::machine_text::INELIGIBLE_RECIPIENT)),
             )
             .unwrap();
         assert!(matches!(settled, Err(FormStatus::Rejected(_))));
@@ -1375,7 +1375,7 @@ mod tests {
             messages(&model),
             vec![(
                 ExpertField::Recipient,
-                Msg::ServerSentence(crate::expert_request::INELIGIBLE_RECIPIENT.into())
+                Msg::ServerSentence(crate::machine_text::INELIGIBLE_RECIPIENT.into())
             )]
         );
         // The request recorded nothing: the next one is a new command.
@@ -1517,7 +1517,7 @@ mod tests {
         // The two branches of the table, each by the server's own sentence.
         for (server, expected) in [
             (
-                crate::expert_request::INELIGIBLE_RECIPIENT,
+                crate::machine_text::INELIGIBLE_RECIPIENT,
                 "This member can no longer receive requests. Choose another recipient.",
             ),
             (
@@ -1931,7 +1931,7 @@ mod tests {
         // The two branches of the table, in the form and in the preview.
         for (server, expected) in [
             (
-                crate::expert_request::NO_LONGER_OPEN,
+                crate::machine_text::NO_LONGER_OPEN,
                 "This request is no longer open.",
             ),
             (

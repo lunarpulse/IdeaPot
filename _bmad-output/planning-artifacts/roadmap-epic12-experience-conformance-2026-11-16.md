@@ -1,8 +1,8 @@
 # 에픽 12 experience-conformance — 다중 세션 로드맵·이행 기록
 
-> 작성: 2026-11-16 (HEAD `d14654e`, 브랜치 `feat/epic3-inputs-and-change`)
+> 작성: 2026-11-16 · 갱신: 2026-11-19 (HEAD `0d7b218`, 브랜치 `feat/epic3-inputs-and-change`)
 > 위치: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/` (계획·tickets.toml)
-> 목적: 세션을 넘어 진행 상황·잔여 작업·재개 절차를 한 곳에서 확인한다. 토큰 quota가 회복되면 §7부터 재개.
+> 목적: 세션을 넘어 진행 상황·잔여 작업·재개 절차를 한 곳에서 확인한다. 다음 작업: 12.19 (모델 quota 회복 후 §7).
 
 ---
 
@@ -22,8 +22,8 @@ initiative-ideapot-shared-context
     │   ├── 12.17 S-10 산출물·전달           [완료]
     │   └── 12.18 S-11 고객 중계·S-12 설정   [완료]
     ├── Stage D — 전역 스위치·정리 (현재 단계)
-    │   ├── 12.10 간단보기/전체작업 전환     [진행 중 — 모델 quota 대기, 부분 구현 존재]
-    │   ├── 12.19 잔여 정리(구세대 토큰·표면 코드) [계획 완료, 미빌드]
+    │   ├── 12.10 간단보기/전체작업 전환     [완료 — c6cc8bb / done 0d7b218]
+    │   ├── 12.19 잔여 정리(구세대 토큰·표면 코드) [계획 완료, 미빌드 — 다음 작업]
     │   └── 12.12 경험 게이트(전 표면 단언·CI compose e2e) [계획 완료, 미빌드]
     ├── Stage E — 후속
     │   ├── 13 Refactor sweep (AD-8 잔여 id, ShellFrame 재마운트, 12.18 O2 갭) [계획 없음 → 작성 필요]
@@ -51,13 +51,13 @@ initiative-ideapot-shared-context
 | 20 | attention-list 통합 | done | `04c4971` | `f8c8e77` |
 | 17 | 산출물·전달 화면(S-10) | done | `bef6f29` | `a507746` |
 | 18 | 고객 중계(S-11)·설정(S-12) | done | `2a7c85c` | `2d89f16` |
-| **10** | **간단보기/전체작업 전환** | **in-progress** (baseline `d14654e`) | — | — |
+| 10 | 간단보기/전체작업 전환 | done | `c6cc8bb` | `0d7b218` |
 | 19 | 잔여 정리 | ready-for-dev (계획 `90d6053`) | — | — |
 | 12 | 경험 게이트 | ready-for-dev (계획 `90d6053`) | — | — |
 | 13 | Refactor sweep | 계획 미작성 | — | — |
 | 14 | 팀 발표·내부 사용(hitl) | 대기 | — | — |
 
-e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 → 223(12.16) → 226(12.20) → 230(12.17) → **236 tests / 78 files (12.18)**. 12.10 계획: 241/79. 12.19·12.12는 계획 참조.
+e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 → 223(12.16) → 226(12.20) → 230(12.17) → 236(12.18) → **241 tests / 79 files (12.10)**. 12.19·12.12는 계획 참조.
 
 ---
 
@@ -110,14 +110,15 @@ e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 �
 
 ---
 
-## 4. 진행 중 스토리 — 12.10 간단보기/전체작업 전환
+## 4. 완료 스토리 — 12.10 간단보기/전체작업 전환 (`c6cc8bb`, done `0d7b218`, 2026-11-19)
 
-- 계획: `story-view-mode-plan.md`, **in-progress**, baseline `d14654e`(계획 리프레시 커밋). 2026-11-16 기준 HEAD 대사 완료(의존 이름·줄 모두 재확인).
-- 범위: 모든 표면(S-01..S-12)에 한 번에 적용되는 간단보기/전체작업 전환. 분류 규칙 R, `WriteRegion` 래핑, `#work-mode-announce`(명시적 전환 시에만 발화 — 라이브 거절로 모드 영역이 이동해도 추가 발화 없음), 읽기 컨트롤 유지 목록, 숨길 쓰기 컨트롤 목록(12.20 읽음 표시·12.18 알림/공유 기본값 = 쓰기로 분류, 12.17 핸드오프 미리보기 통째 숨김 등 defaults 4·11 흡수).
-- **트리 상태**: 빌더 `Build1210ViewToggle`(sonnet)가 V1/V2 일부(카탈로그·CSS·work_mode 일부)를 넣고 컴파일까지 확인한 뒤 **429로 중단**. 커밋 전 상태로 남아 있음(파일 목록은 `git status` 참조).
-- 빌드 시간 STOP: **B1–B3**(계획의 STOP 항목) — 빌더 보고에서 확인 필요.
-- 예상 e2e: 79 files / 241 tests.
-- 중단 원인·재개 조건: sonnet(및 opus) 계정 rate limit(retry-after ~100h). **사용자 결정: 한도 해제까지 대기**.
+- 모든 표면에 한 번 적용: `ip_work_mode` 쿠키(SSR·수화 공유), 모드 영역(헤더 끝/홈 standalone), `ActionControl.stays_in_simple`, `WriteRegion`(숨겨도 마운트 유지 — 초안·보존 요청 생존), `HeldInputs` 보유 입력 레지스트리(확인 단계는 숨길 것이 있을 때만), `#work-mode-announce`(명시적 전환 시만 발화).
+- 빌더(sonnet, 신규 `Build1210ViewToggleB`)가 V1–V5 완료 후 429로 소실 → 이후 수정은 **오케스트레이터가 직접**, 검증은 sol 리뷰(사용자 승인 2026-11-19; 세션 라우팅 오버라이드 reviewer→sol, light→terra).
+- 리뷰: 4관점 F1–F4(레지스트리 미등록 4소유자·정책 기본값 기준점·미리보기+다듬기 이중 계수·README 문장) → 패치 검증 G1–G2(전문가 보유 개수 세기·늦은 기본값 필드 단위 반영, `FormModel::edit_implied`) → 게이트 실패 H1–H3(`signOut` 좁은 폭 내비 열기, 참여 이의 opener는 비관련 구성원 전용 — 서버 `viewer_may_raise`, 이해 영역엔 콘텐츠 뷰 토글 없음·결정 플로어 `decisionPanel` 제외, 라이브 거절 alert 래퍼 단언).
+- 게이트: 비 e2e 전 단계 통과. **s3_blob·pg_ignored·conformance 실패는 환경**(pg186·rustfs 컨테이너 30시간 전 255 종료) → 재기동 후 3단계 재실행 통과. e2e PG·Turso 각 4 실패(work-mode 3 + 플레이크 1) → 수정 후 표적 재실행 work-mode PG·Turso 5/5, 플레이크 2종(`invariant-impact:33`, Turso `answer-reuse:117`) 단독 통과.
+- 최종: web lib 1202, experience-check 0/1639, verify, fmt, clippy pg·wasm 0, e2e 정적 241/79. guard-removal 증명(F1–F3 변이 시 실패·cmp 복원; F1 배선 자체는 관례상 순수 헬퍼 테스트만).
+- 신규: `crates/web/src/work_mode.rs`, `crates/server/tests/work_mode_access.rs`(실제 인벤토리 경로·쿠키 무관 인가), `e2e/work-mode.spec.ts`(5). V4 경로 수정은 승인 기록(리터럴 `/api/submit_workbench` 405 — Dioxus 서명 해시).
+- 한계: 게이트는 리뷰 수정 전 트리 기준(사용자 결정: 리뷰와 병렬). 수동 시각 확인·`[budget]` 미수행.
 
 ---
 
@@ -176,16 +177,14 @@ refresh wiring 회귀 금지; 거절은 lazy read 미시작도 해제(`PanelRead
 
 ---
 
-## 7. 재개 절차 (quota 회복 후)
+## 7. 재개 절차 (quota 회복 후 — 2026-11-19 갱신)
 
-1. **프로브**: 소형 `task` 에이전트 1회 호출로 sonnet 가용 확인(429면 계속 대기).
-2. **12.10 재개**: `write agent://Build1210ViewToggle` — 부분 구현(V1/V2) 이어서 V3(form.rs)→V4→V5·검사 진행 지시. STOP B1–B3 보고 확인, 필요 시 `ask`.
-3. 12.10 리뷰(4관점+패치 검증) → 게이트 → Auto Run Result → 커밋/done → CleanHuge.
-4. **12.19**: `write agent://Plan1219Cleanup` 계획 리프레시(12.10 커밋 기준) → 커밋 → in-progress → 빌더 spawn(이름 예: `Build1219Cleanup`) → 동일 루프. STOP B1–B4.
-5. **12.12**: `Plan1212ExperienceGate` 동일. STOP S1–S5.
-6. **13**: opus planner로 `story-refactor-sweep-plan.md` 작성(§5 입력 목록) → 사용자 STOP 확인 → 빌드.
-7. **14**: 사용자와 일정 조율 후 진행.
-8. 종료 질문 3건 `ask` → 최종 보고.
+1. **프로브**: 소형 `task`·`coder` 에이전트 1회씩 호출로 sonnet·opus 가용 확인(429면 계속 대기; 11-19 기준 retry-after ~22h).
+2. **12.19**: `write agent://Plan1219Cleanup` 계획 리프레시(HEAD `0d7b218`, 12.10 커밋 `c6cc8bb` 기준 — work_mode·`edit_implied`·`stays_in_simple` 반영) → 새 STOP `ask` → 계획 커밋 → frontmatter in-progress + baseline → 빌더 spawn(sonnet `task`, 이름 예: `Build1219Cleanup`) → 4관점+패치 검증(sol/terra) → 게이트 → Auto Run Result → 커밋/done → CleanHuge. STOP B1–B4.
+3. **12.12**: `Plan1212ExperienceGate` 동일(12.19 커밋 기준). STOP S1–S5.
+4. **13**: opus planner로 `story-refactor-sweep-plan.md` 작성(§5 입력 목록 + 12.10 이후 변동 재조사) → 사용자 STOP 확인 → 빌드.
+5. **14**: 사용자와 일정 조율 후 진행(hitl).
+6. 종료 질문 3건 `ask`(모델 라우팅 저장 — 이번 세션 세션 전용 오버라이드 reviewer→sol·light→terra 사용 중 · 컨테이너 제거 · /tmp 정리) → 최종 보고.
 
-> 유휴 에이전트(부활: `write agent://<Name>`): 빌더 `Build1210ViewToggle`(429 중단), `Build1218ClientRelaySettings`, `Build1217ArtifactPanel`, `Build1220AttentionList` 등; 플래너 `Plan1219Cleanup`, `Plan1212ExperienceGate`; 리뷰어 `R1218PatchSol` 등; `CleanHuge`(영어 보고).
-> 리포트 파일: `out://progress-12-11-12-16-done.md`, `out://session-status-korean.md`, `out://progress-12-20-done.md`, `out://progress-12-17-done.md`, `out://progress-12-18-done.md`, `out://status-rate-limit.md`.
+> 유휴 에이전트(부활: `write agent://<Name>`): 빌더 `Build1210ViewToggleB`(12.10 완료 후 유휴), `Build1218ClientRelaySettings`, `Build1217ArtifactPanel`, `Build1220AttentionList` 등; 플래너 `Plan1219Cleanup`(429로 대기 중 — 리프레시 재지시 필요), `Plan1212ExperienceGate`; 리뷰어 `R1210Intent-2`(=패치 검증 sol) 등; `CleanHuge`(sonnet, 영어 보고 — 429 시 오케스트레이터가 정리 대행한 선례 있음).
+> 리포트 파일: `out://progress-12-11-12-16-done.md`, `out://session-status-korean.md`, `out://progress-12-20-done.md`, `out://progress-12-17-done.md`, `out://progress-12-18-done.md`, `out://progress-12-10-done.md`, `out://status-rate-limit.md`, `out://status-12-10-done-quota-wait.md`.

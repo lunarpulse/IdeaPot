@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page, Request } from "@playwright/test";
 import {
-  agreeOnWording, attentionRead, attentionReasons, attentionText, checkUnderstanding, commandId, commit, contextHeader, contextSummary, decisionPanel,
+  noSurfaceCodes, agreeOnWording, attentionRead, attentionReasons, attentionText, checkUnderstanding, commandId, commit, contextHeader, contextSummary, decisionPanel,
   executionItem, executionRequest, executions, executionsRead, expectTopicVersion, expectTopicVersionOf, form, formOpener, formOutcome, formRegion, goToArea, haltedClosed, haltedOpen, haltedState, holds,
   impactAt, impactChange, impactRead, impactReview, impactScope, importArtifact, itemByKey, judgeScopeObjection, kinds, linkArtifact, live, missing,
   noLeaks, officialContent, officialize, opened, openDecision, openDisclosure, openEvidence, openHeading, openImpactReview, openOfficialView, openPreview,
@@ -273,10 +273,10 @@ test("a premise change found by a related expert reopens the official decision, 
     await test.step("9–10: expert and unrelated member see cause-to-impact with viewer-scoped understanding", async () => {
       const item = itemByKey(observer, premiseKey);
       await expect(item).toContainText(`Reason: ${premiseReason}`);
-      await expect(item.getByRole("link")).toHaveText(["Open decision and consensus", "Open the premise", "Review the impact (S-09)"]);
+      await expect(item.getByRole("link")).toHaveText(["Open decision and consensus", "Open the premise", "Review the impact"]);
       // A router move inside the frame, which has read S-09 since its impact area was first visited: the read it kept while away has
       // followed the premise change live, so the row is there at once — no Read again, which would hide a read that stopped updating.
-      await item.getByRole("link", { name: "Review the impact (S-09)", exact: true }).click();
+      await item.getByRole("link", { name: "Review the impact", exact: true }).click();
       await impactAt(observer, t, live);
       await expect(observer).toHaveURL(new RegExp(`/topics/${topic}/impact#impact-change-v${t}$`));
       await expect(impactChange(observer, t)).toHaveAttribute("data-change-kinds", "premise_changed");
@@ -369,8 +369,9 @@ test("a premise change found by a related expert reopens the official decision, 
         await impactAt(page, ti);
       }
       const judgmentKey = keyOf((await judgmentAttention).list, judgmentReason(CONSULTANT, 1));
-      const link = itemByKey(owner, judgmentKey).getByRole("link", { name: "Open the participation objection (S-09)", exact: true });
+      const link = itemByKey(owner, judgmentKey).getByRole("link", { name: "Open the participation objection", exact: true });
       await expect(link).toHaveAttribute("href", `/topics/${topic}/impact#impact-scope-objection-1`);
+      await noSurfaceCodes(owner);
       await link.click();
       // The frame's kept read followed the raised objection while the owner was away.
       await expect(scopeObjection(owner, 1)).toHaveAttribute("data-objection-status", "reviewing", live);
@@ -471,10 +472,13 @@ test("a premise change found by a related expert reopens the official decision, 
       await expect(member.locator("#impact-current-agreement")).toHaveText(noAgreement(t2, 0, 3, 1));
       await expect(member.locator("#impact-current-official")).toHaveText(currentOfficial(1, 1, a));
       await openTopicAttention<AttentionList>(member, topic);
+      await noSurfaceCodes(member);
       for (const page of [owner, observer, consultant]) {
         const list = await openTopicAttention<AttentionList>(page, topic);
+        await noSurfaceCodes(page);
         expect(list.items.filter(item => item.reason === reconsiderationReason)).toHaveLength(1);
         await expect(itemByKey(page, keyOf(list, reconsiderationReason))).toHaveCount(1);
+        await noSurfaceCodes(page);
         await expect.poll(() => attentionText(page), live).not.toMatch(/^Reason: Execution /m);
       }
     });
@@ -683,8 +687,9 @@ test("an unresolved participation objection, a hold and silent judges settle not
       await expect(consultant.locator(`#impact-change-v${t}-by`)).toHaveText(/^Changed by tracer_observer · .+ UTC$/);
       await raiseScopeObjection(consultant, `The migration moves my records ${unique}`, `I own the pilot records ${unique}`);
       const list = await openTopicAttention<AttentionList>(owner, topic);
+      await noSurfaceCodes(owner);
       expect(attentionReasons(list)).toContain(judgmentReason(CONSULTANT, 1));
-      await openImpactReview(owner, topic, () => itemByKey(owner, keyOf(list, judgmentReason(CONSULTANT, 1))).getByRole("link", { name: "Open the participation objection (S-09)", exact: true }).click());
+      await openImpactReview(owner, topic, () => itemByKey(owner, keyOf(list, judgmentReason(CONSULTANT, 1))).getByRole("link", { name: "Open the participation objection", exact: true }).click());
       await judgeScopeObjection(owner, 1, "Accept", `Records owners should agree ${unique}`, CONSULTANT);
       await expect(owner.locator("#impact-scope-objection-1-status")).toHaveText(scopeMissing(2, 3));
       for (const page of [owner, consultant]) await openTopicAttention<AttentionList>(page, topic);

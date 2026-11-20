@@ -871,7 +871,7 @@ fn a_read_again_while_a_request_is_pending_is_seen_by_the_frame_not_the_screen()
         {
             let mut model = model.write();
             model.pin(&ctx);
-            model.edit(ReviewEdit::State(crate::workbench::UNCERTAINTY.into()));
+            model.edit(ReviewEdit::State(crate::machine_text::UNCERTAINTY.into()));
             model.edit(ReviewEdit::Result("Kept".into()));
             assert!(matches!(model.submit(topic()), Submission::Send(_)));
         }
@@ -880,7 +880,7 @@ fn a_read_again_while_a_request_is_pending_is_seen_by_the_frame_not_the_screen()
         reviews.observe_reload(2);
         let generation = model.peek().generation;
         let conflict = ServerFnError::ServerError {
-            message: crate::command::CONFLICT.into(),
+            message: crate::machine_text::CONFLICT.into(),
             code: 500,
             details: None,
         };

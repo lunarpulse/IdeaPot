@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
 import {
-  addMeaning, agreeOnWording, answerMarker, areaRoot, artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftOf, artifactImpacts, artifactSummary, artifactsRead, artifactStatus,
+  noSurfaceCodes, addMeaning, agreeOnWording, answerMarker, areaRoot, artifactBadgeTexts, artifactBadgesOf, artifactDraft, artifactDraftOf, artifactImpacts, artifactSummary, artifactsRead, artifactStatus,
   ask, changedHead, compareHeading, exportStatus, formOutcome, formRejected, mainContent, markedDraft, noChange, noRecall, notRecorded, readAgainApplied, readyArtifacts, readyHandoff, refusedTopicRead,
   routes, topicRefused as unavailable, topicRevoked, updatedDraft,
   attentionRead, checkUnderstanding, choose, cliLive, closedByOfficial, commit, conceptMaterialChoice, conceptsDescription, conceptsPanel, conceptsRead, containsJsonString,
@@ -231,7 +231,9 @@ test("the official content becomes selected drafts, a client acceptance apart fr
     await test.step("3: revising an invariant both drafts listed marks only their part, opens a reconsideration and reaches the related members' attention", async () => {
       await openArtifacts<ArtifactsRead>(cw, topic);
       await openTopicAttention<AttentionList>(owner, topic);
+      await noSurfaceCodes(owner);
       await openTopicAttention<AttentionList>(observer, topic);
+      await noSurfaceCodes(observer);
       const impacted = (value: ArtifactsRead) => value.drafts.length === 2 && value.drafts.every(draft => draft.impacts?.length === 1);
       const drafts = [ow, cw].map(page => artifactsRead<ArtifactsRead>(page, impacted));
       const attention = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => draftItems(list).length === 2));
@@ -286,12 +288,13 @@ test("the official content becomes selected drafts, a client acceptance apart fr
           expect(items, kind).toHaveLength(1);
           expect(items[0]).toMatchObject({
             impact: draftReviewImpact(kind), action: draftReviewAction,
-            links: [link("Open the draft (S-10)", anchor, "artifacts"), link("Review the impact (S-09)", `impact-change-v${reached.row}`, "impact")],
+            links: [link("Open the draft", anchor, "artifacts"), link("Review the impact", `impact-change-v${reached.row}`, "impact")],
           });
         }
       }
       await expect(artifactDraft(cw, 1)).toContainText("Review needed", live);
       expect(draftItems(await openTopicAttention<AttentionList>(consultant, topic))).toEqual([]);
+      await noSurfaceCodes(consultant);
     });
 
     const pending = {} as { parts: string[] };
@@ -325,7 +328,9 @@ test("the official content becomes selected drafts, a client acceptance apart fr
     const updated = {} as { read: ArtifactsRead; prd: Draft };
     await test.step("5: only the affected parts of the PRD are rendered again, a related member marks the reviewed version, and the UX draft keeps asking for review", async () => {
       await openTopicAttention<AttentionList>(owner, topic);
+      await noSurfaceCodes(owner);
       await openTopicAttention<AttentionList>(observer, topic);
+      await noSurfaceCodes(observer);
       const attention = [owner, observer].map(page => attentionRead<AttentionList>(page, topic, list => draftItems(list).length === 1 && draftItems(list)[0].reason.startsWith("UX draft v1")));
       const reflected = artifactsRead<ArtifactsRead>(ow, value => value.drafts.some(draft => draft.kind === "PRD" && draft.version === 2));
       const sent = await updatedDraft(ow, 1, "prd");
@@ -457,6 +462,7 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       await probe(ow);
       // The exporter's attention list is read only on the overview: the consultant's first tab (on the decision area since step 4) moves there before the export.
       await openTopicAttention<AttentionList>(consultant, topic);
+      await noSurfaceCodes(consultant);
       const pendingItem = attentionRead<AttentionList>(consultant, topic, list => deliveryItems(list).length === 1);
       const recorded = handoffRead<Candidates>(ow, value => value.records_total === 1);
       await expect(selectBox(cw, "ux-1")).toHaveCount(1);
@@ -508,11 +514,13 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       expect(deliveryItems(pendingList)[0]).toMatchObject({ reason: pendingReason(1, row.records[0].context_version), impact: pendingImpact, action: pendingAction });
       for (const secret of [target, purpose, claims.text.material]) expect(containsJsonString(pendingList, secret)).toBe(false);
       expect(deliveryItems(await openTopicAttention<AttentionList>(owner, topic))).toEqual([]);
+      await noSurfaceCodes(owner);
     });
 
     const core1 = {} as { rows: string[] };
     await test.step("9: the exporter states the delivery for the recipient: every member reads it, and the delivered version has no change yet", async () => {
       await openTopicAttention<AttentionList>(consultant, topic);
+      await noSurfaceCodes(consultant);
       const cleared = attentionRead<AttentionList>(consultant, topic, list => deliveryItems(list).length === 0);
       await stateDelivery(cw, 1, today);
       for (const page of [ow, rw, cw]) {
@@ -530,7 +538,9 @@ test("the official content becomes selected drafts, a client acceptance apart fr
     const changed = {} as { read: Candidates; labels: string };
     await test.step("10: another member's meaning correction after delivery shows as a change to the delivered version, exports and delivers nothing", async () => {
       await openTopicAttention<AttentionList>(owner, topic);
+      await noSurfaceCodes(owner);
       await openTopicAttention<AttentionList>(consultant, topic);
+      await noSurfaceCodes(consultant);
       await openConcepts(observer, topic);
       const comparisons = [ow, rw, cw].map(page => handoffRead<Candidates>(page, value => (value.records[0]?.comparison?.changes.length ?? 0) > 0));
       const delivered = (value: AttentionList) => deliveryItems(value).length === 1 && deliveryItems(value)[0].reason.startsWith("Export 1, delivered on ");
@@ -586,7 +596,7 @@ test("the official content becomes selected drafts, a client acceptance apart fr
       for (const { list } of [ownerList, consultantList]) {
         expect(deliveryItems(list)).toHaveLength(1);
         expect(deliveryItems(list)[0]).toMatchObject({
-          reason: expected, impact: deliveredChangedImpact, action: deliveredChangedAction, links: [{ label: "Open the delivery record (S-10)", anchor: "handoff-record-1", screen: "handoff" }],
+          reason: expected, impact: deliveredChangedImpact, action: deliveredChangedAction, links: [{ label: "Open the delivery record", anchor: "handoff-record-1", screen: "handoff" }],
         });
         for (const secret of [target, purpose, meaningA]) expect(containsJsonString(list, secret)).toBe(false);
       }
@@ -594,6 +604,7 @@ test("the official content becomes selected drafts, a client acceptance apart fr
 
     await test.step("11: a separate re-delivery confirms every item again, leaves the review-needed draft out, links both exports and keeps the earlier record as it was", async () => {
       await openTopicAttention<AttentionList>(owner, topic);
+      await noSurfaceCodes(owner);
       await prepareButton(cw, 1).click();
       await expect(handoffPanel(cw).locator("p#handoff-redelivery")).toHaveText(redeliveryNotice(1));
       const handoff = await form(handoffPanel(cw), "Choose the handoff");

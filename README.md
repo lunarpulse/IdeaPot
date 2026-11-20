@@ -407,30 +407,32 @@ cargo xtask experience-check --self-test
 
 For a comprehensive list of system packages and Rust dependencies, refer to [System and Crate Dependencies](docs/dependencies.md).
 
-`cargo xtask experience-check` covers only the migrated modules listed in `SCOPE`
-(`xtask/src/experience.rs`): a surface entry adds its modules there when it moves
-the screen to the catalog (`crates/web/src/i18n/`), the shared controls
-(`crates/web/src/controls.rs`) and the DESIGN component classes of the
-stylesheet's `@design-components` block, and a migrated module is never removed.
-The scope includes the sign-in screen, the home, the page titles, the refusal
-screen and the application shell (`app_shell.rs`, `workspace_nav.rs`,
-`context_header.rs`, `not_found.rs`) and the topic screens (`overview.rs`,
-`context_summary.rs`, `claim_record.rs`, `topic_links.rs`, `topic_areas.rs`, and
-the evidence-and-claims parts of `workbench.rs`; the shared form behaviour
-(`form.rs`) and the S-02 authoring forms (`claim_form.rs`, `review_form.rs`,
-`objection_forms.rs`, `topic_forms.rs`, `relation_form.rs`); the frame in `routes.rs`, the
-understanding and decision panels, the private AI section and the sharing
-workspace are not yet in scope).
-Rules: C1–C5 (classes defined, no dynamic class, tokens declared and equal to
-DESIGN.md), T1–T4 (no literal user-visible text, no surface code `S-01`..`S-12`)
-and L1–L3 (the locale vocabulary stays in the locale files, which declare no
-`#[server]` function; no other tree under `crates/` carries a locale or language
-under another name), and N1–N2 (each of the 19 named components of EXPERIENCE.md's
-Component Patterns is a `data-component` of a scoped module, and the keys of
-`NAMED_COMPONENT_SCREENS` in `e2e/support.ts` are exactly those names, so the
-e2e opens each on its screen). `cargo xtask verify` runs it and a positive control; its
-accessibility gate also requires the DESIGN focus rule over the shell's and the
-controls' classes and rejects any OS colour-scheme media query.
+`cargo xtask experience-check` follows the non-test module tree rooted at
+`crates/web/src/lib.rs`. Every product module receives class and text checks;
+there is no per-surface opt-in list. The closed `PRESERVED_LEGACY` list keeps
+only `components/**` and `routes.rs::ChromeModal` (including its impl) outside
+the checks. Missing preserved paths/items fail with `LEGACY`.
+The catalog files and `machine_text.rs` receive T4 only. Server-only items
+and statements (`#[server]`, positive `#[cfg(feature = "server")]`) also
+receive T4 only; `document::eval` arguments skip T3 but not T4.
+
+Rules C1–C6 require DESIGN classes and tokens. C6 forbids `@theme`, custom
+property declarations outside `@design-tokens`, references to undeclared or
+non-DESIGN variables anywhere, and class selectors outside `@design-components`.
+`@import "tailwindcss"` and `@source` remain; generated CSS may contain
+Tailwind variables, while the source stylesheet declares only `--ds-*`.
+T1–T4 reject literal UI text and surface codes. M1 forbids `machine_text`
+inside `rsx!`; M2 forbids importing it with `use`. Non-visible comparisons,
+field names and protocol tokens use `crate::machine_text::X`.
+T5 rejects surface codes in non-test string literals under
+`crates/{application,domain,server,adapters,wire,kernel}/src`, excluding
+`application/src/testkit/` and documentation comments. Server sentences stay
+English, with only parenthesized surface codes removed.
+L1–L3 isolate locale vocabulary; N1–N2 require all 19 EXPERIENCE named
+components in checked modules and exactly the same names in
+`NAMED_COMPONENT_SCREENS`. `cargo xtask verify` runs the checks and positive
+controls; its accessibility gate preserves reduced motion, the DESIGN 3px
+focus rules and `.skip-link`, and rejects OS colour-scheme media queries.
 
 `cargo xtask conformance` runs the same atomicity, ordering, idempotency,
 command-guard, and projection CAS scenarios on all three backends and requires
@@ -975,15 +977,15 @@ target, a purpose, a reason, an excerpt, a concept's wording or an identifier.
   It ends when a newer draft of the kind exists or the draft no longer needs
   review; marking a draft as an official artifact, closing a reconsideration
   and reading the item do not end it, and a new cause is a new unread item. It
-  links to `Open the draft (S-10)` (`/topics/{topic}/artifacts#artifact-draft-{n}`,
+  links to `Open the draft` (`/topics/{topic}/artifacts#artifact-draft-{n}`,
   `artifact-draft-{kind}-{n}` for other kinds) and, when the change has an S-09 row,
-  `Review the impact (S-09)`.
+  `Review the impact`.
 - **Delivery not recorded**: only for the member who exported it, `You exported
   Export 2, a re-delivery of Export 1, at Topic v7; its delivery is not
   recorded.` It ends when anyone records its delivery, or when another export
   that re-delivers the same earlier export is recorded as delivered. Nothing
   is sent or tracked; there is no deadline. It links to `Record the delivery
-  (S-10)` (`/topics/{topic}/handoff#handoff-record-{n}`).
+  ` (`/topics/{topic}/handoff#handoff-record-{n}`).
 - **Delivered version changed** (`Export 1, delivered on 2025-01-31, no longer
   matches the topic: Concept 1 (1 meanings) changed since delivery.`): for each
   chain head (a delivered export no delivered re-delivery replaces) whose S-10
@@ -997,7 +999,7 @@ target, a purpose, a reason, an excerpt, a concept's wording or an identifier.
   like an earlier one (a reconsideration closed and opened again) is still a new
   unread item. A confirmed re-delivery replaces the item of the export it
   re-delivers. Like the records list, attention covers the newest 20 exports
-  only. It links to `Open the delivery record (S-10)`.
+  only. It links to `Open the delivery record`.
 
 All three are **Changes that affect you**: your existing setting (Immediately or
 Once a day) applies, there is no new setting, and a live update of
@@ -1188,7 +1190,7 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 79 spec files and 241 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 80 spec files and 243 tests per backend stack, including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
@@ -1223,7 +1225,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `execution-records.spec.ts` (related members registering reversible, irreversible and unclassified executions linked to official version 1, read live by every member with content-free `execution` notifications while an unrelated member is offered no registration, assignee progress and completion, refusal of progress by a member who is neither related nor the assignee, handle-only reads that differ between members only in their own permissions, and no execution wording in S-08 or the official view, the executions shown on the impact area and on the overview in neither view; a judgment pending on one or different statements and holding only when both required judges state Stop, progress refused while stopped and after a single Resume, a joint Resume that allows progress again, and retries refused for an unrelated member, conflicting with a new command on an outdated execution and replaying only the same command; and required judges recomputed when a member is related or removed while recorded judgments stay, with a removed judge shown as a former member),
 `wording-refinement.spec.ts` (a one-letter refinement from the S-08 preview blocking officialization of that preview and refused in the browser without a reason, submitted as decision wording v2 with the unchanged conditions and uncertainty, shown live to every member with the v1/v2 change, **Review needed** and the related members who have not stated, v1 and its statements kept as history, nothing official until both related members state on v2 and it is officialized as stored; official version 1 kept current with a neutral wording line while a conditions-only refinement is discussed, an officialize request carrying wording refused without a record, and v2 becoming official version 2 with version 1 as a past version; and a trailing space counted as a change, discard restoring officialization, an unchanged refinement never sent, an unrelated member offered no refinement, a draft kept through a topic change, a conflict and a rebasing header **Read again**, and a lost response whose retained request survives a reload and is confirmed once by **Recover wording refinement**), and
 `wording-clarification.spec.ts` (requester-only S-08 AI wording suggestions, a lost-response retry retaining the exact command through live updates and Reload with one debit, unchanged Q&A and consensus, nonowner/SSE isolation behind a public-material fence, filling and protecting the human refinement editor before a human-authored revision with retained premises and required restatement; cited evidence staleness, free conflict rejection, last-question exhaustion, processing approval and existence-hiding session ownership),
-`impact-review.spec.ts` (S-09, the topic frame's impact area at `/topics/{topic}/impact`: a **Topic members** material revision after officialization arriving on an open S-09 as one row with its cause, reason and changer, the citing claim and its objection, the **Undetermined** decision with the past agreement, the official version current then, the linked irreversible execution halted pending judgment with its request line and the affected people, the same for every member except their own understanding-check line, a fixed key set with only claim and material identifiers, an attention item's appended **Review the impact (S-09)** link scrolling to the row, the new agreement after both related members agree again while the row's past agreement stays, an Only-me revision making no row and an unchanged empty S-09 of another topic; an accepted objection's correction listing the corrected and dependent claims with the accepted and an Unresolved ruling, official version 1 becoming past after official version 2, and an invariant revision row with the linked artifact's impact fact and no artifact identifier or content; a premise chain review and an overlapping material revision as one **Determined** row spanning two topic versions with its premise sentences and chain, the reversible execution's judgment-needed line that the joining revision does not renew, the decision-premise attention link to the row, and the frame's one refusal screen with the same topic-read answer for a topic the member is not in and a random topic),
+`impact-review.spec.ts` (S-09, the topic frame's impact area at `/topics/{topic}/impact`: a **Topic members** material revision after officialization arriving on an open S-09 as one row with its cause, reason and changer, the citing claim and its objection, the **Undetermined** decision with the past agreement, the official version current then, the linked irreversible execution halted pending judgment with its request line and the affected people, the same for every member except their own understanding-check line, a fixed key set with only claim and material identifiers, an attention item's appended **Review the impact** link scrolling to the row, the new agreement after both related members agree again while the row's past agreement stays, an Only-me revision making no row and an unchanged empty S-09 of another topic; an accepted objection's correction listing the corrected and dependent claims with the accepted and an Unresolved ruling, official version 1 becoming past after official version 2, and an invariant revision row with the linked artifact's impact fact and no artifact identifier or content; a premise chain review and an overlapping material revision as one **Determined** row spanning two topic versions with its premise sentences and chain, the reversible execution's judgment-needed line that the joining revision does not renew, the decision-premise attention link to the row, and the frame's one refusal screen with the same topic-read answer for a topic the member is not in and a random topic),
 `reconsideration.spec.ts` (a **Topic members** material revision after officialization opening reconsideration 1 in the same commit, shown live in S-08 and the official view of every member with its cause, **(under reconsideration)**, the unchanged official content, content-free `topic` and `agreement` notifications and an attention item for the two related members only, a second revision joining it as **Added while open**, and both related members agreeing again and officializing version 2 as the new agreement with version 1 as the reconsidered past agreement and only topic and material identifiers in the reads; a key question without a recorded cause showing only the not-current line without reconsideration or attention item, then an access-loss report opening reconsideration, the owner's no-change confirmation with its exact request, refusal for the unrelated member in the browser and on the server, the observer's closing confirmation whose lost response keeps its open form, inputs and unknown line after the section closes, through live updates and **Read again**, and is confirmed by the same submission with the exact request, both confirmations and reasons shown alike, and a later confirmation refused with nothing open; and a second topic's official content, S-08 and S-09 unchanged by the first topic's revisions while a later revision makes the owner's confirmation not count and S-09 marks which change opened the reconsideration),
 `execution-freeze.spec.ts` (a **Topic members** material revision opening reconsideration 1 and, in the same commit, halting the linked irreversible and unclassified executions with their request lines, **Stop** and **Resume** as the only judgments and no progress forms, while the reversible execution keeps its state and progress with a judgment-needed line, the completed execution, the read's key set and another topic's execution stay as they were; a retained progress request refused with the halted reason, request items for the two required judges only, content-free `execution`, `agreement` and `topic` notifications, the S-09 request lines and no execution wording in S-08 or the official view; an earlier **Maintain** that no longer counts and conflicts when retried, one **Resume** and different judgments leaving it halted, every related member's no-change confirmation closing the reconsideration while the execution stays halted with the closed request line, and a joint **Resume** whose lost response keeps its open form through **Read again** and is confirmed by the same submission with the exact request, allowing progress again and ending both items; an irreversible execution registered while reconsideration 1 is open starting halted, its exact replay returning the first receipt without a second execution or request, reofficialization keeping it halted, a new reconsideration of official version 2 requesting only the execution linked to it, and a joint **Stop** keeping the 5.3 stopped refusal),
 `scope-objection.spec.ts` (S-09's participation scope section: the related members with their reasons, no objections and the objection form only for the member who is not related; that member's objection counting as their own Accept with the exact request and result keys, shown live to every member with its required parties and no topic-version change, a content-free `participation_scope` notification and judgment items for the owner and the observer that open the objection; one Accept leaving it unresolved with **2 of 3** stated, a Reject making the judgments differ with unresolved items for all three and S-02, the official view and the execution unchanged, and the last Accept accepting it in one commit that relates the objector with their participation reason, adds the caused S-09 row without a changer, opens reconsideration 1 of official version 1 with the participation-scope cause and halts the irreversible execution, tells the objector, and lets all three related members agree and officialize version 2 while the execution stays halted; a raise whose lost response keeps its open form through a live refresh and **Read again** and is confirmed by the same submission with the exact request, the objector's own Reject rejecting it with the topic and scope unchanged, the original request returning its first receipt, a new objection 2 listed first, and retries refused as already open, already related, already decided and stale, with the nonmember answer equal to an unknown topic's; a removed party's Reject no longer counting so the objection is unresolved because the parties changed, the S-02 link to the section, the owner's repeated Accept whose lost response is confirmed with the same request accepting it without official content, reconsideration or execution lines, and readmitting the observer leaving the decided record as it was),
@@ -1250,7 +1252,7 @@ the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `handoff-preview.spec.ts` (S-10 external handoff at `/topics/{topic}/handoff`, the artifacts area's second address, three tests: **Choose the handoff** reporting the target, the purpose and the items at once without a request, choosing and confirming an official record, a PRD draft, two concepts and a relation with one item left unconfirmed, the included and excluded wording, the JSON states, the SHA-256 recomputed from the shown bytes, no UUID and no recorded change from previewing and a lost response recovered by previewing again; an Only-me meaning source kept out of every bundle while only its owner reads the reason, identical bytes for every other member, `not found` for a non-member, and a draft without its official record or with a withdrawn source left out; and only a stale banner after another member's meaning correction reopens the official record, the changed concept left out as stale with the reconsideration state kept, and a removed member's retained result dropped behind the frame's refusal screen),
 `handoff-delivery.spec.ts` (S-10 handoff export and delivery, four tests: an exported official record, PRD draft, two concepts and relation whose downloaded file `ideapot-handoff-export-1.json`, copied text, shown bytes and SHA-256 are exactly the preview's, one export recorded without moving the topic and shown live to the other member as **Not recorded as delivered.**, and a lost export (the export area's **Outcome unknown** with **Export bundle**) and a lost delivery statement (its row's form reopened with the date and confirmation) each surviving an event-stream reconnect's access recheck and confirmed by the same action with the byte-identical request, one record and identical rows for both members; refusals without a record for an unconfirmed item, a meaning correction that changed the bundle after the preview and a withdrawn source, impossible delivery dates refused in the browser on the delivery form with every problem at once and without a request, and a source withdrawn after an export replacing the shown bytes with the record's number; a member removed while their export's outcome is unknown getting the frame's refusal screen from **Export bundle** with no second record, while a removed member and a never-member see no record, target or purpose and the remaining member still does; and a successful copy, no stale banner from the member's own `delivery` notification, a racing delivery statement refused on its row, both unknown requests kept through failed reads that drop the exported bytes, and a lost export the topic no longer builds confirmed by its number alone),
 `handoff-redelivery.spec.ts` (S-10 changes since delivery and re-delivery, three tests: a delivered export showing a corrected meaning, a retracted relation, a newer PRD draft with its recorded cause and part and a reopened official record in the exact fixed rows for both members, with the copies notice and no new `delivery` notification, export, delivery or link; a re-delivery opened from the delivered head with its target locked and every confirmation cleared, previewed with **Compared with Export 1**, whose lost export response is confirmed by the export area's **Export bundle** with the byte-identical request carrying the earlier export number, then linked both ways (**Re-delivers Export 1.** / **Re-delivered as Export 2.**) while Export 1's own lines stay unchanged and only the latest delivered export offers **Prepare a re-delivery**; and a source withdrawn after delivery showing the withdrawn-sources count and the retention notice with no title, a re-delivery preview leaving the unavailable PRD draft out, and a removed member getting the frame's refusal screen),
-`artifact-attention.spec.ts` (artifact and handoff attention, three tests: a revised invariant a draft listed making the PRD draft an item for the two related members live with the exact sentence, **Open the draft (S-10)** and **Review the impact (S-09)** links and no item for the member the topic does not relate, the batched setting leaving the item unannounced and a newer draft ending it live; an export pending for its exporter alone until a member who is not related records the delivery, a corrected meaning after delivery making one identical changed-delivery item for the related members, the exporter and the confirmer with its handoff-record link moving inside the topic frame and scrolled into view and no new notification kind, and a re-delivery pending with its own sentence until its confirmation ends both items; a withdrawn source leaving the draft without an item, the changed-delivery item naming only S-10's own item labels and no title, the S-01 link, and a removed member reading the same `not found` with no item),
+`artifact-attention.spec.ts` (artifact and handoff attention, three tests: a revised invariant a draft listed making the PRD draft an item for the two related members live with the exact sentence, **Open the draft** and **Review the impact** links and no item for the member the topic does not relate, the batched setting leaving the item unannounced and a newer draft ending it live; an export pending for its exporter alone until a member who is not related records the delivery, a corrected meaning after delivery making one identical changed-delivery item for the related members, the exporter and the confirmer with its handoff-record link moving inside the topic frame and scrolled into view and no new notification kind, and a re-delivery pending with its own sentence until its confirmation ends both items; a withdrawn source leaving the draft without an item, the changed-delivery item naming only S-10's own item labels and no title, the S-01 link, and a removed member reading the same `not found` with no item),
 `epic-artifacts-handoff.spec.ts` (the epic 7 integration across the three tracer accounts in three tests: the KF-1 8–10 and KF-3 journey from an officialized topic's selected PRD and UX drafts and a client's separate acceptance through an invariant revision, a re-agreement, a part-only update and an official mark, two authors' meanings of one term with a relation and links, a previewed, exported and delivered bundle, a later meaning correction shown as a change to the delivered version and a separate linked re-delivery; the KF-2 three meanings, conditional dispute, if premise and open objection kept apart in the Architecture draft and the bundle; and an Only-me material and private AI session absent for every other member, a withdrawn source stopping an export and a removed member's `not found`),
 `artifact-area.spec.ts` (the S-10 artifacts area and its external handoff as the topic frame's two artifacts addresses with `tracer_owner`, `tracer_observer` and `tracer_consultant` on an officialized topic whose PRD draft v1 a later invariant revision asks to review, four tests: **Artifacts** in the navigation reached by a move inside the frame with its place marked, the page title, the header's **Read again** and no content view to choose, the summary first with the exact **What needs your review** line (**PRD draft v1 needs review: 1 affected part — Premises and evidence.**), status lines and handoff line, a review line opening its draft in view, the draft text and lineage shown on demand, no identifier but the topic's on the page, the Official view kept through the area, the floor and the `topic-artifacts` budget; **Generate a draft**, **Update the affected parts** and **Mark this version as an official artifact** reporting every problem at once with the focus on the first and nothing sent, then landing on the new or marked draft under the Official view without deferring the focus, and the mark's opener blocked for the member who is not related with **Only related members can mark an artifact version as official.** and nothing sent; **Prepare an external handoff** leading to the handoff with **Artifacts** still the current location, **Choose what to hand off** reporting the target, the purpose and the items at once, no **Export bundle** before a preview, a preview with an unconfirmed item blocking the export, the preview focused with its permission-panel naming the entered recipient and purpose and what the bundle allows, an edit removing the result and the export area, an export by **Export bundle** alone with its result focused, the delivery recorded in its row's form after every problem at once and counted by the summary's handoff line, and the `topic-handoff` budget; and lost generation, mark, export and delivery answers keeping their forms or the export area through an area move, **Read again** and a reconnect and confirmed once with the byte-identical request (an edited generation sending nothing, an unconfirmed mark kept after the read shows it marked), a conflicted generation draft kept until **Read again**, and a removed member's S-10 drafts and kept export cleared behind the frame's one refusal screen on all eight addresses, the topic read answering as for an unknown topic, and nothing left after admission),
 `work-mode.spec.ts` (five tests: browser-cookie remembrance and SSR, device-independent explicit switching, read-only controls across S-01..S-12 with full-work positive controls, retained drafts and byte-identical unknown-request confirmation, unchanged place/content view and quiet mode placement after live revocation and recovery),
@@ -1262,7 +1264,15 @@ Set all three `TRACER_*_PASSWORD` and all three `DEMO_*_PASSWORD` values in `.en
 both seed and Playwright need all three demo passwords. The e2e seed loads demo
 before tracer so the latest processing approval still covers tracer.
 
-The `existing` Playwright project runs the 78 baseline specifications first;
+`residual-cleanup.spec.ts` adds two tests: all topic areas, home, the private panel, sign-in and the missing route have no surface codes or foreign record identifiers; the served stylesheet has DESIGN tokens without legacy names, with DESIGN computed colors, font and a 3px focus ring. Its regex has positive and negative controls.
+The strict home UUID scan provisions a fresh `residual_scan_<random>` owner through
+`admin account create` for each run. It owns only the topic opened by that test;
+the existing `onlyIds(..., "", [topic])` allowlist is unchanged. Its generated
+password is passed as `IDEAPOT_RESIDUAL_SCAN_PASSWORD` only in that seed CLI
+child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
+required. The stylesheet test still uses `tracer_owner`.
+
+The `existing` Playwright project runs the 79 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1590,7 +1600,7 @@ group, without a screen code (the citation help quoted above); **Review claim**
 adds *Current citations start selected. Unchecking removes a citation; the
 client statement itself does not change.* Another topic's number, an unknown number
 and version 0 all get **Choose client statements recorded in this topic's
-client relay (S-11).**; nine citations get **Cite at most 8 client
+client relay.**; nine citations get **Cite at most 8 client
 statements.** and a repeated number **Cite each client statement only once.**,
 all after the membership check. A citing claim shows **Team interpretation
 (written by the team, not a client statement) of:** with links to the cited
@@ -1612,7 +1622,7 @@ superseded it. Review needed.** with one S-11 link per changed citation
 claim event, and its author gets the `claim_review_needed` attention item **A
 client statement your claim interprets was corrected or superseded.** with
 **Open your claim** and, when the change advanced the topic, **Review the impact
-(S-09)**. The citation checkboxes name a corrected statement's wording
+**. The citation checkboxes name a corrected statement's wording
 (**… · wording v2**) and a superseded one's successor (**… · superseded by
 statement 3**). A review sends `interprets` whenever the selected statements or
 their current wording versions differ from the claim's citations, so reviewing
@@ -1633,7 +1643,7 @@ to once it is drawn); the read's claim
 carries the same public numbers as `meaning_corrections` (omitted when empty).
 Its contributor gets the `claim_review_needed` attention item **A concept meaning
 your claim is linked to was corrected.** with **Open your claim** and, when the
-correction advanced the topic, **Review the impact (S-09)**. Reviewing the claim,
+correction advanced the topic, **Review the impact**. Reviewing the claim,
 correcting the link to the current meaning version or retracting the link clears
 both; the correction's recorded facts stay.
 
@@ -2000,7 +2010,7 @@ When the client's explicit response to a result relay is recorded on S-11, the
 same line says what the client said about the current official version: **Client
 review: the client accepted official version … (response … to relay …, said on
 … UTC).** (or **accepted … with conditions …** with **The conditions are in the
-client relay (S-11).**, **did not accept …**, **requested changes to …**), with
+client relay.**, **did not accept …**, **requested changes to …**), with
 **Official version … has been under reconsideration since Topic v… (reconsideration
 …).** while it is, still ending with **Internal agreement and client acceptance
 are separate.** (`data-client-review` is the outcome). The line is a paragraph of
@@ -2086,7 +2096,7 @@ member change, silence or time never lifts it, and a further cause while the
 reconsideration is open adds no request. Every required judge who has not stated
 in the new round gets an attention item (**Changes that affect you**) with
 **Open execution** (to `/topics/<topic-uuid>/impact#execution-<n>`) and **Review
-the impact (S-09)**; it ends when they state.
+the impact **; it ends when they state.
 The read carries `judgment_request` only while a request is open.
 
 `topic-workbench.spec.ts` seeds an isolated pair of topics and uses separate
@@ -2648,7 +2658,7 @@ understanding and stance** move inside the frame, **Open the execution** stays
 on the screen. Apart from the participation scope, the executions and the
 decision area's no-change confirmation below, the screen has no commands. The attention items for an understanding check, a claim review
 need from a recorded change, a statement that is no longer current and a changed
-decision premise end with **Review the impact (S-09)**, which opens the row of
+decision premise end with **Review the impact**, which opens the row of
 that change; S-07's change reasons, S-08's **Not current** section and premise
 changes, the official view's line after a topic change, and S-02's invariant
 history, material withdrawal and access-loss lines and claim **Not current**
@@ -2837,6 +2847,9 @@ docker compose --profile e2e down -v
 ```
 The tracer fixture creates `tracer_owner` and `tracer_observer`; the demo fixture
 creates `jimin`, `junho` and `minseo`. Existing accounts are left unchanged.
+The residual-cleanup home scan additionally creates its own isolated
+`residual_scan_<random>` account; its fixture-scoped password is never a global
+environment requirement.
 
 ### S-11 client relay
 

@@ -12,14 +12,6 @@ use ideapot_wire::{AiSessionWire, WordingClarificationRequestWire};
 #[cfg(feature = "server")]
 use ideapot_wire::{ClarifiedFieldWire, WordingClarificationWire};
 
-/// What the server says of a request for a suggestion it refuses.
-pub(crate) const REQUEST_CONFLICT: &str = "request conflicts with current state";
-pub(crate) const BUDGET_EXHAUSTED: &str = "question budget exhausted";
-pub(crate) const REQUEST_DENIED: &str = "request denied";
-pub(crate) const AI_UNAVAILABLE: &str = "AI response unavailable";
-pub(crate) const NOT_RELATED: &str = "Only related members can request an AI wording suggestion.";
-pub(crate) const NO_WORDING: &str = "There is no decision wording to clarify.";
-
 /// Requests an AI wording suggestion for the stored decision wording version
 /// the owner is looking at. A non-owner or unknown session gets the same
 /// "not found" as a missing one.

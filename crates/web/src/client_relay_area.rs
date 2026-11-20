@@ -105,6 +105,7 @@ pub(crate) fn outcome_label(outcome: ClientReviewOutcomeWire, n: u64) -> Msg {
 pub(crate) fn client_review_line(
     official_version: u64,
     latest: Option<&OfficialClientRelayWire>,
+    t: &crate::i18n::Text,
 ) -> (&'static str, Msg) {
     let Some(relay) = latest else {
         return (
@@ -112,7 +113,7 @@ pub(crate) fn client_review_line(
             Msg::ReviewLineNotRelayed { official_version },
         );
     };
-    let (date, relay_number) = (utc_date(relay.relayed_on_micros), relay.result_relay);
+    let (date, relay_number) = (utc_date(relay.relayed_on_micros, t), relay.result_relay);
     match relay.currency {
         ResultRelayCurrencyWire::Replaced { .. } => (
             "not_relayed",
@@ -174,10 +175,10 @@ pub(crate) fn client_review_status(
     review: Option<&LatestClientReviewWire>,
 ) -> (&'static str, Option<&'static str>, Msg) {
     let Some(review) = review else {
-        let (value, line) = client_review_line(official_version, latest);
+        let (value, line) = client_review_line(official_version, latest, &t);
         return (value, None, line);
     };
-    let date = utc_date(review.source_time_micros);
+    let date = utc_date(review.source_time_micros, &t);
     if review.official_version == official_version {
         let reconsidered = match review.currency {
             ResultRelayCurrencyWire::ReconsideredSince {
@@ -230,7 +231,7 @@ pub(crate) fn client_review_status(
         ClientReviewOutcomeWire::NotAccepted => Msg::PastOutcomeNotAccepted { version },
         ClientReviewOutcomeWire::ChangeRequested => Msg::PastOutcomeChangeRequested { version },
     };
-    let (value, line) = client_review_line(official_version, latest);
+    let (value, line) = client_review_line(official_version, latest, &t);
     (
         value,
         Some(outcome_attr(review.outcome)),
@@ -681,7 +682,7 @@ pub(crate) fn QuestionRecord(
             h4 { class: "type-label", {t.get(Msg::QuestionNumber { question: n }).into_owned()} }
             p { id: "{id}-text", class: "pre-wrap", "{question.text}" }
             p { id: "{id}-by",
-                {t.get(Msg::WrittenByLine { author: question.author.clone(), topic_version: question.topic_version, at: utc(question.posed_at_micros) }).into_owned()}
+                {t.get(Msg::WrittenByLine { author: question.author.clone(), topic_version: question.topic_version, at: utc(question.posed_at_micros, &t) }).into_owned()}
             }
             if history > 0 {
                 DetailDisclosure {
@@ -727,10 +728,10 @@ fn QuestionRelayItem(relayed: ClientQuestionRelayWire) -> Element {
         li { id: "{item}", "data-record-kind": "question_relayed", class: "relay-record", tabindex: "-1",
             p { id: "{item}-kind", class: "relay-record__kind", "{t.get(Msg::RelayedKind)}" }
             p { id: "{item}-source",
-                {t.get(Msg::RelaySourceLine { relay: r, relayer: relayed.relayer.clone(), channel: t.get(channel_text(&relayed.channel)).into_owned(), date: utc_date(relayed.relayed_on_micros) }).into_owned()}
+                {t.get(Msg::RelaySourceLine { relay: r, relayer: relayed.relayer.clone(), channel: t.get(channel_text(&relayed.channel)).into_owned(), date: utc_date(relayed.relayed_on_micros, &t) }).into_owned()}
             }
             p { id: "{item}-recorded",
-                {t.get(Msg::RecordedAtLine { topic_version: relayed.topic_version, at: utc(relayed.recorded_at_micros) }).into_owned()}
+                {t.get(Msg::RecordedAtLine { topic_version: relayed.topic_version, at: utc(relayed.recorded_at_micros, &t) }).into_owned()}
             }
         }
     }
@@ -747,7 +748,7 @@ fn NoResponseItem(recorded: ClientNoResponseWire) -> Element {
             p { id: "{item}-kind", class: "relay-record__kind", "{t.get(Msg::NoResponseKind)}" }
             p { id: "{item}-reason", class: "pre-wrap", "{recorded.reason}" }
             p { id: "{item}-source",
-                {t.get(Msg::NoResponseSourceLine { date: utc_date(recorded.checked_on_micros), relay: recorded.relay, recorder: recorded.recorder.clone(), topic_version: recorded.topic_version, at: utc(recorded.recorded_at_micros) }).into_owned()}
+                {t.get(Msg::NoResponseSourceLine { date: utc_date(recorded.checked_on_micros, &t), relay: recorded.relay, recorder: recorded.recorder.clone(), topic_version: recorded.topic_version, at: utc(recorded.recorded_at_micros, &t) }).into_owned()}
             }
         }
     }
@@ -862,7 +863,7 @@ fn said_by(t: Text, speaker: &str, channel: &ClientChannelWire, source_time_micr
     t.get(Msg::ClientSaidBy {
         speaker: speaker.to_owned(),
         channel: t.get(channel_text(channel)).into_owned(),
-        date: utc_date(source_time_micros),
+        date: utc_date(source_time_micros, &t),
     })
     .into_owned()
 }
@@ -896,7 +897,7 @@ pub(crate) fn StatementRecord(topic_id: Uuid, said: Statement, forms: Element) -
             blockquote { id: "{id}-quote", class: "relay-record__quote", "{said.quote}" }
             p { id: "{id}-source", "{said_by(t, &said.speaker, &said.channel, said.source_time_micros)}" }
             p { id: "{id}-recorder",
-                {t.get(Msg::ClientRecordedBy { recorder: said.recorder.clone(), topic_version: said.topic_version, at: utc(said.recorded_at_micros) }).into_owned()}
+                {t.get(Msg::ClientRecordedBy { recorder: said.recorder.clone(), topic_version: said.topic_version, at: utc(said.recorded_at_micros, &t) }).into_owned()}
             }
             if !said.corrections.is_empty() {
                 p { id: "{id}-corrected", "data-record-kind": "corrected_client_statement", {t.get(Msg::CorrectedRecordLine { version: said.version }).into_owned()} }
@@ -940,7 +941,7 @@ fn Correction(topic_id: Uuid, statement: u64, correction: ClientCorrectionWire) 
     rsx! {
         li { id: "{item}", class: "relay-record",
             p { id: "{item}-by",
-                {t.get(Msg::WordingReplacedLine { version: correction.version, previous: previous.version, by: correction.corrected_by.clone(), at: utc(correction.corrected_at_micros) }).into_owned()}
+                {t.get(Msg::WordingReplacedLine { version: correction.version, previous: previous.version, by: correction.corrected_by.clone(), at: utc(correction.corrected_at_micros, &t) }).into_owned()}
             }
             p { id: "{item}-reason", class: "pre-wrap", {t.get(Msg::ChangeReasonLine { reason: correction.reason.clone() }).into_owned()} }
             p { {t.get(Msg::ClientEarlierWording { version: previous.version }).into_owned()} }
@@ -1116,7 +1117,7 @@ pub(crate) fn ResultPreviewBody(
         section { id: RESULT_PREVIEW, class: "stack focus-target", "aria-label": "{label}", tabindex: "-1", onkeydown: escape,
             h4 { class: "type-label", {t.get(Msg::ResultPreviewHeading { official_version: n }).into_owned()} }
             p { id: "client-result-preview-version",
-                {t.get(Msg::ResultPreviewVersionLine { official_version: n, wording_version: official.wording_version, topic_version: official.topic_version, at: utc(official.officialized_at_micros) }).into_owned()}
+                {t.get(Msg::ResultPreviewVersionLine { official_version: n, wording_version: official.wording_version, topic_version: official.topic_version, at: utc(official.officialized_at_micros, &t) }).into_owned()}
             }
             p { id: "client-result-preview-standing", "data-official-standing": standing_attr(key.agreement),
                 {t.get(preview_standing_text(n, key.agreement)).into_owned()}
@@ -1163,14 +1164,14 @@ pub(crate) fn ResultRelayRecord(
                 {t.get(Msg::ResultUncertaintyLine { uncertainty: relayed.uncertainty.clone().unwrap_or_else(|| none.clone()) }).into_owned()}
             }
             p { id: "{item}-source",
-                {t.get(Msg::RelaySourceLine { relay: k, relayer: relayed.relayer.clone(), channel: t.get(channel_text(&relayed.channel)).into_owned(), date: utc_date(relayed.relayed_on_micros) }).into_owned()}
+                {t.get(Msg::RelaySourceLine { relay: k, relayer: relayed.relayer.clone(), channel: t.get(channel_text(&relayed.channel)).into_owned(), date: utc_date(relayed.relayed_on_micros, &t) }).into_owned()}
             }
             p { id: "{item}-recorded",
-                {t.get(Msg::RecordedAtLine { topic_version: relayed.topic_version, at: utc(relayed.recorded_at_micros) }).into_owned()}
+                {t.get(Msg::RecordedAtLine { topic_version: relayed.topic_version, at: utc(relayed.recorded_at_micros, &t) }).into_owned()}
             }
             if let Some(current) = relayed.reviews.last() {
                 p { id: "{item}-response", "data-record-kind": "client_review_response", "data-review-outcome": outcome_attr(current.outcome),
-                    {t.get(Msg::CurrentResponseLine { outcome: t.get(outcome_label(current.outcome, n)).into_owned(), review: current.review, date: utc_date(current.source_time_micros) }).into_owned()}
+                    {t.get(Msg::CurrentResponseLine { outcome: t.get(outcome_label(current.outcome, n)).into_owned(), review: current.review, date: utc_date(current.source_time_micros, &t) }).into_owned()}
                 }
                 ol { id: "{item}-reviews", class: "item-list",
                     for said in relayed.reviews.iter() {
@@ -1270,7 +1271,7 @@ pub(crate) fn ReviewRecord(
             blockquote { id: "{id}-quote", class: "relay-record__quote", "{review.quote}" }
             p { id: "{id}-source", "{said_by(t, &review.speaker, &review.channel, review.source_time_micros)}" }
             p { id: "{id}-recorder",
-                {t.get(Msg::ClientRecordedBy { recorder: review.recorder.clone(), topic_version: review.topic_version, at: utc(review.recorded_at_micros) }).into_owned()}
+                {t.get(Msg::ClientRecordedBy { recorder: review.recorder.clone(), topic_version: review.topic_version, at: utc(review.recorded_at_micros, &t) }).into_owned()}
             }
             p { id: "{id}-evidence", {t.get(evidence).into_owned()} }
             p { id: "{id}-binding", {t.get(binding).into_owned()} }

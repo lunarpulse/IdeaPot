@@ -83,7 +83,9 @@ where
         let mut read = read;
         match read().await? {
             ReflectedReadWire::Ready { value, cursor } => Ok((value, cursor)),
-            ReflectedReadWire::Pending => Err(ServerFnError::new("reflection pending")),
+            ReflectedReadWire::Pending => {
+                Err(ServerFnError::new(crate::machine_text::REFLECTION_PENDING))
+            }
         }
     }
 }
