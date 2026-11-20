@@ -3,7 +3,7 @@ title: '경험 게이트: 전 표면 경험 단언, 예산 보고, 사안 화면
 type: 'feature'
 ticket: '12'
 created: '2026-11-15'
-status: 'built'
+status: done
 baseline_revision: '1d7ee5872add0e58ad29eaf1d1bcc63939731eb0'
 route: 'full'
 route_source: 'auto'
