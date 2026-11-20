@@ -26,6 +26,7 @@ fn BodyHarness(props: BodyProps) -> Element {
     let snapshot = Rc::new(ArtifactsSnapshot {
         data: Rc::new(props.data),
         cursor: "c4".into(),
+        minimum: None,
         reload: 0,
     });
     rsx! {

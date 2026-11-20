@@ -311,6 +311,11 @@ pub(crate) struct BodyRead {
 }
 
 impl BodyRead {
+    /// An open body is unsettled even before its read-start effect runs.
+    pub(crate) fn busy(&self, open: bool) -> bool {
+        open && (self.pending || (self.detail.is_none() && !self.failed))
+    }
+
     /// An opening (or the lack of one) starts: whatever was read for an
     /// earlier one no longer answers it.
     pub(crate) fn begin(&mut self, open: bool) -> u64 {
@@ -545,6 +550,7 @@ pub(crate) fn SourceRecord(
     let pending = read.pending;
     let failed = read.failed;
     let open = selected().is_some();
+    let content_busy = read.busy(open);
     let (shown_version, latest_version) =
         read.detail
             .as_ref()
@@ -773,6 +779,7 @@ pub(crate) fn SourceRecord(
                 PermissionPanel {
                     id: "material-{material_id}-permission",
                     heading: Msg::PermissionHeading,
+                    nested: true,
                     rows: panel_rows,
                     note,
                     if material.can_share {
@@ -806,6 +813,7 @@ pub(crate) fn SourceRecord(
                     }
                 }
                 div { id: "material-{material_id}-content", class: "source-record__group", hidden: !open,
+                    "aria-busy": if content_busy { "true" } else { "false" },
                     if pending {
                         FeedbackMessage {
                             id: "material-{material_id}-loading",
@@ -1326,12 +1334,20 @@ pub(crate) mod tests {
     #[test]
     fn a_material_body_read_answers_only_its_own_opening() {
         let mut read = BodyRead::default();
+        assert!(!read.busy(false), "closed content is settled");
+        assert!(read.busy(true), "opening is busy before its effect starts");
         // Opening starts a read; its answer is the body.
         let opening = read.begin(true);
         assert!(read.pending && read.detail.is_none());
+        assert!(read.busy(true));
+        assert!(
+            !read.busy(false),
+            "closing settles even before its effect runs"
+        );
         assert!(read.answer(opening, Ok(detail(1, "First"))));
         assert!(!read.pending);
         assert_eq!(read.detail.as_ref().map(|d| d.body.as_str()), Some("First"));
+        assert!(!read.busy(true), "an applied body settles the opening");
 
         // Opening again (a live change, another version) reads again, and the
         // answer of the earlier one, arriving late, settles nothing.
@@ -1360,6 +1376,7 @@ pub(crate) mod tests {
         let refused = read.begin(true);
         assert!(read.answer(refused, Err(())));
         assert!(read.failed && read.detail.is_none() && !read.pending);
+        assert!(!read.busy(true), "a refusal settles the opening");
         read.begin(true);
         assert!(!read.failed);
     }
@@ -1751,6 +1768,15 @@ pub(crate) mod tests {
             html.contains("<h3 id=\"material-00000000-0000-0000-0000-000000000001-title\""),
             "{html}"
         );
+        let permission = "material-00000000-0000-0000-0000-000000000001-permission-heading";
+        assert!(
+            html.contains(&format!("<h4 id=\"{permission}\" class=\"type-label\">")),
+            "{html}"
+        );
+        assert!(
+            !html.contains(&format!("<h3 id=\"{permission}\"")),
+            "{html}"
+        );
         // The body opens by a toggle that names what it controls.
         assert!(
             html.contains(
@@ -1764,6 +1790,10 @@ pub(crate) mod tests {
             .expect("content")..];
         assert!(
             content[..content.find('>').unwrap()].contains("hidden"),
+            "{content}"
+        );
+        assert!(
+            content[..content.find('>').unwrap()].contains("aria-busy=\"false\""),
             "{content}"
         );
         // The meta line carries provider, version, time and audience.

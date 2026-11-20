@@ -827,7 +827,7 @@ pub(crate) fn DraftRecord(
                     ul { id: "{id}-lineage", class: "stack-tight",
                         for (index, section) in draft.sections.iter().enumerate() {
                             li { key: "{index}", "data-section": "{section.heading}",
-                                h5 { class: "type-label", "{section.heading}" }
+                                h4 { class: "type-label", "{section.heading}" }
                                 p { "data-record-kind": "section_basis", "{t.get(basis_text(&section.basis))}" }
                                 if section.lineage.is_empty() {
                                     p { "{t.get(Msg::NoInputs)}" }

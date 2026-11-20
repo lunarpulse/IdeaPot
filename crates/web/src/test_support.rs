@@ -245,7 +245,7 @@ pub(crate) fn provide_frame_attention(
 /// started (the concepts, impact, attention, artifacts, client relay,
 /// summary and settings reads wait for their screens) or has not answered.
 #[cfg(feature = "server")]
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct FrameReads {
     pub(crate) understanding: Option<ideapot_wire::understanding::TopicUnderstandingWire>,
     pub(crate) agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
@@ -391,6 +391,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c1".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -403,6 +404,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c1".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -416,6 +418,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c1".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -432,6 +435,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c1".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -442,6 +446,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c2".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -459,6 +464,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(list),
                 cursor: "c3".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -496,6 +502,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c4".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -506,6 +513,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c5".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -522,6 +530,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c6".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -535,6 +544,7 @@ pub(crate) fn provide_frame_artifacts(
             Rc::new(PanelSnapshot {
                 data: Rc::new(data),
                 cursor: "c7".into(),
+                minimum: None,
                 reload: 0,
             })
         }),
@@ -723,4 +733,151 @@ pub(crate) fn provide_mode_root(vdom: &mut VirtualDom, mode: crate::work_mode::W
         applies: Signal::new(true),
     });
     vdom.provide_root_context(scope);
+}
+
+/// Native disclosures have no frame signal; the expanded SSR harness supplies
+/// their initial state without rewriting rendered HTML.
+#[derive(Clone, Copy)]
+pub(crate) struct ExpandedDisclosures(pub(crate) bool);
+
+/// The frame's ten screens; handoff shares the artifacts navigation area.
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TopicArea {
+    Overview,
+    Evidence,
+    Understanding,
+    Decision,
+    Concepts,
+    Impact,
+    Artifacts,
+    Handoff,
+    ClientRelay,
+    Settings,
+}
+
+#[cfg(feature = "server")]
+impl TopicArea {
+    fn navigation(self) -> crate::workspace_nav::Area {
+        use crate::workspace_nav::Area;
+        match self {
+            Self::Overview => Area::Overview,
+            Self::Evidence => Area::Evidence,
+            Self::Understanding => Area::Understanding,
+            Self::Decision => Area::Decision,
+            Self::Concepts => Area::Concepts,
+            Self::Impact => Area::Impact,
+            Self::Artifacts | Self::Handoff => Area::Artifacts,
+            Self::ClientRelay => Area::ClientRelay,
+            Self::Settings => Area::SharingSettings,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TopicRender {
+    pub(crate) official: bool,
+    pub(crate) expanded: bool,
+    pub(crate) mode: Option<crate::work_mode::WorkMode>,
+}
+
+#[cfg(feature = "server")]
+#[component]
+fn TopicAreaHarness(
+    area: TopicArea,
+    data: ideapot_wire::workbench::TopicWorkbenchWire,
+    reads: FrameReads,
+    locale: ideapot_wire::UiLocale,
+    official: bool,
+) -> Element {
+    use_context_provider(|| locale);
+    let state = provide_frame_artifacts(&data, reads);
+    if try_use_context::<ExpandedDisclosures>().is_some_and(|expanded| expanded.0) {
+        // Open state before rendering children. Polling the VirtualDom's task
+        // queue would execute live server reads rather than inspect SSR.
+        expand_topic_forms(&state);
+    }
+    let mut view = use_context::<crate::context_header::TopicContext>().view;
+    use_hook(move || {
+        view.set(if official {
+            crate::context_header::ContentView::Official
+        } else {
+            crate::context_header::ContentView::Exploration
+        });
+    });
+    let id = data.topic_id.to_string();
+    let navigation = area.navigation();
+    use_context_provider(|| crate::topic_links::AnchorScope {
+        topic_id: id.clone(),
+        area: Memo::new(move || navigation),
+    });
+    let title = crate::i18n::use_text().get(navigation.label()).into_owned();
+    let content = match area {
+        TopicArea::Overview => rsx! { crate::overview::Overview { id } },
+        TopicArea::Evidence => rsx! { crate::workbench::EvidenceArea { topic_id: id } },
+        TopicArea::Understanding => rsx! { crate::topic_areas::UnderstandingArea { topic_id: id } },
+        TopicArea::Decision => rsx! { crate::topic_areas::DecisionArea { topic_id: id } },
+        TopicArea::Concepts => rsx! { crate::relation_list::ConceptsArea { topic_id: id } },
+        TopicArea::Impact => rsx! { crate::impact_review::ImpactArea { topic_id: id } },
+        TopicArea::Artifacts => rsx! { crate::artifact_panel::ArtifactsArea { topic_id: id } },
+        TopicArea::Handoff => rsx! { crate::handoff_area::HandoffArea { topic_id: id } },
+        TopicArea::ClientRelay => {
+            rsx! { crate::client_relay_area::ClientRelayArea { topic_id: id } }
+        }
+        TopicArea::Settings => rsx! { crate::settings_area::SettingsArea { topic_id: id } },
+    };
+    rsx! {
+        div { id: "main-content", class: "app-main", tabindex: "-1",
+            main { class: "screen",
+                h1 { class: "type-title", "{title}" }
+                {content}
+            }
+        }
+    }
+}
+
+/// Mount actual area components on the same applied frame reads as the browser.
+/// Expansion opens mounted frame slots, not a rewritten HTML snapshot.
+#[cfg(feature = "server")]
+pub(crate) fn render_topic_area(
+    area: TopicArea,
+    data: ideapot_wire::workbench::TopicWorkbenchWire,
+    reads: FrameReads,
+    locale: ideapot_wire::UiLocale,
+    options: TopicRender,
+) -> String {
+    let mut dom = VirtualDom::new_with_props(
+        TopicAreaHarness,
+        TopicAreaHarnessProps {
+            area,
+            data,
+            reads,
+            locale,
+            official: options.official,
+        },
+    );
+    dom.provide_root_context(ExpandedDisclosures(options.expanded));
+    provide_frame_roots(&mut dom);
+    if let Some(mode) = options.mode {
+        provide_mode_root(&mut dom, mode);
+    }
+    dom.rebuild_in_place();
+    dioxus_ssr::render(&dom)
+}
+
+#[cfg(feature = "server")]
+fn expand_topic_forms(state: &crate::topic_frame::TopicFrameState) {
+    let mut claim = state.claim_form.on_demand;
+    claim.write().opened();
+    let mut choose = state.handoff.choose;
+    choose.write().opened();
+    if let Some(read) = state.handoff_read.snapshot() {
+        for record in &read.data.records {
+            if record.delivery.is_none() {
+                let mut demand = state.handoff.delivery_slot(record.export).on_demand;
+                demand.write().opened();
+            }
+        }
+    }
 }

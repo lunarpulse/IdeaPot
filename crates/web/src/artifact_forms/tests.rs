@@ -654,6 +654,7 @@ fn apply_read(dom: &mut VirtualDom, probe: Probe, data: ArtifactsWire, reload: b
         state.write().last = Some(Rc::new(PanelSnapshot {
             data: Rc::new(data),
             cursor: "c9".into(),
+            minimum: None,
             reload: generation + u64::from(reload),
         }));
     });

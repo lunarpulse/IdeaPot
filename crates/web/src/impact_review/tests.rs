@@ -265,6 +265,7 @@ fn RecordsHarness(data: ImpactReviewWire) -> Element {
     let snapshot = Rc::new(ImpactSnapshot {
         data: Rc::new(data),
         cursor: "c1".into(),
+        minimum: None,
         reload: 0,
     });
     crate::test_support::provide_frame_attention(
@@ -1659,6 +1660,7 @@ fn ReadsHarness(props: ReadsProps) -> Element {
     let snapshot = Rc::new(ImpactSnapshot {
         data: Rc::new(props.data),
         cursor: "c1".into(),
+        minimum: None,
         reload: 0,
     });
     crate::test_support::provide_frame_attention(
@@ -2396,6 +2398,7 @@ fn ReviewRows() -> Element {
     let snapshot = Rc::new(ImpactSnapshot {
         data: Rc::new(review(Some(current(true)), vec![full(5)])),
         cursor: "c1".into(),
+        minimum: None,
         reload: 0,
     });
     crate::test_support::provide_frame(&crate::form::tests::fixtures::topic_data(vec![]));

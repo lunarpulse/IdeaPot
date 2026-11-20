@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request, Route } from "@playwright/test";
 import {
-  artifactsRead, captureSources, choose, cliLive, commandId, conceptMaterialChoice, confirmAndPreview, confirmBox, correctMeaning, countPosts, createConcept, deliveryCommit, deliveryForm,
+  applicationNotifications, artifactsRead, captureSources, choose, cliLive, commandId, conceptMaterialChoice, confirmAndPreview, confirmBox, correctMeaning, countPosts, createConcept, deliveryCommit, deliveryForm,
   endKey, escape, events, expectFieldProblems, expectTopicVersionOf, exportArea, exportButton, exportedLine, exportResult, exportStatus, fillDelivery, formOpener, formOutcome, formRejected,
   formUnconfirmedEdited, formUnknown, freshness,
-  generatePrd, handoffExport, handoffPanel, handoffRead, handoffRecord as record, handoffRecordPart as recordPart, handoffRecords, handoffResult, live, loseNextResponse, noLeaks,
+  generatePrd, handoffExport, handoffNotificationMinimum, handoffPanel, handoffRead, handoffRecord as record, handoffRecordPart as recordPart, handoffRecords, handoffResult, holdHandoffNotificationRead, isHandoffDeliveryMinimum, live, loseNextResponse, noLeaks,
   notSubmitted, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openMembersFixture, previewedHandoff, probe, readAgainButton, reconnect, recordedLine, recordLink,
   recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedMembersTopic, signInMembers, submitForm, targetCandidate, topicRevoked, utcDay,
   utcMidnight, workbench,
@@ -615,6 +615,7 @@ test("the member's own delivery notification never marks the preview stale, a de
     const briefSource = register(directory, topic, brief).target_id;
     // The owner's clipboard always accepts, so the successful copy path is exercised on any origin.
     await stubClipboard(owner);
+    await captureSources(owner);
     await signInMembers(fixture.pages);
     await openConcepts(owner, topic);
     await createConcept(owner, { term: `Pilot ${tag}`, text: `A pilot is a bounded trial ${tag}`, sources: [conceptMaterialChoice(brief)] });
@@ -634,17 +635,34 @@ test("the member's own delivery notification never marks the preview stale, a de
     expect(first.value.exportable).toBe(true);
     const json = first.value.bundle_json!;
     const sha = sha256(json);
-    const exported = await handoffExport<ExportRequest>(owner);
-    expect(exported.response.ok(), exported.text).toBe(true);
-    expect(JSON.parse(exported.text)).toMatchObject({ export: 1, bundle_sha256: sha, bundle_json: json });
-    await expect(exportSummary(owner)).toHaveText(exportedLine(1, sha));
-    await expect.poll(() => deliveries(owner, topic), live).toBe(1);
-    await expect(recordPart(owner, 1, "status")).toHaveText(notRecorded);
-    // Give the notification's debounced read time to land before requiring that nothing turned stale.
-    await owner.waitForTimeout(1_000);
-    await expect(handoffPanel(owner).locator("#handoff-stale")).toHaveCount(0);
-    expect(await exportJson(owner).textContent()).toBe(json);
-    expect(await bundleJson(owner).textContent()).toBe(json);
+    const notification = await holdHandoffNotificationRead<Candidates>(owner, topic, value => value.records.some(record => record.export === 1));
+    try {
+      const exported = await handoffExport<ExportRequest>(owner);
+      expect(exported.response.ok(), exported.text).toBe(true);
+      expect(JSON.parse(exported.text)).toMatchObject({ export: 1, bundle_sha256: sha, bundle_json: json });
+      await expect(exportSummary(owner)).toHaveText(exportedLine(1, sha));
+      await expect.poll(() => deliveries(owner, topic), live).toBe(1);
+      // The receipt and independent probe have different opaque cursors: use only the application's native delivery frame.
+      const minimum = await notification.arrived();
+      expect(minimum).not.toBe(notification.previousMinimum);
+      const received = await applicationNotifications(owner);
+      const delivery = received.find(frame => frame.kind === "delivery" && frame.topic_id === topic)!;
+      expect(delivery.cursor).toBe(minimum);
+      expect(isHandoffDeliveryMinimum(delivery, topic, minimum)).toBe(true);
+      const resyncs = received.filter(frame => frame.kind === "resync");
+      expect(resyncs.length, "the application's initial global resync is a negative control").toBeGreaterThan(0);
+      for (const resync of resyncs) expect(isHandoffDeliveryMinimum(resync, topic, resync.cursor)).toBe(false);
+      expect(isHandoffDeliveryMinimum(delivery, topic, `${minimum}-different`)).toBe(false);
+      expect(isHandoffDeliveryMinimum(delivery, `${topic}-different`, minimum)).toBe(false);
+      // A settlement or resync may apply while this response is held, but this exact delivery minimum cannot.
+      expect(await handoffNotificationMinimum(owner)).not.toBe(minimum);
+      await notification.release();
+      await notification.applied;
+      await expect(recordPart(owner, 1, "status")).toHaveText(notRecorded);
+      await expect(handoffPanel(owner).locator("#handoff-stale")).toHaveCount(0);
+      expect(await exportJson(owner).textContent()).toBe(json);
+      expect(await bundleJson(owner).textContent()).toBe(json);
+    } finally { await notification.release(); }
     // A clipboard that accepts: Copied., holding exactly the exported JSON.
     await handoffPanel(owner).getByRole("button", { name: "Copy JSON", exact: true }).click();
     await expect(handoffPanel(owner).locator("p#handoff-copy-status")).toHaveText("Copied.");

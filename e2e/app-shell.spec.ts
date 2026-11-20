@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { appBar, areaStatus, clientReady, contextHeader, expectExperienceFloor, expectFocusRing, expectMinTarget, homeReady, mainContent, openHome, openTopic, openTopicFromHome, reportDefaultViewBudget, routes, servedStylesheet, signIn, signOut, workspaceNav } from "./support";
+import { appBar, areaStatus, clientReady, contextHeader, expectExperienceFloor, expectFocusRing, expectMinTarget, homeReady, mainContent, mainSettled, openHome, openTopic, openTopicFromHome, primaryActionOf, reportDefaultViewBudget, routes, servedStylesheet, signIn, signOut, workspaceNav } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -196,7 +196,7 @@ test("unknown addresses and retired screens show the not-found screen", async ({
   await expect(workspaceNav(page)).toBeVisible();
   const homeLink = main.getByRole("link", { name: "Go to the home page", exact: true });
   await expectExperienceFloor(main, { present: [homeLink] });
-  await reportDefaultViewBudget(page, testInfo, "not-found", homeLink);
+  await reportDefaultViewBudget(page, testInfo, "not-found", primaryActionOf(page, "not-found"));
   await homeLink.click();
   await homeReady(page);
   expect(pathOf(page)).toBe(routes.home());
@@ -272,7 +272,7 @@ test("the compact navigation opens and closes without trapping focus", async ({ 
   await expect(page.locator("html")).toHaveAttribute("data-shell-marker", "kept");
   await expect(nav).toBeHidden();
   await expect(mainContent(page)).toBeFocused();
-  await page.waitForTimeout(500);
+  await mainSettled(page);
   await expect(mainContent(page)).toBeFocused();
   await toggle.click();
   // The link is only in the accessibility tree while the navigation is open.

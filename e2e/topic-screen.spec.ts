@@ -7,7 +7,7 @@ import type { Locator, Page } from "@playwright/test";
 import {
   agreeOnWording, areaRoot, areaStatus, attention, attentionItems, commit, contextHeader, contextSummary, decisionPanel, expectExperienceFloor,
   expectPrimaryAction, form, formOpener, freshness, goToArea, isOpen, itemByKey, nextStep, noLeaks, officialContent, openDecision, openEvidence, openOfficialView, openTopic, openTopicAttention,
-  openUnderstanding, readAgainButton, ready, relaySummary, reliedEvidence, reloadWorkbench, reportDefaultViewBudget, routes, seedPremiseClaims, seedTopic, setupDecisionTopic,
+  openUnderstanding, primaryActionOf, readAgainButton, ready, relaySummary, reliedEvidence, reloadWorkbench, reportDefaultViewBudget, routes, seedPremiseClaims, seedTopic, setupDecisionTopic,
   openPrivatePanel, privatePanelToggle, questionInput, sharingPreview, signIn, summaryOf, topicFrameParts, topicLine, understanding, workbench, workbenchRoot, workspaceNav,
 } from "./support";
 import type { PremiseClaims } from "./support";
@@ -93,7 +93,7 @@ test("the overview leads with the next step and the current context", async ({ b
     // The attention item, the list and the client relay line are inside this screen's floor with their Mark as read and the line's way in; the frame's closed panel is hidden, so nothing of it is measured.
     const openRelayLink = relaySummary(page).getByRole("link", { name: "Open Client relay", exact: true });
     await expectExperienceFloor(page.locator("main"), { present: [nextLink, openEvidenceLink, openRelayLink, itemByKey(page, first).getByRole("button", { name: "Mark as read", exact: true })] });
-    await reportDefaultViewBudget(page, testInfo, "topic-overview", nextLink);
+    await reportDefaultViewBudget(page, testInfo, "topic-overview", primaryActionOf(page, "topic-overview"));
 
     // An attention link followed from the Official overview lands on a claim the reader can see: the link chooses the exploration view, which stays until the reader picks Official again.
     await openOfficialView(page);
@@ -256,7 +256,7 @@ test("a claim is recorded from the form next to the claim list", async ({ browse
     // The commit already closed the form (`commit` checks that and the new claim's focus).
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expectExperienceFloor(workbenchRoot(page), { present: [toggle] });
-    await reportDefaultViewBudget(page, testInfo, "topic-evidence", toggle);
+    await reportDefaultViewBudget(page, testInfo, "topic-evidence", primaryActionOf(page, "topic-evidence"));
   } finally {
     await context.close();
     rmSync(directory, { recursive: true, force: true });
@@ -364,8 +364,8 @@ test("understanding and decision show the evidence they rely on without leaving"
     expectTopToBottom(await tops([contextSummary(owner), reliedEvidence(owner), understanding(owner)]));
     expect(await isOpen(reliedEvidence(owner))).toBe(false);
     await expect(summaryOf(reliedEvidence(owner))).toContainText("Evidence and claims this relies on (3)");
-    await expectExperienceFloor(areaRoot(owner, "understanding"), { exclude: [understanding(owner)], present: [summaryOf(reliedEvidence(owner))] });
-    await reportDefaultViewBudget(owner, testInfo, "topic-understanding", formOpener(understanding(owner), "Check understanding"));
+    await expectExperienceFloor(areaRoot(owner, "understanding"), { present: [summaryOf(reliedEvidence(owner))] });
+    await reportDefaultViewBudget(owner, testInfo, "topic-understanding", primaryActionOf(owner, "topic-understanding"));
     // Opening and closing the evidence leaves the panel's draft and the address alone.
     const draft = `Which teams join first ${unique}?`;
     const add = await form(understanding(owner), "Add key question");
@@ -385,8 +385,8 @@ test("understanding and decision show the evidence they rely on without leaving"
     expect(await isOpen(reliedEvidence(owner))).toBe(false);
     // The decision's own premise comes first in the evidence it relies on.
     await expect(summaryOf(reliedEvidence(owner))).toContainText("Evidence this decision relies on (1 premises)");
-    await expectExperienceFloor(areaRoot(owner, "decision"), { exclude: [decisionPanel(owner)], present: [summaryOf(reliedEvidence(owner))] });
-    await reportDefaultViewBudget(owner, testInfo, "topic-decision", formOpener(decisionPanel(owner), "Your statement"));
+    await expectExperienceFloor(areaRoot(owner, "decision"), { present: [summaryOf(reliedEvidence(owner))] });
+    await reportDefaultViewBudget(owner, testInfo, "topic-decision", primaryActionOf(owner, "topic-decision"));
     await decisionPanel(owner).getByRole("link", { name: "Open premise", exact: true }).click();
     await expect.poll(() => isOpen(reliedEvidence(owner))).toBe(true);
     const premise = reliedEvidence(owner).locator(`#claim-${claims!.p}`);

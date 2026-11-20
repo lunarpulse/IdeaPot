@@ -481,7 +481,7 @@ fn ListHarness(data: ConceptsWire, failed: bool) -> Element {
     rsx! {
         RelationList {
             topic_id: topic(),
-            snapshot: Rc::new(PanelSnapshot { data: Rc::new(data), cursor: "c1".into(), reload: 0 }),
+            snapshot: Rc::new(PanelSnapshot { data: Rc::new(data), cursor: "c1".into(), minimum: None, reload: 0 }),
             failed,
         }
     }
@@ -1328,7 +1328,7 @@ fn ConceptsList() -> Element {
     rsx! {
         RelationList {
             topic_id: topic(),
-            snapshot: Rc::new(PanelSnapshot { data: Rc::new(read), cursor: "c1".into(), reload: 0 }),
+            snapshot: Rc::new(PanelSnapshot { data: Rc::new(read), cursor: "c1".into(), minimum: None, reload: 0 }),
             failed: false,
         }
     }

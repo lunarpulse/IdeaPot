@@ -2851,6 +2851,7 @@ fn read_agreement(dom: &VirtualDom, probe: Deciding, read: TopicAgreementWire) {
         state.write().last = Some(Rc::new(crate::topic_frame::PanelSnapshot {
             data: Rc::new(read),
             cursor: "c2".into(),
+            minimum: None,
             reload,
         }));
     });

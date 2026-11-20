@@ -434,6 +434,55 @@ components in checked modules and exactly the same names in
 controls; its accessibility gate preserves reduced motion, the DESIGN 3px
 focus rules and `.skip-link`, and rejects OS colour-scheme media queries.
 
+### Experience gate
+
+The experience contract is one gate with five cooperating parts:
+
+| Part | Blocking criterion | Where it runs |
+|---|---|---|
+| Static text/classes | Catalog-only product text, DESIGN classes and token values | `cargo xtask experience-check`, included in `cargo xtask verify` |
+| Structural accessibility | Shell/home and all topic routes plus loaded, expanded topic content; names, labels, references, headings, focus rules | `cargo xtask verify`: **A11y shell and topic screens** |
+| e2e conventions | Screen structure belongs in `e2e/support.ts` | Compose runs `check:helpers` and its self-test before Playwright |
+| Browser floor | Whole `body`, no exclusions: visible primary actions, contrast, 44px targets, focus and focused visibility | `experience-gate.spec.ts` and existing floor assertions |
+| Default-view budget | Report only, never a failing threshold | Budget attachments collected by `experience-report.mjs` |
+
+```bash
+cargo xtask verify
+cargo xtask experience-check --self-test
+npm --prefix e2e run check:helpers
+npm --prefix e2e run check:helpers:self-test
+npm --prefix e2e run report:self-test
+e2e/compose-e2e.sh --self-test
+e2e/compose-e2e.sh --dry-run pg
+e2e/compose-e2e.sh --dry-run turso
+# Dedicated test deployment only: each command first destroys its profile's volumes.
+e2e/compose-e2e.sh pg
+e2e/compose-e2e.sh turso
+```
+
+The script owns the two local-gate Compose commands, repository-owned
+`e2e/compose-gate-override.yml` / `e2e/Dockerfile.gate`, pinned Dioxus build
+tools, environment and run logs; it needs no personal-home or `/tmp` build inputs.
+CI's **e2e-compose** job calls the same script with `--ci-env` for both `pg`
+and `turso`, without retries or image caching. It creates random secrets only
+when `.env` does not exist, always uploads results/logs and copies the Markdown
+report to the job summary.
+
+`e2e/test-results/experience-report.{json,md}` retains every measurement:
+contract-condition rows (demo owner `jimin`, seeded demo topic, 1440×900,
+Full work, assistance closed), separate spec-data rows with origin and visible
+topic/attention counts, and same-named-action groups with their distinguishing
+context. Tab stops are actual keyboard steps after the skip link enters main,
+bounded at 60; an unreachable action is `not reached within 60`, not an exception.
+`▲ over` means review the surface during internal use, not fail the build.
+Reports use fixed screen tokens, never topic titles or record identifiers.
+
+The dependency-free helper checker normalizes comments, quoted strings,
+multiline calls and literal concatenation. It intentionally does not resolve
+constant indirection such as `const tag = "details"; page.locator(tag)`;
+that limitation remains a review responsibility.
+
+
 `cargo xtask conformance` runs the same atomicity, ordering, idempotency,
 command-guard, and projection CAS scenarios on all three backends and requires
 byte-identical normalized transcripts. A failure identifies its scenario.
@@ -1190,9 +1239,10 @@ image includes the native CLI, and the e2e server uses only its internal Compose
 port, leaving the production app's host port free. The e2e profile passes the same
 small budget to app-e2e and Playwright via
 `IDEAPOT_E2E_CONTEXT_INPUT_BUDGET` (default `1500`), exposed to both processes as
-`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 80 spec files and 243 tests per backend stack, including
+`IDEAPOT_CONTEXT_INPUT_BUDGET`. The configured suite has 81 spec files and 249 tests per backend stack (249 tests in 81 spec files), including
 the browser-only `smoke.spec.ts`, the continuous `kf2-demo.spec.ts` journey,
 `experience-tracer.spec.ts` (the experience contract end to end on sign-in, the home and a refused topic: catalog English with the display language fixed to English, 44px targets, visible focus and measured contrast on every action and input, the on-demand topic form, an identical coded refusal for an inaccessible, a missing and a malformed topic, and a language switch that changes only `html lang`; it prints a `[budget]` line per screen and does not fail on the default view budget),
+`experience-gate.spec.ts` (six whole-surface tests: all fourteen screens at desktop and phone widths, default and expanded content, private assistance and sharing preview, primary actions, keyboard-measured contract budgets, same-named-action reporting and planted floor/primary-action failures),
 `app-shell.spec.ts` (the application shell: the signed-in navigation names the person and offers sign out with the skip link as the first tab stop and no command palette, theme toggle or dark preference; a topic's navigation, context header and page title name only a topic the viewer can open, with the same shell for an inaccessible, a missing and a malformed id; an unknown address and the retired `/session/:id` address answer 404 with the not-found screen, also without a session; the compact navigation opens and closes without trapping focus; it prints a `[budget] not-found` line),
 `topic-screen.spec.ts` (the restructured topic screen: the overview leads with the next step and the current context, then what needs attention and the state of each area, with no input in its core and a `[budget] topic-overview` line; the context summaries of the overview, the evidence-and-claims screen and the understanding-and-stance screen keep disagreements, conditions, uncertainty and access limits with a link to the claim, and a private material is never named; a claim is recorded from the on-demand form beside the claim list, which keeps its draft when closed and, once the server confirms a record, closes with **Claim recorded.** beside its button and moves the focus to the new claim, with a `[budget] topic-evidence` line; the header keeps the content view and the one freshness line across areas and survives a failed read; the understanding and decision screens open the evidence they rely on in place, the three area addresses refuse like the overview, with `[budget] topic-understanding` and `[budget] topic-decision` lines),
 `form-conventions.spec.ts` (the record-claim form on the shared form conventions: every problem at once with the focus on the first, the confirmation condition only for a conditional assumption and kept while hidden, the form closing on the server's confirmation with the focus on the new claim (also when the official view was on while it arrived) and an empty form on reopening, a draft and a lost response that survive a move to another area and are confirmed by the same request, recording the claim once, and an empty evidence group that takes the focus; the open form's error state meets the experience floor),
@@ -1272,7 +1322,7 @@ password is passed as `IDEAPOT_RESIDUAL_SCAN_PASSWORD` only in that seed CLI
 child's environment, so no new `.env`, Compose, CI or dummy-listing secret is
 required. The stylesheet test still uses `tracer_owner`.
 
-The `existing` Playwright project runs the 79 baseline specifications first;
+The `existing` Playwright project runs the 80 baseline specifications first;
 the `sharing-defaults` project depends on it and changes deployment-global
 policy only afterwards. Both projects are rerunnable against the same dedicated
 test database, including with `--repeat-each`. Before asserting initial material
@@ -1300,9 +1350,9 @@ readiness combinations), disclosures and the screen locators. A spec never
 writes a `data-component`/`data-hydrated` selector, a `<details>`/`<summary>`
 locator, a literal `goto` path or its own copy of one of those helpers, so a
 screen rework changes `e2e/support.ts` and nothing else. The static check
-`npm --prefix e2e run check:helpers` fails on such a spec (it is not part of the
-compose runs); `npm --prefix e2e run check:helpers:self-test` proves each rule
-fires on a planted violation and that helper modules and comments are ignored.
+`npm --prefix e2e run check:helpers` fails on such a spec and runs before
+Playwright in both Compose profiles; `npm --prefix e2e run check:helpers:self-test`
+proves each rule fires, including multiline and concatenated spelling controls.
 To check only some specs, pass them: `node e2e/check-helpers.mjs e2e/<name>.spec.ts ...`.
 
 A **fresh, dedicated test database is still recommended** for a clean baseline

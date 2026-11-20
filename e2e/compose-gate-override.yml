@@ -1,0 +1,14 @@
+# Paths resolve from the first compose file (the repository root).
+services:
+  app-e2e: &tools-build
+    build:
+      dockerfile: e2e/Dockerfile.gate
+      additional_contexts:
+        dxtools: ${IDEAPOT_DXTOOLS_CONTEXT:-test-results/e2e-gate/dioxus-cli-0.7.10/tools}
+  seed: *tools-build
+  rustfs-init: *tools-build
+  rustfs-turso-init: *tools-build
+  app-e2e-turso: *tools-build
+  connector-fake: *tools-build
+  playwright: *tools-build
+  playwright-turso: *tools-build

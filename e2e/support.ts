@@ -2,9 +2,9 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect } from "@playwright/test";
-import type { Browser, Locator, Page, Request, Response, Route, TestInfo } from "@playwright/test";
+import type { Browser, ElementHandle, Locator, Page, Request, Response, Route, TestInfo } from "@playwright/test";
 
 type ProbeNotification = { schema_version: number; kind: string; topic_id: string | null; cursor: string };
 /** One frame the independent notification stream (`probe`) recorded. */
@@ -13,6 +13,8 @@ declare global {
   interface Window {
     sseProbeEvents: ProbeEvent[];
     sseProbeAbort?: AbortController;
+    /** Native change frames delivered to the application's own EventSource listener (`captureSources`). */
+    applicationNotifications: ProbeNotification[];
     /** Every non-empty text the attention announcement showed in this document (`recordAnnouncements`). */
     attentionAnnouncements: string[];
   }
@@ -123,6 +125,10 @@ export const topicFrameParts = (page: Page) => page.locator('main [data-componen
 export const mainColumn = (page: Page) => page.locator("main .topic-workspace > .screen-column");
 /** A material record's state line (`State: Available`, `Withdrawn`, `Original location unavailable`, `Unconfirmed`). */
 export const materialState = (record: Locator) => record.locator(".source-record__state");
+/** A source record is identified by its visible title, never by a guessed record id. */
+export const materialRecord = (page: Page, title: string) => page.locator('article[data-component="source-record"]').filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+/** The region controlled by a source record's open/close action. */
+export const materialContent = (record: Locator) => record.locator('[id^="material-"][id$="-content"]');
 /** The body of the version a source-record shows: the one `pre` of its content region (not the preview of a form drawn in the same record). */
 export const materialBody = (record: Locator) => record.locator('[id^="material-"][id$="-content"] > pre.source-record__body');
 export const sharingPreview = (scope: Scope) => scope.locator('[data-component="sharing-preview"]');
@@ -552,7 +558,18 @@ function inspectInPage(root: Element, spec: { mode: FloorMode }): string[] {
       return;
     }
     if (!element.matches(":focus-visible")) problems.push(`${describe(element)}: focus is not shown as keyboard focus`);
+    // Native textarea focus scrolls the caret, not necessarily its box. Center the control inside every scrollport before hit-testing:
+    // otherwise its center can remain below the viewport (null hit) or behind the shell header even though the field is reachable.
+    element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const style = getComputedStyle(element);
+    const box = element.getBoundingClientRect();
+    if (box.right <= 0 || box.bottom <= 0 || box.left >= innerWidth || box.top >= innerHeight) {
+      problems.push(`${describe(element)}: outside the viewport when focused`);
+    } else {
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (!top || !(top === element || element.contains(top))) problems.push(`${describe(element)}: covered when focused by ${top ? describe(top) : "nothing"}`);
+    }
+    if (style.clipPath !== "none" || style.clip !== "auto") problems.push(`${describe(element)}: clipped`);
     const color = channels(style.outlineColor);
     const adjacent = backdrop(element, false);
     if (style.outlineStyle === "none" || parseFloat(style.outlineWidth) < 3) problems.push(`${describe(element)}: focus outline ${style.outlineStyle} ${style.outlineWidth} is below 3px`);
@@ -564,14 +581,13 @@ function inspectInPage(root: Element, spec: { mode: FloorMode }): string[] {
     const box = element.getBoundingClientRect();
     return box.width > 1 && box.height > 1 && (element as HTMLElement).checkVisibility({ checkVisibilityCSS: true });
   };
-  const excluded = (element: Element) => element.closest("[data-experience-excluded]") !== null;
 
   if (spec.mode === "text") checkText(root);
   else if (spec.mode === "boundary") checkBoundary(root);
   else if (spec.mode === "target") checkTarget(root);
   else if (spec.mode === "ring") checkRing(root);
   else {
-    const candidates = Array.from(root.querySelectorAll("button, a[href], input, select, textarea, summary")).filter(element => !(element instanceof HTMLInputElement && element.type === "hidden") && !excluded(element));
+    const candidates = Array.from(root.querySelectorAll("button, a[href], input, select, textarea, summary")).filter(element => !(element instanceof HTMLInputElement && element.type === "hidden"));
     const controls: Element[] = [];
     for (const element of candidates) {
       if (!(element as HTMLElement).checkVisibility({ checkVisibilityCSS: true })) continue;
@@ -588,20 +604,15 @@ function inspectInPage(root: Element, spec: { mode: FloorMode }): string[] {
       const tag = element.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") checkBoundary(element);
     }
-    const texts = Array.from(root.querySelectorAll("h1, h2, h3, p, label, li, span")).filter(element => visible(element) && !excluded(element) && Array.from(element.childNodes).some(node => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""));
+    const texts = Array.from(root.querySelectorAll("h1, h2, h3, p, label, li, span")).filter(element => visible(element) && Array.from(element.childNodes).some(node => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""));
     for (const element of texts) checkText(element);
   }
   return problems;
 }
 
-/** Runs one measurement; `exclude` regions (outside this entry's floor) are marked for the pass and unmarked after. */
-async function floorProblems(target: Locator, mode: FloorMode, exclude: Locator[] = []): Promise<string[]> {
-  for (const region of exclude) await region.evaluateAll(elements => elements.forEach(element => element.setAttribute("data-experience-excluded", "")));
-  try {
-    return await target.evaluate(inspectInPage, { mode });
-  } finally {
-    for (const region of exclude) await region.evaluateAll(elements => elements.forEach(element => element.removeAttribute("data-experience-excluded")));
-  }
+/** Runs one measurement on the whole requested scope, without excluded regions. */
+async function floorProblems(target: Locator, mode: FloorMode): Promise<string[]> {
+  return target.evaluate(inspectInPage, { mode });
 }
 
 /** The primary action is shown and usable: visible, enabled (or blocked with a stated reason), outside a closed disclosure, inside the viewport, not covered, fully opaque. */
@@ -611,7 +622,7 @@ export async function expectPrimaryAction(action: Locator): Promise<void> {
   else await expect(action).toBeEnabled();
   // Client-loaded sections above the action can still be growing: scroll and measure again until the layout holds still. A truly covered, off-screen, translucent or disclosed action keeps failing until the timeout.
   await expect(async () => {
-    await action.scrollIntoViewIfNeeded();
+    await action.evaluate(element => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
     const problems = await action.evaluate((element): string[] => {
       const found: string[] = [];
       for (let node = element.parentElement; node; node = node.parentElement) {
@@ -647,40 +658,378 @@ export async function expectFocusRing(control: Locator): Promise<void> {
   expect(await floorProblems(control, "ring"), "focus ring").toEqual([]);
 }
 
-/** Every visible action and input in `scope` meets the target, focus and contrast floor, and its visible text meets the contrast floor; `exclude` regions are outside this floor. */
-export async function expectExperienceFloor(scope: Locator, options: { exclude?: Locator[]; present?: Locator[] } = {}): Promise<void> {
+/** Every visible action, input and text in `scope` meets the target, focus, contrast and focused-visibility floor. */
+export async function expectExperienceFloor(scope: Locator, options: { present?: Locator[] } = {}): Promise<void> {
   // The controls this state is expected to offer are shown before anything is measured, so a control that vanished or collapsed fails.
   for (const control of options.present ?? []) await expect(control).toBeVisible({ timeout: 2_000 });
   await scope.page().keyboard.press("Shift");
-  expect(await floorProblems(scope, "floor", options.exclude ?? []), "experience floor").toEqual([]);
+  expect(await floorProblems(scope, "floor"), "experience floor").toEqual([]);
 }
 
-/** Measures the default state at 1440x900 against the default view budget (EXPERIENCE.md, D65) and reports it; the budget does not fail the test. */
-export async function reportDefaultViewBudget(page: Page, testInfo: TestInfo, screen: string, primary: Locator): Promise<void> {
+/** The complete surface inventory; report names never contain topic titles or record identifiers. */
+export const GATE_SCREENS = [
+  "sign-in", "home", "not-found", "topic-refused", "topic-overview", "topic-evidence", "topic-understanding",
+  "topic-decision", "topic-concepts", "topic-impact", "topic-artifacts", "topic-handoff", "topic-client-relay", "topic-settings",
+] as const;
+export type GateScreen = typeof GATE_SCREENS[number];
+
+/** One primary-action table for both contract and existing spec measurements. */
+export function primaryActionOf(page: Page, screen: GateScreen): Locator | null {
+  const actions: Record<GateScreen, () => Locator | null> = {
+    "sign-in": () => page.getByRole("button", { name: "Sign in", exact: true }),
+    home: () => page.getByRole("button", { name: "Open a topic", exact: true }),
+    "not-found": () => page.getByRole("link", { name: "Go to the home page", exact: true }),
+    "topic-refused": () => null,
+    "topic-overview": () => nextStep(page).getByRole("link").or(areaStatus(page).getByRole("link", { name: "Open Evidence and claims", exact: true })).first(),
+    "topic-evidence": () => formOpener(workbenchRoot(page), "Record claim"),
+    "topic-understanding": () => formOpener(understanding(page), "Check understanding"),
+    "topic-decision": () => formOpener(decisionPanel(page), "Your statement").or(formOpener(decisionPanel(page), "Propose decision wording")).first(),
+    "topic-concepts": () => formOpener(conceptsPanel(page), "Create concept"),
+    "topic-impact": () => formOpener(executions(page), "Register execution"),
+    "topic-artifacts": () => formOpener(artifactPanel(page), "Generate an artifact draft"),
+    "topic-handoff": () => formOpener(handoffPanel(page), "Choose the handoff"),
+    "topic-client-relay": () => formOpener(clientRelay(page), "Add a question for the client"),
+    "topic-settings": () => formOpener(notificationsRegion(page), "Your notification settings"),
+  };
+  return actions[screen]();
+}
+
+export const BUDGET_LIMITS = { length: 2700, inputs: 1, buttons: 8, tabStops: 15 } as const;
+export type BudgetEntry = {
+  screen: GateScreen; condition: "contract" | "spec"; origin: string; viewport: "1440x900";
+  measured: { length: number; inputs: number; buttons: number; tabStops: number | null };
+  limits: typeof BUDGET_LIMITS; verdict: Record<keyof typeof BUDGET_LIMITS, "within" | "over">;
+  context: { topics?: number; attention?: number };
+};
+
+/** Reset the sequential keyboard starting point without leaving a permanent DOM attribute. */
+async function focusDocumentStart(page: Page): Promise<void> {
+  await page.locator("body").evaluate(body => {
+    const previous = body.getAttribute("tabindex");
+    body.setAttribute("tabindex", "-1");
+    body.focus();
+    if (previous === null) body.removeAttribute("tabindex"); else body.setAttribute("tabindex", previous);
+    window.scrollTo(0, 0);
+  });
+}
+
+/** Measures the real default state; over-budget or unreachable actions are reported, never thrown. */
+export async function reportDefaultViewBudget(page: Page, testInfo: TestInfo, screen: GateScreen, primary: Locator | null, options: { condition?: "contract" | "spec" } = {}): Promise<BudgetEntry> {
   const previous = page.viewportSize();
   await page.setViewportSize({ width: 1440, height: 900 });
   try {
-    const target = await primary.elementHandle();
-    const measured = await page.locator("main").evaluate((main, action) => {
+    const measured = await page.getByRole("main").evaluate(main => {
       const shown = (element: Element) => element.getBoundingClientRect().width > 0 && (element as HTMLElement).checkVisibility({ checkVisibilityCSS: true });
       const within = (selector: string) => Array.from(main.querySelectorAll(selector)).filter(shown);
-      const tabbable = within("button:not([disabled]), a[href], input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), summary");
       const box = main.getBoundingClientRect();
       return {
         length: Math.max(document.documentElement.scrollHeight, Math.round(box.top + main.scrollHeight)),
         inputs: within("input:not([type=hidden]), select, textarea").length,
         buttons: within("button").length,
-        tabStops: tabbable.indexOf(action as Element) + 1,
+        tabStops: null as number | null,
       };
-    }, target);
-    const limits = { length: 2700, inputs: 1, buttons: 8, tabStops: 15 };
-    const verdict = (key: keyof typeof limits) => (measured[key] > 0 || key === "inputs" || key === "length") && measured[key] <= limits[key] ? "within" : "over";
-    const report = { screen, viewport: "1440x900", measured, limits, verdict: Object.fromEntries((Object.keys(limits) as (keyof typeof limits)[]).map(key => [key, verdict(key)])) };
+    });
+    await focusDocumentStart(page);
+    await page.keyboard.press("Tab");
+    const skip = page.getByRole("link", { name: "Skip to main content", exact: true });
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(mainContent(page)).toBeFocused();
+    if (primary) {
+      for (let step = 1; step <= 60; step++) {
+        await page.keyboard.press("Tab");
+        if (await primary.evaluateAll(elements => elements.some(element => element === document.activeElement))) {
+          measured.tabStops = step;
+          break;
+        }
+      }
+    }
+    const context: BudgetEntry["context"] = {};
+    if (screen === "home") context.topics = await page.getByRole("main").locator("li[data-topic-id]").count();
+    if (await attention(page).filter({ visible: true }).count()) context.attention = await attentionItems(page).filter({ visible: true }).count();
+    const verdict = (key: keyof typeof BUDGET_LIMITS): "within" | "over" => measured[key] !== null && measured[key]! <= BUDGET_LIMITS[key] ? "within" : "over";
+    const report: BudgetEntry = {
+      screen, condition: options.condition ?? "spec", origin: `${basename(testInfo.file)}: ${testInfo.title}`, viewport: "1440x900",
+      measured, limits: BUDGET_LIMITS,
+      verdict: { length: verdict("length"), inputs: verdict("inputs"), buttons: verdict("buttons"), tabStops: verdict("tabStops") }, context,
+    };
+    onlyIds(JSON.stringify(report), "experience budget", []);
     await testInfo.attach(`budget-${screen}`, { body: JSON.stringify(report, null, 2), contentType: "application/json" });
-    console.log(`[budget] ${screen}: length ${measured.length}px (<= ${limits.length}), inputs ${measured.inputs} (<= ${limits.inputs}), buttons ${measured.buttons} (<= ${limits.buttons}), tab stops to the primary action ${measured.tabStops} (<= ${limits.tabStops})`);
+    console.log(`[budget] ${screen}: length ${measured.length}px (<= ${BUDGET_LIMITS.length}), inputs ${measured.inputs} (<= ${BUDGET_LIMITS.inputs}), buttons ${measured.buttons} (<= ${BUDGET_LIMITS.buttons}), tab stops to the primary action ${measured.tabStops ?? "not reached within 60"} (<= ${BUDGET_LIMITS.tabStops})`);
+    return report;
   } finally {
+    await focusDocumentStart(page);
     if (previous) await page.setViewportSize(previous);
   }
+}
+
+const GATE_DISCLOSURE_BUTTONS = 'button[aria-expanded]:not(#nav-toggle):not(#work-mode-switch):not(#private-facilitator-toggle)';
+
+/** Expansion alone can precede the lazy read's first effect; its controlled region owns the applied-content fence. */
+async function expectDisclosureApplied(button: ElementHandle<Node>): Promise<void> {
+  await expect.poll(() => button.evaluate(node => {
+    const opener = node as Element;
+    if (opener.getAttribute("aria-expanded") !== "true" || opener.getAttribute("aria-busy") === "true") return false;
+    const controlled = (opener.getAttribute("aria-controls") ?? "").split(/\s+/).filter(Boolean);
+    return controlled.every(id => {
+      const region = document.getElementById(id);
+      return region !== null && region.checkVisibility({ checkVisibilityCSS: true }) && region.getAttribute("aria-busy") !== "true";
+    });
+  }), { message: "expanded disclosure has applied its lazy content" }).toBe(true);
+}
+
+/** Every operable disclosure is open; a blocked opener must retain its visible explanation. */
+export async function expectEverythingExpanded(scope: Locator): Promise<void> {
+  const closed: string[] = [];
+  for (const button of await scope.locator(GATE_DISCLOSURE_BUTTONS).elementHandles()) {
+    if (!await button.isVisible()) continue;
+    if (await button.getAttribute("aria-expanded") === "true") {
+      await expectDisclosureApplied(button);
+      continue;
+    }
+    if (!await button.isEnabled() || await button.getAttribute("aria-disabled") === "true") {
+      const describedBy = await button.getAttribute("aria-describedby");
+      expect(describedBy, "a blocked disclosure explains why it cannot open").toMatch(/\S+/);
+      for (const id of describedBy!.split(/\s+/)) await expect(scope.page().locator(`[id="${id}"]`)).toBeVisible();
+    } else closed.push((await button.innerText()).trim());
+  }
+  for (const detail of await scope.locator("details").elementHandles()) {
+    if (await detail.getAttribute("open") !== null) continue;
+    const summary = await detail.$(":scope > summary");
+    if (summary && await summary.isVisible()) closed.push((await summary.innerText()).trim());
+  }
+  expect(closed, "every available disclosure is expanded").toEqual([]);
+}
+
+/** Snapshots state-independent identities, so opening one disclosure cannot shift another's index. */
+export async function expandEverything(scope: Locator): Promise<number> {
+  let opened = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    let changed = 0;
+    for (const button of await scope.locator(GATE_DISCLOSURE_BUTTONS).elementHandles()) {
+      if (!await button.isVisible() || await button.getAttribute("aria-expanded") !== "false") continue;
+      if (!await button.isEnabled() || await button.getAttribute("aria-disabled") === "true") continue;
+      await button.click();
+      await expect.poll(() => button.getAttribute("aria-expanded")).toBe("true");
+      await expectDisclosureApplied(button);
+      changed++;
+    }
+    for (const detail of await scope.locator("details").elementHandles()) {
+      if (await detail.getAttribute("open") !== null) continue;
+      const summary = await detail.$(":scope > summary");
+      if (!summary || !await summary.isVisible()) continue;
+      await summary.click();
+      await expect.poll(() => detail.getAttribute("open")).toBe("");
+      changed++;
+    }
+    opened += changed;
+    if (!changed) break;
+  }
+  await expectEverythingExpanded(scope);
+  return opened;
+}
+
+/** Positive control for complete expansion: three sibling toggles and two nested native disclosures. */
+export async function plantGateDisclosures(page: Page): Promise<{ scope: Locator; remove: () => Promise<void> }> {
+  await page.getByRole("main").evaluate(main => {
+    const host = document.createElement("section");
+    host.id = "experience-disclosure-controls";
+    for (let index = 0; index < 3; index++) {
+      const button = document.createElement("button");
+      const region = document.createElement("div");
+      region.id = `experience-disclosure-region-${index}`;
+      region.hidden = true;
+      region.textContent = `Disclosure content ${index}`;
+      button.textContent = `Planted disclosure ${index}`;
+      button.className = "action-control";
+      button.setAttribute("aria-expanded", "false");
+      button.setAttribute("aria-controls", region.id);
+      button.addEventListener("click", () => { button.setAttribute("aria-expanded", "true"); region.hidden = false; });
+      host.append(button, region);
+    }
+    let parent: HTMLElement = host;
+    for (let index = 0; index < 2; index++) {
+      const detail = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = `Planted native disclosure ${index}`;
+      summary.className = "detail-disclosure__summary";
+      detail.append(summary);
+      parent.append(detail);
+      parent = detail;
+    }
+    main.append(host);
+  });
+  return {
+    scope: page.locator("#experience-disclosure-controls"),
+    remove: async () => { await page.locator("#experience-disclosure-controls").evaluate(element => element.remove()); },
+  };
+}
+
+export type SameNamedGroup = { name: string; contexts: string[] };
+/** Inventory only: remove the fixture's authored marker from prose, never real ids; the attached report still passes the strict empty-allowlist scan. */
+export async function sameNamedActions(page: Page, screen: GateScreen, testInfo: TestInfo, unique: string): Promise<SameNamedGroup[]> {
+  const groups = await page.getByRole("main").evaluate((main, marker) => {
+    const normalize = (text: string | null) => (text ?? "").split(marker).join("").replace(/\s+/g, " ").trim();
+    const refs = (element: Element, attribute: string) => normalize((element.getAttribute(attribute) ?? "").split(/\s+/).map(id => document.getElementById(id)?.textContent ?? "").join(" "));
+    const name = (element: Element) => normalize(element.getAttribute("aria-label")) || refs(element, "aria-labelledby");
+    const names = new Map<string, string[]>();
+    for (const button of Array.from(main.querySelectorAll("button"))) {
+      if (!button.checkVisibility({ checkVisibilityCSS: true }) || !button.getBoundingClientRect().width) continue;
+      const label = name(button) || normalize(button.textContent);
+      let context = "";
+      for (let ancestor = button.parentElement; ancestor && ancestor !== main; ancestor = ancestor.parentElement) {
+        if (ancestor.matches('article, section, li, [role="group"]') && name(ancestor)) { context = name(ancestor); break; }
+      }
+      context ||= refs(button, "aria-describedby") || "none";
+      names.set(label, [...(names.get(label) ?? []), context]);
+    }
+    return [...names].filter(([, contexts]) => contexts.length > 1).map(([name, contexts]) => ({ name, contexts }));
+  }, unique);
+  const report = { screen, groups };
+  onlyIds(JSON.stringify(report), "same-named actions", []);
+  await testInfo.attach(`same-named-${screen}`, { body: JSON.stringify(report, null, 2), contentType: "application/json" });
+  return groups;
+}
+
+/** The whole-surface browser floor, including shell, navigation, header and work mode. */
+export async function bodyFloor(page: Page, present: Locator[] = []): Promise<void> {
+  await expectExperienceFloor(page.locator("body"), { present });
+}
+
+/** Fresh-frame visits leave assistance closed and wait for settled attention before a contract measurement. */
+export async function visitGateScreen(page: Page, screen: GateScreen, topic?: string): Promise<void> {
+  const paths: Record<GateScreen, () => string> = {
+    "sign-in": routes.login, home: routes.home, "not-found": routes.unknown,
+    "topic-refused": () => routes.topic(topic!), "topic-overview": () => routes.topic(topic!),
+    "topic-evidence": () => routes.evidence(topic!), "topic-understanding": () => routes.understanding(topic!),
+    "topic-decision": () => routes.decision(topic!), "topic-concepts": () => routes.concepts(topic!),
+    "topic-impact": () => routes.impact(topic!), "topic-artifacts": () => routes.artifacts(topic!),
+    "topic-handoff": () => routes.handoff(topic!), "topic-client-relay": () => routes.clientRelay(topic!),
+    "topic-settings": () => routes.sharingSettings(topic!),
+  };
+  if (screen.startsWith("topic-") && !topic) throw new Error(`A topic is required for ${screen}`);
+  if (screen === "sign-in") { await openLogin(page); await clientReady(page); return; }
+  if (screen === "topic-refused") { await refusedTopicRead(page, paths[screen](), topic!); return; }
+  const showsAttention = screen === "home" || screen === "topic-overview" || screen === "topic-impact";
+  const settled = showsAttention ? attentionRead<AttentionListRead>(page, screen === "home" ? null : topic!, () => true) : null;
+  await page.goto(paths[screen]());
+  await clientReady(page);
+  if (screen === "home") {
+    await homeReady(page);
+    await reflected(page.getByRole("main"), "root");
+  }
+  else if (screen.startsWith("topic-")) {
+    await readyCurrentArea(page);
+    await expect(privatePanelToggle(page)).toHaveAttribute("aria-expanded", "false");
+  } else await expect(page.getByRole("main").getByRole("heading", { level: 1 })).toBeVisible();
+  if (settled) {
+    const { list } = await settled;
+    await expectGateAttentionApplied(page, screen, list);
+  }
+}
+
+/** A ready HTTP body is not a rendered list: match all visible keys and the loaded/empty state. */
+export async function expectGateAttentionApplied(page: Page, screen: GateScreen, list: AttentionListRead): Promise<void> {
+  await attentionText(page);
+  const items = screen === "topic-impact" ? list.items.filter(reachesImpact) : list.items;
+  await expect.poll(() => attentionParts(page).locator("li[data-item-key]").filter({ visible: true }).evaluateAll(
+    elements => elements.map(element => element.getAttribute("data-item-key")),
+  )).toEqual(items.map(item => item.item_key));
+  if (screen === "topic-overview") {
+    await expect(nextStep(page)).toBeVisible();
+    await expect(nextStep(page).locator("li[data-item-key]")).toHaveCount(items.length ? 1 : 0);
+    await expect(attentionItems(page)).toHaveCount(Math.max(0, items.length - 1));
+    if (!items.length) {
+      await expect(nextStep(page).getByText("No action is needed from you right now.", { exact: true })).toBeVisible();
+      await expect(attention(page).getByText("Nothing needs your attention right now.", { exact: true })).toBeVisible();
+    } else if (items.length === 1) await expect(attention(page).getByText("No other actions.", { exact: true })).toBeVisible();
+  } else {
+    await expect(attentionItems(page)).toHaveCount(items.length);
+    if (!items.length) await expect(attention(page).getByText(
+      screen === "topic-impact" ? "Nothing here needs your action." : "Nothing needs your attention right now.",
+      { exact: true },
+    )).toBeVisible();
+  }
+}
+
+/** The gate's mutation controls are isolated and always removed by their caller's finally block. */
+export async function plantControl(page: Page, kind: "invisible" | "zero-size" | "off-screen" | "covered" | "transparent" | "undersized" | "translucent" | "clipped"): Promise<() => Promise<void>> {
+  await page.evaluate(kind => {
+    const host = document.createElement("div");
+    host.id = "experience-planted-control";
+    const button = document.createElement("button");
+    button.className = "action-control action-control--secondary";
+    button.textContent = "Planted experience control";
+    button.style.cssText = "width:240px;height:48px";
+    if (kind === "invisible") button.style.opacity = "0";
+    if (kind === "translucent") button.style.opacity = "0.5";
+    if (kind === "zero-size") button.style.cssText = "width:0;height:0;min-width:0;min-height:0;padding:0;border:0;overflow:hidden";
+    if (kind === "off-screen") button.style.cssText += ";position:absolute;left:-9999px";
+    if (kind === "transparent") button.style.color = "transparent";
+    if (kind === "undersized") button.style.cssText = "width:30px;height:30px;min-width:0;min-height:0;padding:0;overflow:hidden";
+    if (kind === "clipped") button.style.clipPath = "inset(50%)";
+    host.append(button);
+    document.querySelector("main")!.append(host);
+    if (kind === "covered") {
+      host.style.cssText = "position:fixed;left:10px;top:10px;z-index:2147483646";
+      const cover = document.createElement("div");
+      cover.style.cssText = "position:absolute;inset:0;z-index:1;background:white";
+      host.append(cover);
+    }
+  }, kind);
+  return async () => { await page.locator("#experience-planted-control").evaluate(element => element.remove()); };
+}
+
+export async function coverPrimary(action: Locator): Promise<() => Promise<void>> {
+  await action.evaluate(element => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
+  await action.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    const cover = document.createElement("div");
+    cover.id = "experience-primary-cover";
+    cover.style.cssText = `position:fixed;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;z-index:2147483647;background:white`;
+    document.body.append(cover);
+  });
+  return async () => { await action.page().locator("#experience-primary-cover").evaluate(element => element.remove()); };
+}
+
+/** An untouched, empty, mounted textarea uses the same field class as product forms. */
+export async function plantEmptyField(page: Page): Promise<{ control: Locator; remove: () => Promise<void> }> {
+  await page.getByRole("main").evaluate(main => {
+    const field = document.createElement("textarea");
+    field.id = "experience-empty-field";
+    field.className = "input-control__field";
+    field.rows = 6;
+    field.setAttribute("aria-label", "Planted empty field");
+    main.append(field);
+  });
+  return {
+    control: page.locator("#experience-empty-field"),
+    remove: async () => { await page.locator("#experience-empty-field").evaluate(field => field.remove()); },
+  };
+}
+
+export async function plantBudgetButtons(page: Page): Promise<{ unreachable: Locator; remove: () => Promise<void> }> {
+  await page.getByRole("main").evaluate(main => {
+    const host = document.createElement("div");
+    host.id = "experience-budget-controls";
+    for (let index = 0; index < 9; index++) {
+      const button = document.createElement("button");
+      button.className = "action-control";
+      button.textContent = `Budget control ${index + 1}`;
+      if (!index) button.tabIndex = -1;
+      host.append(button);
+    }
+    main.append(host);
+  });
+  return {
+    unreachable: page.locator("#experience-budget-controls > button").first(),
+    remove: async () => { await page.locator("#experience-budget-controls").evaluate(element => element.remove()); },
+  };
+}
+
+/** Reads the JSON attachments through a support seam so spec files never encode attachment-name structure. */
+export function budgetAttachments(testInfo: TestInfo): string[] {
+  return testInfo.attachments.filter(attachment => attachment.name.startsWith("budget-") && attachment.body).map(attachment => attachment.body!.toString());
 }
 
 /** The compact viewport of the I/O matrices: one column, the same focus order. */
@@ -4287,6 +4636,105 @@ export async function handoffRead<T>(page: Page, accept: (value: T) => boolean, 
   return settledRead<T>(page, "read_handoff_candidates_reflected", accept, timeout);
 }
 
+/**
+ * Starts before the command and waits for the application's ready handoff read under that command's notification cursor, then for that exact
+ * minimum and reflected cursor to reach the rendered snapshot. A command-settlement refresh under an earlier minimum cannot satisfy this.
+ */
+export async function handoffNotificationRead<T>(page: Page, minimum: Promise<string>, accept: (value: T) => boolean): Promise<AppliedRead<T>> {
+  const response = await page.waitForResponse(async candidate => {
+    if (!candidate.ok() || candidate.request().method() !== "POST" || !candidate.url().includes("read_handoff_candidates_reflected")) return false;
+    if (candidate.request().postDataJSON()?.minimum !== await minimum) return false;
+    const dto = await candidate.json().catch(() => null);
+    return dto?.status === "ready" && accept(dto.value);
+  });
+  const dto = await response.json();
+  const applied = handoffPanel(page).locator("[data-reflected-cursor]");
+  await expect(applied).toHaveAttribute("data-notification-minimum", await minimum);
+  await expect(applied).toHaveAttribute("data-reflected-cursor", dto.cursor);
+  return { value: dto.value as T, text: JSON.stringify(dto), cursor: dto.cursor };
+}
+
+/** The notification minimum of the handoff snapshot actually on screen, not the live signal or command receipt. */
+export async function handoffNotificationMinimum(page: Page): Promise<string | null> {
+  return handoffPanel(page).locator("[data-reflected-cursor]").getAttribute("data-notification-minimum");
+}
+
+/** A resync, another topic, or any cursor other than this exact delivered notification cannot fence the read. */
+export function isHandoffDeliveryMinimum(notification: ProbeNotification, topic: string, minimum: unknown): boolean {
+  return notification.schema_version === 1 && notification.kind === "delivery" && notification.topic_id === topic
+    && notification.cursor.length > 0 && notification.cursor === minimum;
+}
+
+/** Native frames the application's own listener received; this is not the independent probe. */
+export async function applicationNotifications(page: Page): Promise<ProbeNotification[]> {
+  return page.evaluate(() => window.applicationNotifications);
+}
+
+/** Hold only the read under the exact delivery cursor received by the application's own EventSource. */
+export async function holdHandoffNotificationRead<T>(page: Page, topic: string, accept: (value: T) => boolean): Promise<{
+  previousMinimum: string | null; arrived: () => Promise<string>; applied: Promise<AppliedRead<T>>; release: () => Promise<void>;
+}> {
+  // Subscribe before the command: a connection opened after it would receive only a covering resync, not its delivery frame.
+  await expect.poll(async () => (await applicationNotifications(page)).some(notification => notification.schema_version === 1 && notification.kind === "resync"),
+    { message: "the application's native notification connection is subscribed before export" }).toBe(true);
+  const previousMinimum = await handoffNotificationMinimum(page);
+  const after = (await applicationNotifications(page)).length;
+  const observed = Promise.withResolvers<string>();
+  const gate = Promise.withResolvers<void>();
+  let minimum: string | null = null;
+  const claimed = new WeakSet<Route>();
+  const active = new Set<Promise<void>>();
+  let releasing: Promise<void> | undefined;
+  const pattern = "**/*read_handoff_candidates_reflected*";
+  const handler = async (route: Route) => {
+    if (claimed.has(route)) return;
+    claimed.add(route);
+    const done = Promise.withResolvers<void>();
+    active.add(done.promise);
+    try {
+      const requested = route.request().postDataJSON()?.minimum;
+      const delivery = (await applicationNotifications(page)).slice(after).find(notification => isHandoffDeliveryMinimum(notification, topic, requested));
+      if (!delivery) {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      const dto = await response.json();
+      if (dto?.status === "ready" && accept(dto.value as T)) {
+        if (minimum === null) {
+          minimum = delivery.cursor;
+          observed.resolve(delivery.cursor);
+        }
+        // Concurrent reads under the same delivery cursor must not bypass the held response.
+        await gate.promise;
+      }
+      await route.fulfill({ response });
+    } finally {
+      active.delete(done.promise);
+      done.resolve();
+    }
+  };
+  await page.route(pattern, handler);
+  return {
+    previousMinimum,
+    arrived: async () => {
+      let delivery: ProbeNotification | undefined;
+      await expect.poll(async () => {
+        delivery = (await applicationNotifications(page)).slice(after).find(notification => notification.kind === "delivery" && notification.topic_id === topic);
+        return delivery?.cursor;
+      }, { message: "the application's own EventSource received the delivery notification" }).toEqual(expect.stringMatching(/\S+/));
+      await expect.poll(() => minimum, { message: "the application's read uses that exact delivery notification cursor" }).toBe(delivery!.cursor);
+      return delivery!.cursor;
+    },
+    applied: handoffNotificationRead(page, observed.promise, accept),
+    release: () => releasing ??= (async () => {
+      gate.resolve();
+      while (active.size) await Promise.all(active);
+      await page.unroute(pattern, handler);
+    })(),
+  };
+}
+
 /** Reads the open handoff screen again through the context header's `Read again` and returns the candidate read it applied. */
 export async function reloadHandoff<T>(page: Page): Promise<T> {
   return readAgainReflected<T>(page, handoffPanel(page), "read_handoff_candidates_reflected");
@@ -4300,6 +4748,21 @@ export async function handoffPreview<P>(page: Page): Promise<{ payload: { reques
     choose.getByRole("button", { name: "Preview bundle", exact: true }).click(),
   ]);
   return { payload: response.request().postDataJSON() as { request: P }, request: response.request(), response, text: await response.text() };
+}
+
+/** The preview read currently on its way (editing the choice cancels its display). */
+export const handoffPreviewPending = (page: Page) => handoffPanel(page).locator("#handoff-pending");
+
+/** The number of preview answers the frame has not consumed, even after editing cancels their display. */
+export async function expectHandoffPreviewReads(page: Page, count: number): Promise<void> {
+  await expect(handoffPanel(page)).toHaveAttribute("data-preview-reads-pending", String(count));
+}
+
+/** Waits for the frame to consume every sent preview answer, not merely cancel its pending display. */
+export async function settleHandoffPreview(page: Page, response: Response): Promise<void> {
+  await response.finished();
+  await expectHandoffPreviewReads(page, 0);
+  await expect(handoffPreviewPending(page)).toHaveCount(0);
 }
 
 /** The handoff screen's export and delivery records (7.9), the same for every current member. */
@@ -4468,12 +4931,24 @@ export async function captureSources(page: Page) {
     const Native = window.EventSource;
     const sources: EventSource[] = [];
     Reflect.set(window, "liveSources", sources);
+    window.applicationNotifications = [];
     function Captured(this: unknown, url: string | URL, init?: EventSourceInit) {
       const source = new Native(url, init);
       const types: string[] = [];
       Reflect.set(window, "listenerTypes", types);
       const add = source.addEventListener.bind(source) as (type: string, listener: EventListener) => void;
-      source.addEventListener = ((type: string, listener: EventListener) => { types.push(type); const wrapped: EventListener = event => { Reflect.set(window, "handled", ((Reflect.get(window, "handled") as number) ?? 0) + 1); listener(event); }; add(type, wrapped); }) as typeof source.addEventListener;
+      source.addEventListener = ((type: string, listener: EventListener) => {
+        types.push(type);
+        const wrapped: EventListener = event => {
+          Reflect.set(window, "handled", ((Reflect.get(window, "handled") as number) ?? 0) + 1);
+          listener(event);
+          if (type === "change" && event.isTrusted && event instanceof MessageEvent) {
+            try { window.applicationNotifications.push(JSON.parse(String(event.data)) as ProbeNotification); }
+            catch { /* Malformed frames still reach the application's fail-closed handler. */ }
+          }
+        };
+        add(type, wrapped);
+      }) as typeof source.addEventListener;
       sources.push(source);
       return source;
     }
@@ -4878,7 +5353,7 @@ export async function expectWorkModePlace(page: Page, place: "header" | "standal
 }
 
 /** Both widths measure the mode control and its surface; a compact layout cannot silently change mode. */
-export async function workModeFloor(page: Page, scope: Locator, options: { exclude?: Locator[]; present?: Locator[] } = {}): Promise<void> {
+export async function workModeFloor(page: Page, scope: Locator, options: { present?: Locator[] } = {}): Promise<void> {
   const previous = page.viewportSize()!;
   const state = await workModeState(page).innerText();
   if (previous.width <= compactViewport.width) await page.setViewportSize({ width: 1440, height: 900 });

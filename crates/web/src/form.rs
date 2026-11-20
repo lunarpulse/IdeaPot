@@ -2156,6 +2156,8 @@ pub(crate) struct FormStore<S: FormSpec> {
     answers: Answers<S>,
     owner: ScopeId,
     send: Callback<Outgoing<S>>,
+    #[cfg(all(test, feature = "server"))]
+    expanded: bool,
 }
 
 impl<S: FormSpec> Clone for FormStore<S> {
@@ -2330,6 +2332,9 @@ pub(crate) fn use_form_store_with<S: FormSpec>(
         answers,
         owner,
         send,
+        #[cfg(all(test, feature = "server"))]
+        expanded: try_consume_context::<crate::test_support::ExpandedDisclosures>()
+            .is_some_and(|expanded| expanded.0),
     };
     crate::work_mode::use_held_input(move || store.pending());
     store
@@ -2341,9 +2346,18 @@ impl<S: FormSpec> FormStore<S> {
         if let Some(slot) = self.answers.slots.peek().get(&key).copied() {
             return slot;
         }
+        let on_demand = OnDemand::default();
+        #[cfg(all(test, feature = "server"))]
+        let on_demand = {
+            let mut on_demand = on_demand;
+            if self.expanded {
+                on_demand.opened();
+            }
+            on_demand
+        };
         let slot = FormSlot {
             model: Signal::new_in_scope(FormModel::default(), self.owner),
-            on_demand: Signal::new_in_scope(OnDemand::default(), self.owner),
+            on_demand: Signal::new_in_scope(on_demand, self.owner),
         };
         let mut slots = self.answers.slots;
         slots.write().insert(key, slot);
@@ -2884,6 +2898,8 @@ pub(crate) mod tests {
             },
             owner: ScopeId::ROOT,
             send: Callback::new(|_: Outgoing<Doc>| {}),
+            #[cfg(feature = "server")]
+            expanded: false,
         });
         (dom, store)
     }

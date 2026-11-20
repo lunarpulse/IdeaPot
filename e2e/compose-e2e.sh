@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Read-only reference: /tmp/ideapot-32-gates.sh e2e_pg/e2e_turso.
+readonly PG_COMMANDS=$'docker compose --profile e2e down -v\ndocker compose --profile e2e run --rm --build playwright'
+readonly TURSO_COMMANDS=$'docker compose --profile turso-e2e down -v\ndocker compose --profile turso-e2e run --rm --build playwright-turso'
+readonly GATE_COMPOSE_FILE=docker-compose.yml:e2e/compose-gate-override.yml
+readonly DXTOOLS_CONTEXT=test-results/e2e-gate/dioxus-cli-0.7.10/tools
+
+usage() {
+  echo 'usage: e2e/compose-e2e.sh [--ci-env] [--dry-run] pg|turso | --self-test' >&2
+  return 2
+}
+
+select_backend() {
+  case "$1" in
+    pg) profile=e2e; service=playwright ;;
+    turso) profile=turso-e2e; service=playwright-turso ;;
+    *) return 2 ;;
+  esac
+}
+
+print_commands() {
+  printf 'docker compose --profile %s down -v\n' "$profile"
+  printf 'docker compose --profile %s run --rm --build %s\n' "$profile" "$service"
+}
+
+prepare_ci_env() {
+  local directory=$1 line key value temporary
+  if [[ -e "$directory/.env" || -L "$directory/.env" ]]; then
+    echo 'Existing .env is preserved.' >&2
+    return 0
+  fi
+  temporary=$(mktemp "$directory/.env.gate.XXXXXX")
+  chmod 600 "$temporary"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == *=* && "$line" != \#* ]]; then
+      key=${line%%=*}
+      value=${line#*=}
+      if [[ "$value" == replace-with-* || ( "$key" == CURSOR_KEY && -z "$value" ) ]]; then
+        if ! value=$(openssl rand -hex 32); then rm -f "$temporary"; return 1; fi
+        line="$key=$value"
+      fi
+    fi
+    printf '%s\n' "$line" >> "$temporary"
+  done < "$directory/.env.example"
+  # A hard link is an atomic missing-only publish; a concurrently-created .env wins.
+  if ln "$temporary" "$directory/.env" 2>/dev/null; then
+    echo 'Created .env with random gate-only secrets.' >&2
+  elif [[ -e "$directory/.env" || -L "$directory/.env" ]]; then
+    echo 'Existing .env is preserved.' >&2
+  else
+    rm -f "$temporary"
+    return 1
+  fi
+  rm -f "$temporary"
+}
+
+fetch_tool() {
+  local url=$1 destination=$2 algorithm=$3 expected=$4 actual
+  curl --fail --silent --show-error --location "$url" --output "$destination"
+  if [[ "$algorithm" == sha512 ]]; then
+    actual=$(openssl dgst -sha512 -binary "$destination" | openssl base64 -A)
+  else
+    actual=$(sha256sum "$destination")
+    actual=${actual%% *}
+  fi
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Pinned tool digest mismatch: ${destination##*/}" >&2
+    return 1
+  fi
+}
+
+prepare_dxtools() {
+  # Linux x86_64 matches both the CI runner and the rust:1.99-bookworm build image.
+  if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+    echo 'The pinned compose gate tool context requires Linux x86_64.' >&2
+    return 1
+  fi
+  local root=${DXTOOLS_CONTEXT%/tools} staging
+  mkdir -p "$root"
+  staging=$(mktemp -d "$root/preparing.XXXXXX")
+  trap 'rm -rf "$staging"' EXIT
+  # Version pins and cache layout come from dioxus-cli 0.7.10 src/{wasm_opt,
+  # wasm_bindgen,esbuild,tailwind}.rs. That CLI names its Binaryen cache 129,
+  # but its Linux download URL is explicitly version_127; preserve that input.
+  mkdir -p "$staging/tools/binaryen-129" "$staging/tools/wasm-bindgen-0.2.126" \
+    "$staging/tools/esbuild-0.27.3" "$staging/tools/tailwindcss-v4.1.5"
+  fetch_tool https://github.com/WebAssembly/binaryen/releases/download/version_127/binaryen-version_127-x86_64-linux.tar.gz \
+    "$staging/binaryen.tar.gz" sha256 c8ebe5d00c978601086bcad33b2c80fcfe33d6a8b87b754ba4ea86a9a16cc316
+  tar -xzf "$staging/binaryen.tar.gz" -C "$staging/tools/binaryen-129" --strip-components=1 \
+    binaryen-version_127/bin/wasm-opt binaryen-version_127/lib
+  fetch_tool https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.126/wasm-bindgen-0.2.126-x86_64-unknown-linux-musl.tar.gz \
+    "$staging/wasm-bindgen.tar.gz" sha256 064948d58e2d6c0a745216477a639ba696216d6309aaa902939d1b865b1d869d
+  tar -xzf "$staging/wasm-bindgen.tar.gz" -C "$staging/tools/wasm-bindgen-0.2.126" --strip-components=1 \
+    wasm-bindgen-0.2.126-x86_64-unknown-linux-musl/wasm-bindgen
+  fetch_tool https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.27.3.tgz \
+    "$staging/esbuild.tgz" sha512 Czi8yzXUWIQYAtL/2y6vogER8pvcsOsk5cpwL4Gk5nJqH5UZiVByIY8Eorm5R13gq+DQKYg0+JyQoytLQas4dA==
+  tar -xzf "$staging/esbuild.tgz" -C "$staging/tools/esbuild-0.27.3" --strip-components=2 package/bin/esbuild
+  fetch_tool https://github.com/tailwindlabs/tailwindcss/releases/download/v4.1.5/tailwindcss-linux-x64 \
+    "$staging/tools/tailwindcss-v4.1.5/tailwindcss" sha256 9d258a7786c22f8572aea20ed35848f8cbef1d06277e4e6b97ad8561ffc21e07
+  chmod 755 "$staging/tools/binaryen-129/bin/wasm-opt" "$staging/tools/wasm-bindgen-0.2.126/wasm-bindgen" \
+    "$staging/tools/esbuild-0.27.3/esbuild" "$staging/tools/tailwindcss-v4.1.5/tailwindcss"
+  # Never merge a half-populated personal cache into the reproducible build context.
+  if [[ -e "$DXTOOLS_CONTEXT" ]]; then rm -rf "$DXTOOLS_CONTEXT"; fi
+  mv "$staging/tools" "$DXTOOLS_CONTEXT"
+  rm -rf "$staging"
+  trap - EXIT
+  echo 'Prepared digest-pinned dxtools for dioxus-cli 0.7.10.'
+}
+
+run_logged() {
+  local stage=$1 start status
+  shift
+  start=$(date +%s)
+  printf '[compose-e2e] %s\n' "$stage"
+  set +e
+  (set -e; "$@") 2>&1 | tee "$LOG_DIR/$stage.log"
+  local -a statuses=("${PIPESTATUS[@]}")
+  set -e
+  status=${statuses[0]}
+  if [[ "$status" == 0 ]]; then status=${statuses[1]}; fi
+  printf '%s\t%s\t%ss\t%s\n' "$stage" "$status" "$(( $(date +%s) - start ))" "$LOG_DIR/$stage.log" | tee -a "$LOG_DIR/summary.tsv"
+  return "$status"
+}
+
+configure_environment() {
+  export COMPOSE_FILE=$GATE_COMPOSE_FILE
+  export BUILDX_BAKE_ENTITLEMENTS_FS=0
+  export IDEAPOT_DXTOOLS_CONTEXT=$DXTOOLS_CONTEXT
+  export LOG_DIR=${LOG_DIR:-$PWD/test-results/compose-gate-$(date -u +%Y%m%dT%H%M%SZ)-$$}
+}
+
+self_test() (
+  local directory script expected actual status backend original generated key value
+  script="$PWD/e2e/compose-e2e.sh"
+  directory=$(mktemp -d)
+  trap 'rm -rf "$directory"' EXIT
+  for backend in pg turso; do
+    if [[ "$backend" == pg ]]; then expected=$PG_COMMANDS; else expected=$TURSO_COMMANDS; fi
+    actual=$("$script" --dry-run "$backend")
+    [[ "$actual" == "$expected" ]] || { echo "self-test FAILED: $backend commands" >&2; return 1; }
+  done
+  for actual in unknown '--dry-run' 'pg extra' '--self-test pg' '--unknown pg'; do
+    status=0
+    # Intentional splitting supplies the invalid argument lists, not an external command.
+    "$script" $actual > /dev/null 2>&1 || status=$?
+    [[ "$status" == 2 ]] || { echo 'self-test FAILED: invalid arguments must exit 2' >&2; return 1; }
+  done
+  cp .env.example "$directory/.env.example"
+  printf 'preserve this existing .env\n' > "$directory/.env"
+  original=$(cat "$directory/.env")
+  prepare_ci_env "$directory"
+  [[ $(cat "$directory/.env") == "$original" ]] || { echo 'self-test FAILED: existing .env changed' >&2; return 1; }
+  rm "$directory/.env"
+  prepare_ci_env "$directory"
+  generated=$(cat "$directory/.env")
+  [[ "$generated" != *replace-with-* && "$generated" == *COOKIE_SECURE=false* ]] || { echo 'self-test FAILED: generated environment' >&2; return 1; }
+  for key in CURSOR_KEY POSTGRES_PASSWORD IDEAPOT_E2E_S3_SECRET_ACCESS_KEY TRACER_OWNER_PASSWORD \
+    TRACER_OBSERVER_PASSWORD TRACER_CONSULTANT_PASSWORD DEMO_JIMIN_PASSWORD DEMO_JUNHO_PASSWORD DEMO_MINSEO_PASSWORD; do
+    value=$(while IFS='=' read -r name rest; do if [[ "$name" == "$key" ]]; then printf '%s' "$rest"; fi; done < "$directory/.env")
+    [[ "$value" =~ ^[0-9a-f]{64}$ ]] || { echo "self-test FAILED: random value for $key" >&2; return 1; }
+  done
+  original=$generated
+  prepare_ci_env "$directory"
+  [[ $(cat "$directory/.env") == "$original" ]] || { echo 'self-test FAILED: generated .env was replaced' >&2; return 1; }
+  # Check the committed build inputs without reading any /tmp or personal-home files.
+  [[ "$GATE_COMPOSE_FILE" == docker-compose.yml:e2e/compose-gate-override.yml ]]
+  [[ "$DXTOOLS_CONTEXT" == test-results/e2e-gate/dioxus-cli-0.7.10/tools ]]
+  [[ -f e2e/Dockerfile.gate && -f e2e/compose-gate-override.yml ]]
+  grep -Fq 'dockerfile: e2e/Dockerfile.gate' e2e/compose-gate-override.yml
+  grep -Fq 'dxtools: ${IDEAPOT_DXTOOLS_CONTEXT:-test-results/e2e-gate/dioxus-cli-0.7.10/tools}' e2e/compose-gate-override.yml
+  grep -Fq 'cargo install dioxus-cli --version 0.7.10 --locked' e2e/Dockerfile.gate
+  grep -Fq 'COPY --from=dxtools . /root/.local/share/.dx/tools' e2e/Dockerfile.gate
+  COMPOSE_FILE=wrong BUILDX_BAKE_ENTITLEMENTS_FS=1 IDEAPOT_DXTOOLS_CONTEXT=wrong LOG_DIR="$directory/logs"
+  configure_environment
+  [[ "$COMPOSE_FILE" == "$GATE_COMPOSE_FILE" && "$BUILDX_BAKE_ENTITLEMENTS_FS" == 0 ]]
+  [[ "$IDEAPOT_DXTOOLS_CONTEXT" == "$DXTOOLS_CONTEXT" && "$LOG_DIR" == "$directory/logs" ]]
+  bash -c '[[ "$COMPOSE_FILE" == docker-compose.yml:e2e/compose-gate-override.yml && "$BUILDX_BAKE_ENTITLEMENTS_FS" == 0 && "$IDEAPOT_DXTOOLS_CONTEXT" == test-results/e2e-gate/dioxus-cli-0.7.10/tools && -n "$LOG_DIR" ]]'
+  mkdir -p "$LOG_DIR"
+  run_logged planted-output printf 'gate fixture\n' > /dev/null
+  [[ $(cat "$LOG_DIR/planted-output.log") == 'gate fixture' ]]
+  grep -Fq $'planted-output\t0\t' "$LOG_DIR/summary.tsv"
+  status=0
+  run_logged planted-failure bash -c 'echo planted failure; exit 7' > /dev/null || status=$?
+  [[ "$status" == 7 && $(cat "$LOG_DIR/planted-failure.log") == 'planted failure' ]]
+  grep -Fq $'planted-failure\t7\t' "$LOG_DIR/summary.tsv"
+  echo 'self-test ok: compose commands, environment, pinned build inputs and missing-only CI secrets'
+)
+
+main() {
+  local ci_env=false dry_run=false backend='' profile service
+  if [[ $# == 1 && "$1" == --self-test ]]; then self_test; return; fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ci-env) [[ "$ci_env" == false ]] || { usage; return 2; }; ci_env=true ;;
+      --dry-run) [[ "$dry_run" == false ]] || { usage; return 2; }; dry_run=true ;;
+      pg|turso) [[ -z "$backend" ]] || { usage; return 2; }; backend=$1 ;;
+      *) usage; return 2 ;;
+    esac
+    shift
+  done
+  [[ -n "$backend" ]] || { usage; return 2; }
+  select_backend "$backend"
+  configure_environment
+  if [[ "$dry_run" == true ]]; then print_commands; return; fi
+  mkdir -p "$LOG_DIR"
+  if [[ "$ci_env" == true ]]; then prepare_ci_env "$PWD"; fi
+  printf 'COMPOSE_FILE=%s\nBUILDX_BAKE_ENTITLEMENTS_FS=%s\nIDEAPOT_DXTOOLS_CONTEXT=%s\nLOG_DIR=%s\n' \
+    "$COMPOSE_FILE" "$BUILDX_BAKE_ENTITLEMENTS_FS" "$IDEAPOT_DXTOOLS_CONTEXT" "$LOG_DIR" | tee "$LOG_DIR/environment.log"
+  run_logged prepare-dxtools prepare_dxtools
+  run_logged "${backend}-down" docker compose --profile "$profile" down -v
+  run_logged "${backend}-playwright" docker compose --profile "$profile" run --rm --build "$service"
+}
+
+main "$@"

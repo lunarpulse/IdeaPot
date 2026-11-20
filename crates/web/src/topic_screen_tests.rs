@@ -20,16 +20,14 @@ use ideapot_wire::{
     UiLocale,
 };
 
-use crate::attention::AttentionView;
 use crate::claim_record::{ClaimRecord, ClaimsSection};
 use crate::context_header::{
     ContentView, ContextHeader, Freshness, HeaderFacts, PurposeChange, TopicContext,
 };
 use crate::context_summary::ContextSummary;
 use crate::i18n::Msg;
-use crate::test_support::provide_frame;
+use crate::test_support::{provide_frame, render_topic_area, FrameReads, TopicArea, TopicRender};
 use crate::topic_frame::{TopicFrameState, WorkbenchResult, WorkbenchSnapshot};
-use crate::topic_links::AnchorScope;
 use crate::workspace_nav::Area;
 
 const TOPIC: u128 = 7;
@@ -140,7 +138,7 @@ fn wire(claims: Vec<ClaimWire>, summary: Vec<SummarySectionWire>) -> TopicWorkbe
     }
 }
 
-fn e2_wire() -> TopicWorkbenchWire {
+pub(crate) fn e2_wire() -> TopicWorkbenchWire {
     let mut cites_private = claim(2, "Conditional assumption", "Claim 2");
     cites_private.condition = Some("audit first".into());
     cites_private.inaccessible_evidence_count = 1;
@@ -1215,52 +1213,16 @@ fn attention_list(items: Vec<AttentionItemWire>) -> AttentionListWire {
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct OverviewProps {
-    data: TopicWorkbenchWire,
-    items: Option<Vec<AttentionItemWire>>,
-    official: bool,
-    locale: UiLocale,
-}
-
-#[component]
-fn OverviewHarness(props: OverviewProps) -> Element {
-    use_context_provider(|| props.locale);
-    provide_live();
-    let detail_request = use_signal(|| None::<crate::topic_frame::DetailRequest>);
-    let marks = crate::attention::use_attention_marks(use_signal(|| 0_u64));
-    let attention = AttentionView {
-        list: props
-            .items
-            .clone()
-            .map(|items| Rc::new(attention_list(items))),
-        failed: false,
-        announcement: String::new(),
-    };
-    rsx! {
-        crate::overview::OverviewView {
-            topic_id: topic().to_string(),
-            data: Rc::new(props.data.clone()),
-            cursor: "c1".to_owned(),
-            official: props.official,
-            hydrated: false,
-            attention,
-            marks,
-            onretry: move |()| {},
-            detail_request,
-        }
-    }
-}
-
 fn render_overview(items: Option<Vec<AttentionItemWire>>, locale: UiLocale) -> String {
-    render(
-        OverviewHarness,
-        OverviewProps {
-            data: e2_wire(),
-            items,
-            official: false,
-            locale,
+    render_topic_area(
+        TopicArea::Overview,
+        e2_wire(),
+        FrameReads {
+            attention: items.map(attention_list),
+            ..Default::default()
         },
+        locale,
+        TopicRender::default(),
     )
 }
 
@@ -1479,52 +1441,6 @@ fn the_overview_in_korean_uses_catalog_sentences_only() {
 
 // ── Evidence and claims screen ─────────────────────────────────────────────
 
-#[derive(Clone, PartialEq)]
-struct FrameProps {
-    data: TopicWorkbenchWire,
-    area: u8,
-    official: bool,
-    locale: UiLocale,
-    /// The frame's agreement read, once applied (the decision screen draws
-    /// the claims its wording relies on first).
-    agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
-}
-
-/// Mounts a screen of the topic frame with the contexts the frame provides.
-#[component]
-fn FrameHarness(props: FrameProps) -> Element {
-    use_context_provider(|| props.locale);
-    provide_live();
-    let context = use_context_provider(|| TopicContext {
-        facts: Signal::new(None),
-        view: Signal::new(if props.official {
-            ContentView::Official
-        } else {
-            ContentView::Exploration
-        }),
-        read_again: Signal::new(0),
-        assistant: Signal::new(false),
-    });
-    let _ = context;
-    crate::test_support::provide_frame_reads(&props.data, None, props.agreement.clone());
-    let area = match props.area {
-        0 => Area::Overview,
-        1 => Area::Evidence,
-        2 => Area::Understanding,
-        _ => Area::Decision,
-    };
-    use_context_provider(|| AnchorScope {
-        topic_id: topic().to_string(),
-        area: Memo::new(move || area),
-    });
-    let id = topic().to_string();
-    match props.area {
-        1 => rsx! { crate::workbench::EvidenceArea { topic_id: id } },
-        2 => rsx! { crate::topic_areas::UnderstandingArea { topic_id: id } },
-        _ => rsx! { crate::topic_areas::DecisionArea { topic_id: id } },
-    }
-}
-
 fn render_area(data: TopicWorkbenchWire, area: u8, official: bool, locale: UiLocale) -> String {
     render_area_with(data, area, official, locale, None)
 }
@@ -1536,14 +1452,22 @@ fn render_area_with(
     locale: UiLocale,
     agreement: Option<ideapot_wire::agreement::TopicAgreementWire>,
 ) -> String {
-    render(
-        FrameHarness,
-        FrameProps {
-            data,
-            area,
-            official,
-            locale,
+    render_topic_area(
+        match area {
+            0 => TopicArea::Overview,
+            1 => TopicArea::Evidence,
+            2 => TopicArea::Understanding,
+            _ => TopicArea::Decision,
+        },
+        data,
+        FrameReads {
             agreement,
+            ..Default::default()
+        },
+        locale,
+        TopicRender {
+            official,
+            ..Default::default()
         },
     )
 }
@@ -1961,13 +1885,17 @@ fn a_topic_with_materials_but_no_claims_does_not_say_it_has_no_evidence() {
 
 #[test]
 fn the_overview_in_the_official_view_hides_the_summary_without_unmounting_it() {
-    let official = render(
-        OverviewHarness,
-        OverviewProps {
-            data: e2_wire(),
-            items: Some(vec![]),
+    let official = render_topic_area(
+        TopicArea::Overview,
+        e2_wire(),
+        FrameReads {
+            attention: Some(attention_list(vec![])),
+            ..Default::default()
+        },
+        UiLocale::En,
+        TopicRender {
             official: true,
-            locale: UiLocale::En,
+            ..Default::default()
         },
     );
     assert!(
@@ -2110,7 +2038,9 @@ fn a_read_in_flight_when_the_refusal_arrives_cannot_lift_it() {
 // ── The evidence a decision relies on ──────────────────────────────────────
 
 /// An agreement read whose decision links `premises` (claim numbers).
-fn agreement_with_premises(premises: &[u128]) -> ideapot_wire::agreement::TopicAgreementWire {
+pub(crate) fn agreement_with_premises(
+    premises: &[u128],
+) -> ideapot_wire::agreement::TopicAgreementWire {
     use ideapot_wire::agreement::{ConsensusWire, DecisionPremiseWire, DecisionWordingWire};
     ideapot_wire::agreement::TopicAgreementWire {
         schema_version: 1,
@@ -2255,19 +2185,23 @@ fn the_simple_view_draws_no_write_control_on_a_topic_screen() {
         for mode in [WorkMode::Full, WorkMode::Simple] {
             let mut agreement = agreement_with_premises(&[]);
             agreement.decision = None;
-            let mut dom = VirtualDom::new_with_props(
-                FrameHarness,
-                FrameProps {
-                    data: e2_wire(),
-                    area,
-                    official: false,
-                    locale: UiLocale::En,
+            let html = render_topic_area(
+                if area == 1 {
+                    TopicArea::Evidence
+                } else {
+                    TopicArea::Decision
+                },
+                e2_wire(),
+                FrameReads {
                     agreement: Some(agreement),
+                    ..Default::default()
+                },
+                UiLocale::En,
+                TopicRender {
+                    mode: Some(mode),
+                    ..Default::default()
                 },
             );
-            crate::test_support::provide_mode_root(&mut dom, mode);
-            dom.rebuild_in_place();
-            let html = dioxus_ssr::render(&dom);
             if mode == WorkMode::Full {
                 assert!(
                     html.contains(if area == 1 {

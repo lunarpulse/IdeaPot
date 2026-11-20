@@ -9,7 +9,7 @@ import {
   fillNoChange, fillScopeObjection, form, formOpener, formOutcome, formRegion, formStatus, formUnconfirmedEdited, formUnknown, goToArea, holdNextResponse, impactActions, impactAt,
   impactChange, impactCommit, impactFocusDeferred, impactReview, impactScope, impactSubmit, impactSummary, impactSummaryLines, itemByKey, live, loseNextResponse, mainContent, markDocument,
   noChangeCommit, noLeaks, officialTopic, onDemandUnit, onlyTopicAndLinks, openImpactReview, openOfficialView, openTopic, reachesImpact, readAgainButton, readAgainReflected, ready,
-  reconsiderationClosed, reconsiderationPanel, refusedTopicRead, registerExecution, reportDefaultViewBudget, routes, run, scopeObjection, stateJudgment, summaryLeadsImpactReview,
+  reconsiderationClosed, reconsiderationPanel, refusedTopicRead, registerExecution, primaryActionOf, reportDefaultViewBudget, routes, run, scopeObjection, stateJudgment, summaryLeadsImpactReview,
   surfacesOf, urlLine, workbench, workspaceNav, confirmNoChange, raiseScopeObjection,
 } from "./support";
 import type { AttentionListRead, ExecutionResult, NoChangePayload, NoChangeResult, RaiseScopeObjectionRequest, ScopeObjectionResult, StateJudgmentInput } from "./support";
@@ -226,7 +226,7 @@ test("the impact area is reached from the navigation with its place marked, lead
     const ownerDocument = await markDocument(owner);
     const openExecution = ownerItem(needed.execution).getByRole("link", { name: "Open execution", exact: true });
     await expectExperienceFloor(areaRoot(owner, "impact"), { present: [primary, openExecution, ownerItem(needed.understanding).getByRole("button", { name: "Mark as read", exact: true })] });
-    await reportDefaultViewBudget(owner, testInfo, "topic-impact", primary);
+    await reportDefaultViewBudget(owner, testInfo, "topic-impact", primaryActionOf(owner, "topic-impact"));
     await openExecution.click();
     await expect(owner).toHaveURL(new RegExp(`${routes.impact(topic)}#execution-1$`));
     await expect(executionItem(owner, 1)).toBeInViewport();

@@ -12,19 +12,149 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const RESERVED = String.raw`(?:ready\w*|form|commit|submit|signIn|openSession|openTopic|openEvidence|openUnderstanding|openDecision|goToArea|openHome|reloadWorkbench)`;
 
-/** Line rules (a matcher returns whether, or how many times, the line violates); R8 (imports must exist in support.ts) is checked separately because it spans lines. */
+const matches = (text, pattern) => [...text.matchAll(pattern)];
+
+/** Rules operate on normalized file text; match offsets map back to the original source. */
 export const RULES = {
-  R1: { text: "data-component selector", match: line => /data-component/.test(line) },
-  R2: { text: "data-hydrated selector", match: line => /data-hydrated/.test(line) },
-  R3: { text: "details/summary tag in a locator string", match: line => (line.match(/locator\(\s*(["'`])(?:(?!\1).)*?(?<![\w-])(?:details|summary)(?![\w-])/g) ?? []).length },
-  R4: { text: "HTMLDetailsElement", match: line => /HTMLDetailsElement/.test(line) },
+  R1: { text: "data-component selector", match: text => matches(text, /data-component/g) },
+  R2: { text: "data-hydrated selector", match: text => matches(text, /data-hydrated/g) },
+  R3: { text: "details/summary tag in a locator string", match: text => matches(text, /\blocator[ \t]*\([ \t]*"(?:\\.|[^"\\])*?(?<![\w-])(?:details|summary)(?![\w-])(?:\\.|[^"\\])*"/g) },
+  R4: { text: "HTMLDetailsElement", match: text => matches(text, /\bHTMLDetailsElement\b/g) },
   R5: {
     text: "local copy of a shared helper",
-    match: line => new RegExp(String.raw`^\s*(?:export\s+)?(?:(?:async\s+)?function\s+${RESERVED}\s*[<(]|const\s+${RESERVED}\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*(?::[^=]*)?=>)`).test(line),
+    match: text => matches(text, new RegExp(String.raw`^\s*(?:export\s+)?(?:(?:async\s+)?function\s+${RESERVED}\s*[<(]|const\s+${RESERVED}\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*(?::[^=]*)?=>)`, "gm")),
   },
-  R6: { text: "literal-path goto", match: line => /\.goto\(\s*["'`]/.test(line) },
-  R7: { text: "inline reflected-cursor readiness wait", match: line => /toHaveAttribute\(\s*"data-reflected-cursor"\s*,\s*\/\.\+\/\s*\)/.test(line) },
+  R6: { text: "literal-path goto", match: text => matches(text, /\.goto\s*\(\s*"/g) },
+  R7: { text: "inline reflected-cursor readiness wait", match: text => matches(text, /toHaveAttribute\s*\(\s*"data-reflected-cursor"\s*,\s*\/\.\+\/\s*\)/g) },
 };
+
+// This is a lexer, not constant propagation: locator(tag) deliberately remains outside its remit.
+export function normalizeSource(source) {
+  let at = 0;
+  const token = (kind, text, start, value) => ({ kind, text, start, value });
+  function escaped() {
+    at++;
+    const char = source[at++] ?? "";
+    if (char === "\n") return "";
+    if (char === "\r") { if (source[at] === "\n") at++; return ""; }
+    const simple = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" };
+    if (char in simple) return simple[char];
+    if (char === "x" || char === "u") {
+      const braced = char === "u" && source[at] === "{";
+      if (braced) at++;
+      const length = braced ? source.indexOf("}", at) - at : char === "x" ? 2 : 4;
+      const digits = source.slice(at, at + length);
+      if (length > 0 && /^[\da-f]+$/i.test(digits)) {
+        at += length + Number(braced);
+        return String.fromCodePoint(Number.parseInt(digits, 16));
+      }
+    }
+    return char;
+  }
+  function string() {
+    const start = at;
+    const quote = source[at++];
+    let value = "";
+    let dynamic = false;
+    const expressions = [];
+    while (at < source.length) {
+      if (source[at] === "\\") { value += escaped(); continue; }
+      if (source[at] === quote) { at++; break; }
+      if (quote === "`" && source.startsWith("${", at)) {
+        dynamic = true;
+        value += "${}";
+        at += 2;
+        expressions.push(...code(true));
+        continue;
+      }
+      value += source[at++];
+    }
+    const literal = token(dynamic ? "template" : "string", JSON.stringify(value), start, value);
+    // Keep interpolated code inspectable, without folding across a dynamic template.
+    return expressions.length
+      ? [literal, token("space", " ", start), token("code", "(", start), ...expressions, token("code", ")", start)]
+      : [literal];
+  }
+  function code(interpolation = false) {
+    const out = [];
+    let braces = 0;
+    while (at < source.length) {
+      const start = at;
+      const char = source[at];
+      if (char === "}" && interpolation && braces === 0) { at++; break; }
+      if (char === "'" || char === '"' || char === "`") { out.push(...string()); continue; }
+      if (/\s/.test(char)) {
+        while (at < source.length && /\s/.test(source[at])) at++;
+        out.push(token("space", source.slice(start, at), start));
+        continue;
+      }
+      if (source.startsWith("//", at) || source.startsWith("/*", at)) {
+        if (source[at + 1] === "/") {
+          while (at < source.length && source[at] !== "\n") at++;
+        } else {
+          const end = source.indexOf("*/", at + 2);
+          at = end < 0 ? source.length : end + 2;
+        }
+        out.push(token("space", source.slice(start, at).replace(/[^\r\n]/g, " "), start));
+        continue;
+      }
+      // Regex bodies can contain quotes and comment-like text; do not lex those as JavaScript.
+      const previous = out.findLast(part => part.kind !== "space");
+      if (char === "/" && (!previous || /^[=(:,\[!?:;{]$/.test(previous.text))) {
+        at++;
+        let characterClass = false;
+        while (at < source.length && !/[\r\n]/.test(source[at])) {
+          if (source[at] === "\\") { at += 2; continue; }
+          if (source[at] === "[") characterClass = true;
+          if (source[at] === "]") characterClass = false;
+          if (source[at++] === "/" && !characterClass) break;
+        }
+        while (at < source.length && /[a-z]/i.test(source[at])) at++;
+        out.push(token("regex", source.slice(start, at), start));
+        continue;
+      }
+      if (char === "{") braces++;
+      if (char === "}") braces--;
+      at++;
+      out.push(token("code", char, start));
+    }
+    return out;
+  }
+  const tokens = code();
+  const folded = [];
+  for (let i = 0; i < tokens.length; i++) {
+    let current = tokens[i];
+    if (current.kind === "string") {
+      for (;;) {
+        let plus = i + 1;
+        while (tokens[plus]?.kind === "space") plus++;
+        if (tokens[plus]?.text !== "+") break;
+        let next = plus + 1;
+        while (tokens[next]?.kind === "space") next++;
+        if (tokens[next]?.kind !== "string") break;
+        const value = current.value + tokens[next].value;
+        current = token("string", JSON.stringify(value), current.start, value);
+        i = next;
+      }
+    }
+    folded.push(current);
+  }
+  let text = "";
+  const offsets = [];
+  const parentheses = [];
+  let braces = 0;
+  for (const part of folded) {
+    const inArguments = parentheses.length > 0 && parentheses.at(-1) === braces;
+    const value = part.kind === "space" && inArguments ? part.text.replace(/[\r\n]/g, " ") : part.text;
+    for (let i = 0; i < value.length; i++) offsets.push(part.start + (part.kind === "space" ? i : 0));
+    text += value;
+    if (part.kind === "code" && part.text === "(") parentheses.push(braces);
+    if (part.kind === "code" && part.text === ")") parentheses.pop();
+    if (part.kind === "code" && part.text === "{") braces++;
+    if (part.kind === "code" && part.text === "}") braces--;
+  }
+  return { text, offsets };
+}
 
 export function supportExports(supportPath) {
   const text = readFileSync(supportPath, "utf8");
@@ -42,7 +172,7 @@ function importViolations(text, exported) {
       const name = part.replace(/\/\/.*$/gm, "").trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim();
       if (name && !exported.has(name)) {
         const at = bodyStart + offset + part.indexOf(name);
-        out.push({ line: text.slice(0, at).split("\n").length, rule: "R8", text: `import of unknown "${name}"` });
+        out.push({ offset: at, rule: "R8", text: `import of unknown "${name}"` });
       }
       offset += part.length + 1;
     }
@@ -55,13 +185,21 @@ export function checkFiles(files, supportPath, rules = RULES) {
   const exported = supportExports(supportPath);
   const out = [];
   for (const file of files) {
-    const text = readFileSync(file, "utf8");
-    text.split("\n").forEach((line, index) => {
-      if (line.trimStart().startsWith("//")) return;
-      for (const [rule, { match }] of Object.entries(rules)) for (let n = Number(match(line)); n > 0; n--) out.push({ file, line: index + 1, rule, text: line.trim().slice(0, 100) });
-    });
-    const uncommented = text.split("\n").map(line => (line.trimStart().startsWith("//") ? "" : line)).join("\n");
-    for (const found of importViolations(uncommented, exported)) out.push({ file, ...found });
+    const source = readFileSync(file, "utf8");
+    const { text, offsets } = normalizeSource(source);
+    const originalLine = offset => source.slice(0, offsets[offset] ?? source.length).split("\n").length;
+    const sourceLines = source.split("\n");
+    for (const [rule, { match }] of Object.entries(rules)) {
+      for (const found of match(text) || []) {
+        // Leading whitespace in a declaration must not move its diagnostic to the previous line.
+        const offset = found.index + found[0].search(/\S/);
+        const line = originalLine(offset);
+        out.push({ file, line, rule, text: sourceLines[line - 1].trim().slice(0, 100) });
+      }
+    }
+    for (const found of importViolations(text, exported)) {
+      out.push({ file, ...found, line: originalLine(found.offset) });
+    }
   }
   return out.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
 }
@@ -91,9 +229,26 @@ function selfTest() {
       ["R6", "await page.goto(`/topic/${id}`);"],
       ["R7", `await expect(panel).toHaveAttribute("data-reflected-cursor", /.+/);`],
       ["R8", `import { notExported } from "./support";`],
+      ["R3", "const multiline = page.locator(\n  'details');"],
+      ["R3", "const template = page.locator(`summary`);"],
+      ["R1", 'const joined = page.locator("data-" +\n /* join */ "component");'],
+      ["R2", 'const joinedHydration = "data-" + "hydrated";'],
+      ["R3", 'const joinedTag = page.locator("det" + "ails");'],
+      ["R3", "const escapedTag = page.locator('deta\\x69ls');"],
+      ["R6", "await page.goto(\n  '/x');"],
+      ["R7", "await expect(panel).toHaveAttribute(\n  'data-reflected-cursor', /.+/);"],
+      ["R5", "async function\n readyMore(page: Page) {}"],
+      ["R1", "const nested = `outer ${`inner ${page.locator('data-' + 'component')}`}`;"],
+      ["R1", 'const urlWithSelector = "https://example.test/data-component";'],
     ];
     const header = [`import { cleanHelper, type CleanType } from "./support";`];
-    const lines = [...header, ...planted.map(([, text]) => text)];
+    const lines = [...header];
+    const expected = [];
+    for (const [rule, text] of planted) {
+      const line = lines.join("\n").split("\n").length + 1;
+      expected.push(`bad.spec.ts:${line} ${rule}`);
+      lines.push(text);
+    }
     writeFileSync(join(directory, "bad.spec.ts"), lines.join("\n") + "\n");
     // The same content as a helper module and comment-only/clean specs must not be reported.
     writeFileSync(join(directory, "helper.ts"), lines.join("\n") + "\n");
@@ -112,6 +267,15 @@ function selfTest() {
       `await openEvidence(page, topic);`,
       `await goToArea(page, "decision");`,
       `const openedDecision = await openDecision(page, topic);`,
+      `/* page.locator("data-" + "component");`,
+      `   page.locator("details"); import { missing } from "./support"; */`,
+      `const url = "https://example.test/a//b";`,
+      `const marker = "/* not a comment */ // still a string";`,
+      `const tag = "details"; page.locator(tag); // Known constant-indirection limitation.`,
+      "const nestedClean = `outer ${`inner ${'https://example.test'}`}`;",
+      String.raw`const slashPattern = /["'/]+/;`,
+      `const inlineClean = 1; // page.locator("data-" + "component")`,
+      "const templateComment = `outer ${ /* page.locator('details') */ { nested: `inner ${1}` } }`;",
     ].join("\n") + "\n");
     writeFileSync(join(directory, "support.ts"), [
       `export async function cleanHelper() {}`,
@@ -126,7 +290,8 @@ function selfTest() {
     const supportPath = join(directory, "support.ts");
     const files = specFiles(directory);
     if (files.some(file => basename(file) === "helper.ts" || basename(file) === "support.ts")) failures.push("helper modules are scanned");
-    const expected = planted.map(([rule], index) => `bad.spec.ts:${index + 2} ${rule}`).concat(["multi.spec.ts:3 R8"]).sort();
+    expected.push("multi.spec.ts:3 R8");
+    expected.sort();
     const describe = found => found.map(v => `${basename(v.file)}:${v.line} ${v.rule}`).sort();
     const actual = describe(checkFiles(files, supportPath));
     if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(`reported ${JSON.stringify(actual)} but expected ${JSON.stringify(expected)}`);

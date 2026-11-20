@@ -13,7 +13,7 @@ import {
   openResultPreview,
   openSession, openTopic, opinionForm, permissionRow, poseClientQuestion, poseForm, privatePanel, privatePanelToggle, readAgainButton, recordClientAnswer, recordClientOpinion,
   readySettings, recordClientRelay, recordLaterStatement, recordResultRelay, register, relayAreaCounts, relayAreaReview, relayAreaSummary, relayCounts, relayHistory,
-  relayHistoryOf, relaySources, relaySourcesLine, relaySubmit, relaySummary, relaySummaryCounts, relaySummaryReview, reloadClientRelay, reportDefaultViewBudget,
+  relayHistoryOf, relaySources, relaySourcesLine, relaySubmit, relaySummary, relaySummaryCounts, relaySummaryReview, reloadClientRelay, primaryActionOf, reportDefaultViewBudget,
   resultPreview, resultRelay, resultRelayFormName, resultReview, reviewRelayed, routes, run, sameFocusOrder, saveSettings, seedTopicAccounts, settingsForm,
   setupDecisionTopic, sharingDefaultForm, sharingPanel, stageRelayed, summaryLeadsClientRelay, surfacesOf, teamInterpretation, topicRevoked, utcDay, waitingLine, waitingLines,
   workbench, workspaceNav,
@@ -128,7 +128,7 @@ test("the client relay is reached from the navigation with its place marked, lea
       present: [poseOpener, formOpener(clientRelay(consultant), opinionForm), waitingLink],
     }));
     await sameFocusOrder(consultant, clientRelay(consultant));
-    await reportDefaultViewBudget(consultant, testInfo, "topic-client-relay", poseOpener);
+    await reportDefaultViewBudget(consultant, testInfo, "topic-client-relay", primaryActionOf(consultant, "topic-client-relay"));
 
     // The waiting line opens its question: in view and focused.
     await waitingLink.click();
@@ -560,7 +560,7 @@ test("settings are reached from the workspace navigation, lead with who can chan
     await atBothWidths(page, areaRoot(page, "settings"), () => expectExperienceFloor(areaRoot(page, "settings"), { present: [sharing, opener] }));
     // The default view's one control is the notifications opener (this member has no sharing control): its focus order is checked below
     // with the form open, where the panel has more than one control.
-    await reportDefaultViewBudget(page, testInfo, "topic-settings", opener);
+    await reportDefaultViewBudget(page, testInfo, "topic-settings", primaryActionOf(page, "topic-settings"));
     for (const surface of Object.values(await surfacesOf(page))) onlyIds(surface, unique, [topic]);
 
     // Saving the notifications lands on their panel with the new values; the original ones are put back.

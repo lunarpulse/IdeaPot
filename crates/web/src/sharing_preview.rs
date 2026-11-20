@@ -1909,7 +1909,7 @@ mod tests {
     fn the_permission_panel_names_scope_and_permission_and_lists_unchosen_candidates() {
         let html = render_ready(ready(vec![], vec![], true));
         assert!(
-            html.contains("<h4 id=\"sharing-permission-heading\" class=\"type-label\">Recipients, scope and permission</h4>"),
+            html.contains("<h3 id=\"sharing-permission-heading\" class=\"type-label\">Recipients, scope and permission</h3>"),
             "{html}"
         );
         assert!(

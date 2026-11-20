@@ -5,7 +5,7 @@ import {
   addMeaning, cliLive, conceptItem, conceptLanding, conceptsHeading, conceptsPanel, conceptsRead, conceptSubmit, correctMeaning, createConcept, endKey, expectExperienceFloor, fillConcept,
   fillRetraction, form, formOpener, formOutcome, formRegion, formStatus, formUnconfirmedEdited, formUnknown, goToArea, holdNextResponse, impactChange, linkedClaim, linkItem, live,
   loseNextResponse, mainContent, markDocument, meaningItem, noLeaks, officializedWithPremise, onDemandUnit, onlyIds, openConcepts, openImpactReview, openMembersFixture, readAgainButton,
-  ready, recordLink, recordRelation, relationItem, relationListSummary, relationsNote, relationsNoteLine, relationsPanel, reloadConcepts, reportDefaultViewBudget, retractRelation, routes, run,
+  ready, recordLink, recordRelation, relationItem, relationListSummary, relationsNote, relationsNoteLine, relationsPanel, reloadConcepts, primaryActionOf, reportDefaultViewBudget, retractRelation, routes, run,
   seedMembersTopic, selfRelation, signInMembers, summaryLeadsRelationList, targetCandidate, uuid, withoutConceptsReadTime, workbench, workspaceNav,
 } from "./support";
 import type { ConceptResult, CreateConceptRequest, LinkResult, RecordRelationRequest, RelationResult, RetractLinkRequest } from "./support";
@@ -108,7 +108,7 @@ test("the concepts area is reached from the navigation with its place marked, le
     await expect(relationsNoteLine(owner)).toHaveText(relationsNote);
     await expect(formOpener(conceptsPanel(owner), "Create concept")).toHaveAttribute("aria-expanded", "false");
     await expectExperienceFloor(conceptsPanel(owner));
-    await reportDefaultViewBudget(owner, testInfo, "topic-concepts", formOpener(conceptsPanel(owner), "Create concept"));
+    await reportDefaultViewBudget(owner, testInfo, "topic-concepts", primaryActionOf(owner, "topic-concepts"));
 
     // A relation says its direction in words with its condition; its end leads to the meaning on this screen, in the same document.
     const relation = relationItem(owner, 1);

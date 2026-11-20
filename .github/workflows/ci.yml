@@ -142,6 +142,37 @@ jobs:
       - name: S3 BlobStorePort and attachment lifecycle suites (ignored tests, RustFS)
         run: cargo test -p ideapot-adapters --features s3 --test s3_blob_store -- --ignored --nocapture
 
+  e2e-compose:
+    name: "Compose e2e (${{ matrix.backend }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [pg, turso]
+    env:
+      COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
+      BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+      LOG_DIR: ${{ runner.temp }}/e2e-compose-${{ matrix.backend }}-logs
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk for the release image build
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc && df -h /
+      - name: Compose e2e (same commands as the local gate)
+        run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}
+      - name: Experience report in the job summary
+        if: always()
+        run: if [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.backend }}-results
+          path: |
+            e2e/test-results/
+            ${{ env.LOG_DIR }}/
+          retention-days: 14
+          if-no-files-found: warn
+
   fmt:
     name: "Format check"
     runs-on: ubuntu-latest

@@ -81,6 +81,9 @@ pub(crate) struct PanelSnapshot<W> {
     /// Shared, so the panel's parts take it without copying the read.
     pub(crate) data: Rc<W>,
     pub(crate) cursor: String,
+    /// The notification minimum this successful run actually read under;
+    /// an older retained snapshot never adopts a newer run's minimum.
+    pub(crate) minimum: Option<String>,
     pub(crate) reload: u64,
 }
 
@@ -635,6 +638,7 @@ where
                         Rc::new(PanelSnapshot {
                             data: Rc::new(data),
                             cursor,
+                            minimum,
                             reload,
                         })
                     });
@@ -1828,6 +1832,7 @@ mod tests {
         let snapshot = Rc::new(PanelSnapshot {
             data: Rc::new(7_u8),
             cursor: "c1".into(),
+            minimum: None,
             reload: 0,
         });
         let ok: ReadResult<PanelSnapshot<u8>> = Ok(snapshot);

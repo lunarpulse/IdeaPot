@@ -445,7 +445,7 @@ fn AgreementBody(
                         {t.get(Msg::DecisionHeading { wording_version: decision.wording_version, topic_version: decision.topic_version }).into_owned()}
                     }
                     p { class: "alignment-record__text", "{decision.wording}" }
-                    WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
+                    WordingContext { level: WordingContextLevel::Screen, conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
                     DecisionPremises {
                         topic_id: data.topic_id,
                         wording_version: decision.wording_version,
@@ -466,7 +466,7 @@ fn AgreementBody(
                                 article { key: "{earlier.wording_version}", class: "alignment-record__entry",
                                     h4 { {t.get(Msg::DecisionHeading { wording_version: earlier.wording_version, topic_version: earlier.topic_version }).into_owned()} }
                                     p { class: "alignment-record__text", "{earlier.wording}" }
-                                    WordingContext { conditions: earlier.conditions.clone(), uncertainty: earlier.uncertainty.clone() }
+                                    WordingContext { level: WordingContextLevel::EarlierVersion, conditions: earlier.conditions.clone(), uncertainty: earlier.uncertainty.clone() }
                                     if !earlier.premises.is_empty() {
                                         p { "{premises_line(&earlier.premises, t)}" }
                                     }
@@ -664,7 +664,7 @@ fn AgreementBody(
                                     h3 { class: "type-label", "{t.get(Msg::OfficialPreviewHeading)}" }
                                     p { {t.get(Msg::DecisionHeading { wording_version: decision.wording_version, topic_version: data.topic_version }).into_owned()} }
                                     p { class: "alignment-record__text", "{decision.wording}" }
-                                    WordingContext { conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
+                                    WordingContext { level: WordingContextLevel::Preview, conditions: decision.conditions.clone(), uncertainty: decision.uncertainty.clone() }
                                     h4 { class: "type-label", "{t.get(Msg::AgreedBy)}" }
                                     ul {
                                         for member in data.related_members.iter() {
@@ -927,17 +927,99 @@ fn OfficializeControls(
     }
 }
 
+/// Context belongs below the wording heading at each placement.
+#[derive(Clone, Copy, PartialEq)]
+enum WordingContextLevel {
+    Screen,
+    Preview,
+    EarlierVersion,
+}
+
 #[component]
-fn WordingContext(conditions: Option<String>, uncertainty: Option<String>) -> Element {
+fn WordingContext(
+    level: WordingContextLevel,
+    conditions: Option<String>,
+    uncertainty: Option<String>,
+) -> Element {
     let t = use_text();
     let none = || t.get(Msg::NoneStated).into_owned();
     let conditions = conditions.unwrap_or_else(none);
     let uncertainty = uncertainty.unwrap_or_else(none);
     rsx! {
-        h4 { "{t.get(Msg::ConditionsHeading)}" }
+        match level {
+            WordingContextLevel::Screen => rsx! { h3 { "{t.get(Msg::ConditionsHeading)}" } },
+            WordingContextLevel::Preview => rsx! { h4 { "{t.get(Msg::ConditionsHeading)}" } },
+            WordingContextLevel::EarlierVersion => rsx! { h5 { "{t.get(Msg::ConditionsHeading)}" } },
+        }
         p { "{conditions}" }
-        h4 { "{t.get(Msg::UncertaintyHeading)}" }
+        match level {
+            WordingContextLevel::Screen => rsx! { h3 { "{t.get(Msg::UncertaintyHeading)}" } },
+            WordingContextLevel::Preview => rsx! { h4 { "{t.get(Msg::UncertaintyHeading)}" } },
+            WordingContextLevel::EarlierVersion => rsx! { h5 { "{t.get(Msg::UncertaintyHeading)}" } },
+        }
         p { "{uncertainty}" }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod wording_context_tests {
+    use super::*;
+
+    #[component]
+    fn Hierarchy(level: WordingContextLevel) -> Element {
+        let t = use_text();
+        rsx! {
+            match level {
+                WordingContextLevel::Screen => rsx! { h2 { "Wording" } },
+                WordingContextLevel::Preview => rsx! { h3 { class: "type-label", "{t.get(Msg::OfficialPreviewHeading)}" } },
+                WordingContextLevel::EarlierVersion => rsx! { h4 { "Earlier wording" } },
+            }
+            WordingContext {
+                level,
+                conditions: Some("Condition text".to_owned()),
+                uncertainty: Some("Uncertainty text".to_owned()),
+            }
+            if level == WordingContextLevel::Preview {
+                h4 { class: "type-label", "{t.get(Msg::AgreedBy)}" }
+            }
+        }
+    }
+
+    #[test]
+    fn wording_context_has_exact_headings_for_screen_preview_and_earlier_versions() {
+        for (level, child) in [
+            (WordingContextLevel::Screen, 3),
+            (WordingContextLevel::Preview, 4),
+            (WordingContextLevel::EarlierVersion, 5),
+        ] {
+            let mut dom = VirtualDom::new_with_props(Hierarchy, HierarchyProps { level });
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            let headings = html
+                .match_indices("<h")
+                .map(|(index, _)| &html[index..index + 3])
+                .collect::<Vec<_>>();
+            let tag = format!("<h{child}");
+            let parent = format!("<h{}", child - 1);
+            let mut expected = vec![parent.as_str(), tag.as_str(), tag.as_str()];
+            if level == WordingContextLevel::Preview {
+                expected.push("<h4");
+            }
+            assert_eq!(headings, expected, "{html}");
+            let conditions = format!("<h{child}>Conditions</h{child}>");
+            let uncertainty = format!("<h{child}>Uncertainty</h{child}>");
+            let conditions_at = html.find(&conditions).expect("exact conditions heading");
+            let uncertainty_at = html.find(&uncertainty).expect("exact uncertainty heading");
+            assert!(conditions_at < html.find("Condition text").unwrap());
+            assert!(html.find("Condition text").unwrap() < uncertainty_at);
+            assert!(uncertainty_at < html.find("Uncertainty text").unwrap());
+            if level == WordingContextLevel::Preview {
+                let agreed = html
+                    .find("<h4 class=\"type-label\">Agreed by</h4>")
+                    .expect("agreed by is a sibling of both context headings");
+                assert!(html.find("Uncertainty text").unwrap() < agreed);
+            }
+        }
     }
 }
 
@@ -994,7 +1076,7 @@ fn DecisionPremises(
                             {t.get(Msg::PremiseConditionLine { condition: condition.clone() }).into_owned()}
                         }
                         " "
-                        a { href: "#claim-{premise.claim_id}", "{t.get(Msg::OpenPremise)}" }
+                        a { class: "link-control", href: "#claim-{premise.claim_id}", "{t.get(Msg::OpenPremise)}" }
                     }
                 }
             }

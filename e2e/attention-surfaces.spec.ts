@@ -8,7 +8,7 @@ import {
   noSurfaceCodes, announced, attention, attentionHrefs, attentionItems, attentionRead, cliLive, commandId, contextHeader, expectExperienceFloor, failNextRequest, failRequestsUntil,
   feedbackMessage, formOpener, formUnconfirmedEdited, goToArea, holdNextResponse, impactActions, impactAttention, impactChange, impactRead, itemByKey, loseNextResponse,
   mainContent, markRead, memberSections, nextStep, noLeaks, officialTopic, onlyTopicAndLinks, openHome, openOfficialView, openSession, openTopic, openTopicAttention, pin,
-  questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, refusedTopicRead, reportDefaultViewBudget, routes, run, surfacesOf, urlLine, uuids,
+  questionInput, reachesImpact, readAgainButton, ready, recordAnnouncements, refusedTopicRead, primaryActionOf, reportDefaultViewBudget, routes, run, surfacesOf, urlLine, uuids,
   workbench, workbenchRoot,
 } from "./support";
 import type { AttentionItemRead, AttentionListRead, Settings, Surfaces } from "./support";
@@ -265,7 +265,7 @@ test("the same change reads alike on the home, the overview and the impact area,
     await expectExperienceFloor(attention(observer), {
       present: [homePrimary, itemByKey(observer, understanding.item_key).getByRole("button", { name: "Mark as read", exact: true }), attention(observer).getByRole("button", { name: "Mark all as read", exact: true })],
     });
-    await reportDefaultViewBudget(observer, testInfo, "home", homePrimary);
+    await reportDefaultViewBudget(observer, testInfo, "home", primaryActionOf(observer, "home"));
     // AD-8: the whole home names no record of this topic but the dispute's two claim links.
     onlyTopicAndTheseLinks(await surfacesOf(observer), unique, topic, [claimHref(topic, disputing), claimHref(topic, cited)], [...others]);
 

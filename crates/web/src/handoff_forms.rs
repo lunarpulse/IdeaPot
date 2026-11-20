@@ -673,6 +673,9 @@ pub(crate) struct HandoffState {
     /// request of an unchanged choice is shown.
     sequence: Signal<u64>,
     pub(crate) pending: Signal<bool>,
+    /// Preview reads the frame has sent whose answers it has not consumed,
+    /// including reads whose display was cancelled by an edit.
+    pub(crate) preview_in_flight: Signal<u64>,
     /// The member's own changes of the choice since the last export request
     /// was made ([`MemberEdits`]); sending a request clears them, and so
     /// does a coded refusal of the topic. A failed read or a candidate read
@@ -798,6 +801,7 @@ where
         status: use_signal(|| None),
         sequence: use_signal(|| 0),
         pending: use_signal(|| false),
+        preview_in_flight: use_signal(|| 0),
         member_edits: use_signal(MemberEdits::default),
         choose: use_signal(OnDemand::default),
         last_relevant: use_signal(|| None),
@@ -1082,6 +1086,8 @@ impl HandoffState {
             request.redelivers,
             &request.items,
         );
+        let mut in_flight = self.preview_in_flight;
+        in_flight += 1;
         self.send_preview.call((self, request, mine, under));
         None
     }
@@ -1095,6 +1101,8 @@ impl HandoffState {
         under: Option<String>,
         result: Result<HandoffPreviewWire, ServerFnError>,
     ) {
+        let mut in_flight = self.preview_in_flight;
+        in_flight -= 1;
         if *self.sequence.peek() != mine {
             return;
         }

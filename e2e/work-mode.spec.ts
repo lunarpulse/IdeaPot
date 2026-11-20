@@ -26,14 +26,14 @@ const OBSERVER = "tracer_observer";
 const CONSULTANT = "tracer_consultant";
 
 /** All controls observed in full work are positive controls for the empty simple-view sweep, then return unchanged. */
-async function roundTrip(page: Page, surface: Locator, offered: readonly string[], held = false, exclude: Locator[] = []) {
+async function roundTrip(page: Page, surface: Locator, offered: readonly string[], held = false) {
   await expect.poll(() => writeControls(page.locator("body"))).toEqual(expect.arrayContaining([...offered]));
   const full = await writeControls(page.locator("body"));
-  await workModeFloor(page, surface, { exclude });
+  await workModeFloor(page, surface);
   await switchToSimpleView(page, held ? { held: "keep" } : {});
   await expect(workModeNote(page)).toHaveText(workModeSimpleNote);
   await expect.poll(() => writeControls(page.locator("body"))).toEqual([]);
-  await workModeFloor(page, surface, { exclude });
+  await workModeFloor(page, surface);
   await switchToFullWork(page);
   await expect.poll(() => writeControls(page.locator("body"))).toEqual(full);
 }
@@ -152,7 +152,7 @@ test("simple view on the home, the overview and the main-flow areas leaves only 
     await roundTrip(page, areaRoot(page, "understanding"), ["Check your understanding", "Record your stance"]);
     await goToArea(page, "decision");
     await openOfficialView(page);
-    await roundTrip(page, areaRoot(page, "decision"), ["Propose a decision wording"], false, [officialContent(page)]);
+    await roundTrip(page, areaRoot(page, "decision"), ["Propose a decision wording"]);
     await expect(officialContent(page).getByRole("button", { name: "Reload official content", exact: true })).toBeVisible();
     for (const [area, names] of [["evidence", ["Record a claim", "Register a material"]], ["understanding", ["Check your understanding", "Record your stance"]], ["decision", ["Propose a decision wording"]]] as const) {
       await goToArea(page, area);
@@ -332,9 +332,7 @@ test("switching keeps the place, the versions and the official view, moving betw
         await expect(officialHere).toHaveAttribute("aria-pressed", "true");
       }
       await expect.poll(() => writeControls(page.locator("body"))).toEqual([]);
-      await workModeFloor(page, areaRoot(page, area), {
-        exclude: area === "decision" ? [officialContent(page), decisionPanel(page)] : [officialContent(page)],
-      });
+      await workModeFloor(page, areaRoot(page, area));
     }
     const modeHtml = await workMode(page).innerHTML();
     onlyIds(modeHtml, unique, []);

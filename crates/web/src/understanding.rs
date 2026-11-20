@@ -1240,6 +1240,7 @@ mod screen_tests {
         let read = Rc::new(crate::topic_frame::PanelSnapshot {
             data: Rc::new(shown(UiLocale::En).understanding),
             cursor: "c1".into(),
+            minimum: None,
             reload: 0,
         });
         rsx! {
@@ -1249,6 +1250,7 @@ mod screen_tests {
                     Rc::new(crate::topic_frame::PanelSnapshot {
                         data: Rc::new(data),
                         cursor: "c1".into(),
+                        minimum: None,
                         reload: 0,
                     })
                 }),

@@ -227,7 +227,8 @@ fn cmd_verify() -> i32 {
     );
     run("License headers", run_license_header_check());
     run("Gate registry consistency", run_gate_registry());
-    run("A11y shell keyflow", run_a11y_shell_keyflow());
+    run("A11y shell and topic screens", run_a11y_shell_keyflow());
+    run("CI compose e2e job", run_ci_e2e_job_check());
     run("Experience static checks", experience::run_checks());
 
     // --- meta-guard: positive-control files exist with expected markers ---
@@ -305,6 +306,14 @@ fn cmd_verify() -> i32 {
     run(
         "PC: a11y shell keyflow rejects missing focus rule and dark-scheme preference",
         pc_a11y_shell_keyflow(),
+    );
+    run(
+        "PC: a11y topic screen tests must have run",
+        pc_a11y_topic_screens_ran(),
+    );
+    run(
+        "PC: CI compose e2e job rejects missing inputs",
+        pc_ci_e2e_job_check(),
     );
     run(
         "PC: constitution folded==pinned self-check rejects perturbation",
@@ -852,6 +861,7 @@ fn run_a11y_shell_keyflow() -> Result<(), String> {
         "crates/web/Cargo.toml",
         "--features",
         "server",
+        "--lib",
         "--",
         "a11y_shell_keyflow",
     ])?;
@@ -866,6 +876,213 @@ fn run_a11y_shell_keyflow() -> Result<(), String> {
                 stdout.trim()
             }
         ));
+    }
+    assert_topic_screens_ran(&String::from_utf8_lossy(&out.stdout))
+}
+
+const A11Y_TOPIC_SCREENS: &[&str] = &[
+    "a11y_shell_keyflow_topic_screen_overview",
+    "a11y_shell_keyflow_topic_screen_evidence",
+    "a11y_shell_keyflow_topic_screen_understanding",
+    "a11y_shell_keyflow_topic_screen_decision",
+    "a11y_shell_keyflow_topic_screen_concepts",
+    "a11y_shell_keyflow_topic_screen_impact",
+    "a11y_shell_keyflow_topic_screen_artifacts",
+    "a11y_shell_keyflow_topic_screen_handoff",
+    "a11y_shell_keyflow_topic_screen_client_relay",
+    "a11y_shell_keyflow_topic_screen_settings",
+    "a11y_shell_keyflow_topic_screen_routes",
+];
+
+fn assert_topic_screens_ran(stdout: &str) -> Result<(), String> {
+    let missing: Vec<_> = A11Y_TOPIC_SCREENS
+        .iter()
+        .filter(|expected| {
+            !stdout.lines().any(|line| {
+                let mut words = line.split_whitespace();
+                words.next() == Some("test")
+                    && words.next().and_then(|name| name.rsplit("::").next()) == Some(**expected)
+                    && words.next() == Some("...")
+                    && words.next() == Some("ok")
+                    && words.next().is_none()
+            })
+        })
+        .copied()
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "topic screen a11y tests did not run: {}",
+            missing.join(", ")
+        ))
+    }
+}
+
+fn pc_a11y_topic_screens_ran() -> Result<(), String> {
+    let good: String = A11Y_TOPIC_SCREENS
+        .iter()
+        .map(|name| format!("test a11y_shell_keyflow_tests::{name} ... ok\n"))
+        .collect();
+    assert_topic_screens_ran(&good)?;
+    for name in A11Y_TOPIC_SCREENS {
+        for replacement in ["", "ignored", "FAILED"] {
+            let bad = good.replace(
+                &format!("test a11y_shell_keyflow_tests::{name} ... ok\n"),
+                &format!("test a11y_shell_keyflow_tests::{name} ... {replacement}\n"),
+            );
+            if assert_topic_screens_ran(&bad).is_ok() {
+                return Err(format!("did NOT reject missing successful test {name}"));
+            }
+        }
+    }
+    if assert_topic_screens_ran("").is_ok() {
+        return Err("did NOT reject empty topic test output".into());
+    }
+    Ok(())
+}
+
+fn run_ci_e2e_job_check() -> Result<(), String> {
+    let read = |path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| format!("CI compose e2e job: cannot read {path}: {error}"))
+    };
+    assert_ci_e2e_job(
+        &read(".github/workflows/ci.yml")?,
+        &read("e2e/compose-e2e.sh")?,
+        &read("e2e/compose-gate-override.yml")?,
+        &read("e2e/Dockerfile.gate")?,
+    )
+}
+
+fn assert_ci_e2e_job(
+    workflow: &str,
+    script: &str,
+    compose: &str,
+    dockerfile: &str,
+) -> Result<(), String> {
+    let (_, tail) = workflow
+        .split_once("\n  e2e-compose:\n")
+        .ok_or("CI compose e2e job: missing e2e-compose job")?;
+    let job = tail
+        .lines()
+        .take_while(|line| {
+            !line.starts_with("  ")
+                || line.starts_with("   ")
+                || line.trim().is_empty()
+                || line.trim_start().starts_with('#')
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for required in [
+        "fail-fast: false",
+        "backend: [pg, turso]",
+        "run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}",
+        "COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml",
+        "BUILDX_BAKE_ENTITLEMENTS_FS:",
+        "LOG_DIR:",
+        "runner.temp",
+        "experience-report.md",
+        "GITHUB_STEP_SUMMARY",
+        "e2e/test-results/",
+    ] {
+        if !job.contains(required) {
+            return Err(format!("CI compose e2e job: missing {required}"));
+        }
+    }
+    let entitlement = job
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("BUILDX_BAKE_ENTITLEMENTS_FS:"))
+        .unwrap_or_default()
+        .trim()
+        .trim_matches(['\'', '"']);
+    if entitlement != "0" {
+        return Err("CI compose e2e job: build entitlements must be 0".into());
+    }
+    if !job.split("\n      - ").any(|step| {
+        step.contains("uses: actions/upload-artifact@v4")
+            && step.contains("if: always()")
+            && step.contains("e2e/test-results/")
+            && step.contains("LOG_DIR")
+    }) {
+        return Err("CI compose e2e job: results and logs must always be uploaded".into());
+    }
+    for (label, source, required) in [
+        ("script", script, "COMPOSE_FILE"),
+        ("script", script, "BUILDX_BAKE_ENTITLEMENTS_FS"),
+        ("script", script, "LOG_DIR"),
+        ("script", script, "compose-gate-override.yml"),
+        ("script", script, "0.7.10"),
+        ("override", compose, "dockerfile: e2e/Dockerfile.gate"),
+        ("override", compose, "additional_contexts:"),
+        ("override", compose, "dxtools:"),
+        (
+            "Dockerfile",
+            dockerfile,
+            "dioxus-cli --version 0.7.10 --locked",
+        ),
+        ("Dockerfile", dockerfile, "COPY --from=dxtools"),
+    ] {
+        if !source.contains(required) {
+            return Err(format!("CI compose e2e job: {label} missing {required}"));
+        }
+    }
+    for service in [
+        "app-e2e:",
+        "seed:",
+        "rustfs-init:",
+        "rustfs-turso-init:",
+        "app-e2e-turso:",
+        "connector-fake:",
+    ] {
+        if !compose.contains(service) {
+            return Err(format!("CI compose e2e job: override missing {service}"));
+        }
+    }
+    if compose.contains("/tmp/") || compose.contains("/home/") {
+        return Err("CI compose e2e job: build inputs must be repository-owned".into());
+    }
+    Ok(())
+}
+
+fn pc_ci_e2e_job_check() -> Result<(), String> {
+    let workflow = "\n  e2e-compose:\n\
+        \x20   strategy:\n\
+        \x20     fail-fast: false\n\
+        \x20     matrix:\n\
+        \x20       backend: [pg, turso]\n\
+        \x20   env:\n\
+        \x20     COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml\n\
+        \x20     BUILDX_BAKE_ENTITLEMENTS_FS: \"0\"\n\
+        \x20     LOG_DIR: ${{ runner.temp }}/e2e-logs\n\
+        \x20   steps:\n\
+        \x20     - run: e2e/compose-e2e.sh --ci-env ${{ matrix.backend }}\n\
+        \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
+        \x20     - uses: actions/upload-artifact@v4\n\
+        \x20       if: always()\n\
+        \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n";
+    let script =
+        "COMPOSE_FILE BUILDX_BAKE_ENTITLEMENTS_FS LOG_DIR compose-gate-override.yml 0.7.10";
+    let compose = "services:\n  app-e2e: &tools-build\n    build:\n      dockerfile: e2e/Dockerfile.gate\n      additional_contexts:\n        dxtools: ${IDEAPOT_DXTOOLS}\n  seed: *tools-build\n  rustfs-init: *tools-build\n  rustfs-turso-init: *tools-build\n  app-e2e-turso: *tools-build\n  connector-fake: *tools-build\n";
+    let dockerfile = "RUN cargo install dioxus-cli --version 0.7.10 --locked\nCOPY --from=dxtools . /root/.local/share/.dx/tools\n";
+    let inputs = [workflow, script, compose, dockerfile];
+    assert_ci_e2e_job(workflow, script, compose, dockerfile)?;
+    for (index, input) in inputs.iter().enumerate() {
+        for line in input.lines().filter(|line| !line.trim().is_empty()) {
+            let mutant = input.replacen(line, "", 1);
+            let mut changed = inputs;
+            changed[index] = &mutant;
+            // Structural scaffolding is not itself a contract input.
+            if matches!(
+                line.trim(),
+                "strategy:" | "matrix:" | "env:" | "steps:" | "services:" | "build:"
+            ) {
+                continue;
+            }
+            if assert_ci_e2e_job(changed[0], changed[1], changed[2], changed[3]).is_ok() {
+                return Err(format!("did NOT reject removed CI input {line:?}"));
+            }
+        }
     }
     Ok(())
 }
@@ -1077,6 +1294,8 @@ fn run_meta_guard() -> Result<(), String> {
         "PC: projection fold deterministic",
         "PC: projection nonempty after events",
         "PC: a11y shell keyflow rejects missing focus rule and dark-scheme preference",
+        "PC: a11y topic screen tests must have run",
+        "PC: CI compose e2e job rejects missing inputs",
         "PC: constitution folded==pinned self-check rejects perturbation",
         "PC: constitution interpreter determinism rejects mutant",
         "PC: constitution policy input sourced rejects exclusive-read bypass",

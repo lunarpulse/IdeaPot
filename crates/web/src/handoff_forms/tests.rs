@@ -421,6 +421,7 @@ async fn a_preview_answer_after_an_edit_is_discarded() {
     let first = dom.in_runtime(|| state.preview(&data));
     assert_eq!(first, Some(HandoffField::Target));
     assert!(sent(&PREVIEWS).is_empty());
+    dom.in_runtime(|| assert_eq!(*state.preview_in_flight.peek(), 0));
     dom.in_runtime(|| {
         assert_eq!(
             *state.status.peek(),
@@ -436,6 +437,7 @@ async fn a_preview_answer_after_an_edit_is_discarded() {
         state.toggle(&official(2), Toggle::Confirm, true);
         assert_eq!(state.preview(&data), None);
         assert!(*state.pending.peek());
+        assert_eq!(*state.preview_in_flight.peek(), 1);
         assert_eq!(
             *state.status.peek(),
             None,
@@ -444,12 +446,25 @@ async fn a_preview_answer_after_an_edit_is_discarded() {
     });
     let _ = settled(&mut dom).await;
     assert_eq!(sent(&PREVIEWS), [request_of()]);
-    dom.in_runtime(|| state.set_purpose("Plan the rollout".into()));
+    dom.in_runtime(|| {
+        state.set_purpose("Plan the rollout".into());
+        assert!(!*state.pending.peek(), "editing cancels only the display");
+        assert_eq!(
+            *state.preview_in_flight.peek(),
+            1,
+            "the answer is still held"
+        );
+    });
     answer(&PREVIEWS, Ok(preview_of(true)));
     let _ = settled(&mut dom).await;
     dom.in_runtime(|| {
         assert_eq!(*state.shown.peek(), None, "the answer of an edited choice");
         assert!(!*state.pending.peek());
+        assert_eq!(
+            *state.preview_in_flight.peek(),
+            0,
+            "the stale answer was consumed"
+        );
     });
     // Positive control: the newest request of an unchanged choice shows its
     // answer.
@@ -461,6 +476,7 @@ async fn a_preview_answer_after_an_edit_is_discarded() {
         let shown = state.shown.peek().clone().expect("shown");
         assert_eq!(shown.request.purpose, "Plan the rollout");
         assert_eq!(shown.preview, preview_of(true));
+        assert_eq!(*state.preview_in_flight.peek(), 0);
     });
 }
 
@@ -529,7 +545,7 @@ fn the_preview_names_recipient_purpose_and_effect_in_a_permission_panel() {
         .find("id=\"handoff-permission\"")
         .unwrap_or_else(|| panic!("{html}"))..];
     assert!(
-        panel.contains(&format!(">{}</h4>", en(Msg::HandoffPermissionHeading))),
+        panel.contains(&format!(">{}</h3>", en(Msg::HandoffPermissionHeading))),
         "{panel}"
     );
     // Who receives it and what for are the request's own words; what is
@@ -1002,6 +1018,10 @@ async fn a_delivery_notification_reads_the_handoff_again() {
     let state = state_of(&dom, probe);
     let reads = dom.in_runtime(|| *probe.reads.peek());
     dom.in_runtime(|| {
+        let read = probe.read.peek().expect("the frame's read");
+        assert_eq!(read.snapshot().expect("initial read").minimum, None);
+    });
+    dom.in_runtime(|| {
         let mut shown = state.shown;
         shown.set(Some(shown_of(true)));
     });
@@ -1009,12 +1029,24 @@ async fn a_delivery_notification_reads_the_handoff_again() {
     // are read again, and the preview is not stale (a delivery changes
     // nothing it was judged on).
     notify(&mut dom, probe, ChangeKind::Delivery, "delivery-1");
+    dom.in_runtime(|| {
+        let read = probe.read.peek().expect("the frame's read");
+        assert_eq!(
+            read.snapshot().expect("retained read").minimum,
+            None,
+            "a notification cannot relabel the old snapshot before its read answers"
+        );
+    });
     let _ = settled(&mut dom).await;
     let after = dom.in_runtime(|| *probe.reads.peek());
     assert!(after > reads, "{after} after {reads}");
     dom.in_runtime(|| {
         assert_eq!(*state.last_relevant.peek(), None);
         assert!(state.shown.peek().is_some());
+        let read = probe.read.peek().expect("the frame's read");
+        let snapshot = read.snapshot().expect("notification read");
+        assert_eq!(snapshot.cursor, "c1", "the returned cursor need not change");
+        assert_eq!(snapshot.minimum.as_deref(), Some("delivery-1"));
     });
     // Positive control: a change of what the preview was judged on marks
     // it stale (its cursor is newer than the one it was made under).
@@ -2105,6 +2137,11 @@ fn the_handoff_preview_and_export_are_hidden_but_the_exported_bytes_stay() {
         crate::test_support::provide_mode_root(&mut dom, mode);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
+        assert!(
+            tag_of(&html, "handoff").contains("data-preview-reads-pending=\"0\""),
+            "{html}"
+        );
+        assert!(!html.contains("data-notification-minimum="), "{html}");
         let at = html
             .find("id=\"handoff-result\"")
             .expect("preview stays mounted");

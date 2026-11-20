@@ -3,8 +3,8 @@ title: '경험 게이트: 전 표면 경험 단언, 예산 보고, 사안 화면
 type: 'feature'
 ticket: '12'
 created: '2026-11-15'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '1d7ee5872add0e58ad29eaf1d1bcc63939731eb0'
 route: 'full'
 route_source: 'auto'
 risk: 'high'
@@ -99,12 +99,12 @@ deferred: []
 
 **Execution:**
 
-- [ ] **G1 바닥·예산 helper와 보고** `e2e/support.ts` — `inspectInPage` floor 모드에 F5(Design Notes "F5"), `reportDefaultViewBudget`을 키보드 걸음·`condition`·`context`·`sameNamed` 없는 순수 측정으로 다시 씀(시그니처 그대로 + 선택 인자 `{ condition?: "contract" | "spec" }`), 새 `primaryActionOf(page, screen)`·`GATE_SCREENS`·`expandEverything(scope)`·`sameNamedActions(page, screen, testInfo)`(Design Notes "e2e helper"); 기존 `reportDefaultViewBudget` 호출 스펙(확인(HEAD) 여덟 파일: app-shell·artifact-area·attention-surfaces·client-relay-settings·experience-tracer·impact-area·relation-list·topic-screen)이 주 행동 인자로 `primaryActionOf`를 씀(같은 요소 — 이름만 한 곳). 새 `e2e/experience-report.mjs`(Playwright reporter + 순수 `renderReport(entries)` + `--self-test`), `e2e/playwright.config.ts` `reporter: [["list"], ["./experience-report.mjs"]]`, `e2e/package.json` script `report:self-test`. -- 바닥이 화면 밖·가려진 컨트롤을 잡고, 예산이 계약대로 세어 한 보고로 모인다.
-- [ ] **G2 구조 선택자 검사 강화와 compose 연결** `e2e/check-helpers.mjs`(Design Notes "check-helpers"), `docker-compose.yml` `playwright`·`playwright-turso` command에서 `npx playwright test` 앞에 `npm run check:helpers && npm run check:helpers:self-test && npm run report:self-test &&`. -- 12.2가 남긴 결합 우회를 막고 게이트가 compose·CI에서 돈다.
-- [ ] **G3 사안 화면 a11y 게이트** `crates/web/src/test_support.rs`(공용 `render_topic_area` — `topic_screen_tests.rs`의 `FrameHarness`·`render_area*`를 옮겨 모든 영역(개요·근거와 주장·이해와 입장·결정·개념·영향·산출물 두 화면·고객 중계·설정)을 받게 하고, 원래 자리는 이것을 부름 — 클린 컷오버), `crates/web/src/a11y_shell_keyflow_tests.rs`(구조 검사기 `structure_problems`·`focusable_classes`와 그 양성 대조, `a11y_shell_keyflow_topic_screen_*` 시험 — Design Notes "a11y 게이트"), `xtask/src/main.rs`(`run_a11y_shell_keyflow`가 출력에서 `A11Y_TOPIC_SCREENS` 시험 이름이 모두 `ok`인지 확인하는 순수 `assert_topic_screens_ran`; PC `pc_a11y_topic_screens_ran`; `run_meta_guard` 목록에 그 PC 이름), 실패가 드러낸 `web` 마크업·CSS 수정. -- 사안 화면이 a11y 게이트에서 렌더되고 구조 바닥을 지킨다.
-- [ ] **G4 전 표면 게이트 스펙** 새 `e2e/experience-gate.spec.ts`(테스트 6개 — Design Notes "새 스펙"), `playwright.config.ts` `testMatch`, 남은 `exclude:` 전부 삭제(재고 명령 Design Notes "exclude 정리") 후 쓰는 곳이 0이면 `expectExperienceFloor`의 `exclude` 인자·`data-experience-excluded` 표지 삭제, 드러난 바닥 위반의 `web`·CSS 수정(토큰 값 변경이 필요하면 STOP S1). -- 모든 표면이 같은 기준으로 차단 바닥을 통과한다.
-- [ ] **G5 CI compose e2e job** 새 `e2e/compose-e2e.sh`(Design Notes "스크립트"), `.github/workflows/ci.yml` job `e2e-compose`(Design Notes "CI"), `xtask/src/main.rs` 실 가드 `run("CI compose e2e job", run_ci_e2e_job_check())`와 PC `pc_ci_e2e_job_check`(+ `run_meta_guard` 목록). -- CI가 PG·Turso compose e2e를 로컬 게이트와 같은 명령으로 돌린다.
-- [ ] **G6 문서** `README.md`(새 `### Experience gate` 절: 구성 다섯 부분·실행 명령·보고 위치와 읽는 법·CI job·로컬 dry-run; :1193·:1275 수치; 스펙 목록에 `experience-gate.spec.ts`), `CONVENTIONS.md`("Styling & Design Tokens" 또는 새 "Experience gate" 절: 바닥 F1–F5, 표면 표·주요 행동 표를 고치는 법, 예산 측정 조건, `exclude` 금지), `deferred-work.md`(새 "12.12" 절 — Design Notes "남김", :86에 `Resolved (entry 12)` 표시, :444·:460·:492·:512 줄에 결과 표시). -- 게이트를 쓰는 법과 남은 것을 한 곳에.
+- [x] **G1 바닥·예산 helper와 보고** `e2e/support.ts` — `inspectInPage` floor 모드에 F5(Design Notes "F5"), `reportDefaultViewBudget`을 키보드 걸음·`condition`·`context`·`sameNamed` 없는 순수 측정으로 다시 씀(시그니처 그대로 + 선택 인자 `{ condition?: "contract" | "spec" }`), 새 `primaryActionOf(page, screen)`·`GATE_SCREENS`·`expandEverything(scope)`·`sameNamedActions(page, screen, testInfo)`(Design Notes "e2e helper"); 기존 `reportDefaultViewBudget` 호출 스펙(확인(HEAD) 여덟 파일: app-shell·artifact-area·attention-surfaces·client-relay-settings·experience-tracer·impact-area·relation-list·topic-screen)이 주 행동 인자로 `primaryActionOf`를 씀(같은 요소 — 이름만 한 곳). 새 `e2e/experience-report.mjs`(Playwright reporter + 순수 `renderReport(entries)` + `--self-test`), `e2e/playwright.config.ts` `reporter: [["list"], ["./experience-report.mjs"]]`, `e2e/package.json` script `report:self-test`. -- 바닥이 화면 밖·가려진 컨트롤을 잡고, 예산이 계약대로 세어 한 보고로 모인다.
+- [x] **G2 구조 선택자 검사 강화와 compose 연결** `e2e/check-helpers.mjs`(Design Notes "check-helpers"), `docker-compose.yml` `playwright`·`playwright-turso` command에서 `npx playwright test` 앞에 `npm run check:helpers && npm run check:helpers:self-test && npm run report:self-test &&`. -- 12.2가 남긴 결합 우회를 막고 게이트가 compose·CI에서 돈다.
+- [x] **G3 사안 화면 a11y 게이트** `crates/web/src/test_support.rs`(공용 `render_topic_area` — `topic_screen_tests.rs`의 `FrameHarness`·`render_area*`를 옮겨 모든 영역(개요·근거와 주장·이해와 입장·결정·개념·영향·산출물 두 화면·고객 중계·설정)을 받게 하고, 원래 자리는 이것을 부름 — 클린 컷오버), `crates/web/src/a11y_shell_keyflow_tests.rs`(구조 검사기 `structure_problems`·`focusable_classes`와 그 양성 대조, `a11y_shell_keyflow_topic_screen_*` 시험 — Design Notes "a11y 게이트"), `xtask/src/main.rs`(`run_a11y_shell_keyflow`가 출력에서 `A11Y_TOPIC_SCREENS` 시험 이름이 모두 `ok`인지 확인하는 순수 `assert_topic_screens_ran`; PC `pc_a11y_topic_screens_ran`; `run_meta_guard` 목록에 그 PC 이름), 실패가 드러낸 `web` 마크업·CSS 수정. -- 사안 화면이 a11y 게이트에서 렌더되고 구조 바닥을 지킨다.
+- [x] **G4 전 표면 게이트 스펙** 새 `e2e/experience-gate.spec.ts`(테스트 6개 — Design Notes "새 스펙"), `playwright.config.ts` `testMatch`, 남은 `exclude:` 전부 삭제(재고 명령 Design Notes "exclude 정리") 후 쓰는 곳이 0이면 `expectExperienceFloor`의 `exclude` 인자·`data-experience-excluded` 표지 삭제, 드러난 바닥 위반의 `web`·CSS 수정(토큰 값 변경이 필요하면 STOP S1). -- 모든 표면이 같은 기준으로 차단 바닥을 통과한다.
+- [x] **G5 CI compose e2e job** 새 `e2e/compose-e2e.sh`(Design Notes "스크립트"), `.github/workflows/ci.yml` job `e2e-compose`(Design Notes "CI"), `xtask/src/main.rs` 실 가드 `run("CI compose e2e job", run_ci_e2e_job_check())`와 PC `pc_ci_e2e_job_check`(+ `run_meta_guard` 목록). -- CI가 PG·Turso compose e2e를 로컬 게이트와 같은 명령으로 돌린다.
+- [x] **G6 문서** `README.md`(새 `### Experience gate` 절: 구성 다섯 부분·실행 명령·보고 위치와 읽는 법·CI job·로컬 dry-run; :1193·:1275 수치; 스펙 목록에 `experience-gate.spec.ts`), `CONVENTIONS.md`("Styling & Design Tokens" 또는 새 "Experience gate" 절: 바닥 F1–F5, 표면 표·주요 행동 표를 고치는 법, 예산 측정 조건, `exclude` 금지), `deferred-work.md`(새 "12.12" 절 — Design Notes "남김", :86에 `Resolved (entry 12)` 표시, :444·:460·:492·:512 줄에 결과 표시). -- 게이트를 쓰는 법과 남은 것을 한 곳에.
 
 **Acceptance Criteria:**
 
@@ -117,12 +117,149 @@ deferred: []
 
 ## Implementation Notes
 
+- 2026-11-20 구현 완료. `baseline_revision`은 `1d7ee5872add0e58ad29eaf1d1bcc63939731eb0` 그대로이며 존재·HEAD 조상 관계를 확인했다. 동결 `<intent-contract>`·기본안 1–14·STOP S1–S5는 변경하지 않았다. 새 카탈로그 키·의존성·`#[allow]`·golden 변경은 없다. 제품 `Dockerfile`, DESIGN 값, `xtask/src/experience.rs`, domain/application/adapters/wire/server·마이그레이션은 변경하지 않았다.
+- G1–G6 구현은 완료했지만 Docker·브라우저·compose config/실행은 할당에서 명시적으로 금지됐다. 따라서 실제 PG/Turso 249 passed, 브라우저 바닥·계약 보고의 14행·예산 초과 목록·같은 이름 행동의 `none` 무리 수, CI 러너 시간/디스크는 관측하지 않았으며 통과를 주장하지 않는다. `--list`의 빈 보고는 브라우저 측정 보고가 아니다.
+- 검증 로그 루트: `/tmp/ideapot-1212-build-20261120T005421Z`; 명령별 종료 코드·초·로그 경로 전체는 그 안의 `results.tsv`. Rust는 항상 `CARGO_TARGET_DIR=/mnt/build/cargo-magicpot`, 한 번에 하나였다. 저장소 루트 `target/` 없음, stage/commit/push 없음. 시작 전부터 있던 roadmap 변경은 건드리지 않았다.
+
+| 검사 | 최종 결과 | 초 | 로그(위 루트 기준) |
+|---|---|---:|---|
+| `cargo test -p ideapot-web --features server --lib -- a11y_shell_keyflow topic_screen` | exit 0, 79 passed / 0 failed, 열한 사안 시험 모두 ok | 45 | `web-filters-context.log` |
+| `cargo test -p ideapot-web --features server --lib` | exit 0, 1225 passed / 0 failed | 45 | `web-lib-fixed.log` |
+| `cargo xtask experience-check` | exit 0, 0 violations / 2321 scoped items | 7 | `experience-restored.log` |
+| `cargo xtask experience-check --self-test` | exit 0, 19 rules의 심은 줄·음성 고정물 통과 | 0 | `experience-self.log` |
+| `cargo xtask verify` | exit 0, A11y shell and topic screens·CI compose e2e job·두 새 PC PASS, ALL GUARDS PASSED | 54 | `verify-restored.log` |
+| `cargo fmt --check` | exit 0 | 2 | `fmt-restored.log` |
+| workspace all-targets clippy (`ideapot-adapters/pg,ideapot-adapters/turso`, `-D warnings`) | exit 0, 경고 0 | 43 | `clippy-native.log` |
+| wasm32 ideapot-web clippy (`web`, `-D warnings`) | exit 0, 경고 0 | 24 | `clippy-wasm.log` |
+| `check:helpers` | exit 0, 0 violations / 81 spec files | 0 | `helpers-final.log` |
+| `check:helpers:self-test` | exit 0, R1–R8 심기·비공허성 통과 | 0 | `helpers-self.log` |
+| `report:self-test` | exit 0, 범위 안·항목별 초과·null 탭·중복 행·같은 이름·UUID 거절 통과 | 0 | `reporter.log` |
+| shell syntax / compose self-test / pg·turso dry-run | 각각 exit 0, 두 백엔드의 정확한 두 명령·환경·missing-only 비밀 생성 통과 | 각각 0 | `compose-syntax.log`, `compose-self.log`, `dry-pg.log`, `dry-turso.log` |
+| full dummy-env `playwright test --list` | exit 0, **249 tests in 81 files** | 2 | `list.log` |
+| touched TS strict tsc (14 files, `/tmp/tsenv`, node typeRoots, es2024/dom/dom.iterable) | exit 0, 진단 0; 기존 concept-relations 파일은 변경·검사하지 않음 | 2 | `tsc-final.log` |
+| 제외·고정 sleep·retry 설정 재고 | exit 0, 0개; 구조 selector/제외 표지도 0개 | 0 | `scope-inventory.log`, `inventories.log` |
+
+- 빌드/시험 시간 분리: 마지막 성공 필터는 compile 45.52s / 시험 0.25s, 전체 lib는 compile 44.96s / 시험 0.77s였다. 초기 통합 실패는 Rust 2021에서의 let-chain, 제거된 하네스 import, 전개 렌더가 live 서버 자원을 poll한 문제, hook 안의 context hook/스코프 밖 조회, h3 이행에 따른 기존 h4 구조 기대값, 빠진 TS import·DOM iterable 라이브러리, rustfmt 모양이었다. 모두 원인에서 수정했다. 전개는 프레임의 실제 on-demand 신호와 mounted slot의 시험 전용 초기 상태를 렌더 전에 열며 네트워크 task를 poll하거나 HTML을 다시 쓰지 않는다.
+- 가드 제거/심기 증거: (4) reporter를 항상 within으로, (5의 reporter 부분) null 탭을 throw로, (6) 줄 접기 제거, (7) 연결 접기 제거 시 self-test 실패를 메모리 내 변이로 확인(`js-mutations.log`). (8)–(15) A1–A8 진단을 한 번에 하나 비우자 각각 구조 양성 대조 시험 exit 101 (`mutation-A1.log`…`mutation-A8.log`), (16)·(17) 두 validator를 항상 Ok로 바꾸자 각각의 PC가 FAIL·verify exit 1 (`validator-mutations.log`), (18) Turso 서비스를 playwright로 바꾸자 self-test exit 1 (`compose-mutation.log`), (20) 홈 rsx에 Planted text를 심자 `home.rs:207 T1 Planted text`·exit 1 (`text-mutation.log`). 모든 저장소 변이·임시 시험 hook은 복원했고 experience-check·verify·fmt를 다시 통과했다. (1)–(3), (5의 키보드 helper 부분), (19)는 브라우저 금지로 실행하지 않았다; 새 스펙의 실패/제거 후 통과 양성 대조가 실행 근거를 제공하도록 구현돼 있다.
+- STOP 결과: **S1** markup/DESIGN 클래스만으로 해결, 토큰 값/서버 경계 승인 불필요. **S2** 러너 실행이 없어 한계 발생 미관측; 기본 (a) 캐시 선택은 실제 한계가 발생할 때 적용한다. **S3** 브라우저 미실행이라 flake 미관측; retry/timeout 설정은 늘리지 않았다. **S4** 12.19의 전체 범위·OfficialContent 이행 상태를 그대로 묶었고 19 rules / 2321 items를 확인했다. **S5(a)** 결정 wording context h4→h3, 산출물 lineage h5→h4, 공용 permission heading h4→h3, premise anchor에 link-control을 적용하고 설정/전달/공유 구조 시험을 같은 제목 수준으로 이행했다. 기본안 1–14를 유지했고 추가 미승인 결정은 없다.
+
+
 ## Plan Change Log
 
 - 2026-11-15 계획 결정: 사용자 — 기본안 1–14 승인, 위험도 high, STOP 없음(빌드 중 S1–S5 제외). 12.19 계획 승인(S1 (a): 12.19가 `official.rs`를 이행; S2 (a): 도메인 문장의 텍스트 전용 예외) — 이 계획의 12.19 의존 이름과 STOP S4 기본값에 맞음.
 - 2026-11-20 사실 재기준화: HEAD `0ad5cc2`에서 선행 12.10·12.19 및 나머지 의존 이름·줄을 소스로 재확인하고 Code Map·의존 이름·G1/G4/G6 작업 목록을 현재 이름으로 맞췄다. 작업 모드 하네스·held 입력·announce·폼 결과·AD-8 helper, machine_text의 JS 9종·모듈 접두 상수·빈 id 생략·DESIGN 전용 CSS, 경험 검사 19규칙/2321항목과 cfg/eval/CSS/모듈 소유권 예외를 반영했다. compose 게이트 단계·환경·CI에 옮길 임시 빌드 입력과 --list 더미 환경, 알려진 flake 목록·재시도 금지, 현재 243/80 → 계획 후 249/81 수치, 문서 줄·카탈로그 다음 인덱스 2102를 보정했다. 동결 intent·기본안 1–14·S1–S5는 그대로다. 새 STOP 없음. 빌드·Docker·Playwright·검사 실행·커밋은 하지 않았다.
 
 ## Review Triage Log
+
+- **새 STOP 해결 — baseline 재고와 scope 확장(2026-11-20, Main 승인).** 계획의 고정 sleep 0개 가정과 달리 `app-shell.spec.ts`에 500ms, `handoff-delivery.spec.ts`·`handoff-preview.spec.ts`에 각 1000ms sleep이 이미 있었다. 게이트 자신의 규칙을 위반한 채 둘 수 없어 두 handoff 파일을 명시적으로 범위에 더하는 승인을 받았다. 셸은 `mainSettled`의 두 단계 router focus, 전달은 export를 포함하는 settled reflected read와 실제 record 상태, 미리보기는 완료 응답·pending 상태·렌더 프레임으로 바꾸었고 기존 부재/바이트/포커스 단언은 유지했다. 미리보기 pending의 가시 양성 대조도 더했다. 브라우저 재실행은 오케스트레이터 소유다.
+- **retry 철자 해석(같은 승인).** 금지는 Playwright retry 설정/flake 재시도 정책이다. 기존 시험 제목·주석·단언의 “retries” 단어는 설정이 아니므로 이름을 바꾸지 않았다. 최종 재고는 `exclude:`·`waitForTimeout`·`retries:` 설정을 검사하여 0개였다.
+- **실행 순서 보정.** 파일 소유가 겹치지 않는 G2/G3/G5와 reporter 구현은 병렬 작성했고 통합 뒤 허용된 좁은 검사만 한 cargo씩 실행했다. 이전 243/80 단계별 listing 대신 완료 트리 249/81을 한 번 수집했다. 브라우저/compose 실행·CI runner 관측은 금지 사항에 따라 하지 않았다. 고정 intent와 차단 기준은 바꾸지 않았다.
+
+### Review round 1 — F1–F8 (2026-11-20)
+
+- **F1 (P1) — 주목 읽기의 lazy 활성화 경계.** `visitGateScreen`은 실제로 주목을 여는 홈·개요·영향에서만 응답을 기다린다. 근거·이해·결정·개념·산출물·전달·고객 중계·설정의 직접 방문은 존재하지 않는 요청을 기다리지 않는다. 계약 보고의 14개 화면 행 단언은 유지했다.
+- **F2 (P1) — 열면서 바뀌는 locator의 인덱스.** 닫힌 요소 목록의 `.all()` 대신 상태와 무관한 selector의 실제 ElementHandle을 고정해 클릭·검증한다. sweep 뒤 모든 사용 가능한 공개가 열렸는지 따로 단언한다(막힌 opener는 이유가 실제로 보여야 한다). 기존 여섯째 시험에 형제 버튼 3개·중첩 native 공개 2개를 심어, 처음에는 완전 전개 단언이 실패하고 전개 후 정확히 5개가 열리는 양성 대조를 넣었다.
+- **F3 (P2) — 휴대폰의 내용 있는 펼친 상태.** 주 흐름과 나머지 영역의 내용 있는 시나리오는 각각 1440×900·390×844에서 기본/펼친 상태를 모두 잰다. 실제 viewport에서 얻은 측정 표를 독립적인 계약 치수와 대조해 한 폭을 빼면 실패한다. `isMobile` 휴대폰 sweep도 비어 있지 않은 공식 결정·주장/이의/자료·개념/관계·산출물/전달·고객 질문을 쓰며, 주요 행동·모든 공개·개인 패널·공유 미리보기와 opener/region 양성 대조를 포함한다.
+- **F4 (P2) — HTTP 완료와 화면 적용의 구별.** 주목의 ready 응답 뒤 loading 문구가 사라지고 실제 가시 item key 목록이 반환된 항목과 같아질 때까지 기다린다. 개요는 첫 항목과 나머지 목록을 따로 확인하고, 빈 경우에는 각 표면의 로드된 빈 상태 문장도 보여야 한다. 응답만 도착한 로딩 화면으로 예산을 재지 않는다.
+- **F5 (P2) — 편집 취소와 응답 소비의 구별.** 전달 프레임은 보낸 미리보기 중 아직 소비하지 않은 응답 수를 실제 상태로 유지한다. 편집은 표시 pending만 없애고 이 수를 없애지 않으며, 늦은 응답을 소비할 때에만 감소한다. held-response 양성 대조는 편집 뒤에도 1임을 확인하고 해제 뒤 0이 된 다음 기존 결과/번들 부재·바뀐 목적 단언을 검사한다. 세 프레임의 스케줄링 여유 대기는 제거했다.
+- **F6 (P2) — 알림으로 시작한 실제 읽기의 적용.** `PanelSnapshot`은 성공한 요청이 실제로 사용한 notification minimum을 보관한다(이전 snapshot은 새 minimum으로 다시 이름 붙이지 않음). 전달은 실제 새 minimum의 ready 읽기를 잡아 보류하고, 그동안 화면은 이전 minimum인 양성 대조 뒤 해제하여 같은 요청 minimum과 reflected cursor의 적용을 기다린다. 명령 응답·독립 SSE probe만으로 통과하지 않으며, 매번 새로 암호화되는 receipt/SSE cursor 문자열을 같다고 가정하지 않는다. 기존 stale 없음·바이트 동일 단언은 유지했다.
+- **F7 (P2) — 문구 맥락의 중첩 제목.** 화면의 문구 맥락은 h3, h3 미리보기 안은 h4, h4 이전 버전 안은 h5로 호출자가 명시한다. 미리보기의 `Agreed by`는 h4 형제로 유지한다. 세 배치의 정확한 제목 수준·순서를 SSR 회귀 시험으로 대조한다.
+- **F8 (P2) — 자료 안 권한 패널의 중첩 제목.** `PermissionPanel`은 화면 수준 h3와 자료의 h3 제목 아래 h4를 구별한다. 실제 자료 caller가 중첩 수준을 선택하며 공용 패널의 양쪽 배치와 자료의 실제 렌더에 각각 강한 SSR 단언을 둔다. 문구·클래스·id·행동·요청 상태는 바꾸지 않았다.
+
+- **라운드 1 검증 완료.** 로그 루트 `/tmp/ideapot-1212-review1-20261120`, 전체 명령·종료 코드·초·경로는 `results.tsv`. 아래는 복원된 최종 코드의 결과이며 앞 Implementation Notes의 첫 구현 수치를 대체한다. 새 문구 맥락 enum 한 항목으로 scoped items는 2321→2322지만 19개 규칙과 전체 제품 범위는 그대로다.
+
+| 검사 | 최종 결과 | 초 | 로그 |
+|---|---|---:|---|
+| web server lib | exit 0, **1227 passed / 0 failed** (compile 45.43s, 시험 0.74s) | 46 | `web-lib-restored.log` |
+| `a11y_shell_keyflow topic_screen` | exit 0, **79 passed / 0 failed**, 사안 시험 11개 전부 ok | <1 | `web-filters-restored.log` |
+| experience-check / self-test | 각각 exit 0, **0 violations / 2322 scoped items**, **19 rules** 통과 | 8 / <1 | `experience-restored.log`, `experience-self-restored.log` |
+| verify | exit 0, 새 a11y·CI 가드/PC 포함 **ALL GUARDS PASSED** | 55 | `verify-restored.log` |
+| fmt check | exit 0 | 2 | `fmt-restored.log` |
+| workspace all-targets clippy (pg+turso, `-D warnings`) | exit 0, 경고 0 | 25 | `clippy-native.log` |
+| wasm32 web clippy (`-D warnings`) | exit 0, 경고 0 | 16 | `clippy-wasm.log` |
+| check:helpers / self-test | 각각 exit 0, **0 violations / 81 files**, R1–R8 통과 | 각각 <1 | `helpers-final.log`, `helpers-self.log` |
+| report:self-test | exit 0 | <1 | `reporter.log` |
+| full dummy-env listing | exit 0, **249 tests in 81 files** | 2 | `list.log` |
+| touched TS strict tsc | exit 0, **진단 0 / 14 files** | 2 | `tsc-final.log` |
+| 금지 옵션·구조 selector·root target 재고 | exit 0, 각각 **0개**, 저장소 루트 target 없음 | <1 | `inventory.log` |
+
+- **가드 제거 증거.** F5에서 stale 응답의 소비 감소를 generation 거절 뒤로 옮기고, F6에서 성공 snapshot의 minimum을 버리고, F7에서 미리보기 맥락을 h3로 되돌리고, F8에서 중첩 권한 제목을 h3로 되돌리는 네 독립 변이를 함께 심었다. 전체 lib는 **1222 passed / 5 failed, exit 101**로 정확히 미리보기 소비·알림 읽기 minimum·문구 제목·공용 권한 제목·실제 자료 제목의 회귀 단언이 실패했다(`review-mutations.log`). 네 변이를 모두 복원한 뒤 위 전체 좁은 검사 세트를 다시 통과했다. 처음 fmt의 3개 모양 차이도 고쳤다. F1–F4의 브라우저 실행/변이는 금지되어 실행하지 않았으며, 완전 전개 5개·독립 양 폭 coverage·로드된 주목 item/빈 상태의 실제 브라우저 양성 대조는 기존 여섯 시험 안에 구현했다. Docker/브라우저/compose 실행을 했다고 주장하지 않는다.
+- **경계·STOP.** S1은 web 내부 실제 상태·마크업·시험만으로 해결했고 서버·wire·토큰·카탈로그·정적 검사 규칙/범위는 변경하지 않았다. S5는 무조건 h3가 아니라 호출 위치에 맞는 h3/h4/h5로 해결했다. S2·S3 러너/flake 관측은 브라우저 미실행으로 여전히 없고, S4의 12.19 전체 범위를 유지했다. 새 미해결 STOP·재시도·timeout 증가·단언 완화·stage/commit/push는 없다. baseline_revision과 동결 계약·기본안은 유지했다.
+
+### Review round 2 — G1–G2 (2026-11-20)
+
+- **G1 (P2) — lazy 전개는 실제 내용 적용까지 기다림.** 모든 열린 opener는 자신의 busy 상태와 실제 `aria-controls` 영역의 존재·가시성·busy 종료를 확인한다. 새로 누른 opener와 이미 열린 opener 둘 다 같은 검사를 거친다. 자료 내용의 `aria-busy`는 effect 시작 전 공백도 바쁨으로 표현하고 실제 응답 적용/거절 뒤에만 정착한다. 기존 desktop 근거 시험 안에서 실제 자료 응답을 붙잡은 채 `expandEverything → bodyFloor` 경로가 정해진 조건 대기에서 끝나지 못함을 확인하고, 해제 뒤 시드 본문·이미 열린 전개·전체 바닥의 통과를 대조한다. 여섯 시험 수와 timeout은 유지한다.
+- **G2 (P2) — 전역 resync가 delivery fence를 대신하지 못함.** 기존 `captureSources`가 앱 자체 native EventSource의 신뢰된 change frame을 실제 앱 listener에 전달한 뒤 기록한다(독립 fetch probe와 구별). fence 설치 뒤 그 사안의 실제 delivery payload cursor와 **정확히 같은 minimum**인 요청만 붙잡고 같은 cursor가 적용 snapshot에 도착해야 한다. resync·다른 사안·다른 cursor의 음성 대조와 실제 delivery의 양성 대조를 둔다. `deliveries()`는 교차 확인만 남긴다. 붙잡힌 동안 다른 정당한 resync가 적용될 수 있으므로 과거 snapshot minimum의 불변을 가정하지 않고 **그 delivery minimum은 아직 적용되지 않았음**을 검사한다. 해제 뒤 exact minimum + reflected cursor 적용 단언은 그대로 강제한다.
+
+- **연결의 양성 선행 조건.** export 전에 앱 자체 native 연결이 첫 resync를 받았음을 조건 대기로 확인한다. 명령 뒤 처음 연결해 covering resync만 받는 경우를 delivery 처리로 오해하지 않으며, 실제 delivery 관측·정확한 요청 minimum·정확한 적용 minimum의 세 단계를 모두 강제한다.
+- **라운드 2 최종 검증.** 로그 루트 `/tmp/ideapot-1212-review2-20261120`; `results.tsv`에 모든 실행의 종료 코드·초·로그 경로가 있다. 최종 결과는 다음과 같고 모두 exit 0이다.
+
+| 검사 | 최종 수치 | 초 |
+|---|---|---:|
+| web server lib | **1227 passed / 0 failed** | 46 |
+| `a11y_shell_keyflow topic_screen` | **79 passed / 0 failed** (사안 11개 포함) | <1 |
+| experience-check | **0 violations / 2322 scoped items** | 8 |
+| experience-check self-test | **19 rules** 통과 | <1 |
+| verify | **ALL GUARDS PASSED** | 55 |
+| fmt check | 통과 | 2 |
+| workspace all-targets pg+turso clippy | 경고 **0** | 25 |
+| wasm32 web clippy | 경고 **0** | 15 |
+| check:helpers / self-test | **0 violations / 81 files**, **R1–R8** 통과 | 각각 <1 |
+| report:self-test | 통과 | <1 |
+| full dummy-env list | **249 tests / 81 files** | 1 |
+| strict touched-file tsc | **0 diagnostics / 14 files** | 2 |
+| 금지 옵션·구조 selector·root target 재고 | **0 findings**, 저장소 루트 target 없음 | <1 |
+
+- **가드/대조 실행 증거.** 저장소의 실제 TS 함수 선언을 기존 `/tmp/tsenv` TypeScript로 컴파일한 격리 Node VM 실험에서 G1 적용 predicate **6/6**, G2 정확한 delivery predicate **6/6** 대조가 통과했다(`predicate-controls.log`). G1 opener busy·region busy, G2 kind·topic·exact cursor의 다섯 조건을 메모리에서 각각 제거하면 **각각 1개씩 기대한 대조 실패**가 났다. 이는 모의 DOM/순수 predicate의 증거이지 브라우저 실행 증거가 아니다. Rust에서는 effect 시작 전 busy 분기를 제거했을 때 실제 `a_material_body_read_answers_only_its_own_opening` 단언이 실패했다. 그 첫 변이 실행은 **1225 passed / 2 failed, exit 101**였으며, 나머지 하나는 새 SSR 단언이 잡은 bool aria 속성의 따옴표 모양 차이였다(`material-mutation.log`). 분기를 복원하고 aria 값을 기존 관례의 문자열 `"true"/"false"`로 바꾼 뒤 lib **1227/0**을 통과했다. 초기 tsc의 ElementHandle generic 진단 2개와 fmt의 assert 모양 차이 1개도 고쳤고 최종 검사는 위와 같이 깨끗하다.
+- **미실행과 경계.** 실제 held-material/floor 경로와 native delivery fence의 브라우저 대조는 구현·목록 수집·타입 검사만 했으며 실행하지 않았다. Docker·compose·브라우저 실행은 오케스트레이터 몫이다. 새 STOP 없음: S1은 web의 의미 있는 aria 상태만 변경, S2·S3 실행 관측 없음, S4의 19개 전체 제품 규칙/범위 유지, S5의 이전 문맥별 제목 수정을 유지한다. 기본안 1–14·baseline_revision·동결 계약은 그대로다. stage/commit/push, 새 의존성·카탈로그 키·timeout 증가·재시도·단언 완화는 없다.
+
+### Gate repair — K1–K5 (2026-11-20)
+
+- **실행 근거(오케스트레이터).** 비 e2e 단계는 모두 녹색. PG는 **231 passed / 16 failed / 2 did not run**, Turso는 **233 / 14 / 2**였다. 원본 `/tmp/ideapot-1212-gate/e2e_{pg,turso}.log`와 남아 있는 error-context를 읽었고 지우지 않았다. 공통 14건과 PG 보조 패널 1건을 아래 원인으로 고친다. 알려진 PG `invariant-impact:33` goto flake는 요청대로 건드리지 않는다.
+- **K1 — caret와 컨트롤 상자의 스크롤을 구별.** floor는 focus 뒤 상자가 창과 조금이라도 겹치기만 하면 중심을 hit-test했으므로, textarea의 native caret 스크롤로 중심이 창 밖에 남으면 `elementFromPoint`가 null이었고 `.screen` 스크롤포트 밖이면 셸 header가 잡혔다. `null`을 통과시키거나 textarea를 빼지 않고 모든 포커스된 컨트롤 상자를 각 스크롤포트 중앙으로 가져온 뒤 같은 viewport·hit-test·clip·outline 검사를 한다. 실제 header/덮개가 계속 덮으면 여전히 실패한다. primary와 덮개 대조도 같은 중앙 정렬을 사용하여 불일치한 위치를 재지 않는다. 기존 여섯째 시험에 양 폭의 비어 있는 실제 클래스 textarea 통과→덮개 실패→해제 통과를 더했다.
+- **K2 — canonical 이름을 사용하는 클린 컷오버.** 실제 표의 `Record claim`·`Propose decision wording`은 있었지만 새 primary 표가 opener 문구인 `Record a claim`·`Propose a decision wording`을 넘겼다. Main 승인대로 두 caller만 canonical 키로 옮기며 중복 alias를 만들지 않는다. gate inventory는 14개 primary factory를 전부 만들고 유일한 null은 refused임을 대조하며 미등록 이름은 여전히 거절해야 한다. 기존 caller 재고도 아래 검증 로그에 남긴다.
+- **K3 — 존재 조건을 구조로 오해하지 않음.** HEAD `ChangeRow`의 S-07 링크는 `change.my_understanding`이 있을 때만, S-08 링크는 current/reconsideration이 있을 때만 나온다. 실패 snapshot은 기록된 원인의 변화와 current 자체가 없었으므로 문구 변경 문제가 아니다. Main 승인대로 실제 화면에 있는 `Register execution` 폼 opener를 primary로 삼고 조건부 링크를 심지 않는다. 남은 inventory의 조건부 주요 행동은 실제 시드(결정의 statement/proposal·개요 next-step/fallback·공유 전 문답)가 조건을 만들거나 명시한 대안을 선택한다.
+- **K4 — 실제 home 링크와 맞는 방문 경로.** 홈의 topic-list는 `InAppLink::follow_in_app`가 아니라 Dioxus `Link`이므로 그 클릭에 `mainSettled`의 이중 focus 예약을 요구하지 않는다. 실제 링크 href에서 사안을 읽어 다른 계약 행과 같은 `visitGateScreen`의 준비된 문서 방문으로 재며, 예산 helper 안의 실제 skip-link→main→Tab 단언은 유지한다. 가짜 focus를 주거나 focus 단언을 느슨하게 하지 않는다.
+- **K5 — route 소유와 해제의 순서.** WeakSet으로 같은 Route의 handler 진입을 한 번만 소유하며, 같은 delivery minimum으로 병행하는 읽기도 gate를 우회하지 못한다. release는 멱등이고 응답 처리의 완료를 기다린 뒤 정확한 handler만 unroute한다. 오류를 catch해 버리거나 private Playwright 상태를 읽지 않으며 실제 delivery cursor의 요청·적용 단언도 유지한다.
+
+- **최종 좁은 검사.** 로그 루트 `/tmp/ideapot-1212-gaterepair-20261120`, 각 실행의 종료 코드·초·경로는 `results.tsv`. 아래 최종 결과는 모두 exit 0이다.
+
+| 검사 | 최종 수치 | 초 |
+|---|---|---:|
+| web server lib | **1227 passed / 0 failed** | 49 |
+| `a11y_shell_keyflow topic_screen` | **79 passed / 0 failed**, 사안 11개 포함 | 1 |
+| experience-check / self-test | **0 violations / 2322 scoped items**, **19 rules** 통과 | 7 / <1 |
+| verify | **ALL GUARDS PASSED** | 56 |
+| fmt check | 통과 | 2 |
+| workspace all-targets pg+turso clippy | 경고 **0** | 1 |
+| wasm32 web clippy | 경고 **0** | <1 |
+| helpers / self-test / reporter self-test | **0 violations / 81 files**, **R1–R8**·reporter 통과 | 각각 <1 |
+| full dummy-env list | **249 tests / 81 files** | 1 |
+| strict touched-file tsc | **0 diagnostics / 14 files** | 1 |
+| 금지 옵션·구조 selector·root target 재고 | **0 findings**, 저장소 루트 target 없음 | <1 |
+
+- **lookup 재고·가드 증거.** 실제 선언을 컴파일한 격리 실험에서 **14/14 primary factory**(13개 행동 + refused null)와 미등록 이름 거절을 확인했다. 81개 spec 전체의 **182개 formOpener callsite / 46개 해석된 이름 / 48개 번호 템플릿 평가**, 미해석 generic/config **0개**를 확인해 이행된 12개 spec보다 넓게 대조했다(의도적인 미등록 이름 음성 대조는 따로 취급). 두 잘못된 opener 키를 각각 복원하면 실제 lookup이 각각 실패했다. K1의 실제 측정 함수를 모의 geometry로 돌리면 빈 필드의 창 아래/스크롤포트 위 두 경우는 통과하고 covered·off-screen·clipped 세 경우는 계속 실패하여 **5/5**였다. 중앙 정렬을 빼면 앞의 두 실패가 돌아왔다(**2/2**). K5의 실제 helper를 모의 Route로 돌려 중복 진입 1회 소유·동일 minimum의 병행 응답 보류·resync 통과·멱등 release·fulfill 뒤 unroute의 **5개 대조**가 통과했고, 소유 가드를 빼면 중복 fetch/double fulfill을 잡았다. 로그 `controls-verified.log`; 저장소 변이는 없고 실험 스크립트는 삭제했다.
+- **검증 환경 보정.** 첫 listing은 기존 gate 출력에 reporter가 쓸 수 없어 EACCES(exit 1)였다. 파일 권한을 바꾸거나 기존 실패 증거를 지우지 않고 같은 reporter·전체 dummy env에 `--output=/tmp/ideapot-1212-gaterepair-20261120/list-results`만 주어 다시 수집해 exit 0·249/81을 얻었다. 격리 실험의 중간 VM/모델/이름 해석 오류도 고친 뒤 위 대조를 통과했으며 중간 종료 코드는 ledger에 남았다. 실제 브라우저 좌표 추적·새 textarea 대조·수정된 budget 방문·delivery fence의 재실행은 하지 않았다. K1의 좌표 원인 설명은 제공된 null/header hit·측정 코드·스크롤 CSS에서 도출한 진단이며 실제 재실행으로 확정했다고 주장하지 않는다.
+- **STOP·경계.** S1은 helper 측정·정확한 inventory 수정만으로 해결(제품 마크업·토큰·카탈로그 변경 없음). S2 runner 한계 관측 없음. S3은 제공된 gate의 실제 helper 오류를 상태/소유 순서에서 고쳤고 알려진 invariant goto flake는 그대로다. S4의 전체 규칙/범위와 S5의 이전 제목 수정을 유지했다. 새 STOP·미승인 결정 없음; Main이 K2 canonical cutover·K3 실제 primary를 승인했다. 기본안 1–14·동결 계약·baseline_revision 유지, stage/commit/push·재시도·timeout 증가·단언 완화 없음. PG/Turso의 최종 통과는 오케스트레이터의 좁은 재실행 결과를 기다리며 아직 주장하지 않는다.
+
+### Narrow gate repair — L1–L2 (2026-11-20)
+
+- **재실행 근거.** Main의 PG/Turso 좁은 재실행에서 이전 기존 스펙은 양쪽 **42/42** 통과해 K1/K2/K4/K5를 확인했다. 남은 세 경험 바닥 시험의 공통 L1/L2를 수정한다. `/tmp/i1212-r2.out` 및 최신 error-context의 실패 블록을 읽었고 지우지 않았다.
+- **L1 — 제품 id 누출이 아닌 fixture의 authored marker.** `setupDecisionTopic`의 `randomUUID()`(UUIDv4)를 `seedPremiseClaims`가 자료 제목·주장/조건 등 실제 작성 문구에 넣는다. 펼친 자료의 `SourceRecord`는 `aria-labelledby`로 그 제목을 접근 가능한 이름으로 쓰므로, 같은 이름 행동의 조상 맥락에 fixture UUID가 따라왔다. 실패한 v4 marker는 사안/기록의 v7 id가 아니다. Main 승인대로 두 caller가 `fixture.unique`를 명시하고, collector는 이름·맥락을 grouping/attachment하기 **전에 그 정확한 작성 marker만** 지운다. 제품 표시 문구는 바꾸지 않고 임의 UUID 정규식 삭제·허용 id 추가도 하지 않는다. `onlyIds(report, "same-named actions", [])`는 그대로여서 예상하지 못한 id는 여전히 실패한다.
+- **L2 — 문구/aria-controls가 아니라 sibling scope.** 실제 opener는 catalog의 **`Register an execution`**, canonical form은 **`Register execution`**, 제어는 기존 `FormDisclosure`의 aria-controls가 맞다. `ImpactArea`는 `#impact-review` div를 닫은 **뒤** sibling `ExecutionsSection`을 렌더한다. 따라서 기존 `fillRegistration`과 같은 **`executions(page)`**에서 `formOpener`를 찾는다. `readyImpact`도 이미 두 sibling 읽기의 적용을 모두 기다린다. present·visible 후 floor의 양성 대조는 유지하며 Rust/제품 마크업 수정은 없다.
+
+- **최종 정적 검사.** 로그 루트 `/tmp/ideapot-1212-narrowrepair-20261120`; `results.tsv`에 실행별 종료 코드·초·로그 경로를 기록했다. `check:helpers` **exit 0 / 0 violations / 81 files**(<1s), self-test **exit 0 / R1–R8 통과**(<1s), 전체 dummy-env listing **exit 0 / 249 tests / 81 files**(1s), 기존 `/tmp/tsenv` strict tsc **exit 0 / 0 diagnostics / 14개 ticket-touched TS 파일**(2s), 금지 옵션·구조 selector **0 findings**, 루트 target 없음. 기존 gate 증거를 보존하기 위해 listing의 기존 reporter 출력만 이 로그 루트의 `list-results`로 격리했다.
+- **대조·가드 증거.** 실제 TS 선언을 컴파일한 Node VM에서 ancestor 이름·aria-describedby·grouping 전 button 이름의 정확한 marker 정리 **3/3**, 예상하지 못한 UUIDv7의 실제 strict onlyIds 거절 **1/1**, 실제 primary factory의 executions sibling/canonical 이름 **2/2**를 확인했다(`controls-final.log`). marker 제거를 빼면 원래 scanner 실패가 돌아오고, scanner를 빼면 예상하지 못한 id의 거절 대조가 실패하며, scope를 impactReview로 돌리면 sibling 대조가 실패했다. 세 변이는 메모리 안에서만 했고 저장소 소스는 변이하지 않았다. 첫 모의 DOM의 빈 id 조회를 잘못 흉내 낸 실험 오류는 고친 뒤 통과했다.
+- **경계·상태.** Rust/제품 코드·의존성·카탈로그·golden을 바꾸지 않아 이번에는 요청한 정적 e2e 검사만 실행했고 Rust 검사를 반복하지 않았다. Docker/브라우저 재실행·stage/commit/push 없음. S1–S5의 이전 해결과 기본안 1–14·baseline_revision·동결 계약을 유지하며 새 STOP은 없다. Main 승인 L1/L2를 반영했고 plan은 built다. 수정된 세 경험 바닥 시험의 실제 PG/Turso 통과는 오케스트레이터의 다음 좁은 실행 몫이며 아직 주장하지 않는다.
+
+
+
+
+
+
+
+
+
 
 ## Design Notes
 
@@ -155,9 +292,9 @@ type BudgetEntry = { screen: GateScreen; condition: "contract" | "spec"; origin:
 | helper | 뜻 |
 |---|---|
 | `GATE_SCREENS` | 고정 토큰 목록: `sign-in`, `home`, `not-found`, `topic-refused`, `topic-overview`, `topic-evidence`, `topic-understanding`, `topic-decision`, `topic-concepts`, `topic-impact`, `topic-artifacts`, `topic-handoff`, `topic-client-relay`, `topic-settings`(12.18 `NAMED_COMPONENT_SCREENS`의 화면 키와 대조하는 시험 줄을 테스트 2·3에 둠 — 표가 낡으면 실패) |
-| `primaryActionOf(page, screen)` | 표면별 주요 행동 Locator 한 곳: `sign-in` `Sign in` 버튼, `home` `Open a topic`, `not-found` `Go to the home page`, `topic-refused` 없음(`null` — 바닥만), 개요 다음 한 걸음 링크(없으면 `Open Evidence and claims` — 확인(HEAD) topic-screen.spec :90–96), 근거와 주장 `Record a claim` 여는 버튼, 이해 `Check understanding` 여는 버튼, 결정 `Your statement`(결정 없으면 `Propose a decision wording`), 개념 `Create concept`, 영향 `Open understanding and stance` 링크(impact-area.spec :224·:229), 산출물 `Generate an artifact draft` 여는 버튼(artifactForm, artifact-area.spec :172·:175), 전달 `Choose the handoff` 여는 버튼(handoffForm, :325·:332), 고객 중계 `Add a question for the client` 여는 버튼(poseForm, client-relay-settings.spec :125·:131), 설정 `Your notification settings` 여는 버튼(notificationForm, :559·:563) |
-| `expandEverything(scope)` | `scope` 안 보이는 `button[aria-expanded="false"]`(nav 토글 `Open navigation`, 보조 패널 토글 `Private questions`, 작업 모드 `#work-mode-switch` 제외 — 이 셋은 따로 연다)를 차례로 누르고 각자 `aria-expanded="true"`를 기다린 뒤, 닫힌 `details`를 모두 연다(`summary` 클릭, `open` 기다림); 새로 나타난 여는 버튼까지 상한 3회 반복; 연 수를 돌려줌(0이면 그 화면 단언에 기록) |
-| `sameNamedActions(page, screen, testInfo)` | 위 "같은 이름 행동" |
+| `primaryActionOf(page, screen)` | 표면별 주요 행동 Locator 한 곳: `sign-in` `Sign in` 버튼, `home` `Open a topic`, `not-found` `Go to the home page`, `topic-refused` 없음(`null` — 바닥만), 개요 다음 한 걸음 링크(없으면 `Open Evidence and claims` — 확인(HEAD) topic-screen.spec :90–96), 근거와 주장 `Record a claim` 여는 버튼, 이해 `Check understanding` 여는 버튼, 결정 `Your statement`(결정 없으면 `Propose a decision wording`), 개념 `Create concept`, 영향 `Register execution` 폼의 `Register an execution` 여는 버튼(조건부 S-07/S-08 링크와 구별), 산출물 `Generate an artifact draft` 여는 버튼(artifactForm, artifact-area.spec :172·:175), 전달 `Choose the handoff` 여는 버튼(handoffForm, :325·:332), 고객 중계 `Add a question for the client` 여는 버튼(poseForm, client-relay-settings.spec :125·:131), 설정 `Your notification settings` 여는 버튼(notificationForm, :559·:563) |
+| `expandEverything(scope)` | 상태와 무관한 opener 정체성을 보관한 채 보이는 닫힌 버튼(nav·보조 패널·작업 모드 제외)을 차례로 누른다. 각 `aria-expanded="true"` 뒤 opener와 실제 `aria-controls` 영역의 busy 종료·존재·가시성으로 lazy 내용 적용까지 기다린다. 닫힌 native details도 열고, 새 opener까지 상한 3회 반복하며 마지막에는 이미 열려 있던 lazy 영역도 같은 적용 검사를 거친다. 연 수를 돌려준다. |
+| `sameNamedActions(page, screen, testInfo, unique)` | 위 "같은 이름 행동": fixture.unique만 실제 작성 문구에서 grouping/attachment 전에 제거하고 보고의 UUID 허용 집합은 계속 빈 집합이다. |
 | `bodyFloor(page, present)` | `expectExperienceFloor(page.locator("body"), { present })` — 게이트의 범위 한 곳 |
 
 **새 스펙 `e2e/experience-gate.spec.ts`(테스트 6개, 영어, 시간 대기 없음, 긴 테스트는 `test.slow()`).**
@@ -289,3 +426,13 @@ type BudgetEntry = { screen: GateScreen; condition: "contract" | "spec"; origin:
 - **S5 — 구조 규칙 A6(제목 수준)·A1(id 중복)이 넓은 마크업 변경을 요구한다**(여러 영역의 제목 체계). (a) 마크업을 고친다(제목 수준·id) — **기본**, Notes에 범위; (b) 규칙을 경로 층만으로 좁힘 — 사용자 결정.
 
 **의존 이름(모두 확인(HEAD) `0ad5cc2`; 새 G1–G5 이름만 plan-only).** 정확한 줄은 위 Code Map. 12.16: `routes.impact`·`TopicArea` "impact"·`readyImpact`·`impactReview`; 12.20: `attention`·`attentionItems`·`onlyTopicAndLinks`(정확 href만 면제, 보고에는 면제 없음), attention exclude 제거 완료. 12.17: `routes.artifacts`·`routes.handoff`·`readyArtifacts`·`readyHandoff`·`artifactPanel`·`artifactForm`·`handoffForm`; 12.18: `routes.clientRelay`·`routes.sharingSettings`·`readyClientRelay`·`readySettings`·`NAMED_COMPONENT_SCREENS`·N1/N2·`poseForm`·`notificationForm`. 12.10: `workMode` :4750·`workModeState` :4751·`workModeAnnounce` :4753·`workModeSwitch` :4754·`WORK_MODE_COOKIE` :4746·`switchToSimpleView` :4780·`switchToFullWork` :4799·`workModeFloor` :4881; 쿠키 없음은 전체작업. `work-mode.spec.ts` 테스트 2 :94·3 :166은 기존 support 시드 helper를 조합한다(새 공용 "표면 시드 helper"가 따로 생긴 것은 아님). SSR은 `render_routed_in` :109, topics도 필요하면 `render_routed_with_mode` :118, `ModeHarness` :706을 재사용. `held_by_*`는 home :113, attention :522, agreement :32, agreement_forms :766, handoff_forms :552, expert_records :173, online_material :741, private_facilitator :95, sharing_preview :344, wording_suggestions :92에 있다(모두 crates/web/src/*.rs). 12.19: 전체 제품 모듈 경험 검사·`PRESERVED_LEGACY`·`CATALOG_FILES`·`machine_text.rs`(T4만)·C6/T5/M1/M2/LEGACY·`OfficialContent` 이행 완료. `residual-cleanup.spec.ts` :21 `seedResidualScanAccount`(support :1440)가 격리된 `residual_scan_*` 계정을 쓴다. 12.19는 check-helpers·a11y 게이트·워크플로·예산 helper를 바꾸지 않았다.
+
+## Auto Run Result
+
+- 결과: 12.12 구현 완료. baseline `1d7ee58`.
+- 변경 요약: 경험 게이트 — 전 표면 경험 단언(기본·확장 상태, 390×844 실제 모바일 컨텍스트 포함), 기본 보기 예산 보고(`experience-report.mjs`), 사안 화면 a11y 게이트(A1–A8 스캐너 + 공유 SSR 하네스, 화면 11테스트), CI compose e2e 잡(레포 커밋 `compose-e2e.sh`·`compose-gate-override.yml`·`Dockerfile.gate`, PG·Turso 매트릭스, /tmp 워크어라운드 의존 제거), 새 `experience-gate.spec.ts`(6 tests)와 support.ts의 screenFloor/expandEverything(안정 신원으로 모든 공개 열림 단언)/visitGateScreen(attention 활성 화면에서만 대기, 적용된 DOM 대기)/알림 커서 정확 일치 울타리. 게이트 스펙의 제외 목록 전면 제거. e2e 249 tests / 81 files.
+- 리뷰: 4관점(F1–F8: attention 대기 화면 목록, 공개 확장 안정성, 390 확장 상태, 렌더된 attention 대기, 미리보기·전달 응답 소비 동기화, 중첩 제목 수준) + 패치 검증 2회(G1–G2: 확장 영역 lazy 콘텐츠 적용 대기·정확한 전달 알림 커서, materials `aria-busy`) + 게이트 실패 수정(K1–K5: 스크롤포트 중심화한 플로어 측정, 정규 폼 이름, 실제 존재하는 1차 액션, 예산 탐색의 settled 방문, 라우트 1회 소유) + 표적 재실행 수정(L1–L2: 픽스처 마커만 제거한 sameNamedActions 보고서, executions 형제 스코프).
+- 검증:
+  - 전체 게이트: 비 e2e 전 단계 통과(workspace_test 3744급, conformance, xtask verify, wasm). e2e PG 231/16, Turso 233/14 → 수정 후 표적 재실행: 실패 스펙 11개 PG·Turso 각 42 통과 → experience-gate 잔여 3건 수정 후 PG 6 통과·Turso 6 통과. `invariant-impact:33` PG 게이트 내 실패는 알려진 goto 플레이크(단독 1 통과).
+  - 최종 트리: web lib 1227, a11y/topic 필터 79, experience-check 0/2322 + self-test 19규칙, verify, fmt, clippy pg+turso·wasm 0, check:helpers 0/81 + self-test, reporter self-test, --list 249/81(전체 더미 env), tsc 0. 변이/양성 대증 다수(Triage Log).
+- 한계: 전체 게이트는 K/L 수정 전 트리 기준(표적 재실행으로 마감). F1–F4·G1–G2·K·L의 브라우저 양성 대증은 표적 재실행이 최초 실행. 수동 시각 확인(1440×900, 390×844, `ip_locale=ko`)·CI 런타임(GitHub Actions 실제 구동) 미수행 — CI 잡은 dry-run·셸/컴포즈 검증만.

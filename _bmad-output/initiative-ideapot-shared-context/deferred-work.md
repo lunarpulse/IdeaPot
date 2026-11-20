@@ -83,7 +83,7 @@
 - Decide presence-library retirement in a separate AD; source: `epic-team-demo/story-sse-plan.md`.
 - Implement I7 updates to requirements, constraints, desired outputs and product owner; source: `epic-team-demo/story-tracer-plan.md:159` (no existing entry covers these).
 - Add a CI compose e2e job; sources: architecture Consistency Conventions, UI e2e ("CI runs the compose e2e profile"), and `.github/workflows/ci.yml` (no e2e job).
-  - **Planned (epic-experience-conformance entry 12, 2026-11-12).**
+  - **Resolved (entry 12, 2026-11-20):** `e2e-compose` runs PG and Turso through the repository-owned `e2e/compose-e2e.sh`, with always-uploaded experience reports and logs.
 - Repair the license gate: `cargo about generate --workspace about.hbs` fails on `webpki-roots` 1.0.8 (`CDLA-Permissive-2.0` is not in `about.toml` `accepted`), and `NOTICE` predates the Dioxus migration (it still lists Leptos and no Dioxus crates). Accepting a new license is a policy decision. Found by the refactor sweep (1.13) and present at its baseline `309ba3bf4d63b6706638b0be2f09ee660019f78f`; the sweep only updated the `async-trait` and `syn` lines for its lockfile bump. **Resolved (epic 3 entry 1, 2026-10-28, `df02a42`):** the user accepted `CDLA-Permissive-2.0`, `cfg_block` (turso_core) is clarified as Apache-2.0 in `about.toml` and `deny.toml`, and `NOTICE` is regenerated with the CI-pinned tools; see `epic-inputs-and-change/story-gate-plan.md`.
 
 ## Deferred from: epic-team-demo retrospective (2026-10-24)
@@ -442,6 +442,7 @@
 ## Deferred from: epic-experience-conformance 12.2 review (2026-11-12)
 
 - `e2e/check-helpers.mjs`는 계획대로 줄 단위 정규식이라 같은 결합이 다른 철자로 돌아오면 못 잡는다(작은따옴표·백틱 인자, `page.locator(`와 인자를 여러 줄로 나눔, `const tag = "details"; locator(tag)`, `"data-" + "component"` 연결). 12.12 경험 게이트가 이 검사를 흡수할 때 정적 분석(파싱된 호출과 상수 문자열 해석)으로 올릴지 정한다.
+  - **12.12 result:** dependency-free normalized-text checking now handles quote variants, multiline arguments and literal concatenation, preserving original line numbers and non-vacuity controls. Constant indirection (`const tag = "details"; locator(tag)`) remains an explicitly tested limitation, not a parser dependency.
 
 ## Deferred from: epic-experience-conformance 12.3 experience tracer (2026-11-12)
 
@@ -458,6 +459,7 @@
 - 12.3 항목의 "헤더 chrome(테마 전환·팔레트)은 경험 바닥 단언 밖이다(엔트리 5)"는 12.5로 해소됐다: 그 chrome은 제품에서 노출되지 않고 셸의 모든 행동·링크가 경험 바닥을 통과한다.
 - 거절된 영역 화면의 본문은 읽기 거절을 확인하기 전에 경로의 사안 id로 링크를 만든다(`impact.rs:499`, ~~`artifacts.rs:925-926`~~, ~~`artifacts/handoff.rs:937`~~, ~~`concept.rs:996`~~, ~~`client_relay.rs:1398`~~). 접근할 수 없는·없는·형식이 틀린 id의 전체 HTML이 셸 밖에서 다르다(존재 여부 판별 수단은 아님). 12.5 이전부터 있던 것이고 각 표면 엔트리(15, 16, 17, 11, 18)가 그 화면을 옮길 때 인가된 읽기 뒤에만 링크를 그리고 거절 경우의 전체 HTML을 비교한다(12.5 리뷰). — 해소(12.11): `concept.rs:996`은 없어졌다. 개념 화면은 프레임의 다섯째 화면이라 거절은 프레임 하나의 거절 화면이고(다섯 주소 같은 화면) 본문 링크를 그리지 않는다(12.11 절 (e)). — 해소(12.17): `artifacts.rs:925-926`·`artifacts/handoff.rs:937`은 없어졌다. 산출물·전달 화면은 프레임의 산출물 영역이라 거절은 프레임 하나의 거절 화면이고(여덟 주소 같은 화면) 본문 링크를 그리지 않는다; `artifact-area.spec.ts`가 거절된 사안 읽기 응답이 없는 사안과 같음을 단언한다. — 해소(12.18): `client_relay.rs:1398`은 없어졌고 설정 화면의 `Sharing settings unavailable`도 없어졌다. 고객 중계·설정 화면은 프레임 안이라 거절은 프레임 하나의 거절 화면이고(열 주소 같은 화면) 본문 링크를 그리지 않는다.
 - 홈 기본 보기 예산 보고(12.3 `reportDefaultViewBudget`)는 주목 목록(`AttentionList`)이 도착했는지에 따라 값이 달라진다. 12.5 게이트에서 같은 순서(100번째 테스트)로 PG는 길이 900px·탭 정지 1, Turso는 앞선 spec이 쌓은 주목 항목 때문에 길이 15157px·탭 정지 147이었다(보고만, 판정 없음). 주목 목록이 주 행동 앞에 있어 항목 수만큼 탭 정지가 늘어난다. 측정이 목록 도착을 기다리게 하는 것과 홈의 주목 목록 배치는 홈 요약 엔트리(12.6 S1 보류분)와 엔트리 20이 다룬다(12.5 게이트).
+  - **12.12 result:** contract rows use `jimin` and the seeded demo topic at 1440×900, Full work, assistance closed, after settled attention. Spec-data measurements intentionally remain data-dependent and now include visible topic/attention counts and origin. Real keyboard steps replace DOM-order estimates; an action not reached within 60 steps is report-only `over`.
 
 ## Deferred from: epic-pilot-readiness 13.12 review (2026-11-12)
 
@@ -490,6 +492,7 @@
 - (b) 12.8 첫 줄의 `CITATIONS_HELP` "(S-11)"은 해소됐다(상수 삭제). 같은 줄의 "S-02의 나머지 작성 폼 → 엔트리 21"도 해소 표시했다.
 - (c) 검토에서 확인 조건은 `Conditional assumption`일 때만 그려져, 조건부 가정이 아닌 상태로 검토하며 확인 조건을 붙이는 길이 없어졌다(USER-DECISION 5). 엔트리 14 내부 사용 관찰에서 재검토한다.
 - (d) 같은 이름의 여는 버튼이 기록마다 있다(“Review this claim”, “Raise an objection”, “Maintain this objection”, “Resolve this objection”, “Revise this invariant”). 기록 안에서는 구분되나 보조기술의 전역 버튼 목록에서는 같은 이름이다. 엔트리 12 게이트의 보조기술 점검에서 재검토한다.
+  - **12.12 result:** the gate inventories repeated action names and their nearest named-region/description context in `experience-report.{json,md}`. This remains report-only under default 6; whether a `none` context should block is a user decision after entry 14 observation. Browser-derived counts are not available from static-only implementation verification.
 - (e) 저장된 기록에 기대는 규칙(자료 공개 범위, if 전제, 주장의 이전 확인 조건, 중복 관계, 이미 유지한 입장)은 클라이언트에서 미리 판정하지 않는다(USER-DECISION 4). 서버 거절이 `SERVER_FIELD_ERRORS` 한 표로 필드에 이어진다.
 - (f) 프레임 저장소(`WorkbenchForms`)의 항목은 사라진 대상(삭제된 반론, 끝난 해결)의 것도 사안을 떠나거나 코드 거절될 때까지 남는다(작은 값, 그려지지 않음). 정리가 필요해지면 엔트리 19.
 - (g) 12.8 절의 `WorkbenchError::NotFound` 줄(사안 접근 불가와 인용 자료·관계 대상 접근 불가가 같은 `Topic unavailable`)은 12.21이 하지 않았다. 담당을 "엔트리 21"에서 "epic-locale-completion(거절 코드 전달; application `WorkbenchError` 변형과 `MessageCodeWire` 변형 하나)"으로 바꾸고 이유와 12.21의 처리(입력 그대로·프레임 유지)를 그 줄에 적었다.
@@ -510,6 +513,7 @@
 
 - (a) 이해·합의 서버 함수(`read_topic_understanding_reflected`·`read_topic_agreement_reflected`)는 거절을 코드 없는 메시지 `"not found"`로 한다(STOP S2 (b), 서버 시험 `crates/server/tests/*_access.rs`가 그 메시지를 단언해 바꾸지 않았다). 프레임이 이 읽기의 거절을 알아보도록 `topic_frame::panel_read_refused`가 코드를 먼저 보고 그다음 그 메시지를 거절로 읽는다(이 크레이트에서 패널 읽기의 문자열 비교는 이 한 곳). 서버 함수가 코드 거절(`refusal::refused`)을 돌려주도록 바꾸면(서버 시험 기대값 포함) 비교가 사라진다 — epic-locale-completion 또는 엔트리 17·18. 폼 제출의 `"not found"`는 `command::failure` 한 곳에 있다. — 12.17·12.18 뒤에도 열린 채: 산출물·전달, 고객 중계·고객 중계 요약·공유 정책 읽기의 서버 함수도 맨 `not found`로 거절하고(서버 함수 변경 금지), 같은 `panel_read_refused` 한 곳이 판정한다 — epic-locale-completion.
 - (b) `official.rs`의 `OfficialContent`(개요·근거와 주장·결정의 공식 보기, `section#decision` 밖)는 12.6·12.7 범위 밖으로 남았다 — 엔트리 12가 범위를 전체로 바꾸기 전에 소유 엔트리가 필요하다(제안: 17 또는 19). `official.rs`와 `impact.rs`는 각자 `premises_line`·`chain_line`을 가진다(12.7이 `agreement.rs`에서 옮겼다). — 해소(12.19, S1(a)): 공식 보기와 재논의 문장 함수를 카탈로그·DESIGN·공용 컨트롤로 옮긴다. 읽기 소유·live update·기존 id는 그대로다.
+  - **12.12 confirmation:** the whole-surface gate includes OfficialContent without exclusions; 12.19 remains its migration owner and its full-product `experience-check` scope/rules are unchanged.
 - (c) `ReconsiderationPanel`·`NoChangeOutcome`의 결과 불명 요청과 `WordingClarifications`의 요청 상태는 여전히 결정 패널 컴포넌트가 소유해 영역 이동에 사라진다 — 엔트리 16·9가 옮길 때 프레임으로(12.7은 두 컴포넌트의 마크업·상태 기계를 바꾸지 않았다).
 - (d) 구성원 표의 입장 칸은 합의 읽기 행의 핸들과 이해 읽기 `StanceWire.member`의 핸들을 맞춰 채운다(STOP S1 (b): wire에 구성원 키가 없다). 핸들이 같은 두 구성원이 생기면(핸들은 작업 공간 안에서 고유하다고 가정한다) 구성원 키가 필요해지고, 그때는 wire 변경으로 다시 계획한다.
 - (e) 결정 화면의 근거 공개는 현재 문구의 전제까지만 "판단이 기대는 근거"로 가른다(전제 먼저, 나머지는 `other-evidence` 하위 공개). 주장 하나가 기대는 근거별 요약은 epic-locale-completion 이후 요약 구조가 생기면. 전제가 없거나 결정이 없는 결정 화면의 요약은 `Evidence on this topic ({n})`이고 이해 화면은 `Evidence and claims this relies on ({n})` 그대로다.
@@ -604,4 +608,15 @@
 - (d) wire 시험 고정 값의 이전 라벨은 USER-DECISION 9대로 보존한다.
 - (e) 내려받는 CSS에는 Tailwind 자체 변수(`--tw-*`, 프리플라이트의 `--font-sans` 등)가 있을 수 있다. DESIGN 토큰만 선언한다는 기준은 원본 스타일시트와 C6이다(`@import`·`@source` 유지).
 - C5는 새 스펙 1개/시험 2개를 등록한다(예정 합계 80 files / 243 tests, `existing` 79). 실행 검증은 메인 검증자 소유이며 여기서는 통과를 주장하지 않는다.
+
+
+## Deferred from: epic-experience-conformance 12.12 experience gate (2026-11-20)
+
+- CI compose e2e is resolved by `e2e-compose` (`pg` and `turso`, no retries, fail-fast disabled), the same two backend commands as the local gate, repository-owned Docker/Compose inputs and reproducibly prepared Dioxus 0.7.10 tools. The script does not depend on the former `/tmp` inputs or a developer's home directory.
+- The normalized helper checker closes multiline, quote and literal-concatenation bypasses. Constant indirection remains a known limitation, fixed as a negative self-test fixture; introducing an AST dependency is a separate decision.
+- Candidate CI coverage outside this entry: `clippy_s3`, `clippy_extract`, `local_blob`, `extraction`, `pg_context_change` and `pg_sharing`. These are not silently added to this job.
+- Default-view budgets and same-named actions remain report-only. The first orchestrated PG/Turso browser runs supply the over-budget screen list and the number/screens of groups with `none` context. This assignment forbids Docker/browser execution, so no browser-derived inventory or count is claimed here; artifacts preserve every row for entry 14's internal-use review.
+- Contract rows settle attention and use the demo owner/topic, 1440×900, Full work and assistance closed. Spec rows retain their data-dependent context and origin rather than pretending to be contract-condition measurements.
+- `official.rs` is confirmed as migrated by 12.19 and included in the whole-product static gate and whole-page browser floor. No static rule/scope exception is added by 12.12.
+- CI intentionally has no image cache. First-PR job duration, disk use and artifact size are runner observations, not locally measured facts; STOP S2's default is buildx GHA caching if the runner exceeds 180 minutes or disk capacity, never dropping a backend silently.
 

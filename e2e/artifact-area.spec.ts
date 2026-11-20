@@ -9,7 +9,7 @@ import {
   formUnconfirmedEdited, formUnknown, generateKind, generatePrd, goToArea, handoffExport, handoffForm, handoffPanel, handoffRead, handoffRecord, handoffRecordPart, handoffRecords,
   handoffResult, homeReady, live, loseNextResponse, mainSettled, markButton, markConfirm, markDocument, markedDraft, noHorizontalOverflow, noLeaks, notSubmitted, officializedWithPremise,
   onDemandUnit, onlyIds, openArtifacts, openHandoff, openOfficialView, openTopic, permissionPanel, permissionRow, previewedHandoff, privatePanelToggle, readAgainButton, readyArtifacts,
-  readyHandoff, readyOverview, reconnect, refusedTopicRead, reloadArtifacts, reportDefaultViewBudget, reviewedRequest, routes, run, sameFocusOrder, seedTopicAccounts, stateDelivery,
+  readyHandoff, readyOverview, reconnect, refusedTopicRead, reloadArtifacts, primaryActionOf, reportDefaultViewBudget, reviewedRequest, routes, run, sameFocusOrder, seedTopicAccounts, stateDelivery,
   submitForm, summaryLeadsArtifactPanel, surfacesOf, updateButton, utcDay, workbench, workspaceNav, escape,
 } from "./support";
 import type { GenerateRequest, MarkRequest, UpdateRequest } from "./support";
@@ -172,7 +172,7 @@ test("the artifacts area is reached from the navigation with its place marked, l
     const generateOpener = formOpener(artifactPanel(consultant), artifactForm);
     await atBothWidths(consultant, areaRoot(consultant, "artifacts"), () => expectExperienceFloor(areaRoot(consultant, "artifacts"), { present: [generateOpener, reviewLink] }));
     await sameFocusOrder(consultant, areaRoot(consultant, "artifacts"));
-    await reportDefaultViewBudget(consultant, testInfo, "topic-artifacts", generateOpener);
+    await reportDefaultViewBudget(consultant, testInfo, "topic-artifacts", primaryActionOf(consultant, "topic-artifacts"));
 
     // The review line opens its draft: the record takes the focus and is shown; its text and lineage are on demand, mounted but closed.
     await reviewLink.click();
@@ -329,7 +329,7 @@ test("a handoff is chosen with every problem reported at once, exported only by 
     await expect(panel.getByRole("button", { name: "Export bundle", exact: true })).toHaveCount(0);
     await atBothWidths(owner, areaRoot(owner, "artifacts"), () => expectExperienceFloor(areaRoot(owner, "artifacts"), { present: [chooseOpener, panel.getByRole("link", { name: "Back to the artifact drafts", exact: true })] }));
     await sameFocusOrder(owner, areaRoot(owner, "artifacts"));
-    await reportDefaultViewBudget(owner, testInfo, "topic-handoff", chooseOpener);
+    await reportDefaultViewBudget(owner, testInfo, "topic-handoff", primaryActionOf(owner, "topic-handoff"));
 
     // An empty choice reports the target, the purpose and the items at once, focuses the target and previews nothing.
     const previews = countPosts(owner, "preview_handoff");

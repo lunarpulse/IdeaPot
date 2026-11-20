@@ -170,6 +170,7 @@ pub(crate) fn HandoffArea(topic_id: String) -> Element {
             "data-component": "handoff",
             "aria-labelledby": "handoff-heading",
             "data-hydrated": "{hydrated}",
+            "data-preview-reads-pending": "{(state.preview_in_flight)()}",
             h2 { id: "handoff-heading", class: "type-heading", "{t.get(Msg::HandoffHeading)}" }
             p { id: "handoff-scope", class: "type-body", "{t.get(Msg::HandoffScope)}" }
             p { id: "handoff-boundary", class: "type-body", "{t.get(Msg::HandoffBoundary)}" }
@@ -285,8 +286,8 @@ fn use_handoff_screen(state: HandoffState, loaded: bool) {
 }
 
 /// One applied handoff read: the summary, the choice, the preview, the
-/// execution area, the exported bytes and the records. The read's cursor and
-/// topic version are on its one root.
+/// execution area, the exported bytes and the records. Its root carries the
+/// read's reflected cursor, applied notification minimum and topic version.
 #[component]
 fn HandoffBody(topic_id: Uuid, snapshot: Rc<HandoffSnapshot>, state: HandoffState) -> Element {
     let t = use_text();
@@ -305,7 +306,11 @@ fn HandoffBody(topic_id: Uuid, snapshot: Rc<HandoffSnapshot>, state: HandoffStat
     };
     let prepare_data = data.clone();
     rsx! {
-        div { class: "stack", "data-reflected-cursor": "{snapshot.cursor}", "data-topic-version": "{data.topic_version}",
+        div {
+            class: "stack",
+            "data-reflected-cursor": "{snapshot.cursor}",
+            "data-notification-minimum": snapshot.minimum.as_deref(),
+            "data-topic-version": "{data.topic_version}",
             section { id: "handoff-summary", class: "artifact-panel__summary", "aria-labelledby": "handoff-summary-heading",
                 h3 { id: "handoff-summary-heading", class: "type-label", "{t.get(Msg::HandoffSummaryHeading)}" }
                 HandoffLines { id: "handoff-summary-lines".to_owned(), topic_id, lines: handoff_lines(Some(&data)), failed: false, prepare: false }

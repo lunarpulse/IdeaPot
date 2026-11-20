@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { expectContrast, expectExperienceFloor, expectFocusRing, expectMinTarget, expectPrimaryAction, feedbackMessage, openHome, openLogin, openTopic, openTopicForm, openTopicFromHome, reportDefaultViewBudget, routes, signIn } from "./support";
+import { expectContrast, expectExperienceFloor, expectFocusRing, expectMinTarget, expectPrimaryAction, feedbackMessage, openHome, openLogin, openTopic, openTopicForm, openTopicFromHome, primaryActionOf, reportDefaultViewBudget, routes, signIn } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -54,7 +54,7 @@ test("the sign-in screen meets the experience floor", async ({ page }, testInfo)
   const signInButton = page.getByRole("button", { name: "Sign in", exact: true });
   await expectPrimaryAction(signInButton);
   await expectExperienceFloor(page.locator("main"), { present: [signInButton, page.getByRole("textbox", { name: "Account handle", exact: true }), page.getByLabel("Password", { exact: true })] });
-  await reportDefaultViewBudget(page, testInfo, "sign-in", signInButton);
+  await reportDefaultViewBudget(page, testInfo, "sign-in", primaryActionOf(page, "sign-in"));
 
   await page.getByRole("textbox", { name: "Account handle", exact: true }).fill(owner.handle);
   await page.getByLabel("Password", { exact: true }).fill("an-incorrect-password");
@@ -97,7 +97,7 @@ test("the home shows topics and opens the topic form on demand", async ({ page }
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expectPrimaryAction(toggle);
   await expectExperienceFloor(page.locator("main"), { present: [toggle] });
-  await reportDefaultViewBudget(page, testInfo, "home", toggle);
+  await reportDefaultViewBudget(page, testInfo, "home", primaryActionOf(page, "home"));
 
   await openTopicForm(page);
   await expect(titleInput).toBeFocused();

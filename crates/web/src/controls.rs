@@ -489,8 +489,13 @@ pub fn DetailDisclosure(
     #[props(default)] note: Option<String>,
     children: Element,
 ) -> Element {
+    #[cfg(test)]
+    let expanded =
+        try_use_context::<crate::test_support::ExpandedDisclosures>().is_some_and(|state| state.0);
+    #[cfg(not(test))]
+    let expanded = false;
     rsx! {
-        details { id: "{id}", class: "detail-disclosure", "data-component": "detail-disclosure",
+        details { id: "{id}", class: "detail-disclosure", "data-component": "detail-disclosure", open: expanded,
             summary { class: "detail-disclosure__summary",
                 span { "aria-hidden": "true", class: "detail-disclosure__glyph", "▸" }
                 span { class: "detail-disclosure__text", "{summary}" }

@@ -43,6 +43,7 @@ pub(crate) fn PermissionPanel(
     id: String,
     heading: Msg,
     rows: Vec<PanelRow>,
+    #[props(default)] nested: bool,
     #[props(default)] note: Option<Msg>,
     #[props(default)] focusable: bool,
     children: Element,
@@ -55,7 +56,11 @@ pub(crate) fn PermissionPanel(
             "data-component": "permission-panel",
             "aria-labelledby": "{id}-heading",
             tabindex: focusable.then_some("-1"),
-            h4 { id: "{id}-heading", class: "type-label", "{t.get(heading.clone())}" }
+            if nested {
+                h4 { id: "{id}-heading", class: "type-label", "{t.get(heading.clone())}" }
+            } else {
+                h3 { id: "{id}-heading", class: "type-label", "{t.get(heading.clone())}" }
+            }
             dl { class: "permission-panel__rows",
                 for (index , row) in rows.iter().enumerate() {
                     dt { key: "{index}", "{t.get(row.label.clone())}" }
@@ -107,6 +112,56 @@ mod tests {
     use super::*;
     use crate::i18n::Text;
     use ideapot_wire::UiLocale;
+
+    #[component]
+    fn HeadingHierarchy(nested: bool) -> Element {
+        rsx! {
+            if nested {
+                h3 { "Material" }
+            } else {
+                h2 { "Settings" }
+            }
+            PermissionPanel {
+                id: "hierarchy",
+                heading: Msg::PermissionHeading,
+                rows: vec![],
+                nested,
+            }
+        }
+    }
+
+    #[test]
+    fn permission_heading_is_one_level_below_its_screen_or_material_title() {
+        for nested in [false, true] {
+            let mut dom =
+                VirtualDom::new_with_props(HeadingHierarchy, HeadingHierarchyProps { nested });
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            let expected = if nested {
+                vec!["<h3", "<h4"]
+            } else {
+                vec!["<h2", "<h3"]
+            };
+            let headings = html
+                .match_indices("<h")
+                .map(|(index, _)| &html[index..index + 3])
+                .collect::<Vec<_>>();
+            assert_eq!(headings, expected, "{html}");
+            let level = if nested { 4 } else { 3 };
+            let text = Text::new(UiLocale::En);
+            assert!(
+                html.contains(&format!(
+                    "<h{level} id=\"hierarchy-heading\" class=\"type-label\">{}</h{level}>",
+                    text.get(Msg::PermissionHeading)
+                )),
+                "{html}"
+            );
+            assert!(
+                html.contains("aria-labelledby=\"hierarchy-heading\""),
+                "{html}"
+            );
+        }
+    }
 
     #[component]
     fn Panel(online: bool, excluded: bool, audience: String, with_default: bool) -> Element {

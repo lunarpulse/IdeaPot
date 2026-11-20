@@ -2,10 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page, Response } from "@playwright/test";
 import {
-  areaRoot, artifactPanel, artifactSummary, artifactsRead, cliLive, conceptMaterialChoice, correctMeaning, countPosts, createConcept, endKey, escape, expectFieldProblems, form, formOpener, generatePrd,
-  handoffForm, handoffPanel, handoffPreview, handoffRead, kinds, live, loseNextResponse, noLeaks, notSubmitted, officializedWithPremise, onlyIds, openArtifacts, openConcepts, openHandoff, probe,
+  areaRoot, artifactPanel, artifactSummary, artifactsRead, cliLive, conceptMaterialChoice, correctMeaning, countPosts, createConcept, endKey, escape, expectFieldProblems, expectHandoffPreviewReads, form, formOpener, generatePrd,
+  handoffForm, handoffPanel, handoffPreview, handoffPreviewPending, handoffRead, kinds, live, loseNextResponse, noLeaks, notSubmitted, officializedWithPremise, onlyIds, openArtifacts, openConcepts, openHandoff, probe,
   readAgainApplied, readyHandoff, recordLink, recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedTopicAccounts, targetCandidate, topicRevoked,
-  uuid, workbench,
+  settleHandoffPreview, uuid, workbench,
 } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -393,13 +393,16 @@ test("a member chooses, confirms and previews an external handoff: only confirme
     const late = owner.waitForResponse(candidate => candidate.url().includes("preview_handoff"));
     await press(owner);
     await expect(result(owner)).toHaveCount(0);
+    await expect(handoffPreviewPending(owner)).toBeVisible();
     await expect.poll(() => lateText).not.toBe("");
     await choose(owner, { purpose: purpose2 });
+    // Editing has cleared the pending display, but cannot consume the response still held by the route.
+    await expect(handoffPreviewPending(owner)).toHaveCount(0);
+    await expectHandoffPreviewReads(owner, 1);
     release();
-    await late;
     expect((JSON.parse((JSON.parse(lateText) as Preview).bundle_json!) as Bundle).handoff.purpose).toBe(purpose);
-    // Give the late answer time to (wrongly) render before requiring that it did not.
-    await owner.waitForTimeout(1_000);
+    // Require the frame's consumption of the released stale response before asserting its result stayed absent.
+    await settleHandoffPreview(owner, await late);
     await expect(result(owner)).toHaveCount(0);
     await expect(bundleJson(owner)).toHaveCount(0);
     const changedSent = await handoffPreview<PreviewRequest>(owner);

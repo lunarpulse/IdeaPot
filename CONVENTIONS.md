@@ -137,6 +137,36 @@ anywhere, and class selectors outside the component block.
    DESIGN token block. The hex scanner enforces 6-digit `#RRGGBB` form.
    Adding a color requires updating DESIGN.md first.
 
+### Experience gate
+
+The shared browser floor in `e2e/support.ts` is blocking: F1 requires 44×44px
+targets; F2 a DESIGN 3px focus ring with 3:1 contrast; F3 text contrast of
+4.5:1 (3:1 for large text); F4 control boundaries at 3:1 and fully opaque
+elements/ancestors; F5 requires viewport overlap, no clipping and an uncovered
+center after focus scrolls a control into view. A skip link hidden until focus
+must pass after focus. Disabled controls retain their size/contrast checks.
+Never add `exclude` regions or per-screen floor exceptions: fix the markup or
+DESIGN class use instead. Changing DESIGN token values requires approval.
+
+`GATE_SCREENS` is the single fourteen-surface inventory; `primaryActionOf`
+owns primary-action locators for both gate and existing budget callers.
+When adding a surface, update these tables and the inventory assertions
+against `NAMED_COMPONENT_SCREENS`, not separate selector lists in specs.
+Structure selectors, disclosure expansion and planted browser controls live
+in support only. The gate measures the whole `body`, including shell, nav,
+header and work mode, at 1440×900 and 390×844 in Full work. Simple-view
+assertions remain in the work-mode suite.
+
+Budget thresholds (2700px / 1 input / 8 buttons / 15 tab stops) and repeated
+action names are report-only, not extra blocking criteria. Contract rows use
+the seeded demo topic and `jimin`, a fresh Full-work context at 1440×900,
+assistance closed, area readiness and settled attention. Count real `Tab`
+steps from the skip-link landing, at most 60, and report an unreachable
+action as `null` / `over`. Preserve spec-data rows with their origin and
+visible context counts. Reports and attachments allow no UUIDs or topic
+titles. `experience-report.mjs` writes JSON/Markdown under `e2e/test-results/`.
+
+
 ## UI Text Catalog & Locale
 
 - Every user-visible sentence of a product module is a `Msg` of
