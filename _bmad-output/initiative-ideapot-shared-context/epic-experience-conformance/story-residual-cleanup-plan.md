@@ -3,7 +3,7 @@ title: '잔여 정리: 이전 세대 토큰 제거와 서버 문장의 표면 �
 type: 'refactor'
 ticket: '19'
 created: '2026-11-15'
-status: 'built'
+status: done
 baseline_revision: '56e70b22d55c020adff0e0d20fdc8d4ad7c8c1d3'
 route: 'full'
 route_source: 'auto'
