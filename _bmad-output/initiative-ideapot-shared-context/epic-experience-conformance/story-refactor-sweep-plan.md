@@ -3,7 +3,7 @@ title: 'Refactor sweep: 기록 id의 DOM 제거(AD-8), 늦은 거절 복구(O2),
 type: 'refactor'
 ticket: '13'
 created: '2026-11-21'
-status: 'built'
+status: done
 baseline_revision: 'b0b7f58769cc4c0cbe3ff61601a1f26b49fb9d36'
 route: 'full'
 route_source: 'auto'
