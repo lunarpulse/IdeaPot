@@ -2,7 +2,7 @@
 
 > 작성: 2026-11-16 · 갱신: 2026-11-21 · 14번 준비 기준 커밋 `355740f`
 > 위치: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/` (계획·tickets.toml)
-> 목적: 세션을 넘어 진행 상황·잔여 작업·재개 절차를 한 곳에서 확인한다. 보드 기준 21개 중 20개 완료. 14번은 준비 완료(`built`/`review`), C1 일정·참가자·발견 사항 판단 대기.
+> 목적: 세션을 넘어 진행 상황·잔여 작업·재개 절차를 한 곳에서 확인한다. 보드 기준 21개 중 20개 완료. 14번은 준비 완료(`built`/`review`); 실제 세션 2026-11-22 14:00 KST 확정.
 
 ---
 
@@ -55,7 +55,7 @@ initiative-ideapot-shared-context
 | 19 | 잔여 정리 | done | `7dbdb06` | `0ad5cc2` |
 | 12 | 경험 게이트 | done | `5f252d3` | `05edd71` |
 | 13 | Refactor sweep | done | `1240963` | `34e2df4` |
-| 14 | 팀 발표·내부 사용(hitl) | built / review — C1 대기 | 계획 `355740f` | — |
+| 14 | 팀 발표·내부 사용(hitl) | built / review — 11월 22일 14:00 KST 세션 대기 | 계획 `355740f` | — |
 
 e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 → 223(12.16) → 226(12.20) → 230(12.17) → 236(12.18) → **241 tests / 79 files (12.10)**. 12.12 완료 후 249 tests / 81 files.
 
@@ -125,7 +125,7 @@ e2e 규모 추이: 189 → 195 → 199 → 203 → 207 → 211 → 215 → 219 �
 ## 5. 남은 단계 — 14 팀 발표·합성 사안 내부 사용 1회차
 
 - **준비 T1–T6 완료.** [운영 절차](../../docs/internal-use.md), [세션 가이드](../initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/session-guide.md), [기록 양식](../initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/record-template.md), [드라이런 보고](../initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/dry-run-2026-11-21.md). PG에서 관련 e2e 8건과 화면 걷기 31단계가 통과했다. 수정 후 런북은 정적·Compose 설정 확인만 했다. 실사용과 참가자 확인은 아직 하지 않았다.
-- **C1:** 발표·세션 날짜와 시간대, 참가자 3–5명과 역할, 관찰 기록자, 열린 이의가 개요·결정 요약에도 나타나야 하는지와 `Disputes` 대체 진행 여부를 확정한다.
+- **C1 완료:** 2026-11-22 14:00 KST, 약 120분. P1 개발·P2 리서치·P3 지원, 관찰 기록과 사안 오너 조작은 진행자. `Disputes`를 병행하고 열린 이의의 요약 표시는 별도로 기록한다.
 - **T7–T8:** 실제 호스트 LAN 접속을 확인하고 세션 전용 비밀번호를 쓴다. 모델 사용은 스택 시작 전 별도 서면 승인이 있을 때만 가능하다. 발표 후 가상 배송 알림 사안으로 내부 사용을 한 번 진행한다.
 - **T9–T10:** 참가자별 SM-C1·SM-C2 확인과 관찰·발견 사항, 기본 보기 예산을 차단 기준으로 승격할지에 대한 사용자 결정을 기록한다. 정리 후 14번을 종료하고 에픽 종료를 사용자에게 확인한다.
 - 기존 운영 결정: 모델 라우팅 전역 저장 완료. `ideapot-32-pg186`·`ideapot-34-rustfs`와 `/tmp` 게이트·타이핑 검사 도구는 유지.
@@ -159,9 +159,9 @@ refresh wiring 회귀 금지; 거절은 lazy read 미시작도 해제(`PanelRead
 
 ---
 
-## 7. 재개 절차 — 14번 C1
+## 7. 재개 절차 — 14번 T7
 
-1. [14번 계획](../initiative-ideapot-shared-context/epic-experience-conformance/story-internal-use-first-session-plan.md) C1과 [드라이런 보고](../initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/dry-run-2026-11-21.md) §9를 기준으로 일정과 실제 세션의 진행 조건을 확정한다.
-2. 운영 절차의 사전 점검을 마치고 실제 세션을 진행한다. 드라이런을 SM-C1·SM-C2 참가자 결과로 사용하지 않는다.
+1. [14번 계획](../initiative-ideapot-shared-context/epic-experience-conformance/story-internal-use-first-session-plan.md)의 확정 일정에 맞춰 [운영 절차](../../docs/internal-use.md)의 T7 사전 점검을 마친다.
+2. 실제 세션을 진행한다. 드라이런을 SM-C1·SM-C2 참가자 결과로 사용하지 않는다.
 3. 참가자 확인, 후속 처리 결정, 스택 정리를 기록한 뒤 14번과 에픽을 각각 마감한다.
 > 리포트 파일: `out://progress-12-11-12-16-done.md`, `out://session-status-korean.md`, `out://progress-12-20-done.md`, `out://progress-12-17-done.md`, `out://progress-12-18-done.md`, `out://progress-12-10-done.md`, `out://status-rate-limit.md`, `out://status-12-10-done-quota-wait.md`.

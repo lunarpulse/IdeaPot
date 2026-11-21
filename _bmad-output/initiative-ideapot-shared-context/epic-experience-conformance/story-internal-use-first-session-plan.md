@@ -121,7 +121,7 @@ deferred: []
 - [x] **T5 기록 양식** `internal-use-1/record-template.md` — 한국어, Design Notes "기록 양식"의 0–6절. SM-C1 C1-1–C1-6, SM-C2 C2-1–C2-6 문항마다 출처(PRD·spec·EXPERIENCE 절)를 붙인다.
 - [x] **T6 dry-run(오케스트레이터 혼자)** Design Notes "dry-run" D0–D8을 순서대로 하고 `internal-use-1/dry-run-<date>.md`를 쓴다. 문서 오류는 T2–T5를 고치고 Implementation Notes에 적는다. 제품 결함은 고치지 않고 분류해 보고서에 적는다(STOP B1).
   - 받아들임: D2 `8 passed`(smoke 1 + kf2-demo 1 + experience-gate 6), 예산 계약 행·같은 이름 행동 무리가 보고서에 옮겨짐; D3 시드 두 번 출력 같음; D4 smoke `1 passed`; D5 짧은 투어·세션 경로, SM-C2 장치 다섯(F1 대체 시나리오 포함), 두 사안의 비공개 답(AI 사용 시), 비구성원 미노출, 한국어 전환·간단보기 확인. 발표 진행 순서 전체와 수정된 운영 절차의 실스택 실행은 미검증. D7 `docker compose -p ideapot-iu1-dry ps -a` 빈 출력, `docker volume ls | grep ideapot-iu1-dry` 0줄.
-- [ ] **C1 사용자 체크포인트(HITL, 일정)** 계획 결정은 2026-11-21에 닫혔다(Plan Change Log). dry-run(T6)이 통과한 뒤 dry-run 보고를 사용자에게 보이고 라이브 세션 날짜·시간, 참가자 수와 역할 배정을 받아 Plan Change Log에 적는다. -- 날짜는 dry-run 통과 뒤에 정한다(사용자 결정).
+- [x] **C1 사용자 체크포인트(HITL, 일정)** 드라이런 보고 후 사용자와 2026-11-22 14:00 KST 일정, 참가자 3명·역할, `Disputes` 대체 시나리오를 확정했다(Plan Change Log).
 - [ ] **T7 라이브 스택(당일, 세션 전)** **세션 전 체크리스트 첫 항목: 사용자의 서면 데이터 처리 승인**(OpenAI `gpt-6-luna`, purpose `demo`, 대상 = 합성 사안 + 데모 사안, 응답 저장 끔, 호스팅 도구 없음, D82 최소 기준 확인 — 날짜와 함께 기록 0절에). 이 승인 전에는 `admin data-processing approve`를 라이브 스택에 하지 않는다. 그 뒤 `docs/internal-use.md` 순서로 `ideapot-iu1`을 새로 띄우고 데모·합성 시드, 팀 계정(역할 handle, 참가자 수만큼), 승인, smoke(`1 passed`), 진행자 화면에서 S0–S1 한 번 확인. 기록 양식 사본을 참가자 수만큼 준비(종이 또는 각자 편집할 사본; 개인 기기에 남는 사본은 세션 뒤 회수·삭제 안내). 메타(HEAD, `docker compose -p ideapot-iu1 images` 이미지 id, 백엔드, 모델, 승인 시각)를 기록 0절에 미리 적는다.
 - [ ] **T8 발표와 내부 사용(사용자·팀)** 세션 가이드대로: 발표(투어 + 게이트 보고) → 고지 → S0–S7 → 개인 확인표 작성 → 회고. 진행자 관찰 기록은 사용자(또는 사용자가 정한 기록자)가 쓴다. 중단 기준(L1·L2)을 따른다.
 - [ ] **T9 기록 정리** `internal-use-1/record-<date>.md`(확인표·관찰 기록 옮김, 참가자 본인 확인), epic Notes 줄(Design Notes 형식, verify의 다섯 요소 모두), 발견 사항 분류표와 처리 제안 → 사용자 승인 → `tickets.toml` 새 엔트리 / `deferred-work.md` 14 절, 예산 차단 여부의 사용자 결정 줄. 12.12 남김(상수 경유 우회, CI에 없는 여섯 단계)은 사용자 답을 14 절에 적는다(USER-DECISION 11).
@@ -145,6 +145,9 @@ deferred: []
 - 알려진 검증 한계: 계획 Verification의 `git grep`은 추적 파일만 보아 새 파일은 `grep -rnE`로 검사했다. `docs/devcontainer-host-browser.md:129`(기존 파일)의 `grep '^DEMO_JIMIN_PASSWORD=' .env`가 비밀 검사 패턴에 걸리지만 값이 아니다.
 - 걷기(D5)가 **확인한 범위와 하지 않은 범위**(리뷰 뒤 정정): 확인 — 투어 라벨 a0–a7(데모 사안, `jimin`), 합성 사안 S0–S7을 네 역할로(+ 비구성원), SM-C2 장치 다섯, 실제 모델 질문 두 사안 각 1회. **하지 않음** — 발표 진행 순서 12단계 전체(D2의 `kf2-demo.spec.ts`는 e2e 전용 fixture로 관련 동작만 확인하며 이 문서의 12단계 증거가 아니다), 공식 미리보기(관련 구성원 전원 동의 필요; 대본은 `Hold` 1·미표명 1), 다섯 역할 전원의 표명, AI 답의 `Some perspectives are missing.` 표시(안 나옴), 참가자가 직접 쓰는 평문 입력의 다양성. 이 범위가 T3·T6 받아들임의 "모든 라벨·장치 확인"을 뜻하는 한계다.
 - dry-run은 runbook Step 0(승인 갈래·`OPENAI_BASE_URL` 확인·자리표시 비밀번호 교체)이 생기기 **전에** 했다: `.env`의 `POSTGRES_PASSWORD`·`DEMO_*_PASSWORD`가 자리표시 그대로였고 `OPENAI_BASE_URL`은 사후에 직접 OpenAI 엔드포인트로 확인했다(보고 §1). 라이브는 Step 0을 먼저 따른다.
+- 세션 접속 사전 준비(T7 일부): 기존 `.env`를 바꾸지 않고 저장소 밖 사용자 전용 파일(권한 `0600`)에 이 회차 자격증명을 생성했다. Compose 프로젝트 `ideapot-iu1`에 데모·합성 사안과 P1–P3 역할을 시드했다. 호스트 포트를 공개하지 않은 브라우저 검사에서 `jimin`·`iu-owner`·P1–P3가 지정 사안에 진입했고 `iu-operator`는 로그인 후 두 사안이 보이지 않았다. 앱에서 외부 AI 키와 OTLP가 비어 있음을 확인했다. 검사 앱과 DB는 중지하고 시드 볼륨 두 개를 보존했다. 당일 기동은 동일한 세션 환경과 프로젝트를 사용한다. 참가자 기기의 사설 LAN 경로 확인과 실제 세션은 아직 하지 않았다.
+- 네트워크 사전 점검(T7 일부): devcontainer의 `8080`은 기존 `server` 프로세스가 사용 중이라 건드리지 않았다. 같은 앱을 devcontainer 브리지 `172.18.0.8:18080`에만 잠시 바인딩해, 별도 Docker 브리지 클라이언트에서 `/login` HTTP 200과 로그인 화면을 확인했다. 앱과 DB를 다시 중지했다. `18080`은 검사 전용이며, 물리 호스트의 사설 LAN 주소·방화벽과 실제 참가자 기기 접속은 미확인이다.
+- 사전 관찰(2026-11-22 KST, 사용자=진행자): 비공개 AI 흐름이 나아졌지만 사용법을 따라가기 어렵고 단계가 많다는 평가를 `deferred-work.md` 14 절에 L로 적었다(질문 4단계, 공유 6단계). 세션 중 코드·UI는 바꾸지 않으며, T8에서 P1–P3의 C1-4·C1-5와 기록 3절(막힌 곳·같은 이름 행동)로 같은 지점을 관찰하고 T9에서 기록 5절 발견 사항으로 옮긴다.
 
 ## Plan Change Log
 
@@ -157,6 +160,12 @@ deferred: []
 - 2026-11-21 실행 기록(오케스트레이터, B2 적용): SM-C2 「미해결 이견」 장치를 이의 제기만에서 **이의 제기 + 불확실성 주장 + `Disputes` 관계**(`iu-research`)로 바꿨다. 이의(`Reviewing`)는 개요·결정 영역 `Current context`에 나오지 않고 `Disputes` 관계가 요약의 `Disagreements and limits`와 알림을 만든다(dry-run F1). SM-C2 장치 다섯 모두 만들 수 있어 B2 정지 조건("둘 이상 못 만듦")은 아니다. 세션 가이드·기록 양식 C2-1·C2-3을 맞췄다. F1의 등급(M·B 후보)은 C1에서 사용자가 정한다.
 - 2026-11-21 실행 기록: 시작 HEAD는 `355740f`(= `1e15aa2` + 계획 커밋). `1e15aa2..HEAD`에서 `crates/`·`e2e/`·`Dockerfile`·`docker-compose.yml`·`migrations*/`·`.env.example`·`config/`·`xtask/` 변경 0이라 dry-run을 새로 시작하지 않았다. 앱 접속 주소는 이 워크스테이션이 devcontainer라 컨테이너 주소(`172.18.0.8`)였고, 라이브용 호스트 LAN 주소는 C1 전에 확인해야 한다.
 - 2026-11-21 실행 기록: smoke(D4)는 README 명령 그대로는 실패한다(Playwright가 config의 모든 스펙 모듈을 먼저 불러 `IDEAPOT_CLI`·`TRACER_*`가 필요, F3). runbook은 `.env` 로드 + `IDEAPOT_CLI=/bin/true`로 `1 passed`를 얻는 명령을 적었다(README 수정은 이 엔트리 밖, deferred-work 14 절).
+- 2026-11-21 C1 결정(사용자): 참가자 P1 개발(`iu-dev`), P2 리서치(`iu-research`), P3 지원(`iu-support`); 진행자가 관찰을 기록하고 세션에서 필요한 사안 오너(`iu-owner`) 조작을 맡는다. 참가자 확인표는 P1–P3만 작성한다. `Disputes` 관계를 병행해 진행하고, 열린 이의 자체의 개요·결정 요약 표시는 별도로 기록한다(F1).
+- 일정: 요청한 11월 21일 14:00 KST가 지나 재예약했다.
+- C1 일정 확정(사용자): **2026-11-22 14:00 KST (05:00 UTC)** 시작, 약 120분. 참가자·진행자 배정과 `Disputes` 방침은 유지한다. C1 완료; T7 기동·사전 점검과 T8 실제 세션은 아직 하지 않았다. 외부 모델 사용은 별도 서면 승인 전까지 끈다.
+- 2026-11-22 서면 승인(사용자, KST): 「배송 알림 개편 1단계 범위 (합성 사안)」와 「Pilot onboarding scope」 두 합성 사안의 질문·맥락만 OpenAI `gpt-6-luna`에 전송한다(`demo`, 직접 엔드포인트 `https://api.openai.com/v1`, 응답 저장 끔, 호스팅 도구 없음). 운영 전 [API 데이터 통제](https://developers.openai.com/api/docs/guides/your-data)의 기본 학습 미사용(명시적 옵트인 제외)·기본 abuse 로그 최대 30일(정책상 예외 있음)과 [하위 처리자 목록](https://openai.com/policies/sub-processor-list/)(2026-10-14 갱신)을 확인했다. 실제 자료와 개인 정보는 승인 범위에 포함하지 않는다.
+- 2026-11-22 결정(사용자): 세션을 변경 없이(as-is) 진행한다. UX 단순화는 사전 수정하지 않고 세션 증거로 범위를 정해 T9에서 새 엔트리 여부를 사용자 승인으로 결정한다.
+- 2026-11-22 운영 확인(KST): `iu-operator`로 두 시드 사안에만 승인 적용(CLI 2건), 기존 주소에서 세션 앱만 AI 활성으로 교체했다. PostgreSQL과 시드는 그대로다. 모델 메타데이터 조회와 두 계정(`iu-owner`, `jimin`)의 **Open private session** 활성 상태를 확인했다. 검사에서는 질문을 보내거나 비공개 세션을 생성하지 않았다.
 
 ## Review Triage Log
 
