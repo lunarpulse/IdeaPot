@@ -1,0 +1,336 @@
+---
+title: '팀 발표와 합성 사안 내부 사용 1회차: SM-C1·SM-C2 확인 기록'
+type: 'chore'
+ticket: '14'
+hitl: true
+created: '2026-11-21'
+status: 'ready-for-dev'
+baseline_revision: ''
+route: 'full'
+route_source: 'auto'
+risk: 'medium'
+review: ''
+review_source: ''
+lenses_ran: []
+review_loop_iteration: 0
+followup_review_recommended: false
+context:
+  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/epic-experience-conformance.md'
+  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/tickets.toml'
+  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/prd-ideapot-shared-context/prd-ideapot-shared-context.md'
+  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/spec-ideapot-shared-context/spec-ideapot-shared-context.md'
+  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/ux-ideapot-shared-context/EXPERIENCE.md'
+  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/forge-ideapot-shared-context/decisions.md'
+  - '{project-root}/_bmad-output/initiative-ideapot-shared-context/deferred-work.md'
+  - '{project-root}/docs/demo-presentation.md'
+warnings: ['oversized']
+deferred: []
+---
+
+표기: **"확인(HEAD)"**는 커밋 `1e15aa2`(엔트리 13 완료, 엔트리 1–13·15–22 전부 done; 13의 구현 커밋 `1240963` 뒤로는 계획 문서만 커밋)에서 `git show HEAD:`·`git grep`으로 확인한 이름·줄이다. **"plan-only"**는 이 엔트리가 새로 만드는 이름(파일, fixture 키, 계정 handle, 환경 변수 이름, compose 프로젝트 이름)뿐이다. 줄 번호는 길잡이이고 **찾을 때는 이름으로 찾는다**. 이 엔트리는 **hitl**이다: 준비(T1–T6)와 dry-run은 오케스트레이터가 혼자 하고, 발표·내부 사용(T8)은 사용자와 팀이 하며, 그 사이에 사용자 체크포인트(C1)가 있다. 제품 코드는 바꾸지 않는다. 시작 HEAD가 `1e15aa2`가 아니고 그 사이에 `crates/`·`e2e/`·`Dockerfile`·`docker-compose.yml`이 바뀌었으면 dry-run(T6)을 처음부터 다시 하고 차이를 Plan Change Log에 적는다.
+
+<intent-contract>
+
+## Intent
+
+**Problem:** epic의 E10·Done when 6("합성 사안 내부 사용과 팀 발표를 마치고 참가자의 SM-C1·SM-C2 확인 결과가 기록돼 있다")은 사람이 직접 해야만 채워진다. SM-C1은 PRD :252 "필요한 정보 파악에 쓰는 시간·읽기 부담·불필요한 질문과 알림이 늘지 않는지 당사자에게 확인. 질문 수·공개량을 늘려 SM-1을 달성하지 않음", SM-C2는 PRD :253 "요약 때문에 중요한 이견·불확실성·근거 접근의 한계가 사라지지 않았는지 검토. 분량 감소만으로 SM-C1을 달성하지 않음"이고, spec Success signal :164(두 번째 마일스톤, D69)와 change §4.1 S-7·부록 12.14가 이 엔트리를 요구한다. 같은 세션이 미뤄 둔 사용자 결정 둘의 근거도 된다: 기본 보기 예산을 차단으로 올릴지(D65·D74, epic Decision "내부 사용에서 확인되기 전까지 보고만"), UX-3 구성(D73 "실제 확인은 내부 사용에서")이다. 확인(HEAD)에는 그 준비가 없다: 합성 사안 fixture는 데모(D60)의 `demo/fixture.json` 하나뿐이고, 팀 계정·승인 절차가 세션용으로 정리돼 있지 않으며, 발표 진행 순서 `docs/demo-presentation.md`(마지막 변경 `309ba3b`, 2026-10-22)는 epic 12 이전 화면을 가리킨다(`Core summary`·`Reload workbench`·`Reload understanding`·`Reload decision`이 카탈로그 `crates/web/src/i18n/en.rs`에 없다). SM 확인표 양식도, 브라우저에서 관측한 예산 보고도 없다(deferred-work 12.12 절: "artifacts preserve every row for entry 14's internal-use review").
+
+**Approach:** 제품 코드를 바꾸지 않고 다섯 가지를 준비한다: (1) 합성 사안 fixture(`demo/internal-use-1/`), (2) 운영 runbook(`docs/internal-use.md`, 영어, 2회차가 다시 쓴다), (3) epic 12 화면으로 고친 발표 진행 순서와 발표 투어(`docs/demo-presentation.md`), (4) 한국어 세션 가이드와 SM-C1·SM-C2 확인표 양식(`internal-use-1/`), (5) 오케스트레이터 혼자 하는 dry-run(격리된 compose 프로젝트에서 기동·시드·계정·승인·smoke·대본 걷기, 기존 narrow e2e로 예산 보고 생성)과 그 보고. 사용자 체크포인트 뒤 사용자가 발표하고 팀이 합성 사안으로 KF-2를 수행해 확인표를 채운다. 기록은 epic Notes(날짜, 참가자별 결과, 발견 사항, 쓴 모델, 예산 차단 여부의 사용자 결정)와 상세 기록 파일에 한국어로 남기고, 발견 사항은 분류해 새 엔트리·deferred로 보낸다.
+
+## Boundaries & Constraints
+
+**Always:**
+
+- **제품 코드 0.** `crates/`, `e2e/*.spec.ts`·`e2e/support.ts`·`e2e/*.mjs`, `migrations*/`, `Dockerfile`, `docker-compose.yml`, `.env.example`, `config/`, `xtask/`를 바꾸지 않는다. 바뀌는 파일은 Code Map "만드는 것·고치는 것"뿐이다. e2e 수치(249 tests / 81 files / `existing` 80)는 그대로다.
+- **합성만(D69).** fixture와 참가자가 세션에서 입력하는 모든 내용(주장·이의·AI 질문·통찰·결정 문구)에 실제 팀 자료와 개인 식별 정보가 없다. 시작 전에 참가자에게 말로 고지하고 세션 가이드 첫 줄에 적는다. 특히 AI 질문은 외부 모델로 나간다.
+- **운영·기존 데이터와 격리.** 세션 스택은 자기 compose 프로젝트 이름으로만 띄운다(plan-only: 라이브 `ideapot-iu1`, dry-run `ideapot-iu1-dry`). 기본 프로젝트의 `docker compose --profile e2e down -v`(`e2e/compose-e2e.sh` :6·:213, `/tmp/ideapot-e2e-narrow.sh`)가 세션 볼륨을 지우지 못하게 하기 위해서다. 세션 스택이 떠 있는 동안 e2e 게이트·narrow를 돌리지 않는다(두 프로젝트의 `postgres`가 모두 `127.0.0.1:5432`를 쓰고, 호스트 부하가 세션 화면을 늦춘다).
+- **비밀.** 모든 비밀번호·`OPENAI_API_KEY`·`CURSOR_KEY`는 커밋하지 않는 `.env`와 셸 변수로만 다룬다. 계획·가이드·기록·보고에 비밀번호, 키, handle과 실명의 대응이 없다. 비밀번호는 세션 전용이고 실제 비밀번호를 재사용하지 않는다(HTTP 평문, D62).
+- **데이터 처리 승인.** 서버는 `approval.permits("openai", OPENAI_MODEL, "demo", topic)`만 본다(`crates/application/src/services/ai_session.rs` :413 등, `breadth_depth.rs` :286). 그래서 승인은 provider `openai`, model `gpt-6-luna`(=`OPENAI_MODEL`), purpose `demo`, 응답 저장 끔, 호스팅 도구 없음이어야 한다. 마지막 승인이 승인 목록 전체를 대체하므로(README "AI session configuration", D82 `approval_mode: replace`) 세션 스택의 마지막 승인은 **합성 사안 + 그 스택의 기존 승인 사안(데모 사안)**을 함께 넣는다. 승인자는 운영자(사용자)의 계정이다(D82).
+- **기록 규칙.** 기록은 한국어다. 참가자는 가명 P1…Pn과 역할로만 적는다. 참가자별 줄은 본인이 내용을 확인한다. 숨은 행동 수집이 없다: OTel 내보내기는 끈 채로 둔다(`OTEL_EXPORTER_OTLP_ENDPOINT` 빈 값, `observability` 프로필 안 씀), 화면 녹화·키 입력 기록을 하지 않으며, 서버 로그·원장을 개인 행동 평가에 쓰지 않는다. 수치 목표·상용화 판단을 두지 않는다(OQ-3, D82).
+- **결함은 기록만.** dry-run·세션에서 찾은 제품 결함은 기록하고 분류한다(Design Notes "결함 분류"). 이 엔트리에서 고치는 것은 이 엔트리가 만든 문서(runbook·발표 순서·가이드·양식)의 오류뿐이다.
+- **차단 전환은 사용자 결정.** 기본 보기 예산과 같은 이름 행동은 보고만 한다. 차단으로 올리는 사용자 결정은 기록만 하고, 그 구현은 새 엔트리가 한다.
+
+**Never:** 제품 코드·e2e 스펙·게이트 규칙·DESIGN 값 변경; 운영 데이터·실제 팀 자료·개인 정보; 세션 중 핫픽스·재배포·이미지 재빌드; 기록을 옮기기 전에 라이브 스택을 `down -v`; 참가자 실명·연락처·handle-실명 대응을 저장소에 적기; 새 계측·텔레메트리·화면 녹화; `demo/fixture.json`과 `demo/materials/*` 변경(시드 본문이 바뀌면 stable command id가 재실행을 거절한다 — README "Demo deployment"); 새 e2e 스펙이나 기존 스펙 수정; 승인 purpose를 바꾸려는 코드 변경; HTTPS·리버스 프록시(D81은 파일럿 몫); compose 파일 수정(필요하면 STOP B3); 기본 compose 프로젝트에서 세션 스택 운영.
+
+## I/O & Edge-Case Matrix
+
+| 상황 | 입력 / 상태 | 결과 | 오류 처리 |
+|---|---|---|---|
+| 합성 사안 시드 | 빈 `ideapot-iu1` 스택, 데모 시드 뒤 `seed --fixture /demo/internal-use-1/fixture.json --json` 두 번 | 두 출력이 바이트까지 같다(schema 4, 계정 2, 사안 1, 자료 3) | 다르거나 실패하면 STOP B2(fixture 오류면 fixture만 고침) |
+| 승인 대체 | 합성 시드의 승인(합성 사안만)이 데모 승인을 대체한 상태 | 마지막 `admin data-processing approve`가 두 사안 id를 함께 넣고, 두 사안에서 비공개 질문이 답을 받는다 | 한쪽이 거절되면 STOP B4 |
+| 팀 계정 | 역할 handle·세션 비밀번호 환경 변수 | `admin account create` → `topic-member admit` → `relate --reason` 순서로 구성원·관련 구성원이 된다 | `member account not found`·권한 거절이면 순서·actor를 runbook에서 고치고 다시 |
+| 비구성원 | `iu-operator`로 로그인 | 합성 사안·데모 사안이 목록에 없다 | 보이면 B 등급 결함(STOP B1) |
+| 접근 한계 | `iu-owner`가 `Only me` 비용 메모를 인용한 주장을 기록 | 다른 참가자의 화면에 `1 cited evidence item(s) you cannot access — …`가 보이고 메모 본문·제목은 없다 | 표시가 없으면 시나리오에서 그 요소를 빼고 Plan Change Log(B2); 본문이 보이면 B 등급(STOP B1) |
+| 근거 변경 | `iu-owner`가 인터뷰 요약 v2를 라이브 등록 | 결정 영역 `Not current — …`, 이전 표명은 이력, 영향받은 사람의 `Needs your attention` 항목 | 안 보이면 M 등급 기록 |
+| 모델 없음 | `OPENAI_API_KEY` 없음 또는 서면 승인 전 | 비공개 AI 단계를 건너뛰고 기록에 "AI 미사용"을 적는다 | dry-run에서 없으면 보고에 "AI 경로 미검증"; 키와 서면 승인은 T7 세션 전 체크리스트에서 확인 |
+| 비공개 경계 위반 | 세션 중 다른 사람의 비공개 세션·`Only me` 자료·공유하지 않은 통찰이 보임 | 세션 즉시 중단, `app` 정지, 볼륨 보존 | STOP L1 |
+| 실제 자료 입력 | 참가자가 실제 팀 내용·개인 정보를 입력 | 그 입력을 멈추고 사건으로 기록, 세션 뒤 스택 폐기 | STOP L2 |
+| 제품 결함 | 화면 오류·잘못된 상태 | 기록하고 가능하면 다음 단계로; 고치지 않는다 | 분류 후 사용자 승인으로 새 엔트리/deferred |
+| SM-C2 부정 | 참가자가 "요약이 이견·불확실성·접근 한계를 지웠다"고 확인 | 기록. E2 회귀로 새 엔트리(이 epic, `after=[14]`) 제안, epic 닫기 보류 | STOP P1 |
+| 예산 결정 | 예산 보고 + 참가자 체감 | 사용자 결정(보고만 유지 / 항목별 차단 전환)이 epic Notes에 날짜와 함께 | 차단 전환이면 새 엔트리 제안(STOP P2) |
+| Turso 선택 | 사용자가 Turso를 고름 | dry-run이 Turso 경로(Design Notes "Turso")를 같은 대본으로 통과한 뒤에만 라이브 | 실패하면 PG로(STOP B5) |
+
+</intent-contract>
+
+## Code Map
+
+**만드는 것(plan-only).**
+
+- `demo/internal-use-1/fixture.json` — 시드 schema 4(`crates/cli/src/main.rs` `SeedFixture` :1037–1090, 검사 :1143–1197). 계정 `iu-owner`(사안 소유자, 제품 오너 역할)·`iu-operator`(운영자 계정, 승인자, 사안 비구성원), 사안 키 `internal-use-1-delivery-notice-v1`, `members: []`, `related: [iu-owner]`, 자료 셋(Design Notes "시나리오"), 승인 `openai`/`gpt-6-luna`/`demo`/false/[]/`iu-operator`/[그 사안]. 비밀번호 환경 변수 `IU1_OWNER_PASSWORD`·`IU1_OPERATOR_PASSWORD`.
+- `demo/internal-use-1/materials/{phase1-plan,customer-interviews,customer-interviews-v2,cost-memo}.md` — 합성 본문(한국어 기본, USER-DECISION 6). `customer-interviews-v2.md`는 시드하지 않고 라이브 변경에 쓴다(데모의 `client-interview-notes-v2.md`와 같은 방식).
+- `docs/internal-use.md` — 운영 runbook(영어, `docs/` 관례): 전제, `.env` 항목, 격리 프로젝트 기동, 시드, 팀 계정, 승인, 모델, smoke, 세션 중 금지 사항, 중단, 정리, Turso 선택지. 2회차(epic-facilitation-initiative 엔트리 "엔트리 14와 같은 준비")가 그대로 쓴다.
+- `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1/session-guide.md` — 한국어: 진행자 체크리스트(전날·당일·발표·세션·종료), 발표 투어 요약, 역할 카드, 참가자 단계 S0–S7, 관찰 포인트, 시간표, 안전 규칙과 중단 기준.
+- `…/internal-use-1/record-template.md` — 한국어 기록 양식(Design Notes "기록 양식").
+- `…/internal-use-1/dry-run-<YYYY-MM-DD>.md` — 한국어 dry-run 보고(USER-DECISION 9).
+- `…/internal-use-1/record-<YYYY-MM-DD>.md` — 세션 뒤 채운 기록.
+
+**고치는 것.**
+
+- `docs/demo-presentation.md` — 진행 순서를 epic 12 화면(개요 + 작업 영역, `Main flow`/`Other areas`, `Current context`, `Next step`, 공용 컨트롤)과 현재 카탈로그 문구로 고친다. 문구의 출처는 통과하는 `e2e/kf2-demo.spec.ts`(확인(HEAD) `1240963`에서 갱신)와 `crates/web/src/i18n/en.rs`다. 새 절 "Experience tour (epic 12)"를 더한다(Design Notes "발표"). 사라진 `Reload …` 버튼 안내는 지금의 갱신 방식(live update, `Retry topic refresh` 등 실제 컨트롤)으로 바꾼다.
+- `README.md` "Demo deployment (private network, HTTP)" :147 — 끝에 `docs/internal-use.md` 링크 한 줄.
+- `epic-experience-conformance.md` `## Notes` :62– — 날짜가 있는 기록 줄(Design Notes "epic Notes 형식").
+- `deferred-work.md` — 새 절 "Deferred from: epic-experience-conformance 14 internal use 1"(분류된 L 등급 발견, 12.12 절 남김의 처리 결과).
+- `tickets.toml` — 사용자가 승인한 새 엔트리만(발견 사항 B·M, 예산 차단 전환).
+
+**읽기만(확인(HEAD)).**
+
+- `demo/fixture.json` — 데모 사안 `demo-pilot-onboarding-v1`, 계정 jimin·junho·minseo, 승인 :23–31. 발표 투어가 이 사안을 쓴다.
+- `docker-compose.yml` — `postgres` :18(`127.0.0.1:5432`), `app` :34(production `runtime`, `OPENAI_*`, `OTEL_EXPORTER_OTLP_ENDPOINT` 빈 기본, 포트 8080), `daemon` :78, `demo-seed` :94(프로필 `demo`, `./demo:/demo:ro`, `DEMO_*` 필수, `command` = migrate + seed). 세션 시드·관리 명령은 `docker compose -p ideapot-iu1 --profile demo run --rm [-e VAR] demo-seed /app/cli …`로 부른다(이미지에 ENTRYPOINT 없음, `Dockerfile` `runtime` :29).
+- `Dockerfile` :9 — `dx bundle --release`(12 계획의 debug WASM 위험은 해소됨).
+- `crates/cli/src/main.rs` — `admin` 분기 :208–222(`account create|reset`, `topic-member admit|remove|relate`, `data-processing approve`), `admin_topic_member` :835(`--topic --actor-id --member-handle [--reason]`), `admin_account` :876(`--handle --password-env`, 이미 있으면 `existing`), `admin_approve_data_processing` :947(`--approver-id --provider --model --purpose --topic-id…`, 명령 id `now_v7` — 매번 새 승인), `seed` :1137(계정 2 이상 :1150, 자료 등록자 = 소유자·구성원 :1178, 승인자 = fixture 계정 :1404), `stable_command_id` :1469.
+- `crates/server/src/main.rs` :215–220 — production 빌드는 `OpenAiModel::from_env()`(키 없으면 AI 없음), `test-kit` 빌드만 가짜 모델(`AI_TEST_SCENARIO`, `test_model.rs` :22).
+- `crates/application/src/services/ai_session.rs` :413·:555·:626·:1011·:1025·:1088·:1142, `breadth_depth.rs` :286·:394·:477 — `permits("openai", model_id, "demo", topic)`.
+- `e2e/smoke.spec.ts` — `demo/fixture.json`의 소유자로 로그인해 사안·자료 제목 확인(`DEMO_JIMIN_PASSWORD`). 라이브·dry 스택의 데모 사안 점검에 그대로 쓴다.
+- `e2e/kf2-demo.spec.ts` — KF-2 흐름의 현재 문구·순서 출처(1 test).
+- `e2e/experience-gate.spec.ts` — 6 tests, 예산 계약 행은 :259 시험(데모 소유자·데모 사안, 1440×900, 전체작업, 보조 패널 닫힘). `e2e/playwright.config.ts` :17 reporter `./experience-report.mjs` → `e2e/test-results/experience-report.{json,md}`(`.gitignore` :23 `test-results/` — 커밋 안 됨).
+- `e2e/compose-e2e.sh` — `--self-test`, `--dry-run pg|turso`, `pg|turso`(각자 `down -v` 먼저, 기본 프로젝트). `/tmp/ideapot-e2e-narrow.sh <pg|turso> "<specs>"`(저장소 밖, 로드맵 §6) — 스펙 일부만, 끝에 `down -v`.
+- README — "Demo deployment" :147, "Experience gate" :437, "UI text catalog and locale" :549(`한국어로 보기`, 서버 문장은 영어), "Work mode" :568, "AI session configuration and e2e" :737(승인·한도 명령), "Native Turso dev backend" :1422.
+- 계약: PRD :252–253(SM-C1·SM-C2), spec :162·:164, EXPERIENCE KF-2 :270–285·기본 보기 예산 :101–112(보조 관찰값 "영역 선택부터 주요 행동까지의 실제 정지 수"), decisions D65·D69·D73·D74·D80·D82, epic E10 :34·Done when 6 :43·Decision 줄 :66·:71·:73, deferred-work 12.12 절 :613–621·13 절 :623–.
+
+## Tasks & Acceptance
+
+**Execution:**
+
+- [ ] **T1 합성 사안 fixture** `demo/internal-use-1/fixture.json`, `demo/internal-use-1/materials/*.md` — Design Notes "시나리오"대로. 본문은 가상 고객사·가상 수치만, 사람 이름 없음(역할명만). `cost-memo`는 `audience: "Only me"`. -- 팀이 KF-2를 수행할 합성 사안과, SM-C2를 시험할 이견·조건·불확실성·접근 한계·근거 변경의 재료.
+  - 받아들임: `jq -e '.schema_version == 4 and (.accounts|length) == 2 and (.topics[0].materials|length) == 3 and .data_processing.purpose == "demo"' demo/internal-use-1/fixture.json`; 모든 `body_file`이 있고 UTF-8; T6 D3의 두 번 시드 출력이 같다.
+- [ ] **T2 runbook** `docs/internal-use.md`, `README.md` 링크 한 줄 — Design Notes "runbook 골격". 모든 명령은 `-p ideapot-iu1`(또는 `IU_PROJECT` 변수)을 붙인다. 승인 대체 함정, 세션 중 게이트 금지, 포트 5432 충돌, 정리 순서를 적는다. -- 2회차까지 다시 쓰는 운영 절차.
+  - 받아들임: T6 dry-run이 문서의 명령을 고치지 않고(또는 고친 뒤 고친 판으로) 끝까지 통과한다; `git grep -nE 'IU1_[A-Z_]*PASSWORD=[^ ]' -- docs` 0줄(값 없음).
+- [ ] **T3 발표 진행 순서 갱신** `docs/demo-presentation.md` — 현재 영역·문구로 진행 순서를 고치고 "Experience tour (epic 12)" 절을 더한다(Design Notes "발표"). 영어. -- 낡은 문구로 발표하지 않기 위해.
+  - 받아들임: 문서의 굵은 UI 라벨마다 `rg -F '"<label>' crates/web/src/i18n/en.rs`가 1줄 이상(동적 문구는 형식 문자열의 앞부분); T6 D5에서 투어와 진행 순서의 모든 라벨이 화면에 있다.
+- [ ] **T4 세션 가이드** `internal-use-1/session-guide.md` — 한국어, Design Notes "세션"·"역할 카드"·"안전 규칙". 인쇄해 나눠 줄 수 있게 참가자 쪽(역할 카드, S0–S7, 확인표 위치)과 진행자 쪽(체크리스트, 관찰 포인트, 중단 기준)을 나눈다.
+- [ ] **T5 기록 양식** `internal-use-1/record-template.md` — 한국어, Design Notes "기록 양식"의 0–6절. SM-C1 C1-1–C1-6, SM-C2 C2-1–C2-6 문항마다 출처(PRD·spec·EXPERIENCE 절)를 붙인다.
+- [ ] **T6 dry-run(오케스트레이터 혼자)** Design Notes "dry-run" D0–D8을 순서대로 하고 `internal-use-1/dry-run-<date>.md`를 쓴다. 문서 오류는 T2–T5를 고치고 Implementation Notes에 적는다. 제품 결함은 고치지 않고 분류해 보고서에 적는다(STOP B1).
+  - 받아들임: D2 `8 passed`(smoke 1 + kf2-demo 1 + experience-gate 6), 예산 계약 행·같은 이름 행동 무리가 보고서에 옮겨짐; D3 시드 두 번 출력 같음; D4 smoke `1 passed`; D5 대본의 모든 라벨·SM-C2 장치 다섯(Design Notes 표)·두 사안의 비공개 답(모델 키가 있으면)·비구성원 미노출·한국어 전환·간단보기 확인; D7 `docker compose -p ideapot-iu1-dry ps -a` 빈 출력, `docker volume ls | grep ideapot-iu1-dry` 0줄.
+- [ ] **C1 사용자 체크포인트(HITL, 일정)** 계획 결정은 2026-11-21에 닫혔다(Plan Change Log). dry-run(T6)이 통과한 뒤 dry-run 보고를 사용자에게 보이고 라이브 세션 날짜·시간, 참가자 수와 역할 배정을 받아 Plan Change Log에 적는다. -- 날짜는 dry-run 통과 뒤에 정한다(사용자 결정).
+- [ ] **T7 라이브 스택(당일, 세션 전)** **세션 전 체크리스트 첫 항목: 사용자의 서면 데이터 처리 승인**(OpenAI `gpt-6-luna`, purpose `demo`, 대상 = 합성 사안 + 데모 사안, 응답 저장 끔, 호스팅 도구 없음, D82 최소 기준 확인 — 날짜와 함께 기록 0절에). 이 승인 전에는 `admin data-processing approve`를 라이브 스택에 하지 않는다. 그 뒤 `docs/internal-use.md` 순서로 `ideapot-iu1`을 새로 띄우고 데모·합성 시드, 팀 계정(역할 handle, 참가자 수만큼), 승인, smoke(`1 passed`), 진행자 화면에서 S0–S1 한 번 확인. 기록 양식 사본을 참가자 수만큼 준비(종이 또는 각자 편집할 사본; 개인 기기에 남는 사본은 세션 뒤 회수·삭제 안내). 메타(HEAD, `docker compose -p ideapot-iu1 images` 이미지 id, 백엔드, 모델, 승인 시각)를 기록 0절에 미리 적는다.
+- [ ] **T8 발표와 내부 사용(사용자·팀)** 세션 가이드대로: 발표(투어 + 게이트 보고) → 고지 → S0–S7 → 개인 확인표 작성 → 회고. 진행자 관찰 기록은 사용자(또는 사용자가 정한 기록자)가 쓴다. 중단 기준(L1·L2)을 따른다.
+- [ ] **T9 기록 정리** `internal-use-1/record-<date>.md`(확인표·관찰 기록 옮김, 참가자 본인 확인), epic Notes 줄(Design Notes 형식, verify의 다섯 요소 모두), 발견 사항 분류표와 처리 제안 → 사용자 승인 → `tickets.toml` 새 엔트리 / `deferred-work.md` 14 절, 예산 차단 여부의 사용자 결정 줄. 12.12 남김(상수 경유 우회, CI에 없는 여섯 단계)은 사용자 답을 14 절에 적는다(USER-DECISION 11).
+- [ ] **T10 정리·종료** 사용자 결정대로 `docker compose -p ideapot-iu1 down -v`(기본) 또는 보존; 개인 기기의 기록 사본 삭제 확인; Implementation Notes·Auto Run Result(한국어); `uv run .agents/skills/bmad-ticket/scripts/tickets.py --project-root . mark 14 done`(로드맵 §6 티켓 루프); 로드맵 표 14 행. epic 닫기는 이 엔트리 밖이다(사용자에게 묻는다).
+
+**Acceptance Criteria:**
+
+- Given 커밋된 `demo/internal-use-1/` fixture와 빈 격리 스택, when runbook대로 데모 시드 → 합성 시드 → 팀 계정 → 승인을 하면, then 합성 사안과 데모 사안 둘 다에서 비공개 질문이 답을 받고(실제 모델일 때), 역할 계정은 합성 사안의 구성원·관련 구성원이며, `iu-operator`에게는 두 사안 모두 보이지 않는다.
+- Given dry-run 보고, when 사용자가 C1에서 읽으면, then 보고서에 HEAD, 실행한 명령과 종료 코드, `8 passed`/`1 passed`, 예산 계약 행 표와 `▲ over` 화면 목록, 같은 이름 행동 무리 수, 발견 사항(B/M/L), 고친 문서, 사용자에게 물을 것이 있다.
+- Given 끝난 세션, when epic `## Notes`를 읽으면, then 날짜와 함께 (1) 발표 완료, (2) 참가자별 SM-C1·SM-C2 확인 결과(P1…Pn, 문항별 요약), (3) 발견 사항과 처리, (4) 쓴 모델(실제/가짜, provider, model id, 승인 범위), (5) 예산 범위를 차단으로 올릴지에 대한 사용자 결정이 있다(티켓 verify).
+- Given 저장소, when `git grep`으로 기록·가이드·runbook·보고를 보면, then 비밀번호·키 값, 실명·연락처, handle-실명 대응이 없다.
+- Given 이 엔트리의 diff, when `git diff --stat <baseline>..`를 보면, then Code Map "만드는 것·고치는 것" 밖의 파일이 없고 `crates/`·`e2e/`·`migrations*/`·`Dockerfile`·`docker-compose.yml`·`.env.example` 변경이 0이다.
+
+## Implementation Notes
+
+## Plan Change Log
+
+- 2026-11-21 계획 결정(사용자): 계정 — 팀은 티켓대로 관리자 CLI로 만든 역할 계정(`iu-dev` 등)을 쓰고, 데모 계정(jimin·junho·minseo)은 발표 투어에만 쓴다(USER-DECISION 7 그대로).
+- 2026-11-21 계획 결정(사용자): `docs/demo-presentation.md` 갱신은 이 엔트리(T3) 안에서 한다.
+- 2026-11-21 계획 결정(사용자): `/tmp`의 게이트·narrow 스크립트(`/tmp/ideapot-32-gates.sh`, `/tmp/ideapot-e2e-narrow.sh`)는 남긴다. D2의 대안(`e2e/compose-e2e.sh pg` 전체)은 비상용으로 둔다.
+- 2026-11-21 계획 결정(사용자): 모델 = 실제 OpenAI `gpt-6-luna`, 승인 purpose `demo`, 대상 = 합성 사안과 데모 사안 **둘 다**. 사용자의 서면 승인은 라이브 세션 전에 받는다 — 계획 STOP이 아니라 T7 세션 전 체크리스트 항목이다. dry-run은 버리는 dry 스택에서 같은 인자로 승인해 경로를 확인한다(D5 (d), 키가 `.env`에 있을 때).
+- 2026-11-21 계획 결정(사용자): SM-C1 비교 기준 = 평소 팀 방식 대비, 참가자 주관 확인(USER-DECISION 5에서 "첫 데모 대비" 추가 문항은 뺌).
+- 2026-11-21 계획 결정(사용자): 일정 = 준비 먼저(T1–T6, dry-run D0–D8), 라이브 세션 날짜는 dry-run 통과 뒤 조율(C1). 계획 단계 STOP S1–S3를 닫고 상태를 `ready-for-dev`로 바꿨다. 나머지 USER-DECISION 기본값(1–3, 6, 8–12)은 쓰인 그대로다.
+
+## Review Triage Log
+
+## Design Notes
+
+**SM-C1·SM-C2의 정의와 출처.** PRD `prd-ideapot-shared-context.md` :252(SM-C1, 연결 FR-14–FR-19), :253(SM-C2, 연결 FR-4–FR-7, FR-16–FR-17). spec Success signal :162("같은 검토에서 당사자가 읽기·질문·알림 부담이 늘지 않았고(SM-C1), 요약이 이견·불확실성·근거 접근 한계를 지우지 않았으며(SM-C2) …"), :164(두 번째 마일스톤 D69 — 이 엔트리). epic Outcome :19·E2 :26(SM-C2를 요약·접힘 규칙으로)·E10 :34·Done when 6 :43. change §5.4 성공 기준 3·5. 둘 다 **역효과 지표**(counter-metric)다: 성공을 양으로 사지 않았는지 당사자가 확인한다(review-rubric :26). 수치 목표는 없다(OQ-3, D82). SM-C3(공개 경계)은 이 엔트리의 확인 대상이 아니지만, 경계 위반은 STOP L1로 다룬다.
+
+**SM-C1의 비교 기준(USER-DECISION 5, 사용자 확정 2026-11-21).** "늘지 않는지"의 비교 대상은 "평소 팀이 같은 종류의 판단을 따라잡는 방식(문서·회의·메신저)"이고, 참가자가 주관적으로 확인한다. 답은 줄었다 / 같다 / 늘었다 / 모르겠다 + 근거 화면 + 한 줄 의견이다.
+
+**시나리오(plan-only, 합성).** 사안 「배송 알림 개편 1단계 범위 (합성 사안)」, 목적 "가상 고객사(식자재 도매, 가상)의 배송 알림 개편 1단계에 무엇을 넣고 무엇을 미룰지 합의한다. 합성 사안이며 실제 팀 자료와 개인 정보가 없다." KF-2(EXPERIENCE :270 "초기 계획의 서로 다른 해석을 정렬")에 맞춰 계획서의 모호한 낱말 하나가 해석 차이를 만든다.
+
+| 자료 키 | 제목 | 공개 | 등록자 | 담은 것 |
+|---|---|---|---|---|
+| `phase1-plan` | 1단계 계획 초안 | Topic members | iu-owner | "실시간 알림"이 도착 시간대 문자인지 위치 추적인지 모호; 일정·범위 초안 |
+| `customer-interviews` | 가상 고객 인터뷰 요약 | Topic members | iu-owner | v1: 고객은 정확한 도착 시간대를 원함. v2(라이브): 한 지점이 문자 대신 앱 푸시만 원함, 야간 알림 거부 |
+| `cost-memo` | 내부 비용 추정 메모 | Only me | iu-owner | 위치 추적 비용 가정(가상 수치) — 소유자만 읽음 |
+
+SM-C2 장치(세션 단계가 만들고 dry-run D5가 확인):
+
+| 장치 | 누가·어디서 | 보일 곳 | 확인 문항 |
+|---|---|---|---|
+| 미해결 이견 | iu-research가 iu-dev 주장에 이의 제기(해결하지 않음) | 개요 `Current context`, 근거와 주장, 결정 영역 요약 | C2-1 |
+| 조건부 가정 | iu-dev 주장(검증 상태 조건부 가정, 확인 조건), 결정 문구의 Conditions | 주장 기록, 결정 | C2-2 |
+| 알려진 불확실성 | 결정 문구의 Known uncertainty | 결정, 공식 미리보기 | C2-3 |
+| 근거 접근 한계 | iu-owner가 `cost-memo`를 인용한 주장 | 다른 사람: `… cited evidence item(s) you cannot access — a limit of independent review, not a rebuttal`; AI 답의 "일부 관점이 빠짐"(나오면) | C2-4 |
+| 근거 변경 | iu-owner가 인터뷰 v2 등록 | `Not current — …`, `Needs your attention`, `Impact` | C2-5, C1-4 |
+
+**역할 카드(plan-only handle, 관리자 CLI로 만듦).** `iu-owner`(제품 오너: 핵심 질문, 결정 문구, 비용 메모 인용 주장, v2 등록 — 팀원 한 명이 맡고 사용자는 진행·관찰), `iu-dev`(배송 개발: "실시간 알림"을 위치 추적 포함으로 읽고 조건부 가정 주장), `iu-research`(고객 조사: 인터뷰 근거로 이의 제기, 해결하지 않음), `iu-support`(고객 지원: 알림 빈도 부담을 이유로 결정에 Hold), 다섯째 선택 `iu-design`(문구·화면 관점, 자유). 카드는 입장의 방향만 주고 문장은 참가자가 쓴다. relate 이유는 역할 한 줄(예: "배송 개발 역할 — 1단계 구현 범위 판단"). 참가자 수가 3이면 iu-owner·iu-dev·iu-research, 4면 + iu-support.
+
+**발표(USER-DECISION 1).** 사용자가 프로젝터에서 데모 사안(`Pilot onboarding scope`)을 jimin으로 보인다. 15–20분 투어 + 5분 게이트 보고:
+1. 배경(3분): epic 12의 목표(E1–E10), 하지 않은 것(서버 문장은 영어 — epic-locale-completion, AI 진행 상태 — epic-facilitation-initiative).
+2. 셸과 개요: `Skip to main content`, workspace-nav(`Current topic`, `Main flow`/`Other areas`), context-header, 신원·`Sign out`, `Next step`(지시가 아닌 안내), `Current context`(결정적 요약, AI 아님), 영역 상태 줄(`Areas`).
+3. 근거와 주장: 자료 카드와 detail-disclosure, 주장 기록 폼(오류를 한 번에, 첫 오류로 포커스 — 일부러 빈 칸 제출).
+4. 비공개 AI 보조 패널(`Private AI facilitation`, `Open private session`)과 공유 미리보기 — 비공개 기본.
+5. 이해와 입장·결정: 구성원별 상태 표(alignment-record·consensus-panel), 기호와 이름이 있는 상태.
+6. 그 밖 영역: `Impact`, `Artifacts`, `Concepts`, `Client relay`, `Settings`(빈 상태도 계약이다).
+7. 홈 `Needs your attention`.
+8. 작업 모드(`Switch to simple view` → `Work mode: Simple view · read-only` → `Switch to full work`), 로케일(`한국어로 보기`).
+9. 게이트 보고(내부 진단): 차단 다섯 기준과 보고만인 예산, dry-run의 `experience-report.md` 표에서 `▲ over` 화면 — "세션에서 이 화면들이 실제로 무거운지 봐 달라".
+진행 순서 12단계(`docs/demo-presentation.md` Run order)를 발표에서 다 하지는 않는다(팀이 곧 합성 사안에서 직접 한다). 사용자가 원하면 전체를 한다(대안).
+
+**세션(USER-DECISION 2, 기본 120분).** 발표 25 → 고지·로그인 5 → 내부 사용 60 → 개인 확인표 15 → 회고 15.
+- S0 로그인·로케일: 각자 자기 브라우저 프로필 하나, 자기 역할 계정. 로케일은 각자 고르고 기록(한국어 권장; 서버 문장은 영어로 남는 알려진 한계).
+- S1 첫 파악(5분, 아무것도 누르기 전): 개요만 보고 현재 판단·핵심 근거·남은 불확실성·내 다음 행동을 종이에 적는다 → C1-1·C1-5 첫인상 즉시 표시.
+- S2 근거와 주장(15분): 자료 열기; iu-dev 주장; iu-owner의 비용 메모 인용 주장; iu-research 이의 제기.
+- S3 비공개 AI(10분): 각자 1–2 질문(합성 내용만), 원하면 통찰 하나 공유.
+- S4 이해와 입장(10분): iu-owner 핵심 질문 → 각자 이해 확인·입장.
+- S5 결정(10분): iu-owner 문구 제안(Conditions, Known uncertainty) → 각자 표명(카드 방향대로; Agree만 하지 않음).
+- S6 변경(5분): iu-owner가 v2 등록 → 각자 결정·개요·`Needs your attention`·`Impact`를 본다.
+- S7 간단보기(5분): 한 번 전환해 읽고 되돌린다.
+진행자는 단계 시작·끝 시각(그룹 단위), 막힌 곳, 받은 질문, 그리고 자기 화면에서 영역 선택부터 주요 행동까지의 탭 정지 수(EXPERIENCE :112 보조 관찰값, 차단 아님)를 적는다.
+
+**안전 규칙(가이드 첫 장).** 실제 팀 내용·개인 정보 금지(AI 질문 포함); 세션 비밀번호는 다른 곳에 쓰지 않음; 한 사람 한 브라우저 프로필; 다른 사람 화면에서 비공개로 보여야 할 것이 보이면 즉시 손을 든다(L1); 화면 녹화 안 함; 확인표는 본인이 쓰고 본인이 확인.
+
+**기록 양식(`record-template.md`).**
+0. 메타: 날짜, HEAD, 이미지 id, 백엔드(PG/Turso), 모델(실제 OpenAI `gpt-6-luna` / 가짜 / AI 미사용), 승인(시각, 승인자 계정, 대상 사안 수, 응답 저장 끔, 호스팅 도구 없음), 발표 청중 수, 참가자 수, 각자 로케일·화면 폭.
+1. 발표 체크리스트(투어 1–9 완료 표시, 질문).
+2. 참가자별 확인표 P#(역할): SM-C1 — C1-1 읽기 부담(사안을 열고 핵심을 파악하는 데 읽은 양; E1), C1-2 시간(체감), C1-3 질문 부담(핵심 질문·AI 질문·요청 중 불필요한 것), C1-4 알림 부담(`Needs your attention`의 불필요·중복·이유 없는 항목), C1-5 행동 찾기(`Next step`·필요한 행동), C1-6 역효과 점검(질문 수·공개량을 늘려 이해를 산 흔적). SM-C2 — C2-1 미해결 이견, C2-2 조건·if 전제, C2-3 불확실성, C2-4 접근 한계(`… you cannot access`, "일부 관점이 빠짐"), C2-5 변경 뒤 `Not current`와 이전 표명 보존, C2-6 역효과 점검(분량이 줄어 좋아 보였지만 빠진 것). 문항마다 답(C1: 줄었다/같다/늘었다/모르겠다; C2: 보였다/안 보였다/모르겠다) + 화면·영역 + 한 줄. 보조: UX-3 구성(개요 + 영역)으로 길을 찾았는가, 간단보기. 끝에 "본인 확인(P#)".
+3. 진행자 관찰 기록(그룹 시각표, 막힌 곳, 탭 정지 보조값).
+4. 예산 보고 검토: dry-run의 계약 행 표(screen | length | inputs | actions | tab stops | over)와 같은 이름 행동 `none` 무리 수, 화면별로 참가자 체감 연결, **사용자 결정란**(보고만 유지 / 항목·화면별 차단 전환).
+5. 발견 사항 표: F# | 내용 | 화면 | 등급 B/M/L | SM 연결 | 처리 제안 | 사용자 결정.
+6. 사용자 결정·후속: 예산, 발견 처리, 스택 처분, 2회차 메모.
+
+**epic Notes 형식(예, 한국어, 날짜 필수).**
+```
+- Note: 엔트리 14 내부 사용 1회차(2026-MM-DD) — 사용자 발표 완료(청중 N명), 팀이 합성 사안 「배송 알림 개편 1단계 범위」로 KF-2 수행. 참가자 P1–P4(역할: 제품 오너·배송 개발·고객 조사·고객 지원). PG compose, HEAD `xxxxxxx`. 모델: OpenAI gpt-6-luna(실제), 승인 2026-MM-DD 승인자 운영자, 대상 사안 2(합성·데모), 응답 저장 끔. 상세: internal-use-1/record-2026-MM-DD.md.
+- Note: SM-C1 확인(2026-MM-DD) — P1 같다(…), P2 줄었다(…), P3 늘었다(결정 영역 길이), P4 …
+- Note: SM-C2 확인(2026-MM-DD) — P1 이견·조건·불확실성·접근 한계 모두 보였다, P2 …
+- Note: 발견 사항(2026-MM-DD) — F1 …(M, 엔트리 23 제안 승인), F2 …(L, deferred-work 14 절) …
+- Decision: 기본 보기 예산은 보고만 유지한다 / {항목}을 차단으로 올린다(엔트리 N) (사용자 결정, 2026-MM-DD).
+```
+
+**승인 의미.** `purpose`는 서버가 `"demo"`로 고정해 비교하므로 합성 사안 승인도 `demo`다. 그 이름이 내부 사용을 포함한다는 해석은 D69("모델 전송은 사안별 데이터 처리 승인을 거칩니다")에 기댄 것이고 기록 0절에 적는다; 이름을 바꾸는 일은 이 엔트리 밖(코드)이다. 합성 시드는 fixture 승인(합성 사안만)을 남겨 데모 승인을 대체하므로, 마지막에 `admin data-processing approve --topic-id <합성> --topic-id <데모>`를 한 번 더 한다. D82의 최소 기준(학습 미사용, 응답 저장 끔, 호스팅 도구 없음, abuse 로그 30일, 하위 처리자 확인) 중 저장·도구는 명령 인자가 강제하고, 나머지는 사용자가 C1에서 확인해 기록 0절에 적는다.
+
+**runbook 골격(`docs/internal-use.md`, 명령은 dry-run이 확정).**
+```bash
+export IU_PROJECT=ideapot-iu1            # dry-run: ideapot-iu1-dry
+set -a; . ./.env; set +a                 # POSTGRES_PASSWORD, CURSOR_KEY, DEMO_*, IU1_*, OPENAI_API_KEY
+docker compose -p "$IU_PROJECT" up -d --build app daemon
+docker compose -p "$IU_PROJECT" --profile demo run --rm demo-seed          # demo topic + D60 approval
+docker compose -p "$IU_PROJECT" --profile demo run --rm -e IU1_OWNER_PASSWORD -e IU1_OPERATOR_PASSWORD \
+  demo-seed /app/cli seed --fixture /demo/internal-use-1/fixture.json --json > /tmp/iu1-seed.json
+docker compose -p "$IU_PROJECT" --profile demo run --rm -e IU1_P_DEV_PASSWORD \
+  demo-seed /app/cli admin account create --handle iu-dev --password-env IU1_P_DEV_PASSWORD
+docker compose -p "$IU_PROJECT" --profile demo run --rm demo-seed /app/cli admin topic-member admit \
+  --topic "$IU_TOPIC" --member-handle iu-dev --actor-id "$IU_OWNER_ID"
+docker compose -p "$IU_PROJECT" --profile demo run --rm demo-seed /app/cli admin topic-member relate \
+  --topic "$IU_TOPIC" --member-handle iu-dev --actor-id "$IU_OWNER_ID" --reason "배송 개발 역할 — …"
+docker compose -p "$IU_PROJECT" --profile demo run --rm demo-seed /app/cli admin data-processing approve \
+  --approver-id "$IU_OPERATOR_ID" --provider openai --model gpt-6-luna --purpose demo \
+  --topic-id "$IU_TOPIC" --topic-id "$DEMO_TOPIC"
+```
+id는 시드 JSON에서 `jq`로 읽는다(데모 시드는 다시 돌려도 같은 JSON을 낸다). 비밀번호는 `read -r -s`로 넣고 셸 이력에 남기지 않는다. 정리: 기록을 옮긴 뒤 `docker compose -p "$IU_PROJECT" --profile demo down -v`. 세션 스택이 떠 있는 동안 `e2e/compose-e2e.sh`·narrow 금지.
+
+**Turso(USER-DECISION 3의 대안).** compose의 production `app`은 PG만 쓴다. Turso는 같은 이미지에 `-e IDEAPOT_BACKEND=turso -e IDEAPOT_TURSO_DB_PATH=/blobs/iu1.db`를 주어 `docker compose -p ideapot-iu1-turso run -d --service-ports … app`으로 띄우고, 시드·관리 명령도 같은 두 변수와 같은 `blobs` 볼륨으로 부른다(README "Native Turso dev backend": 같은 쌍·같은 blob 디렉터리, `RUST_LOG` 비움). compose 파일을 바꾸지 않는 경로라 dry-run이 같은 대본으로 통과할 때만 쓴다. 통과하지 않으면 PG로 한다(STOP B5).
+
+**dry-run(오케스트레이터 혼자, 라이브 전).**
+- D0 사전: `git rev-parse HEAD`; `git status --short -- crates e2e migrations migrations-turso Dockerfile docker-compose.yml` 빈 출력; `df -h /mnt/build`(로드맵 §6: 여유 200G 미만이면 `docker builder prune -af`를 시작 때만); `ss -ltn`으로 8080·5432 비어 있음; LAN 주소 확인.
+- D1 도구 자기 검사: `e2e/compose-e2e.sh --self-test`, `e2e/compose-e2e.sh --dry-run pg`(Turso를 고르면 `--dry-run turso`) — 파괴 없음.
+- D2 브라우저 회귀와 예산 보고(기본 프로젝트, 세션 스택 기동 **전**): `bash /tmp/ideapot-e2e-narrow.sh pg "smoke.spec.ts kf2-demo.spec.ts experience-gate.spec.ts"` → `8 passed`. narrow가 없으면 `e2e/compose-e2e.sh pg`(전체 249). 끝나면 `e2e/test-results/experience-report.md`의 계약 행·같은 이름 행동 요약을 보고서로 옮긴다(파일은 커밋되지 않고 정리 때 지워진다). Turso를 고르면 같은 것을 `turso`로. 알려진 flake(로드맵 §6)는 단독 재실행으로 판정한다.
+- D3 dry 스택: runbook대로 `ideapot-iu1-dry` 기동, 데모 시드, 합성 시드 **두 번**(출력 `diff` 0), 역할 계정 셋(버리는 비밀번호), admit·relate, 두 사안 승인.
+- D4 smoke: `e2e/`에서 `PLAYWRIGHT_BASE_URL=http://<LAN-IP>:8080 npx playwright test e2e/smoke.spec.ts` → `1 passed`.
+- D5 대본 걷기: 저장소 밖 일회용 Playwright 스크립트(12 계획 AC 3 선례) 또는 브라우저 도구로, 사람마다 별도 컨텍스트. (a) 발표 투어 1–8의 모든 라벨이 데모 사안에서 보인다; (b) 합성 사안에서 S0–S7을 iu-owner와 역할 셋으로 끝까지 한다; (c) SM-C2 장치 다섯이 표의 자리에 보인다; (d) 모델 키가 있으면 두 사안에서 각 한 번 비공개 질문이 답을 받는다(승인 대체 확인); (e) `iu-operator`의 홈에 두 사안이 없다; (f) `한국어로 보기` 뒤 합성 사안 개요가 한국어 카탈로그로 그려진다(서버 문장 영어는 알려진 한계); (g) 간단보기 왕복. 화면 갈무리는 저장소 밖에 두고 D7에서 지운다.
+- D6 문서 고침: 명령·라벨이 어긋나면 T2–T5 문서를 고치고 그 판으로 D3–D5의 해당 단계를 다시 한다.
+- D7 정리: `docker compose -p ideapot-iu1-dry --profile demo down -v`; 일회용 스크립트·갈무리·`/tmp/iu1-*.json` 삭제; `e2e/test-results` 정리(로드맵 CleanHuge 방식); 루트 `target/` 없음.
+- D8 보고서 `internal-use-1/dry-run-<date>.md`(한국어): HEAD, 명령·종료 코드, 수치, 예산 표·같은 이름 행동, 발견 사항(B/M/L), 고친 문서, 남은 위험, C1 질문.
+
+**결함 분류.**
+
+| 등급 | 예 | 그 자리 | 세션 뒤 |
+|---|---|---|---|
+| B | 비공개 경계 위반(다른 사람의 비공개 세션·`Only me` 본문·공유하지 않은 통찰), 권한 판정 오류, 기록 유실·다른 사람/버전으로 기록, 요약이 이견·조건·불확실성·접근 한계를 지움(SM-C2 실패 = E2 회귀), KF-2 진행 불가 | 경계 위반은 즉시 중단(L1). 그 밖은 그 단계 건너뛰고 계속 | 이 epic의 새 엔트리(`after=[14]`) 제안, 사용자 승인 뒤 추가. epic 닫기 전에 수정과 해당 참가자의 좁은 재확인(2회차 아님) |
+| M | 게이트가 못 잡은 차단 기준 위반(보이지 않는 주요 행동, 대비, 44px, 카탈로그 밖 문구), 빠진·틀린 `Not current`·알림, 여러 사람이 같은 곳에서 막힘 | 기록, 계속 | 새 엔트리 제안(이 epic 또는 소유 epic) |
+| L | 문구·배치·예산 초과 체감·편의 | 기록 | `deferred-work.md` 14 절 또는 소유 epic(서버 문장·한국어 기본 → epic-locale-completion, AI 진행 상태 → epic-facilitation-initiative) |
+
+"지금 고침"을 사용자가 고르면 그것은 14 안의 수정이 아니라 epic을 닫기 전에 실행할 새 엔트리다. 14는 기록이 갖춰지면 done이다(티켓 verify). SM-C2 B 등급은 14의 done을 막지 않지만 epic Done when 2를 막는다.
+
+## Verification
+
+메인 오케스트레이터가 단계 끝마다 실행한다. 이 엔트리에는 cargo 빌드·시험이 없다(제품 코드 0). Docker는 한 번에 한 스택만.
+
+**Commands:**
+- T1: `jq -e '.schema_version == 4 and (.accounts|length) == 2 and (.topics[0].materials|length) == 3 and .data_processing.purpose == "demo" and .data_processing.store_responses == false' demo/internal-use-1/fixture.json` — `true`; `for f in demo/internal-use-1/materials/*.md; do iconv -f UTF-8 -t UTF-8 "$f" >/dev/null || echo BAD "$f"; done` — 출력 없음.
+- T2/T3: `rg -n 'internal-use.md' README.md` — 1줄; T3 라벨 점검: 문서의 `**…**` 라벨을 뽑아 `rg -F` 대조(Tasks T3) — 없는 라벨 0(동적 문구는 형식 앞부분으로 확인해 Notes에 적음).
+- 비밀·개인 정보: `git grep -nE '(PASSWORD|API_KEY|CURSOR_KEY)=[^[:space:]]+' -- docs demo _bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/internal-use-1` — 0줄; 기록 파일에 실명이 없음을 사용자가 확인.
+- T6: Design Notes "dry-run" D0–D8의 명령과 기대값(`8 passed`, 시드 diff 0, `1 passed`, D7 빈 출력).
+- 범위: `git diff --stat <baseline_revision>.. -- crates e2e migrations migrations-turso Dockerfile docker-compose.yml .env.example config xtask` — 빈 출력.
+- T9: `rg -n '엔트리 14 내부 사용 1회차|SM-C1 확인|SM-C2 확인|기본 보기 예산' _bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/epic-experience-conformance.md` — 날짜가 있는 줄 다섯 종류.
+- T10: `docker compose -p ideapot-iu1 ps -a` — (폐기 결정이면) 빈 출력; `tickets.py … next`가 14를 내지 않는다.
+
+**Manual checks:**
+- C1: dry-run 통과 뒤 사용자가 라이브 세션 날짜·참가자를 준다(Plan Change Log에 날짜와 함께). T7 시작 전에 사용자의 서면 데이터 처리 승인이 기록 0절에 있다.
+- T8 직후: 참가자 각자 자기 확인표 줄을 확인했다(기록 2절 "본인 확인").
+- T9: 사용자가 발견 사항 처리와 예산 결정을 승인했다(epic Notes의 Decision 줄).
+
+## USER-DECISION DEFAULTS
+
+**승인됨(사용자, 2026-11-21).** 아래 1–12를 쓰인 그대로 쓴다. 4·5·7은 사용자 결정으로 확정했고(Plan Change Log), 2의 날짜는 dry-run 통과 뒤 C1에서 정한다.
+
+1. **발표 청중·범위 = 팀 내부, 축약 투어 15–20분 + 게이트 보고 5분(데모 사안, 프로젝터 jimin).** 대안: 진행 순서 12단계 전체를 세 프로필로 시연(약 30–40분 추가).
+2. **세션 = 한 번에 120분**(발표 25, 고지·로그인 5, 내부 사용 60, 확인표 15, 회고 15), 참가자 3–5명 + 사용자(진행·관찰, KF-2 역할 없음). 대안: 발표와 세션을 다른 날로; 사용자가 iu-owner를 직접 맡고 관찰 기록자를 따로 둠.
+3. **백엔드 = PG**(compose production `app`, 격리 프로젝트 `ideapot-iu1`). 대안: Turso(Design Notes "Turso", dry-run 통과 조건).
+4. **모델 = 실제 OpenAI `gpt-6-luna`(사용자 확정)**, 승인 purpose `demo`, 대상 = 합성 사안 + 데모 사안 둘 다, 승인자 `iu-operator` = 운영자. 사용자의 서면 승인(D82 최소 기준 확인 포함)은 라이브 세션 전 T7 체크리스트 첫 항목이다. 키가 없거나 승인이 없으면 AI 단계 없이 진행하고 "AI 미사용"을 기록한다(가짜 모델은 쓰지 않음).
+5. **SM-C1 비교 기준 = 평소 팀 방식 대비, 참가자 주관 확인(사용자 확정).** 답은 줄었다/같다/늘었다/모르겠다 + 근거 화면 + 한 줄이다. Design Notes의 "첫 데모 대비" 추가 문항은 쓰지 않는다.
+6. **언어 = 기록 한국어, 합성 자료 본문 한국어, 화면 로케일은 각자 선택(한국어 권장)·기록.** runbook·발표 순서는 `docs/` 관례대로 영어. 대안: 자료 영어(e2e·데모와 같게).
+7. **계정 = 역할 handle(`iu-dev` 등)을 관리자 CLI로**, 비밀번호는 운영자가 무작위로 만들어 각자에게 따로 전달, handle-실명 대응은 저장소에 없음. 대안: 참가자가 고른 handle.
+8. **장소 = 이 워크스테이션의 LAN 주소, HTTP(D62).** 대안: 별도 사설망 Docker 호스트(12의 데모 호스트).
+9. **dry-run 보고를 커밋한다**(비밀·개인 정보 없음; 준비의 증거, 2회차가 참고). 대안: 커밋하지 않고 요약만 기록 0절에.
+10. **세션 뒤 스택 폐기**(`down -v`, 기록 정리와 사용자 확인 뒤). 대안: 2회차까지 보존(합성 데이터만 있음).
+11. **12.12 남김 중 사용자 몫**(상수 경유 우회의 AST 도입 여부, CI에 없는 여섯 단계 `clippy_s3`·`clippy_extract`·`local_blob`·`extraction`·`pg_context_change`·`pg_sharing`)은 **남김 유지**로 묻고 답을 deferred 14 절에 적는다. 같은 이름 행동·예산은 세션 결과로 결정한다.
+12. **위험 `medium`**(티켓 그대로): 제품 변경은 없지만 외부 모델 전송, 사람의 일정, 결정 다섯이 걸린다.
+
+## STOP 항목
+
+**계획 단계: 닫힘(사용자 결정 2026-11-21, Plan Change Log).**
+
+- **S1 — 일정·참가자·형식 → 닫힘.** 준비(T1–T6, dry-run)를 먼저 하고 라이브 날짜·참가자 배정은 dry-run 통과 뒤 C1에서 받는다. 형식은 USER-DECISION 1·2·7·8 그대로.
+- **S2 — 모델·키·승인 → 닫힘.** 실제 OpenAI `gpt-6-luna`, purpose `demo`, 두 사안. 서면 승인은 T7 세션 전 체크리스트 항목이다(계획 차단 아님). dry-run 때 키가 `.env`에 없으면 보고에 "AI 경로 미검증"을 적고 T7 전에 다시 확인한다.
+- **S3 — SM 정의 → 닫힘.** 정의는 PRD :252–253, SM-C1 비교 기준은 평소 팀 방식(참가자 주관).
+
+**준비·dry-run 중 발견하면 멈추고 보고(괄호 안이 기본):**
+
+- **B1 — 제품 결함.** dry-run에서 B·M 등급 결함. 고치지 않는다. (a) 보고서에 적고 C1에서 세션을 그대로 할지 묻는다 — **기본**; B 등급 비공개 경계 결함이면 세션을 하지 않고 새 엔트리를 먼저 제안한다.
+- **B2 — 시나리오 요소가 화면에 없다**(예: `Only me` 인용 주장이 접근 한계 표시를 만들지 않음, 빈 `members` 시드 거절). (a) 그 요소를 시나리오에서 빼거나 같은 효과의 다른 요소로 바꾸고 Plan Change Log에 적는다 — **기본**; SM-C2 장치 다섯 중 둘 이상을 만들 수 없으면 멈춘다.
+- **B3 — compose·Dockerfile·`.env.example` 변경이 필요해 보인다**(포트 충돌, 서비스 부족). 기본: 멈춤(Never). 저장소 밖 일회용 override로 해결할 수 있으면 사용자 승인 뒤 그렇게 하고 runbook에 적는다.
+- **B4 — 승인이 두 사안 중 하나에서 효과가 없다.** 기본: 멈춤(승인 의미를 잘못 읽은 것이면 runbook만 고침).
+- **B5 — Turso 경로 실패**(Turso를 고른 경우). 기본: PG로 진행하고 기록.
+
+**세션 중(사용자·진행자):**
+
+- **L1 — 비공개 경계 위반.** 즉시 중단, `docker compose -p ideapot-iu1 stop app`, 볼륨 보존(진단용, `down -v` 금지), 기록, 사용자 결정. 기록은 그때까지의 확인표로 남긴다.
+- **L2 — 실제 자료·개인 정보 입력.** 그 입력을 멈추고 시각·종류만 사건으로 기록(내용은 적지 않음). AI로 나갔으면 그 사실을 기록. 세션 뒤 스택 폐기(USER-DECISION 10과 무관하게).
+- **L3 — 그 밖의 결함.** 기록하고 계속한다(분류표). 핫픽스·재배포 없음.
+- **L4 — 참가자가 기록을 원하지 않음.** 그 참가자의 줄은 "미기록(본인 선택)"으로 둔다. 참가자별 결과가 둘 미만이면 사용자에게 1회차로 인정할지 묻는다.
+
+**세션 뒤:**
+
+- **P1 — SM-C2 부정 확인.** E2 회귀로 새 엔트리를 제안하고 epic 닫기를 보류한다. 사용자 결정.
+- **P2 — 예산 차단 전환.** 사용자가 항목·화면을 차단으로 올리면 게이트 변경은 새 엔트리다(EXPERIENCE :112·epic Decision의 "보고만" 문장 갱신 포함). 14는 결정을 기록만 한다.
+- **P3 — 발견 사항의 티켓화.** `tickets.toml` 추가·deferred 이동은 사용자 승인 뒤에만.
+
+**의존 이름(모두 확인(HEAD) `1e15aa2`; plan-only는 표시).**
+- 시드·관리: `ideapot-cli seed --fixture … --json`(schema 4, `SeedFixture` :1037, 계정 2 이상 :1150, 등록자 규칙 :1178, 승인자 :1404, `stable_command_id` :1469), `admin account create --handle --password-env`(:876), `admin topic-member admit|relate --topic --actor-id --member-handle [--reason]`(:835), `admin data-processing approve --approver-id --provider --model --purpose --topic-id…`(:947). `demo/fixture.json`(`demo-pilot-onboarding-v1`, jimin·junho·minseo).
+- 서버: `permits("openai", model_id, "demo", topic)`(`ai_session.rs` :413), production `OpenAiModel::from_env`·test-kit `test_model::from_env`(`server/src/main.rs` :215–220), `OPENAI_MODEL` 기본 `gpt-6-luna`, `IDEAPOT_QUESTION_LIMIT` 10, `IDEAPOT_CONTEXT_INPUT_BUDGET` 12000.
+- compose: `postgres`·`app`·`daemon`·`demo-seed`(프로필 `demo`), 볼륨 `pgdata`·`blobs`; `e2e/compose-e2e.sh`(`--self-test`, `--dry-run`, `pg|turso`), `/tmp/ideapot-e2e-narrow.sh`(저장소 밖).
+- e2e: `smoke.spec.ts`(1), `kf2-demo.spec.ts`(1), `experience-gate.spec.ts`(6, 예산 :259), reporter `experience-report.mjs` → `e2e/test-results/experience-report.{json,md}`.
+- UI 라벨(`crates/web/src/i18n/en.rs`): `Skip to main content`, `Current topic`, `Main flow`, `Other areas`, `Overview`, `Evidence and claims`, `Understanding and stance`, `Decision`, `Impact`, `Artifacts`, `Concepts`, `Client relay`, `Settings`, `Next step`, `Current context`, `Areas`, `Needs your attention`, `Sign out`, `Private AI facilitation`, `Open private session`, `Switch to simple view`, `Switch to full work`, `Work mode: Simple view · read-only`, `한국어로 보기`, `{count} cited evidence item(s) you cannot access — …`. 낡은 라벨(카탈로그에 없음): `Core summary`, `Reload workbench`, `Reload understanding`, `Reload decision`.
+- 계약·결정: PRD SM-C1 :252·SM-C2 :253, spec :162·:164, EXPERIENCE KF-2 :270·기본 보기 예산 :101–112, D65·D69·D73·D74·D80·D82, epic E10 :34·Done when 6 :43, deferred-work 12.12 절 :613·13 절 :623.
+- plan-only: `demo/internal-use-1/{fixture.json,materials/*.md}`, 사안 키 `internal-use-1-delivery-notice-v1`, 계정 `iu-owner`·`iu-operator`·`iu-dev`·`iu-research`·`iu-support`·`iu-design`, 환경 변수 `IU1_OWNER_PASSWORD`·`IU1_OPERATOR_PASSWORD`·`IU1_P_<ROLE>_PASSWORD`, compose 프로젝트 `ideapot-iu1`·`ideapot-iu1-dry`(`ideapot-iu1-turso`), `docs/internal-use.md`, `internal-use-1/{session-guide,record-template,dry-run-<date>,record-<date>}.md`.
