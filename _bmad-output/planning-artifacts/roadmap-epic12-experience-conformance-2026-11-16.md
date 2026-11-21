@@ -1,8 +1,8 @@
 # 에픽 12 experience-conformance — 다중 세션 로드맵·이행 기록
 
-> 작성: 2026-11-16 · 갱신: 2026-11-20 (HEAD `05edd71`, 브랜치 `feat/epic3-inputs-and-change`)
+> 작성: 2026-11-16 · 갱신: 2026-11-21 (HEAD `34e2df4`, 브랜치 `feat/epic3-inputs-and-change`)
 > 위치: `_bmad-output/initiative-ideapot-shared-context/epic-experience-conformance/` (계획·tickets.toml)
-> 목적: 세션을 넘어 진행 상황·잔여 작업·재개 절차를 한 곳에서 확인한다. 다음 작업: 13 (계획 작성 → 빌드) → 14(hitl).
+> 목적: 세션을 넘어 진행 상황·잔여 작업·재개 절차를 한 곳에서 확인한다. 다음 작업: 14 팀 발표·내부 사용 1회차(hitl — 사용자 일정 조율). 종료 질문 3건: 모델 라우팅 저장·컨테이너 제거·/tmp 잔여 정리.
 
 ---
 
